@@ -2,8 +2,6 @@
 
 PvP client for Minecraft: Java Edition. Written in Rust. Closed source.
 
-
-
 Status: engine base. Renders 1.8.9 chunks with the player's own textures and joins offline-mode 1.8.9 servers.
 
 ```
