@@ -1,0 +1,1050 @@
+use std::io::{BufReader, Write};
+use std::net::{Shutdown, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use mako_world::{BlockState, Column, ColumnPos};
+
+use crate::chunk::has_sky_light;
+use crate::codec::write_string;
+use crate::error::{Error, Result};
+use crate::frame::FrameCodec;
+use crate::packet::{
+    EncryptionRequest, Handshake, LoginDisconnect, LoginStart, LoginSuccess, NextState,
+    PROTOCOL_VERSION, Packet, SetCompression as LoginSetCompression, packet_id,
+};
+use crate::play::serverbound::{self, ClientSettings, PlayerPositionAndLook};
+use crate::play::{ClientPacket, ClientboundPacket, Pose};
+use crate::status;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(10);
+const PLAY_READ_TIMEOUT: Duration = Duration::from_secs(30);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_LOGIN_PACKETS: usize = 16;
+const BRAND_CHANNEL: &str = "MC|Brand";
+const BRAND: &str = "mako";
+const VIEW_DISTANCE: i8 = 8;
+const SKIN_PARTS_ALL: u8 = 0x7f;
+
+#[derive(Debug, Clone)]
+pub enum ServerEvent {
+    Joined {
+        entity_id: i32,
+        gamemode: u8,
+        dimension: i8,
+        difficulty: u8,
+        max_players: u8,
+        level_type: String,
+        reduced_debug: bool,
+    },
+    PositionAndLook {
+        x: f64,
+        y: f64,
+        z: f64,
+        yaw: f32,
+        pitch: f32,
+        flags: u8,
+    },
+    ChunkLoaded(ColumnPos, Column),
+    ChunkUpdated(ColumnPos, Column),
+    ChunkUnloaded(ColumnPos),
+    BlockChanged {
+        x: i32,
+        y: i32,
+        z: i32,
+        state: BlockState,
+    },
+    Chat(String),
+    Health {
+        health: f32,
+        food: i32,
+        saturation: f32,
+    },
+    TimeUpdate {
+        world_age: i64,
+        time_of_day: i64,
+    },
+    Respawn {
+        dimension: i32,
+        difficulty: u8,
+        gamemode: u8,
+        level_type: String,
+    },
+    SpawnPosition {
+        x: i32,
+        y: i32,
+        z: i32,
+    },
+    HeldItemChange(i8),
+    GameState {
+        reason: u8,
+        value: f32,
+    },
+    PluginMessage {
+        channel: String,
+        data: Vec<u8>,
+    },
+    Disconnected(String),
+}
+
+enum Outgoing {
+    Packet(Vec<u8>),
+    Compression(i32),
+    Shutdown,
+}
+
+struct Shared {
+    pose: Mutex<Pose>,
+    skipped: AtomicU64,
+    closing: AtomicBool,
+}
+
+impl Shared {
+    fn pose(&self) -> MutexGuard<'_, Pose> {
+        self.pose.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+pub struct Connection {
+    events: Receiver<ServerEvent>,
+    outgoing: Sender<Outgoing>,
+    shared: Arc<Shared>,
+    stream: TcpStream,
+    reader: Option<JoinHandle<()>>,
+    writer: Option<JoinHandle<()>>,
+    uuid: String,
+    username: String,
+}
+
+impl Connection {
+    pub fn events(&self) -> &Receiver<ServerEvent> {
+        &self.events
+    }
+
+    pub fn try_recv(&self) -> std::result::Result<ServerEvent, TryRecvError> {
+        self.events.try_recv()
+    }
+
+    pub fn recv_timeout(
+        &self,
+        timeout: Duration,
+    ) -> std::result::Result<ServerEvent, RecvTimeoutError> {
+        self.events.recv_timeout(timeout)
+    }
+
+    pub fn send(&self, packet: ClientPacket) -> Result<()> {
+        let payload = packet.encode()?;
+        {
+            let mut pose = self.shared.pose();
+            match &packet {
+                ClientPacket::Position(p) => {
+                    pose.x = p.x;
+                    pose.y = p.y;
+                    pose.z = p.z;
+                }
+                ClientPacket::Look(p) => {
+                    pose.yaw = p.yaw;
+                    pose.pitch = p.pitch;
+                }
+                ClientPacket::PositionAndLook(p) => {
+                    *pose = Pose {
+                        x: p.x,
+                        y: p.y,
+                        z: p.z,
+                        yaw: p.yaw,
+                        pitch: p.pitch,
+                    };
+                }
+                _ => {}
+            }
+        }
+        self.outgoing
+            .send(Outgoing::Packet(payload))
+            .map_err(|_| Error::ConnectionClosed)
+    }
+
+    pub fn skipped_packets(&self) -> u64 {
+        self.shared.skipped.load(Ordering::Relaxed)
+    }
+
+    pub fn uuid(&self) -> &str {
+        &self.uuid
+    }
+
+    pub fn username(&self) -> &str {
+        &self.username
+    }
+
+    pub fn close(&mut self) {
+        self.shared.closing.store(true, Ordering::Release);
+        let _ = self.outgoing.send(Outgoing::Shutdown);
+        if let Some(writer) = self.writer.take() {
+            let _ = writer.join();
+        }
+        let _ = self.stream.shutdown(Shutdown::Both);
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+pub fn connect_offline(host: &str, port: u16, username: &str) -> Result<Connection> {
+    let stream = status::connect(host, port, CONNECT_TIMEOUT)?;
+    stream.set_nodelay(true)?;
+    stream.set_read_timeout(Some(LOGIN_TIMEOUT))?;
+    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut login_stream = stream.try_clone()?;
+    let mut codec = FrameCodec::new();
+
+    status::send(
+        &mut login_stream,
+        &codec,
+        &Handshake {
+            protocol_version: PROTOCOL_VERSION,
+            server_address: host.to_owned(),
+            server_port: port,
+            next_state: NextState::Login,
+        },
+    )?;
+    status::send(
+        &mut login_stream,
+        &codec,
+        &LoginStart {
+            name: username.to_owned(),
+        },
+    )?;
+
+    let mut success = None;
+    for _ in 0..MAX_LOGIN_PACKETS {
+        let payload = codec.read_frame(&mut reader)?;
+        match packet_id(&payload)? {
+            LoginDisconnect::ID => {
+                return Err(Error::LoginDisconnected(
+                    LoginDisconnect::decode(&payload)?.reason,
+                ));
+            }
+            EncryptionRequest::ID => return Err(Error::EncryptionRequired),
+            LoginSetCompression::ID => {
+                codec.set_compression(LoginSetCompression::decode(&payload)?.threshold);
+            }
+            LoginSuccess::ID => {
+                success = Some(LoginSuccess::decode(&payload)?);
+                break;
+            }
+            other => {
+                return Err(Error::UnexpectedPacket {
+                    expected: LoginSuccess::ID,
+                    got: other,
+                });
+            }
+        }
+    }
+    let success = success.ok_or(Error::LoginTooLong)?;
+
+    stream.set_read_timeout(Some(PLAY_READ_TIMEOUT))?;
+
+    let shared = Arc::new(Shared {
+        pose: Mutex::new(Pose::default()),
+        skipped: AtomicU64::new(0),
+        closing: AtomicBool::new(false),
+    });
+    let (event_tx, event_rx) = mpsc::channel();
+    let (out_tx, out_rx) = mpsc::channel();
+
+    let writer = std::thread::Builder::new()
+        .name("mako-net-write".into())
+        .spawn({
+            let stream = login_stream;
+            move || write_loop(stream, codec, out_rx)
+        })?;
+
+    let reader_thread = std::thread::Builder::new()
+        .name("mako-net-read".into())
+        .spawn({
+            let mut ctx = ReadLoop {
+                reader,
+                codec,
+                out: out_tx.clone(),
+                events: event_tx,
+                shared: Arc::clone(&shared),
+                dimension: 0,
+            };
+            move || ctx.run()
+        })?;
+
+    Ok(Connection {
+        events: event_rx,
+        outgoing: out_tx,
+        shared,
+        stream,
+        reader: Some(reader_thread),
+        writer: Some(writer),
+        uuid: success.uuid,
+        username: success.name,
+    })
+}
+
+fn write_loop(mut stream: TcpStream, mut codec: FrameCodec, rx: Receiver<Outgoing>) {
+    let mut buf = Vec::new();
+    while let Ok(message) = rx.recv() {
+        match message {
+            Outgoing::Packet(payload) => {
+                buf.clear();
+                if codec.encode(&payload, &mut buf).is_err() {
+                    continue;
+                }
+                if stream.write_all(&buf).is_err() {
+                    break;
+                }
+            }
+            Outgoing::Compression(threshold) => codec.set_compression(threshold),
+            Outgoing::Shutdown => break,
+        }
+    }
+    let _ = stream.shutdown(Shutdown::Both);
+}
+
+struct ReadLoop {
+    reader: BufReader<TcpStream>,
+    codec: FrameCodec,
+    out: Sender<Outgoing>,
+    events: Sender<ServerEvent>,
+    shared: Arc<Shared>,
+    dimension: i32,
+}
+
+impl ReadLoop {
+    fn run(&mut self) {
+        let reason = match self.pump() {
+            Ok(reason) => reason,
+            Err(e) => Some(e.to_string()),
+        };
+        if let Some(reason) = reason
+            && !self.shared.closing.load(Ordering::Acquire)
+        {
+            let _ = self.events.send(ServerEvent::Disconnected(reason));
+        }
+        let _ = self.out.send(Outgoing::Shutdown);
+    }
+
+    fn pump(&mut self) -> Result<Option<String>> {
+        loop {
+            let payload = self.codec.read_frame(&mut self.reader)?;
+            let packet = ClientboundPacket::decode(&payload)?;
+            if let Some(reason) = self.handle(packet)? {
+                return Ok(Some(reason));
+            }
+        }
+    }
+
+    fn emit(&self, event: ServerEvent) -> Result<()> {
+        self.events.send(event).map_err(|_| Error::ConnectionClosed)
+    }
+
+    fn queue<P: Packet>(&self, packet: &P) -> Result<()> {
+        self.out
+            .send(Outgoing::Packet(packet.encode()?))
+            .map_err(|_| Error::ConnectionClosed)
+    }
+
+    fn handle(&mut self, packet: ClientboundPacket) -> Result<Option<String>> {
+        match packet {
+            ClientboundPacket::KeepAlive(p) => self.queue(&serverbound::KeepAlive { id: p.id })?,
+            ClientboundPacket::JoinGame(p) => {
+                self.dimension = i32::from(p.dimension);
+                self.queue(&brand_message()?)?;
+                self.queue(&ClientSettings {
+                    locale: "en_US".into(),
+                    view_distance: VIEW_DISTANCE,
+                    chat_mode: 0,
+                    chat_colors: true,
+                    skin_parts: SKIN_PARTS_ALL,
+                })?;
+                self.emit(ServerEvent::Joined {
+                    entity_id: p.entity_id,
+                    gamemode: p.gamemode,
+                    dimension: p.dimension,
+                    difficulty: p.difficulty,
+                    max_players: p.max_players,
+                    level_type: p.level_type,
+                    reduced_debug: p.reduced_debug_info,
+                })?;
+            }
+            ClientboundPacket::Chat(p) => self.emit(ServerEvent::Chat(p.json))?,
+            ClientboundPacket::TimeUpdate(p) => self.emit(ServerEvent::TimeUpdate {
+                world_age: p.world_age,
+                time_of_day: p.time_of_day,
+            })?,
+            ClientboundPacket::SpawnPosition(p) => self.emit(ServerEvent::SpawnPosition {
+                x: p.position.x,
+                y: p.position.y,
+                z: p.position.z,
+            })?,
+            ClientboundPacket::UpdateHealth(p) => self.emit(ServerEvent::Health {
+                health: p.health,
+                food: p.food,
+                saturation: p.saturation,
+            })?,
+            ClientboundPacket::Respawn(p) => {
+                self.dimension = p.dimension;
+                self.emit(ServerEvent::Respawn {
+                    dimension: p.dimension,
+                    difficulty: p.difficulty,
+                    gamemode: p.gamemode,
+                    level_type: p.level_type,
+                })?;
+            }
+            ClientboundPacket::PlayerPositionAndLook(p) => {
+                let pose = {
+                    let mut current = self.shared.pose();
+                    let next = current.apply(&p);
+                    *current = next;
+                    next
+                };
+                self.queue(&PlayerPositionAndLook {
+                    x: pose.x,
+                    y: pose.y,
+                    z: pose.z,
+                    yaw: pose.yaw,
+                    pitch: pose.pitch,
+                    on_ground: false,
+                })?;
+                self.emit(ServerEvent::PositionAndLook {
+                    x: pose.x,
+                    y: pose.y,
+                    z: pose.z,
+                    yaw: pose.yaw,
+                    pitch: pose.pitch,
+                    flags: p.flags,
+                })?;
+            }
+            ClientboundPacket::HeldItemChange(p) => {
+                self.emit(ServerEvent::HeldItemChange(p.slot))?;
+            }
+            ClientboundPacket::ChunkData(p) => {
+                let pos = p.pos();
+                if p.is_unload() {
+                    self.emit(ServerEvent::ChunkUnloaded(pos))?;
+                } else {
+                    let column = p.column(has_sky_light(self.dimension))?;
+                    if p.ground_up {
+                        self.emit(ServerEvent::ChunkLoaded(pos, column))?;
+                    } else {
+                        self.emit(ServerEvent::ChunkUpdated(pos, column))?;
+                    }
+                }
+            }
+            ClientboundPacket::MapChunkBulk(p) => {
+                for (pos, column) in p.columns()? {
+                    self.emit(ServerEvent::ChunkLoaded(pos, column))?;
+                }
+            }
+            ClientboundPacket::MultiBlockChange(p) => {
+                let base_x = p.chunk_x.wrapping_mul(16);
+                let base_z = p.chunk_z.wrapping_mul(16);
+                for record in p.records {
+                    self.emit(ServerEvent::BlockChanged {
+                        x: base_x.wrapping_add(i32::from(record.x)),
+                        y: i32::from(record.y),
+                        z: base_z.wrapping_add(i32::from(record.z)),
+                        state: record.state,
+                    })?;
+                }
+            }
+            ClientboundPacket::BlockChange(p) => self.emit(ServerEvent::BlockChanged {
+                x: p.position.x,
+                y: p.position.y,
+                z: p.position.z,
+                state: p.state,
+            })?,
+            ClientboundPacket::ChangeGameState(p) => self.emit(ServerEvent::GameState {
+                reason: p.reason,
+                value: p.value,
+            })?,
+            ClientboundPacket::PluginMessage(p) => self.emit(ServerEvent::PluginMessage {
+                channel: p.channel,
+                data: p.data,
+            })?,
+            ClientboundPacket::Disconnect(p) => return Ok(Some(p.reason)),
+            ClientboundPacket::SetCompression(p) => {
+                self.codec.set_compression(p.threshold);
+                self.out
+                    .send(Outgoing::Compression(p.threshold))
+                    .map_err(|_| Error::ConnectionClosed)?;
+            }
+            ClientboundPacket::Unknown(_) => {
+                self.shared.skipped.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        Ok(None)
+    }
+}
+
+fn brand_message() -> Result<serverbound::PluginMessage> {
+    let mut data = Vec::new();
+    write_string(&mut data, BRAND, 255)?;
+    Ok(serverbound::PluginMessage {
+        channel: BRAND_CHANNEL.to_owned(),
+        data,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+
+    use mako_world::Section;
+
+    use super::*;
+    use crate::codec::{Position, read_string};
+    use crate::play::clientbound as cb;
+
+    const WAIT: Duration = Duration::from_secs(5);
+
+    struct ServerSide {
+        stream: TcpStream,
+        reader: BufReader<TcpStream>,
+        codec: FrameCodec,
+    }
+
+    impl ServerSide {
+        fn accept(listener: &TcpListener) -> Self {
+            let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(WAIT)).unwrap();
+            let reader = BufReader::new(stream.try_clone().unwrap());
+            Self {
+                stream,
+                reader,
+                codec: FrameCodec::new(),
+            }
+        }
+
+        fn read(&mut self) -> Vec<u8> {
+            self.codec.read_frame(&mut self.reader).unwrap()
+        }
+
+        fn send<P: Packet>(&mut self, packet: &P) {
+            self.codec
+                .write_frame(&mut self.stream, &packet.encode().unwrap())
+                .unwrap();
+        }
+
+        fn finish(&mut self) {
+            let _ = self.stream.shutdown(Shutdown::Write);
+            let mut sink = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut self.reader, &mut sink);
+        }
+
+        fn login(&mut self) {
+            let handshake = Handshake::decode(&self.read()).unwrap();
+            assert_eq!(handshake.protocol_version, 47);
+            assert_eq!(handshake.next_state, NextState::Login);
+            let start = LoginStart::decode(&self.read()).unwrap();
+            assert_eq!(start.name, "Tester");
+        }
+
+        fn login_with_compression(&mut self) {
+            self.login();
+            self.send(&LoginSetCompression { threshold: 256 });
+            self.codec.set_compression(256);
+            self.send(&LoginSuccess {
+                uuid: "11111111-2222-3333-4444-555555555555".into(),
+                name: "Tester".into(),
+            });
+        }
+    }
+
+    fn listener() -> (TcpListener, u16) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        (listener, port)
+    }
+
+    fn terrain_column(seed: u16) -> Column {
+        let mut column = Column::empty();
+        for index in [0usize, 4, 15] {
+            let mut section = Section::empty();
+            for y in 0..16 {
+                for z in 0..16 {
+                    for x in 0..16 {
+                        let id = (x as u16 + y as u16 * 3 + z as u16 * 5 + seed) % 150 + 1;
+                        section.set(x, y, z, BlockState::new(id, (x % 16) as u8));
+                    }
+                }
+            }
+            column.sections[index] = Some(section);
+        }
+        column
+    }
+
+    fn expect_event(conn: &Connection) -> ServerEvent {
+        conn.recv_timeout(WAIT).unwrap()
+    }
+
+    #[test]
+    fn full_session_against_fake_server() {
+        let (listener, port) = listener();
+        let chunk_column = terrain_column(1);
+        let bulk_a = terrain_column(2);
+        let bulk_b = terrain_column(3);
+
+        let server = std::thread::spawn({
+            let chunk_column = chunk_column.clone();
+            let bulk_a = bulk_a.clone();
+            let bulk_b = bulk_b.clone();
+            move || {
+                let mut s = ServerSide::accept(&listener);
+                s.login_with_compression();
+                s.send(&cb::JoinGame {
+                    entity_id: 42,
+                    gamemode: 0,
+                    dimension: 0,
+                    difficulty: 2,
+                    max_players: 20,
+                    level_type: "default".into(),
+                    reduced_debug_info: false,
+                });
+                s.send(&cb::KeepAlive { id: 123_456 });
+                s.send(&cb::ChunkData::from_column(
+                    ColumnPos { x: 2, z: -3 },
+                    &chunk_column,
+                    true,
+                    true,
+                ));
+                s.send(
+                    &cb::MapChunkBulk::from_columns(
+                        true,
+                        &[
+                            (ColumnPos { x: -1, z: 0 }, bulk_a),
+                            (ColumnPos { x: -1, z: 1 }, bulk_b),
+                        ],
+                    )
+                    .unwrap(),
+                );
+                s.codec
+                    .write_frame(&mut s.stream, &[0x0b, 9, 9, 9])
+                    .unwrap();
+                s.send(&cb::BlockChange {
+                    position: Position {
+                        x: -17,
+                        y: 70,
+                        z: 33,
+                    },
+                    state: BlockState::new(41, 0),
+                });
+                s.send(&cb::MultiBlockChange {
+                    chunk_x: -2,
+                    chunk_z: 5,
+                    records: vec![cb::BlockRecord {
+                        x: 3,
+                        y: 12,
+                        z: 9,
+                        state: BlockState::new(7, 1),
+                    }],
+                });
+                s.send(&cb::ChunkData {
+                    x: 2,
+                    z: -3,
+                    ground_up: true,
+                    mask: 0,
+                    data: Vec::new(),
+                });
+                s.send(&cb::PlayerPositionAndLook {
+                    x: 1.5,
+                    y: 70.0,
+                    z: -8.0,
+                    yaw: 45.0,
+                    pitch: 10.0,
+                    flags: cb::REL_X | cb::REL_PITCH,
+                });
+
+                let mut received = Vec::new();
+                for _ in 0..5 {
+                    received.push(s.read());
+                }
+                s.send(&cb::Disconnect {
+                    reason: "{\"text\":\"done\"}".into(),
+                });
+                s.finish();
+                received
+            }
+        });
+
+        let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        assert_eq!(conn.username(), "Tester");
+        assert_eq!(conn.uuid(), "11111111-2222-3333-4444-555555555555");
+
+        let ServerEvent::Joined {
+            entity_id,
+            dimension,
+            max_players,
+            level_type,
+            ..
+        } = expect_event(&conn)
+        else {
+            panic!("expected Joined");
+        };
+        assert_eq!((entity_id, dimension, max_players), (42, 0, 20));
+        assert_eq!(level_type, "default");
+
+        let ServerEvent::ChunkLoaded(pos, column) = expect_event(&conn) else {
+            panic!("expected ChunkLoaded");
+        };
+        assert_eq!(pos, ColumnPos { x: 2, z: -3 });
+        for (index, x, y, z) in [(0, 0, 0, 0), (4, 15, 15, 15), (15, 7, 8, 9), (4, 0, 15, 0)] {
+            assert_eq!(
+                column.sections[index].as_ref().unwrap().get(x, y, z),
+                chunk_column.sections[index].as_ref().unwrap().get(x, y, z)
+            );
+        }
+        assert!(column.sections[1].is_none());
+
+        for (expected_pos, expected) in [
+            (ColumnPos { x: -1, z: 0 }, &bulk_a),
+            (ColumnPos { x: -1, z: 1 }, &bulk_b),
+        ] {
+            let ServerEvent::ChunkLoaded(pos, column) = expect_event(&conn) else {
+                panic!("expected bulk ChunkLoaded");
+            };
+            assert_eq!(pos, expected_pos);
+            assert_eq!(
+                column.sections[15].as_ref().unwrap().get(3, 4, 5),
+                expected.sections[15].as_ref().unwrap().get(3, 4, 5)
+            );
+        }
+
+        let ServerEvent::BlockChanged { x, y, z, state } = expect_event(&conn) else {
+            panic!("expected BlockChanged");
+        };
+        assert_eq!((x, y, z, state), (-17, 70, 33, BlockState::new(41, 0)));
+
+        let ServerEvent::BlockChanged { x, y, z, state } = expect_event(&conn) else {
+            panic!("expected multi BlockChanged");
+        };
+        assert_eq!((x, y, z, state), (-29, 12, 89, BlockState::new(7, 1)));
+
+        let ServerEvent::ChunkUnloaded(pos) = expect_event(&conn) else {
+            panic!("expected ChunkUnloaded");
+        };
+        assert_eq!(pos, ColumnPos { x: 2, z: -3 });
+
+        let ServerEvent::PositionAndLook {
+            x,
+            y,
+            z,
+            yaw,
+            pitch,
+            flags,
+        } = expect_event(&conn)
+        else {
+            panic!("expected PositionAndLook");
+        };
+        assert_eq!((x, y, z, yaw, pitch), (1.5, 70.0, -8.0, 45.0, 10.0));
+        assert_eq!(flags, 0x11);
+        assert_eq!(conn.skipped_packets(), 1);
+
+        conn.send(ClientPacket::Chat(serverbound::Chat {
+            message: "hello".into(),
+        }))
+        .unwrap();
+
+        let ServerEvent::Disconnected(reason) = expect_event(&conn) else {
+            panic!("expected Disconnected");
+        };
+        assert_eq!(reason, "{\"text\":\"done\"}");
+
+        let received = server.join().unwrap();
+        let brand = serverbound::PluginMessage::decode(&received[0]).unwrap();
+        assert_eq!(brand.channel, "MC|Brand");
+        assert_eq!(read_string(&mut &brand.data[..], 255).unwrap(), "mako");
+        let settings = ClientSettings::decode(&received[1]).unwrap();
+        assert_eq!(
+            settings,
+            ClientSettings {
+                locale: "en_US".into(),
+                view_distance: 8,
+                chat_mode: 0,
+                chat_colors: true,
+                skin_parts: 0x7f,
+            }
+        );
+        assert_eq!(
+            serverbound::KeepAlive::decode(&received[2]).unwrap().id,
+            123_456
+        );
+        let reply = PlayerPositionAndLook::decode(&received[3]).unwrap();
+        assert_eq!(
+            (reply.x, reply.y, reply.z, reply.yaw, reply.pitch),
+            (1.5, 70.0, -8.0, 45.0, 10.0)
+        );
+        assert!(!reply.on_ground);
+        assert_eq!(
+            serverbound::Chat::decode(&received[4]).unwrap().message,
+            "hello"
+        );
+    }
+
+    #[test]
+    fn relative_position_uses_tracked_pose() {
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login_with_compression();
+            s.send(&cb::JoinGame {
+                entity_id: 1,
+                gamemode: 1,
+                dimension: -1,
+                difficulty: 0,
+                max_players: 10,
+                level_type: "default".into(),
+                reduced_debug_info: false,
+            });
+            s.read();
+            s.read();
+            let moved = serverbound::PlayerPosition::decode(&s.read()).unwrap();
+            assert_eq!((moved.x, moved.y, moved.z), (100.0, 64.0, 50.0));
+            s.send(&cb::PlayerPositionAndLook {
+                x: 0.5,
+                y: 1.0,
+                z: -0.5,
+                yaw: 0.0,
+                pitch: 0.0,
+                flags: cb::REL_X | cb::REL_Y | cb::REL_Z,
+            });
+            let reply = PlayerPositionAndLook::decode(&s.read()).unwrap();
+            s.send(&cb::Disconnect { reason: "x".into() });
+            s.finish();
+            reply
+        });
+
+        let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        assert!(matches!(expect_event(&conn), ServerEvent::Joined { .. }));
+        conn.send(ClientPacket::Position(serverbound::PlayerPosition {
+            x: 100.0,
+            y: 64.0,
+            z: 50.0,
+            on_ground: true,
+        }))
+        .unwrap();
+        let ServerEvent::PositionAndLook { x, y, z, .. } = expect_event(&conn) else {
+            panic!("expected PositionAndLook");
+        };
+        assert_eq!((x, y, z), (100.5, 65.0, 49.5));
+        let reply = server.join().unwrap();
+        assert_eq!((reply.x, reply.y, reply.z), (100.5, 65.0, 49.5));
+    }
+
+    #[test]
+    fn nether_chunk_has_no_sky_light() {
+        let (listener, port) = listener();
+        let column = terrain_column(9);
+        let server = std::thread::spawn({
+            let column = column.clone();
+            move || {
+                let mut s = ServerSide::accept(&listener);
+                s.login_with_compression();
+                s.send(&cb::JoinGame {
+                    entity_id: 1,
+                    gamemode: 0,
+                    dimension: -1,
+                    difficulty: 0,
+                    max_players: 10,
+                    level_type: "default".into(),
+                    reduced_debug_info: false,
+                });
+                s.send(&cb::ChunkData::from_column(
+                    ColumnPos { x: 0, z: 0 },
+                    &column,
+                    true,
+                    false,
+                ));
+                s.send(&cb::ChunkData::from_column(
+                    ColumnPos { x: 1, z: 0 },
+                    &column,
+                    true,
+                    true,
+                ));
+                s.finish();
+            }
+        });
+
+        let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        assert!(matches!(expect_event(&conn), ServerEvent::Joined { .. }));
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::ChunkLoaded(ColumnPos { x: 0, z: 0 }, _)
+        ));
+        let ServerEvent::Disconnected(reason) = expect_event(&conn) else {
+            panic!("sky light data in the nether must be rejected");
+        };
+        assert!(reason.contains("trailing"));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn respawn_switches_chunk_format() {
+        let (listener, port) = listener();
+        let column = terrain_column(4);
+        let server = std::thread::spawn({
+            let column = column.clone();
+            move || {
+                let mut s = ServerSide::accept(&listener);
+                s.login_with_compression();
+                s.send(&cb::JoinGame {
+                    entity_id: 1,
+                    gamemode: 0,
+                    dimension: -1,
+                    difficulty: 0,
+                    max_players: 10,
+                    level_type: "default".into(),
+                    reduced_debug_info: false,
+                });
+                s.send(&cb::Respawn {
+                    dimension: 0,
+                    difficulty: 0,
+                    gamemode: 0,
+                    level_type: "default".into(),
+                });
+                s.send(&cb::ChunkData::from_column(
+                    ColumnPos { x: 2, z: 0 },
+                    &column,
+                    true,
+                    true,
+                ));
+                s.send(&cb::ChunkData::from_column(
+                    ColumnPos { x: 3, z: 0 },
+                    &column,
+                    false,
+                    true,
+                ));
+                s.send(&cb::Disconnect { reason: "x".into() });
+                s.finish();
+            }
+        });
+
+        let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        assert!(matches!(expect_event(&conn), ServerEvent::Joined { .. }));
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::Respawn { dimension: 0, .. }
+        ));
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::ChunkLoaded(ColumnPos { x: 2, z: 0 }, _)
+        ));
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::ChunkUpdated(ColumnPos { x: 3, z: 0 }, _)
+        ));
+        assert!(matches!(expect_event(&conn), ServerEvent::Disconnected(_)));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn encryption_request_is_an_error() {
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login();
+            s.send(&EncryptionRequest {
+                server_id: String::new(),
+                public_key: vec![1, 2, 3],
+                verify_token: vec![4, 5, 6, 7],
+            });
+            s.finish();
+        });
+        let err = connect_offline("127.0.0.1", port, "Tester").err().unwrap();
+        assert!(matches!(err, Error::EncryptionRequired));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn login_disconnect_is_an_error() {
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login();
+            s.send(&LoginDisconnect {
+                reason: "{\"text\":\"banned\"}".into(),
+            });
+            s.finish();
+        });
+        let err = connect_offline("127.0.0.1", port, "Tester").err().unwrap();
+        assert!(matches!(err, Error::LoginDisconnected(ref r) if r.contains("banned")));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn malformed_chunk_ends_the_session_without_panic() {
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login_with_compression();
+            s.send(&cb::JoinGame {
+                entity_id: 1,
+                gamemode: 0,
+                dimension: 0,
+                difficulty: 0,
+                max_players: 10,
+                level_type: "default".into(),
+                reduced_debug_info: false,
+            });
+            s.send(&cb::ChunkData {
+                x: 0,
+                z: 0,
+                ground_up: true,
+                mask: 0xffff,
+                data: vec![0; 100],
+            });
+            s.finish();
+        });
+        let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        assert!(matches!(expect_event(&conn), ServerEvent::Joined { .. }));
+        assert!(matches!(expect_event(&conn), ServerEvent::Disconnected(_)));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn close_stops_the_threads() {
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login_with_compression();
+            s.send(&cb::JoinGame {
+                entity_id: 1,
+                gamemode: 0,
+                dimension: 0,
+                difficulty: 0,
+                max_players: 10,
+                level_type: "default".into(),
+                reduced_debug_info: false,
+            });
+            let mut sink = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut s.reader, &mut sink);
+        });
+        let mut conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        assert!(matches!(expect_event(&conn), ServerEvent::Joined { .. }));
+        conn.close();
+        assert!(
+            conn.send(ClientPacket::Animation(serverbound::Animation))
+                .is_err()
+        );
+        assert!(matches!(
+            conn.try_recv(),
+            Err(TryRecvError::Disconnected | TryRecvError::Empty)
+        ));
+        server.join().unwrap();
+    }
+}

@@ -1,0 +1,282 @@
+use std::io::Read;
+
+use crate::codec::{
+    read_bool, read_f32, read_f64, read_i8, read_i16, read_remaining, read_string, read_u8,
+    read_var_int, write_bool, write_f32, write_f64, write_i8, write_i16, write_string, write_u8,
+    write_var_int,
+};
+use crate::error::{Error, Result};
+use crate::packet::Packet;
+
+pub const MAX_CHAT_CHARS: usize = 100;
+pub const MAX_PLUGIN_DATA: usize = 32767;
+const MAX_CHANNEL_CHARS: usize = 20;
+const MAX_LOCALE_CHARS: usize = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeepAlive {
+    pub id: i32,
+}
+
+impl Packet for KeepAlive {
+    const ID: i32 = 0x00;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_var_int(out, self.id);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            id: read_var_int(r)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chat {
+    pub message: String,
+}
+
+impl Packet for Chat {
+    const ID: i32 = 0x01;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_string(out, &self.message, MAX_CHAT_CHARS)
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            message: read_string(r, MAX_CHAT_CHARS)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Player {
+    pub on_ground: bool,
+}
+
+impl Packet for Player {
+    const ID: i32 = 0x03;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_bool(out, self.on_ground);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            on_ground: read_bool(r)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlayerPosition {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub on_ground: bool,
+}
+
+impl Packet for PlayerPosition {
+    const ID: i32 = 0x04;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_f64(out, self.x);
+        write_f64(out, self.y);
+        write_f64(out, self.z);
+        write_bool(out, self.on_ground);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            x: read_f64(r)?,
+            y: read_f64(r)?,
+            z: read_f64(r)?,
+            on_ground: read_bool(r)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlayerLook {
+    pub yaw: f32,
+    pub pitch: f32,
+    pub on_ground: bool,
+}
+
+impl Packet for PlayerLook {
+    const ID: i32 = 0x05;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_f32(out, self.yaw);
+        write_f32(out, self.pitch);
+        write_bool(out, self.on_ground);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            yaw: read_f32(r)?,
+            pitch: read_f32(r)?,
+            on_ground: read_bool(r)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlayerPositionAndLook {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub on_ground: bool,
+}
+
+impl Packet for PlayerPositionAndLook {
+    const ID: i32 = 0x06;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_f64(out, self.x);
+        write_f64(out, self.y);
+        write_f64(out, self.z);
+        write_f32(out, self.yaw);
+        write_f32(out, self.pitch);
+        write_bool(out, self.on_ground);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            x: read_f64(r)?,
+            y: read_f64(r)?,
+            z: read_f64(r)?,
+            yaw: read_f32(r)?,
+            pitch: read_f32(r)?,
+            on_ground: read_bool(r)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldItemChange {
+    pub slot: i16,
+}
+
+impl Packet for HeldItemChange {
+    const ID: i32 = 0x09;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_i16(out, self.slot);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self { slot: read_i16(r)? })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Animation;
+
+impl Packet for Animation {
+    const ID: i32 = 0x0a;
+
+    fn encode_body(&self, _out: &mut Vec<u8>) -> Result<()> {
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(_r: &mut R) -> Result<Self> {
+        Ok(Self)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientSettings {
+    pub locale: String,
+    pub view_distance: i8,
+    pub chat_mode: i8,
+    pub chat_colors: bool,
+    pub skin_parts: u8,
+}
+
+impl Packet for ClientSettings {
+    const ID: i32 = 0x15;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_string(out, &self.locale, MAX_LOCALE_CHARS)?;
+        write_i8(out, self.view_distance);
+        write_i8(out, self.chat_mode);
+        write_bool(out, self.chat_colors);
+        write_u8(out, self.skin_parts);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            locale: read_string(r, MAX_LOCALE_CHARS)?,
+            view_distance: read_i8(r)?,
+            chat_mode: read_i8(r)?,
+            chat_colors: read_bool(r)?,
+            skin_parts: read_u8(r)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClientStatus {
+    pub action: i32,
+}
+
+impl ClientStatus {
+    pub const PERFORM_RESPAWN: i32 = 0;
+    pub const REQUEST_STATS: i32 = 1;
+}
+
+impl Packet for ClientStatus {
+    const ID: i32 = 0x16;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_var_int(out, self.action);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            action: read_var_int(r)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginMessage {
+    pub channel: String,
+    pub data: Vec<u8>,
+}
+
+impl Packet for PluginMessage {
+    const ID: i32 = 0x17;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_string(out, &self.channel, MAX_CHANNEL_CHARS)?;
+        if self.data.len() > MAX_PLUGIN_DATA {
+            return Err(Error::ArrayTooLong {
+                len: self.data.len(),
+                max: MAX_PLUGIN_DATA,
+            });
+        }
+        out.extend_from_slice(&self.data);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            channel: read_string(r, MAX_CHANNEL_CHARS)?,
+            data: read_remaining(r, MAX_PLUGIN_DATA)?,
+        })
+    }
+}

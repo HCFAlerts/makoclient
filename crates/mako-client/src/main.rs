@@ -1,8 +1,12 @@
 mod app;
+mod demo;
+mod headless;
 mod input;
+mod net;
 
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
 use app::{App, Options};
+use net::Target;
 use winit::event_loop::{ControlFlow, EventLoop};
 
 #[global_allocator]
@@ -16,10 +20,34 @@ fn main() -> Result<()> {
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);
+    let value = |flag: &str| {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|i| args.get(i + 1))
+            .map(String::as_str)
+    };
+    let name = value("--name").unwrap_or("MakoDev");
+    let connect = value("--connect")
+        .map(|address| Target::parse(address, name))
+        .transpose()?;
+
+    if has("--headless") {
+        let Some(target) = &connect else {
+            bail!("--headless needs --connect <host[:port]>");
+        };
+        let seconds = value("--seconds")
+            .map(str::parse)
+            .transpose()
+            .context("invalid --seconds")?
+            .unwrap_or(15);
+        return headless::run(target, seconds);
+    }
+
     let options = Options {
         smoke: has("--smoke"),
         checker: has("--checker"),
         vsync: !has("--no-vsync"),
+        connect,
     };
 
     let event_loop = EventLoop::new()?;

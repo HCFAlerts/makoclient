@@ -98,7 +98,11 @@ pub fn strip_formatting(text: &str) -> String {
     out
 }
 
-fn send<P: Packet>(stream: &mut TcpStream, codec: &FrameCodec, packet: &P) -> Result<()> {
+pub(crate) fn send<P: Packet>(
+    stream: &mut TcpStream,
+    codec: &FrameCodec,
+    packet: &P,
+) -> Result<()> {
     let payload = packet.encode()?;
     let mut out = Vec::with_capacity(payload.len() + 5);
     codec.encode(&payload, &mut out)?;
@@ -106,7 +110,7 @@ fn send<P: Packet>(stream: &mut TcpStream, codec: &FrameCodec, packet: &P) -> Re
     Ok(())
 }
 
-fn connect(host: &str, port: u16, timeout: Duration) -> Result<TcpStream> {
+pub(crate) fn connect(host: &str, port: u16, timeout: Duration) -> Result<TcpStream> {
     let addrs = (host, port)
         .to_socket_addrs()
         .map_err(|_| Error::Connect(format!("{host}:{port}")))?;

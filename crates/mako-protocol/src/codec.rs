@@ -103,6 +103,18 @@ pub fn read_byte_array<R: Read>(r: &mut R, max_len: usize) -> Result<Vec<u8>> {
     read_exact_vec(r, len)
 }
 
+pub fn read_remaining<R: Read>(r: &mut R, max_len: usize) -> Result<Vec<u8>> {
+    let mut buf = Vec::new();
+    r.take(max_len as u64 + 1).read_to_end(&mut buf)?;
+    if buf.len() > max_len {
+        return Err(Error::ArrayTooLong {
+            len: buf.len(),
+            max: max_len,
+        });
+    }
+    Ok(buf)
+}
+
 pub fn read_string<R: Read>(r: &mut R, max_chars: usize) -> Result<String> {
     let len = read_length(r)?;
     let max_bytes = max_chars.saturating_mul(3);

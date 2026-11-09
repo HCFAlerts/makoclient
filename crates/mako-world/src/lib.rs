@@ -1,0 +1,214 @@
+use rustc_hash::FxHashMap;
+
+pub mod blocks;
+
+pub const SECTION_SIZE: usize = 16;
+pub const SECTION_VOLUME: usize = SECTION_SIZE * SECTION_SIZE * SECTION_SIZE;
+pub const SECTIONS_PER_COLUMN: usize = 16;
+pub const WORLD_HEIGHT: i32 = (SECTION_SIZE * SECTIONS_PER_COLUMN) as i32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct BlockState(pub u16);
+
+impl BlockState {
+    pub const AIR: Self = Self(0);
+
+    pub const fn new(id: u16, meta: u8) -> Self {
+        Self((id << 4) | (meta as u16 & 0xF))
+    }
+
+    pub const fn id(self) -> u16 {
+        self.0 >> 4
+    }
+
+    pub const fn meta(self) -> u8 {
+        (self.0 & 0xF) as u8
+    }
+
+    pub const fn is_air(self) -> bool {
+        self.id() == 0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ColumnPos {
+    pub x: i32,
+    pub z: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SectionPos {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+}
+
+#[derive(Debug, Clone)]
+pub struct Section {
+    blocks: Box<[BlockState; SECTION_VOLUME]>,
+    non_air: u16,
+}
+
+impl Section {
+    pub fn empty() -> Self {
+        Self {
+            blocks: Box::new([BlockState::AIR; SECTION_VOLUME]),
+            non_air: 0,
+        }
+    }
+
+    pub fn from_states(blocks: Box<[BlockState; SECTION_VOLUME]>) -> Self {
+        let non_air = blocks.iter().filter(|b| !b.is_air()).count() as u16;
+        Self { blocks, non_air }
+    }
+
+    pub const fn index(x: usize, y: usize, z: usize) -> usize {
+        (y << 8) | (z << 4) | x
+    }
+
+    pub fn get(&self, x: usize, y: usize, z: usize) -> BlockState {
+        self.blocks[Self::index(x, y, z)]
+    }
+
+    pub fn set(&mut self, x: usize, y: usize, z: usize, state: BlockState) {
+        let slot = &mut self.blocks[Self::index(x, y, z)];
+        match (slot.is_air(), state.is_air()) {
+            (true, false) => self.non_air += 1,
+            (false, true) => self.non_air -= 1,
+            _ => {}
+        }
+        *slot = state;
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.non_air == 0
+    }
+
+    pub fn blocks(&self) -> &[BlockState; SECTION_VOLUME] {
+        &self.blocks
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Column {
+    pub sections: [Option<Section>; SECTIONS_PER_COLUMN],
+    pub biomes: Option<Box<[u8; 256]>>,
+}
+
+impl Column {
+    pub fn empty() -> Self {
+        Self {
+            sections: std::array::from_fn(|_| None),
+            biomes: None,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct World {
+    columns: FxHashMap<ColumnPos, Column>,
+}
+
+impl World {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn insert_column(&mut self, pos: ColumnPos, column: Column) {
+        self.columns.insert(pos, column);
+    }
+
+    pub fn remove_column(&mut self, pos: ColumnPos) -> Option<Column> {
+        self.columns.remove(&pos)
+    }
+
+    pub fn column(&self, pos: ColumnPos) -> Option<&Column> {
+        self.columns.get(&pos)
+    }
+
+    pub fn columns(&self) -> impl Iterator<Item = (&ColumnPos, &Column)> {
+        self.columns.iter()
+    }
+
+    pub fn section(&self, pos: SectionPos) -> Option<&Section> {
+        if !(0..SECTIONS_PER_COLUMN as i32).contains(&pos.y) {
+            return None;
+        }
+        self.columns
+            .get(&ColumnPos { x: pos.x, z: pos.z })?
+            .sections[pos.y as usize]
+            .as_ref()
+    }
+
+    pub fn block(&self, x: i32, y: i32, z: i32) -> BlockState {
+        if !(0..WORLD_HEIGHT).contains(&y) {
+            return BlockState::AIR;
+        }
+        let pos = SectionPos {
+            x: x >> 4,
+            y: y >> 4,
+            z: z >> 4,
+        };
+        self.section(pos).map_or(BlockState::AIR, |s| {
+            s.get((x & 15) as usize, (y & 15) as usize, (z & 15) as usize)
+        })
+    }
+
+    pub fn set_block(&mut self, x: i32, y: i32, z: i32, state: BlockState) -> Option<SectionPos> {
+        if !(0..WORLD_HEIGHT).contains(&y) {
+            return None;
+        }
+        let column = self.columns.get_mut(&ColumnPos {
+            x: x >> 4,
+            z: z >> 4,
+        })?;
+        let section = column.sections[(y >> 4) as usize].get_or_insert_with(Section::empty);
+        section.set(
+            (x & 15) as usize,
+            (y & 15) as usize,
+            (z & 15) as usize,
+            state,
+        );
+        Some(SectionPos {
+            x: x >> 4,
+            y: y >> 4,
+            z: z >> 4,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn block_state_packs_id_and_meta() {
+        let s = BlockState::new(35, 14);
+        assert_eq!((s.id(), s.meta()), (35, 14));
+        assert!(!s.is_air());
+        assert!(BlockState::AIR.is_air());
+    }
+
+    #[test]
+    fn set_and_get_block_across_sections() {
+        let mut world = World::new();
+        world.insert_column(ColumnPos { x: -1, z: 2 }, Column::empty());
+        let stone = BlockState::new(1, 0);
+        let dirty = world.set_block(-5, 70, 40, stone);
+        assert_eq!(dirty, Some(SectionPos { x: -1, y: 4, z: 2 }));
+        assert_eq!(world.block(-5, 70, 40), stone);
+        assert_eq!(world.block(-5, 71, 40), BlockState::AIR);
+        assert_eq!(world.block(0, 70, 0), BlockState::AIR);
+        assert_eq!(world.set_block(0, 300, 0, stone), None);
+    }
+
+    #[test]
+    fn section_tracks_non_air_count() {
+        let mut s = Section::empty();
+        assert!(s.is_empty());
+        s.set(1, 2, 3, BlockState::new(1, 0));
+        assert!(!s.is_empty());
+        s.set(1, 2, 3, BlockState::AIR);
+        assert!(s.is_empty());
+    }
+}

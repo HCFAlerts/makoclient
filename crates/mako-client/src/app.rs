@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use glam::Vec3;
 use mako_assets::{BlockAtlas, MinecraftDir};
-use mako_render::{Camera, Renderer, build_mesh, checker_atlas, demo_world};
+use mako_render::{Camera, Renderer, checker_atlas, mesh_sections};
+use mako_world::{SectionPos, World};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
@@ -12,18 +13,21 @@ use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
+use crate::demo::demo_world;
 use crate::input::Input;
+use crate::net::{NetSession, Target};
 
 const TITLE: &str = "Mako Client";
 const SMOKE_FRAMES: u32 = 120;
 const FLY_SPEED: f32 = 8.0;
 const FAST_MULTIPLIER: f32 = 3.0;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Options {
     pub smoke: bool,
     pub checker: bool,
     pub vsync: bool,
+    pub connect: Option<Target>,
 }
 
 struct Gfx {
@@ -34,6 +38,8 @@ struct Gfx {
 pub struct App {
     options: Options,
     gfx: Option<Gfx>,
+    world: World,
+    net: Option<NetSession>,
     camera: Camera,
     input: Input,
     grabbed: bool,
@@ -45,9 +51,7 @@ pub struct App {
 }
 
 fn load_real_atlas() -> Result<BlockAtlas> {
-    let atlas = MinecraftDir::locate()?.version("1.8.9")?.block_atlas()?;
-    build_mesh(&demo_world(), &atlas.tiles)?;
-    Ok(atlas)
+    Ok(MinecraftDir::locate()?.version("1.8.9")?.block_atlas()?)
 }
 
 fn load_atlas(checker: bool) -> BlockAtlas {
@@ -69,7 +73,13 @@ impl App {
         Self {
             options,
             gfx: None,
-            camera: Camera::new(Vec3::new(4.5, 3.6, 13.0), 0.0, -0.2),
+            world: World::new(),
+            net: None,
+            camera: Camera::new(
+                Vec3::new(-6.0, 66.0, 8.0),
+                -std::f32::consts::FRAC_PI_2,
+                -0.25,
+            ),
             input: Input::default(),
             grabbed: false,
             last_frame: now,
@@ -93,13 +103,14 @@ impl App {
         Ok(())
     }
 
-    fn create_gfx(&self, event_loop: &ActiveEventLoop) -> Result<Gfx> {
+    fn create_gfx(&mut self, event_loop: &ActiveEventLoop) -> Result<Gfx> {
         let atlas = load_atlas(self.options.checker);
         let window = Arc::new(
             event_loop
                 .create_window(
                     Window::default_attributes()
                         .with_title(TITLE)
+                        .with_visible(!self.options.smoke)
                         .with_inner_size(PhysicalSize::new(1280, 720)),
                 )
                 .context("cannot create window")?,
@@ -111,14 +122,55 @@ impl App {
             .create_surface(window.clone())
             .context("cannot create surface")?;
         let size = window.inner_size();
-        let renderer = pollster::block_on(Renderer::new(
+        let mut renderer = pollster::block_on(Renderer::new(
             &instance,
             surface,
             (size.width, size.height),
             &atlas,
             self.options.vsync,
         ))?;
+        if let Some(target) = &self.options.connect {
+            self.net = Some(NetSession::connect(target)?);
+            return Ok(Gfx { window, renderer });
+        }
+        self.world = demo_world();
+        let world = &self.world;
+        let positions: Vec<SectionPos> = world
+            .columns()
+            .flat_map(|(pos, column)| {
+                column
+                    .sections
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, section)| section.is_some())
+                    .map(|(y, _)| SectionPos {
+                        x: pos.x,
+                        y: y as i32,
+                        z: pos.z,
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        for (pos, mesh) in mesh_sections(world, &positions) {
+            renderer.world_mut().update_section(pos, mesh);
+        }
         Ok(Gfx { window, renderer })
+    }
+
+    fn update_network(&mut self) -> Result<()> {
+        let Some(net) = &mut self.net else {
+            return Ok(());
+        };
+        let changes = net.poll(&mut self.world, &mut self.camera)?;
+        if !changes.dirty.is_empty()
+            && let Some(gfx) = &mut self.gfx
+        {
+            profiling::scope!("remesh");
+            for (pos, mesh) in mesh_sections(&self.world, &changes.dirty) {
+                gfx.renderer.world_mut().update_section(pos, mesh);
+            }
+        }
+        net.send_movement(&self.camera)
     }
 
     fn set_grab(&mut self, grab: bool) {
@@ -158,6 +210,12 @@ impl App {
             FLY_SPEED
         };
         self.camera.translate(self.input.movement(), dt, speed);
+
+        if let Err(error) = self.update_network() {
+            self.error = Some(error);
+            event_loop.exit();
+            return;
+        }
 
         let Some(gfx) = &mut self.gfx else { return };
         if !gfx.renderer.render(&self.camera) {
@@ -234,8 +292,10 @@ impl ApplicationHandler for App {
         }
     }
 
-    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
-        if let Some(gfx) = &self.gfx {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.options.smoke {
+            self.redraw(event_loop);
+        } else if let Some(gfx) = &self.gfx {
             gfx.window.request_redraw();
         }
     }

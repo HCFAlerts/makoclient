@@ -2,7 +2,19 @@
 
 PvP client for Minecraft: Java Edition. Written in Rust. Closed source.
 
-Status: planning. No game code yet.
+
+
+Status: engine base. Renders 1.8.9 chunks with the player's own textures and joins offline-mode 1.8.9 servers.
+
+```
+cargo run -p mako-client                                   # demo world
+cargo run -p mako-client -- --connect localhost:25565 --name Steve
+cargo run -p mako-client -- --connect localhost --headless --seconds 20
+cargo run -p mako-protocol --example ping -- mc.hypixel.net
+cargo bench -p mako-render                                 # mesher speed
+```
+
+Flags: `--smoke` (hidden window, 120 frames), `--checker` (no Minecraft textures), `--no-vsync`.
 
 - Plan and docs: [docs/](docs/README.md)
 - Website: [web/](web/)

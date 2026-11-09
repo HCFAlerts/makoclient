@@ -12,8 +12,17 @@ glam.workspace = true
 log.workspace = true
 mako-assets.workspace = true
 profiling.workspace = true
+rayon.workspace = true
+mako-world.workspace = true
 thiserror.workspace = true
 wgpu.workspace = true
+
+[dev-dependencies]
+divan.workspace = true
+
+[[bench]]
+name = "mesher"
+harness = false
 
 [lints]
 workspace = true

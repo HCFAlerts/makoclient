@@ -1,0 +1,544 @@
+use std::collections::HashMap;
+
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Vec3};
+use mako_assets::BlockAtlas;
+use mako_world::SectionPos;
+use mako_world::blocks::{render_tables, tint};
+use wgpu::util::DeviceExt;
+
+use crate::arena::FreeList;
+use crate::frustum::Frustum;
+use crate::mesher::SectionMesh;
+use crate::vertex::PackedVertex;
+
+pub const MAX_TILES: usize = 1024;
+pub const MAX_SECTION_SLOTS: usize = 1 << 16;
+pub const PAGE_VERTICES: u32 = 1 << 22;
+pub const MAX_QUADS_PER_SECTION: u32 = 4096 * 6;
+const VERTEX_SIZE: u64 = std::mem::size_of::<PackedVertex>() as u64;
+const SECTION_EXTENT: f32 = 16.0;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct FrameUniform {
+    view_proj: [[f32; 4]; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct StaticsUniform {
+    tints: [[f32; 4]; tint::COUNT],
+    tiles: [[f32; 4]; MAX_TILES],
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WorldStats {
+    pub sections: u32,
+    pub resident_vertices: u64,
+    pub pages: u32,
+    pub gpu_bytes: u64,
+    pub visible_sections: u32,
+    pub culled_sections: u32,
+    pub draw_calls: u32,
+    pub drawn_quads: u64,
+}
+
+struct Page {
+    buffer: wgpu::Buffer,
+    free: FreeList,
+}
+
+#[derive(Clone, Copy)]
+struct GpuSection {
+    pos: SectionPos,
+    min: Vec3,
+    page: u32,
+    offset: u32,
+    len: u32,
+    counts: [u32; 3],
+}
+
+#[derive(Clone, Copy)]
+struct Visible {
+    dist: f32,
+    slot: u32,
+}
+
+pub struct WorldRenderer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    pipelines: [wgpu::RenderPipeline; 3],
+    bind_group: wgpu::BindGroup,
+    frame_buffer: wgpu::Buffer,
+    origin_buffer: wgpu::Buffer,
+    index_buffer: wgpu::Buffer,
+    pages: Vec<Page>,
+    slots: Vec<Option<GpuSection>>,
+    free_slots: Vec<u32>,
+    lookup: HashMap<SectionPos, u32>,
+    visible: Vec<Visible>,
+    stats: WorldStats,
+}
+
+fn tile_table(atlas: &BlockAtlas) -> [[f32; 4]; MAX_TILES] {
+    let tables = render_tables();
+    let rect = |name: &str| atlas.tiles.get(name).map(|r| [r.u0, r.v0, r.u1, r.v1]);
+    let fallback = rect("stone")
+        .or_else(|| {
+            atlas
+                .tiles
+                .values()
+                .next()
+                .map(|r| [r.u0, r.v0, r.u1, r.v1])
+        })
+        .unwrap_or([0.0, 0.0, 1.0, 1.0]);
+    let mut out = [fallback; MAX_TILES];
+    let mut missing = Vec::new();
+    for (i, name) in tables.texture_names().iter().enumerate().skip(1) {
+        match rect(name) {
+            Some(r) => out[i] = r,
+            None => missing.push(name.as_str()),
+        }
+    }
+    if !missing.is_empty() {
+        log::warn!(
+            "atlas is missing {} block textures, using fallback: {}",
+            missing.len(),
+            missing.join(", ")
+        );
+    }
+    out
+}
+
+fn tint_table() -> [[f32; 4]; tint::COUNT] {
+    let mut out = [[1.0; 4]; tint::COUNT];
+    for (i, c) in tint::COLORS.iter().enumerate() {
+        out[i] = [
+            f32::from(c[0]) / 255.0,
+            f32::from(c[1]) / 255.0,
+            f32::from(c[2]) / 255.0,
+            1.0,
+        ];
+    }
+    out
+}
+
+fn index_data() -> Vec<u32> {
+    let mut out = Vec::with_capacity(MAX_QUADS_PER_SECTION as usize * 6);
+    for q in 0..MAX_QUADS_PER_SECTION {
+        let b = q * 4;
+        out.extend_from_slice(&[b, b + 1, b + 2, b, b + 2, b + 3]);
+    }
+    out
+}
+
+impl WorldRenderer {
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        atlas: &BlockAtlas,
+        color_format: wgpu::TextureFormat,
+        depth_format: wgpu::TextureFormat,
+    ) -> Self {
+        let image = &atlas.image;
+        let extent = wgpu::Extent3d {
+            width: image.width,
+            height: image.height,
+            depth_or_array_layers: 1,
+        };
+        let atlas_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("block atlas"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            atlas_texture.as_image_copy(),
+            &image.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(image.width * 4),
+                rows_per_image: Some(image.height),
+            },
+            extent,
+        );
+        let atlas_view = atlas_texture.create_view(&Default::default());
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("nearest"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+
+        let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("frame"),
+            size: std::mem::size_of::<FrameUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let statics = StaticsUniform {
+            tints: tint_table(),
+            tiles: tile_table(atlas),
+        };
+        let statics_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("statics"),
+            contents: bytemuck::bytes_of(&statics),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let origin_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("section origins"),
+            size: (MAX_SECTION_SLOTS * 16) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("quad indices"),
+            contents: bytemuck::cast_slice(&index_data()),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+
+        let uniform_entry = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("world"),
+            entries: &[
+                uniform_entry(0),
+                uniform_entry(1),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("world"),
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: frame_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: statics_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&atlas_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: origin_buffer.as_entire_binding(),
+                },
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("world"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
+        let make = |label, fragment, cull, blend, depth_write| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: VERTEX_SIZE,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Uint32x2],
+                    })],
+                },
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: cull,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: depth_format,
+                    depth_write_enabled: Some(depth_write),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fragment),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: color_format,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let back = Some(wgpu::Face::Back);
+        let pipelines = [
+            make("opaque", "fs_opaque", back, None, true),
+            make("cutout", "fs_cutout", None, None, true),
+            make(
+                "translucent",
+                "fs_translucent",
+                back,
+                Some(wgpu::BlendState::ALPHA_BLENDING),
+                false,
+            ),
+        ];
+
+        Self {
+            device: device.clone(),
+            queue: queue.clone(),
+            pipelines,
+            bind_group,
+            frame_buffer,
+            origin_buffer,
+            index_buffer,
+            pages: Vec::new(),
+            slots: Vec::new(),
+            free_slots: Vec::new(),
+            lookup: HashMap::new(),
+            visible: Vec::new(),
+            stats: WorldStats::default(),
+        }
+    }
+
+    pub fn stats(&self) -> WorldStats {
+        self.stats
+    }
+
+    pub fn update_section(&mut self, pos: SectionPos, mesh: SectionMesh) {
+        profiling::scope!("update_section");
+        if mesh.is_empty() || mesh.quad_count() > MAX_QUADS_PER_SECTION as usize {
+            self.remove_section(pos);
+            return;
+        }
+        let len = mesh.vertices.len() as u32;
+        let slot = match self.lookup.get(&pos).copied() {
+            Some(slot) => {
+                self.release_allocation(slot);
+                slot
+            }
+            None => {
+                let slot = match self.free_slots.pop() {
+                    Some(slot) => slot,
+                    None if self.slots.len() < MAX_SECTION_SLOTS => {
+                        self.slots.push(None);
+                        (self.slots.len() - 1) as u32
+                    }
+                    None => {
+                        log::warn!("out of section slots, dropping {pos:?}");
+                        return;
+                    }
+                };
+                self.lookup.insert(pos, slot);
+                slot
+            }
+        };
+        let Some((page, offset)) = self.allocate(len) else {
+            log::warn!("cannot allocate {len} vertices for {pos:?}");
+            self.remove_section(pos);
+            return;
+        };
+        self.queue.write_buffer(
+            &self.pages[page].buffer,
+            u64::from(offset) * VERTEX_SIZE,
+            bytemuck::cast_slice(&mesh.vertices),
+        );
+        let min = Vec3::new(
+            (pos.x * 16) as f32,
+            (pos.y * 16) as f32,
+            (pos.z * 16) as f32,
+        );
+        self.queue.write_buffer(
+            &self.origin_buffer,
+            u64::from(slot) * 16,
+            bytemuck::bytes_of(&[min.x, min.y, min.z, 0.0f32]),
+        );
+        self.slots[slot as usize] = Some(GpuSection {
+            pos,
+            min,
+            page: page as u32,
+            offset,
+            len,
+            counts: mesh.counts,
+        });
+    }
+
+    pub fn remove_section(&mut self, pos: SectionPos) {
+        let Some(slot) = self.lookup.remove(&pos) else {
+            return;
+        };
+        self.release_allocation(slot);
+        self.slots[slot as usize] = None;
+        self.free_slots.push(slot);
+    }
+
+    fn release_allocation(&mut self, slot: u32) {
+        if let Some(s) = self.slots[slot as usize].take() {
+            self.pages[s.page as usize].free.free(s.offset, s.len);
+        }
+    }
+
+    fn allocate(&mut self, len: u32) -> Option<(usize, u32)> {
+        for (i, page) in self.pages.iter_mut().enumerate() {
+            if let Some(offset) = page.free.alloc(len) {
+                return Some((i, offset));
+            }
+        }
+        if len > PAGE_VERTICES {
+            return None;
+        }
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("section vertices"),
+            size: u64::from(PAGE_VERTICES) * VERTEX_SIZE,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut free = FreeList::new(PAGE_VERTICES);
+        let offset = free.alloc(len)?;
+        self.pages.push(Page { buffer, free });
+        Some((self.pages.len() - 1, offset))
+    }
+
+    pub fn prepare(&mut self, view_proj: &Mat4, eye: Vec3) {
+        profiling::scope!("world prepare");
+        let uniform = FrameUniform {
+            view_proj: view_proj.to_cols_array_2d(),
+        };
+        self.queue
+            .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&uniform));
+        let frustum = Frustum::from_view_proj(view_proj);
+        self.visible.clear();
+        let mut resident = 0u64;
+        let mut sections = 0u32;
+        for (slot, section) in self.slots.iter().enumerate() {
+            let Some(s) = section else { continue };
+            sections += 1;
+            resident += u64::from(s.len);
+            if frustum.intersects_aabb(s.min, s.min + Vec3::splat(SECTION_EXTENT)) {
+                let center = s.min + Vec3::splat(SECTION_EXTENT * 0.5);
+                self.visible.push(Visible {
+                    dist: (center - eye).length_squared(),
+                    slot: slot as u32,
+                });
+            }
+        }
+        self.visible
+            .sort_unstable_by(|a, b| a.dist.total_cmp(&b.dist));
+
+        let mut draw_calls = 0;
+        let mut quads = 0u64;
+        for v in &self.visible {
+            if let Some(s) = &self.slots[v.slot as usize] {
+                draw_calls += s.counts.iter().filter(|&&c| c > 0).count() as u32;
+                quads += u64::from(s.counts.iter().sum::<u32>() / 4);
+            }
+        }
+        self.stats = WorldStats {
+            sections,
+            resident_vertices: resident,
+            pages: self.pages.len() as u32,
+            gpu_bytes: self.pages.len() as u64 * u64::from(PAGE_VERTICES) * VERTEX_SIZE,
+            visible_sections: self.visible.len() as u32,
+            culled_sections: sections - self.visible.len() as u32,
+            draw_calls,
+            drawn_quads: quads,
+        };
+    }
+
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        profiling::scope!("world draw");
+        if self.visible.is_empty() {
+            return;
+        }
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        for kind in 0..3 {
+            pass.set_pipeline(&self.pipelines[kind]);
+            let mut page = u32::MAX;
+            let mut draw = |v: &Visible| {
+                let Some(s) = &self.slots[v.slot as usize] else {
+                    return;
+                };
+                let count = s.counts[kind];
+                if count == 0 {
+                    return;
+                }
+                if page != s.page {
+                    page = s.page;
+                    pass.set_vertex_buffer(0, self.pages[page as usize].buffer.slice(..));
+                }
+                let start: u32 = s.counts[..kind].iter().sum();
+                pass.draw_indexed(
+                    0..count / 4 * 6,
+                    (s.offset + start) as i32,
+                    v.slot..v.slot + 1,
+                );
+            };
+            if kind == 2 {
+                self.visible.iter().rev().for_each(&mut draw);
+            } else {
+                self.visible.iter().for_each(&mut draw);
+            }
+        }
+    }
+
+    pub fn section_count(&self) -> usize {
+        self.lookup.len()
+    }
+
+    pub fn contains_section(&self, pos: SectionPos) -> bool {
+        self.lookup.contains_key(&pos)
+    }
+
+    pub fn resident_positions(&self) -> impl Iterator<Item = SectionPos> + '_ {
+        self.slots.iter().flatten().map(|s| s.pos)
+    }
+}

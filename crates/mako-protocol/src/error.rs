@@ -38,6 +38,22 @@ pub enum Error {
     PongMismatch,
     #[error("could not resolve or connect to {0}")]
     Connect(String),
+    #[error("invalid chunk data: {0}")]
+    InvalidChunk(&'static str),
+    #[error("chunk data length {actual} does not match expected {expected}")]
+    ChunkDataLength { expected: usize, actual: usize },
+    #[error("too many entries: {len} exceeds {max}")]
+    TooManyEntries { len: usize, max: usize },
+    #[error("invalid block state {0}")]
+    InvalidBlockState(i32),
+    #[error("login rejected: {0}")]
+    LoginDisconnected(String),
+    #[error("server requires online mode (encryption)")]
+    EncryptionRequired,
+    #[error("too many login packets")]
+    LoginTooLong,
+    #[error("connection closed")]
+    ConnectionClosed,
 }
 
 impl From<io::Error> for Error {
