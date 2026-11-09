@@ -1,0 +1,71 @@
+use std::error::Error;
+use std::path::Path;
+use std::process::Command;
+
+type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
+
+fn oracle(mode: &str, record_size: usize, records: usize) -> Result<Vec<u8>> {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/MathOracle.java");
+    let output = Command::new("java")
+        .arg("--source")
+        .arg("17")
+        .arg(source)
+        .arg(mode)
+        .output()
+        .map_err(|error| format!("Java 17+ JDK is required for differential tests: {error}"))?;
+    assert!(
+        output.status.success(),
+        "Java oracle failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout.len(), record_size * records);
+    Ok(output.stdout)
+}
+
+#[test]
+fn sine_and_cosine_match_java_for_every_table_entry() -> Result {
+    let bytes = oracle("trig", 12, 65536 * 2 + 9)?;
+    let mut covered = [false; 65536];
+    for record in bytes.as_chunks::<12>().0 {
+        let angle = f32::from_bits(u32::from_be_bytes(record[0..4].try_into()?));
+        let sine = u32::from_be_bytes(record[4..8].try_into()?);
+        let cosine = u32::from_be_bytes(record[8..12].try_into()?);
+        assert_eq!(mako_physics::sin(angle).to_bits(), sine, "sin({angle:?})");
+        assert_eq!(mako_physics::cos(angle).to_bits(), cosine, "cos({angle:?})");
+        covered[((angle * 10430.378f32) as i32 & 65535) as usize] = true;
+    }
+    assert!(covered.iter().all(|&entry| entry));
+    Ok(())
+}
+
+#[test]
+fn square_root_matches_java_across_float_exponents() -> Result {
+    let bytes = oracle("sqrt", 8, 8192 + 9)?;
+    for record in bytes.as_chunks::<8>().0 {
+        let value = f32::from_bits(u32::from_be_bytes(record[0..4].try_into()?));
+        let expected = u32::from_be_bytes(record[4..8].try_into()?);
+        let actual = mako_physics::sqrt_float(value);
+        let bits = if actual.is_nan() {
+            0x7fc0_0000
+        } else {
+            actual.to_bits()
+        };
+        assert_eq!(bits, expected, "sqrt({value:?})");
+    }
+    Ok(())
+}
+
+#[test]
+fn floor_matches_java_at_integer_boundaries_and_overflow() -> Result {
+    let bytes = oracle("floor", 12, 8193 + 21)?;
+    for record in bytes.as_chunks::<12>().0 {
+        let value = f64::from_bits(u64::from_be_bytes(record[0..8].try_into()?));
+        let expected = i32::from_be_bytes(record[8..12].try_into()?);
+        assert_eq!(
+            mako_physics::floor_double(value),
+            expected,
+            "floor({value:?})"
+        );
+    }
+    Ok(())
+}

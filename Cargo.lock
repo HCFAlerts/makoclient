@@ -1092,11 +1092,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "mako-difftest"
+version = "0.1.0"
+dependencies = [
+ "mako-physics",
+]
+
+[[package]]
 name = "mako-physics"
 version = "0.1.0"
 dependencies = [
  "divan",
- "glam",
  "mako-world",
 ]
 

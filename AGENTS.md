@@ -12,6 +12,7 @@ Read `docs/README.md` before larger work. Architecture: `docs/03-architecture.md
 ## Build environment
 
 - Rust stable (`rust-toolchain.toml`). Workspace: `crates/*`.
+- Tests require a Java 17+ JDK on `PATH` for `mako-difftest` math comparisons.
 - Windows: run cargo from PowerShell, not Git Bash (Git Bash ships a coreutils `link` that breaks the MSVC linker). Without Visual Studio Build Tools, use the GNU toolchain locally: `rustup override set stable-x86_64-pc-windows-gnu`.
 - Linux: needs `libxkbcommon-dev` and `libwayland-dev` to build.
 - Local preview of the website: `node tools/serve.mjs web 4321`.

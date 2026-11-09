@@ -23,7 +23,11 @@ pub fn sqrt_float(value: f32) -> f32 {
 
 pub fn floor_double(value: f64) -> i32 {
     let i = value as i32;
-    if value < f64::from(i) { i - 1 } else { i }
+    if value < f64::from(i) {
+        i.wrapping_sub(1)
+    } else {
+        i
+    }
 }
 
 #[cfg(test)]

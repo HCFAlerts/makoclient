@@ -14,6 +14,8 @@ cargo bench -p mako-render                                 # mesher speed
 
 Flags: `--smoke` (hidden window, 120 frames), `--checker` (no Minecraft textures), `--no-vsync`.
 
+Tests: `cargo test --workspace`. The `mako-difftest` math comparisons require a Java 17+ JDK on `PATH`.
+
 - Plan and docs: [docs/](docs/README.md)
 - Website: [web/](web/)
 - Rules for AI agents: [AGENTS.md](AGENTS.md)

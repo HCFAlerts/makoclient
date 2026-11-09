@@ -50,6 +50,8 @@ One Cargo workspace. One job per crate.
 | `mako-difftest` | Differential tests against real Java. See [04-compatibility-and-performance.md](04-compatibility-and-performance.md). |
 | `mako-bench` | Performance benchmarks. |
 
+`mako-difftest` currently contains math differential tests against a standalone Java oracle. Movement traces against the player's local Minecraft jar are still planned.
+
 ## Existing open-source libraries
 
 We do not rewrite what exists. Licenses must allow closed source (MIT, Apache, Zlib).

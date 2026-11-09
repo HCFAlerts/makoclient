@@ -15,6 +15,12 @@ Note: "Grim does not flag us" is not enough. Hypixel uses Watchdog and says it d
 
 Feed the same input to real Java and to our client. Compare the result. The best idea from Horizon.
 
+**Math baseline (implemented):**
+- Install a Java 17+ JDK and run `cargo test -p mako-difftest`. These tests also run in Linux and Windows CI; a missing JDK fails the tests.
+- Our standalone Java oracle checks sine and cosine across all 65,536 lookup entries with positive and negative angles, square roots across float exponents, and floor conversion at integer boundaries and overflow. Results are compared by bits, with NaNs canonicalized for square roots.
+- The oracle contains only math expressions and uses the JDK directly. It does not load Minecraft and does not validate player movement or packet timing.
+- Regression found: floor conversion below `i32::MIN` must wrap the final subtraction like Java rather than panic in debug builds.
+
 **1. Physics tests (movement traces):**
 - A small Java program loads the 1.8.9 jar from the developer's own install (local only, never in the repo).
 - It calls the player movement function with a given input (keys, rotation, nearby blocks).
