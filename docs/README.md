@@ -1,31 +1,31 @@
-# Mako Client: dokumentace
+# Mako Client docs
 
-Stav: 2026-11-09. Plánování. Žádný kód zatím.
+Status: 2026-11-09. Planning. No game code yet.
 
-## Kde co najdeš
+## Index
 
-| Soubor | O čem to je |
+| File | Topic |
 | --- | --- |
-| [01-vize-a-trh.md](01-vize-a-trh.md) | Co stavíme, proč a kdo je konkurence |
-| [02-produkt.md](02-produkt.md) | Verze, platformy, PvP funkce, mody |
-| [03-architektura.md](03-architektura.md) | Jak je engine postavený, crates, knihovny |
-| [04-kompatibilita-a-vykon.md](04-kompatibilita-a-vykon.md) | Anticheat, diferenční testy, benchmarky |
-| [05-bezpecnost.md](05-bezpecnost.md) | Tokeny, aktualizace, podpisy, backend, mody |
-| [06-marketing.md](06-marketing.md) | TikTok, Discord, virální scénář |
-| [07-penize.md](07-penize.md) | Early access, ceny, platby, vracení peněz |
-| [08-pravo.md](08-pravo.md) | Licence, Mojang, mody, GDPR, věk |
-| [09-roadmapa.md](09-roadmapa.md) | Fáze, termíny, body rozhodnutí |
-| [10-organizace.md](10-organizace.md) | Jak pracujeme, role, nástroje, kvalita kódu |
-| [rozhodnuti.md](rozhodnuti.md) | Seznam všech rozhodnutí s datem |
-| [rizika-a-otazky.md](rizika-a-otazky.md) | Rizika a otevřené otázky |
+| [01-vision-and-market.md](01-vision-and-market.md) | What we build, why, and the competition |
+| [02-product.md](02-product.md) | Versions, platforms, PvP features, mods |
+| [03-architecture.md](03-architecture.md) | Engine design, crates, libraries |
+| [04-compatibility-and-performance.md](04-compatibility-and-performance.md) | Anticheat, differential tests, benchmarks |
+| [05-security.md](05-security.md) | Tokens, updates, signing, backend, mods |
+| [06-marketing.md](06-marketing.md) | TikTok, Discord, viral scenario |
+| [07-money.md](07-money.md) | Early access, prices, payments, refunds |
+| [08-legal.md](08-legal.md) | Licenses, Mojang, mods, GDPR, age |
+| [09-roadmap.md](09-roadmap.md) | Phases, dates, decision points |
+| [10-organization.md](10-organization.md) | How we work, roles, tools, code quality |
+| [decisions.md](decisions.md) | Every decision, with date |
+| [risks-and-questions.md](risks-and-questions.md) | Risks and open questions |
 
-## Co teď (fáze 0)
+## Now (phase 0)
 
-1. Koupit doménu `makoclient.com` nebo `makoclient.gg`.
-2. Zabrat `@makoclient` na TikToku, YouTube a X. Založit Discord.
-3. Zkontrolovat ochrannou známku „Mako“ na [TMview](https://www.tmdn.org/tmview/).
-4. Web s čekací listinou.
-5. Azure app + žádost u Mojangu (potřebuje web).
-6. První TikTok video.
+1. Buy the domain `makoclient.com` or `makoclient.gg`.
+2. Claim `@makoclient` on TikTok, YouTube and X. Create the Discord server.
+3. Check the "Mako" trademark on [TMview](https://www.tmdn.org/tmview/).
+4. Website with a waitlist (`web/`).
+5. Azure app + Minecraft API access request to Mojang (needs the website).
+6. First TikTok video.
 
-Podrobně: [09-roadmapa.md](09-roadmapa.md).
+Details: [09-roadmap.md](09-roadmap.md).

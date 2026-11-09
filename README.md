@@ -1,7 +1,9 @@
 # Mako Client
 
-PvP klient pro Minecraft: Java Edition. Napsaný v Rustu. Closed source.
+PvP client for Minecraft: Java Edition. Written in Rust. Closed source.
 
-Stav: plánování. Žádný kód zatím.
+Status: planning. No game code yet.
 
-Celý plán je ve složce [docs/](docs/README.md).
+- Plan and docs: [docs/](docs/README.md)
+- Website: [web/](web/)
+- Rules for AI agents: [AGENTS.md](AGENTS.md)

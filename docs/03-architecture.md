@@ -1,0 +1,137 @@
+# Architecture
+
+A proposal. It will change once we write code.
+
+## Overview
+
+```
+launcher (Tauri)
+   account, updates, version picker, mod store, friends
+   |
+   | starts
+   v
+client (mako-client)
+   ├─ game core: world, entities, inventory (shared by all versions)
+   ├─ version adapters: 1.8.9 → later 1.21.11, 26.x
+   │    protocol + version behaviour (movement, combat, hitboxes)
+   ├─ renderer (wgpu)
+   ├─ in-game UI (wgpu)
+   ├─ audio
+   ├─ mods (WASM sandbox)
+   └─ social layer
+         |
+         | websocket
+         v
+backend (mako-backend)
+   accounts, friends, online status, parties, cosmetics, purchases, waitlist
+```
+
+## Crates
+
+One Cargo workspace. One job per crate.
+
+| Crate | Job |
+| --- | --- |
+| `mako-protocol` | Packet encode/decode. One module per version (`v47` = 1.8.9). |
+| `mako-net` | Server connection: TCP (tokio), AES/CFB8 encryption, zlib compression, login. |
+| `mako-auth` | Login: Microsoft → Xbox Live → XSTS → Minecraft token. Tokens in the OS keychain. |
+| `mako-core` | World state: chunks, blocks, entities, inventory. Version-independent. |
+| `mako-physics` | Movement and collision. Rules per version. Java float math. |
+| `mako-version-1_8` | 1.8.9 adapter: packets → core events + 1.8.9 behaviour. |
+| `mako-assets` | Load textures, models and sounds from the player's install. |
+| `mako-render` | wgpu rendering: chunks, entities, particles, sky. |
+| `mako-ui` | In-game UI: menus, HUD, HUD editor, PvP modules. |
+| `mako-audio` | Sound. |
+| `mako-mods` | Mod API and WASM sandbox. |
+| `mako-social` | Client for our backend. |
+| `mako-client` | Main binary: window, input, game loop. Ties everything together. |
+| `mako-launcher` | Tauri app. |
+| `mako-backend` | Our server. |
+| `mako-difftest` | Differential tests against real Java. See [04-compatibility-and-performance.md](04-compatibility-and-performance.md). |
+| `mako-bench` | Performance benchmarks. |
+
+## Existing open-source libraries
+
+We do not rewrite what exists. Licenses must allow closed source (MIT, Apache, Zlib).
+
+| Purpose | Library | License |
+| --- | --- | --- |
+| Graphics | `wgpu` (Vulkan, DX12, Metal, OpenGL) | Apache-2.0 / MIT |
+| Window and input | `winit` (X11 and Wayland) | Apache-2.0 / MIT |
+| Networking | `tokio` | MIT |
+| Encryption | `aes` + `cfb8` (RustCrypto) | Apache-2.0 / MIT |
+| Compression | `flate2` | Apache-2.0 / MIT |
+| UI text | `glyphon` | to check |
+| UI layout (flexbox) | `taffy` | MIT |
+| Audio | `kira` | Apache-2.0 |
+| Token storage | `keyring` | Apache-2.0 |
+| Mod sandbox | `wasmtime` | Apache-2.0 |
+| Launcher | `tauri` | Apache-2.0 / MIT |
+| Backend web | `axum` | MIT |
+| Database | `sqlx` + PostgreSQL | Apache-2.0 / MIT |
+
+**Azalea** (MIT, Rust library for Minecraft bots) has protocol and physics for the latest version (26.2 today). Good reference or base for the 26.x adapter later. Do not use `azalea-viaversion`: it uses ViaProxy (GPL).
+
+`cargo-deny` in CI blocks GPL and other forbidden licenses.
+
+## Version adapters
+
+Every version implements the same trait:
+
+- **protocol:** version packets ↔ core events (for example "block changed", "entity moved"),
+- **movement:** physics rules of that version,
+- **combat:** 1.8.9 has no attack cooldown, 1.9+ has one,
+- **block hitboxes:** differ between versions (ladders, lily pads).
+
+The core does not know which version runs. A new version is a new adapter.
+
+## Assets
+
+- Loaded from the player's install. **Never distributed.**
+- 1.8.9: textures, models and language files are inside `versions/1.8.9/1.8.9.jar`. Sounds are in `assets/`, listed in `assets/indexes/1.8.json`.
+- If the player does not have 1.8.9, the launcher downloads it from Mojang for their account (like Horizon).
+- Entity models in 1.8.9 are Java code, not data files. We have to build them ourselves. One of the harder parts.
+
+## Java float math
+
+Physics must produce the same numbers as Java, or anticheats flag the player.
+
+- Use `f32` and `f64` exactly where Java does.
+- Same operation order. No `mul_add` (FMA changes results).
+- 1.8.9 computes sine from a 65,536-entry table, not exactly. Match it.
+- Verify every rule with a differential test.
+
+## Login
+
+1. Launcher: Microsoft sign-in (device code or browser) with our own Azure client ID.
+2. Xbox Live → XSTS token (contains the age group `agg`).
+3. Minecraft token + check that the account owns the game.
+4. Refresh token in the OS keychain. Minecraft token only in memory.
+5. Our backend **never** receives Microsoft tokens. See [05-security.md](05-security.md#login-to-our-backend).
+
+## Backend
+
+- Rust (`axum`) + PostgreSQL. Websocket for online status and parties.
+- Hosted in the EU (for example Hetzner). Fits the "EU" message.
+- One server at launch. For a viral wave: waitlist + load tests + ability to add servers.
+- Payments through Stripe webhooks.
+
+## Repository layout
+
+```
+mako-client/
+  Cargo.toml          workspace
+  crates/             all crates
+  launcher/           Tauri (Rust + web UI)
+  backend/
+  web/                website
+  docs/               these docs
+  tools/              scripts: benchmark, difftest, release
+  .github/workflows/  CI
+  .githooks/          git hooks
+  AGENTS.md           rules for AI agents
+  CLAUDE.md           extra rules for Claude
+  MODS_PERMISSIONS.md permissions from mod authors
+```
+
+Private GitHub repo: `Jan1k1/mako-client`.

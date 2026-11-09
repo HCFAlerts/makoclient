@@ -1,17 +1,45 @@
 # Mako Client: rules for AI agents
 
-Mako Client is a closed-source Minecraft: Java Edition PvP client written in Rust. Own engine, multiplayer only. First target: 1.8.9 (protocol 47). Windows and Linux from day one.
+Mako Client is a closed-source Minecraft: Java Edition PvP client written in Rust. Own engine, multiplayer only. First target: 1.8.9 (protocol 47). Windows and Linux from day one. A small website lives in `web/`.
 
-Read `docs/README.md` before larger work. Architecture: `docs/03-architektura.md`. Decisions: `docs/rozhodnuti.md`. Docs are in Czech.
+Read `docs/README.md` before larger work. Architecture: `docs/03-architecture.md`. Decisions: `docs/decisions.md`.
+
+## Language
+
+- Write everything in the repo in **English**: code, docs, plans, issues, commit messages, PR descriptions.
+- Talk to the founder in the language they use (usually Czech).
+
+## Start of every session
+
+The founder works on two machines (Windows PC and Linux laptop) and switches every day. GitHub is the only source of truth.
+
+1. `git config core.hooksPath .githooks` (once per clone).
+2. `git status`. If there are uncommitted changes you did not make, stop and ask.
+3. `git pull --rebase`.
+4. Check GitHub: open issues, open PRs and the last CI run (`gh issue list`, `gh pr list`, `gh run list --limit 5`). Mention anything failing or blocking.
+
+## End of every task
+
+1. Build, test and lint (when there is code): `cargo fmt --all`, `cargo clippy --all-targets -- -D warnings`, `cargo test`. Fix failures. Never commit broken code to `main`.
+2. Commit **everything** the task changed. Clear message in English, imperative mood ("Add chunk mesher").
+3. `git push`. Nothing stays only on one machine.
+4. Unfinished work at the end of a session: commit it to a branch `wip/<topic>` and push it. Never leave uncommitted work behind.
+
+## Authorship
+
+- Commits are authored by the founder only, using the git identity already configured on the machine. Never change `user.name` or `user.email`.
+- Never add `Co-authored-by`, `Generated with`, "made by AI" or any mention of Claude, ChatGPT, Codex, Copilot or other AI tools to commits, PR descriptions, code, comments, docs, the website or the product.
+- `.githooks/commit-msg` rejects such commit messages. Do not bypass it (`--no-verify` is forbidden).
 
 ## Hard rules (never break)
 
 1. **No copied code with an incompatible license.** Never copy, translate or closely paraphrase code from GPL, LGPL, AGPL, PolyForm, ARR or unlicensed projects. This includes ViaVersion, ViaFabricPlus, ViaProxy, Iris, Sodium, OpenJDK and Minecraft mods. Ideas and features are fine; write the code from a description.
-2. **No Mojang code or assets.** Never copy or translate decompiled Minecraft code. Never commit Minecraft jars, textures, sounds, models, language files or decompiled sources. Assets are loaded at runtime from the player's own install.
+2. **No Mojang code or assets.** Never copy or translate decompiled Minecraft code. Never commit Minecraft jars, textures, sounds, models, language files or decompiled sources. Assets are loaded at runtime from the player's own install. The website uses only our own art.
 3. **MIT/Apache code** (for example Horizon, Azalea) may be reused only with its license notice kept. Record it in `THIRD_PARTY_NOTICES.md`.
 4. **No secrets in the repo or logs.** Never log, print, commit or send Microsoft, Xbox or Minecraft tokens. Tokens live only in the OS keychain (refresh token) or memory (access token). Our backend never receives Microsoft or Minecraft tokens.
 5. **No unfair-advantage features.** No reach, aim assist, autoclicker, X-ray, ESP or anything a server would call cheating. Every feature must be disableable by servers through the server API.
 6. **Dependencies must allow closed source** (MIT, Apache-2.0, BSD, Zlib, ISC, Unicode). `cargo deny` enforces this.
+7. **No third-party trackers** on the website or in the client. Privacy is a core promise.
 
 ## Behaving exactly like vanilla
 
@@ -23,7 +51,7 @@ Anticheats see packets and movement, not our language. Small differences get pla
 - Packet order and timing must match vanilla.
 - Every behaviour change needs a differential test against real Java (`mako-difftest`). No test, no merge.
 
-## Code style
+## Code quality
 
 - Rust stable, edition 2024. `cargo fmt`. `cargo clippy -- -D warnings` must pass.
 - No comments or docstrings unless asked or the code is truly non-obvious.
@@ -33,13 +61,15 @@ Anticheats see packets and movement, not our language. Small differences get pla
 - Errors: `thiserror` in libraries, `anyhow` only in binaries and tools.
 - No `unwrap()`/`expect()` on data from the network or disk. Validate sizes and depths of all packet and NBT data.
 - Hot paths (render, meshing, packet decode): no allocation per frame or per packet where avoidable. Check with the benchmark.
+- Never weaken a test, a lint or a CI check to make it pass. Fix the cause.
+- No dead code, no commented-out code, no TODOs without an issue.
 
 ## Work process
 
-- Small changes. One pull request = one thing.
-- Before you say "done": build, run tests, run clippy. Report real results, including failures.
-- Never weaken a test, a lint or a CI check to make it pass. Fix the cause.
-- Do not commit or push unless asked. Never force-push `main`.
-- New decision → add a row to `docs/rozhodnuti.md`. Architecture change → update `docs/03-architektura.md`.
+- Small changes. One commit or PR = one thing.
+- Before you say "done": build, test, lint, commit, push. Report real results, including failures.
+- Plans for multi-step work go in English, in the GitHub issue or in `docs/`.
+- New decision → add a row to `docs/decisions.md`. Architecture change → update `docs/03-architecture.md`.
 - Performance-sensitive change → run `mako-bench` and report before/after.
 - Platform code must work on Windows and Linux (X11 and Wayland). Do not break macOS builds.
+- Never force-push `main`.

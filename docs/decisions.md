@@ -1,0 +1,38 @@
+# Decisions
+
+Add every new decision here, with the date.
+
+| Date | Decision | Why |
+| --- | --- | --- |
+| 2026-11-09 | PvP client in Rust, closed source | Monetization, own product |
+| 2026-11-09 | Own engine, not a Horizon fork. Horizon (MIT) only as inspiration. | Full control over code and quality |
+| 2026-11-09 | Multiplayer only | Smaller scope |
+| 2026-11-09 | Versions: 1.8.9 first, then 1.21.11, then 26.x | The PvP community is on 1.8.9; Horizon does not support it |
+| 2026-11-09 | Windows and Linux from day one, macOS later | Founder has a Windows PC and a Linux laptop; a friend tests on Mac |
+| 2026-11-09 | Name: **Mako Client** | The Mako brand exists (makomc.eu), logo is done |
+| 2026-11-09 | Marketing now (TikTok), in parallel with code | Validate demand before the engine is done |
+| 2026-11-09 | Early access 15 USD, per-channel discount codes to 7.99 USD | Feather precedent; codes show where players come from |
+| 2026-11-09 | Friend invite; the invited friend gets an "Invited" cape | Viral loop |
+| 2026-11-09 | No cape in the paid bundle; wings or aura instead | Mojang's rules reportedly forbid selling capes |
+| 2026-11-09 | Manual waitlist: YouTubers + daily giveaways | Control over waves, hype |
+| 2026-11-09 | Refund within 48 hours + clear checkbox | A refund is cheaper than a chargeback |
+| 2026-11-09 | Stripe Managed Payments, maybe PayPal later | Stripe handles VAT |
+| 2026-11-09 | No company yet; Stripe through the father; OSVČ at ~20,000 CZK/month | Founder is 16, no income yet |
+| 2026-11-09 | Launcher in Tauri, in-game UI on wgpu | Small launcher, own in-game look |
+| 2026-11-09 | Team: founder + friend + AI | |
+| 2026-11-09 | Age 13+, age group from the Xbox account, parent checkbox under 15 | GDPR in Czechia |
+| 2026-11-09 | From mods only ideas; code only by license or with permission | DMCA risk and loss of trust |
+| 2026-11-09 | Faster roadmap: early access March 2027, public beta May 2027 | AI writes code fast |
+| 2026-11-09 | Everything in the repo in English | AI agents work in English |
+| 2026-11-09 | Pull at start, commit and push at end of every task | Founder switches between two machines daily |
+| 2026-11-09 | Commits authored by the founder only, no AI attribution anywhere | Founder's choice; enforced by a commit hook |
+| 2026-11-09 | Website: clean, own pixel art, no third-party scripts or fonts | Privacy promise, no Mojang assets |
+
+## Proposals (not decided yet)
+
+| Proposal | Where |
+| --- | --- |
+| Mods in a WASM sandbox | [05-security.md](05-security.md#mods-wasm-sandbox-proposal) |
+| Backend never sees Microsoft tokens (verify via `hasJoined`) | [05-security.md](05-security.md#login-to-our-backend) |
+| Backend hosted in the EU (Hetzner) | [03-architecture.md](03-architecture.md#backend) |
+| Azalea as reference for the 26.x adapter | [03-architecture.md](03-architecture.md#existing-open-source-libraries) |

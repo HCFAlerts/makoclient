@@ -1,0 +1,66 @@
+# Roadmap
+
+Code and marketing run **in parallel**. Fast pace: AI writes most of the code.
+
+## What AI does not speed up
+
+AI writes code fast. These things wait on the world, not on code:
+
+- **Mojang approval:** weeks. That is why it is in phase 0.
+- **Anticheat testing:** hundreds of hours with alt accounts. Cannot be shortened.
+- **Differential tests:** every physics rule must match exactly. Writing is fast; tuning to exact numbers takes time.
+- **Human review:** someone has to try every change.
+- **Audience:** TikTok needs weeks of regular videos.
+
+## Assumptions
+
+- Start: 2026-11-10.
+- Christmas holidays = more coding time.
+- Dates are estimates. Compare them with reality every Sunday (see [10-organization.md](10-organization.md)).
+
+## Phases
+
+| Phase | When (estimate) | Product | Marketing | Done when |
+| --- | --- | --- | --- | --- |
+| 0 | by 2026-11-23 | Repo and CI, domain, website with waitlist, Azure app + Mojang request | TikTok, Discord, first videos | Request sent, website live, first video out |
+| 1 | by 2026-12-13 | Window, wgpu renderer, 1.8.9 assets from the player's install. **Windows and Linux.** | Devlog "first world" | We see a 1.8.9 world on both systems |
+| 2 | by 2027-01-03 | 1.8.9 protocol, offline server, chunks and entities | Video "first connection" | We walk around a server |
+| 3 | by 2027-01-31 | 1.8.9 physics and combat, differential tests, Grim test server | Video "first PvP" | Differential tests pass, Grim does not flag us |
+| 4 | by 2027-02-14 | UI, HUD, PvP modules, benchmark | FPS and input-lag comparison | Playable PvP, measured advantage |
+| **A** | **2027-02-14** | | | Prototype compared with another client + player interviews. Is there a reason to switch? |
+| 5 | by 2027-03-07 | Microsoft login, online servers, signed builds and updates, backend basics | Growing waitlist | No bans on Hypixel (tests keep running) |
+| 6 | **March 2027** | **Early access** beta, 50–100 testers, Stripe | Invites in waves, discount codes | Beta live, first sales |
+| **B** | **end of April 2027** | | | How many testers still play after a month? Does anyone buy? |
+| 7 | **May 2027** | Friends, parties, cosmetics, mod store (WASM) | Public beta in waves, before summer | Public beta |
+| 8 | summer 2027 | 1.21.11 adapter | | Only if decision point B went well |
+| 9 | later | 26.x adapter, macOS | | Only if 1.21.11 works |
+
+If players do not come back to a well-working 1.8.9, more versions will not fix it.
+
+## Decision points
+
+**A (2027-02-14):**
+- Is the client measurably faster or smoother than Lunar and Dawn?
+- Do players in interviews want to switch? Why?
+- How many people are on the waitlist?
+- Outcome: continue / change direction / stop.
+
+**B (end of April 2027):**
+- How many of the 50–100 testers still play after a month?
+- How many bought early access? From which channel?
+- Outcome: public beta + more versions / improve 1.8.9 / stop.
+
+## Phase 0 checklist
+
+- [x] Private GitHub repo `mako-client`
+- [x] AI rules (`AGENTS.md`, `CLAUDE.md`), commit hook
+- [ ] CI (Windows + Linux), once there is code
+- [ ] Website: pixel-art background (in progress)
+- [ ] Website: waitlist
+- [ ] Buy the domain (`makoclient.com` or `makoclient.gg`)
+- [ ] `@makoclient` on TikTok, YouTube and X
+- [ ] Discord server
+- [ ] "Mako" trademark check on TMview
+- [ ] Azure app registration (founder's Microsoft account)
+- [ ] Minecraft API access request to Mojang (needs the website and a description)
+- [ ] First TikTok video

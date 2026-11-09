@@ -1,0 +1,59 @@
+# Compatibility and performance
+
+## Anticheat: behave like Java
+
+Anticheats do not see our language. They see packets and movement.
+
+- Movement must match vanilla of that version exactly, including Java float behaviour.
+- Packets must have the same order and timing.
+- We do not hide the client brand. We behave correctly instead of hiding.
+- No features that give an advantage.
+
+Note: "Grim does not flag us" is not enough. Hypixel uses Watchdog and says it does **not** guarantee any modification is safe and does not approve mods on request. One ban wave can destroy the brand. ([Hypixel Watchdog](https://support.hypixel.net/hc/en-us/articles/360019613300-About-the-Hypixel-Watchdog-System))
+
+## Differential tests
+
+Feed the same input to real Java and to our client. Compare the result. The best idea from Horizon.
+
+**1. Physics tests (movement traces):**
+- A small Java program loads the 1.8.9 jar from the developer's own install (local only, never in the repo).
+- It calls the player movement function with a given input (keys, rotation, nearby blocks).
+- It writes every tick to JSON (position, velocity, on ground).
+- A Rust test runs the same input in `mako-physics` and compares the numbers **exactly**.
+- For 1.8.9 class names, use mappings with a permissive license (Legacy Fabric Yarn; check the license).
+- Cases: walk, sprint, jump, sneak on edges, water, lava, ladder, cobweb, ice, snow, stairs, slabs, knockback.
+
+**2. Packet tests (traffic recording):**
+- A proxy between client and server records packets.
+- Play the same scenario in vanilla 1.8.9 and in Mako.
+- Compare packet order, types and contents.
+
+**3. Test server with anticheats:**
+- Docker: Paper + ViaVersion/ViaBackwards/ViaRewind (for 1.8.9) + Grim.
+- Offline mode, no accounts.
+- Bots play scenarios (PvP, bridging, combos) and we read the flags.
+- Internal testing only. We distribute none of it, so the plugins' GPL licenses do not matter.
+
+**4. Real servers:**
+- Only after steps 1–3.
+- Alt accounts. Hundreds of hours, not a few games.
+- Hypixel, practice servers, smaller servers with Vulcan and Polar.
+
+Rule: never commit the Minecraft jar, decompiled code or assets.
+
+## Performance: how to measure
+
+Method based on Horizon (`tools/perf_bench.py`).
+
+- Same world, same camera path, same settings for every client.
+- Measure:
+  - average FPS,
+  - 1 % and 0.1 % lows (slowest frames),
+  - startup time,
+  - RAM,
+  - **input lag** (click to photon): NVIDIA Reflex or a high-speed camera.
+- Compare with: vanilla, Lunar, Dawn and Horizon.
+- Machines: founder's PC (Windows), laptop (Linux), a weak PC with integrated graphics. Later the friend's Mac.
+- Linux: both X11 and Wayland.
+- The benchmark runs in CI. If the client gets slower, CI fails.
+- We publish the results. Anyone must be able to reproduce them.

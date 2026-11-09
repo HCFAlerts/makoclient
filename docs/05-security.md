@@ -1,0 +1,91 @@
+# Security
+
+Security is a core promise. It is designed in from the start, not added later.
+
+## Threats
+
+What attackers in the Minecraft scene really go after:
+
+| Threat | Example |
+| --- | --- |
+| Token theft | A fake mod or "client" sends the token to an attacker, who then plays as the victim. |
+| Fake installer | Someone spreads a "Mako Client" with malware (RAT). |
+| Hijacked update | An attacker pushes a fake update. |
+| Malicious mod | A store mod steals tokens or files. |
+| Malicious server | A server sends broken packets to crash or take over the client. |
+| Backend breach | Someone steals the database. |
+| Payment fraud | Stolen cards, chargebacks. |
+
+## Tokens
+
+- Refresh token only in the **OS keychain** (`keyring` crate):
+  - Windows: Credential Manager,
+  - Linux: Secret Service (GNOME Keyring, KWallet),
+  - macOS: Keychain.
+- Minecraft access token only in memory, never on disk.
+- Never in logs, crash reports or URLs.
+- Logout deletes tokens from the keychain.
+
+## Login to our backend
+
+Our backend **never** receives a Microsoft or Minecraft token.
+
+Flow (the same trick Minecraft servers use):
+1. The backend sends the client a random server ID.
+2. The client tells Mojang "I am joining" with that ID (`sessionserver.mojang.com/session/minecraft/join`).
+3. The backend asks Mojang whether the player really joined (`hasJoined`).
+4. Mojang confirms → the backend knows who the player is. It issues its own short-lived token for our backend only.
+
+Marketing: "We never see your password or your token."
+
+## Updates
+
+- Every update is **signed** (the Tauri updater uses Ed25519 signatures).
+- The private key stays offline, not on a server, not in CI without protection.
+- HTTPS only.
+- The client rejects updates without a valid signature.
+- Rollback to the previous version is possible.
+
+## Code signing
+
+- **Windows:** a code-signing certificate. Without it, SmartScreen and antiviruses warn about an unknown `.exe`. Reputation grows with downloads.
+  - Price and availability: to check (roughly 100–400 EUR/year, or Azure Trusted Signing).
+  - Issued to an adult or a company, so to the founder's father.
+- **Linux:** sign the AppImage (GPG) and publish SHA-256 checksums.
+- **macOS:** Apple Developer account + notarization (later).
+- One official download source: the Mako website. Repeat it in videos: "only download from makoclient.com".
+
+## Mods: WASM sandbox (proposal)
+
+Native mods (like Horizon's `.hnmod`) are normal programs with full access to the PC. They can steal tokens. So:
+
+- Mods run in a **WASM sandbox** (`wasmtime`).
+- A mod sees only what we allow (HUD, input, game state).
+- No access to files, network or tokens.
+- Store mods are signed and reviewed.
+
+Marketing: "A mod can never steal your account."
+
+## Protection against malicious servers
+
+- Rust protects memory, but still:
+  - limits on packet size, NBT depth and string length,
+  - fuzzing of packet decoders (`cargo-fuzz`),
+  - `unsafe` only in small, reviewed modules.
+
+## Backend
+
+- Hosted in the EU (for example Hetzner). TLS everywhere.
+- Minimal data (GDPR): Minecraft UUID, name, friends, purchases. No passwords (login is through Microsoft).
+- IP addresses in logs only for a short time (for example 14 days).
+- Encrypted database backups.
+- Rate limiting against spam and attacks.
+- We never see card data; Stripe handles it.
+
+## Process
+
+- `cargo audit` and `cargo deny` in CI (known vulnerabilities in dependencies).
+- `security.txt` and an e-mail for reporting bugs.
+- Bug bounty paid in cosmetics.
+- Crash reports only with consent and without personal data (for example self-hosted GlitchTip in the EU).
+- The website loads no third-party scripts, fonts or trackers.
