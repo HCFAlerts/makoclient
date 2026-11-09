@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mako Client</title>
+<meta name="description" content="Mako Client: the PvP client for Minecraft: Java Edition, rebuilt in Rust. Fast, clean, private.">
+<meta name="theme-color" content="#02060f">
+<meta property="og:title" content="Mako Client">
+<meta property="og:description" content="The PvP client, rebuilt in Rust. Fast, clean, private.">
+<meta property="og:image" content="assets/og-image-1200x630.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="assets/mako-favicon.svg" type="image/svg+xml">
+<style>
+  :root {
+    --bg: #02060f;
+    --text: #eef4fa;
+    --muted: #9fb7d6;
+    --blue: #0772fe;
+    --blue-light: #5aa2ff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); }
+  body { font: 400 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; overflow: hidden; }
+  canvas#sky { position: fixed; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; }
+  .shade { position: fixed; inset: 0; background: radial-gradient(ellipse at 50% 42%, rgba(2, 6, 15, 0) 0%, rgba(2, 6, 15, 0.55) 100%); pointer-events: none; }
+  main { position: relative; min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px 16px 18vh; text-align: center; }
+  .logo { width: min(420px, 78vw); height: auto; filter: drop-shadow(0 0 28px rgba(7, 114, 254, 0.45)); }
+  .sub { margin: 14px 0 0; padding-left: 0.6em; font-weight: 700; font-size: clamp(13px, 1.6vw, 18px); letter-spacing: 0.6em; color: var(--blue-light); }
+  .tagline { margin: 28px 0 0; font-size: clamp(17px, 2.2vw, 22px); color: var(--text); }
+  .soon { display: inline-block; margin-top: 20px; padding: 8px 16px; border: 1px solid rgba(90, 162, 255, 0.35); border-radius: 999px; background: rgba(2, 6, 15, 0.45); color: var(--muted); font-size: 14px; letter-spacing: 0.04em; backdrop-filter: blur(4px); }
+  footer { position: fixed; left: 0; right: 0; bottom: 14px; text-align: center; font-size: 12px; color: rgba(159, 183, 214, 0.55); padding: 0 16px; }
+</style>
+</head>
+<body>
+<canvas id="sky" aria-hidden="true"></canvas>
+<div class="shade"></div>
+<main>
+  <img class="logo" src="assets/mako-logo-on-dark.svg" alt="Mako" width="1019" height="298">
+  <p class="sub">CLIENT</p>
+  <p class="tagline">The PvP client, rebuilt in Rust.</p>
+  <span class="soon">Early access 2027 · Windows &amp; Linux</span>
+</main>
+<footer>Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.</footer>
+<script src="scene.js"></script>
+<script>
+  (function () {
+    const canvas = document.getElementById("sky");
+    const ctx = canvas.getContext("2d");
+    const low = document.createElement("canvas");
+    const lctx = low.getContext("2d");
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let scene = null;
+    let scale = 1;
+    let last = 0;
+
+    function resize() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.ceil(window.innerWidth * dpr);
+      const h = Math.ceil(window.innerHeight * dpr);
+      scale = Math.max(2, Math.round(h / 200));
+      low.width = Math.ceil(w / scale);
+      low.height = Math.ceil(h / scale);
+      canvas.width = low.width * scale;
+      canvas.height = low.height * scale;
+      const ratio = w / h;
+      const opts = ratio < 1 ? { horizon: 0.68, moonX: 0.74, moonY: 0.1 } : ratio < 1.7 ? { moonX: 0.87, moonY: 0.13 } : { moonX: 0.8, moonY: 0.18 };
+      scene = MakoScene.build(low.width, low.height, 7, opts);
+      render(performance.now());
+    }
+
+    function render(now) {
+      MakoScene.draw(lctx, scene, now / 1000);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(low, 0, 0, canvas.width, canvas.height);
+    }
+
+    function loop(now) {
+      if (!reduce.matches && !document.hidden && now - last > 110) {
+        last = now;
+        render(now);
+      }
+      requestAnimationFrame(loop);
+    }
+
+    window.addEventListener("resize", resize);
+    resize();
+    requestAnimationFrame(loop);
+  })();
+</script>
+</body>
+</html>

@@ -55,7 +55,7 @@ If players do not come back to a well-working 1.8.9, more versions will not fix 
 - [x] Private GitHub repo `mako-client`
 - [x] AI rules (`AGENTS.md`, `CLAUDE.md`), commit hook
 - [ ] CI (Windows + Linux), once there is code
-- [ ] Website: pixel-art background (in progress)
+- [x] Website: pixel-art background, logo, banners (`brand/`, `web/`)
 - [ ] Website: waitlist
 - [ ] Buy the domain (`makoclient.com` or `makoclient.gg`)
 - [ ] `@makoclient` on TikTok, YouTube and X

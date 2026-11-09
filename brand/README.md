@@ -1,0 +1,18 @@
+# Brand
+
+- `logo/`: master logo files (`mako-logo-on-dark.svg` wordmark, `mako-shark.svg` shark only, `mako-favicon.svg`).
+- `out/`: exported PNGs (backgrounds, banners for X, YouTube and Discord, social preview, avatar).
+- `render.html`: renders the pixel-art scene (from `web/scene.js`) at any size, with or without the logo.
+- `export.ps1`: regenerates everything in `out/` with headless Edge or Chrome.
+
+Colors: dark `#02060f` / `#060f1c`, white `#eef4fa`, blue `#0772fe`, light blue `#5aa2ff`.
+
+All art here is our own. Never use Minecraft textures, logos or other Mojang assets.
+
+Regenerate:
+
+```powershell
+./brand/export.ps1
+```
+
+Preview the website locally: `node tools/serve.mjs web 4321`, then open http://localhost:4321.

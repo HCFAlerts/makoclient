@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mako render</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #02060f; overflow: hidden; }
+  #stage { position: relative; }
+  canvas { display: block; image-rendering: pixelated; }
+  #mark { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; }
+  #mark img { display: block; filter: drop-shadow(0 0 24px rgba(7, 114, 254, 0.45)); }
+  #mark span { font: 700 1em/1 system-ui, "Segoe UI", Roboto, sans-serif; letter-spacing: 0.6em; padding-left: 0.6em; color: #5aa2ff; margin-top: 0.6em; }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="c"></canvas><div id="mark"></div></div>
+<script src="../web/scene.js"></script>
+<script>
+  const q = new URLSearchParams(location.search);
+  const W = +q.get("w") || 1920;
+  const H = +q.get("h") || 1080;
+  const PX = +q.get("px") || 5;
+  const SEED = +q.get("seed") || 7;
+  const LOGO = q.get("logo") || "none";
+  const LOGO_W = +q.get("lw") || 0.36;
+  const LOGO_Y = q.has("ly") ? +q.get("ly") : 0.5;
+
+  const aw = Math.ceil(W / PX);
+  const ah = Math.ceil(H / PX);
+  const low = document.createElement("canvas");
+  low.width = aw;
+  low.height = ah;
+  const lctx = low.getContext("2d");
+  const opts = {};
+  if (q.has("hz")) opts.horizon = +q.get("hz");
+  if (q.has("mx")) opts.moonX = +q.get("mx");
+  if (q.has("my")) opts.moonY = +q.get("my");
+  if (q.has("fx")) opts.finX = +q.get("fx");
+  MakoScene.draw(lctx, MakoScene.build(aw, ah, SEED, opts), 3);
+
+  const c = document.getElementById("c");
+  c.width = W;
+  c.height = H;
+  const ctx = c.getContext("2d");
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(low, 0, 0, aw * PX, ah * PX);
+
+  if (LOGO !== "none") {
+    const mark = document.getElementById("mark");
+    mark.style.top = LOGO_Y * 100 + "%";
+    const img = document.createElement("img");
+    img.src = LOGO === "shark" ? "logo/mako-shark.svg" : "logo/mako-logo-on-dark.svg";
+    img.style.width = Math.round(W * LOGO_W) + "px";
+    mark.appendChild(img);
+    if (LOGO === "wordmark") {
+      const sub = document.createElement("span");
+      sub.textContent = "CLIENT";
+      sub.style.fontSize = Math.round(W * LOGO_W * 0.055) + "px";
+      mark.appendChild(sub);
+    }
+  }
+</script>
+</body>
+</html>
