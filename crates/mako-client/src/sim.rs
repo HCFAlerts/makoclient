@@ -1,0 +1,169 @@
+use anyhow::Result;
+use glam::Vec3;
+use mako_physics::{Input, Player, TickOutput};
+use mako_render::Camera;
+use mako_world::{ColumnPos, World};
+
+use crate::net::Teleport;
+
+pub const TICK_SECONDS: f64 = 0.05;
+const MAX_CATCH_UP: f64 = 0.5;
+
+pub struct Sim {
+    pub player: Player,
+    accumulator: f64,
+    active: bool,
+}
+
+pub fn camera_yaw(mc_yaw_degrees: f32) -> f32 {
+    std::f32::consts::PI - mc_yaw_degrees.to_radians()
+}
+
+pub fn camera_pitch(mc_pitch_degrees: f32) -> f32 {
+    -mc_pitch_degrees.to_radians()
+}
+
+impl Sim {
+    pub fn new() -> Self {
+        Self {
+            player: Player::new(0.0, 0.0, 0.0, 0.0, 0.0),
+            accumulator: 0.0,
+            active: false,
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    pub fn spawn(&mut self, x: f64, y: f64, z: f64, yaw: f32, pitch: f32) {
+        self.player.apply_server_position(x, y, z, yaw, pitch, 0);
+        self.active = true;
+        self.accumulator = 0.0;
+    }
+
+    pub fn teleport(&mut self, t: &Teleport) {
+        self.player
+            .apply_server_position(t.x, t.y, t.z, t.yaw, t.pitch, t.flags);
+        self.active = true;
+    }
+
+    pub fn deactivate(&mut self) {
+        self.active = false;
+        self.accumulator = 0.0;
+    }
+
+    pub fn set_gamemode(&mut self, gamemode: u8) {
+        let mode = gamemode & 7;
+        self.player.abilities.allow_flying = mode == 1 || mode == 3;
+        self.player.abilities.flying = mode == 3;
+    }
+
+    pub fn place_feet_at(&mut self, position: Vec3) {
+        self.player.apply_server_position(
+            f64::from(position.x),
+            f64::from(position.y),
+            f64::from(position.z),
+            self.player.yaw,
+            self.player.pitch,
+            0,
+        );
+    }
+
+    pub fn tick(&mut self, world: &World, input: &Input) -> Option<TickOutput> {
+        if !self.active {
+            return None;
+        }
+        let chunk = ColumnPos {
+            x: mako_physics::floor_double(self.player.x) >> 4,
+            z: mako_physics::floor_double(self.player.z) >> 4,
+        };
+        world.column(chunk)?;
+        Some(self.player.tick(world, input))
+    }
+
+    pub fn advance(
+        &mut self,
+        world: &World,
+        dt: f32,
+        input: &Input,
+        mut each: impl FnMut(&TickOutput) -> Result<()>,
+    ) -> Result<()> {
+        self.accumulator = (self.accumulator + f64::from(dt)).min(MAX_CATCH_UP);
+        while self.accumulator >= TICK_SECONDS {
+            self.accumulator -= TICK_SECONDS;
+            if let Some(output) = self.tick(world, input) {
+                each(&output)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn alpha(&self) -> f64 {
+        (self.accumulator / TICK_SECONDS).clamp(0.0, 1.0)
+    }
+
+    pub fn eye_position(&self) -> Vec3 {
+        let (x, y, z) = self.player.interpolated_position(self.alpha());
+        Vec3::new(x as f32, y as f32 + self.player.eye_height(), z as f32)
+    }
+
+    pub fn sync_camera(&self, camera: &mut Camera) {
+        camera.position = self.eye_position();
+        self.sync_angles(camera);
+    }
+
+    pub fn sync_angles(&self, camera: &mut Camera) {
+        camera.yaw = camera_yaw(self.player.yaw);
+        camera.pitch = camera_pitch(self.player.pitch);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn minecraft_yaw_zero_faces_plus_z_and_minus_ninety_faces_plus_x() {
+        let mut camera = Camera::new(Vec3::ZERO, 0.0, 0.0);
+        camera.yaw = camera_yaw(0.0);
+        assert!(camera.forward().z > 0.99);
+        camera.yaw = camera_yaw(-90.0);
+        assert!(camera.forward().x > 0.99);
+    }
+
+    #[test]
+    fn pitch_down_is_negative_camera_pitch() {
+        assert!(camera_pitch(45.0) < 0.0);
+    }
+
+    #[test]
+    fn runs_whole_ticks_only_and_caps_catch_up() {
+        let mut world = World::new();
+        world.insert_column(ColumnPos { x: 0, z: 0 }, mako_world::Column::empty());
+        let mut sim = Sim::new();
+        sim.spawn(0.5, 100.0, 0.5, 0.0, 0.0);
+        let mut ticks = 0;
+        let input = Input::default();
+        sim.advance(&world, 0.12, &input, |_| {
+            ticks += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(ticks, 2);
+        assert!((sim.alpha() - 0.4).abs() < 1e-6);
+        sim.advance(&world, 10.0, &input, |_| {
+            ticks += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert!((11..=12).contains(&ticks), "{ticks}");
+    }
+
+    #[test]
+    fn inactive_sim_does_not_tick() {
+        let world = World::new();
+        let mut sim = Sim::new();
+        assert!(sim.tick(&world, &Input::default()).is_none());
+    }
+}

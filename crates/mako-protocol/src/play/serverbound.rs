@@ -195,6 +195,58 @@ impl Packet for Animation {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntityActionKind {
+    StartSneaking = 0,
+    StopSneaking = 1,
+    LeaveBed = 2,
+    StartSprinting = 3,
+    StopSprinting = 4,
+    HorseJump = 5,
+    OpenInventory = 6,
+}
+
+impl EntityActionKind {
+    fn from_id(id: i32) -> Result<Self> {
+        Ok(match id {
+            0 => Self::StartSneaking,
+            1 => Self::StopSneaking,
+            2 => Self::LeaveBed,
+            3 => Self::StartSprinting,
+            4 => Self::StopSprinting,
+            5 => Self::HorseJump,
+            6 => Self::OpenInventory,
+            other => return Err(Error::InvalidEntityAction(other)),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityAction {
+    pub entity_id: i32,
+    pub action: EntityActionKind,
+    pub jump_boost: i32,
+}
+
+impl Packet for EntityAction {
+    const ID: i32 = 0x0b;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_var_int(out, self.entity_id);
+        write_var_int(out, self.action as i32);
+        write_var_int(out, self.jump_boost);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            entity_id: read_var_int(r)?,
+            action: EntityActionKind::from_id(read_var_int(r)?)?,
+            jump_boost: read_var_int(r)?,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientSettings {
     pub locale: String,

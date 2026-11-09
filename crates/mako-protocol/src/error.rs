@@ -46,6 +46,8 @@ pub enum Error {
     TooManyEntries { len: usize, max: usize },
     #[error("invalid block state {0}")]
     InvalidBlockState(i32),
+    #[error("invalid entity action {0}")]
+    InvalidEntityAction(i32),
     #[error("login rejected: {0}")]
     LoginDisconnected(String),
     #[error("server requires online mode (encryption)")]

@@ -1,8 +1,10 @@
 mod app;
+mod bot;
 mod demo;
 mod headless;
 mod input;
 mod net;
+mod sim;
 
 use anyhow::{Context, Result, bail};
 use app::{App, Options};
@@ -32,15 +34,23 @@ fn main() -> Result<()> {
         .transpose()?;
 
     if has("--headless") {
-        let Some(target) = &connect else {
-            bail!("--headless needs --connect <host[:port]>");
-        };
+        let scenario_name = value("--bot");
+        if connect.is_none() && scenario_name.is_none() {
+            bail!("--headless needs --connect <host[:port]> or --bot <scenario>");
+        }
+        let scenario_name = scenario_name.unwrap_or("idle");
+        let scenario = bot::Scenario::parse(scenario_name)?;
         let seconds = value("--seconds")
             .map(str::parse)
             .transpose()
             .context("invalid --seconds")?
             .unwrap_or(15);
-        return headless::run(target, seconds);
+        return headless::run(&headless::Config {
+            target: connect.as_ref(),
+            seconds,
+            scenario,
+            scenario_name,
+        });
     }
 
     let options = Options {

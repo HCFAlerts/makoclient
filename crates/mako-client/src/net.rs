@@ -1,16 +1,16 @@
 use std::sync::mpsc::TryRecvError;
-use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
-use glam::Vec3;
+use mako_physics::{EntityAction, MovePacket, TickOutput};
 use mako_protocol::client::{Connection, ServerEvent, connect_offline};
 use mako_protocol::play::ClientPacket;
-use mako_protocol::play::serverbound::PlayerPositionAndLook;
-use mako_render::{Camera, sections_affected_by};
+use mako_protocol::play::serverbound::{
+    EntityAction as EntityActionPacket, EntityActionKind, Player, PlayerLook, PlayerPosition,
+    PlayerPositionAndLook,
+};
+use mako_render::sections_affected_by;
 use mako_world::{Column, ColumnPos, SECTIONS_PER_COLUMN, SectionPos, World};
 
-pub const EYE_HEIGHT: f32 = 1.62;
-const MOVE_INTERVAL: Duration = Duration::from_millis(50);
 const MAX_EVENTS_PER_POLL: usize = 4096;
 
 #[derive(Debug, Clone)]
@@ -42,16 +42,29 @@ pub struct NetStats {
     pub teleports: usize,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct Teleport {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub flags: u8,
+}
+
 #[derive(Debug, Default)]
 pub struct Changes {
     pub dirty: Vec<SectionPos>,
-    pub teleported: bool,
+    pub teleport: Option<Teleport>,
+    pub food: Option<i32>,
+    pub gamemode: Option<u8>,
+    pub respawned: bool,
 }
 
 pub struct NetSession {
     connection: Connection,
-    last_move: Instant,
     joined: bool,
+    entity_id: i32,
     stats: NetStats,
     scratch: Vec<SectionPos>,
 }
@@ -68,8 +81,8 @@ impl NetSession {
         );
         Ok(Self {
             connection,
-            last_move: Instant::now(),
             joined: false,
+            entity_id: 0,
             stats: NetStats::default(),
             scratch: Vec::new(),
         })
@@ -79,7 +92,7 @@ impl NetSession {
         self.stats
     }
 
-    pub fn poll(&mut self, world: &mut World, camera: &mut Camera) -> Result<Changes> {
+    pub fn poll(&mut self, world: &mut World) -> Result<Changes> {
         let mut changes = Changes::default();
         for _ in 0..MAX_EVENTS_PER_POLL {
             let event = match self.connection.try_recv() {
@@ -87,7 +100,7 @@ impl NetSession {
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return Err(anyhow!("connection closed")),
             };
-            self.handle(event, world, camera, &mut changes)?;
+            self.handle(event, world, &mut changes)?;
         }
         changes.dirty.sort_unstable_by_key(|p| (p.x, p.z, p.y));
         changes.dirty.dedup();
@@ -98,7 +111,6 @@ impl NetSession {
         &mut self,
         event: ServerEvent,
         world: &mut World,
-        camera: &mut Camera,
         changes: &mut Changes,
     ) -> Result<()> {
         match event {
@@ -109,6 +121,8 @@ impl NetSession {
                 ..
             } => {
                 self.joined = true;
+                self.entity_id = entity_id;
+                changes.gamemode = Some(gamemode);
                 log::info!(
                     "joined: entity {entity_id}, gamemode {gamemode}, dimension {dimension}"
                 );
@@ -119,13 +133,21 @@ impl NetSession {
                 z,
                 yaw,
                 pitch,
-                ..
+                flags,
             } => {
-                camera.position = Vec3::new(x as f32, y as f32 + EYE_HEIGHT, z as f32);
-                camera.yaw = std::f32::consts::PI - yaw.to_radians();
-                camera.pitch = -pitch.to_radians();
+                changes.teleport = Some(Teleport {
+                    x,
+                    y,
+                    z,
+                    yaw,
+                    pitch,
+                    flags,
+                });
                 self.stats.teleports += 1;
-                changes.teleported = true;
+            }
+            ServerEvent::Health { food, .. } => changes.food = Some(food),
+            ServerEvent::GameState { reason: 3, value } => {
+                changes.gamemode = Some(value as u8);
             }
             ServerEvent::ChunkLoaded(pos, column) => {
                 world.insert_column(pos, column);
@@ -151,8 +173,14 @@ impl NetSession {
                 }
             }
             ServerEvent::Chat(json) => log::info!("chat: {json}"),
-            ServerEvent::Respawn { dimension, .. } => {
+            ServerEvent::Respawn {
+                dimension,
+                gamemode,
+                ..
+            } => {
                 log::info!("respawn in dimension {dimension}");
+                changes.respawned = true;
+                changes.gamemode = Some(gamemode);
                 let loaded: Vec<ColumnPos> = world.columns().map(|(pos, _)| *pos).collect();
                 for pos in loaded {
                     world.remove_column(pos);
@@ -165,21 +193,59 @@ impl NetSession {
         Ok(())
     }
 
-    pub fn send_movement(&mut self, camera: &Camera) -> Result<()> {
-        if !self.joined || self.last_move.elapsed() < MOVE_INTERVAL {
+    pub fn send_tick(&mut self, output: &TickOutput) -> Result<()> {
+        if !self.joined {
             return Ok(());
         }
-        self.last_move = Instant::now();
-        self.connection
-            .send(ClientPacket::PositionAndLook(PlayerPositionAndLook {
-                x: f64::from(camera.position.x),
-                y: f64::from(camera.position.y - EYE_HEIGHT),
-                z: f64::from(camera.position.z),
-                yaw: (std::f32::consts::PI - camera.yaw).to_degrees(),
-                pitch: -camera.pitch.to_degrees(),
-                on_ground: false,
-            }))
-            .context("cannot send movement")
+        for action in [output.sprint_action, output.sneak_action]
+            .into_iter()
+            .flatten()
+        {
+            let action = match action {
+                EntityAction::StartSneaking => EntityActionKind::StartSneaking,
+                EntityAction::StopSneaking => EntityActionKind::StopSneaking,
+                EntityAction::StartSprinting => EntityActionKind::StartSprinting,
+                EntityAction::StopSprinting => EntityActionKind::StopSprinting,
+            };
+            self.connection
+                .send(ClientPacket::EntityAction(EntityActionPacket {
+                    entity_id: self.entity_id,
+                    action,
+                    jump_boost: 0,
+                }))
+                .context("cannot send entity action")?;
+        }
+        let packet = match output.packet {
+            MovePacket::Ground { on_ground } => ClientPacket::Player(Player { on_ground }),
+            MovePacket::Look {
+                yaw,
+                pitch,
+                on_ground,
+            } => ClientPacket::Look(PlayerLook {
+                yaw,
+                pitch,
+                on_ground,
+            }),
+            MovePacket::Position { x, y, z, on_ground } => {
+                ClientPacket::Position(PlayerPosition { x, y, z, on_ground })
+            }
+            MovePacket::PositionLook {
+                x,
+                y,
+                z,
+                yaw,
+                pitch,
+                on_ground,
+            } => ClientPacket::PositionAndLook(PlayerPositionAndLook {
+                x,
+                y,
+                z,
+                yaw,
+                pitch,
+                on_ground,
+            }),
+        };
+        self.connection.send(packet).context("cannot send movement")
     }
 }
 
@@ -245,19 +311,5 @@ mod tests {
         assert_eq!(out.len(), 5 * SECTIONS_PER_COLUMN);
         assert!(out.contains(&SectionPos { x: 3, y: 15, z: -3 }));
         assert!(out.contains(&SectionPos { x: 2, y: 0, z: -4 }));
-    }
-
-    #[test]
-    fn yaw_round_trips_between_minecraft_and_camera() {
-        let mc_yaw = 37.5_f32;
-        let camera_yaw = std::f32::consts::PI - mc_yaw.to_radians();
-        let back = (std::f32::consts::PI - camera_yaw).to_degrees();
-        assert!((back - mc_yaw).abs() < 1e-4);
-        let camera = Camera::new(Vec3::ZERO, std::f32::consts::PI, 0.0);
-        let forward = camera.forward();
-        assert!(
-            forward.z > 0.99,
-            "minecraft yaw 0 must face +Z, got {forward}"
-        );
     }
 }

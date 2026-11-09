@@ -13,9 +13,10 @@ use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
-use crate::demo::demo_world;
+use crate::demo::{SPAWN, demo_world};
 use crate::input::Input;
 use crate::net::{NetSession, Target};
+use crate::sim::Sim;
 
 const TITLE: &str = "Mako Client";
 const SMOKE_FRAMES: u32 = 120;
@@ -41,6 +42,8 @@ pub struct App {
     world: World,
     net: Option<NetSession>,
     camera: Camera,
+    sim: Sim,
+    free_fly: bool,
     input: Input,
     grabbed: bool,
     last_frame: Instant,
@@ -80,6 +83,8 @@ impl App {
                 -std::f32::consts::FRAC_PI_2,
                 -0.25,
             ),
+            sim: Sim::new(),
+            free_fly: false,
             input: Input::default(),
             grabbed: false,
             last_frame: now,
@@ -134,6 +139,8 @@ impl App {
             return Ok(Gfx { window, renderer });
         }
         self.world = demo_world();
+        self.sim.spawn(SPAWN.0, SPAWN.1, SPAWN.2, SPAWN.3, SPAWN.4);
+        self.sim.sync_camera(&mut self.camera);
         let world = &self.world;
         let positions: Vec<SectionPos> = world
             .columns()
@@ -161,7 +168,20 @@ impl App {
         let Some(net) = &mut self.net else {
             return Ok(());
         };
-        let changes = net.poll(&mut self.world, &mut self.camera)?;
+        let changes = net.poll(&mut self.world)?;
+        if changes.respawned {
+            self.sim.deactivate();
+        }
+        if let Some(gamemode) = changes.gamemode {
+            self.sim.set_gamemode(gamemode);
+        }
+        if let Some(food) = changes.food {
+            self.sim.player.food_level = food;
+        }
+        if let Some(teleport) = &changes.teleport {
+            self.sim.teleport(teleport);
+            self.sim.sync_camera(&mut self.camera);
+        }
         if !changes.dirty.is_empty()
             && let Some(gfx) = &mut self.gfx
         {
@@ -170,7 +190,36 @@ impl App {
                 gfx.renderer.world_mut().update_section(pos, mesh);
             }
         }
-        net.send_movement(&self.camera)
+        Ok(())
+    }
+
+    fn physics_active(&self) -> bool {
+        self.sim.is_active() && !self.free_fly
+    }
+
+    fn toggle_free_fly(&mut self) {
+        if self.net.is_some() || !self.sim.is_active() {
+            return;
+        }
+        self.free_fly = !self.free_fly;
+        if !self.free_fly {
+            let eye = self.sim.player.eye_height();
+            let feet = self.camera.position - Vec3::new(0.0, eye, 0.0);
+            self.sim.place_feet_at(feet);
+            self.sim.sync_camera(&mut self.camera);
+        }
+    }
+
+    fn run_physics(&mut self, dt: f32) -> Result<()> {
+        let input = self.input.physics();
+        let net = &mut self.net;
+        self.sim
+            .advance(&self.world, dt, &input, |output| match net {
+                Some(net) => net.send_tick(output),
+                None => Ok(()),
+            })?;
+        self.sim.sync_camera(&mut self.camera);
+        Ok(())
     }
 
     fn set_grab(&mut self, grab: bool) {
@@ -204,17 +253,25 @@ impl App {
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
 
-        let speed = if self.input.fast() {
-            FLY_SPEED * FAST_MULTIPLIER
-        } else {
-            FLY_SPEED
-        };
-        self.camera.translate(self.input.movement(), dt, speed);
-
         if let Err(error) = self.update_network() {
             self.error = Some(error);
             event_loop.exit();
             return;
+        }
+
+        if self.physics_active() {
+            if let Err(error) = self.run_physics(dt) {
+                self.error = Some(error);
+                event_loop.exit();
+                return;
+            }
+        } else if !self.sim.is_active() || self.free_fly {
+            let speed = if self.input.fast() {
+                FLY_SPEED * FAST_MULTIPLIER
+            } else {
+                FLY_SPEED
+            };
+            self.camera.translate(self.input.movement(), dt, speed);
         }
 
         let Some(gfx) = &mut self.gfx else { return };
@@ -274,6 +331,11 @@ impl ApplicationHandler for App {
                     let pressed = event.state == ElementState::Pressed;
                     if code == KeyCode::Escape && pressed {
                         self.set_grab(false);
+                    } else if code == KeyCode::KeyF && pressed && !event.repeat {
+                        self.toggle_free_fly();
+                    } else if code == KeyCode::KeyG && pressed && !event.repeat {
+                        let flying = self.sim.player.abilities.flying;
+                        self.sim.player.set_flying(!flying);
                     } else {
                         self.input.set(code, pressed);
                     }
@@ -288,7 +350,12 @@ impl ApplicationHandler for App {
         if let DeviceEvent::MouseMotion { delta } = event
             && self.grabbed
         {
-            self.camera.rotate(delta.0 as f32, delta.1 as f32);
+            if self.physics_active() {
+                self.sim.player.turn(delta.0, delta.1);
+                self.sim.sync_angles(&mut self.camera);
+            } else {
+                self.camera.rotate(delta.0 as f32, delta.1 as f32);
+            }
         }
     }
 

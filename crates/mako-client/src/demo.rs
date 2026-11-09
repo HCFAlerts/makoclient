@@ -14,6 +14,9 @@ const WATER: BlockState = BlockState::new(9, 0);
 const SAND: BlockState = BlockState::new(12, 0);
 const GLASS: BlockState = BlockState::new(20, 0);
 const PLANKS: BlockState = BlockState::new(5, 0);
+const OAK_STAIRS_SOUTH: BlockState = BlockState::new(53, 2);
+
+pub const SPAWN: (f64, f64, f64, f32, f32) = (1.5, 61.0, 0.5, 0.0, 0.0);
 
 fn height(x: i32, z: i32) -> i32 {
     if PLATEAU_X.contains(&x) && PLATEAU_Z.contains(&z) {
@@ -80,6 +83,13 @@ pub fn demo_world() -> World {
         }
     }
     let top = GROUND + 1;
+
+    for i in 0..5 {
+        for y in top..top + i {
+            world.set_block(1, y, 3 + i, STONE);
+        }
+        world.set_block(1, top + i, 3 + i, OAK_STAIRS_SOUTH);
+    }
 
     tree(
         &mut world,

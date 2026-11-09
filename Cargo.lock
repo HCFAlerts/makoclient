@@ -1080,6 +1080,7 @@ dependencies = [
  "glam",
  "log",
  "mako-assets",
+ "mako-physics",
  "mako-protocol",
  "mako-render",
  "mako-world",
@@ -1088,6 +1089,15 @@ dependencies = [
  "profiling",
  "wgpu",
  "winit",
+]
+
+[[package]]
+name = "mako-physics"
+version = "0.1.0"
+dependencies = [
+ "divan",
+ "glam",
+ "mako-world",
 ]
 
 [[package]]

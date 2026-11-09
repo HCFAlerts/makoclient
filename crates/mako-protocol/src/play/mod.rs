@@ -67,6 +67,7 @@ pub enum ClientPacket {
     PositionAndLook(serverbound::PlayerPositionAndLook),
     HeldItemChange(serverbound::HeldItemChange),
     Animation(serverbound::Animation),
+    EntityAction(serverbound::EntityAction),
     ClientSettings(serverbound::ClientSettings),
     ClientStatus(serverbound::ClientStatus),
     PluginMessage(serverbound::PluginMessage),
@@ -83,6 +84,7 @@ impl ClientPacket {
             Self::PositionAndLook(p) => p.encode(),
             Self::HeldItemChange(p) => p.encode(),
             Self::Animation(p) => p.encode(),
+            Self::EntityAction(p) => p.encode(),
             Self::ClientSettings(p) => p.encode(),
             Self::ClientStatus(p) => p.encode(),
             Self::PluginMessage(p) => p.encode(),
@@ -258,6 +260,22 @@ mod tests {
         });
         round_trip(s::HeldItemChange { slot: 8 });
         round_trip(s::Animation);
+        round_trip(s::EntityAction {
+            entity_id: 42,
+            action: s::EntityActionKind::StartSprinting,
+            jump_boost: 0,
+        });
+        assert_eq!(
+            s::EntityAction {
+                entity_id: 7,
+                action: s::EntityActionKind::StopSneaking,
+                jump_boost: 0,
+            }
+            .encode()
+            .unwrap(),
+            vec![0x0b, 7, 1, 0]
+        );
+        assert!(s::EntityAction::decode(&[0x0b, 1, 9, 0]).is_err());
         round_trip(s::ClientSettings {
             locale: "en_US".into(),
             view_distance: 8,
