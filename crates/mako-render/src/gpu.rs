@@ -248,6 +248,7 @@ impl Renderer {
     }
 
     pub fn render(&mut self, camera: &Camera) -> bool {
+        profiling::scope!("render");
         if self.suspended {
             return false;
         }

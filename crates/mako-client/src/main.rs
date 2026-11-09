@@ -5,6 +5,9 @@ use anyhow::Result;
 use app::{App, Options};
 use winit::event_loop::{ControlFlow, EventLoop};
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() -> Result<()> {
     env_logger::Builder::from_env(
         env_logger::Env::default().default_filter_or("info,wgpu_hal=off,wgpu_core=warn"),

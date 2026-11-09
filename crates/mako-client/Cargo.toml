@@ -13,9 +13,14 @@ glam.workspace = true
 log.workspace = true
 mako-assets.workspace = true
 mako-render.workspace = true
+mimalloc.workspace = true
 pollster.workspace = true
+profiling.workspace = true
 wgpu.workspace = true
 winit.workspace = true
+
+[features]
+tracy = ["profiling/profile-with-tracy"]
 
 [lints]
 workspace = true

@@ -12,12 +12,19 @@ We use modern Rust: stable 1.96+, edition 2024, Cargo resolver 3. Rule: measure 
 | `cargo-deny` | Licenses and known vulnerabilities |
 | `Swatinem/rust-cache` | Faster CI |
 | `#![forbid(unsafe_code)]` (workspace lint) | Memory safety, security pitch |
+| `cargo-nextest` (CI) | Faster test runs |
+| `cargo-machete` (CI) | Fails on unused dependencies |
+| `mimalloc` | Global allocator in `mako-client` (benchmark it once `mako-bench` exists) |
+| `profiling` + Tracy | `cargo run -p mako-client --features tracy --profile profiling`, then connect the Tracy app. Off by default, zero cost. |
+| `divan` | `cargo bench -p mako-protocol` (VarInt, frame encode/decode) |
+| Release profile | `lto = "fat"`, `codegen-units = 1`, `panic = "abort"` |
+| `profiling` profile | Release speed + line tables for `samply` and Tracy |
 
 ## Add next (cheap, low risk)
 
 | Tool | What it gives | Where |
 | --- | --- | --- |
-| [`cargo-nextest`](https://nexte.st/) | Faster, cleaner test runs | Local + CI |
+| [`cargo-nextest`](https://nexte.st/) | Faster, cleaner test runs | Local (CI already uses it) |
 | [`bacon`](https://dystroy.org/bacon/) | Background `check`/`clippy` while coding | Local |
 | [`samply`](https://github.com/mstange/samply) | Sampling profiler for Windows, Linux, macOS, opens in Firefox Profiler | Find slow code |
 | [Tracy](https://github.com/wolfpld/tracy) via `tracy-client` / `profiling` crate | Frame-by-frame profiler (CPU + GPU zones) | Frame spikes, 1 % lows |

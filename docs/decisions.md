@@ -30,6 +30,9 @@ Add every new decision here, with the date.
 | 2026-11-09 | Logo lockup "mako client": "client" next to "mako", blue, Poppins SemiBold (self-hosted, OFL) | Founder's choice; Poppins matches the wordmark |
 | 2026-11-09 | Tagline: "The #1 PvP optimized client, built in Rust." | Founder's choice |
 | 2026-11-09 | No "early access" pill on the website | Looked generic |
+| 2026-11-09 | Speed tools: mimalloc, Tracy (optional), fat LTO + panic=abort, divan benches, nextest + cargo-machete in CI | Measure and optimize from day one |
+| 2026-11-09 | "Unmaintained" advisories only fail CI for our direct dependencies | `ttf-parser` (via winit) is unmaintained but not vulnerable |
+| 2026-11-09 | BETA cape concept (`brand/concepts/beta-cape-concept.webp`) | Free for all beta testers, never sold |
 
 ## Proposals (not decided yet)
 
