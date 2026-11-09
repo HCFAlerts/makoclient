@@ -5,8 +5,10 @@
 | Order | Version | Protocol | When |
 | --- | --- | --- | --- |
 | 1 | 1.8.9 | 47 | First. The main PvP community. Horizon does not have it. |
-| 2 | 1.21.11 | to check | Only when players stay on 1.8.9 (decision point B). |
+| 2 | 1.21.11 | to check | After 1.8.9 is ban-free and its benchmark is published. |
 | 3 | 26.x (current) | to check | After 1.21.11. |
+
+These three are the targets. No other versions are planned.
 
 1.21.11 and 26.x also differ in protocol and rendering. Every version is its own work.
 

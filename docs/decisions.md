@@ -32,6 +32,8 @@ Add every new decision here, with the date.
 | 2026-11-09 | No "early access" pill on the website | Looked generic |
 | 2026-11-09 | Speed tools: mimalloc, Tracy (optional), fat LTO + panic=abort, divan benches, nextest + cargo-machete in CI | Measure and optimize from day one |
 | 2026-11-09 | "Unmaintained" advisories only fail CI for our direct dependencies | `ttf-parser` (via winit) is unmaintained but not vulnerable |
+| 2026-11-09 | Targets: 1.8.9, 1.21.11 and 26.x, in that order. No other versions. Next version starts when the previous one is ban-free and benchmarked. | These cover most players; each version is its own work |
+| 2026-11-09 | A published, reproducible FPS and input-lag benchmark is the main proof and the main TikTok hook; compare also with vanilla + Sodium | Players only believe numbers they can check |
 | 2026-11-09 | BETA cape concept (`brand/concepts/beta-cape-concept.webp`) | Free for all beta testers, never sold |
 
 ## Proposals (not decided yet)

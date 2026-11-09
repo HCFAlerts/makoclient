@@ -32,10 +32,10 @@ AI writes code fast. These things wait on the world, not on code:
 | 6 | **March 2027** | **Early access** beta, 50–100 testers, Stripe | Invites in waves, discount codes | Beta live, first sales |
 | **B** | **end of April 2027** | | | How many testers still play after a month? Does anyone buy? |
 | 7 | **May 2027** | Friends, parties, cosmetics, mod store (WASM) | Public beta in waves, before summer | Public beta |
-| 8 | summer 2027 | 1.21.11 adapter | | Only if decision point B went well |
-| 9 | later | 26.x adapter, macOS | | Only if 1.21.11 works |
+| 8 | summer 2027 | 1.21.11 adapter | Benchmark video for 1.21.11 | 1.21.11 ban-free, benchmark published |
+| 9 | later | 26.x adapter, macOS | Benchmark video for 26.x | 26.x ban-free, benchmark published |
 
-If players do not come back to a well-working 1.8.9, more versions will not fix it.
+1.8.9, 1.21.11 and 26.x are all targets. A new version starts only when the previous one is ban-free and its benchmark is published. If players do not come back to a well-working 1.8.9, more versions will not fix it: fix 1.8.9 first.
 
 ## Decision points
 
@@ -48,7 +48,7 @@ If players do not come back to a well-working 1.8.9, more versions will not fix 
 **B (end of April 2027):**
 - How many of the 50–100 testers still play after a month?
 - How many bought early access? From which channel?
-- Outcome: public beta + more versions / improve 1.8.9 / stop.
+- Outcome: public beta + start 1.21.11 / improve 1.8.9 first / stop.
 
 ## Phase 0 checklist
 
