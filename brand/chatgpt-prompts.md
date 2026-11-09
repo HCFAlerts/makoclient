@@ -19,6 +19,12 @@ Rules for every image: original art only. No Minecraft logo, no Mojang textures,
 **5. TikTok devlog cover**
 > Vertical 1080×1920 cover image for a game dev video. Dark night-sea pixel art background with a full moon, a big bold white title "BUILDING A PVP CLIENT IN RUST" in Poppins Bold, a smaller blue (#0772fe) subtitle "Day 1", and a stylised shark fin cutting through the water. Clean, high contrast, readable on a phone.
 
+**8. "Invited" cape (same style as the BETA cape)**
+> Same style as a previous design: a plain grey blocky mannequin seen from behind at three-quarter angle, wearing a flat rectangular cape, plus a flat front view of the cape on the right and a small side view. Cape design: matte black background, the word "INVITED" in small clean white pixel letters near the top, and two small electric-blue (#0772fe) pixel-art shark fins swimming side by side through white pixel-art waves at the bottom, the second fin slightly behind the first. A thin blue pixel line connects the two fins like a wake. Flat pixel art, hard edges, no gradients, no glow, dark navy studio background (#07090d). Keep it simple enough to read at 40×64 pixels.
+
+**9. Cape texture for the game (any cape)**
+> Redraw this cape design as a flat pixel-art texture on an exact 40 × 64 pixel grid, front view only, no perspective, no shading, no anti-aliasing, solid colours only (#000000-ish black, #0772fe blue, #eef4fa white). Big shapes, no small text; replace text with a 1-pixel-high bar if it cannot be read.
+
 ## Research and writing
 
 **6. Feature list**
