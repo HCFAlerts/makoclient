@@ -27,6 +27,9 @@ Add every new decision here, with the date.
 | 2026-11-09 | Pull at start, commit and push at end of every task | Founder switches between two machines daily |
 | 2026-11-09 | Commits authored by the founder only, no AI attribution anywhere | Founder's choice; enforced by a commit hook |
 | 2026-11-09 | Website: clean, own pixel art, no third-party scripts or fonts | Privacy promise, no Mojang assets |
+| 2026-11-09 | Logo lockup "mako client": "client" next to "mako", blue, Poppins SemiBold (self-hosted, OFL) | Founder's choice; Poppins matches the wordmark |
+| 2026-11-09 | Tagline: "The #1 PvP optimized client, built in Rust." | Founder's choice |
+| 2026-11-09 | No "early access" pill on the website | Looked generic |
 
 ## Proposals (not decided yet)
 

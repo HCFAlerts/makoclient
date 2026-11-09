@@ -5,6 +5,8 @@
 - `render.html`: renders the pixel-art scene (from `web/scene.js`) at any size, with or without the logo.
 - `export.ps1`: regenerates everything in `out/` with headless Edge or Chrome.
 
+Font: Poppins 400/600, self-hosted in `web/assets/fonts/` (SIL OFL, see `OFL.txt`).
+
 Colors: dark `#02060f` / `#060f1c`, white `#eef4fa`, blue `#0772fe`, light blue `#5aa2ff`.
 
 All art here is our own. Never use Minecraft textures, logos or other Mojang assets.

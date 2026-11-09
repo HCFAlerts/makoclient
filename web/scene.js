@@ -4,6 +4,8 @@
   const PALETTE = {
     sky: ["#02060f", "#030913", "#050d1c", "#071226", "#091831", "#0b1f3d", "#0e274b", "#11305a", "#153a6a"],
     sea: ["#0f3060", "#0c2851", "#0a2143", "#081a37", "#06142b", "#040e20", "#030a17"],
+    crest: ["#1d4f8f", "#18467f", "#143c6f", "#11335f", "#0e2b52"],
+    trough: "#05112a",
     far: "#0a1d3a",
     farTop: "#143462",
     near: "#06132a",
@@ -17,6 +19,8 @@
     white: "#eef4fa",
     fin: "#040b18",
   };
+
+  const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 
   function rng(seed) {
     let a = seed >>> 0;
@@ -69,21 +73,21 @@
     const far = islands(Math.max(2, Math.round(w / 90)), w * 0.08, w * 0.22, h * 0.04, h * 0.12);
     const near = islands(Math.max(1, Math.round(w / 160)), w * 0.05, w * 0.14, h * 0.015, h * 0.05);
 
-    const waves = [];
-    const waveCount = Math.round((w * (h - horizon)) / 90);
-    for (let i = 0; i < waveCount; i++) {
-      const y = horizon + 2 + Math.floor(r() ** 1.4 * (h - horizon - 2));
-      const depth = (y - horizon) / (h - horizon);
-      waves.push({ x: r() * w, y, len: 2 + Math.floor(r() * (3 + depth * 9)), speed: 2 + depth * 10, bright: r() < 0.09 });
+    const seaH = h - horizon;
+    const lines = [];
+    let row = 1;
+    while (row < seaH) {
+      const depth = row / seaH;
+      lines.push({ y: horizon + row, depth, phase: r() * 6.283, phase2: r() * 6.283, drift: (r() < 0.5 ? -1 : 1) * (0.5 + r() * 0.5) });
+      row += 1 + Math.floor(depth * depth * 6);
     }
 
-    const fin = { x: o.finX !== undefined ? o.finX * w : r() * w, y: horizon + Math.round((h - horizon) * 0.42), speed: Math.max(4, w / 60) };
+    const sparkles = [];
+    for (let i = 0; i < Math.round(w / 12); i++) sparkles.push({ x: r(), y: r(), phase: r() * 6.283, speed: 1.5 + r() * 3 });
 
-    return { w, h, horizon, moon, stars, far, near, waves, fin };
-  }
+    const fin = { x: o.finX !== undefined ? o.finX * w : r() * w, y: horizon + Math.round(seaH * 0.45), speed: Math.max(3, w / 80) };
 
-  function band(colors, t) {
-    return colors[Math.min(colors.length - 1, Math.max(0, Math.floor(t * colors.length)))];
+    return { w, h, horizon, moon, stars, far, near, lines, sparkles, fin };
   }
 
   function fillDithered(ctx, x, y, w, h, colors, from, to) {
@@ -94,19 +98,14 @@
       const frac = idx - base;
       const a = colors[Math.min(colors.length - 1, Math.max(0, base))];
       const b = colors[Math.min(colors.length - 1, Math.max(0, base + 1))];
-      if (frac < 0.75 || a === b) {
-        ctx.fillStyle = a;
-        ctx.fillRect(x, row, w, 1);
-      } else {
-        ctx.fillStyle = a;
-        ctx.fillRect(x, row, w, 1);
+      ctx.fillStyle = a;
+      ctx.fillRect(x, row, w, 1);
+      if (frac >= 0.75 && a !== b) {
         ctx.fillStyle = b;
         for (let col = x + (row & 1); col < x + w; col += 2) ctx.fillRect(col, row, 1, 1);
       }
     }
   }
-
-  const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 
   function drawMoon(ctx, m) {
     const glowR = Math.round(m.r * 2.4);
@@ -153,35 +152,98 @@
     }
   }
 
-  function drawReflection(ctx, s, tops, color) {
+  function drawReflection(ctx, s, tops, color, time) {
     ctx.fillStyle = color;
     for (let x = 0; x < s.w; x++) {
       if (tops[x] < 0) continue;
-      const height = Math.round((s.horizon - tops[x]) * 0.7);
-      for (let y = 1; y <= height; y += 2) ctx.fillRect(x, s.horizon + y, 1, 1);
+      const height = Math.round((s.horizon - tops[x]) * 0.8);
+      for (let y = 1; y <= height; y += 2) {
+        const sway = Math.round(Math.sin(y * 0.9 + time * 2.4) * (y / 8));
+        ctx.fillRect(x + sway, s.horizon + y, 1, 1);
+      }
+    }
+  }
+
+  function drawWaves(ctx, s, time) {
+    for (const ln of s.lines) {
+      const freq = 0.55 / (1 + ln.depth * 6);
+      const speed = (0.8 + ln.depth * 2.5) * ln.drift;
+      const crest = PALETTE.crest[Math.min(PALETTE.crest.length - 1, Math.floor(ln.depth * PALETTE.crest.length))];
+      const thick = ln.depth > 0.55 ? 2 : 1;
+      for (let x = 0; x < s.w; x++) {
+        const v = Math.sin(x * freq + time * speed + ln.phase) + 0.55 * Math.sin(x * freq * 0.41 - time * speed * 0.7 + ln.phase2);
+        if (v > 1.05) {
+          ctx.fillStyle = v > 1.42 && ln.depth > 0.2 ? PALETTE.blue : crest;
+          ctx.fillRect(x, ln.y, 1, 1);
+          if (thick === 2 && v > 1.2) {
+            ctx.fillStyle = PALETTE.trough;
+            ctx.fillRect(x, ln.y + 1, 1, 1);
+          }
+        }
+      }
+    }
+  }
+
+  function drawMoonPath(ctx, s, time) {
+    const seaH = s.h - s.horizon;
+    for (let y = s.horizon + 1; y < s.h; y++) {
+      const depth = (y - s.horizon) / seaH;
+      if (depth < 0.5 && (y & 1)) continue;
+      const half = s.moon.r * (0.35 + depth * 1.9);
+      const sway = Math.sin(y * 0.45 - time * 1.6) * (1 + depth * 3);
+      const cx = s.moon.x + sway;
+      const n = Math.sin(y * 91.7) * 437.5;
+      const rowPhase = (n - Math.floor(n)) * 6.283;
+      const rowSpeed = 1.5 + (rowPhase % 1.7);
+      for (let x = Math.floor(cx - half); x <= Math.ceil(cx + half); x++) {
+        const edge = Math.abs(x - cx) / half;
+        const v = Math.sin(x * 0.42 + rowPhase - time * rowSpeed) + Math.sin(x * 0.17 - rowPhase * 1.3 + time * rowSpeed * 0.6);
+        if (v > edge * 1.6 - 0.4) {
+          ctx.fillStyle = v > 1.2 && edge < 0.5 ? PALETTE.moon : v > 0.5 ? PALETTE.blueLight : "#2a63ad";
+          ctx.fillRect(x, y, 1, 1);
+        }
+      }
+    }
+  }
+
+  function drawSparkles(ctx, s, time) {
+    const seaH = s.h - s.horizon;
+    for (const sp of s.sparkles) {
+      const on = Math.sin(time * sp.speed + sp.phase);
+      if (on < 0.85) continue;
+      const x = Math.round(sp.x * s.w);
+      const y = s.horizon + 2 + Math.round(sp.y * (seaH - 3));
+      ctx.fillStyle = PALETTE.white;
+      ctx.fillRect(x, y, 1, 1);
+      if (on > 0.97) {
+        ctx.fillStyle = PALETTE.blueLight;
+        ctx.fillRect(x - 1, y, 1, 1);
+        ctx.fillRect(x + 1, y, 1, 1);
+      }
     }
   }
 
   function drawFin(ctx, s, time) {
     const travel = s.w + 40;
     const fx = Math.round(((s.fin.x + time * s.fin.speed) % travel) - 20);
-    const fy = s.fin.y;
-    const rows = [
-      [0, 1], [0, 2], [0, 2], [0, 3], [-1, 3], [-1, 4], [-2, 4], [-2, 5], [-3, 5], [-4, 6],
-    ];
+    const fy = s.fin.y + Math.round(Math.sin(time * 1.7) * 0.6);
+    const rows = [[0, 1], [0, 2], [0, 2], [0, 3], [-1, 3], [-1, 4], [-2, 4], [-2, 5], [-3, 5], [-4, 6]];
     rows.forEach(([a, b], i) => {
       ctx.fillStyle = PALETTE.fin;
       ctx.fillRect(fx + a, fy - rows.length + i, b - a + 1, 1);
       ctx.fillStyle = PALETTE.blue;
       ctx.fillRect(fx + b, fy - rows.length + i, 1, 1);
     });
+    const foam = Math.floor(time * 6) & 1;
     ctx.fillStyle = PALETTE.white;
-    ctx.fillRect(fx + 7, fy, 3, 1);
+    ctx.fillRect(fx + 7, fy, 2 + foam, 1);
+    ctx.fillRect(fx - 5, fy, 2, 1);
     ctx.fillStyle = PALETTE.blueLight;
-    ctx.fillRect(fx - 6, fy, 9, 1);
+    ctx.fillRect(fx - 3, fy, 9, 1);
+    ctx.fillRect(fx - 10 - foam, fy + 1, 5, 1);
     ctx.fillStyle = PALETTE.blue;
-    ctx.fillRect(fx - 14, fy + 1, 6, 1);
-    ctx.fillRect(fx - 22, fy + 2, 5, 1);
+    ctx.fillRect(fx - 18 - foam, fy + 2, 5, 1);
+    ctx.fillRect(fx - 27, fy + 3, 4, 1);
   }
 
   function draw(ctx, s, time) {
@@ -208,29 +270,11 @@
     fillDithered(ctx, 0, s.horizon, s.w, s.h - s.horizon, PALETTE.sea, s.horizon, s.h);
     ctx.fillStyle = "#1a4a86";
     ctx.fillRect(0, s.horizon, s.w, 1);
-    drawReflection(ctx, s, s.far, "#0b2550");
-    drawReflection(ctx, s, s.near, "#071a36");
-
-    const tick = Math.floor(time * 4);
-    for (let y = s.horizon + 2; y < s.h; y += 2) {
-      const depth = (y - s.horizon) / (s.h - s.horizon);
-      const half = Math.round(s.moon.r * (0.6 + depth * 1.6));
-      for (let x = s.moon.x - half; x <= s.moon.x + half; x++) {
-        const n = Math.sin(x * 12.9898 + y * 78.233 + tick * 3.1) * 43758.5453;
-        const v = n - Math.floor(n);
-        if (v < 0.42 - Math.abs(x - s.moon.x) / (half * 3)) {
-          ctx.fillStyle = v < 0.1 ? PALETTE.moon : PALETTE.blueLight;
-          ctx.fillRect(x, y, 1, 1);
-        }
-      }
-    }
-
-    for (const wv of s.waves) {
-      const x = Math.round((wv.x + time * wv.speed) % (s.w + wv.len)) - wv.len;
-      ctx.fillStyle = wv.bright ? PALETTE.blue : band(["#174580", "#123a6e", "#0e2f5c"], (wv.y - s.horizon) / (s.h - s.horizon));
-      ctx.fillRect(x, wv.y, wv.len, 1);
-    }
-
+    drawReflection(ctx, s, s.far, "#0b2550", time);
+    drawReflection(ctx, s, s.near, "#071a36", time);
+    drawWaves(ctx, s, time);
+    drawMoonPath(ctx, s, time);
+    drawSparkles(ctx, s, time);
     drawFin(ctx, s, time);
   }
 

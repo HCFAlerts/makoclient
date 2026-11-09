@@ -7,9 +7,11 @@
   html, body { margin: 0; padding: 0; background: #02060f; overflow: hidden; }
   #stage { position: relative; }
   canvas { display: block; image-rendering: pixelated; }
-  #mark { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; }
-  #mark img { display: block; filter: drop-shadow(0 0 24px rgba(7, 114, 254, 0.45)); }
-  #mark span { font: 700 1em/1 system-ui, "Segoe UI", Roboto, sans-serif; letter-spacing: 0.6em; padding-left: 0.6em; color: #5aa2ff; margin-top: 0.6em; }
+  @font-face { font-family: "Poppins"; font-weight: 600; src: url("../web/assets/fonts/poppins-latin-600-normal.woff2") format("woff2"); }
+  #mark { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); white-space: nowrap; line-height: 1; filter: drop-shadow(0 0 24px rgba(7, 114, 254, 0.45)); }
+  #mark img { display: block; }
+  #mark.row img { display: inline; }
+  #mark span { font-family: "Poppins", sans-serif; font-weight: 600; color: #0772fe; letter-spacing: -0.01em; }
 </style>
 </head>
 <body>
@@ -49,14 +51,21 @@
     const mark = document.getElementById("mark");
     mark.style.top = LOGO_Y * 100 + "%";
     const img = document.createElement("img");
-    img.src = LOGO === "shark" ? "logo/mako-shark.svg" : "logo/mako-logo-on-dark.svg";
-    img.style.width = Math.round(W * LOGO_W) + "px";
-    mark.appendChild(img);
-    if (LOGO === "wordmark") {
+    if (LOGO === "shark") {
+      img.src = "logo/mako-shark.svg";
+      img.style.width = Math.round(W * LOGO_W) + "px";
+      mark.appendChild(img);
+    } else {
+      const lh = Math.round((W * LOGO_W) / 6);
+      mark.className = "row";
+      mark.style.fontSize = Math.round(lh * 0.71) + "px";
+      img.src = "logo/mako-logo-on-dark.svg";
+      img.style.height = lh + "px";
+      img.style.verticalAlign = Math.round(lh * -0.246) + "px";
       const sub = document.createElement("span");
-      sub.textContent = "CLIENT";
-      sub.style.fontSize = Math.round(W * LOGO_W * 0.055) + "px";
-      mark.appendChild(sub);
+      sub.textContent = "client";
+      sub.style.marginLeft = Math.round(lh * 0.16) + "px";
+      mark.append(img, sub);
     }
   }
 </script>
