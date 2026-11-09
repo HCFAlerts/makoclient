@@ -29,10 +29,11 @@ AI writes code fast. These things wait on the world, not on code:
 | 4 | by 2027-02-14 | UI, HUD, PvP modules, benchmark | FPS and input-lag comparison | Playable PvP, measured advantage |
 | **A** | **2027-02-14** | | | Prototype compared with another client + player interviews. Is there a reason to switch? |
 | 5 | by 2027-03-07 | Microsoft login, online servers, signed builds and updates, backend basics | Growing waitlist | No bans on Hypixel (tests keep running) |
-| 6 | **March 2027** | **Early access** beta, 50–100 testers, Stripe | Invites in waves, discount codes | Beta live, first sales |
+| 5b | by 2027-03-28 | **1.21.11 adapter**: configuration state, registries, paletted chunks, JSON block models, 1.21.11 physics (consider Azalea, MIT, as a base) | Video "two versions, one client" | 1.21.11 joins, renders and passes Grim |
+| 6 | **April 2027** | **Early access** beta with 1.8.9 + 1.21.11, 50–100 testers, Stripe | Invites in waves, discount codes | Beta live, first sales |
 | **B** | **end of April 2027** | | | How many testers still play after a month? Does anyone buy? |
 | 7 | **May 2027** | Friends, parties, cosmetics, mod store (WASM) | Public beta in waves, before summer | Public beta |
-| 8 | summer 2027 | 1.21.11 adapter | Benchmark video for 1.21.11 | 1.21.11 ban-free, benchmark published |
+| 8 | summer 2027 | 1.21.11 polish | Benchmark video for 1.21.11 | 1.21.11 ban-free on big servers, benchmark published |
 | 9 | later | 26.x adapter, macOS | Benchmark video for 26.x | 26.x ban-free, benchmark published |
 
 1.8.9, 1.21.11 and 26.x are all targets. A new version starts only when the previous one is ban-free and its benchmark is published. If players do not come back to a well-working 1.8.9, more versions will not fix it: fix 1.8.9 first.
