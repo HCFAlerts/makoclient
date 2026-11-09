@@ -28,6 +28,11 @@ Feed the same input to real Java and to our client. Compare the result. The best
 - Play the same scenario in vanilla 1.8.9 and in Mako.
 - Compare packet order, types and contents.
 
+**Local vanilla server (works today):**
+- `tools/test-server.ps1 -AcceptEula -Background` (Windows) or `MAKO_ACCEPT_EULA=1 tools/test-server.sh` (Linux) downloads the official server jar for the version (SHA-1 checked) into `.local/` (git-ignored), offline mode, flat world, port 25570.
+- `cargo run -p mako-client -- --connect localhost:25570 --headless --seconds 12` joins it without a window.
+- First result (2026-11-09, 1.8.9, debug build): 169 chunks loaded, 8,304 sections meshed in 33 ms (4 µs per section, flat world).
+
 **3. Test server with anticheats:**
 - Docker: Paper + ViaVersion/ViaBackwards/ViaRewind (for 1.8.9) + Grim.
 - Offline mode, no accounts.
