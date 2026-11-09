@@ -1,0 +1,518 @@
+#![cfg_attr(test, allow(clippy::unwrap_used))]
+
+mod atlas;
+
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::io::{BufReader, Cursor, Read};
+use std::path::{Path, PathBuf};
+
+pub use atlas::{MAX_ATLAS_SIZE, pack_atlas};
+
+pub const MAX_IMAGE_SIZE: u32 = 4096;
+const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
+const BLOCK_TEXTURE_DIRS: [&str; 2] = [
+    "assets/minecraft/textures/blocks/",
+    "assets/minecraft/textures/block/",
+];
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("Minecraft directory not found; set MAKO_MINECRAFT_DIR")]
+    MinecraftDirNotFound,
+    #[error("Minecraft version {0} is not installed")]
+    VersionNotInstalled(String),
+    #[error("file not found in jar: {0}")]
+    MissingFile(String),
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("zip: {0}")]
+    Zip(#[from] zip::result::ZipError),
+    #[error("png: {0}")]
+    Png(#[from] png::DecodingError),
+    #[error("unsupported image: {0}")]
+    UnsupportedImage(String),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UvRect {
+    pub u0: f32,
+    pub v0: f32,
+    pub u1: f32,
+    pub v1: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct BlockAtlas {
+    pub image: Image,
+    pub tiles: HashMap<String, UvRect>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MinecraftDir {
+    root: PathBuf,
+}
+
+pub struct VersionJar {
+    archive: zip::ZipArchive<BufReader<std::fs::File>>,
+}
+
+impl MinecraftDir {
+    pub fn locate() -> Result<Self> {
+        Self::locate_with(|key| std::env::var_os(key))
+    }
+
+    fn locate_with(env: impl Fn(&str) -> Option<OsString>) -> Result<Self> {
+        let root = match env("MAKO_MINECRAFT_DIR").filter(|v| !v.is_empty()) {
+            Some(dir) => PathBuf::from(dir),
+            None => default_dir(&env).ok_or(Error::MinecraftDirNotFound)?,
+        };
+        if root.is_dir() {
+            Ok(Self { root })
+        } else {
+            Err(Error::MinecraftDirNotFound)
+        }
+    }
+
+    pub fn at(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn version(&self, id: &str) -> Result<VersionJar> {
+        let valid = !id.is_empty()
+            && id != ".."
+            && id != "."
+            && !id.contains(['/', '\\'])
+            && !id.contains('\0');
+        let path = self
+            .root
+            .join("versions")
+            .join(id)
+            .join(format!("{id}.jar"));
+        if !valid || !path.is_file() {
+            return Err(Error::VersionNotInstalled(id.to_string()));
+        }
+        let file = std::fs::File::open(path)?;
+        let archive = zip::ZipArchive::new(BufReader::new(file))?;
+        Ok(VersionJar { archive })
+    }
+}
+
+fn default_dir(env: &impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    if cfg!(windows) {
+        env("APPDATA").map(|p| PathBuf::from(p).join(".minecraft"))
+    } else if cfg!(target_os = "macos") {
+        env("HOME").map(|p| {
+            PathBuf::from(p)
+                .join("Library")
+                .join("Application Support")
+                .join("minecraft")
+        })
+    } else {
+        env("HOME").map(|p| PathBuf::from(p).join(".minecraft"))
+    }
+}
+
+impl VersionJar {
+    pub fn read(&mut self, path: &str) -> Result<Vec<u8>> {
+        let entry = match self.archive.by_name(path) {
+            Ok(entry) => entry,
+            Err(zip::result::ZipError::FileNotFound) => {
+                return Err(Error::MissingFile(path.to_string()));
+            }
+            Err(e) => return Err(e.into()),
+        };
+        if entry.size() > MAX_ENTRY_BYTES {
+            return Err(Error::UnsupportedImage(format!("{path} is too large")));
+        }
+        let mut bytes = Vec::with_capacity(entry.size() as usize);
+        entry.take(MAX_ENTRY_BYTES).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    pub fn block_atlas(&mut self) -> Result<BlockAtlas> {
+        let names: Vec<String> = self
+            .archive
+            .file_names()
+            .filter_map(|n| n.ok().map(|n| n.into_owned()))
+            .collect();
+        let dir = BLOCK_TEXTURE_DIRS
+            .iter()
+            .find(|dir| names.iter().any(|n| texture_stem(n, dir).is_some()))
+            .ok_or_else(|| Error::MissingFile(BLOCK_TEXTURE_DIRS[0].to_string()))?;
+
+        let mut tiles = Vec::new();
+        for name in &names {
+            let Some(stem) = texture_stem(name, dir) else {
+                continue;
+            };
+            let bytes = self.read(name)?;
+            match decode_png(&bytes) {
+                Ok(image) => tiles.push((stem.to_string(), image)),
+                Err(e) => log::warn!("skipping texture {name}: {e}"),
+            }
+        }
+        pack_atlas(tiles)
+    }
+}
+
+fn texture_stem<'a>(name: &'a str, dir: &str) -> Option<&'a str> {
+    let stem = name.strip_prefix(dir)?.strip_suffix(".png")?;
+    (!stem.is_empty() && !stem.contains('/')).then_some(stem)
+}
+
+pub fn decode_png(bytes: &[u8]) -> Result<Image> {
+    let mut decoder = png::Decoder::new(Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info()?;
+    let (width, height) = {
+        let info = reader.info();
+        (info.width, info.height)
+    };
+    if width == 0 || height == 0 || width > MAX_IMAGE_SIZE || height > MAX_IMAGE_SIZE {
+        return Err(Error::UnsupportedImage(format!(
+            "dimensions {width}x{height} out of range"
+        )));
+    }
+    let size = reader
+        .output_buffer_size()
+        .ok_or_else(|| Error::UnsupportedImage("image too large".to_string()))?;
+    let mut buf = vec![0u8; size];
+    let frame = reader.next_frame(&mut buf)?;
+    let data = &buf[..frame.buffer_size()];
+    let pixels = width as usize * height as usize;
+
+    let rgba = match (frame.color_type, frame.bit_depth) {
+        (png::ColorType::Rgba, png::BitDepth::Eight) => data.to_vec(),
+        (png::ColorType::Rgb, png::BitDepth::Eight) => data
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|&[r, g, b]| [r, g, b, 255])
+            .collect(),
+        (png::ColorType::Grayscale, png::BitDepth::Eight) => {
+            data.iter().flat_map(|&g| [g, g, g, 255]).collect()
+        }
+        (png::ColorType::GrayscaleAlpha, png::BitDepth::Eight) => data
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|&[g, a]| [g, g, g, a])
+            .collect(),
+        (color, depth) => {
+            return Err(Error::UnsupportedImage(format!(
+                "unexpected decoded format {color:?} {depth:?}"
+            )));
+        }
+    };
+    if rgba.len() != pixels * 4 {
+        return Err(Error::UnsupportedImage(
+            "pixel data size mismatch".to_string(),
+        ));
+    }
+    Ok(Image {
+        width,
+        height,
+        rgba,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+
+    fn encode(
+        w: u32,
+        h: u32,
+        color: png::ColorType,
+        depth: png::BitDepth,
+        palette: Option<(&[u8], &[u8])>,
+        data: &[u8],
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, w, h);
+        enc.set_color(color);
+        enc.set_depth(depth);
+        if let Some((pal, trns)) = palette {
+            enc.set_palette(pal.to_vec());
+            enc.set_trns(trns.to_vec());
+        }
+        let mut writer = enc.write_header().unwrap();
+        writer.write_image_data(data).unwrap();
+        writer.finish().unwrap();
+        out
+    }
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            static N: AtomicU32 = AtomicU32::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "mako-assets-test-{}-{}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write_jar(root: &Path, id: &str, entries: &[(&str, Vec<u8>)]) {
+        let dir = root.join("versions").join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = std::fs::File::create(dir.join(format!("{id}.jar"))).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        for (name, bytes) in entries {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn decodes_rgba() {
+        let data = [1, 2, 3, 4, 5, 6, 7, 8];
+        let png = encode(
+            2,
+            1,
+            png::ColorType::Rgba,
+            png::BitDepth::Eight,
+            None,
+            &data,
+        );
+        let img = decode_png(&png).unwrap();
+        assert_eq!((img.width, img.height), (2, 1));
+        assert_eq!(img.rgba, data);
+    }
+
+    #[test]
+    fn decodes_rgb() {
+        let png = encode(
+            2,
+            1,
+            png::ColorType::Rgb,
+            png::BitDepth::Eight,
+            None,
+            &[1, 2, 3, 4, 5, 6],
+        );
+        assert_eq!(decode_png(&png).unwrap().rgba, [1, 2, 3, 255, 4, 5, 6, 255]);
+    }
+
+    #[test]
+    fn decodes_gray_and_gray_alpha() {
+        let gray = encode(
+            2,
+            1,
+            png::ColorType::Grayscale,
+            png::BitDepth::Eight,
+            None,
+            &[10, 20],
+        );
+        assert_eq!(
+            decode_png(&gray).unwrap().rgba,
+            [10, 10, 10, 255, 20, 20, 20, 255]
+        );
+        let ga = encode(
+            1,
+            1,
+            png::ColorType::GrayscaleAlpha,
+            png::BitDepth::Eight,
+            None,
+            &[30, 128],
+        );
+        assert_eq!(decode_png(&ga).unwrap().rgba, [30, 30, 30, 128]);
+    }
+
+    #[test]
+    fn decodes_palette_with_transparency() {
+        let png = encode(
+            2,
+            1,
+            png::ColorType::Indexed,
+            png::BitDepth::Eight,
+            Some((&[255, 0, 0, 0, 255, 0], &[100])),
+            &[0, 1],
+        );
+        assert_eq!(
+            decode_png(&png).unwrap().rgba,
+            [255, 0, 0, 100, 0, 255, 0, 255]
+        );
+    }
+
+    #[test]
+    fn decodes_sixteen_bit() {
+        let png = encode(
+            1,
+            1,
+            png::ColorType::Rgba,
+            png::BitDepth::Sixteen,
+            None,
+            &[0xFF, 0x00, 0x80, 0x00, 0x00, 0x00, 0xFF, 0xFF],
+        );
+        let img = decode_png(&png).unwrap();
+        assert_eq!(img.rgba.len(), 4);
+        assert_eq!(img.rgba[0], 0xFF);
+        assert_eq!(img.rgba[3], 0xFF);
+    }
+
+    #[test]
+    fn rejects_garbage_and_oversized() {
+        assert!(decode_png(b"not a png").is_err());
+        let big = encode(
+            4097,
+            1,
+            png::ColorType::Grayscale,
+            png::BitDepth::Eight,
+            None,
+            &vec![0; 4097],
+        );
+        assert!(matches!(decode_png(&big), Err(Error::UnsupportedImage(_))));
+    }
+
+    #[test]
+    fn locate_prefers_env_override() {
+        let tmp = TempDir::new();
+        let dir = tmp.0.clone();
+        let found = MinecraftDir::locate_with(|k| {
+            (k == "MAKO_MINECRAFT_DIR").then(|| dir.clone().into_os_string())
+        })
+        .unwrap();
+        assert_eq!(found.root(), tmp.0);
+    }
+
+    #[test]
+    fn locate_fails_when_missing() {
+        let missing = std::env::temp_dir().join("mako-assets-does-not-exist-xyz");
+        let result = MinecraftDir::locate_with(|k| {
+            (k == "MAKO_MINECRAFT_DIR").then(|| missing.clone().into_os_string())
+        });
+        assert!(matches!(result, Err(Error::MinecraftDirNotFound)));
+        assert!(matches!(
+            MinecraftDir::locate_with(|_| None),
+            Err(Error::MinecraftDirNotFound)
+        ));
+    }
+
+    #[test]
+    fn locate_uses_platform_default() {
+        let tmp = TempDir::new();
+        let base = tmp.0.clone();
+        let expected = if cfg!(windows) {
+            base.join(".minecraft")
+        } else if cfg!(target_os = "macos") {
+            base.join("Library")
+                .join("Application Support")
+                .join("minecraft")
+        } else {
+            base.join(".minecraft")
+        };
+        std::fs::create_dir_all(&expected).unwrap();
+        let found = MinecraftDir::locate_with(|k| {
+            (k == "APPDATA" || k == "HOME").then(|| base.clone().into_os_string())
+        })
+        .unwrap();
+        assert_eq!(found.root(), expected);
+    }
+
+    #[test]
+    fn version_and_read() {
+        let tmp = TempDir::new();
+        write_jar(&tmp.0, "1.8.9", &[("a/b.txt", b"hello".to_vec())]);
+        let dir = MinecraftDir::at(&tmp.0);
+        let mut jar = dir.version("1.8.9").unwrap();
+        assert_eq!(jar.read("a/b.txt").unwrap(), b"hello");
+        assert!(matches!(jar.read("nope"), Err(Error::MissingFile(_))));
+        assert!(matches!(
+            dir.version("9.9.9"),
+            Err(Error::VersionNotInstalled(_))
+        ));
+        assert!(matches!(
+            dir.version("../1.8.9"),
+            Err(Error::VersionNotInstalled(_))
+        ));
+    }
+
+    #[test]
+    fn block_atlas_from_jar_supports_both_dirs() {
+        let tile = |v: u8| {
+            encode(
+                2,
+                2,
+                png::ColorType::Rgba,
+                png::BitDepth::Eight,
+                None,
+                &[v; 16],
+            )
+        };
+        for sub in ["blocks", "block"] {
+            let tmp = TempDir::new();
+            let prefix = format!("assets/minecraft/textures/{sub}/");
+            write_jar(
+                &tmp.0,
+                "v",
+                &[
+                    (&format!("{prefix}dirt.png"), tile(1)),
+                    (&format!("{prefix}stone.png"), tile(2)),
+                    (&format!("{prefix}stone.png.mcmeta"), b"{}".to_vec()),
+                    (&format!("{prefix}sub/ignored.png"), tile(3)),
+                    ("assets/minecraft/textures/items/apple.png", tile(4)),
+                ],
+            );
+            let atlas = MinecraftDir::at(&tmp.0)
+                .version("v")
+                .unwrap()
+                .block_atlas()
+                .unwrap();
+            let mut keys: Vec<_> = atlas.tiles.keys().cloned().collect();
+            keys.sort();
+            assert_eq!(keys, ["dirt", "stone"]);
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn real_jar_block_atlas() {
+        let dir = MinecraftDir::locate().unwrap();
+        let mut jar = dir.version("1.8.9").unwrap();
+        let atlas = jar.block_atlas().unwrap();
+        for name in [
+            "grass_top",
+            "grass_side",
+            "grass_side_overlay",
+            "dirt",
+            "stone",
+        ] {
+            assert!(atlas.tiles.contains_key(name), "missing {name}");
+        }
+        println!(
+            "tiles={} atlas={}x{}",
+            atlas.tiles.len(),
+            atlas.image.width,
+            atlas.image.height
+        );
+    }
+}

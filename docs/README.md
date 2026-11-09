@@ -16,6 +16,7 @@ Status: 2026-11-09. Planning. No game code yet.
 | [08-legal.md](08-legal.md) | Licenses, Mojang, mods, GDPR, age |
 | [09-roadmap.md](09-roadmap.md) | Phases, dates, decision points |
 | [10-organization.md](10-organization.md) | How we work, roles, tools, code quality |
+| [11-ui-design.md](11-ui-design.md) | UI style (Feather-like, Mako blue), screens |
 | [decisions.md](decisions.md) | Every decision, with date |
 | [risks-and-questions.md](risks-and-questions.md) | Risks and open questions |
 

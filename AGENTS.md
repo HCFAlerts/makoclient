@@ -9,6 +9,13 @@ Read `docs/README.md` before larger work. Architecture: `docs/03-architecture.md
 - Write everything in the repo in **English**: code, docs, plans, issues, commit messages, PR descriptions.
 - Talk to the founder in the language they use (usually Czech).
 
+## Build environment
+
+- Rust stable (`rust-toolchain.toml`). Workspace: `crates/*`.
+- Windows: run cargo from PowerShell, not Git Bash (Git Bash ships a coreutils `link` that breaks the MSVC linker). Without Visual Studio Build Tools, use the GNU toolchain locally: `rustup override set stable-x86_64-pc-windows-gnu`.
+- Linux: needs `libxkbcommon-dev` and `libwayland-dev` to build.
+- Local preview of the website: `node tools/serve.mjs web 4321`.
+
 ## Start of every session
 
 The founder works on two machines (Windows PC and Linux laptop) and switches every day. GitHub is the only source of truth.

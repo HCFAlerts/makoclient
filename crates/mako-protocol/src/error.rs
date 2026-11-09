@@ -1,0 +1,51 @@
+use std::io;
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("io error: {0}")]
+    Io(io::Error),
+    #[error("unexpected end of input")]
+    UnexpectedEof,
+    #[error("var int or var long is too long")]
+    VarIntTooLong,
+    #[error("negative length {0}")]
+    NegativeLength(i64),
+    #[error("string is not valid utf-8")]
+    InvalidUtf8,
+    #[error("string too long: {len} exceeds {max}")]
+    StringTooLong { len: usize, max: usize },
+    #[error("byte array too long: {len} exceeds {max}")]
+    ArrayTooLong { len: usize, max: usize },
+    #[error("frame too large: {0} bytes")]
+    FrameTooLarge(usize),
+    #[error("decompressed packet too large: {0} bytes")]
+    DecompressedTooLarge(usize),
+    #[error("decompressed length {actual} does not match declared {declared}")]
+    DecompressedLengthMismatch { declared: usize, actual: usize },
+    #[error("zlib error: {0}")]
+    Zlib(io::Error),
+    #[error("unexpected packet id {got:#04x}, expected {expected:#04x}")]
+    UnexpectedPacket { expected: i32, got: i32 },
+    #[error("invalid next state {0}")]
+    InvalidNextState(i32),
+    #[error("trailing bytes after packet: {0}")]
+    TrailingBytes(usize),
+    #[error("invalid status response: {0}")]
+    InvalidStatus(serde_json::Error),
+    #[error("pong payload does not match ping")]
+    PongMismatch,
+    #[error("could not resolve or connect to {0}")]
+    Connect(String),
+}
+
+impl From<io::Error> for Error {
+    fn from(e: io::Error) -> Self {
+        if e.kind() == io::ErrorKind::UnexpectedEof {
+            Error::UnexpectedEof
+        } else {
+            Error::Io(e)
+        }
+    }
+}
