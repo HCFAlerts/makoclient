@@ -1,0 +1,57 @@
+# Tooling and optimization
+
+We use modern Rust: stable 1.96+, edition 2024, Cargo resolver 3. Rule: measure first (benchmark, profiler), then optimize.
+
+## Already in use
+
+| Tool | Why |
+| --- | --- |
+| Edition 2024, resolver 3 | Newest language and dependency rules |
+| `wgpu` 30, `winit` 0.30 | Modern GPU and window stack (Vulkan, DX12, Metal) |
+| `cargo clippy -D warnings`, `cargo fmt` | Code quality in CI |
+| `cargo-deny` | Licenses and known vulnerabilities |
+| `Swatinem/rust-cache` | Faster CI |
+| `#![forbid(unsafe_code)]` (workspace lint) | Memory safety, security pitch |
+
+## Add next (cheap, low risk)
+
+| Tool | What it gives | Where |
+| --- | --- | --- |
+| [`cargo-nextest`](https://nexte.st/) | Faster, cleaner test runs | Local + CI |
+| [`bacon`](https://dystroy.org/bacon/) | Background `check`/`clippy` while coding | Local |
+| [`samply`](https://github.com/mstange/samply) | Sampling profiler for Windows, Linux, macOS, opens in Firefox Profiler | Find slow code |
+| [Tracy](https://github.com/wolfpld/tracy) via `tracy-client` / `profiling` crate | Frame-by-frame profiler (CPU + GPU zones) | Frame spikes, 1 % lows |
+| [`mimalloc`](https://crates.io/crates/mimalloc) | Faster allocator for the client binary | Client `main.rs`, keep only if the benchmark improves |
+| `foldhash` / `rustc-hash` | Faster hashing for hot maps (chunks, entities) | Core, render |
+| [`divan`](https://crates.io/crates/divan) | Small, fast micro-benchmarks | Packet decode, meshing, physics |
+| [`cargo-machete`](https://github.com/bnjbvr/cargo-machete) | Finds unused dependencies | CI |
+| `rayon` | Parallel chunk meshing and lighting | Render |
+
+## Faster builds
+
+| Tool | Status | Notes |
+| --- | --- | --- |
+| `rust-lld` | Stable | Default linker on x86-64 Linux since Rust 1.90. On Windows use it with the MSVC toolchain. |
+| [Wild](https://github.com/davidlattimore/wild) | Fast, young | Rust linker focused on incremental link speed; on the official 2026 fast-builds roadmap. Linux dev builds. |
+| [mold](https://github.com/rui314/mold) | Mature | Very fast Linux linker if Wild causes problems. |
+| `sccache` | Mature | Shared compile cache between machines and CI. |
+| Cranelift backend | Nightly | Faster debug builds; gains still modest, some features missing. Try later. |
+| Parallel front end (`-Zthreads`) | Nightly | Try later. |
+
+Sources: [Rust 2026 fast builds roadmap](https://rust-lang.github.io/rust-project-goals/2026/roadmap-fast-builds.html), [cg_clif performance goal](https://rust-lang.github.io/rust-project-goals/2026/improve-cg_clif-performance.html).
+
+## Release builds (maximum speed for players)
+
+| Step | Gain | Notes |
+| --- | --- | --- |
+| `lto = "fat"`, `codegen-units = 1`, `panic = "abort"` | Smaller, faster binary | Release profile only |
+| `-C target-cpu=x86-64-v3` build + `x86-64-v2` fallback | AVX2 on modern CPUs | Launcher picks the build for the player's CPU |
+| PGO with [`cargo-pgo`](https://github.com/Kobzol/cargo-pgo) | Often 5–15 % | Train on our benchmark flight path; check every scene, PGO can slow some paths |
+| BOLT (Linux) | Extra few % | After PGO; experimental |
+
+## Code rules for speed
+
+- No allocation per frame or per packet in hot paths; reuse buffers.
+- Data-oriented layouts (arrays of plain structs, `bytemuck`), `glam` SIMD math.
+- GPU: few draw calls (big buffers, indirect draws, texture arrays), no CPU stalls on GPU reads.
+- Every optimization comes with a before/after number from `mako-bench`.
