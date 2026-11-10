@@ -1060,3 +1060,29 @@ impl Packet for Explosion {
         })
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SetExperience {
+    pub bar: f32,
+    pub level: i32,
+    pub total: i32,
+}
+
+impl Packet for SetExperience {
+    const ID: i32 = 0x1f;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_f32(out, self.bar);
+        write_var_int(out, self.level);
+        write_var_int(out, self.total);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            bar: read_f32(r)?,
+            level: read_var_int(r)?,
+            total: read_var_int(r)?,
+        })
+    }
+}

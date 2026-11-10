@@ -5,15 +5,16 @@ use mako_physics::{EntityAction, MovePacket, TickOutput};
 use mako_protocol::client::{Connection, ServerEvent, connect_offline};
 use mako_protocol::play::ClientPacket;
 use mako_protocol::play::serverbound::{
-    EntityAction as EntityActionPacket, EntityActionKind, Player, PlayerLook, PlayerPosition,
-    PlayerPositionAndLook,
+    Chat, EntityAction as EntityActionPacket, EntityActionKind, HeldItemChange, Player, PlayerLook,
+    PlayerPosition, PlayerPositionAndLook,
 };
 use mako_render::sections_affected_by;
 use mako_world::{BlockState, Column, ColumnPos, SECTIONS_PER_COLUMN, SectionPos, World};
 
 const MAX_EVENTS_PER_POLL: usize = 4096;
+const MAX_CHAT_CHARS: usize = mako_protocol::play::serverbound::MAX_CHAT_CHARS;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
     pub host: String,
     pub port: u16,
@@ -66,6 +67,10 @@ pub struct Changes {
     pub dirty: Vec<SectionPos>,
     pub player: Vec<PlayerUpdate>,
     pub food: Option<i32>,
+    pub health: Option<f32>,
+    pub chat: Vec<String>,
+    pub experience: Option<(f32, i32)>,
+    pub held_slot: Option<u8>,
     pub gamemode: Option<u8>,
     pub respawned: bool,
 }
@@ -154,7 +159,10 @@ impl NetSession {
                 }));
                 self.stats.teleports += 1;
             }
-            ServerEvent::Health { food, .. } => changes.food = Some(food),
+            ServerEvent::Health { food, health, .. } => {
+                changes.food = Some(food);
+                changes.health = Some(health);
+            }
             ServerEvent::GameState { reason: 3, value } => {
                 changes.gamemode = Some(value as u8);
             }
@@ -181,7 +189,10 @@ impl NetSession {
                     self.stats.block_changes += 1;
                 }
             }
-            ServerEvent::Chat(json) => log::info!("chat: {json}"),
+            ServerEvent::Chat(json) => {
+                log::info!("chat: {json}");
+                changes.chat.push(json);
+            }
             ServerEvent::Respawn {
                 dimension,
                 gamemode,
@@ -195,6 +206,14 @@ impl NetSession {
                 for pos in loaded {
                     world.remove_column(pos);
                     mark_column(pos, &mut changes.dirty);
+                }
+            }
+            ServerEvent::Experience { bar, level, .. } => {
+                changes.experience = Some((bar, level));
+            }
+            ServerEvent::HeldItemChange(slot) => {
+                if (0..9).contains(&slot) {
+                    changes.held_slot = Some(slot as u8);
                 }
             }
             ServerEvent::EntitySpawned { id, entity } => {
@@ -254,6 +273,27 @@ impl NetSession {
             _ => {}
         }
         Ok(())
+    }
+
+    pub fn send_held_slot(&mut self, slot: u8) -> Result<()> {
+        if !self.joined {
+            return Ok(());
+        }
+        self.connection
+            .send(ClientPacket::HeldItemChange(HeldItemChange {
+                slot: i16::from(slot),
+            }))
+            .context("cannot send held item change")
+    }
+
+    pub fn send_chat(&mut self, message: &str) -> Result<()> {
+        let message: String = message.chars().take(MAX_CHAT_CHARS).collect();
+        if message.trim().is_empty() {
+            return Ok(());
+        }
+        self.connection
+            .send(ClientPacket::Chat(Chat { message }))
+            .context("cannot send chat")
     }
 
     pub fn send_tick(&mut self, output: &TickOutput) -> Result<()> {

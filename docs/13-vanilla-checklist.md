@@ -1,0 +1,157 @@
+# Vanilla 1.8.9 checklist
+
+Everything the client needs to feel and play like vanilla 1.8.9. Pick an item, put your name in **Who**, open a branch, tick it when merged.
+
+Status: ✅ done · 🟡 partly · ⬜ not started. Parity column: how we prove it matches Java (oracle = `tools/oracle-189` trace, server = test server, visual = side-by-side screenshot).
+
+Rules for everything below: no Mojang code. Textures, sounds, fonts and language files are read at runtime from the player's own 1.8.9 jar and assets; nothing from Mojang is committed.
+
+## 1. Movement and physics
+
+| Item | Status | Parity | Who |
+| --- | --- | --- | --- |
+| Walk, sprint, sneak, jump, strafe | ✅ | oracle | |
+| Water, lava, ladder, web, soul sand, slime, ice | ✅ | oracle | |
+| Stairs, slabs, snow, fences (step-up, collision) | ✅ | oracle | |
+| Knockback (ground, air), explosions | ✅ | oracle + server | |
+| Movement and sprint/sneak packets | ✅ | oracle | |
+| Potion effects: speed, slowness, jump boost | 🟡 | oracle | |
+| Flowing water push, vines, beds, doors, trapdoors, glass panes, walls | ⬜ | oracle | |
+| Using an item while moving (eat, bow, block with sword) | ⬜ | oracle | |
+| Sprint-hit slowdown and sprint reset (W-tap) | ⬜ | oracle | |
+| Creative flying, spectator | 🟡 | oracle | |
+| Fall damage hand-off, landing on slime/hay | ⬜ | server | |
+| Riding (horse, boat, minecart) | ⬜ | oracle | |
+
+## 2. Combat
+
+| Item | Status | Parity | Who |
+| --- | --- | --- | --- |
+| Pick target under crosshair (reach 3.0, eye ray, hitbox border) | ⬜ | oracle | |
+| Attack packet + arm swing packet in vanilla order | ⬜ | oracle | |
+| Block hitting (sword block), bow charge and release | ⬜ | oracle | |
+| Hurt animation, red flash, damage tilt | ⬜ | visual | |
+| Projectiles: arrows, snowballs, eggs, rods, pearls | ⬜ | server | |
+| Critical hits and particles | ⬜ | visual | |
+
+## 3. World and blocks
+
+| Item | Status | Parity | Who |
+| --- | --- | --- | --- |
+| Chunk loading, block changes, explosions | ✅ | server | |
+| Block rendering (cubes, cutout, translucent) | ✅ | visual | |
+| Non-cube block models (stairs, fences, torches, plants, liquids shape) | 🟡 | visual | |
+| Smooth lighting and ambient occlusion, sky and block light | ⬜ | visual | |
+| Biome colours (grass, leaves, water) | 🟡 | visual | |
+| Sky, sun, moon, stars, clouds, fog, day/night cycle | ⬜ | visual | |
+| Weather (rain, snow, lightning) | ⬜ | visual | |
+| Block breaking (progress, crack overlay, dig packets) | ⬜ | oracle | |
+| Block placing (use packet, face, cursor position) | ⬜ | oracle | |
+| Block outline under crosshair | ⬜ | visual | |
+| Signs, banners, skulls, chests, beacons (tile entities) | ⬜ | visual | |
+| Particles (break, walk, crit, potion, smoke) | ⬜ | visual | |
+| Animated textures (water, lava, fire, portal) | ⬜ | visual | |
+
+## 4. Entities
+
+| Item | Status | Parity | Who |
+| --- | --- | --- | --- |
+| Track spawn, move, look, teleport, destroy | ✅ | server | |
+| Interpolated movement (vanilla 3-step lerp) | 🟡 | visual | |
+| Player model with skin (classic and slim), cape layer | ⬜ | visual | |
+| Skins download (session server) and cache | ⬜ | | |
+| Name tags, sneaking name tags, scoreboard team colours | ⬜ | visual | |
+| Player list (tab), player list packet | ⬜ | visual | |
+| Held item and armour rendering | ⬜ | visual | |
+| Mob models (all 1.8.9 mobs) | ⬜ | visual | |
+| Item entities, XP orbs, falling blocks, TNT, paintings, item frames | ⬜ | visual | |
+| Entity metadata (sneaking, burning, invisible, health) | 🟡 | server | |
+| Arm swing and hurt animations | ⬜ | visual | |
+
+## 5. Inventory and items
+
+| Item | Status | Parity | Who |
+| --- | --- | --- | --- |
+| Slot and NBT decoding (window items, set slot) | ⬜ | server | |
+| Hotbar selection (scroll, 1–9), held item change packet | 🟡 | oracle | |
+| Item rendering in GUI (block items 3D, flat items, durability bar, count) | ⬜ | visual | |
+| Player inventory screen (E), crafting 2x2 | ⬜ | server | |
+| Containers: chest, furnace, crafting table, anvil, enchanting, brewing | ⬜ | server | |
+| Click modes: pick up, shift-click, drag, number keys, drop (Q) | ⬜ | oracle | |
+| Item tooltips and enchantment names | ⬜ | visual | |
+| Creative inventory | ⬜ | server | |
+
+## 6. HUD (in game)
+
+| Item | Status | Parity | Who |
+| --- | --- | --- | --- |
+| Crosshair | ✅ | visual | |
+| Hotbar with selected slot (1–9, scroll, held item packet) | ✅ | visual | |
+| Hearts and hunger | ✅ | visual | |
+| Absorption, poison, wither, hardcore hearts, armour, air bubbles, hunger shake | ⬜ | visual | |
+| XP bar and level | ✅ | visual | |
+| Chat (vanilla font, colours, fade, input line) | ✅ | visual | |
+| Chat scroll, click/hover events, unicode font | ⬜ | visual | |
+| Debug screen F3 (basic left/right text) | 🟡 | visual | |
+| Titles and action bar | ⬜ | visual | |
+| Boss bar | ⬜ | visual | |
+| Scoreboard sidebar | ⬜ | visual | |
+| Tab list | ⬜ | visual | |
+| Potion effect icons (inventory) | ⬜ | visual | |
+| F1 hide HUD, F2 screenshot, F5 camera modes | ⬜ | | |
+
+## 7. Screens and menus
+
+| Item | Status | Parity | Who |
+| --- | --- | --- | --- |
+| Pause menu (Esc): Back to Game, Disconnect; Options disabled | 🟡 | | |
+| Title screen (Multiplayer, Demo World, Options greyed out, Quit) | ✅ | | |
+| Title screen panorama background | ⬜ | visual | |
+| Multiplayer server list: ping, MOTD colours, players, latency bars, version warning, add/edit/delete, refresh, double-click join, saved to `servers.json` | ✅ | server | |
+| Server icons (favicon), drag to reorder, LAN discovery | ⬜ | visual | |
+| Direct connect | ✅ | | |
+| Connecting / disconnected / kicked screens (back to the server list instead of closing) | ✅ | | |
+| Death screen and respawn button | ⬜ | server | |
+| Options: video (render distance, FOV, GUI scale, fullscreen, vsync, max FPS) | ⬜ | | |
+| Options: controls (key binds), mouse sensitivity, sound volumes | ⬜ | | |
+| Resource packs screen | ⬜ | | |
+| Settings saved to disk | ⬜ | | |
+
+## 8. Sound
+
+| Item | Status | Parity | Who |
+| --- | --- | --- | --- |
+| Sound engine (cpal or similar, permissive licence) | ⬜ | | |
+| Sounds from the player's asset index (`indexes/1.8.json`) | ⬜ | | |
+| Steps, hits, hurt, block break/place, UI click | ⬜ | | |
+| Positional audio, server sound effect packets | ⬜ | server | |
+| Music | ⬜ | | |
+
+## 9. Network and protocol
+
+| Item | Status | Parity | Who |
+| --- | --- | --- | --- |
+| Offline login, compression, keep-alive | ✅ | server | |
+| Online mode: Microsoft login, encryption, session join | ⬜ | | |
+| All remaining play packets (≈70 left in 1.8.9) | 🟡 | server | |
+| Resource pack prompt from server | ⬜ | server | |
+| Plugin channels (`MC|Brand`, BungeeCord) | 🟡 | server | |
+| Respawn, dimension change (nether, end) | 🟡 | server | |
+
+## 10. Client basics
+
+| Item | Status | Parity | Who |
+| --- | --- | --- | --- |
+| Fullscreen, window resize, GUI scale | 🟡 | | |
+| Mouse: raw input, sensitivity like vanilla | 🟡 | oracle | |
+| FPS limit, vsync | 🟡 | | |
+| Screenshots | ⬜ | | |
+| Crash handler and log file | ⬜ | | |
+| Release build profile benchmarked against vanilla and Lunar | ⬜ | | |
+
+## How to work on an item
+
+1. Branch `feature/<item>`.
+2. Behaviour change → add an oracle scenario or server test first, then code until it matches.
+3. Visual item → side-by-side screenshot with vanilla in the PR.
+4. `cargo fmt --all`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, then PR.

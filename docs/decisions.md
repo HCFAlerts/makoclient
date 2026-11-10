@@ -44,6 +44,7 @@ Add every new decision here, with the date.
 | 2026-11-10 | 1.8.9 movement oracle: Legacy Fabric dev mod in the real client, shared JSON scenarios, committed bit-exact traces, Rust probe in CI | Proves physics parity on every push without shipping or reading Mojang code |
 | 2026-11-10 | Per-user Linux desktop install with a GTK application ID matching the desktop entry | GNOME can launch, identify and group the app with its own icon; installed game and launcher survive build cleanup |
 | 2026-11-10 | Take strong visual inspiration from the original 2023–2024 Feather generation: icon rail, blurred scenery, flat panels and a prominent launch area | Founder's requested visual direction; retain Mako colours and original assets |
+| 2026-11-10 | In-game UI in our own wgpu layer: rounded panels drawn by SDF, Poppins (OFL, bundled with `OFL.txt`) rasterized by `fontdue` (MIT/Apache/Zlib) into a glyph atlas on demand; chat translations read from the player's own 1.8.9 jar at runtime | Fast, our own look from `11-ui-design.md`, no Mojang assets in the repo |
 
 ## Proposals (not decided yet)
 

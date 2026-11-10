@@ -1,0 +1,708 @@
+use std::collections::HashMap;
+
+use bytemuck::{Pod, Zeroable};
+use wgpu::util::DeviceExt;
+
+const ATLAS_SIZE: u32 = 1024;
+pub const GUI_SIZE: u32 = 512;
+const GLYPH_PADDING: u32 = 1;
+const MAX_TEXT_PX: f32 = 256.0;
+const REGULAR_TTF: &[u8] = include_bytes!("../assets/fonts/Poppins-Regular.ttf");
+const SEMIBOLD_TTF: &[u8] = include_bytes!("../assets/fonts/Poppins-SemiBold.ttf");
+
+pub type Color = [f32; 4];
+
+pub const fn rgb(hex: u32) -> Color {
+    rgba(hex, 1.0)
+}
+
+pub const fn rgba(hex: u32, alpha: f32) -> Color {
+    [
+        ((hex >> 16) & 0xff) as f32 / 255.0,
+        ((hex >> 8) & 0xff) as f32 / 255.0,
+        (hex & 0xff) as f32 / 255.0,
+        alpha,
+    ]
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Weight {
+    Regular,
+    SemiBold,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct UiVertex {
+    pos: [f32; 2],
+    uv: [f32; 2],
+    color: Color,
+    local: [f32; 2],
+    half: [f32; 2],
+    shape: [f32; 2],
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Glyph {
+    uv: [f32; 4],
+    width: f32,
+    height: f32,
+    xmin: f32,
+    ymin: f32,
+    advance: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct GlyphKey {
+    weight: Weight,
+    px: u16,
+    ch: char,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Dirty {
+    min_y: u32,
+    max_y: u32,
+}
+
+pub struct Ui {
+    regular: fontdue::Font,
+    semibold: fontdue::Font,
+    glyphs: HashMap<GlyphKey, Option<Glyph>>,
+    atlas: Vec<u8>,
+    shelf_x: u32,
+    shelf_y: u32,
+    shelf_h: u32,
+    dirty: Option<Dirty>,
+    vertices: Vec<UiVertex>,
+    indices: Vec<u32>,
+    scale: f32,
+    width: f32,
+    height: f32,
+}
+
+impl Ui {
+    pub fn new() -> Self {
+        let settings = fontdue::FontSettings::default();
+        let load = |bytes| match fontdue::Font::from_bytes(bytes, settings) {
+            Ok(font) => font,
+            Err(error) => panic!("bundled Poppins font is invalid: {error}"),
+        };
+        Self {
+            regular: load(REGULAR_TTF),
+            semibold: load(SEMIBOLD_TTF),
+            glyphs: HashMap::new(),
+            atlas: vec![0; (ATLAS_SIZE * ATLAS_SIZE) as usize],
+            shelf_x: GLYPH_PADDING,
+            shelf_y: GLYPH_PADDING,
+            shelf_h: 0,
+            dirty: None,
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            scale: 1.0,
+            width: 1.0,
+            height: 1.0,
+        }
+    }
+
+    pub fn begin(&mut self, width_px: u32, height_px: u32, scale: f32) {
+        self.vertices.clear();
+        self.indices.clear();
+        self.scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        self.width = width_px.max(1) as f32;
+        self.height = height_px.max(1) as f32;
+    }
+
+    pub fn size(&self) -> (f32, f32) {
+        (self.width / self.scale, self.height / self.scale)
+    }
+
+    pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: Color, radius: f32) {
+        if w <= 0.0 || h <= 0.0 || color[3] <= 0.0 {
+            return;
+        }
+        let s = self.scale;
+        let (x, y, w, h) = (x * s, y * s, w * s, h * s);
+        let half = [w / 2.0, h / 2.0];
+        let radius = (radius * s).clamp(0.0, half[0].min(half[1]));
+        let pad = 1.0;
+        let corners = [
+            (x - pad, y - pad),
+            (x + w + pad, y - pad),
+            (x + w + pad, y + h + pad),
+            (x - pad, y + h + pad),
+        ];
+        let center = (x + half[0], y + half[1]);
+        let base = self.vertices.len() as u32;
+        for (px, py) in corners {
+            self.vertices.push(UiVertex {
+                pos: [px, py],
+                uv: [0.0, 0.0],
+                color,
+                local: [px - center.0, py - center.1],
+                half,
+                shape: [radius, 0.0],
+            });
+        }
+        self.push_quad(base);
+    }
+
+    pub fn sprite(&mut self, x: f32, y: f32, w: f32, h: f32, src: [f32; 4], tint: Color) {
+        if w <= 0.0 || h <= 0.0 || tint[3] <= 0.0 {
+            return;
+        }
+        let s = self.scale;
+        let (x, y, w, h) = (x * s, y * s, w * s, h * s);
+        let g = GUI_SIZE as f32;
+        let (u0, v0, u1, v1) = (
+            src[0] / g,
+            src[1] / g,
+            (src[0] + src[2]) / g,
+            (src[1] + src[3]) / g,
+        );
+        let base = self.vertices.len() as u32;
+        for (px, py, u, v) in [
+            (x, y, u0, v0),
+            (x + w, y, u1, v0),
+            (x + w, y + h, u1, v1),
+            (x, y + h, u0, v1),
+        ] {
+            self.vertices.push(UiVertex {
+                pos: [px, py],
+                uv: [u, v],
+                color: tint,
+                local: [0.0, 0.0],
+                half: [0.0, 0.0],
+                shape: [0.0, 2.0],
+            });
+        }
+        self.push_quad(base);
+    }
+
+    pub fn line_height(&self, size: f32) -> f32 {
+        size * 1.5
+    }
+
+    pub fn text_width(&mut self, text: &str, size: f32, weight: Weight) -> f32 {
+        let px = self.pixel_size(size);
+        let mut width = 0.0;
+        for ch in text.chars() {
+            if let Some(glyph) = self.glyph(weight, px, ch) {
+                width += glyph.advance;
+            }
+        }
+        width / self.scale
+    }
+
+    pub fn text(
+        &mut self,
+        x: f32,
+        y: f32,
+        text: &str,
+        size: f32,
+        weight: Weight,
+        color: Color,
+    ) -> f32 {
+        let px = self.pixel_size(size);
+        let font = match weight {
+            Weight::Regular => &self.regular,
+            Weight::SemiBold => &self.semibold,
+        };
+        let ascent = font
+            .horizontal_line_metrics(f32::from(px))
+            .map_or(f32::from(px) * 0.8, |m| m.ascent);
+        let line = self.line_height(size) * self.scale;
+        let baseline = (y * self.scale + (line - f32::from(px)) / 2.0 + ascent).round();
+        let mut pen = (x * self.scale).round();
+        for ch in text.chars() {
+            let Some(glyph) = self.glyph(weight, px, ch) else {
+                continue;
+            };
+            if glyph.width > 0.0 {
+                let left = pen + glyph.xmin;
+                let top = baseline - glyph.height - glyph.ymin;
+                let base = self.vertices.len() as u32;
+                let [u0, v0, u1, v1] = glyph.uv;
+                for (px, py, u, v) in [
+                    (left, top, u0, v0),
+                    (left + glyph.width, top, u1, v0),
+                    (left + glyph.width, top + glyph.height, u1, v1),
+                    (left, top + glyph.height, u0, v1),
+                ] {
+                    self.vertices.push(UiVertex {
+                        pos: [px, py],
+                        uv: [u, v],
+                        color,
+                        local: [0.0, 0.0],
+                        half: [0.0, 0.0],
+                        shape: [0.0, 1.0],
+                    });
+                }
+                self.push_quad(base);
+            }
+            pen += glyph.advance;
+        }
+        pen / self.scale - x
+    }
+
+    fn pixel_size(&self, size: f32) -> u16 {
+        (size * self.scale).round().clamp(1.0, MAX_TEXT_PX) as u16
+    }
+
+    fn push_quad(&mut self, base: u32) {
+        self.indices
+            .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+
+    fn glyph(&mut self, weight: Weight, px: u16, ch: char) -> Option<Glyph> {
+        let ch = if ch.is_control() { ' ' } else { ch };
+        let key = GlyphKey { weight, px, ch };
+        if let Some(glyph) = self.glyphs.get(&key) {
+            return *glyph;
+        }
+        let font = match weight {
+            Weight::Regular => &self.regular,
+            Weight::SemiBold => &self.semibold,
+        };
+        if font.lookup_glyph_index(ch) == 0 && ch != ' ' {
+            let fallback = self.glyph(weight, px, '?');
+            self.glyphs.insert(key, fallback);
+            return fallback;
+        }
+        let (metrics, bitmap) = font.rasterize(ch, f32::from(px));
+        let glyph = self.pack(&metrics, &bitmap);
+        if glyph.is_none() && metrics.width > 0 {
+            self.reset_atlas();
+            return self.glyph(weight, px, ch);
+        }
+        self.glyphs.insert(key, glyph);
+        glyph
+    }
+
+    fn pack(&mut self, metrics: &fontdue::Metrics, bitmap: &[u8]) -> Option<Glyph> {
+        let (w, h) = (metrics.width as u32, metrics.height as u32);
+        let mut uv = [0.0; 4];
+        if w > 0 && h > 0 {
+            if w + 2 * GLYPH_PADDING > ATLAS_SIZE || h + 2 * GLYPH_PADDING > ATLAS_SIZE {
+                return None;
+            }
+            if self.shelf_x + w + GLYPH_PADDING > ATLAS_SIZE {
+                self.shelf_x = GLYPH_PADDING;
+                self.shelf_y += self.shelf_h + GLYPH_PADDING;
+                self.shelf_h = 0;
+            }
+            if self.shelf_y + h + GLYPH_PADDING > ATLAS_SIZE {
+                return None;
+            }
+            let (x0, y0) = (self.shelf_x, self.shelf_y);
+            for row in 0..h {
+                let src = (row * w) as usize;
+                let dst = ((y0 + row) * ATLAS_SIZE + x0) as usize;
+                self.atlas[dst..dst + w as usize].copy_from_slice(&bitmap[src..src + w as usize]);
+            }
+            self.mark_dirty(y0, y0 + h);
+            self.shelf_x += w + GLYPH_PADDING;
+            self.shelf_h = self.shelf_h.max(h);
+            let size = ATLAS_SIZE as f32;
+            uv = [
+                x0 as f32 / size,
+                y0 as f32 / size,
+                (x0 + w) as f32 / size,
+                (y0 + h) as f32 / size,
+            ];
+        }
+        Some(Glyph {
+            uv,
+            width: w as f32,
+            height: h as f32,
+            xmin: metrics.xmin as f32,
+            ymin: metrics.ymin as f32,
+            advance: metrics.advance_width,
+        })
+    }
+
+    fn reset_atlas(&mut self) {
+        self.glyphs.clear();
+        self.atlas.fill(0);
+        self.shelf_x = GLYPH_PADDING;
+        self.shelf_y = GLYPH_PADDING;
+        self.shelf_h = 0;
+        self.vertices
+            .retain(|v| v.shape[1] < 0.5 || v.shape[1] > 1.5);
+        self.indices.clear();
+        for quad in 0..(self.vertices.len() / 4) as u32 {
+            self.push_quad(quad * 4);
+        }
+        self.mark_dirty(0, ATLAS_SIZE);
+    }
+
+    fn mark_dirty(&mut self, min_y: u32, max_y: u32) {
+        self.dirty = Some(match self.dirty {
+            Some(d) => Dirty {
+                min_y: d.min_y.min(min_y),
+                max_y: d.max_y.max(max_y),
+            },
+            None => Dirty { min_y, max_y },
+        });
+    }
+}
+
+impl Default for Ui {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct ScreenUniform {
+    size: [f32; 2],
+    pad: [f32; 2],
+}
+
+pub struct UiRenderer {
+    pipeline: wgpu::RenderPipeline,
+    bind_group: wgpu::BindGroup,
+    screen: wgpu::Buffer,
+    atlas: wgpu::Texture,
+    gui: wgpu::Texture,
+    vertex_buffer: wgpu::Buffer,
+    index_buffer: wgpu::Buffer,
+    vertex_capacity: usize,
+    index_capacity: usize,
+    index_count: u32,
+}
+
+impl UiRenderer {
+    pub fn new(device: &wgpu::Device, color_format: wgpu::TextureFormat) -> Self {
+        let atlas = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ui glyphs"),
+            size: wgpu::Extent3d {
+                width: ATLAS_SIZE,
+                height: ATLAS_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let view = atlas.create_view(&Default::default());
+        let gui = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ui gui sheets"),
+            size: wgpu::Extent3d {
+                width: GUI_SIZE,
+                height: GUI_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let gui_view = gui.create_view(&Default::default());
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("ui glyphs"),
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+        let screen = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("ui screen"),
+            contents: bytemuck::bytes_of(&ScreenUniform {
+                size: [1.0, 1.0],
+                pad: [0.0, 0.0],
+            }),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ui"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ui"),
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: screen.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&gui_view),
+                },
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ui"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let shader = device.create_shader_module(wgpu::include_wgsl!("ui.wgsl"));
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ui"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<UiVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x2, 1 => Float32x2, 2 => Float32x4,
+                        3 => Float32x2, 4 => Float32x2, 5 => Float32x2
+                    ],
+                })],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: color_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let vertex_capacity = 4096;
+        let index_capacity = 6144;
+        Self {
+            pipeline,
+            bind_group,
+            screen,
+            atlas,
+            gui,
+            vertex_buffer: Self::buffer(
+                device,
+                "ui vertices",
+                vertex_capacity * std::mem::size_of::<UiVertex>(),
+                wgpu::BufferUsages::VERTEX,
+            ),
+            index_buffer: Self::buffer(
+                device,
+                "ui indices",
+                index_capacity * 4,
+                wgpu::BufferUsages::INDEX,
+            ),
+            vertex_capacity,
+            index_capacity,
+            index_count: 0,
+        }
+    }
+
+    fn buffer(
+        device: &wgpu::Device,
+        label: &str,
+        size: usize,
+        usage: wgpu::BufferUsages,
+    ) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: size as u64,
+            usage: usage | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    pub fn set_gui(&self, queue: &wgpu::Queue, rgba: &[u8]) -> bool {
+        if rgba.len() != (GUI_SIZE * GUI_SIZE * 4) as usize {
+            return false;
+        }
+        queue.write_texture(
+            self.gui.as_image_copy(),
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(GUI_SIZE * 4),
+                rows_per_image: Some(GUI_SIZE),
+            },
+            wgpu::Extent3d {
+                width: GUI_SIZE,
+                height: GUI_SIZE,
+                depth_or_array_layers: 1,
+            },
+        );
+        true
+    }
+
+    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, ui: &mut Ui) {
+        queue.write_buffer(
+            &self.screen,
+            0,
+            bytemuck::bytes_of(&ScreenUniform {
+                size: [ui.width, ui.height],
+                pad: [0.0, 0.0],
+            }),
+        );
+        if let Some(dirty) = ui.dirty.take() {
+            let start = (dirty.min_y * ATLAS_SIZE) as usize;
+            let end = (dirty.max_y.min(ATLAS_SIZE) * ATLAS_SIZE) as usize;
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.atlas,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: dirty.min_y,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &ui.atlas[start..end],
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(ATLAS_SIZE),
+                    rows_per_image: None,
+                },
+                wgpu::Extent3d {
+                    width: ATLAS_SIZE,
+                    height: dirty.max_y.min(ATLAS_SIZE) - dirty.min_y,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        if ui.vertices.len() > self.vertex_capacity {
+            self.vertex_capacity = ui.vertices.len().next_power_of_two();
+            self.vertex_buffer = Self::buffer(
+                device,
+                "ui vertices",
+                self.vertex_capacity * std::mem::size_of::<UiVertex>(),
+                wgpu::BufferUsages::VERTEX,
+            );
+        }
+        if ui.indices.len() > self.index_capacity {
+            self.index_capacity = ui.indices.len().next_power_of_two();
+            self.index_buffer = Self::buffer(
+                device,
+                "ui indices",
+                self.index_capacity * 4,
+                wgpu::BufferUsages::INDEX,
+            );
+        }
+        if !ui.vertices.is_empty() {
+            queue.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&ui.vertices));
+            queue.write_buffer(&self.index_buffer, 0, bytemuck::cast_slice(&ui.indices));
+        }
+        self.index_count = ui.indices.len() as u32;
+    }
+
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if self.index_count == 0 {
+            return;
+        }
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+        pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..self.index_count, 0, 0..1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colors_from_hex() {
+        assert_eq!(rgb(0xff0000), [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(rgba(0x0772fe, 0.5)[3], 0.5);
+    }
+
+    #[test]
+    fn text_is_measured_and_scaled() {
+        let mut ui = Ui::new();
+        ui.begin(1280, 720, 1.0);
+        let one = ui.text_width("Resume", 16.0, Weight::SemiBold);
+        assert!(one > 30.0 && one < 90.0, "{one}");
+        ui.begin(2560, 1440, 2.0);
+        let two = ui.text_width("Resume", 16.0, Weight::SemiBold);
+        assert!((one - two).abs() < 2.0, "{one} {two}");
+        assert_eq!(ui.size(), (1280.0, 720.0));
+        let drawn = ui.text(10.0, 10.0, "Resume", 16.0, Weight::SemiBold, rgb(0xffffff));
+        assert!((drawn - two).abs() < 1.0);
+        assert_eq!(ui.indices.len(), 6 * 6);
+    }
+
+    #[test]
+    fn unknown_glyphs_fall_back_and_rects_skip_empty() {
+        let mut ui = Ui::new();
+        ui.begin(100, 100, 1.0);
+        assert!(ui.text_width("\u{10FFFF}", 14.0, Weight::Regular) > 0.0);
+        ui.rect(0.0, 0.0, 0.0, 10.0, rgb(0), 4.0);
+        ui.rect(0.0, 0.0, 10.0, 10.0, rgba(0, 0.0), 4.0);
+        assert!(ui.vertices.is_empty());
+        ui.rect(0.0, 0.0, 10.0, 10.0, rgb(0), 40.0);
+        assert_eq!(ui.vertices[0].shape[0], 5.0);
+    }
+
+    #[test]
+    fn atlas_overflow_resets_instead_of_failing() {
+        let mut ui = Ui::new();
+        ui.begin(100, 100, 1.0);
+        for px in 0..60 {
+            let size = 40.0 + px as f32;
+            ui.text_width("ABCDEFGHIJKLMNOPQRSTUVWXYZ", size, Weight::SemiBold);
+        }
+        assert!(ui.text_width("A", 200.0, Weight::Regular) > 0.0);
+    }
+}

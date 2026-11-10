@@ -34,6 +34,7 @@ pub enum ClientboundPacket {
     EntityTeleport(clientbound::EntityTeleport),
     EntityHeadLook(clientbound::EntityHeadLook),
     Explosion(clientbound::Explosion),
+    SetExperience(clientbound::SetExperience),
     Unknown(i32),
 }
 
@@ -78,6 +79,7 @@ impl ClientboundPacket {
             c::EntityTeleport::ID => Self::EntityTeleport(c::EntityTeleport::decode(payload)?),
             c::EntityHeadLook::ID => Self::EntityHeadLook(c::EntityHeadLook::decode(payload)?),
             c::Explosion::ID => Self::Explosion(c::Explosion::decode(payload)?),
+            c::SetExperience::ID => Self::SetExperience(c::SetExperience::decode(payload)?),
             other => Self::Unknown(other),
         })
     }
@@ -537,6 +539,11 @@ mod tests {
             yaw: 0,
             pitch: 0,
             on_ground: true,
+        });
+        round_trip(c::SetExperience {
+            bar: 0.5,
+            level: 30,
+            total: 1395,
         });
         round_trip(c::EntityHeadLook {
             entity_id: 1,

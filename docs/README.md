@@ -31,3 +31,4 @@ Status: 2026-11-09. Planning. No game code yet.
 6. First TikTok video.
 
 Details: [09-roadmap.md](09-roadmap.md).
+- [13-vanilla-checklist.md](13-vanilla-checklist.md): everything needed to match vanilla 1.8.9, with status and owner
