@@ -50,3 +50,17 @@ python tools/test-launcher.py --backend wayland --screenshots .local/launcher-qa
 The test uses temporary application data and a local protocol-47 fixture server. It drives the real webview, checks settings/server persistence across restart, observes the client join and send movement packets, verifies disconnect/log reporting, rejects duplicate launches, and starts/stops the demo. It never modifies your launcher settings or contacts a public server. Screenshots are saved in `.local/`.
 
 The wide hero uses our existing procedural artwork: `brand/render.html?w=1920&h=480&px=3&hz=0.6&mx=0.8&my=0.27&fx=0.65`, captured from the canvas with no logo. Icons are original inline SVG geometry.
+
+## Install in GNOME / Linux applications
+
+```sh
+python tools/install-launcher.py
+```
+
+This builds the current workspace and installs stripped copies of both executables in `~/.local/lib/mako-client`. It registers **Mako Client** in the current user's applications menu with the Mako icon. No sudo is needed. Search for Mako Client in GNOME Activities; pin it to the dash if wanted.
+
+Run the command again after updating the source to refresh both the launcher and game. Use `--release` for an optimized release build. Installed copies remain usable when the repository's build folder is cleaned. The launcher uses its GTK application ID so GNOME associates the window with the correct application and icon.
+
+The desktop entry and icon are stored under `${XDG_DATA_HOME:-~/.local/share}/applications/eu.makomc.launcher.desktop` and `icons/hicolor/256x256/apps/eu.makomc.launcher.png`. Removing the desktop entry hides the app; `~/.local/lib/mako-client` contains only the installed executables. Preferences remain in the separate per-user launcher config directory.
+
+Verify an installed build with `python tools/test-launcher.py --executable ~/.local/lib/mako-client/mako-launcher --backend wayland` (or `--backend x11`).

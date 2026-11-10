@@ -228,7 +228,7 @@ def available_port():
 
 
 def run(args):
-    executable = (ROOT / 'target/debug/mako-launcher').resolve()
+    executable = args.executable.resolve()
     if not executable.is_file() or not shutil.which('tauri-driver'):
         raise RuntimeError('Build mako-launcher and mako-client, and install tauri-driver first.')
     server = TestServer()
@@ -331,5 +331,6 @@ def run(args):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--backend', choices=['x11', 'wayland'], default='x11')
+    parser.add_argument('--executable', type=Path, default=ROOT / 'target/debug/mako-launcher')
     parser.add_argument('--screenshots', type=Path, default=ROOT / '.local/launcher-qa')
     run(parser.parse_args())
