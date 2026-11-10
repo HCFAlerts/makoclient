@@ -1,0 +1,1 @@
+{"name": "soul_sand", "start": {"x": 0.5, "y": 4.0, "z": 0.5, "yaw": 0.0, "pitch": 0.0}, "blocks": [{"from": [-6, 3, -6], "to": [6, 3, 60], "id": 88, "meta": 0}], "steps": [{"ticks": 30, "keys": "WR"}, {"ticks": 20, "keys": "WRJ"}, {"ticks": 10, "keys": ""}]}

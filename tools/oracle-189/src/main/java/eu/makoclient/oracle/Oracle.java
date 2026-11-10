@@ -1,0 +1,394 @@
+package eu.makoclient.oracle;
+
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import java.io.File;
+import java.io.IOException;
+import java.io.Reader;
+import java.io.Writer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import eu.makoclient.oracle.mixin.ClientPlayerEntityAccessor;
+import net.minecraft.block.Block;
+import net.minecraft.block.BlockState;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.option.GameOptions;
+import net.minecraft.client.option.KeyBinding;
+import net.minecraft.entity.effect.StatusEffect;
+import net.minecraft.entity.effect.StatusEffectInstance;
+import net.minecraft.entity.player.ClientPlayerEntity;
+import net.minecraft.entity.player.ServerPlayerEntity;
+import net.minecraft.network.Packet;
+import net.minecraft.network.packet.c2s.play.ClientCommandC2SPacket;
+import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket;
+import net.minecraft.server.integrated.IntegratedServer;
+import net.minecraft.server.world.ServerWorld;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.world.level.LevelGeneratorType;
+import net.minecraft.world.level.LevelInfo;
+
+public final class Oracle {
+	private static final Oracle INSTANCE = new Oracle();
+	private static final String WORLD = "mako-oracle";
+	private static final String VOID_PRESET = "3;minecraft:air;1;";
+	private static final int MAX_WAIT_TICKS = 400;
+
+	private enum Phase { BOOT, WAIT_WORLD, SETUP, WAIT_SETUP, SETTLE, RUN, DONE }
+
+	private final Gson gson = new GsonBuilder().disableHtmlEscaping().create();
+	private final List<File> scenarioFiles = new ArrayList<>();
+	private final File outDir;
+	private final boolean enabled;
+
+	private Phase phase = Phase.BOOT;
+	private int index = -1;
+	private Scenario scenario;
+	private Scenario previous;
+	private int waited;
+	private int settled;
+	private int tick;
+	private List<Map<String, Object>> trace;
+	private Input current;
+	private float yaw;
+	private float pitch;
+	private List<Map<String, Object>> packets = new ArrayList<>();
+	private boolean capturing;
+
+	public static Oracle get() {
+		return INSTANCE;
+	}
+
+	private Oracle() {
+		String scenarios = System.getProperty("mako.oracle.scenarios");
+		String out = System.getProperty("mako.oracle.out");
+		enabled = scenarios != null && out != null;
+		outDir = out == null ? null : new File(out);
+		if (enabled) {
+			File[] files = new File(scenarios).listFiles((dir, name) -> name.endsWith(".json"));
+			if (files == null) {
+				throw new IllegalStateException("no scenario directory: " + scenarios);
+			}
+			Arrays.sort(files);
+			scenarioFiles.addAll(Arrays.asList(files));
+			outDir.mkdirs();
+			log("loaded " + scenarioFiles.size() + " scenarios");
+		}
+	}
+
+	public void beforeTick(MinecraftClient mc) {
+		if (!enabled) {
+			return;
+		}
+		switch (phase) {
+			case BOOT:
+				boot(mc);
+				break;
+			case WAIT_WORLD:
+				if (mc.player != null && mc.world != null && serverPlayer(mc) != null) {
+					next(mc);
+				}
+				break;
+			case SETUP:
+				setup(mc);
+				break;
+			case SETTLE:
+				pinRotation(mc);
+				break;
+			case RUN:
+				applyInput(mc, scenario.inputAt(tick));
+				packets = new ArrayList<>();
+				capturing = true;
+				break;
+			default:
+				releaseKeys(mc);
+				break;
+		}
+	}
+
+	public void afterTick(MinecraftClient mc) {
+		if (!enabled) {
+			return;
+		}
+		switch (phase) {
+			case WAIT_SETUP:
+				if (++waited > MAX_WAIT_TICKS) {
+					fail(mc, "scenario setup did not reach the client");
+				} else if (setupVisible(mc)) {
+					phase = Phase.SETTLE;
+					settled = 0;
+					yaw = scenario.start.yaw;
+					pitch = scenario.start.pitch;
+					pinRotation(mc);
+				}
+				break;
+			case SETTLE:
+				if (++settled >= scenario.settle) {
+					trace = new ArrayList<>();
+					Map<String, Object> initial = snapshot(mc.player, -1);
+					ClientPlayerEntityAccessor sent = (ClientPlayerEntityAccessor) mc.player;
+					Map<String, Object> last = new LinkedHashMap<>();
+					last.put("x", bits(sent.makoLastX()));
+					last.put("y", bits(sent.makoLastY()));
+					last.put("z", bits(sent.makoLastZ()));
+					last.put("yaw", Integer.toHexString(Float.floatToRawIntBits(sent.makoLastYaw())));
+					last.put("pitch", Integer.toHexString(Float.floatToRawIntBits(sent.makoLastPitch())));
+					last.put("ticks_since_position", sent.makoTicksSincePosition());
+					last.put("sprinting", sent.makoLastSprinting());
+					last.put("sneaking", sent.makoLastSneaking());
+					initial.put("last_sent", last);
+					trace.add(initial);
+					tick = 0;
+					phase = Phase.RUN;
+				}
+				break;
+			case RUN:
+				if (!mc.player.isAlive()) {
+					fail(mc, "player died");
+					break;
+				}
+				capturing = false;
+				Map<String, Object> state = snapshot(mc.player, tick);
+				state.put("packets", packets);
+				trace.add(state);
+				tick++;
+				if (tick >= scenario.totalTicks()) {
+					releaseKeys(mc);
+					write();
+					next(mc);
+				}
+				break;
+			default:
+				break;
+		}
+	}
+
+	private void boot(MinecraftClient mc) {
+		if (mc.world != null || mc.currentScreen == null) {
+			return;
+		}
+		GameOptions options = mc.options;
+		options.pauseOnLostFocus = false;
+		File saves = new File(mc.runDirectory, "saves/" + WORLD);
+		deleteTree(saves);
+		LevelInfo info = new LevelInfo(0L, LevelInfo.GameMode.SURVIVAL, false, false, LevelGeneratorType.FLAT)
+				.setGeneratorOptions(VOID_PRESET);
+		mc.startIntegratedServer(WORLD, WORLD, info);
+		phase = Phase.WAIT_WORLD;
+		log("creating oracle world");
+	}
+
+	private void next(MinecraftClient mc) {
+		previous = scenario;
+		index++;
+		if (index >= scenarioFiles.size()) {
+			phase = Phase.DONE;
+			log("all scenarios recorded");
+			mc.scheduleStop();
+			return;
+		}
+		File file = scenarioFiles.get(index);
+		try (Reader reader = Files.newBufferedReader(file.toPath(), StandardCharsets.UTF_8)) {
+			scenario = gson.fromJson(reader, Scenario.class);
+		} catch (IOException e) {
+			throw new IllegalStateException("cannot read " + file, e);
+		}
+		scenario.validate(file.getName());
+		log("scenario " + scenario.name);
+		phase = Phase.SETUP;
+	}
+
+	private void setup(MinecraftClient mc) {
+		IntegratedServer server = mc.getServer();
+		Scenario clear = previous;
+		Scenario target = scenario;
+		phase = Phase.WAIT_SETUP;
+		waited = 0;
+		server.submit(() -> {
+			ServerWorld world = server.getWorld(0);
+			if (clear != null) {
+				for (Scenario.Box box : clear.blocks) {
+					fill(world, box, Block.getById(0).getDefaultState());
+				}
+			}
+			for (Scenario.Box box : target.blocks) {
+				fill(world, box, Block.getById(box.id).stateFromData(box.meta));
+			}
+			ServerPlayerEntity player = server.getPlayerManager().getPlayers().get(0);
+			player.getHungerManager().setFoodLevel(20);
+			player.setHealth(20.0F);
+			player.extinguish();
+			player.addStatusEffect(new StatusEffectInstance(StatusEffect.FIRE_RESISTANCE.getId(), 1000000, 0, false, false));
+			player.networkHandler.requestTeleport(target.start.x, target.start.y, target.start.z,
+					target.start.yaw, target.start.pitch);
+		});
+	}
+
+	private boolean setupVisible(MinecraftClient mc) {
+		ClientPlayerEntity player = mc.player;
+		if (Math.abs(player.x - scenario.start.x) > 1.0E-9 || Math.abs(player.z - scenario.start.z) > 1.0E-9) {
+			return false;
+		}
+		for (Scenario.Box box : scenario.blocks) {
+			if (box.id >= 8 && box.id <= 11) {
+				continue;
+			}
+			Block block = Block.getById(box.id);
+			if (!matches(mc.world.getBlockState(new BlockPos(box.from[0], box.from[1], box.from[2])), block, box.meta)
+					|| !matches(mc.world.getBlockState(new BlockPos(box.to[0], box.to[1], box.to[2])), block, box.meta)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static boolean matches(BlockState state, Block block, int meta) {
+		return state.getBlock() == block && block.getData(state) == meta;
+	}
+
+	private static void fill(ServerWorld world, Scenario.Box box, BlockState state) {
+		for (int x = Math.min(box.from[0], box.to[0]); x <= Math.max(box.from[0], box.to[0]); x++) {
+			for (int y = Math.min(box.from[1], box.to[1]); y <= Math.max(box.from[1], box.to[1]); y++) {
+				for (int z = Math.min(box.from[2], box.to[2]); z <= Math.max(box.from[2], box.to[2]); z++) {
+					world.setBlockState(new BlockPos(x, y, z), state);
+				}
+			}
+		}
+	}
+
+	private void applyInput(MinecraftClient mc, Input input) {
+		current = input;
+		GameOptions o = mc.options;
+		KeyBinding.setKeyPressed(o.forwardKey.getCode(), input.forward);
+		KeyBinding.setKeyPressed(o.backKey.getCode(), input.back);
+		KeyBinding.setKeyPressed(o.leftKey.getCode(), input.left);
+		KeyBinding.setKeyPressed(o.rightKey.getCode(), input.right);
+		KeyBinding.setKeyPressed(o.jumpKey.getCode(), input.jump);
+		KeyBinding.setKeyPressed(o.sneakKey.getCode(), input.sneak);
+		KeyBinding.setKeyPressed(o.sprintKey.getCode(), input.sprint);
+		if (input.yaw != null) {
+			yaw = input.yaw;
+		}
+		if (input.pitch != null) {
+			pitch = input.pitch;
+		}
+		pinRotation(mc);
+		if (input.velocity != null) {
+			mc.player.velocityX = input.velocity[0];
+			mc.player.velocityY = input.velocity[1];
+			mc.player.velocityZ = input.velocity[2];
+		}
+	}
+
+	private void pinRotation(MinecraftClient mc) {
+		mc.player.yaw = yaw;
+		mc.player.pitch = pitch;
+		mc.player.prevYaw = yaw;
+		mc.player.prevPitch = pitch;
+	}
+
+	private void releaseKeys(MinecraftClient mc) {
+		if (current != null) {
+			KeyBinding.releaseAllKeys();
+			current = null;
+		}
+	}
+
+	public void sent(Packet<?> packet) {
+		if (!capturing) {
+			return;
+		}
+		Map<String, Object> p = new LinkedHashMap<>();
+		if (packet instanceof PlayerMoveC2SPacket) {
+			PlayerMoveC2SPacket move = (PlayerMoveC2SPacket) packet;
+			boolean position = move.isPositionChanged();
+			boolean look = move.isLookChanged();
+			p.put("type", position && look ? "position_look" : position ? "position" : look ? "look" : "ground");
+			if (position) {
+				p.put("x", bits(move.getX()));
+				p.put("y", bits(move.getY()));
+				p.put("z", bits(move.getZ()));
+			}
+			if (look) {
+				p.put("yaw", Integer.toHexString(Float.floatToRawIntBits(move.getYaw())));
+				p.put("pitch", Integer.toHexString(Float.floatToRawIntBits(move.getPitch())));
+			}
+			p.put("on_ground", move.isOnGround());
+		} else if (packet instanceof ClientCommandC2SPacket) {
+			p.put("type", "action");
+			p.put("action", ((ClientCommandC2SPacket) packet).getMode().name());
+		} else {
+			return;
+		}
+		packets.add(p);
+	}
+
+	private static Map<String, Object> snapshot(ClientPlayerEntity p, int tick) {
+		Map<String, Object> s = new LinkedHashMap<>();
+		s.put("tick", tick);
+		s.put("x", bits(p.x));
+		s.put("y", bits(p.y));
+		s.put("z", bits(p.z));
+		s.put("motion_x", bits(p.velocityX));
+		s.put("motion_y", bits(p.velocityY));
+		s.put("motion_z", bits(p.velocityZ));
+		s.put("yaw", Integer.toHexString(Float.floatToRawIntBits(p.yaw)));
+		s.put("pitch", Integer.toHexString(Float.floatToRawIntBits(p.pitch)));
+		s.put("on_ground", p.onGround);
+		s.put("sprinting", p.isSprinting());
+		s.put("sneaking", p.isSneaking());
+		s.put("collided_horizontally", p.horizontalCollision);
+		return s;
+	}
+
+	private static String bits(double value) {
+		return Long.toHexString(Double.doubleToRawLongBits(value));
+	}
+
+	private void write() {
+		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("scenario", scenario.name);
+		out.put("version", "1.8.9");
+		out.put("ticks", trace);
+		File file = new File(outDir, scenario.name + ".json");
+		try (Writer writer = Files.newBufferedWriter(file.toPath(), StandardCharsets.UTF_8)) {
+			gson.toJson(out, writer);
+		} catch (IOException e) {
+			throw new IllegalStateException("cannot write " + file, e);
+		}
+		log("wrote " + file);
+	}
+
+	private void fail(MinecraftClient mc, String reason) {
+		log("FAILED " + scenario.name + ": " + reason);
+		phase = Phase.DONE;
+		mc.scheduleStop();
+	}
+
+	private static ServerPlayerEntity serverPlayer(MinecraftClient mc) {
+		IntegratedServer server = mc.getServer();
+		if (server == null || server.getPlayerManager() == null) {
+			return null;
+		}
+		List<ServerPlayerEntity> players = server.getPlayerManager().getPlayers();
+		return players.isEmpty() ? null : players.get(0);
+	}
+
+	private static void deleteTree(File file) {
+		File[] children = file.listFiles();
+		if (children != null) {
+			for (File child : children) {
+				deleteTree(child);
+			}
+		}
+		file.delete();
+	}
+
+	private static void log(String message) {
+		System.out.println("[mako-oracle] " + message);
+	}
+}

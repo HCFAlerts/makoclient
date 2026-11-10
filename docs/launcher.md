@@ -22,7 +22,7 @@ Ship a polished first Tauri desktop launcher on `codex/launcher`, with real clie
 
 ![Native launcher Play screen](images/launcher-play.png)
 
-## Validation: 2026-11-10
+## Foundation validation: 2026-11-10
 
 - `cargo fmt --all --check` passes.
 - `cargo clippy --all-targets -- -D warnings` passes.
@@ -38,3 +38,13 @@ Ship a polished first Tauri desktop launcher on `codex/launcher`, with real clie
 - The native test found and now guards against a regression where saving settings left Add server disabled. Its temporary-profile cleanup waits for WebKit's final cache writes.
 
 The fixture validates the launcher-to-client flow; it is not a vanilla differential or anticheat test. Microsoft sign-in, online-mode servers, downloads, signed updates, mods and cosmetics remain future work. Closing the launcher leaves the game process running; process tracking is limited to the current launcher session.
+
+
+## GNOME install and game integration: 2026-11-10
+
+- Merged the game work from `origin/main` at `29ee937` into the launcher branch, retaining entity tracking, knockback/explosions, physics corrections and 22 recorded movement/packet scenarios.
+- `python tools/install-launcher.py` installs both binaries into `~/.local/lib/mako-client`, plus the desktop entry and Mako icon. The launcher resolves its game executable beside itself, so Play uses this newly built game rather than an old build directory.
+- Enabled the GTK application ID matching `eu.makomc.launcher.desktop` for GNOME application/window matching.
+- The installed, stripped binaries pass the full native launch flow on Wayland and X11, including actual client login/movement against the test fixture, demo start/stop and preference persistence.
+- The installed desktop entry passes `desktop-file-validate`; GIO discovers and launches Mako Client, the icon theme resolves its icon, and the launched process registers the expected GTK application ID.
+- The combined workspace passes build, formatting, Clippy and 226 tests (two intentional skips). Dependency/license/advisory checks pass with the pre-existing unused `BSL-1.0` allowance warning.

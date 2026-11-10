@@ -43,6 +43,7 @@ generate-structures=false
 view-distance=6
 spawn-monsters=false
 motd=Mako test server
+use-native-transport=false
 EOF
 fi
 

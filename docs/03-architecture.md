@@ -35,7 +35,7 @@ One Cargo workspace. One job per crate.
 | `mako-protocol` | Packet encode/decode. One module per version (`v47` = 1.8.9). |
 | `mako-net` | Server connection: TCP (tokio), AES/CFB8 encryption, zlib compression, login. |
 | `mako-auth` | Login: Microsoft → Xbox Live → XSTS → Minecraft token. Tokens in the OS keychain. |
-| `mako-core` | World state: chunks, blocks, entities, inventory. Version-independent. |
+| `mako-world` | World state: chunks, blocks, entities, later inventory. Version-independent. (Planned name was `mako-core`.) |
 | `mako-physics` | Movement and collision. Rules per version. Java float math. |
 | `mako-version-1_8` | 1.8.9 adapter: packets → core events + 1.8.9 behaviour. |
 | `mako-assets` | Load textures, models and sounds from the player's install. |
@@ -50,7 +50,7 @@ One Cargo workspace. One job per crate.
 | `mako-difftest` | Differential tests against real Java. See [04-compatibility-and-performance.md](04-compatibility-and-performance.md). |
 | `mako-bench` | Performance benchmarks. |
 
-`mako-difftest` currently contains math differential tests against a standalone Java oracle. Movement traces against the player's local Minecraft jar are still planned.
+`mako-difftest` checks math helpers against a standalone Java oracle and replays movement and packet traces recorded from the real 1.8.9 client. The committed traces cover 22 scenarios.
 
 ## Launcher foundation
 
@@ -96,6 +96,25 @@ Every version implements the same trait:
 - **block hitboxes:** differ between versions (ladders, lily pads).
 
 The core does not know which version runs. A new version is a new adapter.
+
+## Patch layer
+
+Two layers, never mixed:
+
+1. **Vanilla core:** behaves exactly like the Java version. Proven by differential tests. No improvements here.
+2. **Patches:** our fixes and improvements on top, each one a separate, named switch.
+
+| Kind | Examples | Default | Server can disable |
+| --- | --- | --- | --- |
+| Performance | faster meshing, fewer allocations, multithreading | always on | no (invisible to the server) |
+| Visual / client-only | HUD, zoom, better animations | on | yes |
+| Input feel | raw mouse input, lower input lag | on | yes |
+| Gameplay-visible (changes packets or timing) | none yet | off | yes, and only when the server allows it |
+
+Rules:
+- A patch must never change what the server sees unless the server allows it (server API). Otherwise it is a ban risk.
+- Every patch has a test that the vanilla core still matches Java with the patch switched off.
+- In code: the core is the version ruleset (`V189`); a patch wraps or extends it and never edits the core's numbers.
 
 ## Assets
 

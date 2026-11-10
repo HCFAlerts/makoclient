@@ -2452,6 +2452,8 @@ name = "mako-difftest"
 version = "0.1.0"
 dependencies = [
  "mako-physics",
+ "mako-world",
+ "serde_json",
 ]
 
 [[package]]

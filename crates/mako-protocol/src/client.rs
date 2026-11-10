@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use mako_world::{BlockState, Column, ColumnPos};
+use mako_world::{BlockState, Column, ColumnPos, Entity, EntityKind, FixedPos};
 
 use crate::chunk::has_sky_light;
 use crate::codec::write_string;
@@ -87,6 +87,41 @@ pub enum ServerEvent {
     PluginMessage {
         channel: String,
         data: Vec<u8>,
+    },
+    EntitySpawned {
+        id: i32,
+        entity: Entity,
+    },
+    EntityMoved {
+        id: i32,
+        delta: [i8; 3],
+        on_ground: bool,
+    },
+    EntityLooked {
+        id: i32,
+        yaw: i8,
+        pitch: i8,
+        on_ground: bool,
+    },
+    EntityTeleported {
+        id: i32,
+        pos: FixedPos,
+        yaw: i8,
+        pitch: i8,
+        on_ground: bool,
+    },
+    EntityHeadLook {
+        id: i32,
+        head_yaw: i8,
+    },
+    EntityVelocity {
+        id: i32,
+        velocity: [i16; 3],
+    },
+    EntitiesDestroyed(Vec<i32>),
+    Explosion {
+        blocks: Vec<(i32, i32, i32)>,
+        player_motion: [f32; 3],
     },
     Disconnected(String),
 }
@@ -484,6 +519,77 @@ impl ReadLoop {
                     .send(Outgoing::Compression(p.threshold))
                     .map_err(|_| Error::ConnectionClosed)?;
             }
+            ClientboundPacket::SpawnPlayer(p) => self.emit(ServerEvent::EntitySpawned {
+                id: p.entity_id,
+                entity: Entity::new(EntityKind::Player { uuid: p.uuid }, p.pos, p.yaw, p.pitch),
+            })?,
+            ClientboundPacket::SpawnObject(p) => self.emit(ServerEvent::EntitySpawned {
+                id: p.entity_id,
+                entity: Entity::new(
+                    EntityKind::Object {
+                        kind: p.kind,
+                        data: p.data,
+                    },
+                    p.pos,
+                    p.yaw,
+                    p.pitch,
+                ),
+            })?,
+            ClientboundPacket::SpawnMob(p) => {
+                let mut entity =
+                    Entity::new(EntityKind::Mob { kind: p.kind }, p.pos, p.yaw, p.pitch);
+                entity.head_yaw = p.head_yaw;
+                self.emit(ServerEvent::EntitySpawned {
+                    id: p.entity_id,
+                    entity,
+                })?;
+            }
+            ClientboundPacket::EntityVelocity(p) => self.emit(ServerEvent::EntityVelocity {
+                id: p.entity_id,
+                velocity: p.velocity,
+            })?,
+            ClientboundPacket::DestroyEntities(p) => {
+                self.emit(ServerEvent::EntitiesDestroyed(p.entity_ids))?;
+            }
+            ClientboundPacket::EntityRelativeMove(p) => self.emit(ServerEvent::EntityMoved {
+                id: p.entity_id,
+                delta: p.delta,
+                on_ground: p.on_ground,
+            })?,
+            ClientboundPacket::EntityLook(p) => self.emit(ServerEvent::EntityLooked {
+                id: p.entity_id,
+                yaw: p.yaw,
+                pitch: p.pitch,
+                on_ground: p.on_ground,
+            })?,
+            ClientboundPacket::EntityLookAndRelativeMove(p) => {
+                self.emit(ServerEvent::EntityMoved {
+                    id: p.entity_id,
+                    delta: p.delta,
+                    on_ground: p.on_ground,
+                })?;
+                self.emit(ServerEvent::EntityLooked {
+                    id: p.entity_id,
+                    yaw: p.yaw,
+                    pitch: p.pitch,
+                    on_ground: p.on_ground,
+                })?;
+            }
+            ClientboundPacket::EntityTeleport(p) => self.emit(ServerEvent::EntityTeleported {
+                id: p.entity_id,
+                pos: p.pos,
+                yaw: p.yaw,
+                pitch: p.pitch,
+                on_ground: p.on_ground,
+            })?,
+            ClientboundPacket::EntityHeadLook(p) => self.emit(ServerEvent::EntityHeadLook {
+                id: p.entity_id,
+                head_yaw: p.head_yaw,
+            })?,
+            ClientboundPacket::Explosion(p) => self.emit(ServerEvent::Explosion {
+                blocks: p.affected_blocks().collect(),
+                player_motion: p.player_motion,
+            })?,
             ClientboundPacket::Unknown(_) => {
                 self.shared.skipped.fetch_add(1, Ordering::Relaxed);
             }
@@ -844,6 +950,109 @@ mod tests {
         assert_eq!((x, y, z), (100.5, 65.0, 49.5));
         let reply = server.join().unwrap();
         assert_eq!((reply.x, reply.y, reply.z), (100.5, 65.0, 49.5));
+    }
+
+    #[test]
+    fn entity_packets_become_ordered_events() {
+        let (listener, port) = listener();
+        let pos = FixedPos {
+            x: 32,
+            y: 64 * 32,
+            z: -32,
+        };
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login_with_compression();
+            s.send(&cb::JoinGame {
+                entity_id: 1,
+                gamemode: 0,
+                dimension: 0,
+                difficulty: 0,
+                max_players: 10,
+                level_type: "default".into(),
+                reduced_debug_info: false,
+            });
+            s.send(&cb::SpawnPlayer {
+                entity_id: 2,
+                uuid: 7,
+                pos,
+                yaw: 64,
+                pitch: 0,
+                current_item: 0,
+                metadata: vec![0x7f],
+            });
+            s.send(&cb::EntityLookAndRelativeMove {
+                entity_id: 2,
+                delta: [1, 0, -1],
+                yaw: 32,
+                pitch: 16,
+                on_ground: true,
+            });
+            s.send(&cb::EntityVelocity {
+                entity_id: 1,
+                velocity: [3200, 2880, 0],
+            });
+            s.send(&cb::Explosion {
+                x: 0.5,
+                y: 64.5,
+                z: 0.5,
+                radius: 2.0,
+                records: vec![[0, -1, 0]],
+                player_motion: [0.25, 0.0, 0.0],
+            });
+            s.send(&cb::DestroyEntities {
+                entity_ids: vec![2],
+            });
+            s.send(&cb::Disconnect { reason: "x".into() });
+            s.finish();
+        });
+
+        let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        assert!(matches!(expect_event(&conn), ServerEvent::Joined { .. }));
+        let ServerEvent::EntitySpawned { id: 2, entity } = expect_event(&conn) else {
+            panic!("expected EntitySpawned");
+        };
+        assert_eq!(entity.kind, EntityKind::Player { uuid: 7 });
+        assert_eq!((entity.pos, entity.yaw), (pos, 64));
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::EntityMoved {
+                id: 2,
+                delta: [1, 0, -1],
+                on_ground: true
+            }
+        ));
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::EntityLooked {
+                id: 2,
+                yaw: 32,
+                pitch: 16,
+                on_ground: true
+            }
+        ));
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::EntityVelocity {
+                id: 1,
+                velocity: [3200, 2880, 0]
+            }
+        ));
+        let ServerEvent::Explosion {
+            blocks,
+            player_motion,
+        } = expect_event(&conn)
+        else {
+            panic!("expected Explosion");
+        };
+        assert_eq!(blocks, vec![(0, 63, 0)]);
+        assert_eq!(player_motion, [0.25, 0.0, 0.0]);
+        let ServerEvent::EntitiesDestroyed(ids) = expect_event(&conn) else {
+            panic!("expected EntitiesDestroyed");
+        };
+        assert_eq!(ids, vec![2]);
+        assert!(matches!(expect_event(&conn), ServerEvent::Disconnected(_)));
+        server.join().unwrap();
     }
 
     #[test]

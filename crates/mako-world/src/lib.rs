@@ -1,6 +1,9 @@
 use rustc_hash::FxHashMap;
 
 pub mod blocks;
+pub mod entities;
+
+pub use entities::{Entities, Entity, EntityKind, FixedPos};
 
 pub const SECTION_SIZE: usize = 16;
 pub const SECTION_VOLUME: usize = SECTION_SIZE * SECTION_SIZE * SECTION_SIZE;
@@ -107,6 +110,7 @@ impl Column {
 #[derive(Debug, Default)]
 pub struct World {
     columns: FxHashMap<ColumnPos, Column>,
+    pub entities: Entities,
 }
 
 impl World {

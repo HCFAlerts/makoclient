@@ -15,7 +15,7 @@ use winit::window::{CursorGrabMode, Window, WindowId};
 
 use crate::demo::{SPAWN, demo_world};
 use crate::input::Input;
-use crate::net::{NetSession, Target};
+use crate::net::{NetSession, PlayerUpdate, Target};
 use crate::sim::Sim;
 
 const TITLE: &str = "Mako Client";
@@ -178,8 +178,14 @@ impl App {
         if let Some(food) = changes.food {
             self.sim.player.food_level = food;
         }
-        if let Some(teleport) = &changes.teleport {
-            self.sim.teleport(teleport);
+        for update in &changes.player {
+            self.sim.apply(update);
+        }
+        if changes
+            .player
+            .iter()
+            .any(|u| matches!(u, PlayerUpdate::Teleport(_)))
+        {
             self.sim.sync_camera(&mut self.camera);
         }
         if !changes.dirty.is_empty()

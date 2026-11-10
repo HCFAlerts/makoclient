@@ -1,0 +1,5 @@
+{"name": "turn_in_place", "start": {"x": 0.5, "y": 4.0, "z": 0.5, "yaw": 0.0, "pitch": 0.0},
+ "blocks": [{"from": [-6, 3, -6], "to": [6, 3, 6], "id": 1, "meta": 0}],
+ "steps": [{"ticks": 5, "keys": ""}, {"ticks": 5, "keys": "", "yaw": 45.0},
+           {"ticks": 30, "keys": ""}, {"ticks": 5, "keys": "", "pitch": 30.5},
+           {"ticks": 3, "keys": "", "yaw": 45.0001}, {"ticks": 5, "keys": "N"}, {"ticks": 5, "keys": ""}]}

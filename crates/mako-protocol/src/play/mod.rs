@@ -23,6 +23,17 @@ pub enum ClientboundPacket {
     PluginMessage(clientbound::PluginMessage),
     Disconnect(clientbound::Disconnect),
     SetCompression(clientbound::SetCompression),
+    SpawnPlayer(clientbound::SpawnPlayer),
+    SpawnObject(clientbound::SpawnObject),
+    SpawnMob(clientbound::SpawnMob),
+    EntityVelocity(clientbound::EntityVelocity),
+    DestroyEntities(clientbound::DestroyEntities),
+    EntityRelativeMove(clientbound::EntityRelativeMove),
+    EntityLook(clientbound::EntityLook),
+    EntityLookAndRelativeMove(clientbound::EntityLookAndRelativeMove),
+    EntityTeleport(clientbound::EntityTeleport),
+    EntityHeadLook(clientbound::EntityHeadLook),
+    Explosion(clientbound::Explosion),
     Unknown(i32),
 }
 
@@ -52,6 +63,21 @@ impl ClientboundPacket {
             c::PluginMessage::ID => Self::PluginMessage(c::PluginMessage::decode(payload)?),
             c::Disconnect::ID => Self::Disconnect(c::Disconnect::decode(payload)?),
             c::SetCompression::ID => Self::SetCompression(c::SetCompression::decode(payload)?),
+            c::SpawnPlayer::ID => Self::SpawnPlayer(c::SpawnPlayer::decode(payload)?),
+            c::SpawnObject::ID => Self::SpawnObject(c::SpawnObject::decode(payload)?),
+            c::SpawnMob::ID => Self::SpawnMob(c::SpawnMob::decode(payload)?),
+            c::EntityVelocity::ID => Self::EntityVelocity(c::EntityVelocity::decode(payload)?),
+            c::DestroyEntities::ID => Self::DestroyEntities(c::DestroyEntities::decode(payload)?),
+            c::EntityRelativeMove::ID => {
+                Self::EntityRelativeMove(c::EntityRelativeMove::decode(payload)?)
+            }
+            c::EntityLook::ID => Self::EntityLook(c::EntityLook::decode(payload)?),
+            c::EntityLookAndRelativeMove::ID => {
+                Self::EntityLookAndRelativeMove(c::EntityLookAndRelativeMove::decode(payload)?)
+            }
+            c::EntityTeleport::ID => Self::EntityTeleport(c::EntityTeleport::decode(payload)?),
+            c::EntityHeadLook::ID => Self::EntityHeadLook(c::EntityHeadLook::decode(payload)?),
+            c::Explosion::ID => Self::Explosion(c::Explosion::decode(payload)?),
             other => Self::Unknown(other),
         })
     }
@@ -61,6 +87,7 @@ impl ClientboundPacket {
 pub enum ClientPacket {
     KeepAlive(serverbound::KeepAlive),
     Chat(serverbound::Chat),
+    UseEntity(serverbound::UseEntity),
     Player(serverbound::Player),
     Position(serverbound::PlayerPosition),
     Look(serverbound::PlayerLook),
@@ -78,6 +105,7 @@ impl ClientPacket {
         match self {
             Self::KeepAlive(p) => p.encode(),
             Self::Chat(p) => p.encode(),
+            Self::UseEntity(p) => p.encode(),
             Self::Player(p) => p.encode(),
             Self::Position(p) => p.encode(),
             Self::Look(p) => p.encode(),
@@ -431,6 +459,206 @@ mod tests {
         let mut bad = bulk;
         bad.data.push(0);
         assert!(matches!(bad.columns(), Err(Error::TrailingBytes(1))));
+    }
+
+    #[test]
+    fn entity_packets_round_trip() {
+        use mako_world::FixedPos;
+        let pos = FixedPos {
+            x: -48,
+            y: 2048,
+            z: 160,
+        };
+        round_trip(c::SpawnPlayer {
+            entity_id: 12,
+            uuid: 0x0123_4567_89ab_cdef_0011_2233_4455_6677,
+            pos,
+            yaw: -64,
+            pitch: 10,
+            current_item: 276,
+            metadata: vec![0x00, 0x00, 0x7f],
+        });
+        round_trip(c::SpawnObject {
+            entity_id: 3,
+            kind: 60,
+            pos,
+            pitch: 0,
+            yaw: 1,
+            data: 12,
+            velocity: Some([100, -200, 300]),
+        });
+        round_trip(c::SpawnObject {
+            entity_id: 4,
+            kind: 2,
+            pos,
+            pitch: 0,
+            yaw: 0,
+            data: 0,
+            velocity: None,
+        });
+        round_trip(c::SpawnMob {
+            entity_id: 5,
+            kind: 54,
+            pos,
+            yaw: 2,
+            pitch: 3,
+            head_yaw: 4,
+            velocity: [0, 0, 0],
+            metadata: vec![0x7f],
+        });
+        round_trip(c::EntityVelocity {
+            entity_id: 9,
+            velocity: [-8000, 3200, 0],
+        });
+        round_trip(c::DestroyEntities {
+            entity_ids: vec![1, 300, -5],
+        });
+        round_trip(c::EntityRelativeMove {
+            entity_id: 1,
+            delta: [-128, 0, 127],
+            on_ground: true,
+        });
+        round_trip(c::EntityLook {
+            entity_id: 1,
+            yaw: 64,
+            pitch: -32,
+            on_ground: false,
+        });
+        round_trip(c::EntityLookAndRelativeMove {
+            entity_id: 1,
+            delta: [1, 2, 3],
+            yaw: 4,
+            pitch: 5,
+            on_ground: true,
+        });
+        round_trip(c::EntityTeleport {
+            entity_id: 1,
+            pos,
+            yaw: 0,
+            pitch: 0,
+            on_ground: true,
+        });
+        round_trip(c::EntityHeadLook {
+            entity_id: 1,
+            head_yaw: -1,
+        });
+        round_trip(c::Explosion {
+            x: 1.5,
+            y: 64.0,
+            z: -2.5,
+            radius: 4.0,
+            records: vec![[0, 0, 0], [-1, 2, 3]],
+            player_motion: [0.25, 0.5, -0.125],
+        });
+    }
+
+    #[test]
+    fn entity_wire_bytes() {
+        assert_eq!(
+            c::EntityVelocity {
+                entity_id: 1,
+                velocity: [1, -1, 256],
+            }
+            .encode()
+            .unwrap(),
+            vec![0x12, 1, 0, 1, 0xff, 0xff, 1, 0]
+        );
+        assert_eq!(
+            c::EntityRelativeMove {
+                entity_id: 2,
+                delta: [-1, 0, 1],
+                on_ground: true,
+            }
+            .encode()
+            .unwrap(),
+            vec![0x15, 2, 0xff, 0, 1, 1]
+        );
+        let mut object = vec![0x0e, 7, 60];
+        object.extend_from_slice(&[0; 12]);
+        object.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+        let decoded = c::SpawnObject::decode(&object).unwrap();
+        assert_eq!(decoded.velocity, None);
+        assert!(c::SpawnObject::decode(&[object.as_slice(), &[0]].concat()).is_err());
+    }
+
+    #[test]
+    fn entity_packet_limits() {
+        let mut bytes = vec![0x13];
+        crate::codec::write_var_int(&mut bytes, i32::MAX);
+        assert!(matches!(
+            c::DestroyEntities::decode(&bytes),
+            Err(Error::TooManyEntries { .. })
+        ));
+        let mut bytes = vec![0x13];
+        crate::codec::write_var_int(&mut bytes, -1);
+        assert!(matches!(
+            c::DestroyEntities::decode(&bytes),
+            Err(Error::NegativeLength(-1))
+        ));
+        let mut bytes = vec![0x27];
+        bytes.extend_from_slice(&[0; 16]);
+        bytes.extend_from_slice(&i32::MAX.to_be_bytes());
+        assert!(matches!(
+            c::Explosion::decode(&bytes),
+            Err(Error::TooManyEntries { .. })
+        ));
+        let mut bytes = vec![0x27];
+        bytes.extend_from_slice(&[0; 16]);
+        bytes.extend_from_slice(&(-1i32).to_be_bytes());
+        assert!(matches!(
+            c::Explosion::decode(&bytes),
+            Err(Error::NegativeLength(-1))
+        ));
+        let mut bytes = vec![0x27];
+        bytes.extend_from_slice(&[0; 16]);
+        bytes.extend_from_slice(&1000i32.to_be_bytes());
+        assert!(matches!(
+            c::Explosion::decode(&bytes),
+            Err(Error::UnexpectedEof)
+        ));
+    }
+
+    #[test]
+    fn explosion_offsets_truncate_toward_zero() {
+        let explosion = c::Explosion {
+            x: -1.5,
+            y: 64.9,
+            z: 2.5,
+            radius: 3.0,
+            records: vec![[0, 0, 0], [-1, 1, -2]],
+            player_motion: [0.0; 3],
+        };
+        let blocks: Vec<_> = explosion.affected_blocks().collect();
+        assert_eq!(blocks, vec![(-1, 64, 2), (-2, 65, 0)]);
+    }
+
+    #[test]
+    fn use_entity_encodes_each_action() {
+        assert_eq!(
+            s::UseEntity {
+                target: 5,
+                action: s::UseAction::Attack,
+            }
+            .encode()
+            .unwrap(),
+            vec![0x02, 5, 1]
+        );
+        round_trip(s::UseEntity {
+            target: 300,
+            action: s::UseAction::Interact,
+        });
+        round_trip(s::UseEntity {
+            target: -1,
+            action: s::UseAction::InteractAt {
+                x: 0.5,
+                y: 1.0,
+                z: -0.25,
+            },
+        });
+        assert!(matches!(
+            s::UseEntity::decode(&[0x02, 1, 3]),
+            Err(Error::InvalidUseAction(3))
+        ));
     }
 
     #[test]

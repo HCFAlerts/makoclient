@@ -21,13 +21,23 @@ Feed the same input to real Java and to our client. Compare the result. The best
 - The oracle contains only math expressions and uses the JDK directly. It does not load Minecraft and does not validate player movement or packet timing.
 - Regression found: floor conversion below `i32::MIN` must wrap the final subtraction like Java rather than panic in debug builds.
 
-**1. Physics tests (movement traces):**
-- A small Java program loads the 1.8.9 jar from the developer's own install (local only, never in the repo).
-- It calls the player movement function with a given input (keys, rotation, nearby blocks).
-- It writes every tick to JSON (position, velocity, on ground).
-- A Rust test runs the same input in `mako-physics` and compares the numbers **exactly**.
-- For 1.8.9 class names, use mappings with a permissive license (Legacy Fabric Yarn; check the license).
-- Cases: walk, sprint, jump, sneak on edges, water, lava, ladder, cobweb, ice, snow, stairs, slabs, knockback.
+**What "1:1" means:**
+- Bit for bit: movement, collisions, combat timing, knockback, packets (order, contents, timing per tick). This is what anticheats check, and the harnesses prove it.
+- Same results, our own way: random numbers (same algorithm as `java.util.Random`), hit detection, inventory rules.
+- Not 1:1 on purpose: rendering and frame timing. They must look right, not be pixel-identical; this is where we are faster.
+- Approach (like Horizon): the real game is the oracle and the checklist. A Java oracle mod runs the real game, a Rust probe runs ours, a script compares. A behaviour ledger lists every needed behaviour as missing, done or proven. Rust code is never written from decompiled method bodies.
+
+**1. Physics tests (movement traces, implemented for 1.8.9):**
+- Oracle: `tools/oracle-189`, a dev-only Legacy Fabric mod (our own code). It runs inside the real 1.8.9 client, builds each scenario's blocks in a void world, holds the real movement keys and pins yaw/pitch every tick, and records position, motion, rotation and flags as raw IEEE bits.
+- Scenarios: `crates/mako-difftest/scenarios/1.8.9/*.json` (blocks, start, steps of keys `WASDJNR` plus optional yaw/pitch, and an optional `velocity` set at the start of a step, like a knockback packet). Shared by the oracle and the Rust probe.
+- The oracle gives fire resistance and full health before each scenario (no effect on movement) and stops with `FAILED` if the player dies, so one bad scenario cannot poison the rest.
+- Traces: `crates/mako-difftest/traces/1.8.9/*.json`, committed. They are measured numbers, not game code, so CI checks them without Java or Minecraft.
+- Probe: `cargo test -p mako-difftest --test movement_189` replays every scenario in `mako-physics` and compares every tick bit for bit: the player state and every movement and sprint/sneak packet the client sends that tick (type, position and rotation bits, on-ground flag, order).
+- The oracle also records the client's last-sent state at the start (last position and rotation, ticks since the last position packet, last sprint/sneak); the probe loads it with `Player::set_sent_state`, so packet choice matches from the first tick.
+- Record again after adding or changing a scenario: `cd tools/oracle-189 && ./gradlew runClient` (needs a desktop session; a game window opens and closes by itself). The first run downloads Minecraft 1.8.9 and Legacy Yarn mappings (CC0) into the Gradle cache. Never run `genSources` and never read decompiled code; the oracle only needs class and field names.
+- Covered today (22 scenarios, 1,300+ packets, all match): walking, sprinting, sprint-jumping, strafing with turns, jumping in place, sneaking on an edge, sneaking off an edge, ice, wall collision, water, lava, ladder (climb, slide, sneak-hold), cobweb, soul sand, slime bounce, stairs, slabs, snow layers, fence, knockback on the ground and in the air, double-tap sprint, turning in place (look-only packets, the forced position packet every 20 ticks).
+- Regressions found: the walk speed must be computed after the sprint state changes and before moving in the same tick (sprint started one tick late); the vertical cobweb factor is the float `0.05f` widened to double, not the double `0.05`.
+- Next cases: potion effects (speed, slowness, jump boost), flowing water push, bubble-free water exit jumps, vines, sprint-hit slowdown, using items while moving, flying.
 
 **2. Packet tests (traffic recording):**
 - A proxy between client and server records packets.
@@ -36,6 +46,7 @@ Feed the same input to real Java and to our client. Compare the result. The best
 
 **Local vanilla server (works today):**
 - `tools/test-server.ps1 -AcceptEula -Background` (Windows) or `MAKO_ACCEPT_EULA=1 tools/test-server.sh` (Linux) downloads the official server jar for the version (SHA-1 checked) into `.local/` (git-ignored), offline mode, flat world, port 25570.
+- Linux: the script sets `use-native-transport=false`. The old Netty epoll code in the 1.8.9 server breaks on new Java and floods the log.
 - `cargo run -p mako-client -- --connect localhost:25570 --headless --seconds 12` joins it without a window.
 - First result (2026-11-09, 1.8.9, debug build): 169 chunks loaded, 8,304 sections meshed in 33 ms (4 µs per section, flat world).
 

@@ -52,6 +52,53 @@ impl Packet for Chat {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum UseAction {
+    Interact,
+    Attack,
+    InteractAt { x: f32, y: f32, z: f32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UseEntity {
+    pub target: i32,
+    pub action: UseAction,
+}
+
+impl Packet for UseEntity {
+    const ID: i32 = 0x02;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_var_int(out, self.target);
+        match self.action {
+            UseAction::Interact => write_var_int(out, 0),
+            UseAction::Attack => write_var_int(out, 1),
+            UseAction::InteractAt { x, y, z } => {
+                write_var_int(out, 2);
+                write_f32(out, x);
+                write_f32(out, y);
+                write_f32(out, z);
+            }
+        }
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        let target = read_var_int(r)?;
+        let action = match read_var_int(r)? {
+            0 => UseAction::Interact,
+            1 => UseAction::Attack,
+            2 => UseAction::InteractAt {
+                x: read_f32(r)?,
+                y: read_f32(r)?,
+                z: read_f32(r)?,
+            },
+            other => return Err(Error::InvalidUseAction(other)),
+        };
+        Ok(Self { target, action })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Player {
     pub on_ground: bool,

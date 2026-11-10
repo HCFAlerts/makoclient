@@ -1,13 +1,14 @@
 use std::io::Read;
 
-use mako_world::{BlockState, Column, ColumnPos};
+use mako_world::{BlockState, Column, ColumnPos, FixedPos};
 
 use crate::chunk::{self, MAX_COLUMN_DATA};
 use crate::codec::{
-    MAX_STRING_CHARS, Position, read_bool, read_byte_array, read_f32, read_f64, read_i8, read_i32,
-    read_i64, read_position, read_remaining, read_string, read_u8, read_u16, read_var_int,
-    write_bool, write_byte_array, write_f32, write_f64, write_i8, write_i32, write_i64,
-    write_position, write_string, write_u8, write_u16, write_var_int,
+    MAX_STRING_CHARS, Position, read_bool, read_byte_array, read_f32, read_f64, read_i8, read_i16,
+    read_i32, read_i64, read_position, read_remaining, read_string, read_u8, read_u16, read_uuid,
+    read_var_int, write_bool, write_byte_array, write_f32, write_f64, write_i8, write_i16,
+    write_i32, write_i64, write_position, write_string, write_u8, write_u16, write_uuid,
+    write_var_int,
 };
 use crate::error::{Error, Result};
 use crate::frame::MAX_DECOMPRESSED_LEN;
@@ -606,6 +607,456 @@ impl Packet for SetCompression {
     fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
         Ok(Self {
             threshold: read_var_int(r)?,
+        })
+    }
+}
+
+pub const MAX_METADATA: usize = 1 << 20;
+pub const MAX_DESTROYED: usize = 1 << 16;
+
+fn read_count<R: Read>(r: &mut R, max: usize) -> Result<usize> {
+    let count = read_var_int(r)?;
+    let count = usize::try_from(count).map_err(|_| Error::NegativeLength(i64::from(count)))?;
+    if count > max {
+        return Err(Error::TooManyEntries { len: count, max });
+    }
+    Ok(count)
+}
+
+fn read_fixed<R: Read>(r: &mut R) -> Result<FixedPos> {
+    Ok(FixedPos {
+        x: read_i32(r)?,
+        y: read_i32(r)?,
+        z: read_i32(r)?,
+    })
+}
+
+fn write_fixed(out: &mut Vec<u8>, pos: FixedPos) {
+    write_i32(out, pos.x);
+    write_i32(out, pos.y);
+    write_i32(out, pos.z);
+}
+
+fn read_velocity<R: Read>(r: &mut R) -> Result<[i16; 3]> {
+    Ok([read_i16(r)?, read_i16(r)?, read_i16(r)?])
+}
+
+fn write_velocity(out: &mut Vec<u8>, v: [i16; 3]) {
+    for c in v {
+        write_i16(out, c);
+    }
+}
+
+fn read_delta<R: Read>(r: &mut R) -> Result<[i8; 3]> {
+    Ok([read_i8(r)?, read_i8(r)?, read_i8(r)?])
+}
+
+fn write_delta(out: &mut Vec<u8>, d: [i8; 3]) {
+    for c in d {
+        write_i8(out, c);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpawnPlayer {
+    pub entity_id: i32,
+    pub uuid: u128,
+    pub pos: FixedPos,
+    pub yaw: i8,
+    pub pitch: i8,
+    pub current_item: i16,
+    pub metadata: Vec<u8>,
+}
+
+impl Packet for SpawnPlayer {
+    const ID: i32 = 0x0c;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_var_int(out, self.entity_id);
+        write_uuid(out, self.uuid);
+        write_fixed(out, self.pos);
+        write_i8(out, self.yaw);
+        write_i8(out, self.pitch);
+        write_i16(out, self.current_item);
+        out.extend_from_slice(&self.metadata);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            entity_id: read_var_int(r)?,
+            uuid: read_uuid(r)?,
+            pos: read_fixed(r)?,
+            yaw: read_i8(r)?,
+            pitch: read_i8(r)?,
+            current_item: read_i16(r)?,
+            metadata: read_remaining(r, MAX_METADATA)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpawnObject {
+    pub entity_id: i32,
+    pub kind: u8,
+    pub pos: FixedPos,
+    pub pitch: i8,
+    pub yaw: i8,
+    pub data: i32,
+    pub velocity: Option<[i16; 3]>,
+}
+
+impl Packet for SpawnObject {
+    const ID: i32 = 0x0e;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_var_int(out, self.entity_id);
+        write_u8(out, self.kind);
+        write_fixed(out, self.pos);
+        write_i8(out, self.pitch);
+        write_i8(out, self.yaw);
+        write_i32(out, self.data);
+        if self.data != 0 {
+            write_velocity(out, self.velocity.unwrap_or_default());
+        }
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        let entity_id = read_var_int(r)?;
+        let kind = read_u8(r)?;
+        let pos = read_fixed(r)?;
+        let pitch = read_i8(r)?;
+        let yaw = read_i8(r)?;
+        let data = read_i32(r)?;
+        let velocity = if data != 0 {
+            Some(read_velocity(r)?)
+        } else {
+            None
+        };
+        Ok(Self {
+            entity_id,
+            kind,
+            pos,
+            pitch,
+            yaw,
+            data,
+            velocity,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpawnMob {
+    pub entity_id: i32,
+    pub kind: u8,
+    pub pos: FixedPos,
+    pub yaw: i8,
+    pub pitch: i8,
+    pub head_yaw: i8,
+    pub velocity: [i16; 3],
+    pub metadata: Vec<u8>,
+}
+
+impl Packet for SpawnMob {
+    const ID: i32 = 0x0f;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_var_int(out, self.entity_id);
+        write_u8(out, self.kind);
+        write_fixed(out, self.pos);
+        write_i8(out, self.yaw);
+        write_i8(out, self.pitch);
+        write_i8(out, self.head_yaw);
+        write_velocity(out, self.velocity);
+        out.extend_from_slice(&self.metadata);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            entity_id: read_var_int(r)?,
+            kind: read_u8(r)?,
+            pos: read_fixed(r)?,
+            yaw: read_i8(r)?,
+            pitch: read_i8(r)?,
+            head_yaw: read_i8(r)?,
+            velocity: read_velocity(r)?,
+            metadata: read_remaining(r, MAX_METADATA)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityVelocity {
+    pub entity_id: i32,
+    pub velocity: [i16; 3],
+}
+
+impl Packet for EntityVelocity {
+    const ID: i32 = 0x12;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_var_int(out, self.entity_id);
+        write_velocity(out, self.velocity);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            entity_id: read_var_int(r)?,
+            velocity: read_velocity(r)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DestroyEntities {
+    pub entity_ids: Vec<i32>,
+}
+
+impl Packet for DestroyEntities {
+    const ID: i32 = 0x13;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        if self.entity_ids.len() > MAX_DESTROYED {
+            return Err(Error::TooManyEntries {
+                len: self.entity_ids.len(),
+                max: MAX_DESTROYED,
+            });
+        }
+        write_var_int(out, self.entity_ids.len() as i32);
+        for &id in &self.entity_ids {
+            write_var_int(out, id);
+        }
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        let count = read_count(r, MAX_DESTROYED)?;
+        let mut entity_ids = Vec::with_capacity(count.min(1024));
+        for _ in 0..count {
+            entity_ids.push(read_var_int(r)?);
+        }
+        Ok(Self { entity_ids })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityRelativeMove {
+    pub entity_id: i32,
+    pub delta: [i8; 3],
+    pub on_ground: bool,
+}
+
+impl Packet for EntityRelativeMove {
+    const ID: i32 = 0x15;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_var_int(out, self.entity_id);
+        write_delta(out, self.delta);
+        write_bool(out, self.on_ground);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            entity_id: read_var_int(r)?,
+            delta: read_delta(r)?,
+            on_ground: read_bool(r)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityLook {
+    pub entity_id: i32,
+    pub yaw: i8,
+    pub pitch: i8,
+    pub on_ground: bool,
+}
+
+impl Packet for EntityLook {
+    const ID: i32 = 0x16;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_var_int(out, self.entity_id);
+        write_i8(out, self.yaw);
+        write_i8(out, self.pitch);
+        write_bool(out, self.on_ground);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            entity_id: read_var_int(r)?,
+            yaw: read_i8(r)?,
+            pitch: read_i8(r)?,
+            on_ground: read_bool(r)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityLookAndRelativeMove {
+    pub entity_id: i32,
+    pub delta: [i8; 3],
+    pub yaw: i8,
+    pub pitch: i8,
+    pub on_ground: bool,
+}
+
+impl Packet for EntityLookAndRelativeMove {
+    const ID: i32 = 0x17;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_var_int(out, self.entity_id);
+        write_delta(out, self.delta);
+        write_i8(out, self.yaw);
+        write_i8(out, self.pitch);
+        write_bool(out, self.on_ground);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            entity_id: read_var_int(r)?,
+            delta: read_delta(r)?,
+            yaw: read_i8(r)?,
+            pitch: read_i8(r)?,
+            on_ground: read_bool(r)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityTeleport {
+    pub entity_id: i32,
+    pub pos: FixedPos,
+    pub yaw: i8,
+    pub pitch: i8,
+    pub on_ground: bool,
+}
+
+impl Packet for EntityTeleport {
+    const ID: i32 = 0x18;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_var_int(out, self.entity_id);
+        write_fixed(out, self.pos);
+        write_i8(out, self.yaw);
+        write_i8(out, self.pitch);
+        write_bool(out, self.on_ground);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            entity_id: read_var_int(r)?,
+            pos: read_fixed(r)?,
+            yaw: read_i8(r)?,
+            pitch: read_i8(r)?,
+            on_ground: read_bool(r)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityHeadLook {
+    pub entity_id: i32,
+    pub head_yaw: i8,
+}
+
+impl Packet for EntityHeadLook {
+    const ID: i32 = 0x19;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_var_int(out, self.entity_id);
+        write_i8(out, self.head_yaw);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            entity_id: read_var_int(r)?,
+            head_yaw: read_i8(r)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Explosion {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub radius: f32,
+    pub records: Vec<[i8; 3]>,
+    pub player_motion: [f32; 3],
+}
+
+impl Explosion {
+    pub fn affected_blocks(&self) -> impl Iterator<Item = (i32, i32, i32)> + '_ {
+        let base_x = f64::from(self.x) as i32;
+        let base_y = f64::from(self.y) as i32;
+        let base_z = f64::from(self.z) as i32;
+        self.records.iter().map(move |r| {
+            (
+                base_x.wrapping_add(i32::from(r[0])),
+                base_y.wrapping_add(i32::from(r[1])),
+                base_z.wrapping_add(i32::from(r[2])),
+            )
+        })
+    }
+}
+
+impl Packet for Explosion {
+    const ID: i32 = 0x27;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        if self.records.len() > MAX_BLOCK_RECORDS {
+            return Err(Error::TooManyEntries {
+                len: self.records.len(),
+                max: MAX_BLOCK_RECORDS,
+            });
+        }
+        write_f32(out, self.x);
+        write_f32(out, self.y);
+        write_f32(out, self.z);
+        write_f32(out, self.radius);
+        write_i32(out, self.records.len() as i32);
+        for &record in &self.records {
+            write_delta(out, record);
+        }
+        for c in self.player_motion {
+            write_f32(out, c);
+        }
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        let x = read_f32(r)?;
+        let y = read_f32(r)?;
+        let z = read_f32(r)?;
+        let radius = read_f32(r)?;
+        let count = read_i32(r)?;
+        let count = usize::try_from(count).map_err(|_| Error::NegativeLength(i64::from(count)))?;
+        if count > MAX_BLOCK_RECORDS {
+            return Err(Error::TooManyEntries {
+                len: count,
+                max: MAX_BLOCK_RECORDS,
+            });
+        }
+        let mut records = Vec::with_capacity(count.min(1024));
+        for _ in 0..count {
+            records.push(read_delta(r)?);
+        }
+        Ok(Self {
+            x,
+            y,
+            z,
+            radius,
+            records,
+            player_motion: [read_f32(r)?, read_f32(r)?, read_f32(r)?],
         })
     }
 }
