@@ -9,7 +9,7 @@ use mako_protocol::play::serverbound::{
     PlayerPositionAndLook,
 };
 use mako_render::sections_affected_by;
-use mako_world::{Column, ColumnPos, SECTIONS_PER_COLUMN, SectionPos, World};
+use mako_world::{BlockState, Column, ColumnPos, SECTIONS_PER_COLUMN, SectionPos, World};
 
 const MAX_EVENTS_PER_POLL: usize = 4096;
 
@@ -40,6 +40,8 @@ pub struct NetStats {
     pub chunks_unloaded: usize,
     pub block_changes: usize,
     pub teleports: usize,
+    pub knockbacks: usize,
+    pub explosions: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -52,10 +54,17 @@ pub struct Teleport {
     pub flags: u8,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum PlayerUpdate {
+    Teleport(Teleport),
+    SetMotion([f64; 3]),
+    AddMotion([f64; 3]),
+}
+
 #[derive(Debug, Default)]
 pub struct Changes {
     pub dirty: Vec<SectionPos>,
-    pub teleport: Option<Teleport>,
+    pub player: Vec<PlayerUpdate>,
     pub food: Option<i32>,
     pub gamemode: Option<u8>,
     pub respawned: bool,
@@ -135,14 +144,14 @@ impl NetSession {
                 pitch,
                 flags,
             } => {
-                changes.teleport = Some(Teleport {
+                changes.player.push(PlayerUpdate::Teleport(Teleport {
                     x,
                     y,
                     z,
                     yaw,
                     pitch,
                     flags,
-                });
+                }));
                 self.stats.teleports += 1;
             }
             ServerEvent::Health { food, .. } => changes.food = Some(food),
@@ -181,11 +190,65 @@ impl NetSession {
                 log::info!("respawn in dimension {dimension}");
                 changes.respawned = true;
                 changes.gamemode = Some(gamemode);
+                world.entities.clear();
                 let loaded: Vec<ColumnPos> = world.columns().map(|(pos, _)| *pos).collect();
                 for pos in loaded {
                     world.remove_column(pos);
                     mark_column(pos, &mut changes.dirty);
                 }
+            }
+            ServerEvent::EntitySpawned { id, entity } => {
+                if !world.entities.spawn(id, entity) {
+                    log::warn!("entity limit reached, ignoring entity {id}");
+                }
+            }
+            ServerEvent::EntityMoved {
+                id,
+                delta,
+                on_ground,
+            } => world.entities.move_relative(id, delta, on_ground),
+            ServerEvent::EntityLooked {
+                id,
+                yaw,
+                pitch,
+                on_ground,
+            } => world.entities.look(id, yaw, pitch, on_ground),
+            ServerEvent::EntityTeleported {
+                id,
+                pos,
+                yaw,
+                pitch,
+                on_ground,
+            } => world.entities.teleport(id, pos, yaw, pitch, on_ground),
+            ServerEvent::EntityHeadLook { id, head_yaw } => world.entities.head_look(id, head_yaw),
+            ServerEvent::EntitiesDestroyed(ids) => {
+                for id in ids {
+                    world.entities.remove(id);
+                }
+            }
+            ServerEvent::EntityVelocity { id, velocity } => {
+                if self.joined && id == self.entity_id {
+                    changes.player.push(PlayerUpdate::SetMotion(
+                        velocity.map(|v| f64::from(v) / 8000.0),
+                    ));
+                    self.stats.knockbacks += 1;
+                }
+            }
+            ServerEvent::Explosion {
+                blocks,
+                player_motion,
+            } => {
+                for (x, y, z) in blocks {
+                    if world.set_block(x, y, z, BlockState::AIR).is_some() {
+                        self.scratch.clear();
+                        sections_affected_by(x, y, z, &mut self.scratch);
+                        changes.dirty.extend_from_slice(&self.scratch);
+                    }
+                }
+                changes
+                    .player
+                    .push(PlayerUpdate::AddMotion(player_motion.map(f64::from)));
+                self.stats.explosions += 1;
             }
             ServerEvent::Disconnected(reason) => return Err(anyhow!("disconnected: {reason}")),
             _ => {}
@@ -279,7 +342,7 @@ fn mark_column(pos: ColumnPos, out: &mut Vec<SectionPos>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mako_world::{BlockState, Section};
+    use mako_world::Section;
 
     #[test]
     fn parses_targets() {

@@ -35,7 +35,7 @@ One Cargo workspace. One job per crate.
 | `mako-protocol` | Packet encode/decode. One module per version (`v47` = 1.8.9). |
 | `mako-net` | Server connection: TCP (tokio), AES/CFB8 encryption, zlib compression, login. |
 | `mako-auth` | Login: Microsoft → Xbox Live → XSTS → Minecraft token. Tokens in the OS keychain. |
-| `mako-core` | World state: chunks, blocks, entities, inventory. Version-independent. |
+| `mako-world` | World state: chunks, blocks, entities, later inventory. Version-independent. (Planned name was `mako-core`.) |
 | `mako-physics` | Movement and collision. Rules per version. Java float math. |
 | `mako-version-1_8` | 1.8.9 adapter: packets → core events + 1.8.9 behaviour. |
 | `mako-assets` | Load textures, models and sounds from the player's install. |

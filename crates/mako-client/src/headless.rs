@@ -45,8 +45,8 @@ pub fn run(config: &Config) -> Result<()> {
             if let Some(food) = changes.food {
                 sim.player.food_level = food;
             }
-            if let Some(teleport) = &changes.teleport {
-                sim.teleport(teleport);
+            for update in &changes.player {
+                sim.apply(update);
             }
             if !changes.dirty.is_empty() {
                 let start = Instant::now();
@@ -79,6 +79,12 @@ pub fn run(config: &Config) -> Result<()> {
         println!(
             "headless ok: {} chunks loaded, {} unloaded, {} block changes, {} teleports",
             stats.chunks_loaded, stats.chunks_unloaded, stats.block_changes, stats.teleports
+        );
+        println!(
+            "entities: {} tracked, {} knockbacks, {} explosions",
+            world.entities.len(),
+            stats.knockbacks,
+            stats.explosions
         );
         println!(
             "meshed {sections} sections ({quads} quads) in {:.1} ms, {:.1} us per section",

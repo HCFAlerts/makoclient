@@ -4,7 +4,7 @@ use mako_physics::{Input, Player, TickOutput};
 use mako_render::Camera;
 use mako_world::{ColumnPos, World};
 
-use crate::net::Teleport;
+use crate::net::{PlayerUpdate, Teleport};
 
 pub const TICK_SECONDS: f64 = 0.05;
 const MAX_CATCH_UP: f64 = 0.5;
@@ -46,6 +46,22 @@ impl Sim {
         self.player
             .apply_server_position(t.x, t.y, t.z, t.yaw, t.pitch, t.flags);
         self.active = true;
+    }
+
+    pub fn apply(&mut self, update: &PlayerUpdate) {
+        match update {
+            PlayerUpdate::Teleport(t) => self.teleport(t),
+            PlayerUpdate::SetMotion([x, y, z]) => {
+                self.player.motion_x = *x;
+                self.player.motion_y = *y;
+                self.player.motion_z = *z;
+            }
+            PlayerUpdate::AddMotion([x, y, z]) => {
+                self.player.motion_x += *x;
+                self.player.motion_y += *y;
+                self.player.motion_z += *z;
+            }
+        }
     }
 
     pub fn deactivate(&mut self) {
@@ -158,6 +174,29 @@ mod tests {
         })
         .unwrap();
         assert!((11..=12).contains(&ticks), "{ticks}");
+    }
+
+    #[test]
+    fn updates_apply_in_order() {
+        let mut sim = Sim::new();
+        sim.spawn(0.5, 64.0, 0.5, 0.0, 0.0);
+        let teleport = Teleport {
+            x: 1.0,
+            y: 70.0,
+            z: 1.0,
+            yaw: 0.0,
+            pitch: 0.0,
+            flags: 0,
+        };
+        sim.apply(&PlayerUpdate::SetMotion([0.4, 0.36, -0.4]));
+        sim.apply(&PlayerUpdate::AddMotion([0.1, 0.0, 0.0]));
+        let p = &sim.player;
+        assert_eq!((p.motion_x, p.motion_y, p.motion_z), (0.5, 0.36, -0.4));
+        sim.apply(&PlayerUpdate::Teleport(teleport));
+        let p = &sim.player;
+        assert_eq!((p.motion_x, p.motion_y, p.motion_z), (0.0, 0.0, 0.0));
+        sim.apply(&PlayerUpdate::SetMotion([0.0, 0.5, 0.0]));
+        assert_eq!(sim.player.motion_y, 0.5);
     }
 
     #[test]
