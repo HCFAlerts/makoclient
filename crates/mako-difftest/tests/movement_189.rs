@@ -377,6 +377,7 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
 
     let mut clicker = Clicker::default();
     let mut actions = Vec::new();
+    let mut scratch = Vec::new();
     for (expected, (input, yaw, pitch, velocity, clicks, hold)) in recorded.iter().zip(inputs) {
         if let Some([x, y, z]) = velocity {
             player.motion_x = x;
@@ -400,6 +401,7 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
                 player.pitch,
                 false,
                 targets(expected)?,
+                &mut scratch,
             );
             let (rust, java) = (rust_target(&picked), java_target(target)?);
             if rust != java {

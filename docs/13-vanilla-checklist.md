@@ -27,10 +27,10 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 
 | Item | Status | Parity | Who |
 | --- | --- | --- | --- |
-| Pick target under crosshair (reach 3.0, eye ray, hitbox border) | 🟡 | oracle | |
+| Pick target under crosshair (reach 3.0, eye ray, hitbox border, selection outlines of plants, torches, slabs, fences, gates, walls, panes) | 🟡 | oracle | |
 | Attack packet + arm swing packet in vanilla order | ✅ | oracle | |
 | Click cooldown (10-tick miss delay, reset on release) | ✅ | oracle | |
-| Pick gaps: mobs and objects as targets (per-type sizes), 3-tick position smoothing of other players, blocks with an outline but no collision (plants, torches), creative reach, riding | ⬜ | oracle | |
+| Pick gaps: mobs and objects as targets (per-type sizes), 3-tick position smoothing of other players, outlines of stairs, doors, trapdoors, rails, ladders, vines, buttons, levers, signs, snow layers, double plants (cannot be placed by the oracle one half at a time), mushrooms, crops and the remaining outline-only blocks, creative reach, riding | ⬜ | oracle | |
 | Block digging on left click | ⬜ | oracle | |
 | Block hitting (sword block), bow charge and release | ⬜ | oracle | |
 | Hurt animation, red flash, damage tilt | ⬜ | visual | |

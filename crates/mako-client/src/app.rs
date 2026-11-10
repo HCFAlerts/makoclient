@@ -65,6 +65,7 @@ pub struct App {
     clicks: u32,
     attack_held: bool,
     click_actions: Vec<ClickAction>,
+    pick_boxes: Vec<Aabb>,
     hud: Hud,
     font: BitmapFont,
     menu: Menu,
@@ -150,6 +151,7 @@ impl App {
             clicks: 0,
             attack_held: false,
             click_actions: Vec::new(),
+            pick_boxes: Vec::new(),
             hud: Hud::new(BitmapFont::from_atlas(&[])),
             font: BitmapFont::from_atlas(&[]),
             menu: Menu::new(&options.name),
@@ -408,6 +410,7 @@ impl App {
         let clicker = &mut self.clicker;
         let clicks = &mut self.clicks;
         let actions = &mut self.click_actions;
+        let pick_boxes = &mut self.pick_boxes;
         let held = self.attack_held;
         let creative = self.gamemode == 1;
         let spectator = self.gamemode == 3;
@@ -424,6 +427,7 @@ impl App {
                     player.pitch,
                     creative,
                     attack_targets(&world.entities),
+                    pick_boxes,
                 );
                 actions.clear();
                 clicker.tick(&picked, pending, held, creative, actions);

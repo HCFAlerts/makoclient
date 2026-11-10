@@ -2,7 +2,7 @@ use mako_world::World;
 
 use crate::aabb::Aabb;
 use crate::math::{cos, floor_double, sin};
-use crate::shapes::{collision_boxes, is_lava, is_water};
+use crate::shapes::{collision_boxes, is_lava, is_water, selection_boxes};
 
 pub type Point = [f64; 3];
 
@@ -142,6 +142,13 @@ pub fn intercept(bb: &Aabb, from: Point, to: Point) -> Option<Point> {
     best.map(|(p, _)| p)
 }
 
+fn gap_squared(bb: &Aabb, p: Point) -> f64 {
+    let dx = (bb.min_x - p[0]).max(p[0] - bb.max_x).max(0.0);
+    let dy = (bb.min_y - p[1]).max(p[1] - bb.max_y).max(0.0);
+    let dz = (bb.min_z - p[2]).max(p[2] - bb.max_z).max(0.0);
+    dx * dx + dy * dy + dz * dz
+}
+
 fn contains(bb: &Aabb, p: Point) -> bool {
     p[0] > bb.min_x
         && p[0] < bb.max_x
@@ -169,16 +176,18 @@ fn hit_block(
         return Err(());
     }
     let origin = [f64::from(cell[0]), f64::from(cell[1]), f64::from(cell[2])];
-    let mask = Aabb::new(
-        origin[0] - 1.0,
-        origin[1] - 1.0,
-        origin[2] - 1.0,
-        origin[0] + 2.0,
-        origin[1] + 2.0,
-        origin[2] + 2.0,
-    );
     boxes.clear();
-    collision_boxes(world, cell[0], cell[1], cell[2], state, &mask, boxes);
+    if !selection_boxes(world, cell[0], cell[1], cell[2], state, boxes) {
+        let mask = Aabb::new(
+            origin[0] - 1.0,
+            origin[1] - 1.0,
+            origin[2] - 1.0,
+            origin[0] + 2.0,
+            origin[1] + 2.0,
+            origin[2] + 2.0,
+        );
+        collision_boxes(world, cell[0], cell[1], cell[2], state, &mask, boxes);
+    }
     let local = |p: Point| [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]];
     let (a, b) = (local(from), local(to));
     let mut best: Option<(Point, f64)> = None;
@@ -196,7 +205,7 @@ fn hit_block(
     Ok(best.map(|(p, _)| [p[0] + origin[0], p[1] + origin[1], p[2] + origin[2]]))
 }
 
-fn trace_blocks(world: &World, from: Point, to: Point) -> BlockTrace {
+fn trace_blocks(world: &World, from: Point, to: Point, boxes: &mut Vec<Aabb>) -> BlockTrace {
     let mut trace = BlockTrace {
         hit: None,
         passed: None,
@@ -204,11 +213,10 @@ fn trace_blocks(world: &World, from: Point, to: Point) -> BlockTrace {
     if from.iter().chain(&to).any(|v| v.is_nan()) {
         return trace;
     }
-    let mut boxes = Vec::new();
     let goal = to.map(floor_double);
     let mut cell = from.map(floor_double);
     let mut at = from;
-    if let Ok(Some(pos)) = hit_block(world, cell, at, to, &mut boxes) {
+    if let Ok(Some(pos)) = hit_block(world, cell, at, to, boxes) {
         trace.hit = Some((pos, cell));
         return trace;
     }
@@ -253,7 +261,7 @@ fn trace_blocks(world: &World, from: Point, to: Point) -> BlockTrace {
         if backwards {
             cell[axis] -= 1;
         }
-        match hit_block(world, cell, at, to, &mut boxes) {
+        match hit_block(world, cell, at, to, boxes) {
             Ok(Some(pos)) => {
                 trace.hit = Some((pos, cell));
                 return trace;
@@ -272,6 +280,7 @@ pub fn pick(
     pitch: f32,
     creative: bool,
     targets: impl IntoIterator<Item = Target>,
+    scratch: &mut Vec<Aabb>,
 ) -> Pick {
     let look = look_vector(yaw, pitch);
     let block_reach = if creative {
@@ -279,7 +288,7 @@ pub fn pick(
     } else {
         SURVIVAL_BLOCK_REACH
     };
-    let trace = trace_blocks(world, eye, along(eye, look, block_reach));
+    let trace = trace_blocks(world, eye, along(eye, look, block_reach), scratch);
     let behind = match (trace.hit, trace.passed) {
         (Some((pos, block)), _) => Pick::Block { pos, block },
         (None, Some(pos)) => Pick::Miss { pos },
@@ -295,11 +304,15 @@ pub fn pick(
         _ => reach,
     };
     let end = along(eye, look, reach);
+    let far = (reach + 1.0) * (reach + 1.0);
     let mut nearest = limit;
     let mut best: Option<(Target, Point)> = None;
     for target in targets {
         let border = f64::from(target.border);
         let bb = target.bb.expand(border, border, border);
+        if gap_squared(&bb, eye) > far {
+            continue;
+        }
         let hit = intercept(&bb, eye, end);
         if contains(&bb, eye) {
             if nearest >= 0.0 {
