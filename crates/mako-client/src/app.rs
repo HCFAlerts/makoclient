@@ -6,7 +6,10 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use glam::Vec3;
 use mako_assets::{BlockAtlas, MinecraftDir};
-use mako_physics::{Aabb, ClickAction, Clicker, Target as AttackTarget, pick};
+use mako_physics::{
+    Aabb, ClickAction, ClickEnv, Clicker, Target as AttackTarget, entity_box, pick,
+};
+use mako_render::sections_affected_by;
 use mako_render::{Boxes, Camera, Renderer, checker_atlas, mesh_sections, rgba};
 use mako_world::{Entities, EntityKind, SectionPos, World};
 use winit::application::ApplicationHandler;
@@ -65,6 +68,8 @@ pub struct App {
     clicks: u32,
     attack_held: bool,
     click_actions: Vec<ClickAction>,
+    pick_boxes: Vec<Aabb>,
+    broken: Vec<SectionPos>,
     hud: Hud,
     font: BitmapFont,
     menu: Menu,
@@ -150,6 +155,8 @@ impl App {
             clicks: 0,
             attack_held: false,
             click_actions: Vec::new(),
+            pick_boxes: Vec::new(),
+            broken: Vec::new(),
             hud: Hud::new(BitmapFont::from_atlas(&[])),
             font: BitmapFont::from_atlas(&[]),
             menu: Menu::new(&options.name),
@@ -404,51 +411,81 @@ impl App {
     fn run_physics(&mut self, dt: f32) -> Result<()> {
         let input = self.input.physics();
         let net = &mut self.net;
-        let world = &self.world;
         let clicker = &mut self.clicker;
         let clicks = &mut self.clicks;
         let actions = &mut self.click_actions;
+        let pick_boxes = &mut self.pick_boxes;
+        let broken = &mut self.broken;
         let held = self.attack_held;
         let creative = self.gamemode == 1;
         let spectator = self.gamemode == 3;
-        self.sim.advance(world, dt, &input, |phase| match phase {
-            Phase::Before(player) => {
-                let pending = std::mem::take(clicks);
-                if spectator {
-                    return Ok(());
-                }
-                let picked = pick(
-                    world,
-                    player.eye_position(),
-                    player.head_yaw,
-                    player.pitch,
-                    creative,
-                    attack_targets(&world.entities),
-                );
-                actions.clear();
-                clicker.tick(&picked, pending, held, creative, actions);
-                for action in actions.iter() {
-                    match *action {
-                        ClickAction::Swing => {
-                            if let Some(net) = net {
-                                net.send_swing()?;
+        self.sim
+            .advance(&mut self.world, dt, &input, |phase| match phase {
+                Phase::Before(player, world) => {
+                    let pending = std::mem::take(clicks);
+                    if spectator {
+                        return Ok(());
+                    }
+                    let picked = pick(
+                        world,
+                        player.eye_position(),
+                        player.head_yaw,
+                        player.pitch,
+                        creative,
+                        attack_targets(&world.entities),
+                        pick_boxes,
+                    );
+                    let env = ClickEnv {
+                        creative,
+                        on_ground: player.on_ground,
+                        eye: player.eye_position(),
+                    };
+                    actions.clear();
+                    clicker.tick(world, &picked, pending, held, &env, actions);
+                    for action in actions.iter() {
+                        match *action {
+                            ClickAction::Swing => {
+                                if let Some(net) = net {
+                                    net.send_swing()?;
+                                }
                             }
-                        }
-                        ClickAction::Attack { id, player: other } => {
-                            if let Some(net) = net {
-                                net.send_attack(id)?;
+                            ClickAction::Attack { id, player: other } => {
+                                if let Some(net) = net {
+                                    net.send_attack(id)?;
+                                }
+                                player.attack(other);
                             }
-                            player.attack(other);
+                            ClickAction::Dig {
+                                status,
+                                block,
+                                face,
+                            } => {
+                                if let Some(net) = net {
+                                    net.send_dig(status, block, face)?;
+                                }
+                            }
+                            ClickAction::Break { block: [x, y, z] } => {
+                                sections_affected_by(x, y, z, broken);
+                            }
                         }
                     }
+                    Ok(())
                 }
-                Ok(())
+                Phase::After(output) => match net {
+                    Some(net) => net.send_tick(output),
+                    None => Ok(()),
+                },
+            })?;
+        if !self.broken.is_empty() {
+            self.broken.sort_unstable_by_key(|p| (p.x, p.z, p.y));
+            self.broken.dedup();
+            if let Some(gfx) = &mut self.gfx {
+                for (pos, mesh) in mesh_sections(&self.world, &self.broken) {
+                    gfx.renderer.world_mut().update_section(pos, mesh);
+                }
             }
-            Phase::After(output) => match net {
-                Some(net) => net.send_tick(output),
-                None => Ok(()),
-            },
-        })?;
+            self.broken.clear();
+        }
         self.sim.sync_camera(&mut self.camera);
         Ok(())
     }
@@ -579,6 +616,7 @@ impl App {
                     .unwrap_or(&reason)
                     .to_string();
                 let reason = chat::plain(&chat::parse(&reason, &self.lang));
+                log::info!("disconnected: {reason}");
                 self.leave_game(Page::Disconnected { reason });
             }
         } else {
@@ -829,24 +867,20 @@ impl ApplicationHandler for App {
 }
 
 fn attack_targets(entities: &Entities) -> impl Iterator<Item = AttackTarget> + '_ {
-    let half = f64::from(PLAYER_WIDTH / 2.0);
-    entities
-        .iter()
-        .filter(|(_, entity)| matches!(entity.kind, EntityKind::Player { .. }))
-        .map(move |(id, entity)| {
-            let (x, y, z) = entity.pos.to_blocks();
-            AttackTarget {
-                id: *id,
-                bb: Aabb::new(
-                    x - half,
-                    y,
-                    z - half,
-                    x + half,
-                    y + f64::from(PLAYER_HEIGHT),
-                    z + half,
-                ),
-                border: PLAYER_BORDER,
-                player: true,
+    entities.iter().filter_map(|(id, entity)| {
+        let (width, height, border, player) = match entity.kind {
+            EntityKind::Player { .. } => (PLAYER_WIDTH, PLAYER_HEIGHT, PLAYER_BORDER, true),
+            kind => {
+                let size = kind.target_size()?;
+                (size.width, size.height, size.border, false)
             }
+        };
+        let (x, y, z) = entity.pos.to_blocks();
+        Some(AttackTarget {
+            id: *id,
+            bb: entity_box(x, y, z, width, height),
+            border,
+            player,
         })
+    })
 }

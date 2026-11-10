@@ -48,6 +48,8 @@ pub enum Error {
     InvalidBlockState(i32),
     #[error("invalid entity action {0}")]
     InvalidEntityAction(i32),
+    #[error("invalid digging status {0}")]
+    InvalidDigStatus(u8),
     #[error("invalid use entity action {0}")]
     InvalidUseAction(i32),
     #[error("login rejected: {0}")]

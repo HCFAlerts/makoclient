@@ -1,0 +1,4 @@
+{"name": "dig_while_jumping", "start": {"x": 0.5, "y": 4.0, "z": 0.5, "yaw": 0.0, "pitch": 0.0},
+ "blocks": [{"from": [-6, 3, -6], "to": [6, 3, 12], "id": 1, "meta": 0},
+            {"from": [0, 4, 2], "to": [0, 9, 2], "id": 3, "meta": 0}],
+ "steps": [{"ticks": 3, "keys": ""}, {"ticks": 60, "keys": "JL"}, {"ticks": 3, "keys": ""}]}

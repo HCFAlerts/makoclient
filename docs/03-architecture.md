@@ -50,7 +50,17 @@ One Cargo workspace. One job per crate.
 | `mako-difftest` | Differential tests against real Java. See [04-compatibility-and-performance.md](04-compatibility-and-performance.md). |
 | `mako-bench` | Performance benchmarks. |
 
-`mako-difftest` currently contains math differential tests against a standalone Java oracle. Movement traces against the player's local Minecraft jar are still planned.
+`mako-difftest` checks math helpers against a standalone Java oracle and replays movement and packet traces recorded from the real 1.8.9 client. The committed traces cover 22 scenarios.
+
+## Launcher foundation
+
+`crates/mako-launcher` contains the Tauri 2 binary and command handlers. `launcher/` contains its embedded HTML, CSS, JavaScript, local fonts and original artwork. No frontend build step or network access is needed for the launcher UI.
+
+The launcher starts the sibling `mako-client` executable directly, with validated arguments for demo mode or a saved offline-mode 1.8.9 server. A Rust-owned child-process handle prevents duplicate launches within the launcher, tracks exit status and supports stopping a session. Closing the launcher leaves the client running.
+
+Preferences are validated and atomically replaced in the per-user application config directory. Only the main local window has permission to read launcher state, save preferences, launch/stop the client and read a bounded tail of the client log. There is no general shell, filesystem or remote command access.
+
+Microsoft sign-in, downloads, signed updates, mods and cosmetics are later milestones. See [launcher instructions](../launcher/README.md) and [implementation plan](launcher.md).
 
 ## Existing open-source libraries
 

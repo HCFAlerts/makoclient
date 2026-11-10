@@ -246,6 +246,32 @@ impl Packet for PlayerPositionAndLook {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConfirmTransaction {
+    pub window_id: i8,
+    pub action: i16,
+    pub accepted: bool,
+}
+
+impl Packet for ConfirmTransaction {
+    const ID: i32 = 0x32;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_i8(out, self.window_id);
+        crate::codec::write_i16(out, self.action);
+        write_bool(out, self.accepted);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            window_id: read_i8(r)?,
+            action: crate::codec::read_i16(r)?,
+            accepted: read_bool(r)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeldItemChange {
     pub slot: i8,
 }

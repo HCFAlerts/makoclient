@@ -80,6 +80,11 @@ pub enum ServerEvent {
         z: i32,
     },
     HeldItemChange(i8),
+    Transaction {
+        window_id: i8,
+        action: i16,
+        accepted: bool,
+    },
     GameState {
         reason: u8,
         value: f32,
@@ -472,6 +477,13 @@ impl ReadLoop {
             }
             ClientboundPacket::HeldItemChange(p) => {
                 self.emit(ServerEvent::HeldItemChange(p.slot))?;
+            }
+            ClientboundPacket::ConfirmTransaction(p) => {
+                self.emit(ServerEvent::Transaction {
+                    window_id: p.window_id,
+                    action: p.action,
+                    accepted: p.accepted,
+                })?;
             }
             ClientboundPacket::ChunkData(p) => {
                 let pos = p.pos();

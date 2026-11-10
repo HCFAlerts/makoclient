@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "Local launcher window commands only.",
+  "windows": ["main"],
+  "permissions": [
+    "allow-get-state",
+    "allow-save-preferences",
+    "allow-launch-client",
+    "allow-stop-client",
+    "allow-read-client-log"
+  ]
+}

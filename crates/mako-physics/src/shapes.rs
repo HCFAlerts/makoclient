@@ -638,3 +638,162 @@ fn stairs(world: &World, x: i32, y: i32, z: i32, meta: u8, put: &mut impl FnMut(
         put([g2, f, g4, g3, f1, g5]);
     }
 }
+
+const BUSH: u8 = 1;
+const SMALL: u8 = 2;
+const TORCH: u8 = 3;
+const FULL_OUTLINE: u8 = 4;
+
+const fn build_outline() -> [u8; 256] {
+    let mut t = [0u8; 256];
+    t[6] = BUSH;
+    t[31] = BUSH;
+    t[32] = BUSH;
+    t[37] = SMALL;
+    t[38] = SMALL;
+    t[50] = TORCH;
+    t[76] = TORCH;
+    t[175] = FULL_OUTLINE;
+    t
+}
+
+static OUTLINE: [u8; 256] = build_outline();
+
+fn single(b: [f32; 6]) -> [f64; 6] {
+    b.map(f64::from)
+}
+
+pub fn selection_boxes(
+    world: &World,
+    x: i32,
+    y: i32,
+    z: i32,
+    state: BlockState,
+    out: &mut Vec<Aabb>,
+) -> bool {
+    let id = state.id();
+    let meta = state.meta();
+    let mut put = |b: [f64; 6]| {
+        out.push(Aabb {
+            min_x: f64::from(x) + b[0],
+            min_y: f64::from(y) + b[1],
+            min_z: f64::from(z) + b[2],
+            max_x: f64::from(x) + b[3],
+            max_y: f64::from(y) + b[4],
+            max_z: f64::from(z) + b[5],
+        });
+    };
+    match OUTLINE.get(usize::from(id)).copied().unwrap_or(0) {
+        BUSH => {
+            let f = 0.4f32;
+            put(single([0.5 - f, 0.0, 0.5 - f, 0.5 + f, f * 2.0, 0.5 + f]));
+            return true;
+        }
+        SMALL => {
+            let f = 0.2f32;
+            put(single([0.5 - f, 0.0, 0.5 - f, 0.5 + f, f * 3.0, 0.5 + f]));
+            return true;
+        }
+        TORCH => {
+            let f = 0.1f32;
+            put(single([0.5 - f, 0.0, 0.5 - f, 0.5 + f, 0.6, 0.5 + f]));
+            return true;
+        }
+        FULL_OUTLINE => {
+            put([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+            return true;
+        }
+        _ => {}
+    }
+    match kind(id) {
+        Kind::Full => put([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+        Kind::Slab => {
+            if meta & 8 != 0 {
+                put([0.0, 0.5, 0.0, 1.0, 1.0, 1.0]);
+            } else {
+                put([0.0, 0.0, 0.0, 1.0, 0.5, 1.0]);
+            }
+        }
+        Kind::Fence => {
+            let n = fence_connects(world, x, y, z - 1, id);
+            let s = fence_connects(world, x, y, z + 1, id);
+            let w = fence_connects(world, x - 1, y, z, id);
+            let e = fence_connects(world, x + 1, y, z, id);
+            put([
+                if w { 0.0 } else { 0.375 },
+                0.0,
+                if n { 0.0 } else { 0.375 },
+                if e { 1.0 } else { 0.625 },
+                1.0,
+                if s { 1.0 } else { 0.625 },
+            ]);
+        }
+        Kind::FenceGate => {
+            if meta & 1 == 0 {
+                put([0.0, 0.0, 0.375, 1.0, 1.0, 0.625]);
+            } else {
+                put([0.375, 0.0, 0.0, 0.625, 1.0, 1.0]);
+            }
+        }
+        Kind::Wall => {
+            let n = wall_connects(world, x, y, z - 1);
+            let s = wall_connects(world, x, y, z + 1);
+            let w = wall_connects(world, x - 1, y, z);
+            let e = wall_connects(world, x + 1, y, z);
+            let (mut a, mut b, mut c, mut d, mut top) = (0.25, 0.75, 0.25, 0.75, 1.0);
+            if n {
+                c = 0.0;
+            }
+            if s {
+                d = 1.0;
+            }
+            if w {
+                a = 0.0;
+            }
+            if e {
+                b = 1.0;
+            }
+            if n && s && !w && !e {
+                top = 0.8125;
+                a = 0.3125;
+                b = 0.6875;
+            } else if !n && !s && w && e {
+                top = 0.8125;
+                c = 0.3125;
+                d = 0.6875;
+            }
+            put([a, 0.0, c, b, top, d]);
+        }
+        Kind::Pane => {
+            let n = pane_connects(world, x, y, z - 1);
+            let s = pane_connects(world, x, y, z + 1);
+            let w = pane_connects(world, x - 1, y, z);
+            let e = pane_connects(world, x + 1, y, z);
+            let any = w || e || n || s;
+            let (mut a, mut b, mut c, mut d) = (0.4375, 0.5625, 0.4375, 0.5625);
+            if (!w || !e) && any {
+                if w {
+                    a = 0.0;
+                } else if e {
+                    b = 1.0;
+                }
+            } else {
+                a = 0.0;
+                b = 1.0;
+            }
+            if (!n || !s) && any {
+                if n {
+                    c = 0.0;
+                } else if s {
+                    d = 1.0;
+                }
+            } else {
+                c = 0.0;
+                d = 1.0;
+            }
+            put([a, 0.0, c, b, 1.0, d]);
+        }
+        _ => return false,
+    }
+    true
+}

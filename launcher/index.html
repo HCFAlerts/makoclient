@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Mako Client</title>
+    <link
+      rel="preload"
+      href="assets/fonts/poppins-latin-400-normal.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link
+      rel="preload"
+      href="assets/fonts/poppins-latin-600-normal.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <aside class="sidebar" aria-label="Launcher sidebar">
+      <a class="sidebar-brand" href="#play" aria-label="Mako Client home"
+        ><img src="assets/mark.svg" alt="Mako"
+      /></a>
+      <nav aria-label="Main navigation">
+        <button class="nav-item active" data-page="play" aria-current="page">
+          <span data-icon="play"></span><span>Play</span>
+        </button>
+        <button class="nav-item" data-page="servers">
+          <span data-icon="server"></span><span>Servers</span>
+        </button>
+        <button
+          class="nav-item settings-nav"
+          data-page="settings"
+          aria-label="Settings"
+          title="Settings"
+        >
+          <span data-icon="settings"></span><span>Settings</span>
+        </button>
+      </nav>
+    </aside>
+    <header class="topbar">
+      <a class="brand" href="#play" aria-label="Mako Client home"
+        >mako <span>client</span></a
+      >
+      <button class="profile" data-page="settings" aria-label="Player settings">
+        <span data-icon="user"></span><span id="profile-name">MakoDev</span>
+        <span data-icon="chevron"></span>
+      </button>
+    </header>
+
+    <main>
+      <div id="notice" class="notice" role="status" hidden></div>
+      <section id="page-play" class="page" aria-label="Play">
+        <div class="play-layout">
+          <div class="play-main">
+            <section class="launch-panel" aria-label="Launch client">
+              <div class="launch-configuration">
+                <div class="select-wrap version-field">
+                  <span data-icon="cube"></span>
+                  <select id="version" aria-label="Minecraft version">
+                    <option value="1.8.9">Minecraft 1.8.9</option>
+                  </select>
+                </div>
+                <div class="select-wrap destination-field">
+                  <select id="destination" aria-label="Launch destination">
+                    <option value="demo">Main menu</option>
+                  </select>
+                  <span data-icon="chevron"></span>
+                </div>
+              </div>
+              <button id="launch" class="primary launch-button" disabled>
+                <span class="launch-symbol" data-icon="play"></span
+                ><span id="launch-label">Launch</span>
+              </button>
+              <div class="launch-status" id="launch-status" hidden>
+                <span id="session-dot" class="status-dot"></span
+                ><span id="session-status" aria-live="polite"></span>
+                <button id="stop" class="text-button danger" hidden>
+                  Stop
+                </button>
+                <button id="view-log" class="text-button" hidden>
+                  Client log
+                </button>
+              </div>
+            </section>
+            <section class="quick-servers" aria-labelledby="quick-heading">
+              <div class="panel-heading">
+                <h2 id="quick-heading">Servers</h2>
+                <button class="text-button" data-page="servers">
+                  Manage <span data-icon="arrow"></span>
+                </button>
+              </div>
+              <div id="quick-server-list"></div>
+            </section>
+          </div>
+          <aside class="play-news" aria-label="Client updates">
+            <article class="update-card">
+              <div class="update-art">
+                <img
+                  src="assets/ocean.png"
+                  alt="Original Mako ocean artwork"
+                /><img class="art-mark" src="assets/mark.svg" alt="" />
+              </div>
+              <div class="update-copy">
+                <h2>Mako Client</h2>
+                <p class="release-version">0.1.0</p>
+                <ul>
+                  <li>In-game server browser</li>
+                  <li>Direct connect</li>
+                  <li>Saved servers</li>
+                </ul>
+                <button class="primary" id="whats-new">
+                  Changelog <span data-icon="arrow"></span>
+                </button>
+              </div>
+            </article>
+          </aside>
+        </div>
+      </section>
+      <section
+        id="page-servers"
+        class="page"
+        aria-labelledby="servers-heading"
+        hidden
+      >
+        <div class="page-heading">
+          <h1 id="servers-heading">Servers</h1>
+          <button id="add-server" class="primary">
+            <span data-icon="plus"></span>Add server
+          </button>
+        </div>
+        <div class="server-list" id="server-list"></div>
+        <div class="empty-state" id="empty-servers" hidden>
+          <h2>No servers</h2>
+          <button class="secondary" id="add-first-server">
+            <span data-icon="plus"></span>Add server
+          </button>
+        </div>
+      </section>
+      <section
+        id="page-settings"
+        class="page"
+        aria-labelledby="settings-heading"
+        hidden
+      >
+        <h1 id="settings-heading">Settings</h1>
+        <form id="settings-form">
+          <section class="settings-section">
+            <h2>Player</h2>
+            <div class="setting-row">
+              <label for="player-name">Name</label
+              ><input
+                id="player-name"
+                name="player-name"
+                minlength="3"
+                maxlength="16"
+                pattern="[A-Za-z0-9_]{3,16}"
+                autocomplete="off"
+                spellcheck="false"
+                title="3–16 letters, numbers or underscores"
+                required
+              />
+            </div>
+          </section>
+          <section class="settings-section">
+            <h2>Display</h2>
+            <label class="setting-row" for="vsync"
+              ><span>Vertical sync</span><input type="checkbox" id="vsync"
+            /></label>
+            <label class="setting-row" for="checker"
+              ><span>Checker textures</span><input type="checkbox" id="checker"
+            /></label>
+          </section>
+          <div class="settings-actions">
+            <p id="settings-feedback" role="status"></p>
+            <button class="primary" id="save-settings" type="submit">
+              Save changes
+            </button>
+          </div>
+        </form>
+      </section>
+    </main>
+    <footer>
+      <span>Mako Client 0.1.0</span
+      ><span>Not affiliated with Mojang or Microsoft.</span>
+    </footer>
+
+    <dialog id="server-dialog" aria-labelledby="server-dialog-title">
+      <form id="server-form">
+        <div class="dialog-heading">
+          <div>
+            <h2 id="server-dialog-title">Add a server</h2>
+          </div>
+          <button
+            type="button"
+            class="icon-button"
+            id="close-server-dialog"
+            aria-label="Close dialog"
+          >
+            <span data-icon="close"></span>
+          </button>
+        </div>
+        <label for="server-name">Server name</label
+        ><input
+          id="server-name"
+          maxlength="40"
+          placeholder="My server"
+          required
+          autocomplete="off"
+        /><label for="server-address">Server address</label
+        ><input
+          id="server-address"
+          maxlength="259"
+          placeholder="localhost:25570"
+          required
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <p class="field-help">
+          Offline-mode 1.8.9 servers only. Default port: 25565.
+        </p>
+        <p id="server-error" class="form-error" role="alert"></p>
+        <div class="dialog-actions">
+          <button type="button" class="secondary" id="cancel-server">
+            Cancel</button
+          ><button type="submit" class="primary" id="save-server">
+            Save server
+          </button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="delete-dialog" aria-labelledby="delete-title">
+      <div class="dialog-heading">
+        <h2 id="delete-title">Remove server?</h2>
+      </div>
+      <p id="delete-description" class="dialog-description"></p>
+      <div class="dialog-actions">
+        <button class="secondary" id="cancel-delete">Keep server</button
+        ><button class="destructive" id="confirm-delete">Remove server</button>
+      </div>
+    </dialog>
+    <dialog id="build-dialog" aria-labelledby="build-title">
+      <div class="dialog-heading">
+        <div>
+          <h2 id="build-title">Changelog · 0.1.0</h2>
+        </div>
+        <button
+          class="icon-button"
+          id="close-build"
+          aria-label="Close build notes"
+        >
+          <span data-icon="close"></span>
+        </button>
+      </div>
+      <ul class="changelog">
+        <li>Title screen with an in-game multiplayer server browser.</li>
+        <li>Direct connect and saved servers for Minecraft 1.8.9.</li>
+        <li>Player name and display settings saved between sessions.</li>
+      </ul>
+      <p class="field-help">
+        Offline-mode servers only. Microsoft sign-in is not available.
+      </p>
+      <button class="primary full-width" id="build-done">Done</button>
+    </dialog>
+    <dialog id="log-dialog" aria-labelledby="log-title">
+      <div class="dialog-heading">
+        <div>
+          <h2 id="log-title">Client log</h2>
+        </div>
+        <button
+          class="icon-button"
+          id="close-log"
+          aria-label="Close client log"
+        >
+          <span data-icon="close"></span>
+        </button>
+      </div>
+      <p class="dialog-description">
+        The latest 16 KB of client output. Stored on this device.
+      </p>
+      <pre id="client-log" tabindex="0" aria-label="Client log output"></pre>
+      <button class="secondary full-width" id="refresh-log">Refresh log</button>
+    </dialog>
+    <div id="toast" class="toast" role="status" hidden>
+      <span data-icon="check"></span><span id="toast-text"></span>
+    </div>
+  </body>
+</html>

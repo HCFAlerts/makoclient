@@ -1,0 +1,66 @@
+# Mako launcher
+
+Native desktop launcher built with Tauri 2. Static HTML/CSS/JavaScript; no frontend build step, remote resources or trackers.
+
+## Run
+
+From the repository root:
+
+```sh
+cargo build -p mako-client -p mako-launcher
+cargo run -p mako-launcher
+```
+
+The launcher starts the `mako-client` executable beside itself. Set `MAKO_CLIENT_PATH` to an absolute executable path to use a different local build. The launcher never invokes a shell or downloads executables.
+
+Linux requires GTK 3 and WebKitGTK 4.1 development packages:
+
+```sh
+sudo dnf install gtk3-devel webkit2gtk4.1-devel
+```
+
+Ubuntu CI uses `libgtk-3-dev libwebkit2gtk-4.1-dev`. Windows requires the MSVC build tools and WebView2 runtime, and macOS uses the system WebKit runtime. Run Cargo from PowerShell on Windows.
+
+For a browser-only visual preview: `node tools/serve.mjs launcher 4322`. Launch controls are disabled and preview preferences are temporary.
+
+## This build
+
+- Play: open the game main menu or join a saved offline-mode Minecraft 1.8.9 server.
+- Servers: add, edit and remove up to 32 saved test servers.
+- Settings: persist a local player name, vertical sync and checker-texture preference.
+- Session: prevent duplicate client launches, detect exit status, stop a running client and launch again.
+- Client log: inspect or refresh the latest 16 KB of client output inside the launcher.
+- Closing the launcher leaves the client running. Stopping a client from the launcher terminates that process.
+
+Preferences are stored in Tauri's per-user application config directory under `eu.makomc.launcher/preferences.json`. Client output is written to `client.log` in Tauri's application log directory. Invalid preferences fall back to defaults with a visible warning; the original file is retained until the user saves changes.
+
+Microsoft sign-in, online-mode servers, version downloads, signed updates, mods and cosmetics are not implemented. The version control shows only the implemented Minecraft 1.8.9 target.
+
+Artwork and icons are our own. Poppins is self-hosted with its OFL notice in `assets/fonts/`.
+
+## Native UI verification
+
+Install `tauri-driver` (`cargo install tauri-driver --locked`) and make `WebKitWebDriver` available on Linux. With the debug client and launcher built, run:
+
+```sh
+python tools/test-launcher.py --backend x11
+python tools/test-launcher.py --backend wayland --screenshots .local/launcher-qa-wayland
+```
+
+The test uses temporary application data and a local protocol-47 fixture server. It drives the real webview, checks settings/server persistence across restart, observes the client join and send movement packets, verifies the in-game disconnect/log flow and unexpected process exits, rejects duplicate launches, and starts/stops the main menu. It never modifies your launcher settings or contacts a public server. Screenshots are saved in `.local/`.
+
+The changelog-card artwork uses our existing procedural scene: `brand/render.html?w=1920&h=480&px=3&hz=0.6&mx=0.8&my=0.27&fx=0.65`, captured from the canvas with no logo. The full-window backdrop uses our own `brand/out/background-1920x1080.png`. Icons are original inline SVG geometry. The older Feather-inspired layout and dated visual references are documented in `docs/feather-ui-reference.md`.
+
+## Install in GNOME / Linux applications
+
+```sh
+python tools/install-launcher.py
+```
+
+This builds the current workspace and installs stripped copies of both executables in `~/.local/lib/mako-client`. It registers **Mako Client** in the current user's applications menu with the Mako icon. No sudo is needed. Search for Mako Client in GNOME Activities; pin it to the dash if wanted.
+
+Run the command again after updating the source to refresh both the launcher and game. Use `--release` for an optimized release build. Installed copies remain usable when the repository's build folder is cleaned. The launcher uses its GTK application ID so GNOME associates the window with the correct application and icon.
+
+The desktop entry and icon are stored under `${XDG_DATA_HOME:-~/.local/share}/applications/eu.makomc.launcher.desktop` and `icons/hicolor/256x256/apps/eu.makomc.launcher.png`. Removing the desktop entry hides the app; `~/.local/lib/mako-client` contains only the installed executables. Preferences remain in the separate per-user launcher config directory.
+
+Verify an installed build with `python tools/test-launcher.py --executable ~/.local/lib/mako-client/mako-launcher --backend wayland` (or `--backend x11`).

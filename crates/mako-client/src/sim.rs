@@ -10,7 +10,7 @@ pub const TICK_SECONDS: f64 = 0.05;
 const MAX_CATCH_UP: f64 = 0.5;
 
 pub enum Phase<'a> {
-    Before(&'a mut Player),
+    Before(&'a mut Player, &'a mut World),
     After(&'a TickOutput),
 }
 
@@ -105,7 +105,7 @@ impl Sim {
 
     pub fn advance(
         &mut self,
-        world: &World,
+        world: &mut World,
         dt: f32,
         input: &Input,
         mut each: impl FnMut(Phase) -> Result<()>,
@@ -114,7 +114,7 @@ impl Sim {
         while self.accumulator >= TICK_SECONDS {
             self.accumulator -= TICK_SECONDS;
             if self.ready(world) {
-                each(Phase::Before(&mut self.player))?;
+                each(Phase::Before(&mut self.player, world))?;
                 let output = self.player.tick(world, input);
                 each(Phase::After(&output))?;
             }
@@ -168,14 +168,14 @@ mod tests {
         sim.spawn(0.5, 100.0, 0.5, 0.0, 0.0);
         let mut ticks = 0;
         let input = Input::default();
-        sim.advance(&world, 0.12, &input, |phase| {
+        sim.advance(&mut world, 0.12, &input, |phase| {
             ticks += u32::from(matches!(phase, Phase::After(_)));
             Ok(())
         })
         .unwrap();
         assert_eq!(ticks, 2);
         assert!((sim.alpha() - 0.4).abs() < 1e-6);
-        sim.advance(&world, 10.0, &input, |phase| {
+        sim.advance(&mut world, 10.0, &input, |phase| {
             ticks += u32::from(matches!(phase, Phase::After(_)));
             Ok(())
         })
