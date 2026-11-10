@@ -231,6 +231,26 @@ impl VersionJar {
     }
 }
 
+pub const STEVE_SKIN: &str = "assets/minecraft/textures/entity/steve.png";
+pub const ALEX_SKIN: &str = "assets/minecraft/textures/entity/alex.png";
+pub const SKIN_SIZE: u32 = 64;
+
+impl VersionJar {
+    pub fn default_skins(&mut self) -> Result<(Image, Image)> {
+        let mut load = |path: &str| -> Result<Image> {
+            let image = decode_png(&self.read(path)?)?;
+            if image.width != SKIN_SIZE || image.height != SKIN_SIZE {
+                return Err(Error::UnsupportedImage(format!(
+                    "{path} is {}x{}, expected 64x64",
+                    image.width, image.height
+                )));
+            }
+            Ok(image)
+        };
+        Ok((load(STEVE_SKIN)?, load(ALEX_SKIN)?))
+    }
+}
+
 fn texture_stem<'a>(name: &'a str, dir: &str) -> Option<&'a str> {
     let stem = name.strip_prefix(dir)?.strip_suffix(".png")?;
     (!stem.is_empty() && !stem.contains('/')).then_some(stem)
@@ -553,6 +573,45 @@ mod tests {
             keys.sort();
             assert_eq!(keys, ["dirt", "stone"]);
         }
+    }
+
+    #[test]
+    fn default_skins_must_be_64_square() {
+        let skin = |w: u32, h: u32| {
+            encode(
+                w,
+                h,
+                png::ColorType::Rgba,
+                png::BitDepth::Eight,
+                None,
+                &vec![7; (w * h * 4) as usize],
+            )
+        };
+        let tmp = TempDir::new();
+        write_jar(
+            &tmp.0,
+            "ok",
+            &[(STEVE_SKIN, skin(64, 64)), (ALEX_SKIN, skin(64, 64))],
+        );
+        let (steve, alex) = MinecraftDir::at(&tmp.0)
+            .version("ok")
+            .unwrap()
+            .default_skins()
+            .unwrap();
+        assert_eq!((steve.width, alex.height), (64, 64));
+        write_jar(
+            &tmp.0,
+            "old",
+            &[(STEVE_SKIN, skin(64, 32)), (ALEX_SKIN, skin(64, 64))],
+        );
+        let mut jar = MinecraftDir::at(&tmp.0).version("old").unwrap();
+        assert!(matches!(
+            jar.default_skins(),
+            Err(Error::UnsupportedImage(_))
+        ));
+        write_jar(&tmp.0, "none", &[(STEVE_SKIN, skin(64, 64))]);
+        let mut jar = MinecraftDir::at(&tmp.0).version("none").unwrap();
+        assert!(matches!(jar.default_skins(), Err(Error::MissingFile(_))));
     }
 
     #[test]

@@ -1,0 +1,532 @@
+use std::f32::consts::{PI, TAU};
+
+use glam::{Mat4, Vec3};
+use mako_world::SkinModel;
+
+pub const PIXEL: f32 = 1.0 / 16.0;
+pub const MODEL_SCALE: f32 = 0.9375;
+pub const MODEL_LIFT: f32 = 1.507_812_5;
+pub const SNEAK_DROP: f32 = 0.125;
+pub const SNEAK_MODEL_SHIFT: f32 = 0.2;
+pub const PLAYER_HEIGHT: f32 = 1.8;
+pub const NAME_TAG_LIFT: f32 = 0.5;
+const LIMB_FREQUENCY: f32 = 0.6662;
+const LEG_SWING: f32 = 1.4;
+const HEAD_OUTER: f32 = 0.5;
+const BODY_OUTER: f32 = 0.25;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartKind {
+    Head,
+    Body,
+    RightArm,
+    LeftArm,
+    RightLeg,
+    LeftLeg,
+}
+
+pub const PARTS: [PartKind; 6] = [
+    PartKind::Head,
+    PartKind::Body,
+    PartKind::RightArm,
+    PartKind::LeftArm,
+    PartKind::RightLeg,
+    PartKind::LeftLeg,
+];
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SkinBox {
+    pub part: PartKind,
+    pub uv: [f32; 2],
+    pub origin: Vec3,
+    pub size: Vec3,
+    pub inflate: f32,
+    pub outer: bool,
+}
+
+const fn skin_box(
+    part: PartKind,
+    uv: [f32; 2],
+    origin: [f32; 3],
+    size: [f32; 3],
+    inflate: f32,
+) -> SkinBox {
+    SkinBox {
+        part,
+        uv,
+        origin: Vec3::new(origin[0], origin[1], origin[2]),
+        size: Vec3::new(size[0], size[1], size[2]),
+        inflate,
+        outer: inflate > 0.0,
+    }
+}
+
+pub fn skin_boxes(model: SkinModel) -> [SkinBox; 12] {
+    let arm = match model {
+        SkinModel::Classic => 4.0,
+        SkinModel::Slim => 3.0,
+    };
+    let right_arm_x = -arm + 1.0;
+    use PartKind::*;
+    [
+        skin_box(Head, [0.0, 0.0], [-4.0, -8.0, -4.0], [8.0, 8.0, 8.0], 0.0),
+        skin_box(Body, [16.0, 16.0], [-4.0, 0.0, -2.0], [8.0, 12.0, 4.0], 0.0),
+        skin_box(
+            RightArm,
+            [40.0, 16.0],
+            [right_arm_x, -2.0, -2.0],
+            [arm, 12.0, 4.0],
+            0.0,
+        ),
+        skin_box(
+            LeftArm,
+            [32.0, 48.0],
+            [-1.0, -2.0, -2.0],
+            [arm, 12.0, 4.0],
+            0.0,
+        ),
+        skin_box(
+            RightLeg,
+            [0.0, 16.0],
+            [-2.0, 0.0, -2.0],
+            [4.0, 12.0, 4.0],
+            0.0,
+        ),
+        skin_box(
+            LeftLeg,
+            [16.0, 48.0],
+            [-2.0, 0.0, -2.0],
+            [4.0, 12.0, 4.0],
+            0.0,
+        ),
+        skin_box(
+            Head,
+            [32.0, 0.0],
+            [-4.0, -8.0, -4.0],
+            [8.0, 8.0, 8.0],
+            HEAD_OUTER,
+        ),
+        skin_box(
+            Body,
+            [16.0, 32.0],
+            [-4.0, 0.0, -2.0],
+            [8.0, 12.0, 4.0],
+            BODY_OUTER,
+        ),
+        skin_box(
+            RightArm,
+            [40.0, 32.0],
+            [right_arm_x, -2.0, -2.0],
+            [arm, 12.0, 4.0],
+            BODY_OUTER,
+        ),
+        skin_box(
+            LeftArm,
+            [48.0, 48.0],
+            [-1.0, -2.0, -2.0],
+            [arm, 12.0, 4.0],
+            BODY_OUTER,
+        ),
+        skin_box(
+            RightLeg,
+            [0.0, 32.0],
+            [-2.0, 0.0, -2.0],
+            [4.0, 12.0, 4.0],
+            BODY_OUTER,
+        ),
+        skin_box(
+            LeftLeg,
+            [0.0, 48.0],
+            [-2.0, 0.0, -2.0],
+            [4.0, 12.0, 4.0],
+            BODY_OUTER,
+        ),
+    ]
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Face {
+    pub corners: [Vec3; 4],
+    pub uv: [f32; 4],
+    pub normal: Vec3,
+}
+
+pub fn box_faces(b: &SkinBox) -> [Face; 6] {
+    let lo = b.origin - Vec3::splat(b.inflate);
+    let hi = b.origin + b.size + Vec3::splat(b.inflate);
+    let (x0, y0, z0) = (lo.x, lo.y, lo.z);
+    let (x1, y1, z1) = (hi.x, hi.y, hi.z);
+    let [u, v] = b.uv;
+    let (w, h, d) = (b.size.x, b.size.y, b.size.z);
+    let p = Vec3::new;
+    [
+        Face {
+            corners: [p(x0, y0, z0), p(x1, y0, z0), p(x1, y1, z0), p(x0, y1, z0)],
+            uv: [u + d, v + d, u + d + w, v + d + h],
+            normal: Vec3::NEG_Z,
+        },
+        Face {
+            corners: [p(x1, y0, z1), p(x0, y0, z1), p(x0, y1, z1), p(x1, y1, z1)],
+            uv: [u + 2.0 * d + w, v + d, u + 2.0 * d + 2.0 * w, v + d + h],
+            normal: Vec3::Z,
+        },
+        Face {
+            corners: [p(x0, y0, z1), p(x0, y0, z0), p(x0, y1, z0), p(x0, y1, z1)],
+            uv: [u, v + d, u + d, v + d + h],
+            normal: Vec3::NEG_X,
+        },
+        Face {
+            corners: [p(x1, y0, z0), p(x1, y0, z1), p(x1, y1, z1), p(x1, y1, z0)],
+            uv: [u + d + w, v + d, u + 2.0 * d + w, v + d + h],
+            normal: Vec3::X,
+        },
+        Face {
+            corners: [p(x0, y0, z1), p(x1, y0, z1), p(x1, y0, z0), p(x0, y0, z0)],
+            uv: [u + d, v, u + d + w, v + d],
+            normal: Vec3::NEG_Y,
+        },
+        Face {
+            corners: [p(x0, y1, z0), p(x1, y1, z0), p(x1, y1, z1), p(x0, y1, z1)],
+            uv: [u + d + w, v, u + d + 2.0 * w, v + d],
+            normal: Vec3::Y,
+        },
+    ]
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Joint {
+    pub pivot: Vec3,
+    pub angles: Vec3,
+}
+
+impl Joint {
+    const fn at(x: f32, y: f32, z: f32) -> Self {
+        Self {
+            pivot: Vec3::new(x, y, z),
+            angles: Vec3::ZERO,
+        }
+    }
+
+    pub fn matrix(&self) -> Mat4 {
+        Mat4::from_translation(self.pivot * PIXEL)
+            * Mat4::from_rotation_z(self.angles.z)
+            * Mat4::from_rotation_y(self.angles.y)
+            * Mat4::from_rotation_x(self.angles.x)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PlayerPose {
+    pub head_yaw: f32,
+    pub head_pitch: f32,
+    pub limb_swing: f32,
+    pub limb_amount: f32,
+    pub age: f32,
+    pub swing: f32,
+    pub sneaking: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Skeleton {
+    pub joints: [Joint; 6],
+}
+
+impl Skeleton {
+    pub fn joint(&self, part: PartKind) -> &Joint {
+        &self.joints[part as usize]
+    }
+
+    fn joint_mut(&mut self, part: PartKind) -> &mut Joint {
+        &mut self.joints[part as usize]
+    }
+}
+
+impl PlayerPose {
+    pub fn skeleton(&self, model: SkinModel) -> Skeleton {
+        let shoulder = match model {
+            SkinModel::Classic => 2.0,
+            SkinModel::Slim => 2.5,
+        };
+        let mut s = Skeleton {
+            joints: [
+                Joint::at(0.0, 0.0, 0.0),
+                Joint::at(0.0, 0.0, 0.0),
+                Joint::at(-5.0, shoulder, 0.0),
+                Joint::at(5.0, shoulder, 0.0),
+                Joint::at(-1.9, 12.0, 0.0),
+                Joint::at(1.9, 12.0, 0.0),
+            ],
+        };
+        let head = s.joint_mut(PartKind::Head);
+        head.angles.y = self.head_yaw.to_radians();
+        head.angles.x = self.head_pitch.to_radians();
+        let head_pitch = head.angles.x;
+
+        let stride = self.limb_swing * LIMB_FREQUENCY;
+        let amount = self.limb_amount;
+        s.joint_mut(PartKind::RightArm).angles.x = (stride + PI).cos() * amount;
+        s.joint_mut(PartKind::LeftArm).angles.x = stride.cos() * amount;
+        s.joint_mut(PartKind::RightLeg).angles.x = stride.cos() * LEG_SWING * amount;
+        s.joint_mut(PartKind::LeftLeg).angles.x = (stride + PI).cos() * LEG_SWING * amount;
+
+        if self.swing > 0.0 {
+            let progress = self.swing.min(1.0);
+            let twist = (progress.sqrt() * TAU).sin() * 0.2;
+            s.joint_mut(PartKind::Body).angles.y = twist;
+            let (sin, cos) = twist.sin_cos();
+            let right = s.joint_mut(PartKind::RightArm);
+            right.pivot.x = -cos * 5.0;
+            right.pivot.z = sin * 5.0;
+            right.angles.y += twist;
+            let left = s.joint_mut(PartKind::LeftArm);
+            left.pivot.x = cos * 5.0;
+            left.pivot.z = -sin * 5.0;
+            left.angles.y += twist;
+            left.angles.x += twist;
+            let rest = 1.0 - progress;
+            let eased = 1.0 - rest * rest * rest * rest;
+            let lift = (eased * PI).sin();
+            let arc = (progress * PI).sin();
+            let follow = arc * -(head_pitch - 0.7) * 0.75;
+            let right = s.joint_mut(PartKind::RightArm);
+            right.angles.x -= lift * 1.2 + follow;
+            right.angles.y += twist * 2.0;
+            right.angles.z += arc * -0.4;
+        }
+
+        if self.sneaking {
+            s.joint_mut(PartKind::Body).angles.x = 0.5;
+            s.joint_mut(PartKind::RightArm).angles.x += 0.4;
+            s.joint_mut(PartKind::LeftArm).angles.x += 0.4;
+            for leg in [PartKind::RightLeg, PartKind::LeftLeg] {
+                let leg = s.joint_mut(leg);
+                leg.pivot.y = 9.0;
+                leg.pivot.z = 4.0;
+            }
+            s.joint_mut(PartKind::Head).pivot.y = 1.0;
+        }
+
+        let sway = (self.age * 0.09).cos() * 0.05 + 0.05;
+        let bob = (self.age * 0.067).sin() * 0.05;
+        let right = s.joint_mut(PartKind::RightArm);
+        right.angles.z += sway;
+        right.angles.x += bob;
+        let left = s.joint_mut(PartKind::LeftArm);
+        left.angles.z -= sway;
+        left.angles.x -= bob;
+        s
+    }
+}
+
+pub fn root_matrix(feet: Vec3, body_yaw: f32, sneaking: bool) -> Mat4 {
+    let mut m = Mat4::from_translation(feet)
+        * Mat4::from_rotation_y((180.0 - body_yaw).to_radians())
+        * Mat4::from_scale(Vec3::new(-MODEL_SCALE, -MODEL_SCALE, MODEL_SCALE))
+        * Mat4::from_translation(Vec3::new(0.0, -MODEL_LIFT, 0.0));
+    if sneaking {
+        m *= Mat4::from_translation(Vec3::new(0.0, SNEAK_MODEL_SHIFT, 0.0));
+    }
+    m
+}
+
+pub fn render_feet(position: Vec3, sneaking: bool) -> Vec3 {
+    if sneaking {
+        position - Vec3::new(0.0, SNEAK_DROP, 0.0)
+    } else {
+        position
+    }
+}
+
+pub fn name_tag_anchor(position: Vec3, sneaking: bool) -> Vec3 {
+    render_feet(position, sneaking) + Vec3::new(0.0, PLAYER_HEIGHT + NAME_TAG_LIFT, 0.0)
+}
+
+const LIGHT_AMBIENT: f32 = 0.4;
+const LIGHT_DIFFUSE: f32 = 0.6;
+
+pub fn entity_shade(normal: Vec3) -> f32 {
+    let lights = [
+        Vec3::new(0.2, 1.0, -0.7).normalize(),
+        Vec3::new(-0.2, 1.0, 0.7).normalize(),
+    ];
+    let n = normal.normalize_or_zero();
+    let diffuse: f32 = lights.iter().map(|l| n.dot(*l).max(0.0)).sum();
+    (LIGHT_AMBIENT + LIGHT_DIFFUSE * diffuse).min(1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close(a: Vec3, b: Vec3) -> bool {
+        (a - b).length() < 1e-4
+    }
+
+    #[test]
+    fn every_face_shows_its_texture_unmirrored_from_outside() {
+        for model in [SkinModel::Classic, SkinModel::Slim] {
+            for b in skin_boxes(model) {
+                let center = b.origin + b.size / 2.0;
+                for face in box_faces(&b) {
+                    let [tl, tr, _, bl] = face.corners;
+                    let into = (tr - tl).cross(bl - tl);
+                    let mid = face.corners.iter().copied().sum::<Vec3>() / 4.0;
+                    assert!(into.dot(mid - center) < 0.0, "{b:?} {face:?}");
+                    assert!(face.normal.dot(mid - center) > 0.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn uv_rects_match_box_sizes_and_stay_on_the_skin() {
+        for model in [SkinModel::Classic, SkinModel::Slim] {
+            for b in skin_boxes(model) {
+                let faces = box_faces(&b);
+                let width = |f: &Face| f.uv[2] - f.uv[0];
+                let height = |f: &Face| f.uv[3] - f.uv[1];
+                assert_eq!((width(&faces[0]), height(&faces[0])), (b.size.x, b.size.y));
+                assert_eq!((width(&faces[2]), height(&faces[2])), (b.size.z, b.size.y));
+                assert_eq!((width(&faces[4]), height(&faces[4])), (b.size.x, b.size.z));
+                for face in faces {
+                    assert!(face.uv.iter().all(|c| (0.0..=64.0).contains(c)), "{b:?}");
+                }
+            }
+        }
+        let classic = skin_boxes(SkinModel::Classic);
+        assert_eq!(box_faces(&classic[0])[0].uv, [8.0, 8.0, 16.0, 16.0]);
+        assert_eq!(box_faces(&classic[6])[0].uv, [40.0, 8.0, 48.0, 16.0]);
+        assert_eq!(box_faces(&classic[2])[0].uv, [44.0, 20.0, 48.0, 32.0]);
+        let slim = skin_boxes(SkinModel::Slim);
+        assert_eq!(box_faces(&slim[3])[0].uv, [36.0, 52.0, 39.0, 64.0]);
+        assert_eq!(box_faces(&slim[3])[1].uv, [43.0, 52.0, 46.0, 64.0]);
+    }
+
+    #[test]
+    fn standing_model_spans_feet_to_head_top() {
+        let pose = PlayerPose::default();
+        let skeleton = pose.skeleton(SkinModel::Classic);
+        let root = root_matrix(Vec3::ZERO, 0.0, false);
+        let mut min = Vec3::splat(f32::MAX);
+        let mut max = Vec3::splat(f32::MIN);
+        for b in skin_boxes(SkinModel::Classic).iter().filter(|b| !b.outer) {
+            let m = root * skeleton.joint(b.part).matrix();
+            for face in box_faces(b) {
+                for c in face.corners {
+                    let p = m.transform_point3(c * PIXEL);
+                    min = min.min(p);
+                    max = max.max(p);
+                }
+            }
+        }
+        assert!(min.y.abs() < 0.01, "{min}");
+        assert!((max.y - 2.0 * MODEL_SCALE).abs() < 0.02, "{max}");
+        assert!(max.x > 0.5 * MODEL_SCALE - 0.01 && max.x < 0.6, "{max}");
+    }
+
+    #[test]
+    fn yaw_zero_faces_south_with_right_arm_west() {
+        let root = root_matrix(Vec3::ZERO, 0.0, false);
+        let face = root.transform_point3(Vec3::new(0.0, -4.0, -4.0) * PIXEL);
+        assert!(face.z > 0.2, "{face}");
+        let right = root.transform_point3(Vec3::new(-5.0, 2.0, 0.0) * PIXEL);
+        assert!(right.x < -0.2, "{right}");
+        let east = root_matrix(Vec3::ZERO, -90.0, false);
+        let face = east.transform_point3(Vec3::new(0.0, -4.0, -4.0) * PIXEL);
+        assert!(face.x > 0.2, "{face}");
+        let normal = root.transform_vector3(Vec3::NEG_Z).normalize();
+        assert!(close(normal, Vec3::Z));
+    }
+
+    #[test]
+    fn head_follows_yaw_and_pitch() {
+        let pose = PlayerPose {
+            head_pitch: 90.0,
+            ..PlayerPose::default()
+        };
+        let head = pose.skeleton(SkinModel::Classic).joints[0].matrix();
+        let nose = head.transform_point3(Vec3::new(0.0, -4.0, -4.0) * PIXEL);
+        assert!(nose.y > 0.2 && nose.z < 0.0, "{nose}");
+        let pose = PlayerPose {
+            head_yaw: 90.0,
+            ..PlayerPose::default()
+        };
+        let head = pose.skeleton(SkinModel::Classic).joints[0].matrix();
+        let root = root_matrix(Vec3::ZERO, 0.0, false);
+        let nose = (root * head).transform_point3(Vec3::new(0.0, -4.0, -4.0) * PIXEL);
+        assert!(nose.x < -0.2, "{nose}");
+    }
+
+    #[test]
+    fn walking_swings_limbs_in_opposite_phase() {
+        let pose = PlayerPose {
+            limb_swing: 1.0,
+            limb_amount: 1.0,
+            ..PlayerPose::default()
+        };
+        let s = pose.skeleton(SkinModel::Classic);
+        let angle = |p: PartKind| s.joint(p).angles.x;
+        let leg = (LIMB_FREQUENCY).cos() * LEG_SWING;
+        assert!((angle(PartKind::RightLeg) - leg).abs() < 1e-5);
+        assert!((angle(PartKind::LeftLeg) + leg).abs() < 1e-5);
+        assert!(angle(PartKind::RightArm) < 0.0 && angle(PartKind::LeftArm) > 0.0);
+        assert!(angle(PartKind::RightArm).signum() != angle(PartKind::RightLeg).signum());
+        let still = PlayerPose::default().skeleton(SkinModel::Classic);
+        assert_eq!(still.joint(PartKind::RightLeg).angles.x, 0.0);
+        assert!((still.joint(PartKind::RightArm).angles.z - 0.1).abs() < 1e-6);
+        assert!((still.joint(PartKind::LeftArm).angles.z + 0.1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn sneaking_bends_body_and_moves_legs_back() {
+        let pose = PlayerPose {
+            sneaking: true,
+            ..PlayerPose::default()
+        };
+        let s = pose.skeleton(SkinModel::Slim);
+        assert_eq!(s.joint(PartKind::Body).angles.x, 0.5);
+        assert_eq!(s.joint(PartKind::RightLeg).pivot, Vec3::new(-1.9, 9.0, 4.0));
+        assert_eq!(s.joint(PartKind::Head).pivot.y, 1.0);
+        assert_eq!(s.joint(PartKind::RightArm).pivot, Vec3::new(-5.0, 2.5, 0.0));
+        assert!((s.joint(PartKind::LeftArm).angles.x - 0.4).abs() < 1e-6);
+        let feet = render_feet(Vec3::new(0.0, 64.0, 0.0), true);
+        assert_eq!(feet.y, 64.0 - SNEAK_DROP);
+        let anchor = name_tag_anchor(Vec3::new(0.0, 64.0, 0.0), false);
+        assert!((anchor.y - 66.3).abs() < 1e-4);
+        let low = root_matrix(Vec3::ZERO, 0.0, true).transform_point3(Vec3::ZERO);
+        let high = root_matrix(Vec3::ZERO, 0.0, false).transform_point3(Vec3::ZERO);
+        assert!((high.y - low.y - SNEAK_MODEL_SHIFT * MODEL_SCALE).abs() < 1e-5);
+    }
+
+    #[test]
+    fn attack_swing_raises_the_right_arm_and_ends_at_rest() {
+        let rest = PlayerPose::default().skeleton(SkinModel::Classic);
+        let mid = PlayerPose {
+            swing: 0.5,
+            ..PlayerPose::default()
+        }
+        .skeleton(SkinModel::Classic);
+        let rest_arm = rest.joint(PartKind::RightArm).angles.x;
+        assert!(mid.joint(PartKind::RightArm).angles.x < rest_arm - 0.5);
+        assert!(mid.joint(PartKind::Body).angles.y.abs() < 0.2 + 1e-6);
+        let end = PlayerPose {
+            swing: 1.0,
+            ..PlayerPose::default()
+        }
+        .skeleton(SkinModel::Classic);
+        assert!(end.joint(PartKind::Body).angles.y.abs() < 1e-5);
+        assert!(close(
+            end.joint(PartKind::RightArm).pivot,
+            Vec3::new(-5.0, 2.0, 0.0)
+        ));
+    }
+
+    #[test]
+    fn shading_is_brightest_on_top_and_clamped() {
+        assert_eq!(entity_shade(Vec3::Y), 1.0);
+        assert!((entity_shade(Vec3::NEG_Y) - LIGHT_AMBIENT).abs() < 1e-6);
+        let side = entity_shade(Vec3::X);
+        assert!(side > LIGHT_AMBIENT && side < 1.0);
+        assert_eq!(entity_shade(Vec3::ZERO), LIGHT_AMBIENT);
+    }
+}
