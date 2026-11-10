@@ -9,6 +9,11 @@ use crate::net::{PlayerUpdate, Teleport};
 pub const TICK_SECONDS: f64 = 0.05;
 const MAX_CATCH_UP: f64 = 0.5;
 
+pub enum Phase<'a> {
+    Before(&'a mut Player, &'a mut World),
+    After(&'a TickOutput),
+}
+
 pub struct Sim {
     pub player: Player,
     accumulator: f64,
@@ -86,30 +91,32 @@ impl Sim {
         );
     }
 
-    pub fn tick(&mut self, world: &World, input: &Input) -> Option<TickOutput> {
-        if !self.active {
-            return None;
-        }
+    fn ready(&self, world: &World) -> bool {
         let chunk = ColumnPos {
             x: mako_physics::floor_double(self.player.x) >> 4,
             z: mako_physics::floor_double(self.player.z) >> 4,
         };
-        world.column(chunk)?;
-        Some(self.player.tick(world, input))
+        self.active && world.column(chunk).is_some()
+    }
+
+    pub fn tick(&mut self, world: &World, input: &Input) -> Option<TickOutput> {
+        self.ready(world).then(|| self.player.tick(world, input))
     }
 
     pub fn advance(
         &mut self,
-        world: &World,
+        world: &mut World,
         dt: f32,
         input: &Input,
-        mut each: impl FnMut(&TickOutput) -> Result<()>,
+        mut each: impl FnMut(Phase) -> Result<()>,
     ) -> Result<()> {
         self.accumulator = (self.accumulator + f64::from(dt)).min(MAX_CATCH_UP);
         while self.accumulator >= TICK_SECONDS {
             self.accumulator -= TICK_SECONDS;
-            if let Some(output) = self.tick(world, input) {
-                each(&output)?;
+            if self.ready(world) {
+                each(Phase::Before(&mut self.player, world))?;
+                let output = self.player.tick(world, input);
+                each(Phase::After(&output))?;
             }
         }
         Ok(())
@@ -161,15 +168,15 @@ mod tests {
         sim.spawn(0.5, 100.0, 0.5, 0.0, 0.0);
         let mut ticks = 0;
         let input = Input::default();
-        sim.advance(&world, 0.12, &input, |_| {
-            ticks += 1;
+        sim.advance(&mut world, 0.12, &input, |phase| {
+            ticks += u32::from(matches!(phase, Phase::After(_)));
             Ok(())
         })
         .unwrap();
         assert_eq!(ticks, 2);
         assert!((sim.alpha() - 0.4).abs() < 1e-6);
-        sim.advance(&world, 10.0, &input, |_| {
-            ticks += 1;
+        sim.advance(&mut world, 10.0, &input, |phase| {
+            ticks += u32::from(matches!(phase, Phase::After(_)));
             Ok(())
         })
         .unwrap();

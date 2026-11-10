@@ -1,0 +1,6 @@
+{"name": "dig_soft_row", "start": {"x": 0.5, "y": 4.0, "z": 0.5, "yaw": 0.0, "pitch": 0.0},
+ "blocks": [{"from": [-6, 3, -6], "to": [6, 3, 12], "id": 1, "meta": 0},
+            {"from": [0, 5, 2], "to": [0, 5, 2], "id": 18, "meta": 4},
+            {"from": [0, 5, 3], "to": [0, 5, 3], "id": 35, "meta": 0},
+            {"from": [0, 5, 4], "to": [0, 5, 4], "id": 20, "meta": 0}],
+ "steps": [{"ticks": 3, "keys": ""}, {"ticks": 75, "keys": "L"}, {"ticks": 3, "keys": ""}]}

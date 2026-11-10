@@ -2,8 +2,10 @@ use rustc_hash::FxHashMap;
 
 pub mod blocks;
 pub mod entities;
+pub mod sizes;
 
 pub use entities::{Entities, Entity, EntityKind, FixedPos};
+pub use sizes::{EntitySize, mob_size, object_size};
 
 pub const SECTION_SIZE: usize = 16;
 pub const SECTION_VOLUME: usize = SECTION_SIZE * SECTION_SIZE * SECTION_SIZE;

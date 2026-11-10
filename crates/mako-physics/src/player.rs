@@ -116,6 +116,7 @@ pub struct Player<R: Ruleset = V189> {
     pub motion_y: f64,
     pub motion_z: f64,
     pub yaw: f32,
+    pub head_yaw: f32,
     pub pitch: f32,
     pub prev_x: f64,
     pub prev_y: f64,
@@ -198,6 +199,7 @@ impl<R: Ruleset> Player<R> {
             motion_y: 0.0,
             motion_z: 0.0,
             yaw,
+            head_yaw: yaw,
             pitch,
             prev_x: x,
             prev_y: y,
@@ -274,6 +276,18 @@ impl<R: Ruleset> Player<R> {
         R::eye_height(self.sneaking)
     }
 
+    pub fn eye_position(&self) -> [f64; 3] {
+        [self.x, self.y + f64::from(self.eye_height()), self.z]
+    }
+
+    pub fn attack(&mut self, target_is_player: bool) {
+        if target_is_player && self.sprinting {
+            self.motion_x *= 0.6;
+            self.motion_z *= 0.6;
+            self.sprinting = false;
+        }
+    }
+
     pub fn interpolated_position(&self, alpha: f64) -> (f64, f64, f64) {
         (
             self.prev_x + (self.x - self.prev_x) * alpha,
@@ -324,6 +338,7 @@ impl<R: Ruleset> Player<R> {
     }
 
     pub fn tick(&mut self, world: &World, input: &Input) -> TickOutput {
+        self.head_yaw = self.yaw;
         self.prev_x = self.x;
         self.prev_y = self.y;
         self.prev_z = self.z;

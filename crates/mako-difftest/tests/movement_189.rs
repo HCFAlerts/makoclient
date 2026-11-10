@@ -2,8 +2,11 @@ use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use mako_physics::{EntityAction, Input, MovePacket, Player, SentState, TickOutput};
-use mako_world::{BlockState, Column, ColumnPos, World};
+use mako_physics::{
+    Aabb, ClickAction, ClickEnv, Clicker, DigStatus, EntityAction, Input, MovePacket, Pick, Player,
+    SentState, Target, TickOutput, entity_box, pick,
+};
+use mako_world::{BlockState, Column, ColumnPos, World, mob_size, object_size};
 use serde_json::Value;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
@@ -77,6 +80,8 @@ struct Step {
     yaw: Option<f32>,
     pitch: Option<f32>,
     velocity: Option<[f64; 3]>,
+    click: bool,
+    hold: bool,
 }
 
 fn steps(scenario: &Value) -> Result<Vec<Step>> {
@@ -110,6 +115,8 @@ fn steps(scenario: &Value) -> Result<Vec<Step>> {
                         Ok([num(&parts[0])?, num(&parts[1])?, num(&parts[2])?])
                     })
                     .transpose()?,
+                click: keys.contains('C'),
+                hold: keys.contains('L'),
             })
         })
         .collect()
@@ -215,6 +222,30 @@ fn java_packets(expected: &Value) -> Result<Vec<String>> {
             list.push(format!("action {}", p["action"].as_str().ok_or("action")?));
             continue;
         }
+        if kind == "swing" {
+            list.push("swing".to_string());
+            continue;
+        }
+        if kind == "dig" {
+            let at = p["pos"].as_array().ok_or("pos")?;
+            list.push(format!(
+                "dig {} {},{},{} face {}",
+                p["action"].as_str().ok_or("action")?,
+                int(&at[0])?,
+                int(&at[1])?,
+                int(&at[2])?,
+                int(&p["face"])?
+            ));
+            continue;
+        }
+        if kind == "use_entity" {
+            list.push(format!(
+                "use_entity {} {}",
+                p["action"].as_str().ok_or("action")?,
+                p["entity"].as_i64().ok_or("entity")?
+            ));
+            continue;
+        }
         let mut s = kind.to_string();
         if kind.starts_with("position") {
             s += &format!(
@@ -237,6 +268,93 @@ fn java_packets(expected: &Value) -> Result<Vec<String>> {
     Ok(list)
 }
 
+fn targets(expected: &Value) -> Result<Vec<Target>> {
+    let Some(list) = expected.get("entities") else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for (i, e) in list.as_array().ok_or("entities")?.iter().enumerate() {
+        if e.get("collidable").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        let b = e["box"]
+            .as_array()
+            .ok_or("box")?
+            .iter()
+            .map(|v| hex64(v).map(f64::from_bits))
+            .collect::<Result<Vec<f64>>>()?;
+        if b.len() != 6 {
+            return Err("box needs six values".into());
+        }
+        out.push(Target {
+            id: i32::try_from(i)?,
+            bb: Aabb::new(b[0], b[1], b[2], b[3], b[4], b[5]),
+            border: f32::from_bits(hex32(&e["margin"])?),
+            player: flag(&e["player"])?,
+        });
+    }
+    Ok(out)
+}
+
+fn describe(kind: &str, entity: Option<i64>, pos: Option<[u64; 3]>) -> String {
+    let mut s = kind.to_string();
+    if let Some(entity) = entity {
+        s += &format!(" entity={entity}");
+    }
+    if let Some([x, y, z]) = pos {
+        s += &format!(" pos={x:x},{y:x},{z:x}");
+    }
+    s
+}
+
+fn rust_target(pick: &Pick) -> String {
+    let bits = |p: [f64; 3]| Some(p.map(f64::to_bits));
+    match *pick {
+        Pick::None => describe("NONE", None, None),
+        Pick::Miss { pos } => describe("MISS", None, bits(pos)),
+        Pick::Block {
+            pos, block, face, ..
+        } => format!(
+            "{} block={},{},{} face={face}",
+            describe("BLOCK", None, bits(pos)),
+            block[0],
+            block[1],
+            block[2]
+        ),
+        Pick::Entity { id, pos, .. } => describe("ENTITY", Some(i64::from(id)), bits(pos)),
+    }
+}
+
+fn java_target(target: &Value) -> Result<String> {
+    let mut extra = String::new();
+    if let Some(block) = target.get("block") {
+        extra = format!(
+            " block={},{},{} face={}",
+            int(&block[0])?,
+            int(&block[1])?,
+            int(&block[2])?,
+            int(&target["face"])?
+        );
+    }
+    let pos = target
+        .get("pos")
+        .map(|p| -> Result<[u64; 3]> { Ok([hex64(&p[0])?, hex64(&p[1])?, hex64(&p[2])?]) })
+        .transpose()?;
+    Ok(describe(
+        target["type"].as_str().ok_or("target type")?,
+        target.get("entity").and_then(Value::as_i64),
+        pos,
+    ) + &extra)
+}
+
+fn dig_name(status: DigStatus) -> &'static str {
+    match status {
+        DigStatus::Start => "START_DESTROY_BLOCK",
+        DigStatus::Abort => "ABORT_DESTROY_BLOCK",
+        DigStatus::Finish => "STOP_DESTROY_BLOCK",
+    }
+}
+
 fn replay(scenario_path: &Path) -> Result<Vec<String>> {
     let scenario: Value = serde_json::from_str(&fs::read_to_string(scenario_path)?)?;
     let name = scenario["name"].as_str().ok_or("name")?;
@@ -250,7 +368,11 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
     let ticks = trace["ticks"].as_array().ok_or("ticks")?;
     let (initial, recorded) = ticks.split_first().ok_or("empty trace")?;
 
-    let world = build_world(&scenario)?;
+    let mut world = build_world(&scenario)?;
+    let creative = scenario
+        .get("creative")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let x = f64::from_bits(hex64(&initial["x"])?);
     let y = f64::from_bits(hex64(&initial["y"])?);
     let z = f64::from_bits(hex64(&initial["z"])?);
@@ -261,6 +383,7 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
     player.motion_y = f64::from_bits(hex64(&initial["motion_y"])?);
     player.motion_z = f64::from_bits(hex64(&initial["motion_z"])?);
     player.on_ground = flag(&initial["on_ground"])?;
+    player.abilities.allow_flying = creative;
     let last = &initial["last_sent"];
     if last.is_null() {
         return Err(format!("{name}: trace has no last_sent state; record it again").into());
@@ -280,7 +403,10 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
     for step in steps(&scenario)? {
         for i in 0..step.ticks {
             let velocity = if i == 0 { step.velocity } else { None };
-            inputs.push((step.input, step.yaw, step.pitch, velocity));
+            let clicks = u32::from(step.click || step.hold && i == 0);
+            inputs.push((
+                step.input, step.yaw, step.pitch, velocity, clicks, step.hold,
+            ));
         }
     }
     if inputs.len() != recorded.len() {
@@ -292,7 +418,10 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
         .into());
     }
 
-    for (expected, (input, yaw, pitch, velocity)) in recorded.iter().zip(inputs) {
+    let mut clicker = Clicker::default();
+    let mut actions = Vec::new();
+    let mut scratch = Vec::new();
+    for (expected, (input, yaw, pitch, velocity, clicks, hold)) in recorded.iter().zip(inputs) {
         if let Some([x, y, z]) = velocity {
             player.motion_x = x;
             player.motion_y = y;
@@ -304,10 +433,49 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
         if let Some(pitch) = pitch {
             player.pitch = pitch;
         }
-        let output = player.tick(&world, &input);
         let tick = expected["tick"].as_i64().ok_or("tick")?;
-        let mut diff = mismatches(&player, expected, tick)?;
-        let ours = rust_packets(&output);
+        let mut diff = Vec::new();
+        let mut ours = Vec::new();
+        if let Some(target) = expected.get("target") {
+            let picked = pick(
+                &world,
+                player.eye_position(),
+                player.head_yaw,
+                player.pitch,
+                creative,
+                targets(expected)?,
+                &mut scratch,
+            );
+            let (rust, java) = (rust_target(&picked), java_target(target)?);
+            if rust != java {
+                diff.push(format!("tick {tick}: target {rust}, java {java}"));
+            }
+            actions.clear();
+            let env = ClickEnv {
+                creative,
+                on_ground: player.on_ground,
+                eye: player.eye_position(),
+            };
+            clicker.tick(&mut world, &picked, clicks, hold, &env, &mut actions);
+            for action in &actions {
+                match *action {
+                    ClickAction::Swing => ours.push("swing".to_string()),
+                    ClickAction::Attack { id, player: other } => {
+                        ours.push(format!("use_entity ATTACK {id}"));
+                        player.attack(other);
+                    }
+                    ClickAction::Dig {
+                        status,
+                        block: [x, y, z],
+                        face,
+                    } => ours.push(format!("dig {} {x},{y},{z} face {face}", dig_name(status))),
+                    ClickAction::Break { .. } => {}
+                }
+            }
+        }
+        let output = player.tick(&world, &input);
+        diff.extend(mismatches(&player, expected, tick)?);
+        ours.extend(rust_packets(&output));
         let java = java_packets(expected)?;
         if ours != java {
             diff.push(format!("tick {tick}: packets {ours:?}, java {java:?}"));
@@ -336,5 +504,88 @@ fn movement_matches_vanilla_1_8_9_tick_for_tick() -> Result {
         "first mismatch per scenario:\n{}",
         failures.join("\n")
     );
+    Ok(())
+}
+
+#[test]
+fn entity_sizes_match_vanilla_1_8_9() -> Result {
+    let scenario: Value = serde_json::from_str(&fs::read_to_string(
+        dir("scenarios").join("61_entity_sizes.json"),
+    )?)?;
+    let trace: Value = serde_json::from_str(&fs::read_to_string(
+        dir("traces").join("entity_sizes.json"),
+    )?)?;
+    let spawned = scenario["entities"].as_array().ok_or("entities")?;
+    let mut checked = 0;
+    for tick in trace["ticks"].as_array().ok_or("ticks")?.iter().skip(1) {
+        let recorded = tick["entities"].as_array().ok_or("recorded entities")?;
+        assert_eq!(recorded.len(), spawned.len());
+        for (spec, entity) in spawned.iter().zip(recorded) {
+            let kind = u8::try_from(int(&spec["id"])?)?;
+            let size = match spec["type"].as_str().ok_or("type")? {
+                "mob" => mob_size(kind),
+                "object" => object_size(kind),
+                other => return Err(format!("unexpected entity type {other}").into()),
+            }
+            .ok_or_else(|| format!("no size for {spec}"))?;
+            let at = entity["at"].as_array().ok_or("at")?;
+            let expected = entity_box(
+                f64::from_bits(hex64(&at[0])?),
+                f64::from_bits(hex64(&at[1])?),
+                f64::from_bits(hex64(&at[2])?),
+                size.width,
+                size.height,
+            );
+            let b = entity["box"].as_array().ok_or("box")?;
+            let java: Vec<f64> = b
+                .iter()
+                .map(|v| hex64(v).map(f64::from_bits))
+                .collect::<Result<_>>()?;
+            let ours = [
+                expected.min_x,
+                expected.min_y,
+                expected.min_z,
+                expected.max_x,
+                expected.max_y,
+                expected.max_z,
+            ];
+            let drifts = matches!(
+                (spec["type"].as_str(), kind),
+                (Some("mob"), 65) | (Some("object"), 50 | 60 | 61 | 62 | 65 | 75)
+            );
+            if drifts {
+                let extent = |b: &[f64]| [b[3] - b[0], b[4] - b[1], b[5] - b[2]];
+                let want = [
+                    f64::from(size.width),
+                    f64::from(size.height),
+                    f64::from(size.width),
+                ];
+                for (got, want) in extent(&java).into_iter().zip(want) {
+                    assert!(
+                        (got - want).abs() < 1e-9,
+                        "extent of {spec}: {got} vs {want}"
+                    );
+                }
+            } else {
+                assert_eq!(
+                    ours.map(f64::to_bits).to_vec(),
+                    java.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    "box of {spec}"
+                );
+            }
+            assert_eq!(
+                size.border.to_bits(),
+                hex32(&entity["margin"])?,
+                "border of {spec}"
+            );
+            assert_eq!(
+                size.targetable,
+                flag(&entity["collidable"])?,
+                "targetable of {spec}"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 100);
     Ok(())
 }

@@ -18,7 +18,7 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Potion effects: speed, slowness, jump boost | 🟡 | oracle | |
 | Flowing water push, vines, beds, doors, trapdoors, glass panes, walls | ⬜ | oracle | |
 | Using an item while moving (eat, bow, block with sword) | ⬜ | oracle | |
-| Sprint-hit slowdown and sprint reset (W-tap) | ⬜ | oracle | |
+| Sprint-hit slowdown and sprint reset (W-tap) | ✅ | oracle | |
 | Creative flying, spectator | 🟡 | oracle | |
 | Fall damage hand-off, landing on slime/hay | ⬜ | server | |
 | Riding (horse, boat, minecart) | ⬜ | oracle | |
@@ -27,8 +27,12 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 
 | Item | Status | Parity | Who |
 | --- | --- | --- | --- |
-| Pick target under crosshair (reach 3.0, eye ray, hitbox border) | ⬜ | oracle | |
-| Attack packet + arm swing packet in vanilla order | ⬜ | oracle | |
+| Pick target under crosshair (reach 3.0, eye ray, hitbox border, selection outlines of plants, torches, slabs, fences, gates, walls, panes) | 🟡 | oracle | |
+| Attack packet + arm swing packet in vanilla order | ✅ | oracle | |
+| Click cooldown (10-tick miss delay, reset on release) | ✅ | oracle | |
+| Mobs and objects as targets: fixed-size kinds (see docs/04); gap: sizes that depend on entity metadata (baby zombies and animals, skeleton type, slime and magma cube size, guardian, armor stand, horse), item frames, paintings, leash knots, falling blocks, ender dragon parts | 🟡 | oracle | |
+| Pick gaps: 3-tick position smoothing of other players, outlines of stairs, doors, trapdoors, rails, ladders, vines, buttons, levers, signs, snow layers, double plants (cannot be placed by the oracle one half at a time), mushrooms, crops and the remaining outline-only blocks, creative reach, riding | ⬜ | oracle | |
+| Block digging on left click (bare hand, on the ground or airborne, in water or not, survival and creative; gaps: tools, enchantments, haste, mining fatigue, aqua affinity, adventure mode, blocks missing from the hardness table do not dig) | 🟡 | oracle | |
 | Block hitting (sword block), bow charge and release | ⬜ | oracle | |
 | Hurt animation, red flash, damage tilt | ⬜ | visual | |
 | Projectiles: arrows, snowballs, eggs, rods, pearls | ⬜ | server | |
@@ -45,7 +49,7 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Biome colours (grass, leaves, water) | 🟡 | visual | |
 | Sky, sun, moon, stars, clouds, fog, day/night cycle | ⬜ | visual | |
 | Weather (rain, snow, lightning) | ⬜ | visual | |
-| Block breaking (progress, crack overlay, dig packets) | ⬜ | oracle | |
+| Block breaking (progress, crack overlay, dig packets) | 🟡 | oracle | |
 | Block placing (use packet, face, cursor position) | ⬜ | oracle | |
 | Block outline under crosshair | ⬜ | visual | |
 | Signs, banners, skulls, chests, beacons (tile entities) | ⬜ | visual | |
