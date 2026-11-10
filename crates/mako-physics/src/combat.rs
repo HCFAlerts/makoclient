@@ -1,7 +1,7 @@
-use mako_world::{BlockState, World};
+use mako_world::{BlockState, ItemStack, World};
 
 use crate::aabb::Aabb;
-use crate::dig::damage_per_tick;
+use crate::dig::{damage_per_tick, same_held_item};
 use crate::math::{cos, floor_double, sin};
 use crate::shapes::{collision_boxes, is_lava, is_water, selection_boxes};
 
@@ -74,12 +74,13 @@ pub struct ClickEnv {
     pub eye: Point,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Clicker {
     cooldown: i32,
     delay: i32,
     current: [i32; 3],
     hitting: bool,
+    hit_item: Option<ItemStack>,
     progress: f32,
     synced_slot: u8,
 }
@@ -91,6 +92,7 @@ impl Default for Clicker {
             delay: 0,
             current: [-1, -1, -1],
             hitting: false,
+            hit_item: None,
             progress: 0.0,
             synced_slot: 0,
         }
@@ -154,6 +156,10 @@ impl Clicker {
         }
     }
 
+    fn hitting_position(&self, world: &World, block: [i32; 3]) -> bool {
+        self.current == block && same_held_item(self.hit_item.as_ref(), world.inventory.held())
+    }
+
     fn reset(&mut self, out: &mut Vec<ClickAction>) {
         if self.hitting {
             out.push(ClickAction::Dig {
@@ -191,7 +197,7 @@ impl Clicker {
             self.delay = HIT_DELAY;
             return true;
         }
-        if self.hitting && self.current == block {
+        if self.hitting && self.hitting_position(world, block) {
             return true;
         }
         let Some(damage) = damage_per_tick(world, id, env.on_ground, env.eye) else {
@@ -214,6 +220,7 @@ impl Clicker {
         } else {
             self.hitting = true;
             self.current = block;
+            self.hit_item = world.inventory.held().cloned();
             self.progress = 0.0;
         }
         true
@@ -242,7 +249,7 @@ impl Clicker {
             self.destroy(world, block, out);
             return true;
         }
-        if self.current != block {
+        if !self.hitting_position(world, block) {
             return self.click_block(world, block, face, id, env, out);
         }
         let Some(damage) = damage_per_tick(world, id, env.on_ground, env.eye) else {

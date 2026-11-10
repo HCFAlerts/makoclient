@@ -1,4 +1,4 @@
-use mako_world::World;
+use mako_world::{ItemStack, World};
 
 use crate::combat::Point;
 use crate::math::floor_double;
@@ -208,6 +208,22 @@ fn tool_of(item: u16) -> Option<Tool> {
     }
 }
 
+const fn damageable(item: u16) -> bool {
+    matches!(item, 256..=259 | 261 | 267..=279 | 283..=286 | 290..=294 | 298..=317 | 346 | 359 | 398)
+}
+
+pub fn same_held_item(a: Option<&ItemStack>, b: Option<&ItemStack>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            a.item == b.item
+                && a.enchantments == b.enchantments
+                && (damageable(a.item) || a.damage == b.damage)
+        }
+        _ => false,
+    }
+}
+
 pub fn is_diggable(id: u16) -> bool {
     PROPS.get(usize::from(id)).is_some_and(|p| p.known)
 }
@@ -284,7 +300,12 @@ pub fn damage_per_tick(world: &World, id: u16, on_ground: bool, eye: Point) -> O
         speed *= 1.0 + f32::from(i16::from(haste.amplifier) + 1) * EFFECT_STEP;
     }
     if let Some(fatigue) = world.effects.get(EFFECT_MINING_FATIGUE) {
-        speed *= 1.0 - f32::from(i16::from(fatigue.amplifier) + 1) * EFFECT_STEP;
+        speed *= match fatigue.amplifier {
+            0 => 0.3,
+            1 => 0.09,
+            2 => 0.0027,
+            _ => 8.1E-4,
+        };
     }
     if eye_in_water(world, eye)
         && world
