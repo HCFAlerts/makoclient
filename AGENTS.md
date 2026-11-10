@@ -13,7 +13,7 @@ Read `docs/README.md` before larger work. Architecture: `docs/03-architecture.md
 
 - Rust stable (`rust-toolchain.toml`). Workspace: `crates/*`.
 - Tests require a Java 17+ JDK on `PATH` for `mako-difftest` math comparisons.
-- Windows: run cargo from PowerShell, not Git Bash (Git Bash ships a coreutils `link` that breaks the MSVC linker). Without Visual Studio Build Tools, use the GNU toolchain locally: `rustup override set stable-x86_64-pc-windows-gnu`. With the GNU toolchain the launcher needs a target directory without spaces (windres fails otherwise), for example `$env:CARGO_TARGET_DIR="$env:LOCALAPPDATA\mako-client-build"`. The launcher needs the WebView2 runtime.
+- Windows: run cargo from PowerShell, not Git Bash (Git Bash ships a coreutils `link` that breaks the MSVC linker). Without Visual Studio Build Tools, use the GNU toolchain locally: `rustup override set stable-x86_64-pc-windows-gnu`. The launcher needs the WebView2 runtime.
 - Linux: needs `libxkbcommon-dev` and `libwayland-dev` to build.
 - Launcher: Tauri 2 also needs GTK 3 and WebKitGTK 4.1 development packages (`gtk3-devel webkit2gtk4.1-devel` on Fedora). Build with `cargo build -p mako-client -p mako-launcher`, then `cargo run -p mako-launcher`.
 - GNOME app installation: `python tools/install-launcher.py`. Installs both current binaries to `~/.local/lib/mako-client` and registers Mako Client in the user applications menu. Re-run it after source updates.

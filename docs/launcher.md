@@ -75,7 +75,7 @@ Validation: formatting, Clippy and all 251 workspace tests pass (two intentional
 
 Notes:
 
-- Works with the MSVC or GNU toolchain. Under GNU, `windres` cannot compile the launcher resources when the target path contains a space, so the script switches to `%LOCALAPPDATA%\mako-client-build` in that case. Set the same `CARGO_TARGET_DIR` for `cargo clippy` and `cargo test` in such a checkout.
+- Works with the MSVC or GNU toolchain, also from a checkout path that contains a space. GNU `windres` passes include folders to its preprocessor without quotes, so the launcher build script reruns itself with `OUT_DIR` relative to the crate and maps the printed paths back. This needs a target folder whose path relative to the crate has no spaces, which holds for the default `target/`.
 - The script fails if a binary imports a DLL that is neither in Windows nor in the package. GNU release builds only need `WebView2Loader.dll` beyond system DLLs; the UCRT is part of Windows 10 and 11.
 - The launcher is a GUI-subsystem program in release builds. It starts the console-subsystem game with `CREATE_NO_WINDOW`, so no console window appears; game output goes to `%LOCALAPPDATA%\eu.makomc.launcher\logs\client.log`.
 - WebView2 is part of Windows 11. The installer bootstraps it on systems without it; the portable zip does not.

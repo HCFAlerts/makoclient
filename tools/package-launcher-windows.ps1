@@ -21,12 +21,6 @@ try {
   $metadata = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
   if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed" }
   $target = $metadata.target_directory
-  if ($target -match "\s") {
-    $target = Join-Path $env:LOCALAPPDATA "mako-client-build"
-    if ($target -match "\s") { throw "Set CARGO_TARGET_DIR to a path without spaces; windres cannot build from $target" }
-    $env:CARGO_TARGET_DIR = $target
-    Write-Host "Target path contains a space; building in $target"
-  }
   Invoke-Checked cargo @("build", "--release", "-p", "mako-client", "-p", "mako-launcher")
   $release = Join-Path $target "release"
 
