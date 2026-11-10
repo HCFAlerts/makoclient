@@ -92,19 +92,21 @@ Opaque and translucent pipelines already use GPU back-face culling (`cull_mode: 
 
 ### Kept: section visibility (frustum check verified, cave-style occlusion added)
 
-Frustum culling of sections was already done per section with a tight AABB test against the six planes (`Frustum::intersects_aabb`); nothing to add there. New: at mesh time each section gets a 6x6 face connectivity (flood fill over non-occluding cells, `occlusion::Connectivity`; solid sections with empty meshes keep their entry, so they still block). At draw time `Occlusion::flood` starts at the section of the render camera and walks neighbours that are inside the frustum, only through connected face pairs and only along monotone paths (never stepping back towards the start section, which a straight view ray never does). Unknown or not yet meshed sections count as open, so nothing is hidden wrongly. Fallback to frustum-only for the frame: camera section solid, camera outside the known section bounds (plus world height), or `Renderer::set_occlusion_culling(false)`. Tests: wall, gap, tunnel, frustum limit, camera inside solid, camera outside the world, camera far from any player.
+Frustum culling of sections was already done per section with a tight AABB test against the six planes (`Frustum::intersects_aabb`); nothing to add there. New: at mesh time each section gets a 6x6 face connectivity (flood fill over non-occluding cells, `occlusion::Connectivity`; solid sections with empty meshes keep their entry, so they still block; only `remove_section`, used when a chunk unloads, forgets it). At draw time `Occlusion::flood` starts at the section of the render camera and walks neighbours that are inside the frustum, only through connected face pairs and only along monotone paths (never stepping back towards the start section, which a straight view ray never does). Unknown or not yet meshed sections count as open, so nothing is hidden wrongly. Fallback to frustum-only for the frame: camera section solid, camera outside the known section bounds (plus world height), or `Renderer::set_occlusion_culling(false)`. Tests: wall, gap, tunnel, frustum limit, camera inside solid, camera outside the world, camera far from any player.
 
 New bench option `--scene hills|caves` (default hills) and `--no-occlusion`. The `caves` scene is solid rock to y=100 with noise tunnels and a ring tunnel at y=41 that the camera flies along (4368 sections, 1.55 M quads).
 
 | scene (4 interleaved pairs, median) | occlusion off | occlusion on |
 | --- | --- | --- |
-| caves: average FPS | 663 | 756 (pairs +46 %, +17 %, +12 %, +17 %) |
-| caves: draw calls / quads per frame | 1889 / 165705 | 867 / 79535 |
-| caves: sections drawn per frame | 1016 | 429 |
-| hills: average FPS | 782 | 753 (-3 %, noise level) |
+| caves: average FPS | 765 | 982 (pairs +10 %, +49 %, +16 %, +32 %, +14 %; median +28 %) |
+| caves: draw calls / quads per frame | 1889 / 165705 | 866 / 79467 |
+| caves: sections drawn per frame | 1016 | 428 |
+| hills: average FPS | 720 | 666 (-7 %: no gain, the per-frame flood costs a little) |
 | hills: draw calls / quads per frame | 793 / 130308 | 791 / 130196 (222 sections hidden but they hold almost no front-facing quads) |
 
-Cost: meshing gets slower because of the flood fill: 1 thread, 2951 sections, median of 5 interleaved runs 106.8 ms -> 133.8 ms (+25 %); 12 threads 24 ms -> 31 ms. Kept because the occlusion gain in enclosed terrain is large and meshing is off the render path, but this is the thing to optimise if chunk loading becomes a bottleneck. The bench hills scene has almost no occlusion gain.
+Bug fix after review: the first version of this commit dropped the occlusion entry of a section whose mesh was empty (a fully solid buried section), because the empty-mesh path went through `remove_section`, so such sections were treated as open. Fixed (the entry is now only forgotten on a real unload; two tests with a no-op GPU backend cover it and fail on the old code). The numbers above are re-measured after the fix; before the fix the same series gave caves 663 -> 756 FPS (428 -> 429 sections drawn, 79467 vs 79535 quads), hills 782 -> 753. The fix changed the drawn sections and quads by under 0.1 % in these two scenes, because the buried solid sections there are surrounded by surfaces that are reached anyway; the FPS difference between the series is machine drift.
+
+Cost: meshing gets slower because of the flood fill: 1 thread, 2951 sections, interleaved runs: 108.5 -> 135.7 ms in the first pair, +21 % to +25 % in four of five pairs (the machine got loaded later in the series); 12 threads about 24 ms -> 31 ms. Kept because the occlusion gain in enclosed terrain is large and meshing is off the render path, but this is the thing to optimise if chunk loading becomes a bottleneck. The bench hills scene has almost no occlusion gain.
 
 ### Kept: budgeted remeshing (`MeshQueue`) for frame-time lows
 
@@ -148,4 +150,4 @@ Windows, X11 (only Wayland), NVIDIA / Intel GPUs, a weak integrated-graphics PC,
 
 ## Biggest remaining cost
 
-GPU-side geometry: about 221k quads per frame are submitted although many face away from the camera. Per-direction culling of section faces is the next candidate (needs per-direction ranges in the mesh and multi-draw to keep draw counts low).
+GPU-side geometry is still the largest cost: about 130k quads per frame on the hills scene after direction culling (down from 221k). The cutout pass (leaves, plants, glass-like blocks) has no back-face culling and is drawn in all directions, so it is the next candidate, but culling it changes what is visible through leaf holes. The second cost is on the CPU: meshing got about 25 % slower from the occlusion flood fill (a few dozen microseconds per section), which matters when many chunks load at once; the per-frame flood also costs the hills scene a few percent where it hides nothing.

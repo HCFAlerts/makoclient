@@ -2765,6 +2765,7 @@ dependencies = [
  "log",
  "mako-assets",
  "mako-world",
+ "pollster",
  "profiling",
  "rayon",
  "thiserror 2.0.21",

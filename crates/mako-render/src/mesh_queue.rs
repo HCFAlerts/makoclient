@@ -14,6 +14,7 @@ const WINDOW: usize = 96;
 pub struct MeshQueue {
     pending: HashSet<SectionPos>,
     scratch: Vec<(f32, SectionPos)>,
+    taken: Vec<SectionPos>,
 }
 
 fn distance_squared(eye: Vec3, pos: SectionPos) -> f32 {
@@ -67,9 +68,13 @@ impl MeshQueue {
         eye: Vec3,
         budget: Duration,
     ) -> usize {
+        if self.pending.is_empty() {
+            return 0;
+        }
         profiling::scope!("mesh queue");
         let start = Instant::now();
-        let mut taken = Vec::with_capacity(WINDOW);
+        let mut taken = std::mem::take(&mut self.taken);
+        taken.clear();
         self.take_nearest(eye, WINDOW, &mut taken);
         taken.sort_by(|a, b| distance_squared(eye, *a).total_cmp(&distance_squared(eye, *b)));
         let mut done = 0;
@@ -83,6 +88,7 @@ impl MeshQueue {
             }
         }
         self.pending.extend(taken[done..].iter().copied());
+        self.taken = taken;
         done
     }
 }

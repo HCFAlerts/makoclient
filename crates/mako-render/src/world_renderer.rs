@@ -367,7 +367,7 @@ impl WorldRenderer {
         profiling::scope!("update_section");
         self.occlusion.record(pos, mesh.connectivity);
         if mesh.is_empty() || mesh.quad_count() > MAX_QUADS_PER_SECTION as usize {
-            self.remove_section(pos);
+            self.drop_resident(pos);
             return;
         }
         let len = mesh.vertices.len() as u32;
@@ -394,7 +394,7 @@ impl WorldRenderer {
         };
         let Some((page, offset)) = self.allocate(len) else {
             log::warn!("cannot allocate {len} vertices for {pos:?}");
-            self.remove_section(pos);
+            self.drop_resident(pos);
             return;
         };
         self.queue.write_buffer(
@@ -441,6 +441,10 @@ impl WorldRenderer {
 
     pub fn remove_section(&mut self, pos: SectionPos) {
         self.occlusion.forget(pos);
+        self.drop_resident(pos);
+    }
+
+    fn drop_resident(&mut self, pos: SectionPos) {
         let Some(slot) = self.lookup.remove(&pos) else {
             return;
         };
@@ -594,5 +598,97 @@ impl WorldRenderer {
 
     pub fn resident_positions(&self) -> impl Iterator<Item = SectionPos> + '_ {
         self.slots.iter().flatten().map(|s| s.pos)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::Vec3;
+    use mako_world::SectionPos;
+
+    use super::*;
+    use crate::occlusion::Connectivity;
+    use crate::vertex::PackedVertex;
+
+    fn renderer() -> WorldRenderer {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::NOOP,
+            backend_options: wgpu::BackendOptions {
+                noop: wgpu::NoopBackendOptions {
+                    enable: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        WorldRenderer::new(
+            &device,
+            &queue,
+            &crate::checker_atlas(),
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            wgpu::TextureFormat::Depth32Float,
+        )
+    }
+
+    fn pos(x: i32) -> SectionPos {
+        SectionPos { x, y: 0, z: 0 }
+    }
+
+    fn eye(x: i32) -> Vec3 {
+        Vec3::new(x as f32 * 16.0 + 8.0, 8.0, 8.0)
+    }
+
+    fn empty(connectivity: Connectivity) -> SectionMesh {
+        SectionMesh {
+            connectivity,
+            ..SectionMesh::default()
+        }
+    }
+
+    fn reaches(r: &mut WorldRenderer, from: i32, target: i32) -> bool {
+        r.occlusion
+            .flood(eye(from), |_| true)
+            .unwrap()
+            .contains_key(&pos(target))
+    }
+
+    #[test]
+    fn solid_section_with_an_empty_mesh_keeps_blocking_until_it_is_unloaded() {
+        let mut r = renderer();
+        for x in -2..=4 {
+            r.update_section(pos(x), empty(Connectivity::OPEN));
+        }
+        r.update_section(pos(1), empty(Connectivity::CLOSED));
+        assert!(reaches(&mut r, 0, 1));
+        assert!(!reaches(&mut r, 0, 2));
+        assert_eq!(r.section_count(), 0);
+
+        r.remove_section(pos(1));
+        assert!(reaches(&mut r, 0, 2));
+    }
+
+    #[test]
+    fn replacing_a_resident_mesh_by_an_empty_closed_one_keeps_the_entry() {
+        let mut r = renderer();
+        for x in -2..=4 {
+            r.update_section(pos(x), empty(Connectivity::OPEN));
+        }
+        r.update_section(
+            pos(1),
+            SectionMesh {
+                vertices: vec![PackedVertex { w0: 0, w1: 0 }; 4],
+                counts: [4, 0, 0],
+                face_counts: [[4, 0, 0, 0, 0, 0, 0], [0; 7], [0; 7]],
+                connectivity: Connectivity::OPEN,
+            },
+        );
+        assert_eq!(r.section_count(), 1);
+        r.update_section(pos(1), empty(Connectivity::CLOSED));
+        assert_eq!(r.section_count(), 0);
+        assert!(!reaches(&mut r, 0, 2));
     }
 }
