@@ -9,8 +9,9 @@ use wgpu::util::DeviceExt;
 
 use crate::arena::FreeList;
 use crate::frustum::Frustum;
-use crate::mesher::SectionMesh;
+use crate::mesher::{FACE_SLOTS, SectionMesh};
 use crate::vertex::PackedVertex;
+use crate::visibility::{ALL_FACES, facing_mask, for_each_run};
 
 pub const MAX_TILES: usize = 1024;
 pub const MAX_SECTION_SLOTS: usize = 1 << 16;
@@ -57,12 +58,14 @@ struct GpuSection {
     offset: u32,
     len: u32,
     counts: [u32; 3],
+    face_counts: [[u32; FACE_SLOTS]; 3],
 }
 
 #[derive(Clone, Copy)]
 struct Visible {
     dist: f32,
     slot: u32,
+    faces: u8,
 }
 
 pub struct WorldRenderer {
@@ -408,6 +411,7 @@ impl WorldRenderer {
             offset,
             len,
             counts: mesh.counts,
+            face_counts: mesh.face_counts,
         });
     }
 
@@ -474,6 +478,7 @@ impl WorldRenderer {
                 self.visible.push(Visible {
                     dist: (center - eye).length_squared(),
                     slot: slot as u32,
+                    faces: facing_mask(eye, s.min, s.min + Vec3::splat(SECTION_EXTENT)),
                 });
             }
         }
@@ -484,8 +489,13 @@ impl WorldRenderer {
         let mut quads = 0u64;
         for v in &self.visible {
             if let Some(s) = &self.slots[v.slot as usize] {
-                draw_calls += s.counts.iter().filter(|&&c| c > 0).count() as u32;
-                quads += u64::from(s.counts.iter().sum::<u32>() / 4);
+                for kind in 0..3 {
+                    let mask = if kind == 1 { ALL_FACES } else { v.faces };
+                    for_each_run(&s.face_counts[kind], mask, |_, len| {
+                        draw_calls += 1;
+                        quads += u64::from(len / 4);
+                    });
+                }
             }
         }
         self.stats = WorldStats {
@@ -514,20 +524,22 @@ impl WorldRenderer {
                 let Some(s) = &self.slots[v.slot as usize] else {
                     return;
                 };
-                let count = s.counts[kind];
-                if count == 0 {
+                if s.counts[kind] == 0 {
                     return;
                 }
                 if page != s.page {
                     page = s.page;
                     pass.set_vertex_buffer(0, self.pages[page as usize].buffer.slice(..));
                 }
-                let start: u32 = s.counts[..kind].iter().sum();
-                pass.draw_indexed(
-                    0..count / 4 * 6,
-                    (s.offset + start) as i32,
-                    v.slot..v.slot + 1,
-                );
+                let pass_start: u32 = s.counts[..kind].iter().sum();
+                let mask = if kind == 1 { ALL_FACES } else { v.faces };
+                for_each_run(&s.face_counts[kind], mask, |start, len| {
+                    pass.draw_indexed(
+                        0..len / 4 * 6,
+                        (s.offset + pass_start + start) as i32,
+                        v.slot..v.slot + 1,
+                    );
+                });
             };
             if kind == 2 {
                 self.visible.iter().rev().for_each(&mut draw);

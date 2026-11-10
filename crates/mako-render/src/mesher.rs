@@ -46,6 +46,7 @@ fn neighbour_flags() -> &'static [u32] {
     })
 }
 
+pub const FACE_SLOTS: usize = 7;
 pub const PASS_OPAQUE: usize = 0;
 pub const PASS_CUTOUT: usize = 1;
 pub const PASS_TRANSLUCENT: usize = 2;
@@ -54,6 +55,7 @@ pub const PASS_TRANSLUCENT: usize = 2;
 pub struct SectionMesh {
     pub vertices: Vec<PackedVertex>,
     pub counts: [u32; 3],
+    pub face_counts: [[u32; FACE_SLOTS]; 3],
 }
 
 impl SectionMesh {
@@ -89,7 +91,7 @@ const fn pad_index(x: usize, y: usize, z: usize) -> usize {
 
 pub struct Mesher {
     padded: Box<[BlockState; PAD_VOLUME]>,
-    lists: [Vec<PackedVertex>; 3],
+    lists: [[Vec<PackedVertex>; FACE_SLOTS]; 3],
     tables: &'static RenderTables,
     flags: &'static [u32],
 }
@@ -104,7 +106,7 @@ impl Mesher {
     pub fn new() -> Self {
         Self {
             padded: Box::new([BlockState::AIR; PAD_VOLUME]),
-            lists: [Vec::new(), Vec::new(), Vec::new()],
+            lists: Default::default(),
             tables: render_tables(),
             flags: neighbour_flags(),
         }
@@ -115,7 +117,7 @@ impl Mesher {
             return SectionMesh::default();
         };
         self.load(world, pos, section);
-        for list in &mut self.lists {
+        for list in self.lists.iter_mut().flatten() {
             list.clear();
         }
         self.build();
@@ -220,9 +222,16 @@ impl Mesher {
                         RenderKind::Air | RenderKind::Unsupported => continue,
                     };
                     let origin = [x as u32, y as u32, z as u32];
-                    let list = &mut lists[pass];
+                    let lists = &mut lists[pass];
                     if info.kind == RenderKind::Cross {
-                        emit_cross(tables, padded, i, info, origin, list);
+                        emit_cross(
+                            tables,
+                            padded,
+                            i,
+                            info,
+                            origin,
+                            &mut lists[FACE_CROSS as usize],
+                        );
                         continue;
                     }
                     let top =
@@ -240,7 +249,7 @@ impl Mesher {
                                 continue;
                             }
                         }
-                        emit_face(list, info, face, origin, top);
+                        emit_face(&mut lists[face], info, face, origin, top);
                     }
                 }
             }
@@ -248,20 +257,28 @@ impl Mesher {
     }
 
     fn finish(&self) -> SectionMesh {
-        let counts = [
-            self.lists[0].len() as u32,
-            self.lists[1].len() as u32,
-            self.lists[2].len() as u32,
-        ];
-        let total: usize = self.lists.iter().map(Vec::len).sum();
+        let mut counts = [0u32; 3];
+        let mut face_counts = [[0u32; FACE_SLOTS]; 3];
+        let mut total = 0;
+        for (pass, lists) in self.lists.iter().enumerate() {
+            for (face, list) in lists.iter().enumerate() {
+                face_counts[pass][face] = list.len() as u32;
+                counts[pass] += list.len() as u32;
+                total += list.len();
+            }
+        }
         if total == 0 {
             return SectionMesh::default();
         }
         let mut vertices = Vec::with_capacity(total);
-        for list in &self.lists {
+        for list in self.lists.iter().flatten() {
             vertices.extend_from_slice(list);
         }
-        SectionMesh { vertices, counts }
+        SectionMesh {
+            vertices,
+            counts,
+            face_counts,
+        }
     }
 }
 

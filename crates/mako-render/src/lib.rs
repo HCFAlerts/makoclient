@@ -9,6 +9,7 @@ pub mod mesher;
 pub mod player_model;
 pub mod ui;
 pub mod vertex;
+pub mod visibility;
 pub mod world_renderer;
 
 pub use atlas::checker_atlas;

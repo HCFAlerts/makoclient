@@ -76,6 +76,20 @@ Rendering FPS is not changed by this commit; it speeds up meshing (chunk loading
 - Skip the overlay texture fetch in the fragment shader when there is no overlay: 628 vs 610 FPS (noise), dropped.
 - One multi-draw-indirect call per pass instead of 747 draws (needs `INDIRECT_FIRST_INSTANCE`; pixel-identical in an offscreen test): 1280x720 787 vs 765 FPS, 320x180 1454 vs 1434 FPS. No gain on this machine, dropped. It may help on a faster GPU or a slower CPU; retest there.
 
+## Round 2 (branch perf/render-2)
+
+All round 2 numbers are interleaved A/B runs (A,B,A,B,...), 1280x720, medians; base = origin/main `2372023`. The machine drifts, so absolute FPS differs between series.
+
+### Kept: per-direction culling of section faces
+
+Opaque and translucent pipelines already use GPU back-face culling (`cull_mode: Back`); the cutout pipeline has none (leaves and plants can be seen from behind through holes) and is drawn whole. The mesher now sorts the quads of each pass by direction (`face_counts`), and `WorldRenderer::prepare` computes, from the camera passed to the renderer (never from the player), which of the six directions can face the camera for each section (`visibility::facing_mask`: a +Y face of a section is only front-facing when the eye is above the section's lowest plane, and so on per axis). Only runs of visible directions are drawn; neighbouring visible directions are merged into one draw call. Test: for 200 eyes plus edge cases, every quad that is front-facing for the eye is inside a drawn range.
+
+| metric (8 interleaved pairs, median) | before | after |
+| --- | --- | --- |
+| average FPS | 543 | 643 (+18 %) |
+| quads submitted per frame | 221127 | 130738 (-41 %) |
+| draw calls per frame | 747 | 794 |
+
 ## Not measured
 
 Windows, X11 (only Wayland), NVIDIA / Intel GPUs, a weak integrated-graphics PC, input lag, the other clients (vanilla, Sodium, Lunar, ...).
