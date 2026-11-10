@@ -16,6 +16,10 @@ pub enum ClientboundPacket {
     Respawn(clientbound::Respawn),
     PlayerPositionAndLook(clientbound::PlayerPositionAndLook),
     HeldItemChange(clientbound::HeldItemChange),
+    SetSlot(clientbound::SetSlot),
+    WindowItems(clientbound::WindowItems),
+    EntityEffect(clientbound::EntityEffect),
+    RemoveEntityEffect(clientbound::RemoveEntityEffect),
     ConfirmTransaction(clientbound::ConfirmTransaction),
     ChunkData(clientbound::ChunkData),
     MultiBlockChange(clientbound::MultiBlockChange),
@@ -60,6 +64,12 @@ impl ClientboundPacket {
                 Self::PlayerPositionAndLook(c::PlayerPositionAndLook::decode(payload)?)
             }
             c::HeldItemChange::ID => Self::HeldItemChange(c::HeldItemChange::decode(payload)?),
+            c::SetSlot::ID => Self::SetSlot(c::SetSlot::decode(payload)?),
+            c::WindowItems::ID => Self::WindowItems(c::WindowItems::decode(payload)?),
+            c::EntityEffect::ID => Self::EntityEffect(c::EntityEffect::decode(payload)?),
+            c::RemoveEntityEffect::ID => {
+                Self::RemoveEntityEffect(c::RemoveEntityEffect::decode(payload)?)
+            }
             c::ConfirmTransaction::ID => {
                 Self::ConfirmTransaction(c::ConfirmTransaction::decode(payload)?)
             }
@@ -189,7 +199,7 @@ impl Pose {
 
 #[cfg(test)]
 mod tests {
-    use mako_world::{BlockState, Column, ColumnPos, Section};
+    use mako_world::{BlockState, Column, ColumnPos, Enchantment, ItemStack, Section};
 
     use super::clientbound as c;
     use super::serverbound as s;
@@ -249,6 +259,32 @@ mod tests {
             flags: 0x1f,
         });
         round_trip(c::HeldItemChange { slot: 4 });
+        let pick = ItemStack {
+            item: 257,
+            count: 1,
+            damage: 12,
+            enchantments: vec![Enchantment { id: 32, level: 3 }],
+        };
+        round_trip(c::SetSlot {
+            window_id: 0,
+            slot: 36,
+            item: Some(pick.clone()),
+        });
+        round_trip(c::WindowItems {
+            window_id: 0,
+            items: vec![None, Some(pick), None],
+        });
+        round_trip(c::EntityEffect {
+            entity_id: 300,
+            effect_id: 3,
+            amplifier: 1,
+            duration: 600,
+            hide_particles: true,
+        });
+        round_trip(c::RemoveEntityEffect {
+            entity_id: 300,
+            effect_id: 3,
+        });
         round_trip(c::BlockChange {
             position: Position { x: 5, y: 70, z: -5 },
             state: BlockState::new(35, 14),

@@ -89,7 +89,6 @@ pub struct App {
     health: Option<f32>,
     experience: Option<(f32, i32)>,
     gamemode: u8,
-    slot: u8,
     fps: u32,
     last_frame: Instant,
     fps_since: Instant,
@@ -189,7 +188,6 @@ impl App {
             health: None,
             experience: None,
             gamemode: 0,
-            slot: 0,
             fps: 0,
             last_frame: now,
             fps_since: now,
@@ -295,7 +293,6 @@ impl App {
         self.health = None;
         self.experience = None;
         self.gamemode = 0;
-        self.slot = 0;
         self.open_screen(Screen::Playing);
     }
 
@@ -334,6 +331,7 @@ impl App {
         self.net = None;
         self.world = World::new();
         self.sim = Sim::new();
+        self.clicker = Clicker::default();
         self.free_fly = false;
         self.entity_view.clear();
         self.animator.clear();
@@ -384,9 +382,6 @@ impl App {
         }
         if let Some(experience) = changes.experience {
             self.experience = Some(experience);
-        }
-        if let Some(slot) = changes.held_slot {
-            self.slot = slot;
         }
         if let Some(food) = changes.food {
             self.sim.player.food_level = food;
@@ -451,6 +446,11 @@ impl App {
             .advance(&mut self.world, dt, &input, |phase| match phase {
                 Phase::Before(player, world) => {
                     let pending = std::mem::take(clicks);
+                    if let Some(slot) = clicker.sync_slot(world.inventory.selected())
+                        && let Some(net) = net
+                    {
+                        net.send_held_slot(slot)?;
+                    }
                     if spectator {
                         return Ok(());
                     }
@@ -637,16 +637,7 @@ impl App {
     }
 
     fn select_slot(&mut self, slot: u8) {
-        let slot = slot.min(8);
-        if slot == self.slot {
-            return;
-        }
-        self.slot = slot;
-        if let Some(net) = &mut self.net
-            && let Err(error) = net.send_held_slot(slot)
-        {
-            log::warn!("{error:#}");
-        }
+        self.world.inventory.select(slot);
     }
 
     fn hud_info(&self) -> HudInfo {
@@ -662,7 +653,7 @@ impl App {
             health: self.net.as_ref().and(self.health),
             experience: self.net.as_ref().and(self.experience),
             survival: self.net.is_some() && (self.gamemode == 0 || self.gamemode == 2),
-            slot: self.slot,
+            slot: self.world.inventory.selected(),
             food: self.net.as_ref().map(|_| player.food_level),
             server: self.net.as_ref().and(self.server.clone()),
             flying: player.abilities.flying,
@@ -934,7 +925,8 @@ impl ApplicationHandler for App {
                 };
                 if lines.abs() >= 0.5 {
                     let step: i32 = if lines > 0.0 { -1 } else { 1 };
-                    let slot = (i32::from(self.slot) + step).rem_euclid(9) as u8;
+                    let slot =
+                        (i32::from(self.world.inventory.selected()) + step).rem_euclid(9) as u8;
                     self.select_slot(slot);
                 }
             }

@@ -12,7 +12,10 @@ use mako_protocol::play::serverbound::{
     PlayerLook, PlayerPosition, PlayerPositionAndLook, UseAction, UseEntity,
 };
 use mako_render::sections_affected_by;
-use mako_world::{BlockState, Column, ColumnPos, SECTIONS_PER_COLUMN, SectionPos, World};
+use mako_world::inventory::HOTBAR_SIZE;
+use mako_world::{
+    BlockState, Column, ColumnPos, Effect, Inventory, SECTIONS_PER_COLUMN, SectionPos, World,
+};
 
 const MAX_EVENTS_PER_POLL: usize = 4096;
 const MAX_CHAT_CHARS: usize = mako_protocol::play::serverbound::MAX_CHAT_CHARS;
@@ -79,7 +82,6 @@ pub struct Changes {
     pub health: Option<f32>,
     pub chat: Vec<String>,
     pub experience: Option<(f32, i32)>,
-    pub held_slot: Option<u8>,
     pub gamemode: Option<u8>,
     pub respawned: bool,
     pub entity_events: Vec<(i32, EntityEvent)>,
@@ -146,6 +148,8 @@ impl NetSession {
             } => {
                 self.joined = true;
                 self.entity_id = entity_id;
+                world.inventory = Inventory::default();
+                world.effects.clear();
                 changes.gamemode = Some(gamemode);
                 log::info!(
                     "joined: entity {entity_id}, gamemode {gamemode}, dimension {dimension}"
@@ -210,6 +214,7 @@ impl NetSession {
             } => {
                 log::info!("respawn in dimension {dimension}");
                 changes.respawned = true;
+                world.effects.clear();
                 changes.gamemode = Some(gamemode);
                 world.entities.clear();
                 let loaded: Vec<ColumnPos> = world.columns().map(|(pos, _)| *pos).collect();
@@ -222,8 +227,45 @@ impl NetSession {
                 changes.experience = Some((bar, level));
             }
             ServerEvent::HeldItemChange(slot) => {
-                if (0..9).contains(&slot) {
-                    changes.held_slot = Some(slot as u8);
+                if let Ok(slot) = u8::try_from(slot)
+                    && slot < HOTBAR_SIZE
+                {
+                    world.inventory.select(slot);
+                }
+            }
+            ServerEvent::SetSlot {
+                window_id: 0,
+                slot,
+                item,
+            } => {
+                if let Ok(slot) = usize::try_from(slot) {
+                    world.inventory.set_slot(slot, item);
+                }
+            }
+            ServerEvent::WindowItems {
+                window_id: 0,
+                items,
+            } => {
+                for (slot, item) in items.into_iter().enumerate() {
+                    world.inventory.set_slot(slot, item);
+                }
+            }
+            ServerEvent::EntityEffect {
+                id,
+                effect,
+                amplifier,
+                ..
+            } => {
+                if self.joined && id == self.entity_id {
+                    world.effects.apply(Effect {
+                        id: effect,
+                        amplifier,
+                    });
+                }
+            }
+            ServerEvent::EffectRemoved { id, effect } => {
+                if self.joined && id == self.entity_id {
+                    world.effects.remove(effect);
                 }
             }
             ServerEvent::EntitySpawned { id, entity } => {

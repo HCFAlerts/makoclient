@@ -5,6 +5,7 @@ pub mod error;
 pub mod frame;
 pub mod packet;
 pub mod play;
+pub mod slot;
 pub mod status;
 
 pub use client::{Connection, ServerEvent, connect_offline};

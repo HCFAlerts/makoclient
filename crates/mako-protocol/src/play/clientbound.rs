@@ -1,6 +1,6 @@
 use std::io::Read;
 
-use mako_world::{BlockState, Column, ColumnPos, FixedPos};
+use mako_world::{BlockState, Column, ColumnPos, FixedPos, ItemStack};
 
 use crate::chunk::{self, MAX_COLUMN_DATA};
 use crate::codec::{
@@ -13,10 +13,12 @@ use crate::codec::{
 use crate::error::{Error, Result};
 use crate::frame::MAX_DECOMPRESSED_LEN;
 use crate::packet::Packet;
+use crate::slot::{read_slot, write_slot};
 
 pub const MAX_BULK_COLUMNS: usize = 1024;
 pub const MAX_BLOCK_RECORDS: usize = 1 << 16;
 pub const MAX_PLUGIN_DATA: usize = 1 << 20;
+pub const MAX_WINDOW_SLOTS: usize = 256;
 const MAX_CHANNEL_CHARS: usize = 20;
 const MAX_LEVEL_TYPE_CHARS: usize = 16;
 
@@ -286,6 +288,129 @@ impl Packet for HeldItemChange {
 
     fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
         Ok(Self { slot: read_i8(r)? })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetSlot {
+    pub window_id: i8,
+    pub slot: i16,
+    pub item: Option<ItemStack>,
+}
+
+impl Packet for SetSlot {
+    const ID: i32 = 0x2f;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_i8(out, self.window_id);
+        write_i16(out, self.slot);
+        write_slot(out, self.item.as_ref());
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            window_id: read_i8(r)?,
+            slot: read_i16(r)?,
+            item: read_slot(r)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowItems {
+    pub window_id: u8,
+    pub items: Vec<Option<ItemStack>>,
+}
+
+impl Packet for WindowItems {
+    const ID: i32 = 0x30;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        if self.items.len() > MAX_WINDOW_SLOTS {
+            return Err(Error::TooManyEntries {
+                len: self.items.len(),
+                max: MAX_WINDOW_SLOTS,
+            });
+        }
+        write_u8(out, self.window_id);
+        write_i16(out, self.items.len() as i16);
+        for item in &self.items {
+            write_slot(out, item.as_ref());
+        }
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        let window_id = read_u8(r)?;
+        let count = read_i16(r)?;
+        let count = usize::try_from(count).map_err(|_| Error::NegativeLength(i64::from(count)))?;
+        if count > MAX_WINDOW_SLOTS {
+            return Err(Error::TooManyEntries {
+                len: count,
+                max: MAX_WINDOW_SLOTS,
+            });
+        }
+        let mut items = Vec::with_capacity(count);
+        for _ in 0..count {
+            items.push(read_slot(r)?);
+        }
+        Ok(Self { window_id, items })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityEffect {
+    pub entity_id: i32,
+    pub effect_id: u8,
+    pub amplifier: i8,
+    pub duration: i32,
+    pub hide_particles: bool,
+}
+
+impl Packet for EntityEffect {
+    const ID: i32 = 0x1d;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_var_int(out, self.entity_id);
+        write_u8(out, self.effect_id);
+        write_i8(out, self.amplifier);
+        write_var_int(out, self.duration);
+        write_bool(out, self.hide_particles);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            entity_id: read_var_int(r)?,
+            effect_id: read_u8(r)?,
+            amplifier: read_i8(r)?,
+            duration: read_var_int(r)?,
+            hide_particles: read_bool(r)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemoveEntityEffect {
+    pub entity_id: i32,
+    pub effect_id: u8,
+}
+
+impl Packet for RemoveEntityEffect {
+    const ID: i32 = 0x1e;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_var_int(out, self.entity_id);
+        write_u8(out, self.effect_id);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            entity_id: read_var_int(r)?,
+            effect_id: read_u8(r)?,
+        })
     }
 }
 

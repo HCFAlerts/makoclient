@@ -54,6 +54,10 @@ pub enum Error {
     InvalidUseAction(i32),
     #[error("invalid player list action {0}")]
     InvalidPlayerListAction(i32),
+    #[error("nbt nesting is too deep")]
+    NbtTooDeep,
+    #[error("invalid nbt: {0}")]
+    InvalidNbt(&'static str),
     #[error("login rejected: {0}")]
     LoginDisconnected(String),
     #[error("server requires online mode (encryption)")]

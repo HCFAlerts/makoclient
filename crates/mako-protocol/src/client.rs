@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use mako_world::{BlockState, Column, ColumnPos, Entity, EntityKind, FixedPos, PlayerListUpdate};
+use mako_world::{
+    BlockState, Column, ColumnPos, Entity, EntityKind, FixedPos, ItemStack, PlayerListUpdate,
+};
 
 use crate::chunk::has_sky_light;
 use crate::codec::write_string;
@@ -81,6 +83,25 @@ pub enum ServerEvent {
         z: i32,
     },
     HeldItemChange(i8),
+    SetSlot {
+        window_id: i8,
+        slot: i16,
+        item: Option<ItemStack>,
+    },
+    WindowItems {
+        window_id: u8,
+        items: Vec<Option<ItemStack>>,
+    },
+    EntityEffect {
+        id: i32,
+        effect: u8,
+        amplifier: i8,
+        duration: i32,
+    },
+    EffectRemoved {
+        id: i32,
+        effect: u8,
+    },
     Transaction {
         window_id: i8,
         action: i16,
@@ -492,6 +513,25 @@ impl ReadLoop {
             ClientboundPacket::HeldItemChange(p) => {
                 self.emit(ServerEvent::HeldItemChange(p.slot))?;
             }
+            ClientboundPacket::SetSlot(p) => self.emit(ServerEvent::SetSlot {
+                window_id: p.window_id,
+                slot: p.slot,
+                item: p.item,
+            })?,
+            ClientboundPacket::WindowItems(p) => self.emit(ServerEvent::WindowItems {
+                window_id: p.window_id,
+                items: p.items,
+            })?,
+            ClientboundPacket::EntityEffect(p) => self.emit(ServerEvent::EntityEffect {
+                id: p.entity_id,
+                effect: p.effect_id,
+                amplifier: p.amplifier,
+                duration: p.duration,
+            })?,
+            ClientboundPacket::RemoveEntityEffect(p) => self.emit(ServerEvent::EffectRemoved {
+                id: p.entity_id,
+                effect: p.effect_id,
+            })?,
             ClientboundPacket::ConfirmTransaction(p) => {
                 self.emit(ServerEvent::Transaction {
                     window_id: p.window_id,
