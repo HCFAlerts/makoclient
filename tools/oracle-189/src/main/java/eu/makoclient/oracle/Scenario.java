@@ -8,6 +8,10 @@ final class Scenario {
 	Start start;
 	int settle = 20;
 	boolean creative;
+	int selected;
+	List<Stack> hotbar = new ArrayList<>();
+	List<Stack> armor = new ArrayList<>();
+	List<Effect> effects = new ArrayList<>();
 	List<Box> blocks = new ArrayList<>();
 	List<Step> steps = new ArrayList<>();
 	List<Target> entities = new ArrayList<>();
@@ -18,6 +22,19 @@ final class Scenario {
 		double z;
 		float yaw;
 		float pitch;
+	}
+
+	static final class Stack {
+		int slot;
+		int item;
+		int count = 1;
+		int damage;
+		int[][] ench = new int[0][];
+	}
+
+	static final class Effect {
+		int id;
+		int amplifier;
 	}
 
 	static final class Box {
@@ -42,6 +59,7 @@ final class Scenario {
 		Float yaw;
 		Float pitch;
 		double[] velocity;
+		Integer slot;
 	}
 
 	void validate(String file) {
@@ -51,6 +69,19 @@ final class Scenario {
 		for (Box box : blocks) {
 			if (box.from == null || box.to == null || box.from.length != 3 || box.to.length != 3) {
 				throw new IllegalStateException(file + ": block boxes need from and to [x, y, z]");
+			}
+		}
+		if (selected < 0 || selected > 8) {
+			throw new IllegalStateException(file + ": selected needs 0..8");
+		}
+		for (Stack stack : hotbar) {
+			if (stack.slot < 0 || stack.slot > 8) {
+				throw new IllegalStateException(file + ": hotbar slot needs 0..8");
+			}
+		}
+		for (Stack stack : armor) {
+			if (stack.slot < 0 || stack.slot > 3) {
+				throw new IllegalStateException(file + ": armor slot needs 0..3");
 			}
 		}
 		for (Target target : entities) {
@@ -63,6 +94,9 @@ final class Scenario {
 		for (Step step : steps) {
 			if (step.ticks <= 0 || !step.keys.matches("[WASDJNRLC]*")) {
 				throw new IllegalStateException(file + ": steps need ticks > 0 and keys from WASDJNRLC");
+			}
+			if (step.slot != null && (step.slot < 0 || step.slot > 8)) {
+				throw new IllegalStateException(file + ": step slot needs 0..8");
 			}
 			if (step.velocity != null && step.velocity.length != 3) {
 				throw new IllegalStateException(file + ": velocity needs [x, y, z]");

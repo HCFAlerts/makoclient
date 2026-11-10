@@ -4,64 +4,212 @@ use crate::combat::Point;
 use crate::math::floor_double;
 use crate::shapes::is_water;
 
+const PICKAXE: u8 = 1;
+const AXE: u8 = 2;
+const SHOVEL: u8 = 4;
+
+const ANY_TOOL: i8 = -1;
+const NEEDS_SHOVEL: i8 = -2;
+const NEEDS_BLADE: i8 = -3;
+
 #[derive(Debug, Clone, Copy)]
-struct Hardness {
-    value: f32,
-    tool: bool,
+struct Props {
+    hardness: f32,
     known: bool,
+    effective: u8,
+    harvest: i8,
+    sword: f32,
+    shears: f32,
 }
 
-const UNKNOWN: Hardness = Hardness {
-    value: 0.0,
-    tool: false,
+const UNKNOWN: Props = Props {
+    hardness: 0.0,
     known: false,
+    effective: 0,
+    harvest: ANY_TOOL,
+    sword: 1.0,
+    shears: 1.0,
 };
 
-const fn fill(table: &mut [Hardness; 256], ids: &[u16], value: f32, tool: bool) {
+const SWORD_SOFT: f32 = 1.5;
+const BLADE_WEB: f32 = 15.0;
+const SHEARS_LEAVES: f32 = 15.0;
+const SHEARS_WOOL: f32 = 5.0;
+
+const fn fill(table: &mut [Props; 256], ids: &[u16], props: Props) {
     let mut i = 0;
     while i < ids.len() {
-        table[ids[i] as usize] = Hardness {
-            value,
-            tool,
-            known: true,
-        };
+        table[ids[i] as usize] = props;
         i += 1;
     }
 }
 
-const fn build_hardness() -> [Hardness; 256] {
+const fn block(hardness: f32) -> Props {
+    Props {
+        hardness,
+        known: true,
+        ..UNKNOWN
+    }
+}
+
+const fn pickaxe(hardness: f32, level: i8) -> Props {
+    Props {
+        effective: PICKAXE,
+        harvest: level,
+        ..block(hardness)
+    }
+}
+
+const fn tool_class(hardness: f32, class: u8) -> Props {
+    Props {
+        effective: class,
+        ..block(hardness)
+    }
+}
+
+const fn build_props() -> [Props; 256] {
     let mut t = [UNKNOWN; 256];
-    fill(&mut t, &[6, 31, 32, 37, 38, 39, 40, 46, 50, 76], 0.0, false);
-    fill(&mut t, &[7], -1.0, true);
-    fill(&mut t, &[1], 1.5, true);
-    fill(&mut t, &[98], 1.5, true);
-    fill(&mut t, &[4, 43, 44, 45, 48, 112], 2.0, true);
-    fill(&mut t, &[5, 17, 126, 85, 107], 2.0, false);
-    fill(&mut t, &[2, 13, 19, 82], 0.6, false);
-    fill(&mut t, &[3, 12, 79, 88, 170, 174], 0.5, false);
-    fill(&mut t, &[14, 15, 16, 21, 22, 41, 73, 121], 3.0, true);
-    fill(&mut t, &[18, 161], 0.2, false);
-    fill(&mut t, &[20, 89], 0.3, false);
-    fill(&mut t, &[24], 0.8, true);
-    fill(&mut t, &[25, 35], 0.8, false);
-    fill(&mut t, &[42, 57, 133], 5.0, true);
-    fill(&mut t, &[47], 1.5, false);
-    fill(&mut t, &[49], 50.0, true);
-    fill(&mut t, &[56], 3.0, true);
-    fill(&mut t, &[58], 2.5, false);
-    fill(&mut t, &[61], 3.5, true);
-    fill(&mut t, &[78], 0.1, true);
-    fill(&mut t, &[80], 0.2, true);
-    fill(&mut t, &[86, 103], 1.0, false);
-    fill(&mut t, &[87], 0.4, true);
-    fill(&mut t, &[159, 172], 1.25, true);
+    let soft = Props {
+        sword: SWORD_SOFT,
+        ..block(0.0)
+    };
+    fill(&mut t, &[6, 31, 32, 37, 38, 39, 40], soft);
+    fill(&mut t, &[46, 50, 76], block(0.0));
+    fill(&mut t, &[7], pickaxe(-1.0, 0));
+    fill(&mut t, &[1, 98], pickaxe(1.5, 0));
+    fill(&mut t, &[4, 43, 44, 45, 48, 112], pickaxe(2.0, 0));
+    fill(&mut t, &[5, 17, 126, 85, 107], tool_class(2.0, AXE));
+    fill(&mut t, &[2, 82, 13], tool_class(0.6, SHOVEL));
+    fill(&mut t, &[3, 12, 88], tool_class(0.5, SHOVEL));
+    fill(&mut t, &[79, 174], tool_class(0.5, PICKAXE));
+    fill(&mut t, &[170], block(0.5));
+    fill(&mut t, &[19], block(0.6));
+    fill(&mut t, &[14, 41], pickaxe(3.0, 2));
+    fill(&mut t, &[15, 21, 22], pickaxe(3.0, 1));
+    fill(&mut t, &[16, 121], pickaxe(3.0, 0));
+    fill(&mut t, &[56, 73], pickaxe(3.0, 2));
+    let leaves = Props {
+        sword: SWORD_SOFT,
+        shears: SHEARS_LEAVES,
+        ..block(0.2)
+    };
+    fill(&mut t, &[18, 161], leaves);
+    fill(&mut t, &[20, 89], block(0.3));
+    fill(&mut t, &[24], pickaxe(0.8, 0));
+    fill(&mut t, &[25], tool_class(0.8, AXE));
+    let wool = Props {
+        shears: SHEARS_WOOL,
+        ..block(0.8)
+    };
+    fill(&mut t, &[35], wool);
+    let web = Props {
+        harvest: NEEDS_BLADE,
+        sword: BLADE_WEB,
+        shears: BLADE_WEB,
+        ..block(4.0)
+    };
+    fill(&mut t, &[30], web);
+    fill(&mut t, &[42], pickaxe(5.0, 1));
+    fill(&mut t, &[57, 133], pickaxe(5.0, 2));
+    fill(&mut t, &[47], tool_class(1.5, AXE));
+    fill(&mut t, &[49], pickaxe(50.0, 3));
+    fill(&mut t, &[58], tool_class(2.5, AXE));
+    fill(&mut t, &[61], pickaxe(3.5, 0));
+    let snow = Props {
+        harvest: NEEDS_SHOVEL,
+        effective: SHOVEL,
+        ..block(0.0)
+    };
+    fill(
+        &mut t,
+        &[78],
+        Props {
+            hardness: 0.1,
+            ..snow
+        },
+    );
+    fill(
+        &mut t,
+        &[80],
+        Props {
+            hardness: 0.2,
+            ..snow
+        },
+    );
+    let gourd = Props {
+        effective: AXE,
+        sword: SWORD_SOFT,
+        ..block(1.0)
+    };
+    fill(&mut t, &[86, 103], gourd);
+    fill(&mut t, &[87], pickaxe(0.4, 0));
+    fill(&mut t, &[159, 172], pickaxe(1.25, 0));
     t
 }
 
-static HARDNESS: [Hardness; 256] = build_hardness();
+static PROPS: [Props; 256] = build_props();
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Class {
+    Pickaxe,
+    Axe,
+    Shovel,
+    Sword,
+    Shears,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Tool {
+    class: Class,
+    speed: f32,
+    level: i8,
+}
+
+const TIER_WOOD: (f32, i8) = (2.0, 0);
+const TIER_STONE: (f32, i8) = (4.0, 1);
+const TIER_IRON: (f32, i8) = (6.0, 2);
+const TIER_DIAMOND: (f32, i8) = (8.0, 3);
+const TIER_GOLD: (f32, i8) = (12.0, 0);
+
+const fn tool(class: Class, tier: (f32, i8)) -> Option<Tool> {
+    Some(Tool {
+        class,
+        speed: tier.0,
+        level: tier.1,
+    })
+}
+
+const ITEM_SHEARS: u16 = 359;
+
+fn tool_of(item: u16) -> Option<Tool> {
+    match item {
+        256 => tool(Class::Shovel, TIER_IRON),
+        257 => tool(Class::Pickaxe, TIER_IRON),
+        258 => tool(Class::Axe, TIER_IRON),
+        267 => tool(Class::Sword, TIER_IRON),
+        268 => tool(Class::Sword, TIER_WOOD),
+        269 => tool(Class::Shovel, TIER_WOOD),
+        270 => tool(Class::Pickaxe, TIER_WOOD),
+        271 => tool(Class::Axe, TIER_WOOD),
+        272 => tool(Class::Sword, TIER_STONE),
+        273 => tool(Class::Shovel, TIER_STONE),
+        274 => tool(Class::Pickaxe, TIER_STONE),
+        275 => tool(Class::Axe, TIER_STONE),
+        276 => tool(Class::Sword, TIER_DIAMOND),
+        277 => tool(Class::Shovel, TIER_DIAMOND),
+        278 => tool(Class::Pickaxe, TIER_DIAMOND),
+        279 => tool(Class::Axe, TIER_DIAMOND),
+        283 => tool(Class::Sword, TIER_GOLD),
+        284 => tool(Class::Shovel, TIER_GOLD),
+        285 => tool(Class::Pickaxe, TIER_GOLD),
+        286 => tool(Class::Axe, TIER_GOLD),
+        ITEM_SHEARS => tool(Class::Shears, (1.0, 0)),
+        _ => None,
+    }
+}
 
 pub fn is_diggable(id: u16) -> bool {
-    HARDNESS.get(usize::from(id)).is_some_and(|h| h.known)
+    PROPS.get(usize::from(id)).is_some_and(|p| p.known)
 }
 
 fn eye_in_water(world: &World, eye: Point) -> bool {
@@ -77,20 +225,82 @@ fn eye_in_water(world: &World, eye: Point) -> bool {
     eye[1] < f64::from((y + 1) as f32 - height)
 }
 
+const EFFECT_HASTE: u8 = 3;
+const EFFECT_MINING_FATIGUE: u8 = 4;
+const ENCHANTMENT_AQUA_AFFINITY: i16 = 6;
+const ENCHANTMENT_EFFICIENCY: i16 = 32;
+const TOOL_DIVISOR: f32 = 30.0;
+const NO_TOOL_DIVISOR: f32 = 100.0;
+const EFFECT_STEP: f32 = 0.2;
+
+fn tool_speed(held: Option<Tool>, props: &Props) -> f32 {
+    let Some(held) = held else {
+        return 1.0;
+    };
+    match held.class {
+        Class::Pickaxe if props.effective & PICKAXE != 0 => held.speed,
+        Class::Axe if props.effective & AXE != 0 => held.speed,
+        Class::Shovel if props.effective & SHOVEL != 0 => held.speed,
+        Class::Sword => props.sword,
+        Class::Shears => props.shears,
+        _ => 1.0,
+    }
+}
+
+fn can_harvest(held: Option<Tool>, props: &Props) -> bool {
+    if props.harvest == ANY_TOOL {
+        return true;
+    }
+    let Some(held) = held else {
+        return false;
+    };
+    match props.harvest {
+        NEEDS_SHOVEL => held.class == Class::Shovel,
+        NEEDS_BLADE => matches!(held.class, Class::Sword | Class::Shears),
+        level => held.class == Class::Pickaxe && held.level >= level,
+    }
+}
+
 pub fn damage_per_tick(world: &World, id: u16, on_ground: bool, eye: Point) -> Option<f32> {
-    let h = *HARDNESS.get(usize::from(id))?;
-    if !h.known {
+    let props = PROPS.get(usize::from(id))?;
+    if !props.known {
         return None;
     }
-    if h.value < 0.0 {
+    if props.hardness < 0.0 {
         return Some(0.0);
     }
-    let mut speed = 1.0f32;
-    if eye_in_water(world, eye) {
+    let stack = world.inventory.held();
+    let held = stack.and_then(|s| tool_of(s.item));
+    let mut speed = tool_speed(held, props);
+    if speed > 1.0
+        && let Some(stack) = stack
+    {
+        let level = i32::from(stack.enchantment_level(ENCHANTMENT_EFFICIENCY));
+        if level > 0 {
+            speed += level.wrapping_mul(level).wrapping_add(1) as f32;
+        }
+    }
+    if let Some(haste) = world.effects.get(EFFECT_HASTE) {
+        speed *= 1.0 + f32::from(i16::from(haste.amplifier) + 1) * EFFECT_STEP;
+    }
+    if let Some(fatigue) = world.effects.get(EFFECT_MINING_FATIGUE) {
+        speed *= 1.0 - f32::from(i16::from(fatigue.amplifier) + 1) * EFFECT_STEP;
+    }
+    if eye_in_water(world, eye)
+        && world
+            .inventory
+            .max_armor_enchantment_level(ENCHANTMENT_AQUA_AFFINITY)
+            <= 0
+    {
         speed /= 5.0;
     }
     if !on_ground {
         speed /= 5.0;
     }
-    Some(speed / h.value / if h.tool { 100.0 } else { 30.0 })
+    let divisor = if can_harvest(held, props) {
+        TOOL_DIVISOR
+    } else {
+        NO_TOOL_DIVISOR
+    };
+    Some(speed / props.hardness / divisor)
 }

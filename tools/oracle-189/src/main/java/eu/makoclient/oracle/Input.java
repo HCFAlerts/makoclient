@@ -13,6 +13,7 @@ final class Input {
 	final Float yaw;
 	final Float pitch;
 	final double[] velocity;
+	final Integer slot;
 
 	Input(Scenario.Step step, boolean first) {
 		String keys = step.keys;
@@ -28,5 +29,6 @@ final class Input {
 		yaw = step.yaw;
 		pitch = step.pitch;
 		velocity = first ? step.velocity : null;
+		slot = first ? step.slot : null;
 	}
 }

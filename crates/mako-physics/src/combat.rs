@@ -81,6 +81,7 @@ pub struct Clicker {
     current: [i32; 3],
     hitting: bool,
     progress: f32,
+    synced_slot: u8,
 }
 
 impl Default for Clicker {
@@ -91,11 +92,19 @@ impl Default for Clicker {
             current: [-1, -1, -1],
             hitting: false,
             progress: 0.0,
+            synced_slot: 0,
         }
     }
 }
 
 impl Clicker {
+    pub fn sync_slot(&mut self, selected: u8) -> Option<u8> {
+        (self.synced_slot != selected).then(|| {
+            self.synced_slot = selected;
+            selected
+        })
+    }
+
     pub fn tick(
         &mut self,
         world: &mut World,

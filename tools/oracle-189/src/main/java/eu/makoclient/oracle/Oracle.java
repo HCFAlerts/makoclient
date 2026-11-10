@@ -19,6 +19,7 @@ import eu.makoclient.oracle.mixin.ClientPlayerEntityAccessor;
 import eu.makoclient.oracle.mixin.ClientPlayerInteractionManagerAccessor;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
+import net.minecraft.enchantment.Enchantment;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.option.GameOptions;
 import net.minecraft.client.option.KeyBinding;
@@ -30,11 +31,14 @@ import net.minecraft.entity.passive.PigEntity;
 import net.minecraft.entity.player.ClientPlayerEntity;
 import net.minecraft.entity.player.OtherClientPlayerEntity;
 import net.minecraft.entity.player.ServerPlayerEntity;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
 import net.minecraft.network.Packet;
 import net.minecraft.network.packet.c2s.play.ClientCommandC2SPacket;
 import net.minecraft.network.packet.c2s.play.HandSwingC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerInteractEntityC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerActionC2SPacket;
+import net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket;
 import net.minecraft.network.packet.s2c.play.GameStateChangeS2CPacket;
 import net.minecraft.network.packet.s2c.play.PlayerAbilitiesS2CPacket;
@@ -246,6 +250,7 @@ public final class Oracle {
 		digging.makoSetCooldown(0);
 		digging.makoSetProgress(0.0F);
 		digging.makoSetBreakingPos(new BlockPos(-1, -1, -1));
+		mc.player.inventory.selectedSlot = target.selected;
 		server.submit(() -> {
 			ServerWorld world = server.getWorld(0);
 			if (clear != null) {
@@ -260,7 +265,18 @@ public final class Oracle {
 			player.getHungerManager().setFoodLevel(20);
 			player.setHealth(20.0F);
 			player.extinguish();
+			player.clearStatusEffects();
 			player.addStatusEffect(new StatusEffectInstance(StatusEffect.FIRE_RESISTANCE.getId(), 1000000, 0, false, false));
+			for (Scenario.Effect effect : target.effects) {
+				player.addStatusEffect(new StatusEffectInstance(effect.id, 1000000, effect.amplifier, false, false));
+			}
+			player.inventory.clear();
+			for (Scenario.Stack stack : target.hotbar) {
+				player.inventory.setInvStack(stack.slot, stack(stack));
+			}
+			for (Scenario.Stack stack : target.armor) {
+				player.inventory.armor[stack.slot] = stack(stack);
+			}
 			if (target.creative != creativeNow) {
 				LevelInfo.GameMode mode = target.creative ? LevelInfo.GameMode.CREATIVE : LevelInfo.GameMode.SURVIVAL;
 				player.interactionManager.setGameMode(mode);
@@ -273,10 +289,35 @@ public final class Oracle {
 		});
 	}
 
+	private static ItemStack stack(Scenario.Stack spec) {
+		ItemStack stack = new ItemStack(Item.byRawId(spec.item), spec.count, spec.damage);
+		for (int[] ench : spec.ench) {
+			stack.addEnchantment(Enchantment.byRawId(ench[0]), ench[1]);
+		}
+		return stack;
+	}
+
 	private boolean setupVisible(MinecraftClient mc) {
 		ClientPlayerEntity player = mc.player;
 		if (Math.abs(player.x - scenario.start.x) > 1.0E-9 || Math.abs(player.z - scenario.start.z) > 1.0E-9) {
 			return false;
+		}
+		for (Scenario.Stack stack : scenario.hotbar) {
+			ItemStack seen = mc.player.inventory.getInvStack(stack.slot);
+			if (seen == null || Item.getRawId(seen.getItem()) != stack.item || seen.count != stack.count) {
+				return false;
+			}
+		}
+		for (Scenario.Stack stack : scenario.armor) {
+			ItemStack seen = mc.player.inventory.armor[stack.slot];
+			if (seen == null || Item.getRawId(seen.getItem()) != stack.item) {
+				return false;
+			}
+		}
+		for (Scenario.Effect effect : scenario.effects) {
+			if (!mc.player.hasStatusEffect(effect.id)) {
+				return false;
+			}
 		}
 		for (Scenario.Box box : scenario.blocks) {
 			if (box.id >= 8 && box.id <= 11) {
@@ -316,6 +357,9 @@ public final class Oracle {
 		KeyBinding.setKeyPressed(o.sneakKey.getCode(), input.sneak);
 		KeyBinding.setKeyPressed(o.sprintKey.getCode(), input.sprint);
 		KeyBinding.setKeyPressed(o.attackKey.getCode(), input.attackHeld);
+		if (input.slot != null) {
+			mc.player.inventory.selectedSlot = input.slot;
+		}
 		if (input.click) {
 			KeyBinding.onKeyPressed(o.attackKey.getCode());
 		}
@@ -443,6 +487,9 @@ public final class Oracle {
 			BlockPos pos = action.getPos();
 			p.put("pos", Arrays.asList(pos.getX(), pos.getY(), pos.getZ()));
 			p.put("face", action.getDirection().getId());
+		} else if (packet instanceof UpdateSelectedSlotC2SPacket) {
+			p.put("type", "held_item");
+			p.put("slot", ((UpdateSelectedSlotC2SPacket) packet).getSelectedSlot());
 		} else if (packet instanceof HandSwingC2SPacket) {
 			p.put("type", "swing");
 		} else if (packet instanceof PlayerInteractEntityC2SPacket) {
