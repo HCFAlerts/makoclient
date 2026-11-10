@@ -41,6 +41,7 @@ import net.minecraft.network.packet.c2s.play.PlayerActionC2SPacket;
 import net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket;
 import net.minecraft.network.packet.s2c.play.GameStateChangeS2CPacket;
+import net.minecraft.network.packet.s2c.play.HeldItemChangeS2CPacket;
 import net.minecraft.network.packet.s2c.play.PlayerAbilitiesS2CPacket;
 import net.minecraft.server.integrated.IntegratedServer;
 import net.minecraft.server.world.ServerWorld;
@@ -82,6 +83,7 @@ public final class Oracle {
 	private boolean combat;
 	private boolean focused;
 	private boolean creativeNow;
+	private ItemStack lastHeld;
 
 	public static Oracle get() {
 		return INSTANCE;
@@ -124,6 +126,7 @@ public final class Oracle {
 				pinRotation(mc);
 				break;
 			case RUN:
+				runEvents(mc);
 				applyInput(mc, scenario.inputAt(tick));
 				if (combat) {
 					mc.focused = true;
@@ -171,6 +174,7 @@ public final class Oracle {
 					last.put("sneaking", sent.makoLastSneaking());
 					initial.put("last_sent", last);
 					trace.add(initial);
+					lastHeld = mc.player.inventory.getInvStack(mc.player.inventory.selectedSlot);
 					tick = 0;
 					phase = Phase.RUN;
 				}
@@ -183,6 +187,12 @@ public final class Oracle {
 				capturing = false;
 				Map<String, Object> state = snapshot(mc.player, tick);
 				state.put("packets", packets);
+				if (!scenario.events.isEmpty()) {
+					ItemStack held = mc.player.inventory.getInvStack(mc.player.inventory.selectedSlot);
+					state.put("selected", mc.player.inventory.selectedSlot);
+					state.put("stack_changed", held != lastHeld);
+					lastHeld = held;
+				}
 				if (combat) {
 					state.put("entities", boxes);
 					state.put("target", target(mc.result));
@@ -268,7 +278,7 @@ public final class Oracle {
 			player.clearStatusEffects();
 			player.addStatusEffect(new StatusEffectInstance(StatusEffect.FIRE_RESISTANCE.getId(), 1000000, 0, false, false));
 			for (Scenario.Effect effect : target.effects) {
-				player.addStatusEffect(new StatusEffectInstance(effect.id, 1000000, effect.amplifier, false, false));
+				player.addStatusEffect(new StatusEffectInstance(effect.id, effect.duration, effect.amplifier, false, false));
 			}
 			player.inventory.clear();
 			for (Scenario.Stack stack : target.hotbar) {
@@ -289,10 +299,38 @@ public final class Oracle {
 		});
 	}
 
+	private void runEvents(MinecraftClient mc) {
+		for (Scenario.Event event : scenario.events) {
+			if (event.tick != tick) {
+				continue;
+			}
+			IntegratedServer server = mc.getServer();
+			if (event.replace != null) {
+				Scenario.Stack spec = event.replace;
+				server.submit(() -> serverPlayer(mc).inventory.setInvStack(spec.slot, stack(spec)));
+			}
+			if (event.heldSlot != null) {
+				int slot = event.heldSlot;
+				server.submit(() -> {
+					ServerPlayerEntity player = serverPlayer(mc);
+					player.inventory.selectedSlot = slot;
+					player.networkHandler.sendPacket(new HeldItemChangeS2CPacket(slot));
+				});
+			}
+			if (event.clientEffect != null) {
+				Scenario.Effect effect = event.clientEffect;
+				mc.player.addStatusEffect(new StatusEffectInstance(effect.id, effect.duration, effect.amplifier, false, false));
+			}
+		}
+	}
+
 	private static ItemStack stack(Scenario.Stack spec) {
 		ItemStack stack = new ItemStack(Item.byRawId(spec.item), spec.count, spec.damage);
 		for (int[] ench : spec.ench) {
 			stack.addEnchantment(Enchantment.byRawId(ench[0]), ench[1]);
+		}
+		if (spec.name != null) {
+			stack.setCustomName(spec.name);
 		}
 		return stack;
 	}

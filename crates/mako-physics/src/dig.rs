@@ -217,7 +217,7 @@ pub fn same_held_item(a: Option<&ItemStack>, b: Option<&ItemStack>) -> bool {
         (None, None) => true,
         (Some(a), Some(b)) => {
             a.item == b.item
-                && a.enchantments == b.enchantments
+                && a.tag_hash == b.tag_hash
                 && (damageable(a.item) || a.damage == b.damage)
         }
         _ => false,

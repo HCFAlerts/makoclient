@@ -16,6 +16,7 @@ pub struct ItemStack {
     pub count: u8,
     pub damage: i16,
     pub enchantments: Vec<Enchantment>,
+    pub tag_hash: u64,
 }
 
 impl ItemStack {
@@ -127,6 +128,7 @@ mod tests {
                 .iter()
                 .map(|&(id, level)| Enchantment { id, level })
                 .collect(),
+            tag_hash: 0,
         }
     }
 

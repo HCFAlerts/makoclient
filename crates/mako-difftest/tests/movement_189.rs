@@ -92,6 +92,17 @@ fn stack(spec: &Value) -> Result<ItemStack> {
             .collect::<Result<_>>()?,
         None => Vec::new(),
     };
+    let name = spec.get("name").and_then(Value::as_str).unwrap_or("");
+    let tagged = !name.is_empty() || !enchantments.is_empty();
+    let tag_hash = if tagged {
+        let seed = name_hash(name);
+        enchantments.iter().fold(seed, |h, e| {
+            (h ^ u64::from(e.id as u16) << 16 ^ u64::from(e.level as u16))
+                .wrapping_mul(0x100_0000_01b3)
+        }) | 1
+    } else {
+        0
+    };
     Ok(ItemStack {
         item: u16::try_from(int(&spec["item"])?)?,
         count: spec
@@ -103,6 +114,13 @@ fn stack(spec: &Value) -> Result<ItemStack> {
             .map_or(Ok(0), int)
             .and_then(|d| Ok(i16::try_from(d)?))?,
         enchantments,
+        tag_hash,
+    })
+}
+
+fn name_hash(name: &str) -> u64 {
+    name.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
     })
 }
 
@@ -499,6 +517,12 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
         .into());
     }
 
+    let events: Vec<&Value> = scenario["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .collect();
+    let mut applied = vec![false; events.len()];
     let mut clicker = Clicker::default();
     clicker.sync_slot(world.inventory.selected());
     let mut actions = Vec::new();
@@ -519,8 +543,36 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
         let tick = expected["tick"].as_i64().ok_or("tick")?;
         let mut diff = Vec::new();
         let mut ours = Vec::new();
+        for event in &events {
+            if i64::from(int(&event["tick"])?) == tick
+                && let Some(spec) = event.get("client_effect")
+            {
+                world.effects.apply(Effect {
+                    id: u8::try_from(int(&spec["id"])?)?,
+                    amplifier: i8::try_from(int(&spec["amplifier"])?)?,
+                });
+            }
+        }
+        if expected["stack_changed"].as_bool() == Some(true) {
+            for (i, event) in events.iter().enumerate() {
+                if !applied[i]
+                    && let Some(spec) = event.get("replace")
+                    && i64::from(int(&event["tick"])?) <= tick
+                {
+                    let slot = HOTBAR_START + usize::try_from(int(&spec["slot"])?)?;
+                    world.inventory.set_slot(slot, Some(stack(spec)?));
+                    applied[i] = true;
+                    break;
+                }
+            }
+        }
         if let Some(slot) = slot {
             world.inventory.select(slot);
+        }
+        if let Some(selected) = expected["selected"].as_i64()
+            && selected != i64::from(world.inventory.selected())
+        {
+            world.inventory.select(u8::try_from(selected)?);
         }
         if let Some(slot) = clicker.sync_slot(world.inventory.selected()) {
             ours.push(format!("held_item {slot}"));

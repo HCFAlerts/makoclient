@@ -1,5 +1,6 @@
 package eu.makoclient.oracle;
 
+import com.google.gson.annotations.SerializedName;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -12,6 +13,7 @@ final class Scenario {
 	List<Stack> hotbar = new ArrayList<>();
 	List<Stack> armor = new ArrayList<>();
 	List<Effect> effects = new ArrayList<>();
+	List<Event> events = new ArrayList<>();
 	List<Box> blocks = new ArrayList<>();
 	List<Step> steps = new ArrayList<>();
 	List<Target> entities = new ArrayList<>();
@@ -30,11 +32,22 @@ final class Scenario {
 		int count = 1;
 		int damage;
 		int[][] ench = new int[0][];
+		String name;
 	}
 
 	static final class Effect {
 		int id;
 		int amplifier;
+		int duration = 1000000;
+	}
+
+	static final class Event {
+		int tick;
+		Stack replace;
+		@SerializedName("held_slot")
+		Integer heldSlot;
+		@SerializedName("client_effect")
+		Effect clientEffect;
 	}
 
 	static final class Box {
@@ -82,6 +95,17 @@ final class Scenario {
 		for (Stack stack : armor) {
 			if (stack.slot < 0 || stack.slot > 3) {
 				throw new IllegalStateException(file + ": armor slot needs 0..3");
+			}
+		}
+		for (Event event : events) {
+			if (event.tick < 0 || event.tick >= totalTicks()) {
+				throw new IllegalStateException(file + ": event tick is outside the scenario");
+			}
+			if (event.replace != null && (event.replace.slot < 0 || event.replace.slot > 8)) {
+				throw new IllegalStateException(file + ": event slot needs 0..8");
+			}
+			if (event.heldSlot != null && (event.heldSlot < 0 || event.heldSlot > 8)) {
+				throw new IllegalStateException(file + ": event held slot needs 0..8");
 			}
 		}
 		for (Target target : entities) {

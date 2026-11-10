@@ -33,7 +33,7 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Click cooldown (10-tick miss delay, reset on release) | ✅ | oracle | |
 | Mobs and objects as targets: fixed-size kinds (see docs/04); gap: sizes that depend on entity metadata (baby zombies and animals, skeleton type, slime and magma cube size, guardian, armor stand, horse), item frames, paintings, leash knots, falling blocks, ender dragon parts | 🟡 | oracle | |
 | Pick gaps: 3-tick position smoothing of other players, outlines of stairs, doors, trapdoors, rails, ladders, vines, buttons, levers, signs, snow layers, double plants (cannot be placed by the oracle one half at a time), mushrooms, crops and the remaining outline-only blocks, creative reach, riding | ⬜ | oracle | |
-| Block digging on left click (bare hand or tool, on the ground or airborne, in water or not, survival and creative; tool class and tier speeds, harvest rule, Efficiency, Haste, Mining Fatigue, Aqua Affinity, tool change while digging; gaps: adventure mode, blocks missing from the hardness table do not dig) | 🟡 | oracle | |
+| Block digging on left click (bare hand or tool, on the ground or airborne, in water or not, survival and creative; tool class and tier speeds, harvest rule, Efficiency, Haste, Mining Fatigue, Aqua Affinity, tool change, tag change and server held slot change while digging; gaps: adventure mode, blocks missing from the hardness table do not dig) | 🟡 | oracle | |
 | Block hitting (sword block), bow charge and release | ⬜ | oracle | |
 | Hurt animation, red flash (other players done), damage tilt of the own camera | 🟡 | visual | |
 | Projectiles: arrows, snowballs, eggs, rods, pearls | ⬜ | server | |

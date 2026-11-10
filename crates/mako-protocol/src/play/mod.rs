@@ -259,12 +259,13 @@ mod tests {
             flags: 0x1f,
         });
         round_trip(c::HeldItemChange { slot: 4 });
-        let pick = ItemStack {
+        let pick = crate::slot::reread(ItemStack {
             item: 257,
             count: 1,
             damage: 12,
             enchantments: vec![Enchantment { id: 32, level: 3 }],
-        };
+            tag_hash: 0,
+        });
         round_trip(c::SetSlot {
             window_id: 0,
             slot: 36,
