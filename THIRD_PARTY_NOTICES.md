@@ -2,7 +2,7 @@
 
 ## Tauri
 
-The launcher uses Tauri 2 and tauri-build, licensed under MIT OR Apache-2.0. Their license texts are retained in `launcher/licenses/TAURI-MIT.txt` and `launcher/licenses/TAURI-APACHE-2.0.txt`.
+The launcher uses Tauri 2, tauri-build and tauri-plugin-single-instance, licensed under MIT OR Apache-2.0. Their license texts are retained in `launcher/licenses/TAURI-MIT.txt` and `launcher/licenses/TAURI-APACHE-2.0.txt`.
 
 Source and license: https://github.com/tauri-apps/tauri
 

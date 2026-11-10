@@ -1,5 +1,5 @@
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -113,7 +113,11 @@ pub fn save(path: &Path, preferences: &Preferences) -> Result<()> {
         fs::create_dir_all(parent).context("Could not create launcher preferences folder.")?;
     }
     let temporary = path.with_extension("tmp");
-    fs::write(&temporary, bytes).context("Could not save launcher preferences.")?;
+    let mut file = File::create(&temporary).context("Could not save launcher preferences.")?;
+    file.write_all(&bytes)
+        .and_then(|()| file.sync_all())
+        .context("Could not save launcher preferences.")?;
+    drop(file);
     fs::rename(temporary, path).context("Could not replace launcher preferences.")?;
     Ok(())
 }

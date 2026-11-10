@@ -9,6 +9,8 @@ let editingIndex = null;
 let deletingIndex = null;
 let toastTimer;
 let logAvailable = false;
+let stateVersion = 0;
+let pollFailed = false;
 
 const defaults = {
   player_name: "MakoDev",
@@ -39,7 +41,7 @@ function page(name) {
   document.querySelectorAll(".page").forEach((section) => {
     section.hidden = section.id !== `page-${name}`;
   });
-  document.querySelectorAll("[data-page]").forEach((button) => {
+  document.querySelectorAll(".nav-item[data-page]").forEach((button) => {
     const active = button.dataset.page === name;
     button.classList.toggle("active", active);
     if (active) button.setAttribute("aria-current", "page");
@@ -75,13 +77,14 @@ function updateSession() {
     logAvailable = true;
   $("#view-log").hidden = preview || !logAvailable;
   $("#session-dot").className =
-    `status-dot ${session.failed ? "error" : session.running ? "running" : preview || !state.client_available ? "waiting" : ""}`;
+    `status-dot ${session.failed ? "error" : session.running ? "running" : ""}`;
   let message = "";
   if (preview) message = "Browser preview";
   else if (session.running) message = "Client running";
   else if (session.failed)
     message = `Client exited${session.exit_code !== null ? ` with code ${session.exit_code}` : " unexpectedly"}.`;
   else if (!state.client_available) message = "Client executable not found";
+  else if (session.exit_code === 0) message = "Client exited.";
   $("#launch-status").hidden = !message && !logAvailable;
   $("#session-status").textContent = message;
   document.querySelectorAll(".join-server").forEach((button) => {
@@ -104,11 +107,13 @@ function renderPreferences() {
   const list = $("#server-list");
   list.replaceChildren();
   $("#empty-servers").hidden = preferences.servers.length > 0;
-  $("#add-server").disabled = preferences.servers.length >= 32 || pending;
   preferences.servers.forEach((server, index) => {
     const card = document.createElement("article");
     card.className = "server-card";
     card.innerHTML = `<div class="server-avatar">${icon("server")}</div><div class="server-details"><h2></h2><p></p></div><button class="icon-button edit-server">${icon("edit")}</button><button class="icon-button remove-server">${icon("trash")}</button><button class="primary join-server">${icon("play")}<span>Join</span></button>`;
+    card
+      .querySelector(".join-server")
+      .setAttribute("aria-label", `Join ${server.name}`);
     card.querySelector("h2").textContent = server.name;
     card.querySelector("p").textContent = server.address;
     const edit = card.querySelector(".edit-server");
@@ -169,6 +174,7 @@ async function save(preferences) {
     state.preferences = structuredClone(preferences);
   } else {
     state = await invoke("save_preferences", { preferences });
+    stateVersion += 1;
   }
   renderPreferences();
   if (!state.warning && !preview) notice(null);
@@ -180,6 +186,7 @@ async function launch(target) {
   updateSession();
   try {
     state = await invoke("launch_client", { target });
+    stateVersion += 1;
     notice(null);
   } catch (error) {
     notice(String(error), true);
@@ -235,6 +242,7 @@ $("#stop").addEventListener("click", async () => {
   updateSession();
   try {
     state = await invoke("stop_client");
+    stateVersion += 1;
   } catch (error) {
     notice(errorText(error), true);
   } finally {
@@ -278,7 +286,6 @@ $("#server-form").addEventListener("submit", async (event) => {
   } finally {
     pending = false;
     $("#save-server").disabled = false;
-    $("#add-server").disabled = state.preferences.servers.length >= 32;
     updateSession();
   }
 });
@@ -287,10 +294,18 @@ $("#confirm-delete").addEventListener("click", async () => {
   if (pending || deletingIndex === null) return;
   const preferences = structuredClone(state.preferences);
   preferences.servers.splice(deletingIndex, 1);
+  const selected = $("#destination").value;
   pending = true;
   $("#confirm-delete").disabled = true;
   try {
     await save(preferences);
+    if (selected !== "demo") {
+      const index = Number(selected);
+      $("#destination").value =
+        index === deletingIndex
+          ? "demo"
+          : String(index > deletingIndex ? index - 1 : index);
+    }
     $("#delete-dialog").close();
     notify("Server removed.");
   } catch (error) {
@@ -299,7 +314,6 @@ $("#confirm-delete").addEventListener("click", async () => {
   } finally {
     pending = false;
     $("#confirm-delete").disabled = false;
-    $("#add-server").disabled = state.preferences.servers.length >= 32;
     updateSession();
   }
 });
@@ -333,12 +347,19 @@ $("#settings-form").addEventListener("submit", async (event) => {
 
 async function refresh() {
   if (preview || pending) return;
+  const version = stateVersion;
   try {
     const fresh = await invoke("get_state");
+    if (pending || version !== stateVersion) return;
     state.session = fresh.session;
     state.client_available = fresh.client_available;
+    if (pollFailed) {
+      pollFailed = false;
+      notice(state.warning, Boolean(state.warning));
+    }
     updateSession();
   } catch (error) {
+    pollFailed = true;
     notice(errorText(error), true);
     $("#launch").disabled = true;
   }

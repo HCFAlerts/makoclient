@@ -102,6 +102,12 @@ fn read_client_log(state: State<'_, Mutex<Launcher>>) -> std::result::Result<Str
 
 fn main() -> Result<()> {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .setup(|app| {
             let config_path = app.path().app_config_dir()?.join("preferences.json");
             let log_directory = app.path().app_log_dir()?;
@@ -109,7 +115,11 @@ fn main() -> Result<()> {
             let (preferences, warning) = if config_path.exists() {
                 match preferences::load(&config_path) {
                     Ok(preferences) => (preferences, None),
-                    Err(_) => (Preferences::default(), Some("Saved preferences could not be loaded. Defaults are in use; saving settings will replace the old file.".into())),
+                    Err(_) => {
+                        let kept = std::fs::copy(&config_path, config_path.with_extension("bak")).is_ok();
+                        let detail = if kept { " A copy was kept as preferences.bak." } else { "" };
+                        (Preferences::default(), Some(format!("Saved preferences could not be loaded. Defaults are in use; saving settings will replace the old file.{detail}")))
+                    }
                 }
             } else {
                 (Preferences::default(), None)

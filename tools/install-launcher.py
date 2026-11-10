@@ -52,7 +52,7 @@ def main():
     directory = Path.home() / '.local/lib/mako-client'
     executable = directory / 'mako-launcher'
     command = exec_value(executable)
-    build = ['cargo', 'build', '--workspace']
+    build = ['cargo', 'build', '-p', 'mako-client', '-p', 'mako-launcher']
     if args.release:
         build.append('--release')
     subprocess.run(build, cwd=ROOT, check=True)
@@ -85,9 +85,9 @@ def main():
     if shutil.which('desktop-file-validate'):
         subprocess.run(['desktop-file-validate', str(desktop)], check=True)
     if shutil.which('update-desktop-database'):
-        subprocess.run(['update-desktop-database', str(applications)], check=True)
+        subprocess.run(['update-desktop-database', str(applications)], check=False)
     if shutil.which('gtk-update-icon-cache'):
-        subprocess.run(['gtk-update-icon-cache', '--force', '--ignore-theme-index', str(data / 'icons/hicolor')], check=True)
+        subprocess.run(['gtk-update-icon-cache', '--force', '--ignore-theme-index', str(data / 'icons/hicolor')], check=False)
     print(f'Installed Mako Client: {executable}')
     print(f'Desktop entry: {desktop}')
     print('Open GNOME Activities and search for Mako Client.')

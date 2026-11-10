@@ -366,9 +366,15 @@ def run(args):
                 try:
                     driver.close()
                 finally:
-                    process.terminate()
-                    process.wait(timeout=10)
-                    server.close()
+                    try:
+                        process.terminate()
+                        try:
+                            process.wait(timeout=10)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait()
+                    finally:
+                        server.close()
 
 
 if __name__ == '__main__':
