@@ -52,6 +52,8 @@ pub enum Error {
     InvalidDigStatus(u8),
     #[error("invalid use entity action {0}")]
     InvalidUseAction(i32),
+    #[error("invalid player list action {0}")]
+    InvalidPlayerListAction(i32),
     #[error("login rejected: {0}")]
     LoginDisconnected(String),
     #[error("server requires online mode (encryption)")]

@@ -5,6 +5,7 @@ use mako_physics::{DigStatus, EntityAction, MovePacket, TickOutput};
 use mako_protocol::client::{Connection, ServerEvent, connect_offline};
 use mako_protocol::codec::Position;
 use mako_protocol::play::ClientPacket;
+use mako_protocol::play::players::{ANIMATION_SWING_ARM, ANIMATION_TAKE_DAMAGE, STATUS_HURT};
 use mako_protocol::play::serverbound::{
     Animation, Chat, ConfirmTransaction, DigStatus as DigStatusPacket,
     EntityAction as EntityActionPacket, EntityActionKind, HeldItemChange, Player, PlayerDigging,
@@ -64,6 +65,12 @@ pub enum PlayerUpdate {
     AddMotion([f64; 3]),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntityEvent {
+    Swing,
+    Hurt,
+}
+
 #[derive(Debug, Default)]
 pub struct Changes {
     pub dirty: Vec<SectionPos>,
@@ -75,6 +82,7 @@ pub struct Changes {
     pub held_slot: Option<u8>,
     pub gamemode: Option<u8>,
     pub respawned: bool,
+    pub entity_events: Vec<(i32, EntityEvent)>,
 }
 
 pub struct NetSession {
@@ -242,6 +250,18 @@ impl NetSession {
                 on_ground,
             } => world.entities.teleport(id, pos, yaw, pitch, on_ground),
             ServerEvent::EntityHeadLook { id, head_yaw } => world.entities.head_look(id, head_yaw),
+            ServerEvent::EntityFlags { id, flags } => world.entities.set_flags(id, flags),
+            ServerEvent::EntityAnimation { id, animation } => match animation {
+                ANIMATION_SWING_ARM => changes.entity_events.push((id, EntityEvent::Swing)),
+                ANIMATION_TAKE_DAMAGE => changes.entity_events.push((id, EntityEvent::Hurt)),
+                _ => {}
+            },
+            ServerEvent::EntityStatus { id, status } => {
+                if status == STATUS_HURT {
+                    changes.entity_events.push((id, EntityEvent::Hurt));
+                }
+            }
+            ServerEvent::PlayerList(update) => world.players.apply(update),
             ServerEvent::EntitiesDestroyed(ids) => {
                 for id in ids {
                     world.entities.remove(id);

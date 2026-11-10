@@ -81,8 +81,9 @@ pub fn run(config: &Config) -> Result<()> {
             stats.chunks_loaded, stats.chunks_unloaded, stats.block_changes, stats.teleports
         );
         println!(
-            "entities: {} tracked, {} knockbacks, {} explosions",
+            "entities: {} tracked, {} players listed, {} knockbacks, {} explosions",
             world.entities.len(),
+            world.players.len(),
             stats.knockbacks,
             stats.explosions
         );

@@ -16,6 +16,7 @@ mako-protocol = { path = "crates/mako-protocol" }
 mako-render = { path = "crates/mako-render" }
 mako-world = { path = "crates/mako-world" }
 anyhow = "1"
+base64 = "0.22"
 bytemuck = { version = "1.24", features = ["derive"] }
 divan = "0.1"
 env_logger = "0.11"

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use mako_world::{BlockState, Column, ColumnPos, Entity, EntityKind, FixedPos};
+use mako_world::{BlockState, Column, ColumnPos, Entity, EntityKind, FixedPos, PlayerListUpdate};
 
 use crate::chunk::has_sky_light;
 use crate::codec::write_string;
@@ -16,6 +16,7 @@ use crate::packet::{
     EncryptionRequest, Handshake, LoginDisconnect, LoginStart, LoginSuccess, NextState,
     PROTOCOL_VERSION, Packet, SetCompression as LoginSetCompression, packet_id,
 };
+use crate::play::players::metadata_flags;
 use crate::play::serverbound::{self, ClientSettings, PlayerPositionAndLook};
 use crate::play::{ClientPacket, ClientboundPacket, Pose};
 use crate::status;
@@ -124,6 +125,19 @@ pub enum ServerEvent {
         velocity: [i16; 3],
     },
     EntitiesDestroyed(Vec<i32>),
+    EntityFlags {
+        id: i32,
+        flags: u8,
+    },
+    EntityAnimation {
+        id: i32,
+        animation: u8,
+    },
+    EntityStatus {
+        id: i32,
+        status: i8,
+    },
+    PlayerList(PlayerListUpdate),
     Experience {
         bar: f32,
         level: i32,
@@ -536,10 +550,15 @@ impl ReadLoop {
                     .send(Outgoing::Compression(p.threshold))
                     .map_err(|_| Error::ConnectionClosed)?;
             }
-            ClientboundPacket::SpawnPlayer(p) => self.emit(ServerEvent::EntitySpawned {
-                id: p.entity_id,
-                entity: Entity::new(EntityKind::Player { uuid: p.uuid }, p.pos, p.yaw, p.pitch),
-            })?,
+            ClientboundPacket::SpawnPlayer(p) => {
+                let mut entity =
+                    Entity::new(EntityKind::Player { uuid: p.uuid }, p.pos, p.yaw, p.pitch);
+                entity.flags = metadata_flags(&p.metadata).ok().flatten().unwrap_or(0);
+                self.emit(ServerEvent::EntitySpawned {
+                    id: p.entity_id,
+                    entity,
+                })?;
+            }
             ClientboundPacket::SpawnObject(p) => self.emit(ServerEvent::EntitySpawned {
                 id: p.entity_id,
                 entity: Entity::new(
@@ -556,6 +575,7 @@ impl ReadLoop {
                 let mut entity =
                     Entity::new(EntityKind::Mob { kind: p.kind }, p.pos, p.yaw, p.pitch);
                 entity.head_yaw = p.head_yaw;
+                entity.flags = metadata_flags(&p.metadata).ok().flatten().unwrap_or(0);
                 self.emit(ServerEvent::EntitySpawned {
                     id: p.entity_id,
                     entity,
@@ -612,6 +632,23 @@ impl ReadLoop {
                 level: p.level,
                 total: p.total,
             })?,
+            ClientboundPacket::PlayerListItem(p) => self.emit(ServerEvent::PlayerList(p.update))?,
+            ClientboundPacket::Animation(p) => self.emit(ServerEvent::EntityAnimation {
+                id: p.entity_id,
+                animation: p.animation,
+            })?,
+            ClientboundPacket::EntityStatus(p) => self.emit(ServerEvent::EntityStatus {
+                id: p.entity_id,
+                status: p.status,
+            })?,
+            ClientboundPacket::EntityMetadata(p) => {
+                if let Ok(Some(flags)) = metadata_flags(&p.metadata) {
+                    self.emit(ServerEvent::EntityFlags {
+                        id: p.entity_id,
+                        flags,
+                    })?;
+                }
+            }
             ClientboundPacket::Unknown(_) => {
                 self.shared.skipped.fetch_add(1, Ordering::Relaxed);
             }
@@ -638,6 +675,7 @@ mod tests {
     use super::*;
     use crate::codec::{Position, read_string};
     use crate::play::clientbound as cb;
+    use crate::play::players::{Animation, EntityMetadata, EntityStatus, PlayerListItem};
 
     const WAIT: Duration = Duration::from_secs(5);
 
@@ -762,7 +800,7 @@ mod tests {
                     .unwrap(),
                 );
                 s.codec
-                    .write_frame(&mut s.stream, &[0x0b, 9, 9, 9])
+                    .write_frame(&mut s.stream, &[0x49, 9, 9, 9])
                     .unwrap();
                 s.send(&cb::BlockChange {
                     position: Position {
@@ -994,6 +1032,17 @@ mod tests {
                 level_type: "default".into(),
                 reduced_debug_info: false,
             });
+            s.send(&PlayerListItem {
+                update: PlayerListUpdate::Add(vec![mako_world::PlayerInfo {
+                    uuid: 7,
+                    name: "Other".into(),
+                    properties: Vec::new(),
+                    gamemode: 0,
+                    ping: 20,
+                    display_name: None,
+                    textures: None,
+                }]),
+            });
             s.send(&cb::SpawnPlayer {
                 entity_id: 2,
                 uuid: 7,
@@ -1001,7 +1050,23 @@ mod tests {
                 yaw: 64,
                 pitch: 0,
                 current_item: 0,
-                metadata: vec![0x7f],
+                metadata: vec![0x00, 0x02, 0x7f],
+            });
+            s.send(&EntityMetadata {
+                entity_id: 2,
+                metadata: vec![0x00, 0x00, 0x7f],
+            });
+            s.send(&EntityMetadata {
+                entity_id: 2,
+                metadata: vec![0xaa, 0x7f],
+            });
+            s.send(&Animation {
+                entity_id: 2,
+                animation: 0,
+            });
+            s.send(&EntityStatus {
+                entity_id: 2,
+                status: 2,
             });
             s.send(&cb::EntityLookAndRelativeMove {
                 entity_id: 2,
@@ -1031,11 +1096,31 @@ mod tests {
 
         let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
         assert!(matches!(expect_event(&conn), ServerEvent::Joined { .. }));
+        let ServerEvent::PlayerList(PlayerListUpdate::Add(players)) = expect_event(&conn) else {
+            panic!("expected PlayerList");
+        };
+        assert_eq!((players[0].uuid, players[0].name.as_str()), (7, "Other"));
         let ServerEvent::EntitySpawned { id: 2, entity } = expect_event(&conn) else {
             panic!("expected EntitySpawned");
         };
         assert_eq!(entity.kind, EntityKind::Player { uuid: 7 });
         assert_eq!((entity.pos, entity.yaw), (pos, 64));
+        assert!(entity.is_sneaking());
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::EntityFlags { id: 2, flags: 0 }
+        ));
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::EntityAnimation {
+                id: 2,
+                animation: 0
+            }
+        ));
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::EntityStatus { id: 2, status: 2 }
+        ));
         assert!(matches!(
             expect_event(&conn),
             ServerEvent::EntityMoved {

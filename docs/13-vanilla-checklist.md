@@ -65,11 +65,11 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Player model with skin (classic and slim), cape layer | ⬜ | visual | |
 | Skins download (session server) and cache | ⬜ | | |
 | Name tags, sneaking name tags, scoreboard team colours | ⬜ | visual | |
-| Player list (tab), player list packet | ⬜ | visual | |
+| Player list packet (add, remove, gamemode, ping, display name, textures property parsed), tab list rendering | 🟡 | server | |
 | Held item and armour rendering | ⬜ | visual | |
 | Mob models (all 1.8.9 mobs) | ⬜ | visual | |
 | Item entities, XP orbs, falling blocks, TNT, paintings, item frames | ⬜ | visual | |
-| Entity metadata (sneaking, burning, invisible, health) | 🟡 | server | |
+| Entity metadata (sneaking flag decoded for all entities; burning, invisible, health) | 🟡 | server | |
 | Arm swing and hurt animations | ⬜ | visual | |
 
 ## 5. Inventory and items

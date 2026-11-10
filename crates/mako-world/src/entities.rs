@@ -1,6 +1,7 @@
 use rustc_hash::FxHashMap;
 
 pub const MAX_ENTITIES: usize = 1 << 16;
+pub const FLAG_SNEAKING: u8 = 0x02;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntityKind {
@@ -34,6 +35,7 @@ pub struct Entity {
     pub pitch: i8,
     pub head_yaw: i8,
     pub on_ground: bool,
+    pub flags: u8,
 }
 
 impl Entity {
@@ -45,6 +47,7 @@ impl Entity {
             pitch,
             head_yaw: yaw,
             on_ground: false,
+            flags: 0,
         }
     }
 
@@ -58,6 +61,10 @@ impl Entity {
 
     pub fn head_yaw_degrees(&self) -> f32 {
         angle_degrees(self.head_yaw)
+    }
+
+    pub fn is_sneaking(&self) -> bool {
+        self.flags & FLAG_SNEAKING != 0
     }
 }
 
@@ -134,6 +141,12 @@ impl Entities {
             e.head_yaw = head_yaw;
         }
     }
+
+    pub fn set_flags(&mut self, id: i32, flags: u8) {
+        if let Some(e) = self.by_id.get_mut(&id) {
+            e.flags = flags;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -186,6 +199,11 @@ mod tests {
             (e.yaw, e.pitch, e.head_yaw, e.on_ground),
             (-64, 10, 5, false)
         );
+
+        entities.set_flags(7, FLAG_SNEAKING);
+        assert!(entities.get(7).unwrap().is_sneaking());
+        entities.set_flags(7, 0);
+        assert!(!entities.get(7).unwrap().is_sneaking());
 
         entities.teleport(7, FixedPos { x: 1, y: 2, z: 3 }, 0, 0, true);
         assert_eq!(entities.get(7).unwrap().pos, FixedPos { x: 1, y: 2, z: 3 });

@@ -1,4 +1,5 @@
 pub mod clientbound;
+pub mod players;
 pub mod serverbound;
 
 use crate::error::Result;
@@ -36,6 +37,10 @@ pub enum ClientboundPacket {
     EntityHeadLook(clientbound::EntityHeadLook),
     Explosion(clientbound::Explosion),
     SetExperience(clientbound::SetExperience),
+    PlayerListItem(players::PlayerListItem),
+    Animation(players::Animation),
+    EntityStatus(players::EntityStatus),
+    EntityMetadata(players::EntityMetadata),
     Unknown(i32),
 }
 
@@ -84,6 +89,16 @@ impl ClientboundPacket {
             c::EntityHeadLook::ID => Self::EntityHeadLook(c::EntityHeadLook::decode(payload)?),
             c::Explosion::ID => Self::Explosion(c::Explosion::decode(payload)?),
             c::SetExperience::ID => Self::SetExperience(c::SetExperience::decode(payload)?),
+            players::PlayerListItem::ID => {
+                Self::PlayerListItem(players::PlayerListItem::decode(payload)?)
+            }
+            players::Animation::ID => Self::Animation(players::Animation::decode(payload)?),
+            players::EntityStatus::ID => {
+                Self::EntityStatus(players::EntityStatus::decode(payload)?)
+            }
+            players::EntityMetadata::ID => {
+                Self::EntityMetadata(players::EntityMetadata::decode(payload)?)
+            }
             other => Self::Unknown(other),
         })
     }

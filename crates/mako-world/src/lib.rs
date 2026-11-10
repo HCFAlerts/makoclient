@@ -2,9 +2,13 @@ use rustc_hash::FxHashMap;
 
 pub mod blocks;
 pub mod entities;
+pub mod players;
 pub mod sizes;
 
 pub use entities::{Entities, Entity, EntityKind, FixedPos};
+pub use players::{
+    PlayerInfo, PlayerList, PlayerListUpdate, ProfileProperty, SkinModel, SkinTextures,
+};
 pub use sizes::{EntitySize, mob_size, object_size};
 
 pub const SECTION_SIZE: usize = 16;
@@ -113,6 +117,7 @@ impl Column {
 pub struct World {
     columns: FxHashMap<ColumnPos, Column>,
     pub entities: Entities,
+    pub players: PlayerList,
 }
 
 impl World {
