@@ -21,6 +21,12 @@ Feed the same input to real Java and to our client. Compare the result. The best
 - The oracle contains only math expressions and uses the JDK directly. It does not load Minecraft and does not validate player movement or packet timing.
 - Regression found: floor conversion below `i32::MIN` must wrap the final subtraction like Java rather than panic in debug builds.
 
+**What "1:1" means:**
+- Bit for bit: movement, collisions, combat timing, knockback, packets (order, contents, timing per tick). This is what anticheats check, and the harnesses prove it.
+- Same results, our own way: random numbers (same algorithm as `java.util.Random`), hit detection, inventory rules.
+- Not 1:1 on purpose: rendering and frame timing. They must look right, not be pixel-identical; this is where we are faster.
+- Approach (like Horizon): the real game is the oracle and the checklist. A Java oracle mod runs the real game, a Rust probe runs ours, a script compares. A behaviour ledger lists every needed behaviour as missing, done or proven. Rust code is never written from decompiled method bodies.
+
 **1. Physics tests (movement traces):**
 - A small Java program loads the 1.8.9 jar from the developer's own install (local only, never in the repo).
 - It calls the player movement function with a given input (keys, rotation, nearby blocks).

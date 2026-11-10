@@ -87,6 +87,25 @@ Every version implements the same trait:
 
 The core does not know which version runs. A new version is a new adapter.
 
+## Patch layer
+
+Two layers, never mixed:
+
+1. **Vanilla core:** behaves exactly like the Java version. Proven by differential tests. No improvements here.
+2. **Patches:** our fixes and improvements on top, each one a separate, named switch.
+
+| Kind | Examples | Default | Server can disable |
+| --- | --- | --- | --- |
+| Performance | faster meshing, fewer allocations, multithreading | always on | no (invisible to the server) |
+| Visual / client-only | HUD, zoom, better animations | on | yes |
+| Input feel | raw mouse input, lower input lag | on | yes |
+| Gameplay-visible (changes packets or timing) | none yet | off | yes, and only when the server allows it |
+
+Rules:
+- A patch must never change what the server sees unless the server allows it (server API). Otherwise it is a ban risk.
+- Every patch has a test that the vanilla core still matches Java with the patch switched off.
+- In code: the core is the version ruleset (`V189`); a patch wraps or extends it and never edits the core's numbers.
+
 ## Assets
 
 - Loaded from the player's install. **Never distributed.**

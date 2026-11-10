@@ -38,6 +38,8 @@ Add every new decision here, with the date.
 | 2026-11-09 | Physics crate is version-aware (rulesets); 1.8.9 first, 1.21.11 next | Avoid a rewrite for the second version |
 | 2026-11-09 | Start `mako-difftest` with a standalone Java 17+ math oracle in Linux and Windows CI | Catch numerical mismatches before adding full vanilla movement traces |
 | 2026-11-09 | BETA cape concept (`brand/concepts/beta-cape-concept.webp`) | Free for all beta testers, never sold |
+| 2026-11-10 | Match vanilla 1:1 like Horizon: Java oracle mod in the real game + Rust probe + behaviour ledger; never write Rust from decompiled method bodies | Provable parity without Mojang code in the product |
+| 2026-11-10 | Two layers: vanilla core (proven 1:1) + named patch switches on top; gameplay-visible patches only when the server allows | Improve on vanilla without ban risk |
 
 ## Proposals (not decided yet)
 
