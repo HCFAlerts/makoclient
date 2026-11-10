@@ -89,6 +89,18 @@ pub enum MovePacket {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SentState {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub ticks_since_position: i32,
+    pub sprinting: bool,
+    pub sneaking: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TickOutput {
     pub sprint_action: Option<EntityAction>,
     pub sneak_action: Option<EntityAction>,
@@ -294,6 +306,17 @@ impl<R: Ruleset> Player<R> {
         self.prev_z = z;
         self.yaw = yaw;
         self.pitch = pitch;
+    }
+
+    pub fn set_sent_state(&mut self, sent: SentState) {
+        self.last_x = sent.x;
+        self.last_y = sent.y;
+        self.last_z = sent.z;
+        self.last_yaw = sent.yaw;
+        self.last_pitch = sent.pitch;
+        self.position_update_ticks = sent.ticks_since_position;
+        self.server_sprint = sent.sprinting;
+        self.server_sneak = sent.sneaking;
     }
 
     pub fn set_flying(&mut self, flying: bool) {

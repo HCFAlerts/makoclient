@@ -13,6 +13,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import eu.makoclient.oracle.mixin.ClientPlayerEntityAccessor;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.client.MinecraftClient;
@@ -22,6 +23,9 @@ import net.minecraft.entity.effect.StatusEffect;
 import net.minecraft.entity.effect.StatusEffectInstance;
 import net.minecraft.entity.player.ClientPlayerEntity;
 import net.minecraft.entity.player.ServerPlayerEntity;
+import net.minecraft.network.Packet;
+import net.minecraft.network.packet.c2s.play.ClientCommandC2SPacket;
+import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket;
 import net.minecraft.server.integrated.IntegratedServer;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.math.BlockPos;
@@ -52,6 +56,8 @@ public final class Oracle {
 	private Input current;
 	private float yaw;
 	private float pitch;
+	private List<Map<String, Object>> packets = new ArrayList<>();
+	private boolean capturing;
 
 	public static Oracle get() {
 		return INSTANCE;
@@ -95,6 +101,8 @@ public final class Oracle {
 				break;
 			case RUN:
 				applyInput(mc, scenario.inputAt(tick));
+				packets = new ArrayList<>();
+				capturing = true;
 				break;
 			default:
 				releaseKeys(mc);
@@ -121,7 +129,19 @@ public final class Oracle {
 			case SETTLE:
 				if (++settled >= scenario.settle) {
 					trace = new ArrayList<>();
-					trace.add(snapshot(mc.player, -1));
+					Map<String, Object> initial = snapshot(mc.player, -1);
+					ClientPlayerEntityAccessor sent = (ClientPlayerEntityAccessor) mc.player;
+					Map<String, Object> last = new LinkedHashMap<>();
+					last.put("x", bits(sent.makoLastX()));
+					last.put("y", bits(sent.makoLastY()));
+					last.put("z", bits(sent.makoLastZ()));
+					last.put("yaw", Integer.toHexString(Float.floatToRawIntBits(sent.makoLastYaw())));
+					last.put("pitch", Integer.toHexString(Float.floatToRawIntBits(sent.makoLastPitch())));
+					last.put("ticks_since_position", sent.makoTicksSincePosition());
+					last.put("sprinting", sent.makoLastSprinting());
+					last.put("sneaking", sent.makoLastSneaking());
+					initial.put("last_sent", last);
+					trace.add(initial);
 					tick = 0;
 					phase = Phase.RUN;
 				}
@@ -131,7 +151,10 @@ public final class Oracle {
 					fail(mc, "player died");
 					break;
 				}
-				trace.add(snapshot(mc.player, tick));
+				capturing = false;
+				Map<String, Object> state = snapshot(mc.player, tick);
+				state.put("packets", packets);
+				trace.add(state);
 				tick++;
 				if (tick >= scenario.totalTicks()) {
 					releaseKeys(mc);
@@ -273,6 +296,35 @@ public final class Oracle {
 			KeyBinding.releaseAllKeys();
 			current = null;
 		}
+	}
+
+	public void sent(Packet<?> packet) {
+		if (!capturing) {
+			return;
+		}
+		Map<String, Object> p = new LinkedHashMap<>();
+		if (packet instanceof PlayerMoveC2SPacket) {
+			PlayerMoveC2SPacket move = (PlayerMoveC2SPacket) packet;
+			boolean position = move.isPositionChanged();
+			boolean look = move.isLookChanged();
+			p.put("type", position && look ? "position_look" : position ? "position" : look ? "look" : "ground");
+			if (position) {
+				p.put("x", bits(move.getX()));
+				p.put("y", bits(move.getY()));
+				p.put("z", bits(move.getZ()));
+			}
+			if (look) {
+				p.put("yaw", Integer.toHexString(Float.floatToRawIntBits(move.getYaw())));
+				p.put("pitch", Integer.toHexString(Float.floatToRawIntBits(move.getPitch())));
+			}
+			p.put("on_ground", move.isOnGround());
+		} else if (packet instanceof ClientCommandC2SPacket) {
+			p.put("type", "action");
+			p.put("action", ((ClientCommandC2SPacket) packet).getMode().name());
+		} else {
+			return;
+		}
+		packets.add(p);
 	}
 
 	private static Map<String, Object> snapshot(ClientPlayerEntity p, int tick) {

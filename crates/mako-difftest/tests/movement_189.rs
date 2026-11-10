@@ -2,7 +2,7 @@ use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use mako_physics::{Input, Player};
+use mako_physics::{EntityAction, Input, MovePacket, Player, SentState, TickOutput};
 use mako_world::{BlockState, Column, ColumnPos, World};
 use serde_json::Value;
 
@@ -157,6 +157,86 @@ fn mismatches(player: &Player, expected: &Value, tick: i64) -> Result<Vec<String
     Ok(out)
 }
 
+fn rust_packets(out: &TickOutput) -> Vec<String> {
+    let mut list = Vec::new();
+    for action in [out.sprint_action, out.sneak_action].into_iter().flatten() {
+        let name = match action {
+            EntityAction::StartSprinting => "START_SPRINTING",
+            EntityAction::StopSprinting => "STOP_SPRINTING",
+            EntityAction::StartSneaking => "START_SNEAKING",
+            EntityAction::StopSneaking => "STOP_SNEAKING",
+        };
+        list.push(format!("action {name}"));
+    }
+    let pos = |x: f64, y: f64, z: f64| {
+        format!(
+            " x={:x} y={:x} z={:x}",
+            x.to_bits(),
+            y.to_bits(),
+            z.to_bits()
+        )
+    };
+    let look =
+        |yaw: f32, pitch: f32| format!(" yaw={:x} pitch={:x}", yaw.to_bits(), pitch.to_bits());
+    list.push(match out.packet {
+        MovePacket::Ground { on_ground } => format!("ground on_ground={on_ground}"),
+        MovePacket::Position { x, y, z, on_ground } => {
+            format!("position{} on_ground={on_ground}", pos(x, y, z))
+        }
+        MovePacket::Look {
+            yaw,
+            pitch,
+            on_ground,
+        } => format!("look{} on_ground={on_ground}", look(yaw, pitch)),
+        MovePacket::PositionLook {
+            x,
+            y,
+            z,
+            yaw,
+            pitch,
+            on_ground,
+        } => format!(
+            "position_look{}{} on_ground={on_ground}",
+            pos(x, y, z),
+            look(yaw, pitch)
+        ),
+    });
+    list
+}
+
+fn java_packets(expected: &Value) -> Result<Vec<String>> {
+    let Some(packets) = expected.get("packets") else {
+        return Err("trace has no packets; record it again with tools/oracle-189".into());
+    };
+    let mut list = Vec::new();
+    for p in packets.as_array().ok_or("packets")? {
+        let kind = p["type"].as_str().ok_or("packet type")?;
+        if kind == "action" {
+            list.push(format!("action {}", p["action"].as_str().ok_or("action")?));
+            continue;
+        }
+        let mut s = kind.to_string();
+        if kind.starts_with("position") {
+            s += &format!(
+                " x={:x} y={:x} z={:x}",
+                hex64(&p["x"])?,
+                hex64(&p["y"])?,
+                hex64(&p["z"])?
+            );
+        }
+        if kind.ends_with("look") {
+            s += &format!(
+                " yaw={:x} pitch={:x}",
+                hex32(&p["yaw"])?,
+                hex32(&p["pitch"])?
+            );
+        }
+        s += &format!(" on_ground={}", flag(&p["on_ground"])?);
+        list.push(s);
+    }
+    Ok(list)
+}
+
 fn replay(scenario_path: &Path) -> Result<Vec<String>> {
     let scenario: Value = serde_json::from_str(&fs::read_to_string(scenario_path)?)?;
     let name = scenario["name"].as_str().ok_or("name")?;
@@ -181,6 +261,20 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
     player.motion_y = f64::from_bits(hex64(&initial["motion_y"])?);
     player.motion_z = f64::from_bits(hex64(&initial["motion_z"])?);
     player.on_ground = flag(&initial["on_ground"])?;
+    let last = &initial["last_sent"];
+    if last.is_null() {
+        return Err(format!("{name}: trace has no last_sent state; record it again").into());
+    }
+    player.set_sent_state(SentState {
+        x: f64::from_bits(hex64(&last["x"])?),
+        y: f64::from_bits(hex64(&last["y"])?),
+        z: f64::from_bits(hex64(&last["z"])?),
+        yaw: f32::from_bits(hex32(&last["yaw"])?),
+        pitch: f32::from_bits(hex32(&last["pitch"])?),
+        ticks_since_position: int(&last["ticks_since_position"])?,
+        sprinting: flag(&last["sprinting"])?,
+        sneaking: flag(&last["sneaking"])?,
+    });
 
     let mut inputs = Vec::new();
     for step in steps(&scenario)? {
@@ -210,9 +304,14 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
         if let Some(pitch) = pitch {
             player.pitch = pitch;
         }
-        player.tick(&world, &input);
+        let output = player.tick(&world, &input);
         let tick = expected["tick"].as_i64().ok_or("tick")?;
-        let diff = mismatches(&player, expected, tick)?;
+        let mut diff = mismatches(&player, expected, tick)?;
+        let ours = rust_packets(&output);
+        let java = java_packets(expected)?;
+        if ours != java {
+            diff.push(format!("tick {tick}: packets {ours:?}, java {java:?}"));
+        }
         if !diff.is_empty() {
             return Ok(diff.into_iter().map(|d| format!("{name}: {d}")).collect());
         }
