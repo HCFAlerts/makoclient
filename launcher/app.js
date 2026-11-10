@@ -3,6 +3,7 @@ import { decorate, icon } from "./icons.js";
 const $ = (selector) => document.querySelector(selector);
 const invoke = window.__TAURI__?.core?.invoke;
 const preview = !invoke;
+const appWindow = window.__TAURI__?.window?.getCurrentWindow?.();
 let state;
 let pending = false;
 let editingIndex = null;
@@ -49,7 +50,7 @@ function page(name) {
   });
   document.body.dataset.page = name;
   if (name === "settings") fillSettings();
-  window.scrollTo(0, 0);
+  $("main").scrollTo(0, 0);
 }
 
 function fillSettings() {
@@ -228,12 +229,18 @@ $("#refresh-log").addEventListener("click", readLog);
 document.querySelectorAll("[data-page]").forEach((button) => {
   button.addEventListener("click", () => page(button.dataset.page));
 });
-document.querySelectorAll(".brand, .sidebar-brand").forEach((link) => {
-  link.addEventListener("click", (event) => {
-    event.preventDefault();
-    page("play");
-  });
+$(".brand").addEventListener("click", (event) => {
+  event.preventDefault();
+  page("play");
 });
+if (appWindow) {
+  $("#window-controls").hidden = false;
+  $("#window-minimize").addEventListener("click", () => appWindow.minimize());
+  $("#window-maximize").addEventListener("click", () =>
+    appWindow.toggleMaximize(),
+  );
+  $("#window-close").addEventListener("click", () => appWindow.close());
+}
 $("#launch").addEventListener("click", () => {
   const value = $("#destination").value;
   launch(

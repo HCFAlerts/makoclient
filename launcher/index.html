@@ -23,10 +23,12 @@
     <script type="module" src="app.js"></script>
   </head>
   <body>
-    <aside class="sidebar" aria-label="Launcher sidebar">
-      <a class="sidebar-brand" href="#play" aria-label="Mako Client home"
-        ><img src="assets/mark.svg" alt="Mako"
-      /></a>
+    <header class="topbar" data-tauri-drag-region>
+      <a class="brand" href="#play" aria-label="Mako Client home"
+        ><img src="assets/mark.svg" alt="" /><span
+          >Mako <span>Client</span></span
+        ></a
+      >
       <nav aria-label="Main navigation">
         <button class="nav-item active" data-page="play" aria-current="page">
           <span data-icon="play"></span><span>Play</span>
@@ -34,50 +36,81 @@
         <button class="nav-item" data-page="servers">
           <span data-icon="server"></span><span>Servers</span>
         </button>
-        <button
-          class="nav-item settings-nav"
-          data-page="settings"
-          aria-label="Settings"
-          title="Settings"
-        >
+        <button class="nav-item settings-nav" data-page="settings">
           <span data-icon="settings"></span><span>Settings</span>
         </button>
       </nav>
-    </aside>
-    <header class="topbar">
-      <a class="brand" href="#play" aria-label="Mako Client home"
-        >mako <span>client</span></a
-      >
-      <button class="profile" data-page="settings" aria-label="Player settings">
-        <span data-icon="user"></span><span id="profile-name">MakoDev</span>
-        <span data-icon="chevron"></span>
-      </button>
+      <div class="topbar-end" data-tauri-drag-region>
+        <button
+          class="profile"
+          data-page="settings"
+          aria-label="Player settings"
+        >
+          <span class="profile-icon" data-icon="user"></span>
+          <span class="profile-text"
+            ><small>Playing as</small
+            ><strong id="profile-name">MakoDev</strong></span
+          >
+        </button>
+        <div class="window-controls" id="window-controls" hidden>
+          <button
+            class="window-button"
+            id="window-minimize"
+            aria-label="Minimize"
+            title="Minimize"
+          >
+            <span data-icon="minimize"></span>
+          </button>
+          <button
+            class="window-button"
+            id="window-maximize"
+            aria-label="Maximize"
+            title="Maximize"
+          >
+            <span data-icon="maximize"></span>
+          </button>
+          <button
+            class="window-button close"
+            id="window-close"
+            aria-label="Close"
+            title="Close"
+          >
+            <span data-icon="close"></span>
+          </button>
+        </div>
+      </div>
     </header>
 
     <main>
       <div id="notice" class="notice" role="status" hidden></div>
       <section id="page-play" class="page" aria-label="Play">
         <div class="hero">
-          <p class="hero-label">Version</p>
-          <h1>Minecraft 1.8.9</h1>
-          <div class="launch-row">
-            <button id="launch" class="primary launch-button" disabled>
-              <span class="launch-symbol" data-icon="play"></span
-              ><span id="launch-label">Launch</span>
-            </button>
-            <label class="select-wrap destination-field">
-              <span class="field-label">Destination</span>
-              <select id="destination" aria-label="Launch destination">
-                <option value="demo">Main menu</option>
-              </select>
-              <span data-icon="chevron"></span>
-            </label>
+          <div class="hero-content">
+            <p class="hero-label">Version</p>
+            <h1>Minecraft 1.8.9</h1>
+            <div class="launch-row">
+              <button id="launch" class="primary launch-button" disabled>
+                <span class="launch-symbol" data-icon="play"></span
+                ><span id="launch-label">Launch</span>
+              </button>
+              <label class="select-wrap destination-field">
+                <span class="field-label">Destination</span>
+                <select id="destination" aria-label="Launch destination">
+                  <option value="demo">Main menu</option>
+                </select>
+                <span data-icon="chevron"></span>
+              </label>
+            </div>
           </div>
           <div class="launch-status" id="launch-status" hidden>
             <span id="session-dot" class="status-dot"></span
             ><span id="session-status" aria-live="polite"></span>
-            <button id="stop" class="chip-button danger" hidden>Stop</button>
-            <button id="view-log" class="chip-button" hidden>Client log</button>
+            <span class="status-actions">
+              <button id="stop" class="chip-button danger" hidden>Stop</button>
+              <button id="view-log" class="chip-button" hidden>
+                Client log
+              </button>
+            </span>
           </div>
         </div>
         <div class="play-dock">
@@ -132,42 +165,67 @@
         aria-labelledby="settings-heading"
         hidden
       >
-        <h1 id="settings-heading">Settings</h1>
-        <form id="settings-form">
-          <section class="settings-section">
-            <h2>Player</h2>
-            <div class="setting-row">
-              <label for="player-name"
-                >Name<small>3–16 letters, numbers or underscores</small></label
-              ><input
-                id="player-name"
-                name="player-name"
-                minlength="3"
-                maxlength="16"
-                pattern="[A-Za-z0-9_]{3,16}"
-                autocomplete="off"
-                spellcheck="false"
-                title="3–16 letters, numbers or underscores"
-                required
-              />
+        <div class="page-heading">
+          <h1 id="settings-heading">Settings</h1>
+        </div>
+        <div class="settings-layout">
+          <form id="settings-form">
+            <section class="panel settings-section">
+              <h2>Player</h2>
+              <div class="setting-row">
+                <label for="player-name"
+                  >Name<small
+                    >3–16 letters, numbers or underscores</small
+                  ></label
+                ><input
+                  id="player-name"
+                  name="player-name"
+                  minlength="3"
+                  maxlength="16"
+                  pattern="[A-Za-z0-9_]{3,16}"
+                  autocomplete="off"
+                  spellcheck="false"
+                  title="3–16 letters, numbers or underscores"
+                  required
+                />
+              </div>
+            </section>
+            <section class="panel settings-section">
+              <h2>Display</h2>
+              <label class="setting-row" for="vsync"
+                ><span>Vertical sync</span><input type="checkbox" id="vsync"
+              /></label>
+              <label class="setting-row" for="checker"
+                ><span>Checker textures</span
+                ><input type="checkbox" id="checker"
+              /></label>
+            </section>
+            <div class="settings-actions">
+              <p id="settings-feedback" role="status"></p>
+              <button class="primary" id="save-settings" type="submit">
+                Save changes
+              </button>
             </div>
-          </section>
-          <section class="settings-section">
-            <h2>Display</h2>
-            <label class="setting-row" for="vsync"
-              ><span>Vertical sync</span><input type="checkbox" id="vsync"
-            /></label>
-            <label class="setting-row" for="checker"
-              ><span>Checker textures</span><input type="checkbox" id="checker"
-            /></label>
-          </section>
-          <div class="settings-actions">
-            <p id="settings-feedback" role="status"></p>
-            <button class="primary" id="save-settings" type="submit">
-              Save changes
-            </button>
-          </div>
-        </form>
+          </form>
+          <aside class="panel about-card" aria-labelledby="about-heading">
+            <img src="assets/mark.svg" alt="" />
+            <h2 id="about-heading">Mako Client</h2>
+            <dl>
+              <div>
+                <dt>Launcher</dt>
+                <dd>0.1.0</dd>
+              </div>
+              <div>
+                <dt>Minecraft</dt>
+                <dd>1.8.9</dd>
+              </div>
+              <div>
+                <dt>Servers</dt>
+                <dd>Offline mode</dd>
+              </div>
+            </dl>
+          </aside>
+        </div>
       </section>
     </main>
     <footer>

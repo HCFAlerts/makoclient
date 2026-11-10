@@ -36,13 +36,13 @@ In game, panels sit on a blurred, dimmed world.
 
 ### Launcher (Tauri)
 
-- Persistent left icon rail: **Play · Servers · Settings**, with the Mako mark at the top. Compact header with the product name, actual player name and a plain user outline; no fabricated avatar.
-- A dimmed, blurred version of our ocean scene fills the window behind crisp dark panels. Mako blue is the action and selection colour.
-- Play: underlined “Minecraft 1.8.9” and destination controls, a split “Launch” button, actual saved-server shortcuts and an original-art changelog panel. No idle status slogans, development badges, version pills or welcome copy.
-- Servers: working add/edit/remove and join actions. Settings: centered flat groups, bold headings, underlined player-name input and square display checkboxes. Keep copy to labels, real feedback and necessary errors.
+- Frameless window with our own top bar: Mako mark and name on the left, the tabs **Play · Servers · Settings** in the centre, the actual player name with a plain user outline (no fabricated avatar) and minimize, maximize and close buttons on the right. The bar is the drag region.
+- Solid near-black window with flat dark panels. Mako blue is the action and selection colour.
+- Play: a banner card with our pixel-art ocean shown unscaled. “Minecraft 1.8.9”, the large “Launch” button and the destination picker sit at its top-left, in the upper third of the window. A strip on the banner's bottom edge shows running and error states with stop and log controls. Below: actual saved-server shortcuts and a short changelog panel. No idle status slogans, development badges or welcome copy.
+- Servers: a card grid with working add/edit/remove actions and a full-width “Join” button per card. Settings: panel sections with rows, a filled player-name input, switches, and a side card with the launcher and game versions. Keep copy to labels, real feedback and necessary errors.
 - Future mods and cosmetics screens appear when those features are implemented.
 
-The [dated Feather reference study](feather-ui-reference.md) records the original launcher and mod-menu references, the visual patterns we use, and the boundary between launcher UI and the future native in-game UI.
+The [Feather reference study](feather-ui-reference.md) records the launcher and mod-menu references (2023 to the 2025 launcher and its successor Dawn), the visual patterns we use, and the boundary between launcher UI and the future native in-game UI.
 
 ### Title screen (in game)
 

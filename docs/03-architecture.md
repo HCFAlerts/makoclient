@@ -58,7 +58,7 @@ One Cargo workspace. One job per crate.
 
 The launcher starts the sibling `mako-client` executable directly, with validated arguments for demo mode or a saved offline-mode 1.8.9 server. A Rust-owned child-process handle prevents duplicate launches within the launcher, tracks exit status and supports stopping a session. Closing the launcher leaves the client running.
 
-Preferences are validated and atomically replaced in the per-user application config directory. Only the main local window has permission to read launcher state, save preferences, launch/stop the client and read a bounded tail of the client log. There is no general shell, filesystem or remote command access.
+Preferences are validated and atomically replaced in the per-user application config directory. Only the main local window has permission to read launcher state, save preferences, launch/stop the client and read a bounded tail of the client log. The window is frameless with our own title bar, so it may also drag, minimize, maximize and close itself. There is no general shell, filesystem or remote command access.
 
 Microsoft sign-in, downloads, signed updates, mods and cosmetics are later milestones. See [launcher instructions](../launcher/README.md) and [implementation plan](launcher.md).
 
