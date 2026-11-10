@@ -61,6 +61,16 @@ Feed the same input to real Java and to our client. Compare the result. The best
 - Bots play scenarios (PvP, bridging, combos) and we read the flags.
 - Internal testing only. We distribute none of it, so the plugins' GPL licenses do not matter.
 
+**Anticheat test server (works today):**
+- Files: `tools/grim-server`, `tools/grim-report`, `tools/anticheat-test` (`.ps1` on Windows, `.sh` on Linux; the Linux scripts need `curl`, `jq` and `java`).
+- Downloads into `.local/grim-server/` (git-ignored): newest stable Paper that the newest GrimAC release supports, GrimAC, ViaVersion, ViaBackwards, ViaRewind. Only from the PaperMC and Modrinth APIs; SHA-256 (Paper) and SHA-512 (plugins) are checked. The pinned versions are in `.local/grim-server/versions.json`; add `-Update` (`--update`) to re-resolve.
+- Offline mode, port 25571, peaceful, view distance 6. The flat world is 131 layers high, so the floor is at y=67. A 1.8.9 client cannot see below y=0, and the default 26.x flat world is at y=-60.
+- Grim is set to log every flag and never kick or ban: all alert thresholds are 1, verbose output is on, Simulation setbacks are off, the packet-spam kick is off. The scripts patch these keys every start.
+- Start (hidden, low priority): `tools/grim-server.ps1 -AcceptEula -Background` or `MAKO_ACCEPT_EULA=1 tools/grim-server.sh --background`. Stop: `-Stop` / `--stop`. Log: `.local/grim-server/logs/latest.log`.
+- Run all bot scenarios: `tools/anticheat-test.ps1` or `tools/anticheat-test.sh`. It starts the server if needed, runs each `--bot` scenario, prints a table, and stops the server it started (`-KeepRunning` / `--keep-running` keeps it). Per-scenario client logs and reports go to `.local/grim-server/runs/`. Exit code: 0 clean, 1 flagged, 2 client error.
+- Read a log yourself: `tools/grim-report.ps1 [-LogFile f] [-FromLine n] [-Since HH:mm:ss] [-Player Bot]`. It prints flags per check, the max and average Simulation offset (blocks between Grim's predicted and the real movement) and the first 10 flag lines. Exit code 0 means no flags, 1 means flags.
+- How to read it: `Simulation` means our movement differs from what vanilla physics allows. Offsets above 0.001 are flagged by Grim; our goal is zero flags in every scenario. `GroundSpoof` means our `on_ground` flag is wrong. Any flag in a scenario is a bug in our client or in the test setup until proven otherwise.
+
 **4. Real servers:**
 - Only after steps 1–3.
 - Alt accounts. Hundreds of hours, not a few games.

@@ -15,6 +15,7 @@ pub enum ClientboundPacket {
     Respawn(clientbound::Respawn),
     PlayerPositionAndLook(clientbound::PlayerPositionAndLook),
     HeldItemChange(clientbound::HeldItemChange),
+    ConfirmTransaction(clientbound::ConfirmTransaction),
     ChunkData(clientbound::ChunkData),
     MultiBlockChange(clientbound::MultiBlockChange),
     BlockChange(clientbound::BlockChange),
@@ -54,6 +55,9 @@ impl ClientboundPacket {
                 Self::PlayerPositionAndLook(c::PlayerPositionAndLook::decode(payload)?)
             }
             c::HeldItemChange::ID => Self::HeldItemChange(c::HeldItemChange::decode(payload)?),
+            c::ConfirmTransaction::ID => {
+                Self::ConfirmTransaction(c::ConfirmTransaction::decode(payload)?)
+            }
             c::ChunkData::ID => Self::ChunkData(c::ChunkData::decode(payload)?),
             c::MultiBlockChange::ID => {
                 Self::MultiBlockChange(c::MultiBlockChange::decode(payload)?)
@@ -98,6 +102,7 @@ pub enum ClientPacket {
     HeldItemChange(serverbound::HeldItemChange),
     Animation(serverbound::Animation),
     EntityAction(serverbound::EntityAction),
+    ConfirmTransaction(serverbound::ConfirmTransaction),
     ClientSettings(serverbound::ClientSettings),
     ClientStatus(serverbound::ClientStatus),
     PluginMessage(serverbound::PluginMessage),
@@ -117,6 +122,7 @@ impl ClientPacket {
             Self::HeldItemChange(p) => p.encode(),
             Self::Animation(p) => p.encode(),
             Self::EntityAction(p) => p.encode(),
+            Self::ConfirmTransaction(p) => p.encode(),
             Self::ClientSettings(p) => p.encode(),
             Self::ClientStatus(p) => p.encode(),
             Self::PluginMessage(p) => p.encode(),
@@ -312,6 +318,26 @@ mod tests {
             vec![0x07, 0, 0, 0, 0, 0, 0x10, 0, 0, 2, 3]
         );
         assert!(s::PlayerDigging::decode(&[0x07, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0]).is_err());
+        round_trip(s::ConfirmTransaction {
+            window_id: 0,
+            action: -42,
+            accepted: true,
+        });
+        assert_eq!(
+            s::ConfirmTransaction {
+                window_id: 0,
+                action: -1,
+                accepted: true,
+            }
+            .encode()
+            .unwrap(),
+            vec![0x0f, 0, 0xff, 0xff, 1]
+        );
+        round_trip(c::ConfirmTransaction {
+            window_id: 0,
+            action: -7,
+            accepted: false,
+        });
         round_trip(s::EntityAction {
             entity_id: 42,
             action: s::EntityActionKind::StartSprinting,

@@ -6,9 +6,9 @@ use mako_protocol::client::{Connection, ServerEvent, connect_offline};
 use mako_protocol::codec::Position;
 use mako_protocol::play::ClientPacket;
 use mako_protocol::play::serverbound::{
-    Animation, Chat, DigStatus as DigStatusPacket, EntityAction as EntityActionPacket,
-    EntityActionKind, HeldItemChange, Player, PlayerDigging, PlayerLook, PlayerPosition,
-    PlayerPositionAndLook, UseAction, UseEntity,
+    Animation, Chat, ConfirmTransaction, DigStatus as DigStatusPacket,
+    EntityAction as EntityActionPacket, EntityActionKind, HeldItemChange, Player, PlayerDigging,
+    PlayerLook, PlayerPosition, PlayerPositionAndLook, UseAction, UseEntity,
 };
 use mako_render::sections_affected_by;
 use mako_world::{BlockState, Column, ColumnPos, SECTIONS_PER_COLUMN, SectionPos, World};
@@ -270,6 +270,21 @@ impl NetSession {
                     .player
                     .push(PlayerUpdate::AddMotion(player_motion.map(f64::from)));
                 self.stats.explosions += 1;
+            }
+            ServerEvent::Transaction {
+                window_id,
+                action,
+                accepted,
+            } => {
+                if window_id == 0 && !accepted {
+                    self.connection
+                        .send(ClientPacket::ConfirmTransaction(ConfirmTransaction {
+                            window_id,
+                            action,
+                            accepted: true,
+                        }))
+                        .context("cannot confirm transaction")?;
+                }
             }
             ServerEvent::Disconnected(reason) => return Err(anyhow!("disconnected: {reason}")),
             _ => {}
