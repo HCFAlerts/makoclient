@@ -1,0 +1,274 @@
+use std::sync::Arc;
+use std::time::Instant;
+
+use anyhow::{Context, Result, bail};
+use glam::Vec3;
+use mako_render::{Camera, Renderer, checker_atlas, mesh_sections};
+use mako_world::{SectionPos, World};
+use serde_json::{Value, json};
+use winit::application::ApplicationHandler;
+use winit::dpi::PhysicalSize;
+use winit::event::WindowEvent;
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::window::{Window, WindowId};
+
+const WARMUP_FRAMES: usize = 120;
+const MAX_FAILED_FRAMES: usize = 600;
+
+pub struct Settings {
+    pub frames: usize,
+    pub radius: i32,
+    pub size: (u32, u32),
+    pub vsync: bool,
+}
+
+fn camera_at(frame: usize, total: usize, radius: i32) -> Camera {
+    let t = frame as f32 / total as f32 * std::f32::consts::TAU;
+    let ring = radius as f32 * 16.0 * 0.6;
+    let position = Vec3::new(
+        ring * t.cos(),
+        104.0 + 8.0 * (t * 2.0).sin(),
+        ring * t.sin(),
+    );
+    Camera::new(
+        position,
+        std::f32::consts::PI - t,
+        -0.3 + 0.15 * (t * 3.0).sin(),
+    )
+}
+
+struct Gfx {
+    window: Arc<Window>,
+    renderer: Renderer,
+}
+
+struct Run<'a> {
+    settings: &'a Settings,
+    world: &'a World,
+    positions: &'a [SectionPos],
+    started: Instant,
+    gfx: Option<Gfx>,
+    frame_starts: Vec<Instant>,
+    failed: usize,
+    first_frame_ms: Option<f64>,
+    setup: Value,
+    draw_calls: u64,
+    visible: u64,
+    drawn_quads: u64,
+    stats_frames: u64,
+    end: Option<Instant>,
+    peak_rss_kb: Option<u64>,
+    error: Option<anyhow::Error>,
+    size_at_start: (u32, u32),
+    size_at_end: (u32, u32),
+}
+
+impl Run<'_> {
+    fn create(&mut self, event_loop: &ActiveEventLoop) -> Result<Gfx> {
+        let gpu_start = Instant::now();
+        let atlas = checker_atlas();
+        let window = Arc::new(
+            event_loop
+                .create_window(
+                    Window::default_attributes()
+                        .with_title("Mako benchmark")
+                        .with_inner_size(PhysicalSize::new(
+                            self.settings.size.0,
+                            self.settings.size.1,
+                        )),
+                )
+                .context("cannot create window")?,
+        );
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
+            Box::new(window.clone()),
+        ));
+        let surface = instance
+            .create_surface(window.clone())
+            .context("cannot create surface")?;
+        let size = window.inner_size();
+        let mut renderer = pollster::block_on(Renderer::new(
+            &instance,
+            surface,
+            (size.width, size.height),
+            &atlas,
+            self.settings.vsync,
+        ))?;
+        let gpu_init_ms = gpu_start.elapsed().as_secs_f64() * 1e3;
+
+        let mesh_start = Instant::now();
+        let meshes = mesh_sections(self.world, self.positions);
+        let mesh_ms = mesh_start.elapsed().as_secs_f64() * 1e3;
+        let upload_start = Instant::now();
+        for (pos, mesh) in meshes {
+            renderer.world_mut().update_section(pos, mesh);
+        }
+        let upload_ms = upload_start.elapsed().as_secs_f64() * 1e3;
+        let info = renderer.adapter_info();
+        self.setup = json!({
+            "gpu_init_ms": gpu_init_ms,
+            "mesh_ms": mesh_ms,
+            "mesh_us_per_section": mesh_ms * 1e3 / self.positions.len() as f64,
+            "upload_ms": upload_ms,
+            "adapter": info.name,
+            "backend": format!("{:?}", info.backend),
+            "device_type": format!("{:?}", info.device_type),
+            "driver": format!("{} {}", info.driver, info.driver_info),
+        });
+        Ok(Gfx { window, renderer })
+    }
+
+    fn frame(&mut self, event_loop: &ActiveEventLoop) {
+        let total = WARMUP_FRAMES + self.settings.frames;
+        let Some(gfx) = &mut self.gfx else { return };
+        let index = self.frame_starts.len();
+        let camera = camera_at(index, total, self.settings.radius);
+        let start = Instant::now();
+        if !gfx.renderer.render(&camera) {
+            self.failed += 1;
+            if self.failed > MAX_FAILED_FRAMES {
+                self.error = Some(anyhow::anyhow!(
+                    "the surface refused {MAX_FAILED_FRAMES} frames"
+                ));
+                event_loop.exit();
+            }
+            return;
+        }
+        if self.first_frame_ms.is_none() {
+            self.first_frame_ms = Some(self.started.elapsed().as_secs_f64() * 1e3);
+            self.size_at_start = gfx.renderer.size();
+        }
+        if index >= WARMUP_FRAMES {
+            let stats = gfx.renderer.world().stats();
+            self.draw_calls += u64::from(stats.draw_calls);
+            self.visible += u64::from(stats.visible_sections);
+            self.drawn_quads += stats.drawn_quads;
+            self.stats_frames += 1;
+        }
+        self.frame_starts.push(start);
+        if self.frame_starts.len() == total {
+            self.end = Some(Instant::now());
+            self.size_at_end = gfx.renderer.size();
+            self.peak_rss_kb = crate::peak_rss_kb();
+            event_loop.exit();
+        }
+    }
+}
+
+impl ApplicationHandler for Run<'_> {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.gfx.is_some() {
+            return;
+        }
+        match self.create(event_loop) {
+            Ok(gfx) => self.gfx = Some(gfx),
+            Err(error) => {
+                self.error = Some(error);
+                event_loop.exit();
+            }
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => {
+                self.error = Some(anyhow::anyhow!("window closed during the run"));
+                event_loop.exit();
+            }
+            WindowEvent::Resized(size) => {
+                if let Some(gfx) = &mut self.gfx {
+                    gfx.renderer.resize(size.width, size.height);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.frame(event_loop);
+        if let Some(gfx) = &self.gfx {
+            gfx.window.request_redraw();
+        }
+    }
+}
+
+fn low(sorted_desc: &[f64], fraction: f64) -> f64 {
+    let count = ((sorted_desc.len() as f64 * fraction).ceil() as usize).max(1);
+    let mean = sorted_desc[..count].iter().sum::<f64>() / count as f64;
+    1000.0 / mean
+}
+
+pub fn run(
+    settings: &Settings,
+    world: &World,
+    positions: &[SectionPos],
+    started: Instant,
+) -> Result<Value> {
+    let event_loop = EventLoop::new().context("cannot create the event loop")?;
+    event_loop.set_control_flow(ControlFlow::Poll);
+    let mut app = Run {
+        settings,
+        world,
+        positions,
+        started,
+        gfx: None,
+        frame_starts: Vec::new(),
+        failed: 0,
+        first_frame_ms: None,
+        setup: Value::Null,
+        draw_calls: 0,
+        visible: 0,
+        drawn_quads: 0,
+        stats_frames: 0,
+        end: None,
+        peak_rss_kb: None,
+        error: None,
+        size_at_start: (0, 0),
+        size_at_end: (0, 0),
+    };
+    event_loop.run_app(&mut app)?;
+    if let Some(error) = app.error {
+        return Err(error);
+    }
+    let Some(end) = app.end else {
+        bail!("the run ended before all frames were drawn");
+    };
+
+    let mut times: Vec<f64> = app.frame_starts[WARMUP_FRAMES..]
+        .windows(2)
+        .map(|w| (w[1] - w[0]).as_secs_f64() * 1e3)
+        .collect();
+    times.push((end - app.frame_starts[app.frame_starts.len() - 1]).as_secs_f64() * 1e3);
+    let total_ms: f64 = times.iter().sum();
+    let frames = times.len() as f64;
+    let mut sorted = times;
+    sorted.sort_by(|a, b| b.total_cmp(a));
+    let stats_frames = app.stats_frames.max(1) as f64;
+
+    Ok(json!({
+        "frames": frames,
+        "warmup_frames": WARMUP_FRAMES,
+        "vsync": settings.vsync,
+        "resolution_start": [app.size_at_start.0, app.size_at_start.1],
+        "resolution_end": [app.size_at_end.0, app.size_at_end.1],
+        "avg_fps": frames / (total_ms / 1e3),
+        "low_1pct_fps": low(&sorted, 0.01),
+        "low_0_1pct_fps": low(&sorted, 0.001),
+        "frame_ms_avg": total_ms / frames,
+        "frame_ms_p99": sorted[(sorted.len() as f64 * 0.01) as usize],
+        "frame_ms_max": sorted[0],
+        "startup_to_first_frame_ms": app.first_frame_ms,
+        "peak_rss_mb": app.peak_rss_kb.map(|kb| kb as f64 / 1024.0),
+        "avg_draw_calls": app.draw_calls as f64 / stats_frames,
+        "avg_visible_sections": app.visible as f64 / stats_frames,
+        "avg_drawn_quads": app.drawn_quads as f64 / stats_frames,
+        "setup": app.setup,
+    }))
+}
+
+pub fn world_for(settings: &Settings) -> (World, Vec<SectionPos>, f64) {
+    let start = Instant::now();
+    let world = crate::terrain::generate(settings.radius);
+    let ms = start.elapsed().as_secs_f64() * 1e3;
+    let positions = crate::terrain::section_positions(&world);
+    (world, positions, ms)
+}

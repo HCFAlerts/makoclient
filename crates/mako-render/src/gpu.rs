@@ -37,6 +37,7 @@ pub struct Renderer {
     box_renderer: BoxRenderer,
     depth_view: wgpu::TextureView,
     suspended: bool,
+    adapter_info: wgpu::AdapterInfo,
 }
 
 impl Renderer {
@@ -62,6 +63,7 @@ impl Renderer {
                 ..Default::default()
             })
             .await?;
+        let adapter_info = adapter.get_info();
         let (device, queue) = adapter.request_device(&Default::default()).await?;
 
         let mut config = surface
@@ -96,7 +98,12 @@ impl Renderer {
             box_renderer,
             depth_view,
             suspended: size.0 == 0 || size.1 == 0,
+            adapter_info,
         })
+    }
+
+    pub fn adapter_info(&self) -> &wgpu::AdapterInfo {
+        &self.adapter_info
     }
 
     pub fn world(&self) -> &WorldRenderer {

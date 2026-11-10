@@ -1,0 +1,178 @@
+mod cpu;
+mod gpu;
+mod terrain;
+
+use std::process::Command;
+use std::time::Instant;
+
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
+
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+const USAGE: &str =
+    "usage: mako-bench [--cpu-only] [--frames N] [--radius R] [--size WxH] [--vsync]";
+
+pub fn peak_rss_kb() -> Option<u64> {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("VmHWM:"))
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|kb| kb.parse().ok())
+}
+
+fn cpu_model() -> Option<String> {
+    std::fs::read_to_string("/proc/cpuinfo")
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("model name"))
+        .map(|rest| rest.trim_start_matches([' ', '\t', ':']).to_string())
+}
+
+fn commit() -> Option<String> {
+    let out = Command::new("git")
+        .args(["rev-parse", "--short", "HEAD"])
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn parse_size(text: &str) -> Result<(u32, u32)> {
+    let (w, h) = text
+        .split_once('x')
+        .context("size must look like 1280x720")?;
+    Ok((w.parse()?, h.parse()?))
+}
+
+fn table(report: &Value) {
+    let get = |v: &Value, key: &str| v[key].as_f64().unwrap_or(f64::NAN);
+    let w = &report["world"];
+    eprintln!("mako-bench  commit {}  {}", report["commit"], report["cpu"]);
+    eprintln!(
+        "world: radius {} ({} columns, {} sections), generated in {:.0} ms",
+        w["radius"],
+        w["columns"],
+        w["sections"],
+        get(w, "worldgen_ms")
+    );
+    let c = &report["cpu_part"];
+    eprintln!("\nCPU (no GPU, {} threads)", c["threads"]);
+    eprintln!(
+        "  meshing, 1 thread : {:>9.1} ms total  {:>7.1} us/section  ({} sections, {} quads)",
+        get(c, "mesh_single_thread_ms"),
+        get(c, "mesh_single_thread_us_per_section"),
+        c["sections"],
+        c["quads"]
+    );
+    eprintln!(
+        "  meshing, parallel : {:>9.1} ms total  {:>7.1} us/section",
+        get(c, "mesh_parallel_ms"),
+        get(c, "mesh_parallel_us_per_section")
+    );
+    eprintln!(
+        "  chunk decode      : {:>9.1} ms total  {:>7.0} MB/s  {:>7.0} columns/s",
+        get(c, "decode_ms"),
+        get(c, "decode_mb_per_s"),
+        get(c, "decode_columns_per_s")
+    );
+    let g = &report["gpu_part"];
+    if let Some(error) = g["error"].as_str() {
+        eprintln!("\nGPU part did not run: {error}");
+        return;
+    }
+    if g.is_null() {
+        return;
+    }
+    let s = &g["setup"];
+    eprintln!(
+        "\nGPU  {} ({}, {})  vsync {}  {}x{}",
+        s["adapter"],
+        s["backend"],
+        s["device_type"],
+        g["vsync"],
+        g["resolution_end"][0],
+        g["resolution_end"][1]
+    );
+    eprintln!("  frames            : {}", g["frames"]);
+    eprintln!("  average FPS       : {:>9.1}", get(g, "avg_fps"));
+    eprintln!("  1% low FPS        : {:>9.1}", get(g, "low_1pct_fps"));
+    eprintln!("  0.1% low FPS      : {:>9.1}", get(g, "low_0_1pct_fps"));
+    eprintln!(
+        "  frame time        : {:>9.3} ms avg  {:.3} ms p99  {:.3} ms max",
+        get(g, "frame_ms_avg"),
+        get(g, "frame_ms_p99"),
+        get(g, "frame_ms_max")
+    );
+    eprintln!(
+        "  startup           : {:>9.0} ms to first frame (gpu init {:.0}, mesh {:.0}, upload {:.0})",
+        get(g, "startup_to_first_frame_ms"),
+        get(s, "gpu_init_ms"),
+        get(s, "mesh_ms"),
+        get(s, "upload_ms")
+    );
+    eprintln!("  peak RSS          : {:>9.0} MB", get(g, "peak_rss_mb"));
+    eprintln!(
+        "  per frame         : {:.0} draw calls, {:.0} visible sections, {:.0} quads",
+        get(g, "avg_draw_calls"),
+        get(g, "avg_visible_sections"),
+        get(g, "avg_drawn_quads")
+    );
+}
+
+fn main() -> Result<()> {
+    let started = Instant::now();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut settings = gpu::Settings {
+        frames: 3000,
+        radius: 12,
+        size: (1280, 720),
+        vsync: false,
+    };
+    let mut cpu_only = false;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let mut value = || iter.next().context(USAGE);
+        match arg.as_str() {
+            "--cpu-only" => cpu_only = true,
+            "--vsync" => settings.vsync = true,
+            "--frames" => settings.frames = value()?.parse()?,
+            "--radius" => settings.radius = value()?.parse()?,
+            "--size" => settings.size = parse_size(value()?)?,
+            _ => bail!("unknown argument {arg}\n{USAGE}"),
+        }
+    }
+    if settings.frames == 0 || settings.radius < 1 {
+        bail!("{USAGE}");
+    }
+
+    let (world, positions, worldgen_ms) = gpu::world_for(&settings);
+    let gpu_part = if cpu_only {
+        Value::Null
+    } else {
+        gpu::run(&settings, &world, &positions, started)
+            .unwrap_or_else(|error| json!({ "error": format!("{error:#}") }))
+    };
+    let cpu_part = cpu::run(&world, &positions)?;
+
+    let report = json!({
+        "commit": commit(),
+        "cpu": cpu_model(),
+        "session": std::env::var("XDG_SESSION_TYPE").ok(),
+        "world": {
+            "radius": settings.radius,
+            "columns": world.columns().count(),
+            "sections": positions.len(),
+            "worldgen_ms": worldgen_ms,
+        },
+        "cpu_part": cpu_part,
+        "gpu_part": gpu_part,
+        "peak_rss_mb_whole_process": peak_rss_kb().map(|kb| kb as f64 / 1024.0),
+    });
+    table(&report);
+    println!("{report}");
+    Ok(())
+}

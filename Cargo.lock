@@ -1108,6 +1108,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "mako-bench"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "glam",
+ "mako-protocol",
+ "mako-render",
+ "mako-world",
+ "mimalloc",
+ "pollster",
+ "serde_json",
+ "wgpu",
+ "winit",
+]
+
+[[package]]
 name = "mako-client"
 version = "0.1.0"
 dependencies = [
