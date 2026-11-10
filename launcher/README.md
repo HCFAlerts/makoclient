@@ -25,7 +25,7 @@ For a browser-only visual preview: `node tools/serve.mjs launcher 4322`. Launch 
 
 ## This build
 
-- Play: explore the built-in client demo or launch a saved offline-mode 1.8.9 server.
+- Play: open the game main menu or join a saved offline-mode Minecraft 1.8.9 server.
 - Servers: add, edit and remove up to 32 saved test servers.
 - Settings: persist a local player name, vertical sync and checker-texture preference.
 - Session: prevent duplicate client launches, detect exit status, stop a running client and launch again.
@@ -34,7 +34,7 @@ For a browser-only visual preview: `node tools/serve.mjs launcher 4322`. Launch 
 
 Preferences are stored in Tauri's per-user application config directory under `eu.makomc.launcher/preferences.json`. Client output is written to `client.log` in Tauri's application log directory. Invalid preferences fall back to defaults with a visible warning; the original file is retained until the user saves changes.
 
-Microsoft sign-in, online-mode servers, version downloads, signed updates, mods and cosmetics are not implemented. The version selector makes unsupported versions unavailable.
+Microsoft sign-in, online-mode servers, version downloads, signed updates, mods and cosmetics are not implemented. The version control shows only the implemented Minecraft 1.8.9 target.
 
 Artwork and icons are our own. Poppins is self-hosted with its OFL notice in `assets/fonts/`.
 
@@ -47,9 +47,9 @@ python tools/test-launcher.py --backend x11
 python tools/test-launcher.py --backend wayland --screenshots .local/launcher-qa-wayland
 ```
 
-The test uses temporary application data and a local protocol-47 fixture server. It drives the real webview, checks settings/server persistence across restart, observes the client join and send movement packets, verifies disconnect/log reporting, rejects duplicate launches, and starts/stops the demo. It never modifies your launcher settings or contacts a public server. Screenshots are saved in `.local/`.
+The test uses temporary application data and a local protocol-47 fixture server. It drives the real webview, checks settings/server persistence across restart, observes the client join and send movement packets, verifies the in-game disconnect/log flow and unexpected process exits, rejects duplicate launches, and starts/stops the main menu. It never modifies your launcher settings or contacts a public server. Screenshots are saved in `.local/`.
 
-The build-card artwork uses our existing procedural scene: `brand/render.html?w=1920&h=480&px=3&hz=0.6&mx=0.8&my=0.27&fx=0.65`, captured from the canvas with no logo. The full-window backdrop uses our own `brand/out/background-1920x1080.png`. Icons are original inline SVG geometry. The older Feather-inspired layout and dated visual references are documented in `docs/feather-ui-reference.md`.
+The changelog-card artwork uses our existing procedural scene: `brand/render.html?w=1920&h=480&px=3&hz=0.6&mx=0.8&my=0.27&fx=0.65`, captured from the canvas with no logo. The full-window backdrop uses our own `brand/out/background-1920x1080.png`. Icons are original inline SVG geometry. The older Feather-inspired layout and dated visual references are documented in `docs/feather-ui-reference.md`.
 
 ## Install in GNOME / Linux applications
 

@@ -36,10 +36,10 @@ In game, panels sit on a blurred, dimmed world.
 
 ### Launcher (Tauri)
 
-- Persistent left icon rail: **Play · Servers · Settings**, with the Mako mark at the top. Compact header with the product name and local profile.
+- Persistent left icon rail: **Play · Servers · Settings**, with the Mako mark at the top. Compact header with the product name, actual player name and a plain user outline; no fabricated avatar.
 - A dimmed, blurred version of our ocean scene fills the window behind crisp dark panels. Mako blue is the action and selection colour.
-- Play: primary version/destination panel with a full-width launch button; actual saved-server shortcuts below; build information alongside it.
-- Servers: working add/edit/remove and join actions. Settings: local profile and supported display preferences.
+- Play: underlined “Minecraft 1.8.9” and destination controls, a split “Launch” button, actual saved-server shortcuts and an original-art changelog panel. No idle status slogans, development badges, version pills or welcome copy.
+- Servers: working add/edit/remove and join actions. Settings: centered flat groups, bold headings, underlined player-name input and square display checkboxes. Keep copy to labels, real feedback and necessary errors.
 - Future mods and cosmetics screens appear when those features are implemented.
 
 The [dated Feather reference study](feather-ui-reference.md) records the original launcher and mod-menu references, the visual patterns we use, and the boundary between launcher UI and the future native in-game UI.

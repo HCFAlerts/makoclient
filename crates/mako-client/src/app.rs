@@ -525,6 +525,7 @@ impl App {
                     .unwrap_or(&reason)
                     .to_string();
                 let reason = chat::plain(&chat::parse(&reason, &self.lang));
+                log::info!("disconnected: {reason}");
                 self.leave_game(Page::Disconnected { reason });
             }
         } else {

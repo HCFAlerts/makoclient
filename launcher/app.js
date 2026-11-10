@@ -8,7 +8,6 @@ let pending = false;
 let editingIndex = null;
 let deletingIndex = null;
 let toastTimer;
-let lastSession;
 let logAvailable = false;
 
 const defaults = {
@@ -55,8 +54,7 @@ function fillSettings() {
   $("#player-name").value = state.preferences.player_name;
   $("#vsync").checked = state.preferences.vsync;
   $("#checker").checked = state.preferences.checker;
-  $("#settings-feedback").textContent =
-    "Changes apply the next time you launch.";
+  $("#settings-feedback").textContent = "";
   $("#settings-feedback").classList.remove("error");
 }
 
@@ -67,10 +65,10 @@ function updateSession() {
   $("#launch").disabled =
     preview || pending || !state.client_available || session.running;
   $("#launch-label").textContent = session.running
-    ? "Client is running"
+    ? "Running"
     : pending
       ? "Starting…"
-      : "Launch client";
+      : "Launch";
   $("#stop").hidden = !session.running;
   $("#stop").disabled = pending;
   if (session.running || session.failed || session.exit_code !== null)
@@ -78,37 +76,26 @@ function updateSession() {
   $("#view-log").hidden = preview || !logAvailable;
   $("#session-dot").className =
     `status-dot ${session.failed ? "error" : session.running ? "running" : preview || !state.client_available ? "waiting" : ""}`;
-  let message = "Ready to launch · Minecraft 1.8.9";
-  if (preview) message = "Browser preview · Launch from the desktop app";
-  else if (session.running) message = "Client is running · Have a good session";
+  let message = "";
+  if (preview) message = "Browser preview";
+  else if (session.running) message = "Client running";
   else if (session.failed)
-    message = `Client exited${session.exit_code !== null ? ` with code ${session.exit_code}` : " unexpectedly"}. Open the client log for details.`;
-  else if (!state.client_available)
-    message = "Client not found · Build mako-client beside the launcher";
-  else if (session.exit_code === 0)
-    message = "Session ended · Ready for another?";
+    message = `Client exited${session.exit_code !== null ? ` with code ${session.exit_code}` : " unexpectedly"}.`;
+  else if (!state.client_available) message = "Client executable not found";
+  $("#launch-status").hidden = !message && !logAvailable;
   $("#session-status").textContent = message;
   document.querySelectorAll(".join-server").forEach((button) => {
     button.disabled =
       preview || pending || session.running || !state.client_available;
   });
-  if (lastSession?.running && !session.running)
-    notify(
-      session.failed
-        ? "The client exited unexpectedly."
-        : "Your session has ended.",
-    );
-  lastSession = { ...session };
 }
 
 function renderPreferences() {
   const preferences = state.preferences;
   $("#profile-name").textContent = preferences.player_name;
-  $("#welcome-name").textContent = `, ${preferences.player_name}`;
-  $("#avatar").textContent = preferences.player_name.slice(0, 2).toUpperCase();
   const destination = $("#destination");
   const selected = destination.value;
-  destination.replaceChildren(new Option("Explore demo world", "demo"));
+  destination.replaceChildren(new Option("Main menu", "demo"));
   preferences.servers.forEach((server, index) => {
     destination.add(new Option(server.name, String(index)));
   });
@@ -116,13 +103,12 @@ function renderPreferences() {
     destination.value = selected;
   const list = $("#server-list");
   list.replaceChildren();
-  $("#server-count").textContent = preferences.servers.length;
   $("#empty-servers").hidden = preferences.servers.length > 0;
   $("#add-server").disabled = preferences.servers.length >= 32 || pending;
   preferences.servers.forEach((server, index) => {
     const card = document.createElement("article");
     card.className = "server-card";
-    card.innerHTML = `<div class="server-avatar">${icon("server")}</div><div class="server-details"><h2></h2><p></p></div><span class="server-tag">1.8.9 · Offline mode</span><button class="icon-button edit-server">${icon("edit")}</button><button class="icon-button remove-server">${icon("trash")}</button><button class="primary join-server">${icon("play")}<span>Join server</span></button>`;
+    card.innerHTML = `<div class="server-avatar">${icon("server")}</div><div class="server-details"><h2></h2><p></p></div><button class="icon-button edit-server">${icon("edit")}</button><button class="icon-button remove-server">${icon("trash")}</button><button class="primary join-server">${icon("play")}<span>Join</span></button>`;
     card.querySelector("h2").textContent = server.name;
     card.querySelector("p").textContent = server.address;
     const edit = card.querySelector(".edit-server");
@@ -148,7 +134,7 @@ function renderPreferences() {
   if (preferences.servers.length === 0) {
     const empty = document.createElement("p");
     empty.className = "quick-empty";
-    empty.textContent = "Add a test server to keep it one click away.";
+    empty.textContent = "No servers";
     shortcuts.append(empty);
   }
   preferences.servers.slice(0, 3).forEach((server, index) => {
@@ -195,7 +181,6 @@ async function launch(target) {
   try {
     state = await invoke("launch_client", { target });
     notice(null);
-    notify("Client launched. Enjoy your session.");
   } catch (error) {
     notice(String(error), true);
   } finally {
@@ -334,9 +319,8 @@ $("#settings-form").addEventListener("submit", async (event) => {
     await save(preferences);
     $("#settings-feedback").textContent = preview
       ? "Preview only — settings reset when reloaded."
-      : "Saved. Changes apply the next time you launch.";
+      : "Saved.";
     $("#settings-feedback").classList.remove("error");
-    notify(preview ? "Preview settings updated." : "Settings saved.");
   } catch (error) {
     $("#settings-feedback").textContent = errorText(error);
     $("#settings-feedback").classList.add("error");
@@ -369,10 +353,7 @@ try {
         warning: null,
       }
     : await invoke("get_state");
-  if (preview)
-    notice(
-      "Browser preview — launch sessions from the desktop app. Preview settings reset on reload.",
-    );
+  if (preview) notice("Browser preview");
   else if (state.warning) notice(state.warning, true);
   renderPreferences();
   fillSettings();

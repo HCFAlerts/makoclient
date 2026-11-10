@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -228,6 +229,24 @@ def available_port():
         return connection.getsockname()[1]
 
 
+def terminate_client(executable, address):
+    client = executable.with_name('mako-client').resolve()
+    matches = []
+    for entry in Path('/proc').iterdir():
+        if not entry.name.isdecimal():
+            continue
+        try:
+            if (entry / 'exe').resolve() != client:
+                continue
+            arguments = (entry / 'cmdline').read_bytes().split(b'\0')
+            if b'--connect' in arguments and address.encode() in arguments:
+                matches.append(int(entry.name))
+        except (OSError, RuntimeError):
+            continue
+    assert len(matches) == 1, f'Expected one client for fixture address, found {len(matches)}'
+    os.kill(matches[0], signal.SIGTERM)
+
+
 def run(args):
     executable = args.executable.resolve()
     if not executable.is_file() or not shutil.which('tauri-driver'):
@@ -236,7 +255,7 @@ def run(args):
     port, native_port = available_port(), available_port()
     driver = Driver(port)
     with temporary_profile() as directory:
-        env = {**os.environ, 'GDK_BACKEND': args.backend,
+        env = {**os.environ, 'GDK_BACKEND': args.backend, 'RUST_LOG': 'warn,mako_client=info',
                'XDG_CONFIG_HOME': f'{directory}/config', 'XDG_DATA_HOME': f'{directory}/data',
                'XDG_CACHE_HOME': f'{directory}/cache'}
         env.pop('MAKO_CLIENT_PATH', None)
@@ -248,10 +267,14 @@ def run(args):
             try:
                 for _ in range(100):
                     try:
+                        with urllib.request.urlopen(f'http://127.0.0.1:{native_port}/status', timeout=1) as response:
+                            assert response.status == 200
                         driver.request('GET', '/status')
                         break
                     except (OSError, RuntimeError):
                         time.sleep(0.1)
+                else:
+                    raise RuntimeError('Native WebDriver did not become ready')
                 driver.start(executable)
                 assert driver.ipc('get_state')['ok']['client_available']
                 assert not driver.execute("return document.querySelector('#launch').disabled")
@@ -299,11 +322,21 @@ def run(args):
                 assert 'error' in driver.ipc('launch_client', {'target': {'mode': 'demo'}})
                 server.disconnect.set()
                 driver.click('nav [data-page="play"]')
-                driver.wait("document.querySelector('#session-dot').classList.contains('error')")
+                for _ in range(100):
+                    if 'Launcher smoke test disconnect' in driver.ipc('read_client_log')['ok']:
+                        break
+                    time.sleep(0.1)
+                else:
+                    raise AssertionError('Client did not log the fixture disconnect')
                 driver.click('#view-log')
                 driver.wait("document.querySelector('#client-log').textContent.includes('Launcher smoke test disconnect')")
                 driver.screenshot(args.screenshots / 'client-log.png')
+                assert driver.ipc('get_state')['ok']['session']['running'], 'Disconnect should return to the in-game menu'
                 driver.click('#close-log')
+                terminate_client(executable, f'127.0.0.1:{server.port}')
+                driver.wait("document.querySelector('#session-dot').classList.contains('error')")
+                assert driver.ipc('get_state')['ok']['session']['failed']
+                driver.screenshot(args.screenshots / 'unexpected-exit.png')
                 driver.execute("document.querySelector('#destination').value = 'demo'")
                 driver.click('#launch')
                 driver.wait("!document.querySelector('#stop').hidden")
@@ -321,11 +354,11 @@ def run(args):
                 assert persisted['player_name'] == 'LauncherTest' and persisted['checker']
                 assert len(persisted['servers']) == 1
                 assert not server.errors, server.errors
-                print(f'Launcher {args.backend}: UI, validation, persistence/restart, offline server login/movement, exit/log reporting, duplicate prevention, demo launch/stop passed.')
+                print(f'Launcher {args.backend}: UI, validation, persistence/restart, offline server login/movement, exit/log reporting, duplicate prevention, main-menu launch/stop passed.')
             except Exception:
                 if driver.session:
                     driver.screenshot(args.screenshots / 'failure.png')
-                    print(driver.execute("return {dialog:document.querySelector('#server-dialog').open,notice:document.querySelector('#notice').textContent,heading:document.querySelector('section.page:not([hidden]) h1').textContent}"))
+                    print(driver.execute("return {dialog:document.querySelector('#server-dialog').open,notice:document.querySelector('#notice').textContent,page:document.querySelector('section.page:not([hidden])').id}"))
                 log.seek(0)
                 print(log.read()[-5000:])
                 raise

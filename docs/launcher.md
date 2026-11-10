@@ -15,7 +15,7 @@ Ship a polished first Tauri desktop launcher on `codex/launcher`, with real clie
 ## Implemented
 
 - Native Tauri launcher with Play, Servers and Settings screens, original wide ocean artwork, local Poppins fonts and original SVG icons.
-- Direct demo/offline-server launches with validated arguments and a sibling executable; no shell or downloads.
+- Direct main-menu/offline-server launches with validated arguments and a sibling executable; no shell or downloads.
 - Saved profiles, server add/edit/remove, vertical sync and checker textures.
 - Process monitoring, duplicate-launch prevention within the launcher, stop/restart, exit reporting and a bounded client log viewer.
 - Main-window-only command permissions and a local-resource content security policy.
@@ -55,3 +55,12 @@ The fixture validates the launcher-to-client flow; it is not a vanilla different
 The [reference study](feather-ui-reference.md) records the first-party 2023 launcher and official mod-menu image displaying February 19, 2024. The launcher now uses a persistent icon rail, a full-window blurred version of our own ocean artwork, crisp dark panels, a prominent full-width Mako-blue launch action, saved-server shortcuts and a separate build-information panel. The existing game-launch, profile, server and log controls remain functional.
 
 Validation: the combined workspace passes formatting, Clippy and all 226 tests. The installed application passes native Wayland and X11 tests; Wayland exercises the new quick-join shortcut and X11 exercises the server-list join path. Browser checks cover navigation, dialogs, safe server-name rendering, settings, narrow layouts, and no external requests or script errors. Native screenshots wait for short UI transitions to finish.
+
+
+## Closer historical launcher layout: 2026-11-10
+
+Replaced the dashboard-style headings, generic helper copy, development/version badges, fake initials avatar and decorative pills with a shallow header, plain player control, underlined version/destination row, split launch button and flat settings rows. Version naming is now “Minecraft 1.8.9”; the default destination is “Main menu,” matching the current game. The artwork panel uses only original Mako assets and a factual changelog.
+
+The native fixture now checks that server disconnection keeps the game process alive at its own disconnect menu. The game records that reason in the client log. The fixture then terminates only the client matching its unique server address to verify unexpected-exit reporting before testing a new main-menu launch/stop. WebDriver startup waits for both the proxy and native driver endpoints to avoid a connection-refused race.
+
+Validation: formatting, Clippy and all 251 workspace tests pass (two intentional skips). Browser interactions pass at 1180, 860 and 480 px without external requests or script errors. The installed GNOME app passes native Wayland and X11 tests, including real client login/movement, disconnect logging while the game stays open, forced unexpected exit, restart and preference persistence. The screenshot above shows the installed native launcher.
