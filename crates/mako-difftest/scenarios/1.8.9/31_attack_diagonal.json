@@ -1,0 +1,10 @@
+{"name": "attack_diagonal", "start": {"x": 0.5, "y": 4.0, "z": 0.5, "yaw": 0.0, "pitch": 0.0},
+ "blocks": [{"from": [-6, 3, -6], "to": [6, 3, 12], "id": 1, "meta": 0}],
+ "entities": [{"type": "player", "x": 2.0, "y": 4.0, "z": 2.5}, {"type": "pig", "x": -1.5, "y": 4.0, "z": 2.0}],
+ "steps": [{"ticks": 3, "keys": ""}, {"ticks": 1, "keys": "C", "yaw": -20.0, "pitch": 5.0},
+           {"ticks": 1, "keys": "C", "yaw": -24.0}, {"ticks": 1, "keys": "C", "yaw": -36.87},
+           {"ticks": 1, "keys": "C", "yaw": -48.0}, {"ticks": 1, "keys": "C", "yaw": -52.0},
+           {"ticks": 1, "keys": "C", "yaw": -60.0}, {"ticks": 1, "keys": "C", "yaw": 30.0, "pitch": 25.0},
+           {"ticks": 1, "keys": "C", "yaw": 45.0}, {"ticks": 1, "keys": "C", "yaw": 45.0, "pitch": 40.0},
+           {"ticks": 1, "keys": "C", "yaw": 60.0, "pitch": 20.0}, {"ticks": 1, "keys": "C", "yaw": 180.0, "pitch": 0.0},
+           {"ticks": 3, "keys": ""}]}

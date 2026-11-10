@@ -9,6 +9,7 @@ final class Scenario {
 	int settle = 20;
 	List<Box> blocks = new ArrayList<>();
 	List<Step> steps = new ArrayList<>();
+	List<Target> entities = new ArrayList<>();
 
 	static final class Start {
 		double x;
@@ -23,6 +24,13 @@ final class Scenario {
 		int[] to;
 		int id;
 		int meta;
+	}
+
+	static final class Target {
+		String type = "player";
+		double x;
+		double y;
+		double z;
 	}
 
 	static final class Step {
@@ -42,14 +50,31 @@ final class Scenario {
 				throw new IllegalStateException(file + ": block boxes need from and to [x, y, z]");
 			}
 		}
+		for (Target target : entities) {
+			if (!"player".equals(target.type) && !"pig".equals(target.type)) {
+				throw new IllegalStateException(file + ": entity type must be player or pig");
+			}
+		}
 		for (Step step : steps) {
-			if (step.ticks <= 0 || !step.keys.matches("[WASDJNR]*")) {
-				throw new IllegalStateException(file + ": steps need ticks > 0 and keys from WASDJNR");
+			if (step.ticks <= 0 || !step.keys.matches("[WASDJNRLC]*")) {
+				throw new IllegalStateException(file + ": steps need ticks > 0 and keys from WASDJNRLC");
 			}
 			if (step.velocity != null && step.velocity.length != 3) {
 				throw new IllegalStateException(file + ": velocity needs [x, y, z]");
 			}
 		}
+	}
+
+	boolean combat() {
+		if (!entities.isEmpty()) {
+			return true;
+		}
+		for (Step step : steps) {
+			if (step.keys.indexOf('L') >= 0 || step.keys.indexOf('C') >= 0) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	int totalTicks() {

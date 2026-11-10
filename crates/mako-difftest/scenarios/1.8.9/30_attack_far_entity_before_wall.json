@@ -1,0 +1,5 @@
+{"name": "attack_far_entity_before_wall", "start": {"x": 0.5, "y": 4.0, "z": 0.8, "yaw": 0.0, "pitch": 0.0},
+ "blocks": [{"from": [-6, 3, -6], "to": [6, 3, 12], "id": 1, "meta": 0},
+            {"from": [-1, 4, 5], "to": [1, 6, 5], "id": 1, "meta": 0}],
+ "entities": [{"type": "player", "x": 0.5, "y": 4.0, "z": 4.5}],
+ "steps": [{"ticks": 3, "keys": ""}, {"ticks": 2, "keys": "C"}, {"ticks": 12, "keys": "WC"}, {"ticks": 3, "keys": ""}]}

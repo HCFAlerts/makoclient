@@ -5,8 +5,8 @@ use mako_physics::{EntityAction, MovePacket, TickOutput};
 use mako_protocol::client::{Connection, ServerEvent, connect_offline};
 use mako_protocol::play::ClientPacket;
 use mako_protocol::play::serverbound::{
-    Chat, EntityAction as EntityActionPacket, EntityActionKind, HeldItemChange, Player, PlayerLook,
-    PlayerPosition, PlayerPositionAndLook,
+    Animation, Chat, EntityAction as EntityActionPacket, EntityActionKind, HeldItemChange, Player,
+    PlayerLook, PlayerPosition, PlayerPositionAndLook, UseAction, UseEntity,
 };
 use mako_render::sections_affected_by;
 use mako_world::{BlockState, Column, ColumnPos, SECTIONS_PER_COLUMN, SectionPos, World};
@@ -294,6 +294,27 @@ impl NetSession {
         self.connection
             .send(ClientPacket::Chat(Chat { message }))
             .context("cannot send chat")
+    }
+
+    pub fn send_swing(&mut self) -> Result<()> {
+        if !self.joined {
+            return Ok(());
+        }
+        self.connection
+            .send(ClientPacket::Animation(Animation))
+            .context("cannot send arm swing")
+    }
+
+    pub fn send_attack(&mut self, target: i32) -> Result<()> {
+        if !self.joined {
+            return Ok(());
+        }
+        self.connection
+            .send(ClientPacket::UseEntity(UseEntity {
+                target,
+                action: UseAction::Attack,
+            }))
+            .context("cannot send attack")
     }
 
     pub fn send_tick(&mut self, output: &TickOutput) -> Result<()> {

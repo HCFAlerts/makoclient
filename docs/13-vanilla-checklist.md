@@ -18,7 +18,7 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Potion effects: speed, slowness, jump boost | 🟡 | oracle | |
 | Flowing water push, vines, beds, doors, trapdoors, glass panes, walls | ⬜ | oracle | |
 | Using an item while moving (eat, bow, block with sword) | ⬜ | oracle | |
-| Sprint-hit slowdown and sprint reset (W-tap) | ⬜ | oracle | |
+| Sprint-hit slowdown and sprint reset (W-tap) | ✅ | oracle | |
 | Creative flying, spectator | 🟡 | oracle | |
 | Fall damage hand-off, landing on slime/hay | ⬜ | server | |
 | Riding (horse, boat, minecart) | ⬜ | oracle | |
@@ -27,8 +27,11 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 
 | Item | Status | Parity | Who |
 | --- | --- | --- | --- |
-| Pick target under crosshair (reach 3.0, eye ray, hitbox border) | ⬜ | oracle | |
-| Attack packet + arm swing packet in vanilla order | ⬜ | oracle | |
+| Pick target under crosshair (reach 3.0, eye ray, hitbox border) | 🟡 | oracle | |
+| Attack packet + arm swing packet in vanilla order | ✅ | oracle | |
+| Click cooldown (10-tick miss delay, reset on release) | ✅ | oracle | |
+| Pick gaps: mobs and objects as targets (per-type sizes), 3-tick position smoothing of other players, blocks with an outline but no collision (plants, torches), creative reach, riding | ⬜ | oracle | |
+| Block digging on left click | ⬜ | oracle | |
 | Block hitting (sword block), bow charge and release | ⬜ | oracle | |
 | Hurt animation, red flash, damage tilt | ⬜ | visual | |
 | Projectiles: arrows, snowballs, eggs, rods, pearls | ⬜ | server | |

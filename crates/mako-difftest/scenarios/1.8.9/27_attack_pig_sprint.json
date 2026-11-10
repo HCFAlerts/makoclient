@@ -1,0 +1,4 @@
+{"name": "attack_pig_sprint", "start": {"x": 0.5, "y": 4.0, "z": 0.5, "yaw": 0.0, "pitch": 0.0},
+ "blocks": [{"from": [-6, 3, -6], "to": [6, 3, 12], "id": 1, "meta": 0}],
+ "entities": [{"type": "pig", "x": 0.5, "y": 4.0, "z": 7.0}],
+ "steps": [{"ticks": 8, "keys": "WR"}, {"ticks": 8, "keys": "WRC", "pitch": 25.0}, {"ticks": 3, "keys": ""}]}

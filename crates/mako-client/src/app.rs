@@ -6,8 +6,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use glam::Vec3;
 use mako_assets::{BlockAtlas, MinecraftDir};
+use mako_physics::{Aabb, ClickAction, Clicker, Target as AttackTarget, pick};
 use mako_render::{Boxes, Camera, Renderer, checker_atlas, mesh_sections, rgba};
-use mako_world::{EntityKind, SectionPos, World};
+use mako_world::{Entities, EntityKind, SectionPos, World};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{
@@ -24,7 +25,7 @@ use crate::hud::{Hud, HudInfo, MenuAction, Screen, gui_scale};
 use crate::input::Input;
 use crate::menu::{Menu, MenuEvent, Page};
 use crate::net::{NetSession, PlayerUpdate, Target};
-use crate::sim::Sim;
+use crate::sim::{Phase, Sim};
 
 const TITLE: &str = "Mako Client";
 const SMOKE_FRAMES: u32 = 120;
@@ -32,6 +33,9 @@ const FLY_SPEED: f32 = 8.0;
 const FAST_MULTIPLIER: f32 = 3.0;
 const ENTITY_SMOOTHING: f32 = 18.0;
 const ENTITY_SNAP_DISTANCE: f32 = 8.0;
+const PLAYER_WIDTH: f32 = 0.6;
+const PLAYER_HEIGHT: f32 = 1.8;
+const PLAYER_BORDER: f32 = 0.1;
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -57,6 +61,10 @@ pub struct App {
     free_fly: bool,
     input: Input,
     grabbed: bool,
+    clicker: Clicker,
+    clicks: u32,
+    attack_held: bool,
+    click_actions: Vec<ClickAction>,
     hud: Hud,
     font: BitmapFont,
     menu: Menu,
@@ -138,6 +146,10 @@ impl App {
             free_fly: false,
             input: Input::default(),
             grabbed: false,
+            clicker: Clicker::default(),
+            clicks: 0,
+            attack_held: false,
+            click_actions: Vec::new(),
             hud: Hud::new(BitmapFont::from_atlas(&[])),
             font: BitmapFont::from_atlas(&[]),
             menu: Menu::new(&options.name),
@@ -392,11 +404,51 @@ impl App {
     fn run_physics(&mut self, dt: f32) -> Result<()> {
         let input = self.input.physics();
         let net = &mut self.net;
-        self.sim
-            .advance(&self.world, dt, &input, |output| match net {
+        let world = &self.world;
+        let clicker = &mut self.clicker;
+        let clicks = &mut self.clicks;
+        let actions = &mut self.click_actions;
+        let held = self.attack_held;
+        let creative = self.gamemode == 1;
+        let spectator = self.gamemode == 3;
+        self.sim.advance(world, dt, &input, |phase| match phase {
+            Phase::Before(player) => {
+                let pending = std::mem::take(clicks);
+                if spectator {
+                    return Ok(());
+                }
+                let picked = pick(
+                    world,
+                    player.eye_position(),
+                    player.head_yaw,
+                    player.pitch,
+                    creative,
+                    attack_targets(&world.entities),
+                );
+                actions.clear();
+                clicker.tick(&picked, pending, held, creative, actions);
+                for action in actions.iter() {
+                    match *action {
+                        ClickAction::Swing => {
+                            if let Some(net) = net {
+                                net.send_swing()?;
+                            }
+                        }
+                        ClickAction::Attack { id, player: other } => {
+                            if let Some(net) = net {
+                                net.send_attack(id)?;
+                            }
+                            player.attack(other);
+                        }
+                    }
+                }
+                Ok(())
+            }
+            Phase::After(output) => match net {
                 Some(net) => net.send_tick(output),
                 None => Ok(()),
-            })?;
+            },
+        })?;
         self.sim.sync_camera(&mut self.camera);
         Ok(())
     }
@@ -506,6 +558,8 @@ impl App {
             }
             gfx.window.set_cursor_visible(true);
             self.grabbed = false;
+            self.clicks = 0;
+            self.attack_held = false;
             self.input.clear();
         }
     }
@@ -650,8 +704,17 @@ impl ApplicationHandler for App {
                     }
                 }
                 Screen::Playing if !self.grabbed => self.set_grab(true),
+                Screen::Playing => {
+                    self.clicks += 1;
+                    self.attack_held = true;
+                }
                 _ => {}
             },
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => self.attack_held = false,
             WindowEvent::KeyboardInput { event, .. } if !self.in_game => {
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return;
@@ -763,4 +826,27 @@ impl ApplicationHandler for App {
             gfx.window.request_redraw();
         }
     }
+}
+
+fn attack_targets(entities: &Entities) -> impl Iterator<Item = AttackTarget> + '_ {
+    let half = f64::from(PLAYER_WIDTH / 2.0);
+    entities
+        .iter()
+        .filter(|(_, entity)| matches!(entity.kind, EntityKind::Player { .. }))
+        .map(move |(id, entity)| {
+            let (x, y, z) = entity.pos.to_blocks();
+            AttackTarget {
+                id: *id,
+                bb: Aabb::new(
+                    x - half,
+                    y,
+                    z - half,
+                    x + half,
+                    y + f64::from(PLAYER_HEIGHT),
+                    z + half,
+                ),
+                border: PLAYER_BORDER,
+                player: true,
+            }
+        })
 }

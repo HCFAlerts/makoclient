@@ -1,0 +1,7 @@
+{"name": "attack_wall_between", "start": {"x": 0.5, "y": 4.0, "z": 0.5, "yaw": 0.0, "pitch": 0.0},
+ "blocks": [{"from": [-6, 3, -6], "to": [6, 3, 12], "id": 1, "meta": 0},
+            {"from": [0, 4, 2], "to": [0, 5, 2], "id": 1, "meta": 0}],
+ "entities": [{"type": "player", "x": 0.5, "y": 4.0, "z": 3.6}],
+ "steps": [{"ticks": 3, "keys": ""}, {"ticks": 2, "keys": "C"}, {"ticks": 1, "keys": "C", "yaw": -40.0},
+           {"ticks": 1, "keys": "C", "yaw": -14.0}, {"ticks": 1, "keys": "C", "yaw": -11.0},
+           {"ticks": 1, "keys": "C", "yaw": 12.5}, {"ticks": 3, "keys": ""}]}

@@ -8,6 +8,8 @@ final class Input {
 	final boolean jump;
 	final boolean sneak;
 	final boolean sprint;
+	final boolean attackHeld;
+	final boolean click;
 	final Float yaw;
 	final Float pitch;
 	final double[] velocity;
@@ -21,6 +23,8 @@ final class Input {
 		jump = keys.indexOf('J') >= 0;
 		sneak = keys.indexOf('N') >= 0;
 		sprint = keys.indexOf('R') >= 0;
+		attackHeld = keys.indexOf('L') >= 0;
+		click = keys.indexOf('C') >= 0 || attackHeld && first;
 		yaw = step.yaw;
 		pitch = step.pitch;
 		velocity = first ? step.velocity : null;

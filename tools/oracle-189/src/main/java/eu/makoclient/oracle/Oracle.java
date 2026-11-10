@@ -13,22 +13,31 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+import com.mojang.authlib.GameProfile;
 import eu.makoclient.oracle.mixin.ClientPlayerEntityAccessor;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.option.GameOptions;
 import net.minecraft.client.option.KeyBinding;
+import net.minecraft.entity.Entity;
 import net.minecraft.entity.effect.StatusEffect;
 import net.minecraft.entity.effect.StatusEffectInstance;
+import net.minecraft.entity.passive.PigEntity;
 import net.minecraft.entity.player.ClientPlayerEntity;
+import net.minecraft.entity.player.OtherClientPlayerEntity;
 import net.minecraft.entity.player.ServerPlayerEntity;
 import net.minecraft.network.Packet;
 import net.minecraft.network.packet.c2s.play.ClientCommandC2SPacket;
+import net.minecraft.network.packet.c2s.play.HandSwingC2SPacket;
+import net.minecraft.network.packet.c2s.play.PlayerInteractEntityC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket;
 import net.minecraft.server.integrated.IntegratedServer;
 import net.minecraft.server.world.ServerWorld;
+import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
 import net.minecraft.world.level.LevelGeneratorType;
 import net.minecraft.world.level.LevelInfo;
 
@@ -37,6 +46,7 @@ public final class Oracle {
 	private static final String WORLD = "mako-oracle";
 	private static final String VOID_PRESET = "3;minecraft:air;1;";
 	private static final int MAX_WAIT_TICKS = 400;
+	private static final int FIRST_ENTITY_ID = 90000;
 
 	private enum Phase { BOOT, WAIT_WORLD, SETUP, WAIT_SETUP, SETTLE, RUN, DONE }
 
@@ -58,6 +68,10 @@ public final class Oracle {
 	private float pitch;
 	private List<Map<String, Object>> packets = new ArrayList<>();
 	private boolean capturing;
+	private final List<Entity> targets = new ArrayList<>();
+	private List<Map<String, Object>> boxes;
+	private boolean combat;
+	private boolean focused;
 
 	public static Oracle get() {
 		return INSTANCE;
@@ -101,6 +115,10 @@ public final class Oracle {
 				break;
 			case RUN:
 				applyInput(mc, scenario.inputAt(tick));
+				if (combat) {
+					mc.focused = true;
+					boxes = targetBoxes();
+				}
 				packets = new ArrayList<>();
 				capturing = true;
 				break;
@@ -124,6 +142,7 @@ public final class Oracle {
 					yaw = scenario.start.yaw;
 					pitch = scenario.start.pitch;
 					pinRotation(mc);
+					spawnTargets(mc);
 				}
 				break;
 			case SETTLE:
@@ -154,10 +173,16 @@ public final class Oracle {
 				capturing = false;
 				Map<String, Object> state = snapshot(mc.player, tick);
 				state.put("packets", packets);
+				if (combat) {
+					state.put("entities", boxes);
+					state.put("target", target(mc.result));
+				}
 				trace.add(state);
 				tick++;
 				if (tick >= scenario.totalTicks()) {
 					releaseKeys(mc);
+					mc.focused = focused;
+					removeTargets(mc);
 					write();
 					next(mc);
 				}
@@ -198,6 +223,8 @@ public final class Oracle {
 			throw new IllegalStateException("cannot read " + file, e);
 		}
 		scenario.validate(file.getName());
+		combat = scenario.combat();
+		focused = mc.focused;
 		log("scenario " + scenario.name);
 		phase = Phase.SETUP;
 	}
@@ -270,6 +297,10 @@ public final class Oracle {
 		KeyBinding.setKeyPressed(o.jumpKey.getCode(), input.jump);
 		KeyBinding.setKeyPressed(o.sneakKey.getCode(), input.sneak);
 		KeyBinding.setKeyPressed(o.sprintKey.getCode(), input.sprint);
+		KeyBinding.setKeyPressed(o.attackKey.getCode(), input.attackHeld);
+		if (input.click) {
+			KeyBinding.onKeyPressed(o.attackKey.getCode());
+		}
 		if (input.yaw != null) {
 			yaw = input.yaw;
 		}
@@ -282,6 +313,55 @@ public final class Oracle {
 			mc.player.velocityY = input.velocity[1];
 			mc.player.velocityZ = input.velocity[2];
 		}
+	}
+
+	private void spawnTargets(MinecraftClient mc) {
+		for (int i = 0; i < scenario.entities.size(); i++) {
+			Scenario.Target t = scenario.entities.get(i);
+			Entity entity = "pig".equals(t.type)
+					? new PigEntity(mc.world)
+					: new OtherClientPlayerEntity(mc.world, new GameProfile(new UUID(0L, i + 1L), "target" + i));
+			entity.refreshPositionAndAngles(t.x, t.y, t.z, 0.0F, 0.0F);
+			mc.world.addEntity(FIRST_ENTITY_ID + i, entity);
+			targets.add(entity);
+		}
+	}
+
+	private void removeTargets(MinecraftClient mc) {
+		for (int i = 0; i < targets.size(); i++) {
+			mc.world.removeEntity(FIRST_ENTITY_ID + i);
+		}
+		targets.clear();
+	}
+
+	private List<Map<String, Object>> targetBoxes() {
+		List<Map<String, Object>> list = new ArrayList<>();
+		for (Entity entity : targets) {
+			Box box = entity.getBoundingBox();
+			Map<String, Object> e = new LinkedHashMap<>();
+			e.put("box", Arrays.asList(bits(box.minX), bits(box.minY), bits(box.minZ),
+					bits(box.maxX), bits(box.maxY), bits(box.maxZ)));
+			e.put("margin", Integer.toHexString(Float.floatToRawIntBits(entity.getTargetingMargin())));
+			e.put("player", entity instanceof OtherClientPlayerEntity);
+			list.add(e);
+		}
+		return list;
+	}
+
+	private Map<String, Object> target(BlockHitResult result) {
+		Map<String, Object> t = new LinkedHashMap<>();
+		if (result == null) {
+			t.put("type", "NONE");
+			return t;
+		}
+		t.put("type", result.type.name());
+		if (result.entity != null) {
+			t.put("entity", targets.indexOf(result.entity));
+		}
+		if (result.pos != null) {
+			t.put("pos", Arrays.asList(bits(result.pos.x), bits(result.pos.y), bits(result.pos.z)));
+		}
+		return t;
 	}
 
 	private void pinRotation(MinecraftClient mc) {
@@ -321,6 +401,13 @@ public final class Oracle {
 		} else if (packet instanceof ClientCommandC2SPacket) {
 			p.put("type", "action");
 			p.put("action", ((ClientCommandC2SPacket) packet).getMode().name());
+		} else if (packet instanceof HandSwingC2SPacket) {
+			p.put("type", "swing");
+		} else if (packet instanceof PlayerInteractEntityC2SPacket) {
+			PlayerInteractEntityC2SPacket use = (PlayerInteractEntityC2SPacket) packet;
+			p.put("type", "use_entity");
+			p.put("action", use.getType().name());
+			p.put("entity", targets.indexOf(use.getEntity(MinecraftClient.getInstance().world)));
 		} else {
 			return;
 		}
