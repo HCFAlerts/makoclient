@@ -47,6 +47,7 @@ function page(name) {
     if (active) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   });
+  document.body.dataset.page = name;
   if (name === "settings") fillSettings();
   window.scrollTo(0, 0);
 }
@@ -71,6 +72,11 @@ function updateSession() {
     : pending
       ? "Starting…"
       : "Launch";
+  $("#launch").dataset.state = session.running
+    ? "running"
+    : pending
+      ? "starting"
+      : "idle";
   $("#stop").hidden = !session.running;
   $("#stop").disabled = pending;
   if (session.running || session.failed || session.exit_code !== null)

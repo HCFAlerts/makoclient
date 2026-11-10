@@ -57,70 +57,53 @@
     <main>
       <div id="notice" class="notice" role="status" hidden></div>
       <section id="page-play" class="page" aria-label="Play">
-        <div class="play-layout">
-          <div class="play-main">
-            <section class="launch-panel" aria-label="Launch client">
-              <div class="launch-configuration">
-                <div class="select-wrap version-field">
-                  <span data-icon="cube"></span>
-                  <select id="version" aria-label="Minecraft version">
-                    <option value="1.8.9">Minecraft 1.8.9</option>
-                  </select>
-                </div>
-                <div class="select-wrap destination-field">
-                  <select id="destination" aria-label="Launch destination">
-                    <option value="demo">Main menu</option>
-                  </select>
-                  <span data-icon="chevron"></span>
-                </div>
-              </div>
-              <button id="launch" class="primary launch-button" disabled>
-                <span class="launch-symbol" data-icon="play"></span
-                ><span id="launch-label">Launch</span>
-              </button>
-              <div class="launch-status" id="launch-status" hidden>
-                <span id="session-dot" class="status-dot"></span
-                ><span id="session-status" aria-live="polite"></span>
-                <button id="stop" class="text-button danger" hidden>
-                  Stop
-                </button>
-                <button id="view-log" class="text-button" hidden>
-                  Client log
-                </button>
-              </div>
-            </section>
-            <section class="quick-servers" aria-labelledby="quick-heading">
-              <div class="panel-heading">
-                <h2 id="quick-heading">Servers</h2>
-                <button class="text-button" data-page="servers">
-                  Manage <span data-icon="arrow"></span>
-                </button>
-              </div>
-              <div id="quick-server-list"></div>
-            </section>
+        <div class="hero">
+          <p class="hero-label">Version</p>
+          <h1>Minecraft 1.8.9</h1>
+          <div class="launch-row">
+            <button id="launch" class="primary launch-button" disabled>
+              <span class="launch-symbol" data-icon="play"></span
+              ><span id="launch-label">Launch</span>
+            </button>
+            <label class="select-wrap destination-field">
+              <span class="field-label">Destination</span>
+              <select id="destination" aria-label="Launch destination">
+                <option value="demo">Main menu</option>
+              </select>
+              <span data-icon="chevron"></span>
+            </label>
           </div>
-          <aside class="play-news" aria-label="Client updates">
-            <article class="update-card">
-              <div class="update-art">
-                <img
-                  src="assets/ocean.png"
-                  alt="Original Mako ocean artwork"
-                /><img class="art-mark" src="assets/mark.svg" alt="" />
-              </div>
-              <div class="update-copy">
-                <h2>Mako Client</h2>
-                <p class="release-version">0.1.0</p>
-                <ul>
-                  <li>In-game server browser</li>
-                  <li>Direct connect</li>
-                  <li>Saved servers</li>
-                </ul>
-                <button class="primary" id="whats-new">
-                  Changelog <span data-icon="arrow"></span>
-                </button>
-              </div>
-            </article>
-          </aside>
+          <div class="launch-status" id="launch-status" hidden>
+            <span id="session-dot" class="status-dot"></span
+            ><span id="session-status" aria-live="polite"></span>
+            <button id="stop" class="chip-button danger" hidden>Stop</button>
+            <button id="view-log" class="chip-button" hidden>Client log</button>
+          </div>
+        </div>
+        <div class="play-dock">
+          <section class="panel quick-servers" aria-labelledby="quick-heading">
+            <div class="panel-heading">
+              <h2 id="quick-heading">Servers</h2>
+              <button class="text-button" data-page="servers">
+                Manage <span data-icon="arrow"></span>
+              </button>
+            </div>
+            <div id="quick-server-list"></div>
+          </section>
+          <article class="panel update-card" aria-labelledby="update-heading">
+            <div class="panel-heading">
+              <h2 id="update-heading">What’s new</h2>
+              <span class="release-version">0.1.0</span>
+            </div>
+            <ul class="pixel-list">
+              <li>In-game server browser</li>
+              <li>Direct connect</li>
+              <li>Saved servers</li>
+            </ul>
+            <button class="text-button" id="whats-new">
+              Changelog <span data-icon="arrow"></span>
+            </button>
+          </article>
         </div>
       </section>
       <section
@@ -154,7 +137,8 @@
           <section class="settings-section">
             <h2>Player</h2>
             <div class="setting-row">
-              <label for="player-name">Name</label
+              <label for="player-name"
+                >Name<small>3–16 letters, numbers or underscores</small></label
               ><input
                 id="player-name"
                 name="player-name"
@@ -246,6 +230,13 @@
       </div>
     </dialog>
     <dialog id="build-dialog" aria-labelledby="build-title">
+      <div class="dialog-art">
+        <img src="assets/ocean.png" alt="Original Mako ocean artwork" /><img
+          class="art-mark"
+          src="assets/mark.svg"
+          alt=""
+        />
+      </div>
       <div class="dialog-heading">
         <div>
           <h2 id="build-title">Changelog · 0.1.0</h2>
@@ -258,7 +249,7 @@
           <span data-icon="close"></span>
         </button>
       </div>
-      <ul class="changelog">
+      <ul class="changelog pixel-list">
         <li>Title screen with an in-game multiplayer server browser.</li>
         <li>Direct connect and saved servers for Minecraft 1.8.9.</li>
         <li>Player name and display settings saved between sessions.</li>
