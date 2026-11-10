@@ -6,6 +6,7 @@ struct Screen {
 @group(0) @binding(0) var<uniform> screen: Screen;
 @group(0) @binding(1) var glyphs: texture_2d<f32>;
 @group(0) @binding(2) var glyph_sampler: sampler;
+@group(0) @binding(3) var gui: texture_2d<f32>;
 
 struct VertexIn {
     @location(0) pos: vec2<f32>,
@@ -40,6 +41,10 @@ fn vs_main(v: VertexIn) -> VertexOut {
 
 @fragment
 fn fs_main(v: VertexOut) -> @location(0) vec4<f32> {
+    if (v.shape.y > 1.5) {
+        let texel = textureSample(gui, glyph_sampler, v.uv);
+        return texel * v.color;
+    }
     if (v.shape.y > 0.5) {
         let coverage = textureSample(glyphs, glyph_sampler, v.uv).r;
         return vec4<f32>(v.color.rgb, v.color.a * coverage);

@@ -5,7 +5,7 @@ use mako_physics::{EntityAction, MovePacket, TickOutput};
 use mako_protocol::client::{Connection, ServerEvent, connect_offline};
 use mako_protocol::play::ClientPacket;
 use mako_protocol::play::serverbound::{
-    Chat, EntityAction as EntityActionPacket, EntityActionKind, Player, PlayerLook, PlayerPosition,
+    Chat, EntityAction as EntityActionPacket, HeldItemChange, EntityActionKind, Player, PlayerLook, PlayerPosition,
     PlayerPositionAndLook,
 };
 use mako_render::sections_affected_by;
@@ -69,6 +69,8 @@ pub struct Changes {
     pub food: Option<i32>,
     pub health: Option<f32>,
     pub chat: Vec<String>,
+    pub experience: Option<(f32, i32)>,
+    pub held_slot: Option<u8>,
     pub gamemode: Option<u8>,
     pub respawned: bool,
 }
@@ -206,6 +208,14 @@ impl NetSession {
                     mark_column(pos, &mut changes.dirty);
                 }
             }
+            ServerEvent::Experience { bar, level, .. } => {
+                changes.experience = Some((bar, level));
+            }
+            ServerEvent::HeldItemChange(slot) => {
+                if (0..9).contains(&slot) {
+                    changes.held_slot = Some(slot as u8);
+                }
+            }
             ServerEvent::EntitySpawned { id, entity } => {
                 if !world.entities.spawn(id, entity) {
                     log::warn!("entity limit reached, ignoring entity {id}");
@@ -263,6 +273,17 @@ impl NetSession {
             _ => {}
         }
         Ok(())
+    }
+
+    pub fn send_held_slot(&mut self, slot: u8) -> Result<()> {
+        if !self.joined {
+            return Ok(());
+        }
+        self.connection
+            .send(ClientPacket::HeldItemChange(HeldItemChange {
+                slot: i16::from(slot),
+            }))
+            .context("cannot send held item change")
     }
 
     pub fn send_chat(&mut self, message: &str) -> Result<()> {

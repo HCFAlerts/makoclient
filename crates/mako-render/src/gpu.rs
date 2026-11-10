@@ -115,6 +115,10 @@ impl Renderer {
         &mut self.ui
     }
 
+    pub fn set_gui_atlas(&self, rgba: &[u8]) -> bool {
+        self.ui_renderer.set_gui(&self.queue, rgba)
+    }
+
     pub fn boxes_mut(&mut self) -> &mut Boxes {
         &mut self.boxes
     }

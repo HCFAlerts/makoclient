@@ -119,6 +119,11 @@ pub enum ServerEvent {
         velocity: [i16; 3],
     },
     EntitiesDestroyed(Vec<i32>),
+    Experience {
+        bar: f32,
+        level: i32,
+        total: i32,
+    },
     Explosion {
         blocks: Vec<(i32, i32, i32)>,
         player_motion: [f32; 3],
@@ -589,6 +594,11 @@ impl ReadLoop {
             ClientboundPacket::Explosion(p) => self.emit(ServerEvent::Explosion {
                 blocks: p.affected_blocks().collect(),
                 player_motion: p.player_motion,
+            })?,
+            ClientboundPacket::SetExperience(p) => self.emit(ServerEvent::Experience {
+                bar: p.bar,
+                level: p.level,
+                total: p.total,
             })?,
             ClientboundPacket::Unknown(_) => {
                 self.shared.skipped.fetch_add(1, Ordering::Relaxed);

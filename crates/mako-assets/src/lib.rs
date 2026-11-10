@@ -169,6 +169,68 @@ impl VersionJar {
     }
 }
 
+pub const GUI_ATLAS_SIZE: u32 = 512;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GuiSheet {
+    pub path: &'static str,
+    pub x: u32,
+    pub y: u32,
+    pub size: u32,
+}
+
+pub const GUI_WIDGETS: GuiSheet = GuiSheet {
+    path: "assets/minecraft/textures/gui/widgets.png",
+    x: 0,
+    y: 0,
+    size: 256,
+};
+pub const GUI_ICONS: GuiSheet = GuiSheet {
+    path: "assets/minecraft/textures/gui/icons.png",
+    x: 256,
+    y: 0,
+    size: 256,
+};
+pub const GUI_FONT: GuiSheet = GuiSheet {
+    path: "assets/minecraft/textures/font/ascii.png",
+    x: 0,
+    y: 256,
+    size: 128,
+};
+pub const GUI_BACKGROUND: GuiSheet = GuiSheet {
+    path: "assets/minecraft/textures/gui/options_background.png",
+    x: 128,
+    y: 256,
+    size: 16,
+};
+pub const GUI_SHEETS: [GuiSheet; 4] = [GUI_WIDGETS, GUI_ICONS, GUI_FONT, GUI_BACKGROUND];
+
+impl VersionJar {
+    pub fn gui_atlas(&mut self) -> Result<Image> {
+        let size = GUI_ATLAS_SIZE as usize;
+        let mut rgba = vec![0u8; size * size * 4];
+        for sheet in GUI_SHEETS {
+            let image = decode_png(&self.read(sheet.path)?)?;
+            let scale = image.width / sheet.size;
+            if scale == 0 || image.width != image.height || image.width % sheet.size != 0 {
+                return Err(Error::MissingFile(sheet.path.to_string()));
+            }
+            for y in 0..sheet.size {
+                for x in 0..sheet.size {
+                    let src = (((y * scale) * image.width + x * scale) * 4) as usize;
+                    let dst = (((sheet.y + y) as usize) * size + (sheet.x + x) as usize) * 4;
+                    rgba[dst..dst + 4].copy_from_slice(&image.rgba[src..src + 4]);
+                }
+            }
+        }
+        Ok(Image {
+            width: GUI_ATLAS_SIZE,
+            height: GUI_ATLAS_SIZE,
+            rgba,
+        })
+    }
+}
+
 fn texture_stem<'a>(name: &'a str, dir: &str) -> Option<&'a str> {
     let stem = name.strip_prefix(dir)?.strip_suffix(".png")?;
     (!stem.is_empty() && !stem.contains('/')).then_some(stem)

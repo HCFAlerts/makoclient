@@ -1,0 +1,118 @@
+use mako_assets::{GUI_ATLAS_SIZE, GUI_FONT};
+use mako_render::{Color, Ui};
+
+const CELL: u32 = 8;
+const SPACE_WIDTH: u8 = 4;
+pub const LINE: f32 = 9.0;
+
+pub struct BitmapFont {
+    widths: [u8; 128],
+}
+
+fn shadow(color: Color) -> Color {
+    [color[0] * 0.25, color[1] * 0.25, color[2] * 0.25, color[3]]
+}
+
+impl BitmapFont {
+    pub fn from_atlas(rgba: &[u8]) -> Self {
+        let mut widths = [CELL as u8; 128];
+        if rgba.len() != (GUI_ATLAS_SIZE * GUI_ATLAS_SIZE * 4) as usize {
+            return Self { widths };
+        }
+        for (code, width) in widths.iter_mut().enumerate() {
+            let (cx, cy) = (code as u32 % 16, code as u32 / 16);
+            let mut right = 0;
+            for x in 0..CELL {
+                let column_used = (0..CELL).any(|y| {
+                    let px = GUI_FONT.x + cx * CELL + x;
+                    let py = GUI_FONT.y + cy * CELL + y;
+                    rgba[((py * GUI_ATLAS_SIZE + px) * 4 + 3) as usize] > 0
+                });
+                if column_used {
+                    right = x + 1;
+                }
+            }
+            *width = right as u8;
+        }
+        widths[b' ' as usize] = SPACE_WIDTH;
+        Self { widths }
+    }
+
+    fn code(c: char) -> u8 {
+        match c {
+            ' '..='~' => c as u8,
+            _ => b'?',
+        }
+    }
+
+    fn advance(&self, code: u8) -> f32 {
+        f32::from(self.widths[code as usize]) + 1.0
+    }
+
+    pub fn width(&self, text: &str) -> f32 {
+        text.chars().map(|c| self.advance(Self::code(c))).sum()
+    }
+
+    fn glyphs(&self, ui: &mut Ui, x: f32, y: f32, text: &str, color: Color) -> f32 {
+        let mut pen = x;
+        for c in text.chars() {
+            let code = Self::code(c);
+            if code != b' ' {
+                let src = [
+                    (GUI_FONT.x + u32::from(code % 16) * CELL) as f32,
+                    (GUI_FONT.y + u32::from(code / 16) * CELL) as f32,
+                    CELL as f32,
+                    CELL as f32,
+                ];
+                ui.sprite(pen, y, CELL as f32, CELL as f32, src, color);
+            }
+            pen += self.advance(code);
+        }
+        pen - x
+    }
+
+    pub fn draw(&self, ui: &mut Ui, x: f32, y: f32, text: &str, color: Color) -> f32 {
+        self.glyphs(ui, x + 1.0, y + 1.0, text, shadow(color));
+        self.glyphs(ui, x, y, text, color)
+    }
+
+    pub fn draw_flat(&self, ui: &mut Ui, x: f32, y: f32, text: &str, color: Color) -> f32 {
+        self.glyphs(ui, x, y, text, color)
+    }
+
+    pub fn draw_centered(&self, ui: &mut Ui, cx: f32, y: f32, text: &str, color: Color) {
+        let w = self.width(text);
+        self.draw(ui, (cx - w / 2.0).round(), y, text, color);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn atlas_with_glyph(code: u8, columns: u32) -> Vec<u8> {
+        let mut rgba = vec![0u8; (GUI_ATLAS_SIZE * GUI_ATLAS_SIZE * 4) as usize];
+        let (cx, cy) = (u32::from(code % 16), u32::from(code / 16));
+        for x in 0..columns {
+            let px = GUI_FONT.x + cx * CELL + x;
+            let py = GUI_FONT.y + cy * CELL + 3;
+            rgba[((py * GUI_ATLAS_SIZE + px) * 4 + 3) as usize] = 255;
+        }
+        rgba
+    }
+
+    #[test]
+    fn widths_come_from_glyph_pixels() {
+        let font = BitmapFont::from_atlas(&atlas_with_glyph(b'i', 1));
+        assert_eq!(font.width("i"), 2.0);
+        assert_eq!(font.width(" "), 5.0);
+        assert_eq!(font.width("ii i"), 2.0 + 2.0 + 5.0 + 2.0);
+        assert_eq!(font.width("é"), font.width("?"));
+    }
+
+    #[test]
+    fn bad_atlas_falls_back_to_full_cells() {
+        let font = BitmapFont::from_atlas(&[]);
+        assert_eq!(font.width("ab"), 18.0);
+    }
+}

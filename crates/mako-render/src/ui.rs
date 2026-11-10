@@ -4,6 +4,7 @@ use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
 const ATLAS_SIZE: u32 = 1024;
+pub const GUI_SIZE: u32 = 512;
 const GLYPH_PADDING: u32 = 1;
 const MAX_TEXT_PX: f32 = 256.0;
 const REGULAR_TTF: &[u8] = include_bytes!("../assets/fonts/Poppins-Regular.ttf");
@@ -145,6 +146,38 @@ impl Ui {
                 local: [px - center.0, py - center.1],
                 half,
                 shape: [radius, 0.0],
+            });
+        }
+        self.push_quad(base);
+    }
+
+    pub fn sprite(&mut self, x: f32, y: f32, w: f32, h: f32, src: [f32; 4], tint: Color) {
+        if w <= 0.0 || h <= 0.0 || tint[3] <= 0.0 {
+            return;
+        }
+        let s = self.scale;
+        let (x, y, w, h) = (x * s, y * s, w * s, h * s);
+        let g = GUI_SIZE as f32;
+        let (u0, v0, u1, v1) = (
+            src[0] / g,
+            src[1] / g,
+            (src[0] + src[2]) / g,
+            (src[1] + src[3]) / g,
+        );
+        let base = self.vertices.len() as u32;
+        for (px, py, u, v) in [
+            (x, y, u0, v0),
+            (x + w, y, u1, v0),
+            (x + w, y + h, u1, v1),
+            (x, y + h, u0, v1),
+        ] {
+            self.vertices.push(UiVertex {
+                pos: [px, py],
+                uv: [u, v],
+                color: tint,
+                local: [0.0, 0.0],
+                half: [0.0, 0.0],
+                shape: [0.0, 2.0],
             });
         }
         self.push_quad(base);
@@ -298,7 +331,8 @@ impl Ui {
         self.shelf_x = GLYPH_PADDING;
         self.shelf_y = GLYPH_PADDING;
         self.shelf_h = 0;
-        self.vertices.retain(|v| v.shape[1] < 0.5);
+        self.vertices
+            .retain(|v| v.shape[1] < 0.5 || v.shape[1] > 1.5);
         self.indices.clear();
         for quad in 0..(self.vertices.len() / 4) as u32 {
             self.push_quad(quad * 4);
@@ -335,6 +369,7 @@ pub struct UiRenderer {
     bind_group: wgpu::BindGroup,
     screen: wgpu::Buffer,
     atlas: wgpu::Texture,
+    gui: wgpu::Texture,
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
     vertex_capacity: usize,
@@ -359,6 +394,21 @@ impl UiRenderer {
             view_formats: &[],
         });
         let view = atlas.create_view(&Default::default());
+        let gui = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ui gui sheets"),
+            size: wgpu::Extent3d {
+                width: GUI_SIZE,
+                height: GUI_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let gui_view = gui.create_view(&Default::default());
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("ui glyphs"),
             mag_filter: wgpu::FilterMode::Nearest,
@@ -402,6 +452,16 @@ impl UiRenderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -419,6 +479,10 @@ impl UiRenderer {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&gui_view),
                 },
             ],
         });
@@ -467,6 +531,7 @@ impl UiRenderer {
             bind_group,
             screen,
             atlas,
+            gui,
             vertex_buffer: Self::buffer(
                 device,
                 "ui vertices",
@@ -497,6 +562,27 @@ impl UiRenderer {
             usage: usage | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         })
+    }
+
+    pub fn set_gui(&self, queue: &wgpu::Queue, rgba: &[u8]) -> bool {
+        if rgba.len() != (GUI_SIZE * GUI_SIZE * 4) as usize {
+            return false;
+        }
+        queue.write_texture(
+            self.gui.as_image_copy(),
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(GUI_SIZE * 4),
+                rows_per_image: Some(GUI_SIZE),
+            },
+            wgpu::Extent3d {
+                width: GUI_SIZE,
+                height: GUI_SIZE,
+                depth_or_array_layers: 1,
+            },
+        );
+        true
     }
 
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, ui: &mut Ui) {
