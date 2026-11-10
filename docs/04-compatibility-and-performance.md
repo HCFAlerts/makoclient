@@ -36,6 +36,7 @@ Feed the same input to real Java and to our client. Compare the result. The best
 
 **Local vanilla server (works today):**
 - `tools/test-server.ps1 -AcceptEula -Background` (Windows) or `MAKO_ACCEPT_EULA=1 tools/test-server.sh` (Linux) downloads the official server jar for the version (SHA-1 checked) into `.local/` (git-ignored), offline mode, flat world, port 25570.
+- Linux: the script sets `use-native-transport=false`. The old Netty epoll code in the 1.8.9 server breaks on new Java and floods the log.
 - `cargo run -p mako-client -- --connect localhost:25570 --headless --seconds 12` joins it without a window.
 - First result (2026-11-09, 1.8.9, debug build): 169 chunks loaded, 8,304 sections meshed in 33 ms (4 µs per section, flat world).
 
