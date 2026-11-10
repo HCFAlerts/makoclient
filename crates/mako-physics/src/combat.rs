@@ -255,6 +255,18 @@ impl Clicker {
     }
 }
 
+pub fn entity_box(x: f64, y: f64, z: f64, width: f32, height: f32) -> Aabb {
+    let half = f64::from(width / 2.0);
+    Aabb {
+        min_x: x - half,
+        min_y: y,
+        min_z: z - half,
+        max_x: x + half,
+        max_y: y + f64::from(height),
+        max_z: z + half,
+    }
+}
+
 pub fn look_vector(yaw: f32, pitch: f32) -> Point {
     let turn = -yaw * DEGREES_TO_RADIANS - std::f32::consts::PI;
     let tilt = -pitch * DEGREES_TO_RADIANS;

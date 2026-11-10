@@ -23,6 +23,7 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.option.GameOptions;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.EntityType;
 import net.minecraft.entity.effect.StatusEffect;
 import net.minecraft.entity.effect.StatusEffectInstance;
 import net.minecraft.entity.passive.PigEntity;
@@ -335,9 +336,19 @@ public final class Oracle {
 	private void spawnTargets(MinecraftClient mc) {
 		for (int i = 0; i < scenario.entities.size(); i++) {
 			Scenario.Target t = scenario.entities.get(i);
-			Entity entity = "pig".equals(t.type)
-					? new PigEntity(mc.world)
-					: new OtherClientPlayerEntity(mc.world, new GameProfile(new UUID(0L, i + 1L), "target" + i));
+			Entity entity;
+			if ("pig".equals(t.type)) {
+				entity = new PigEntity(mc.world);
+			} else if ("mob".equals(t.type)) {
+				entity = EntityType.createInstanceFromRawId(t.id, mc.world);
+			} else if ("object".equals(t.type)) {
+				entity = EntityType.createInstanceFromName(t.name, mc.world);
+			} else {
+				entity = new OtherClientPlayerEntity(mc.world, new GameProfile(new UUID(0L, i + 1L), "target" + i));
+			}
+			if (entity == null) {
+				throw new IllegalStateException("cannot create entity " + t.type + " " + t.id + " " + t.name);
+			}
 			entity.refreshPositionAndAngles(t.x, t.y, t.z, 0.0F, 0.0F);
 			mc.world.addEntity(FIRST_ENTITY_ID + i, entity);
 			targets.add(entity);
@@ -360,6 +371,8 @@ public final class Oracle {
 					bits(box.maxX), bits(box.maxY), bits(box.maxZ)));
 			e.put("margin", Integer.toHexString(Float.floatToRawIntBits(entity.getTargetingMargin())));
 			e.put("player", entity instanceof OtherClientPlayerEntity);
+			e.put("collidable", entity.collides());
+			e.put("at", Arrays.asList(bits(entity.x), bits(entity.y), bits(entity.z)));
 			list.add(e);
 		}
 		return list;

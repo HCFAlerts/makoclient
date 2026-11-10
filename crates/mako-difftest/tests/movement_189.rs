@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 
 use mako_physics::{
     Aabb, ClickAction, ClickEnv, Clicker, DigStatus, EntityAction, Input, MovePacket, Pick, Player,
-    SentState, Target, TickOutput, pick,
+    SentState, Target, TickOutput, entity_box, pick,
 };
-use mako_world::{BlockState, Column, ColumnPos, World};
+use mako_world::{BlockState, Column, ColumnPos, World, mob_size, object_size};
 use serde_json::Value;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
@@ -272,28 +272,28 @@ fn targets(expected: &Value) -> Result<Vec<Target>> {
     let Some(list) = expected.get("entities") else {
         return Ok(Vec::new());
     };
-    list.as_array()
-        .ok_or("entities")?
-        .iter()
-        .enumerate()
-        .map(|(i, e)| {
-            let b = e["box"]
-                .as_array()
-                .ok_or("box")?
-                .iter()
-                .map(|v| hex64(v).map(f64::from_bits))
-                .collect::<Result<Vec<f64>>>()?;
-            if b.len() != 6 {
-                return Err("box needs six values".into());
-            }
-            Ok(Target {
-                id: i32::try_from(i)?,
-                bb: Aabb::new(b[0], b[1], b[2], b[3], b[4], b[5]),
-                border: f32::from_bits(hex32(&e["margin"])?),
-                player: flag(&e["player"])?,
-            })
-        })
-        .collect()
+    let mut out = Vec::new();
+    for (i, e) in list.as_array().ok_or("entities")?.iter().enumerate() {
+        if e.get("collidable").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        let b = e["box"]
+            .as_array()
+            .ok_or("box")?
+            .iter()
+            .map(|v| hex64(v).map(f64::from_bits))
+            .collect::<Result<Vec<f64>>>()?;
+        if b.len() != 6 {
+            return Err("box needs six values".into());
+        }
+        out.push(Target {
+            id: i32::try_from(i)?,
+            bb: Aabb::new(b[0], b[1], b[2], b[3], b[4], b[5]),
+            border: f32::from_bits(hex32(&e["margin"])?),
+            player: flag(&e["player"])?,
+        });
+    }
+    Ok(out)
 }
 
 fn describe(kind: &str, entity: Option<i64>, pos: Option<[u64; 3]>) -> String {
@@ -504,5 +504,88 @@ fn movement_matches_vanilla_1_8_9_tick_for_tick() -> Result {
         "first mismatch per scenario:\n{}",
         failures.join("\n")
     );
+    Ok(())
+}
+
+#[test]
+fn entity_sizes_match_vanilla_1_8_9() -> Result {
+    let scenario: Value = serde_json::from_str(&fs::read_to_string(
+        dir("scenarios").join("61_entity_sizes.json"),
+    )?)?;
+    let trace: Value = serde_json::from_str(&fs::read_to_string(
+        dir("traces").join("entity_sizes.json"),
+    )?)?;
+    let spawned = scenario["entities"].as_array().ok_or("entities")?;
+    let mut checked = 0;
+    for tick in trace["ticks"].as_array().ok_or("ticks")?.iter().skip(1) {
+        let recorded = tick["entities"].as_array().ok_or("recorded entities")?;
+        assert_eq!(recorded.len(), spawned.len());
+        for (spec, entity) in spawned.iter().zip(recorded) {
+            let kind = u8::try_from(int(&spec["id"])?)?;
+            let size = match spec["type"].as_str().ok_or("type")? {
+                "mob" => mob_size(kind),
+                "object" => object_size(kind),
+                other => return Err(format!("unexpected entity type {other}").into()),
+            }
+            .ok_or_else(|| format!("no size for {spec}"))?;
+            let at = entity["at"].as_array().ok_or("at")?;
+            let expected = entity_box(
+                f64::from_bits(hex64(&at[0])?),
+                f64::from_bits(hex64(&at[1])?),
+                f64::from_bits(hex64(&at[2])?),
+                size.width,
+                size.height,
+            );
+            let b = entity["box"].as_array().ok_or("box")?;
+            let java: Vec<f64> = b
+                .iter()
+                .map(|v| hex64(v).map(f64::from_bits))
+                .collect::<Result<_>>()?;
+            let ours = [
+                expected.min_x,
+                expected.min_y,
+                expected.min_z,
+                expected.max_x,
+                expected.max_y,
+                expected.max_z,
+            ];
+            let drifts = matches!(
+                (spec["type"].as_str(), kind),
+                (Some("mob"), 65) | (Some("object"), 50 | 60 | 61 | 62 | 65 | 75)
+            );
+            if drifts {
+                let extent = |b: &[f64]| [b[3] - b[0], b[4] - b[1], b[5] - b[2]];
+                let want = [
+                    f64::from(size.width),
+                    f64::from(size.height),
+                    f64::from(size.width),
+                ];
+                for (got, want) in extent(&java).into_iter().zip(want) {
+                    assert!(
+                        (got - want).abs() < 1e-9,
+                        "extent of {spec}: {got} vs {want}"
+                    );
+                }
+            } else {
+                assert_eq!(
+                    ours.map(f64::to_bits).to_vec(),
+                    java.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    "box of {spec}"
+                );
+            }
+            assert_eq!(
+                size.border.to_bits(),
+                hex32(&entity["margin"])?,
+                "border of {spec}"
+            );
+            assert_eq!(
+                size.targetable,
+                flag(&entity["collidable"])?,
+                "targetable of {spec}"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 100);
     Ok(())
 }

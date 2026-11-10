@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use glam::Vec3;
 use mako_assets::{BlockAtlas, MinecraftDir};
-use mako_physics::{Aabb, ClickAction, ClickEnv, Clicker, Target as AttackTarget, pick};
+use mako_physics::{
+    Aabb, ClickAction, ClickEnv, Clicker, Target as AttackTarget, entity_box, pick,
+};
 use mako_render::sections_affected_by;
 use mako_render::{Boxes, Camera, Renderer, checker_atlas, mesh_sections, rgba};
 use mako_world::{Entities, EntityKind, SectionPos, World};
@@ -864,24 +866,20 @@ impl ApplicationHandler for App {
 }
 
 fn attack_targets(entities: &Entities) -> impl Iterator<Item = AttackTarget> + '_ {
-    let half = f64::from(PLAYER_WIDTH / 2.0);
-    entities
-        .iter()
-        .filter(|(_, entity)| matches!(entity.kind, EntityKind::Player { .. }))
-        .map(move |(id, entity)| {
-            let (x, y, z) = entity.pos.to_blocks();
-            AttackTarget {
-                id: *id,
-                bb: Aabb::new(
-                    x - half,
-                    y,
-                    z - half,
-                    x + half,
-                    y + f64::from(PLAYER_HEIGHT),
-                    z + half,
-                ),
-                border: PLAYER_BORDER,
-                player: true,
+    entities.iter().filter_map(|(id, entity)| {
+        let (width, height, border, player) = match entity.kind {
+            EntityKind::Player { .. } => (PLAYER_WIDTH, PLAYER_HEIGHT, PLAYER_BORDER, true),
+            kind => {
+                let size = kind.target_size()?;
+                (size.width, size.height, size.border, false)
             }
+        };
+        let (x, y, z) = entity.pos.to_blocks();
+        Some(AttackTarget {
+            id: *id,
+            bb: entity_box(x, y, z, width, height),
+            border,
+            player,
         })
+    })
 }

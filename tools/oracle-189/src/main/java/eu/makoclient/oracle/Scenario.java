@@ -29,6 +29,8 @@ final class Scenario {
 
 	static final class Target {
 		String type = "player";
+		int id;
+		String name;
 		double x;
 		double y;
 		double z;
@@ -52,8 +54,10 @@ final class Scenario {
 			}
 		}
 		for (Target target : entities) {
-			if (!"player".equals(target.type) && !"pig".equals(target.type)) {
-				throw new IllegalStateException(file + ": entity type must be player or pig");
+			boolean known = "player".equals(target.type) || "pig".equals(target.type)
+					|| "mob".equals(target.type) || ("object".equals(target.type) && target.name != null);
+			if (!known) {
+				throw new IllegalStateException(file + ": entity type must be player, pig, mob (with id) or object (with name)");
 			}
 		}
 		for (Step step : steps) {
