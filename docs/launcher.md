@@ -64,3 +64,20 @@ Replaced the dashboard-style headings, generic helper copy, development/version 
 The native fixture now checks that server disconnection keeps the game process alive at its own disconnect menu. The game records that reason in the client log. The fixture then terminates only the client matching its unique server address to verify unexpected-exit reporting before testing a new main-menu launch/stop. WebDriver startup waits for both the proxy and native driver endpoints to avoid a connection-refused race.
 
 Validation: formatting, Clippy and all 251 workspace tests pass (two intentional skips). Browser interactions pass at 1180, 860 and 480 px without external requests or script errors. The installed GNOME app passes native Wayland and X11 tests, including real client login/movement, disconnect logging while the game stays open, forced unexpected exit, restart and preference persistence. The screenshot above shows the installed native launcher.
+
+
+## Windows package: 2026-11-10
+
+`tools/package-launcher-windows.ps1` builds release binaries and writes a portable package to `.local/launcher-windows/`:
+
+- `MakoClient-<version>-windows-x64/` and `MakoClient-<version>-windows-x64.zip` with `mako-launcher.exe`, `mako-client.exe`, `WebView2Loader.dll` (GNU builds only) and `THIRD_PARTY_NOTICES.md`.
+- With `-Installer`, also `MakoClient-<version>-windows-x64-setup.exe`: a per-user NSIS installer from `cargo tauri build` (needs `cargo install tauri-cli --version ^2 --locked`). The script passes a config override that enables the bundle and installs `mako-client.exe` as a resource beside the launcher. The Tauri CLI downloads NSIS on first use and rewrites the launcher `Cargo.toml` during the build; the script restores the file afterwards.
+
+Notes:
+
+- Works with the MSVC or GNU toolchain. Under GNU, `windres` cannot compile the launcher resources when the target path contains a space, so the script switches to `%LOCALAPPDATA%\mako-client-build` in that case. Set the same `CARGO_TARGET_DIR` for `cargo clippy` and `cargo test` in such a checkout.
+- The script fails if a binary imports a DLL that is neither in Windows nor in the package. GNU release builds only need `WebView2Loader.dll` beyond system DLLs; the UCRT is part of Windows 10 and 11.
+- The launcher is a GUI-subsystem program in release builds. It starts the console-subsystem game with `CREATE_NO_WINDOW`, so no console window appears; game output goes to `%LOCALAPPDATA%\eu.makomc.launcher\logs\client.log`.
+- WebView2 is part of Windows 11. The installer bootstraps it on systems without it; the portable zip does not.
+
+Validation on Windows 11 with the GNU toolchain: the portable zip, extracted to a fresh folder, opens the launcher window with the full UI. Launch starts `mako-client.exe` from the same folder with no console window, the game window renders, and Stop ends it. The silent NSIS install (`/S /D=<dir>`) installs both binaries side by side; the installed launcher starts and stops the game, and the uninstaller removes them.
