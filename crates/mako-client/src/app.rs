@@ -9,14 +9,17 @@ use mako_render::{Boxes, Camera, Renderer, checker_atlas, mesh_sections, rgba};
 use mako_world::{EntityKind, SectionPos, World};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
-use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
+use winit::event::{
+    DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent,
+};
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
 use crate::chat::{self, Translations};
 use crate::demo::{SPAWN, demo_world};
-use crate::hud::{Hud, HudInfo, MenuAction, Screen};
+use crate::font::BitmapFont;
+use crate::hud::{Hud, HudInfo, MenuAction, Screen, gui_scale};
 use crate::input::Input;
 use crate::net::{NetSession, PlayerUpdate, Target};
 use crate::sim::Sim;
@@ -55,6 +58,9 @@ pub struct App {
     lang: Translations,
     entity_view: HashMap<i32, Vec3>,
     health: Option<f32>,
+    experience: Option<(f32, i32)>,
+    gamemode: u8,
+    slot: u8,
     fps: u32,
     last_frame: Instant,
     fps_since: Instant,
@@ -78,6 +84,18 @@ fn load_translations() -> Translations {
         Err(error) => {
             log::warn!("cannot load 1.8.9 translations, chat shows raw keys: {error}");
             Translations::default()
+        }
+    }
+}
+
+fn load_gui_atlas() -> Option<Vec<u8>> {
+    let load =
+        || -> Result<Vec<u8>> { Ok(MinecraftDir::locate()?.version("1.8.9")?.gui_atlas()?.rgba) };
+    match load() {
+        Ok(rgba) => Some(rgba),
+        Err(error) => {
+            log::warn!("cannot load 1.8.9 GUI textures, HUD sprites are hidden: {error}");
+            None
         }
     }
 }
@@ -112,10 +130,13 @@ impl App {
             free_fly: false,
             input: Input::default(),
             grabbed: false,
-            hud: Hud::new(),
+            hud: Hud::new(BitmapFont::from_atlas(&[])),
             lang: Translations::default(),
             entity_view: HashMap::new(),
             health: None,
+            experience: None,
+            gamemode: 0,
+            slot: 0,
             fps: 0,
             last_frame: now,
             fps_since: now,
@@ -165,6 +186,10 @@ impl App {
             &atlas,
             self.options.vsync,
         ))?;
+        if let Some(gui) = load_gui_atlas() {
+            renderer.set_gui_atlas(&gui);
+            self.hud = Hud::new(BitmapFont::from_atlas(&gui));
+        }
         if let Some(target) = &self.options.connect {
             self.net = Some(NetSession::connect(target)?);
             return Ok(Gfx { window, renderer });
@@ -204,7 +229,14 @@ impl App {
             self.sim.deactivate();
         }
         if let Some(gamemode) = changes.gamemode {
+            self.gamemode = gamemode & 7;
             self.sim.set_gamemode(gamemode);
+        }
+        if let Some(experience) = changes.experience {
+            self.experience = Some(experience);
+        }
+        if let Some(slot) = changes.held_slot {
+            self.slot = slot;
         }
         if let Some(food) = changes.food {
             self.sim.player.food_level = food;
@@ -315,6 +347,19 @@ impl App {
         }
     }
 
+    fn select_slot(&mut self, slot: u8) {
+        let slot = slot.min(8);
+        if slot == self.slot {
+            return;
+        }
+        self.slot = slot;
+        if let Some(net) = &mut self.net
+            && let Err(error) = net.send_held_slot(slot)
+        {
+            log::warn!("{error:#}");
+        }
+    }
+
     fn hud_info(&self) -> HudInfo {
         let player = &self.sim.player;
         let active = self.sim.is_active();
@@ -326,6 +371,9 @@ impl App {
             chunks: self.world.columns().count(),
             entities: self.world.entities.len(),
             health: self.net.as_ref().and(self.health),
+            experience: self.net.as_ref().and(self.experience),
+            survival: self.net.is_some() && (self.gamemode == 0 || self.gamemode == 2),
+            slot: self.slot,
             food: self.net.as_ref().map(|_| player.food_level),
             server: self
                 .options
@@ -397,9 +445,8 @@ impl App {
         let Some(gfx) = &mut self.gfx else { return };
         *gfx.renderer.boxes_mut() = boxes;
         let (width, height) = gfx.renderer.size();
-        let scale = gfx.window.scale_factor() as f32;
         let ui = gfx.renderer.ui_mut();
-        ui.begin(width, height, scale);
+        ui.begin(width, height, gui_scale(width, height));
         self.hud.draw(ui, &info, now);
         if !gfx.renderer.render(&self.camera) {
             return;
@@ -455,7 +502,8 @@ impl ApplicationHandler for App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 if let Some(gfx) = &self.gfx {
-                    let scale = gfx.window.scale_factor();
+                    let (width, height) = gfx.renderer.size();
+                    let scale = f64::from(gui_scale(width, height));
                     self.hud
                         .set_cursor((position.x / scale) as f32, (position.y / scale) as f32);
                 }
@@ -518,6 +566,16 @@ impl ApplicationHandler for App {
                             KeyCode::Slash if self.net.is_some() => {
                                 self.open_screen(Screen::Chat("/".to_string()));
                             }
+                            KeyCode::F3 => self.hud.debug = !self.hud.debug,
+                            KeyCode::Digit1 => self.select_slot(0),
+                            KeyCode::Digit2 => self.select_slot(1),
+                            KeyCode::Digit3 => self.select_slot(2),
+                            KeyCode::Digit4 => self.select_slot(3),
+                            KeyCode::Digit5 => self.select_slot(4),
+                            KeyCode::Digit6 => self.select_slot(5),
+                            KeyCode::Digit7 => self.select_slot(6),
+                            KeyCode::Digit8 => self.select_slot(7),
+                            KeyCode::Digit9 => self.select_slot(8),
                             KeyCode::KeyF => self.toggle_free_fly(),
                             KeyCode::KeyG => {
                                 let flying = self.sim.player.abilities.flying;
@@ -526,6 +584,17 @@ impl ApplicationHandler for App {
                             _ => self.input.set(code, pressed),
                         }
                     }
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } if self.hud.screen == Screen::Playing => {
+                let lines = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
+                };
+                if lines.abs() >= 0.5 {
+                    let step: i32 = if lines > 0.0 { -1 } else { 1 };
+                    let slot = (i32::from(self.slot) + step).rem_euclid(9) as u8;
+                    self.select_slot(slot);
                 }
             }
             WindowEvent::RedrawRequested => self.redraw(event_loop),

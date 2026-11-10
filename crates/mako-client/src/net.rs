@@ -5,8 +5,8 @@ use mako_physics::{EntityAction, MovePacket, TickOutput};
 use mako_protocol::client::{Connection, ServerEvent, connect_offline};
 use mako_protocol::play::ClientPacket;
 use mako_protocol::play::serverbound::{
-    Chat, EntityAction as EntityActionPacket, HeldItemChange, EntityActionKind, Player, PlayerLook, PlayerPosition,
-    PlayerPositionAndLook,
+    Chat, EntityAction as EntityActionPacket, EntityActionKind, HeldItemChange, Player, PlayerLook,
+    PlayerPosition, PlayerPositionAndLook,
 };
 use mako_render::sections_affected_by;
 use mako_world::{BlockState, Column, ColumnPos, SECTIONS_PER_COLUMN, SectionPos, World};

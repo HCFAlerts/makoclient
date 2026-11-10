@@ -2,6 +2,7 @@ mod app;
 mod bot;
 mod chat;
 mod demo;
+mod font;
 mod headless;
 mod hud;
 mod input;

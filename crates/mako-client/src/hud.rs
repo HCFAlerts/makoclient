@@ -1,32 +1,26 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use mako_render::{Color, Ui, Weight, rgb, rgba};
+use mako_assets::{GUI_ICONS, GUI_WIDGETS};
+use mako_render::{Color, Ui, rgb, rgba};
 
 use crate::chat::Span;
+use crate::font::{BitmapFont, LINE};
 
-const BG: u32 = 0x07090d;
-const PANEL: u32 = 0x0f1217;
-const PANEL_2: u32 = 0x151a21;
-const BORDER: u32 = 0x1e2530;
-const TEXT: u32 = 0xeef4fa;
-const MUTED: u32 = 0x8a97a8;
-const ACCENT: u32 = 0x0772fe;
-const ACCENT_HOVER: u32 = 0x2b88ff;
-const DANGER: u32 = 0xe5484d;
-const FOOD: u32 = 0xe8a33d;
+const WHITE: u32 = 0xffffff;
+const GRAY: u32 = 0xa0a0a0;
+const HOVER: u32 = 0xffffa0;
+const XP_GREEN: u32 = 0x80ff20;
 
 const CHAT_KEEP: usize = 100;
 const CHAT_VISIBLE: usize = 10;
 const CHAT_OPEN_VISIBLE: usize = 20;
-const CHAT_FADE: Duration = Duration::from_secs(10);
-const CHAT_WIDTH: f32 = 420.0;
-const CHAT_SIZE: f32 = 14.0;
+const CHAT_SHOW: Duration = Duration::from_secs(10);
+const CHAT_WIDTH: f32 = 320.0;
 pub const MAX_CHAT_CHARS: usize = 100;
 
-const BUTTON_W: f32 = 260.0;
-const BUTTON_H: f32 = 40.0;
-const BUTTON_GAP: f32 = 10.0;
+const BUTTON_W: f32 = 200.0;
+const BUTTON_H: f32 = 20.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Screen {
@@ -41,9 +35,28 @@ pub enum MenuAction {
     Quit,
 }
 
-const BUTTONS: [(&str, MenuAction); 2] = [
-    ("Back to game", MenuAction::Resume),
-    ("Quit game", MenuAction::Quit),
+struct Button {
+    label: &'static str,
+    action: Option<MenuAction>,
+    row: f32,
+}
+
+const BUTTONS: [Button; 3] = [
+    Button {
+        label: "Back to Game",
+        action: Some(MenuAction::Resume),
+        row: 24.0,
+    },
+    Button {
+        label: "Options...",
+        action: None,
+        row: 96.0,
+    },
+    Button {
+        label: "Disconnect",
+        action: Some(MenuAction::Quit),
+        row: 120.0,
+    },
 ];
 
 #[derive(Debug, Clone, Default)]
@@ -56,6 +69,9 @@ pub struct HudInfo {
     pub entities: usize,
     pub health: Option<f32>,
     pub food: Option<i32>,
+    pub experience: Option<(f32, i32)>,
+    pub survival: bool,
+    pub slot: u8,
     pub server: Option<String>,
     pub flying: bool,
 }
@@ -67,10 +83,13 @@ struct ChatLine {
 
 pub struct Hud {
     pub screen: Screen,
+    pub debug: bool,
+    font: BitmapFont,
     chat: VecDeque<ChatLine>,
     cursor: (f32, f32),
 }
 
+#[derive(Debug, Clone, Copy)]
 struct Rect {
     x: f32,
     y: f32,
@@ -80,18 +99,36 @@ struct Rect {
 
 impl Rect {
     fn contains(&self, (px, py): (f32, f32)) -> bool {
-        px >= self.x && px <= self.x + self.w && py >= self.y && py <= self.y + self.h
+        px >= self.x && px < self.x + self.w && py >= self.y && py < self.y + self.h
     }
 }
 
-fn faded(color: Color, alpha: f32) -> Color {
+fn icon(u: f32, v: f32, w: f32, h: f32) -> [f32; 4] {
+    [GUI_ICONS.x as f32 + u, GUI_ICONS.y as f32 + v, w, h]
+}
+
+fn widget(u: f32, v: f32, w: f32, h: f32) -> [f32; 4] {
+    [GUI_WIDGETS.x as f32 + u, GUI_WIDGETS.y as f32 + v, w, h]
+}
+
+fn with_alpha(color: Color, alpha: f32) -> Color {
     [color[0], color[1], color[2], color[3] * alpha]
 }
 
+pub fn gui_scale(width: u32, height: u32) -> f32 {
+    let mut scale = 1;
+    while scale < 4 && width / (scale + 1) >= 320 && height / (scale + 1) >= 240 {
+        scale += 1;
+    }
+    scale as f32
+}
+
 impl Hud {
-    pub fn new() -> Self {
+    pub fn new(font: BitmapFont) -> Self {
         Self {
             screen: Screen::Playing,
+            debug: false,
+            font,
             chat: VecDeque::new(),
             cursor: (-1.0, -1.0),
         }
@@ -127,40 +164,37 @@ impl Hud {
         }
     }
 
-    fn buttons(size: (f32, f32)) -> impl Iterator<Item = (Rect, &'static str, MenuAction)> {
-        let total = BUTTONS.len() as f32 * (BUTTON_H + BUTTON_GAP) - BUTTON_GAP;
-        let x = (size.0 - BUTTON_W) / 2.0;
-        let top = size.1 / 2.0 - total / 2.0 + 24.0;
-        BUTTONS.iter().enumerate().map(move |(i, (label, action))| {
-            (
-                Rect {
-                    x,
-                    y: top + i as f32 * (BUTTON_H + BUTTON_GAP),
-                    w: BUTTON_W,
-                    h: BUTTON_H,
-                },
-                *label,
-                *action,
-            )
-        })
+    fn button_rect(size: (f32, f32), button: &Button) -> Rect {
+        Rect {
+            x: (size.0 / 2.0 - BUTTON_W / 2.0).floor(),
+            y: (size.1 / 4.0 + button.row - 16.0).floor(),
+            w: BUTTON_W,
+            h: BUTTON_H,
+        }
     }
 
     pub fn click(&self, size: (f32, f32)) -> Option<MenuAction> {
         if self.screen != Screen::Paused {
             return None;
         }
-        Self::buttons(size)
-            .find(|(rect, _, _)| rect.contains(self.cursor))
-            .map(|(_, _, action)| action)
+        BUTTONS
+            .iter()
+            .find(|b| Self::button_rect(size, b).contains(self.cursor))
+            .and_then(|b| b.action)
     }
 
     pub fn draw(&self, ui: &mut Ui, info: &HudInfo, now: Instant) {
         let size = ui.size();
-        if self.screen != Screen::Paused {
+        if self.screen != Screen::Paused && !self.debug {
             Self::crosshair(ui, size);
         }
-        Self::debug(ui, info);
-        Self::vitals(ui, size, info);
+        Self::hotbar(ui, size, info.slot);
+        if info.survival {
+            self.vitals(ui, size, info);
+        }
+        if self.debug {
+            self.debug_screen(ui, size, info);
+        }
         self.draw_chat(ui, size, now);
         if self.screen == Screen::Paused {
             self.pause_menu(ui, size);
@@ -168,258 +202,291 @@ impl Hud {
     }
 
     fn crosshair(ui: &mut Ui, (w, h): (f32, f32)) {
-        let (cx, cy) = ((w / 2.0).round(), (h / 2.0).round());
-        let color = rgba(0xffffff, 0.85);
-        ui.rect(cx - 8.0, cy - 1.0, 16.0, 2.0, color, 0.0);
-        ui.rect(cx - 1.0, cy - 8.0, 2.0, 16.0, color, 0.0);
+        let x = (w / 2.0 - 7.0).floor();
+        let y = (h / 2.0 - 7.0).floor();
+        ui.sprite(x, y, 16.0, 16.0, icon(0.0, 0.0, 16.0, 16.0), rgb(WHITE));
     }
 
-    fn debug(ui: &mut Ui, info: &HudInfo) {
-        let mut lines = vec![format!("{} FPS", info.fps)];
-        if let Some((x, y, z)) = info.position {
-            lines.push(format!("XYZ {x:.3} / {y:.3} / {z:.3}"));
-            lines.push(format!("Yaw {:.1}  Pitch {:.1}", info.yaw, info.pitch));
-        }
-        lines.push(format!(
-            "Chunks {}  Entities {}",
-            info.chunks, info.entities
-        ));
-        if let Some(server) = &info.server {
-            lines.push(server.clone());
-        }
-        if info.flying {
-            lines.push("Flying".to_string());
-        }
-        let size = 13.0;
-        let line = ui.line_height(size);
-        let mut width: f32 = ui.text_width("mako client", 15.0, Weight::SemiBold);
-        for l in &lines {
-            width = width.max(ui.text_width(l, size, Weight::Regular));
-        }
-        let height = 10.0 + ui.line_height(15.0) + lines.len() as f32 * line + 8.0;
-        ui.rect(8.0, 8.0, width + 24.0, height, rgba(PANEL, 0.78), 8.0);
-        let mut x = 20.0;
-        x += ui.text(x, 14.0, "mako", 15.0, Weight::SemiBold, rgb(TEXT));
-        ui.text(x + 4.0, 14.0, "client", 15.0, Weight::SemiBold, rgb(ACCENT));
-        let mut y = 14.0 + ui.line_height(15.0);
-        for l in &lines {
-            ui.text(20.0, y, l, size, Weight::Regular, rgb(MUTED));
-            y += line;
-        }
+    fn hotbar(ui: &mut Ui, (w, h): (f32, f32), slot: u8) {
+        let x = (w / 2.0 - 91.0).floor();
+        ui.sprite(
+            x,
+            h - 22.0,
+            182.0,
+            22.0,
+            widget(0.0, 0.0, 182.0, 22.0),
+            rgb(WHITE),
+        );
+        let sx = x - 1.0 + f32::from(slot.min(8)) * 20.0;
+        ui.sprite(
+            sx,
+            h - 23.0,
+            24.0,
+            24.0,
+            widget(0.0, 22.0, 24.0, 24.0),
+            rgb(WHITE),
+        );
     }
 
-    fn vitals(ui: &mut Ui, (w, h): (f32, f32), info: &HudInfo) {
-        let bar_w = 180.0;
-        let bar_h = 8.0;
-        let gap = 12.0;
-        let x = (w - (bar_w * 2.0 + gap)) / 2.0;
-        let y = h - 28.0;
-        let mut bar = |x: f32, value: f32, color: u32| {
-            ui.rect(
-                x - 2.0,
-                y - 2.0,
-                bar_w + 4.0,
-                bar_h + 4.0,
-                rgba(BG, 0.7),
-                6.0,
-            );
-            let fill = (value / 20.0).clamp(0.0, 1.0) * bar_w;
-            ui.rect(x, y, fill, bar_h, rgb(color), 4.0);
-        };
+    fn vitals(&self, ui: &mut Ui, (w, h): (f32, f32), info: &HudInfo) {
+        let left = (w / 2.0 - 91.0).floor();
+        let right = (w / 2.0 + 91.0).floor();
+        let top = h - 39.0;
         if let Some(health) = info.health {
-            bar(x, health, DANGER);
+            let points = health.max(0.0).ceil() as i32;
+            for i in 0..10 {
+                let x = left + i as f32 * 8.0;
+                ui.sprite(x, top, 9.0, 9.0, icon(16.0, 0.0, 9.0, 9.0), rgb(WHITE));
+                if i * 2 + 1 < points {
+                    ui.sprite(x, top, 9.0, 9.0, icon(52.0, 0.0, 9.0, 9.0), rgb(WHITE));
+                } else if i * 2 + 1 == points {
+                    ui.sprite(x, top, 9.0, 9.0, icon(61.0, 0.0, 9.0, 9.0), rgb(WHITE));
+                }
+            }
         }
         if let Some(food) = info.food {
-            bar(x + bar_w + gap, food as f32, FOOD);
+            for i in 0..10 {
+                let x = right - i as f32 * 8.0 - 9.0;
+                ui.sprite(x, top, 9.0, 9.0, icon(16.0, 27.0, 9.0, 9.0), rgb(WHITE));
+                if i * 2 + 1 < food {
+                    ui.sprite(x, top, 9.0, 9.0, icon(52.0, 27.0, 9.0, 9.0), rgb(WHITE));
+                } else if i * 2 + 1 == food {
+                    ui.sprite(x, top, 9.0, 9.0, icon(61.0, 27.0, 9.0, 9.0), rgb(WHITE));
+                }
+            }
+        }
+        if let Some((bar, level)) = info.experience {
+            let y = h - 29.0;
+            ui.sprite(left, y, 182.0, 5.0, icon(0.0, 64.0, 182.0, 5.0), rgb(WHITE));
+            let filled = (bar.clamp(0.0, 1.0) * 183.0).floor().min(182.0);
+            ui.sprite(
+                left,
+                y,
+                filled,
+                5.0,
+                icon(0.0, 69.0, filled, 5.0),
+                rgb(WHITE),
+            );
+            if level > 0 {
+                let text = level.to_string();
+                let tx = (w / 2.0 - self.font.width(&text) / 2.0).floor();
+                let ty = h - 35.0;
+                for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                    self.font.draw_flat(ui, tx + dx, ty + dy, &text, rgb(0));
+                }
+                self.font.draw_flat(ui, tx, ty, &text, rgb(XP_GREEN));
+            }
         }
     }
 
-    fn draw_chat(&self, ui: &mut Ui, (_, h): (f32, f32), now: Instant) {
+    fn debug_screen(&self, ui: &mut Ui, (w, _): (f32, f32), info: &HudInfo) {
+        let mut left = vec![
+            format!("Mako Client 1.8.9 ({} fps)", info.fps),
+            format!("C: {} chunks, E: {} entities", info.chunks, info.entities),
+        ];
+        if let Some((x, y, z)) = info.position {
+            left.push(String::new());
+            left.push(format!("XYZ: {x:.3} / {y:.5} / {z:.3}"));
+            left.push(format!(
+                "Block: {} {} {}",
+                x.floor() as i64,
+                y.floor() as i64,
+                z.floor() as i64
+            ));
+            let yaw = info.yaw.rem_euclid(360.0);
+            let facing = match ((yaw + 45.0) / 90.0) as i32 % 4 {
+                0 => "south (Towards positive Z)",
+                1 => "west (Towards negative X)",
+                2 => "north (Towards negative Z)",
+                _ => "east (Towards positive X)",
+            };
+            left.push(format!(
+                "Facing: {facing} ({:.1} / {:.1})",
+                wrap_degrees(info.yaw),
+                info.pitch
+            ));
+        }
+        if info.flying {
+            left.push("Flying".to_string());
+        }
+        let mut right = Vec::new();
+        if let Some(server) = &info.server {
+            right.push(format!("Server: {server}"));
+        }
+        let background = rgba(0x505050, 0.56);
+        for (i, line) in left.iter().enumerate() {
+            if line.is_empty() {
+                continue;
+            }
+            let y = 2.0 + i as f32 * LINE;
+            ui.rect(
+                1.0,
+                y - 1.0,
+                self.font.width(line) + 1.0,
+                LINE,
+                background,
+                0.0,
+            );
+            self.font.draw_flat(ui, 2.0, y, line, rgb(0xe0e0e0));
+        }
+        for (i, line) in right.iter().enumerate() {
+            let y = 2.0 + i as f32 * LINE;
+            let lw = self.font.width(line);
+            ui.rect(w - lw - 3.0, y - 1.0, lw + 1.0, LINE, background, 0.0);
+            self.font
+                .draw_flat(ui, w - lw - 2.0, y, line, rgb(0xe0e0e0));
+        }
+    }
+
+    fn draw_chat(&self, ui: &mut Ui, (w, h): (f32, f32), now: Instant) {
         let open = matches!(self.screen, Screen::Chat(_));
-        let line = ui.line_height(CHAT_SIZE);
-        let bottom = h - 56.0;
-        let x = 12.0;
         let limit = if open {
             CHAT_OPEN_VISIBLE
         } else {
             CHAT_VISIBLE
         };
-        let shown: Vec<(&ChatLine, f32)> = self
-            .chat
-            .iter()
-            .rev()
-            .take(limit)
-            .filter_map(|l| {
-                if open {
-                    return Some((l, 1.0));
-                }
-                let age = now.saturating_duration_since(l.at);
-                if age >= CHAT_FADE {
-                    return None;
-                }
-                let left = (CHAT_FADE - age).as_secs_f32();
-                Some((l, left.min(1.0)))
-            })
-            .collect();
-        if !shown.is_empty() {
-            let height = shown.len() as f32 * line + 8.0;
-            let alpha = shown.iter().map(|(_, a)| *a).fold(0.0, f32::max);
-            ui.rect(
-                x - 4.0,
-                bottom - height,
-                CHAT_WIDTH,
-                height,
-                rgba(BG, 0.55 * alpha),
-                6.0,
-            );
-        }
-        let mut y = bottom - 4.0 - line;
-        for (entry, alpha) in shown {
-            let mut pen = x + 4.0;
-            for span in &entry.spans {
-                pen += ui.text(
-                    pen,
-                    y,
-                    &span.text,
-                    CHAT_SIZE,
-                    Weight::Regular,
-                    faded(span.color, alpha),
-                );
-                if pen > x + CHAT_WIDTH - 8.0 {
+        let bottom = h - 48.0;
+        let lines = self.chat.iter().rev().take(limit).filter_map(|line| {
+            if open {
+                return Some((line, 1.0f32));
+            }
+            let age = now.saturating_duration_since(line.at);
+            if age >= CHAT_SHOW {
+                return None;
+            }
+            let t = (CHAT_SHOW - age).as_secs_f32().clamp(0.0, 1.0);
+            Some((line, t * t))
+        });
+        for (i, (line, alpha)) in lines.enumerate() {
+            let y = bottom - (i + 1) as f32 * LINE;
+            ui.rect(2.0, y, CHAT_WIDTH + 4.0, LINE, rgba(0, 0.5 * alpha), 0.0);
+            let mut pen = 4.0;
+            for span in &line.spans {
+                pen += self
+                    .font
+                    .draw(ui, pen, y + 1.0, &span.text, with_alpha(span.color, alpha));
+                if pen > CHAT_WIDTH {
                     break;
                 }
             }
-            y -= line;
         }
         if let Screen::Chat(text) = &self.screen {
-            let input_y = bottom + 6.0;
-            ui.rect(
-                x - 4.0,
-                input_y,
-                CHAT_WIDTH,
-                line + 8.0,
-                rgba(PANEL_2, 0.95),
-                6.0,
-            );
-            ui.rect(
-                x - 4.0,
-                input_y + line + 7.0,
-                CHAT_WIDTH,
-                1.0,
-                rgb(ACCENT),
-                0.0,
-            );
-            let width = ui.text(
-                x + 4.0,
-                input_y + 4.0,
-                text,
-                CHAT_SIZE,
-                Weight::Regular,
-                rgb(TEXT),
-            );
-            let blink = (now.elapsed().as_millis() / 500).is_multiple_of(2);
-            if blink || text.is_empty() {
-                ui.rect(
-                    x + 5.0 + width,
-                    input_y + 7.0,
-                    1.5,
-                    line - 6.0,
-                    rgb(TEXT),
-                    0.0,
-                );
-            }
-            if text.is_empty() {
-                ui.text(
-                    x + 10.0,
-                    input_y + 4.0,
-                    "Type a message or /command",
-                    CHAT_SIZE,
-                    Weight::Regular,
-                    rgb(MUTED),
-                );
+            ui.rect(2.0, h - 14.0, w - 4.0, 12.0, rgba(0, 0.5), 0.0);
+            let shown = self.fit_tail(text, w - 12.0);
+            let tw = self.font.draw(ui, 4.0, h - 12.0, shown, rgb(0xe0e0e0));
+            if (now.elapsed().as_millis() / 300).is_multiple_of(2) {
+                self.font.draw(ui, 4.0 + tw, h - 12.0, "_", rgb(0xe0e0e0));
             }
         }
     }
 
+    fn fit_tail<'a>(&self, text: &'a str, max: f32) -> &'a str {
+        let mut start = 0;
+        while self.font.width(&text[start..]) > max {
+            match text[start..].chars().next() {
+                Some(c) => start += c.len_utf8(),
+                None => break,
+            }
+        }
+        &text[start..]
+    }
+
     fn pause_menu(&self, ui: &mut Ui, size: (f32, f32)) {
-        ui.rect(0.0, 0.0, size.0, size.1, rgba(BG, 0.62), 0.0);
-        let panel_w = BUTTON_W + 48.0;
-        let panel_h = 96.0 + BUTTONS.len() as f32 * (BUTTON_H + BUTTON_GAP) + 14.0;
-        let px = (size.0 - panel_w) / 2.0;
-        let py = size.1 / 2.0 - panel_h / 2.0 - 4.0;
+        ui.rect(0.0, 0.0, size.0, size.1 / 2.0, rgba(0x101010, 0.75), 0.0);
         ui.rect(
-            px - 1.0,
-            py - 1.0,
-            panel_w + 2.0,
-            panel_h + 2.0,
-            rgb(BORDER),
-            9.0,
+            0.0,
+            size.1 / 2.0,
+            size.0,
+            size.1 / 2.0,
+            rgba(0x101010, 0.82),
+            0.0,
         );
-        ui.rect(px, py, panel_w, panel_h, rgb(PANEL), 8.0);
-        let title = "Game paused";
-        let tw = ui.text_width(title, 20.0, Weight::SemiBold);
-        ui.text(
-            (size.0 - tw) / 2.0,
-            py + 20.0,
-            title,
-            20.0,
-            Weight::SemiBold,
-            rgb(TEXT),
-        );
-        let hint = "Esc to go back";
-        let hw = ui.text_width(hint, 12.0, Weight::Regular);
-        ui.text(
-            (size.0 - hw) / 2.0,
-            py + 50.0,
-            hint,
-            12.0,
-            Weight::Regular,
-            rgb(MUTED),
-        );
-        for (rect, label, action) in Self::buttons(size) {
-            let hover = rect.contains(self.cursor);
-            let (fill, text) = match action {
-                MenuAction::Resume => (if hover { ACCENT_HOVER } else { ACCENT }, TEXT),
-                MenuAction::Quit => (if hover { BORDER } else { PANEL_2 }, DANGER),
+        self.font
+            .draw_centered(ui, size.0 / 2.0, 40.0, "Game menu", rgb(WHITE));
+        for button in &BUTTONS {
+            let rect = Self::button_rect(size, button);
+            let enabled = button.action.is_some();
+            let hover = enabled && rect.contains(self.cursor);
+            let v = match (enabled, hover) {
+                (false, _) => 46.0,
+                (true, false) => 66.0,
+                (true, true) => 86.0,
             };
-            ui.rect(rect.x, rect.y, rect.w, rect.h, rgb(fill), 6.0);
-            let lw = ui.text_width(label, 15.0, Weight::SemiBold);
-            let ly = rect.y + (rect.h - ui.line_height(15.0)) / 2.0;
-            ui.text(
-                rect.x + (rect.w - lw) / 2.0,
-                ly,
-                label,
-                15.0,
-                Weight::SemiBold,
-                rgb(text),
+            let half = rect.w / 2.0;
+            ui.sprite(
+                rect.x,
+                rect.y,
+                half,
+                rect.h,
+                widget(0.0, v, half, 20.0),
+                rgb(WHITE),
+            );
+            ui.sprite(
+                rect.x + half,
+                rect.y,
+                half,
+                rect.h,
+                widget(200.0 - half, v, half, 20.0),
+                rgb(WHITE),
+            );
+            let color = match (enabled, hover) {
+                (false, _) => GRAY,
+                (true, true) => HOVER,
+                (true, false) => 0xe0e0e0,
+            };
+            self.font.draw_centered(
+                ui,
+                rect.x + half,
+                rect.y + (rect.h - 8.0) / 2.0,
+                button.label,
+                rgb(color),
             );
         }
     }
+}
+
+fn wrap_degrees(value: f32) -> f32 {
+    let v = value.rem_euclid(360.0);
+    if v >= 180.0 { v - 360.0 } else { v }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn hud() -> Hud {
+        Hud::new(BitmapFont::from_atlas(&[]))
+    }
+
     #[test]
-    fn buttons_are_clickable_only_when_paused() {
-        let mut hud = Hud::new();
-        let size = (1280.0, 720.0);
-        let (rect, _, action) = Hud::buttons(size).next().unwrap();
-        hud.set_cursor(rect.x + 5.0, rect.y + 5.0);
+    fn auto_gui_scale_matches_window_size() {
+        assert_eq!(gui_scale(854, 480), 2.0);
+        assert_eq!(gui_scale(1280, 720), 3.0);
+        assert_eq!(gui_scale(1920, 1080), 4.0);
+        assert_eq!(gui_scale(400, 300), 1.0);
+        assert_eq!(gui_scale(3840, 2160), 4.0);
+    }
+
+    #[test]
+    fn only_enabled_buttons_click_and_only_when_paused() {
+        let mut hud = hud();
+        let size = (427.0, 240.0);
+        let resume = Hud::button_rect(size, &BUTTONS[0]);
+        hud.set_cursor(resume.x + 5.0, resume.y + 5.0);
         assert_eq!(hud.click(size), None);
         hud.screen = Screen::Paused;
-        assert_eq!(hud.click(size), Some(action));
-        hud.set_cursor(0.0, 0.0);
+        assert_eq!(hud.click(size), Some(MenuAction::Resume));
+        let options = Hud::button_rect(size, &BUTTONS[1]);
+        hud.set_cursor(options.x + 5.0, options.y + 5.0);
         assert_eq!(hud.click(size), None);
-        let quit = Hud::buttons(size).last().unwrap().0;
+        let quit = Hud::button_rect(size, &BUTTONS[2]);
         hud.set_cursor(quit.x + 1.0, quit.y + 1.0);
         assert_eq!(hud.click(size), Some(MenuAction::Quit));
     }
 
     #[test]
     fn chat_typing_is_limited_and_filtered() {
-        let mut hud = Hud::new();
+        let mut hud = hud();
         hud.type_text("ignored");
         hud.screen = Screen::Chat(String::new());
         hud.type_text("hi\u{7}\n");
@@ -430,17 +497,18 @@ mod tests {
             panic!()
         };
         assert_eq!(text.chars().count(), MAX_CHAT_CHARS);
+        assert!(hud.font.width(hud.fit_tail(text, 50.0)) <= 50.0);
     }
 
     #[test]
     fn chat_history_is_capped() {
-        let mut hud = Hud::new();
+        let mut hud = hud();
         let now = Instant::now();
         for i in 0..250 {
             hud.push_chat(
                 vec![Span {
                     text: i.to_string(),
-                    color: rgb(TEXT),
+                    color: rgb(WHITE),
                 }],
                 now,
             );
@@ -451,14 +519,24 @@ mod tests {
     }
 
     #[test]
+    fn degrees_wrap_like_the_debug_screen() {
+        assert_eq!(wrap_degrees(190.0), -170.0);
+        assert_eq!(wrap_degrees(-190.0), 170.0);
+        assert_eq!(wrap_degrees(45.0), 45.0);
+    }
+
+    #[test]
     fn draws_every_screen_without_panicking() {
         let mut ui = Ui::new();
-        let mut hud = Hud::new();
+        let mut hud = hud();
         let info = HudInfo {
             fps: 144,
             position: Some((1.0, 64.0, -2.0)),
             health: Some(13.5),
-            food: Some(20),
+            food: Some(17),
+            experience: Some((0.4, 12)),
+            survival: true,
+            slot: 3,
             server: Some("127.0.0.1:25570".into()),
             ..HudInfo::default()
         };
@@ -466,18 +544,21 @@ mod tests {
         hud.push_chat(
             vec![Span {
                 text: "hello".into(),
-                color: rgb(TEXT),
+                color: rgb(WHITE),
             }],
             now,
         );
-        for screen in [
-            Screen::Playing,
-            Screen::Paused,
-            Screen::Chat("/help".into()),
-        ] {
-            hud.screen = screen;
-            ui.begin(1280, 720, 1.0);
-            hud.draw(&mut ui, &info, now);
+        for debug in [false, true] {
+            hud.debug = debug;
+            for screen in [
+                Screen::Playing,
+                Screen::Paused,
+                Screen::Chat("/help".into()),
+            ] {
+                hud.screen = screen;
+                ui.begin(1280, 720, gui_scale(1280, 720));
+                hud.draw(&mut ui, &info, now);
+            }
         }
     }
 }

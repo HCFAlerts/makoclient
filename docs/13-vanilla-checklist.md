@@ -86,11 +86,13 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Item | Status | Parity | Who |
 | --- | --- | --- | --- |
 | Crosshair | ✅ | visual | |
-| Hotbar with selected slot | 🟡 | visual | |
-| Hearts (absorption, poison, wither, hardcore), armour, hunger, air bubbles | 🟡 | visual | |
-| XP bar and level | ⬜ | visual | |
-| Chat (vanilla font, fade, scroll, click/hover events) | 🟡 | visual | |
-| Debug screen F3 | 🟡 | visual | |
+| Hotbar with selected slot (1–9, scroll, held item packet) | ✅ | visual | |
+| Hearts and hunger | ✅ | visual | |
+| Absorption, poison, wither, hardcore hearts, armour, air bubbles, hunger shake | ⬜ | visual | |
+| XP bar and level | ✅ | visual | |
+| Chat (vanilla font, colours, fade, input line) | ✅ | visual | |
+| Chat scroll, click/hover events, unicode font | ⬜ | visual | |
+| Debug screen F3 (basic left/right text) | 🟡 | visual | |
 | Titles and action bar | ⬜ | visual | |
 | Boss bar | ⬜ | visual | |
 | Scoreboard sidebar | ⬜ | visual | |
@@ -102,7 +104,7 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 
 | Item | Status | Parity | Who |
 | --- | --- | --- | --- |
-| Pause menu (Esc) | ✅ | | |
+| Pause menu (Esc): Back to Game, Disconnect; Options disabled | 🟡 | | |
 | Title screen | ⬜ | | |
 | Multiplayer server list (ping, MOTD, icons, add/edit/remove) | ⬜ | server | |
 | Direct connect | ⬜ | | |
