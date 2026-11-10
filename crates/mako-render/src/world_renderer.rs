@@ -411,6 +411,13 @@ impl WorldRenderer {
         });
     }
 
+    pub fn clear(&mut self) {
+        let resident: Vec<SectionPos> = self.resident_positions().collect();
+        for pos in resident {
+            self.remove_section(pos);
+        }
+    }
+
     pub fn remove_section(&mut self, pos: SectionPos) {
         let Some(slot) = self.lookup.remove(&pos) else {
             return;

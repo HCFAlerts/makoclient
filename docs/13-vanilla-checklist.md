@@ -105,10 +105,12 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Item | Status | Parity | Who |
 | --- | --- | --- | --- |
 | Pause menu (Esc): Back to Game, Disconnect; Options disabled | 🟡 | | |
-| Title screen | ⬜ | | |
-| Multiplayer server list (ping, MOTD, icons, add/edit/remove) | ⬜ | server | |
-| Direct connect | ⬜ | | |
-| Connecting / disconnected / kicked screens | ⬜ | | |
+| Title screen (Multiplayer, Demo World, Options greyed out, Quit) | ✅ | | |
+| Title screen panorama background | ⬜ | visual | |
+| Multiplayer server list: ping, MOTD colours, players, latency bars, version warning, add/edit/delete, refresh, double-click join, saved to `servers.json` | ✅ | server | |
+| Server icons (favicon), drag to reorder, LAN discovery | ⬜ | visual | |
+| Direct connect | ✅ | | |
+| Connecting / disconnected / kicked screens (back to the server list instead of closing) | ✅ | | |
 | Death screen and respawn button | ⬜ | server | |
 | Options: video (render distance, FOV, GUI scale, fullscreen, vsync, max FPS) | ⬜ | | |
 | Options: controls (key binds), mouse sensitivity, sound volumes | ⬜ | | |

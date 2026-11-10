@@ -6,10 +6,9 @@ use mako_render::{Color, Ui, rgb, rgba};
 
 use crate::chat::Span;
 use crate::font::{BitmapFont, LINE};
+use crate::widgets::{self, BUTTON_H, Rect};
 
 const WHITE: u32 = 0xffffff;
-const GRAY: u32 = 0xa0a0a0;
-const HOVER: u32 = 0xffffa0;
 const XP_GREEN: u32 = 0x80ff20;
 
 const CHAT_KEEP: usize = 100;
@@ -20,7 +19,6 @@ const CHAT_WIDTH: f32 = 320.0;
 pub const MAX_CHAT_CHARS: usize = 100;
 
 const BUTTON_W: f32 = 200.0;
-const BUTTON_H: f32 = 20.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Screen {
@@ -89,20 +87,6 @@ pub struct Hud {
     cursor: (f32, f32),
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Rect {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-}
-
-impl Rect {
-    fn contains(&self, (px, py): (f32, f32)) -> bool {
-        px >= self.x && px < self.x + self.w && py >= self.y && py < self.y + self.h
-    }
-}
-
 fn icon(u: f32, v: f32, w: f32, h: f32) -> [f32; 4] {
     [GUI_ICONS.x as f32 + u, GUI_ICONS.y as f32 + v, w, h]
 }
@@ -165,12 +149,12 @@ impl Hud {
     }
 
     fn button_rect(size: (f32, f32), button: &Button) -> Rect {
-        Rect {
-            x: (size.0 / 2.0 - BUTTON_W / 2.0).floor(),
-            y: (size.1 / 4.0 + button.row - 16.0).floor(),
-            w: BUTTON_W,
-            h: BUTTON_H,
-        }
+        Rect::new(
+            size.0 / 2.0 - BUTTON_W / 2.0,
+            size.1 / 4.0 + button.row - 16.0,
+            BUTTON_W,
+            BUTTON_H,
+        )
     }
 
     pub fn click(&self, size: (f32, f32)) -> Option<MenuAction> {
@@ -392,54 +376,18 @@ impl Hud {
     }
 
     fn pause_menu(&self, ui: &mut Ui, size: (f32, f32)) {
-        ui.rect(0.0, 0.0, size.0, size.1 / 2.0, rgba(0x101010, 0.75), 0.0);
-        ui.rect(
-            0.0,
-            size.1 / 2.0,
-            size.0,
-            size.1 / 2.0,
-            rgba(0x101010, 0.82),
-            0.0,
-        );
+        widgets::dim(ui);
         self.font
             .draw_centered(ui, size.0 / 2.0, 40.0, "Game menu", rgb(WHITE));
         for button in &BUTTONS {
             let rect = Self::button_rect(size, button);
-            let enabled = button.action.is_some();
-            let hover = enabled && rect.contains(self.cursor);
-            let v = match (enabled, hover) {
-                (false, _) => 46.0,
-                (true, false) => 66.0,
-                (true, true) => 86.0,
-            };
-            let half = rect.w / 2.0;
-            ui.sprite(
-                rect.x,
-                rect.y,
-                half,
-                rect.h,
-                widget(0.0, v, half, 20.0),
-                rgb(WHITE),
-            );
-            ui.sprite(
-                rect.x + half,
-                rect.y,
-                half,
-                rect.h,
-                widget(200.0 - half, v, half, 20.0),
-                rgb(WHITE),
-            );
-            let color = match (enabled, hover) {
-                (false, _) => GRAY,
-                (true, true) => HOVER,
-                (true, false) => 0xe0e0e0,
-            };
-            self.font.draw_centered(
+            widgets::button(
                 ui,
-                rect.x + half,
-                rect.y + (rect.h - 8.0) / 2.0,
+                &self.font,
+                rect,
                 button.label,
-                rgb(color),
+                button.action.is_some(),
+                self.cursor,
             );
         }
     }

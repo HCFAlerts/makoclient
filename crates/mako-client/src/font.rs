@@ -5,6 +5,7 @@ const CELL: u32 = 8;
 const SPACE_WIDTH: u8 = 4;
 pub const LINE: f32 = 9.0;
 
+#[derive(Debug, Clone)]
 pub struct BitmapFont {
     widths: [u8; 128],
 }

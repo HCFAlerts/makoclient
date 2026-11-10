@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -21,6 +22,7 @@ use crate::demo::{SPAWN, demo_world};
 use crate::font::BitmapFont;
 use crate::hud::{Hud, HudInfo, MenuAction, Screen, gui_scale};
 use crate::input::Input;
+use crate::menu::{Menu, MenuEvent, Page};
 use crate::net::{NetSession, PlayerUpdate, Target};
 use crate::sim::Sim;
 
@@ -37,6 +39,7 @@ pub struct Options {
     pub checker: bool,
     pub vsync: bool,
     pub connect: Option<Target>,
+    pub name: String,
 }
 
 struct Gfx {
@@ -55,7 +58,12 @@ pub struct App {
     input: Input,
     grabbed: bool,
     hud: Hud,
-    lang: Translations,
+    font: BitmapFont,
+    menu: Menu,
+    in_game: bool,
+    connecting: Option<Receiver<Result<NetSession>>>,
+    server: Option<String>,
+    lang: Arc<Translations>,
     entity_view: HashMap<i32, Vec3>,
     health: Option<f32>,
     experience: Option<(f32, i32)>,
@@ -117,7 +125,7 @@ impl App {
     pub fn new(options: Options) -> Self {
         let now = Instant::now();
         Self {
-            options,
+            options: options.clone(),
             gfx: None,
             world: World::new(),
             net: None,
@@ -131,7 +139,12 @@ impl App {
             input: Input::default(),
             grabbed: false,
             hud: Hud::new(BitmapFont::from_atlas(&[])),
-            lang: Translations::default(),
+            font: BitmapFont::from_atlas(&[]),
+            menu: Menu::new(&options.name),
+            in_game: false,
+            connecting: None,
+            server: None,
+            lang: Arc::new(Translations::default()),
             entity_view: HashMap::new(),
             health: None,
             experience: None,
@@ -161,7 +174,7 @@ impl App {
 
     fn create_gfx(&mut self, event_loop: &ActiveEventLoop) -> Result<Gfx> {
         let atlas = load_atlas(self.options.checker);
-        self.lang = load_translations();
+        self.lang = Arc::new(load_translations());
         let window = Arc::new(
             event_loop
                 .create_window(
@@ -179,7 +192,7 @@ impl App {
             .create_surface(window.clone())
             .context("cannot create surface")?;
         let size = window.inner_size();
-        let mut renderer = pollster::block_on(Renderer::new(
+        let renderer = pollster::block_on(Renderer::new(
             &instance,
             surface,
             (size.width, size.height),
@@ -188,36 +201,126 @@ impl App {
         ))?;
         if let Some(gui) = load_gui_atlas() {
             renderer.set_gui_atlas(&gui);
-            self.hud = Hud::new(BitmapFont::from_atlas(&gui));
+            self.font = BitmapFont::from_atlas(&gui);
+            self.hud = Hud::new(self.font.clone());
         }
-        if let Some(target) = &self.options.connect {
-            self.net = Some(NetSession::connect(target)?);
-            return Ok(Gfx { window, renderer });
+        if let Some(target) = self.options.connect.clone() {
+            self.menu.page = Page::Connecting {
+                target: format!("{}:{}", target.host, target.port),
+            };
+            self.start_connect(target);
         }
+        Ok(Gfx { window, renderer })
+    }
+
+    fn start_connect(&mut self, target: Target) {
+        let (sender, receiver) = channel();
+        self.server = Some(format!("{}:{}", target.host, target.port));
+        std::thread::spawn(move || {
+            let _ = sender.send(NetSession::connect(&target));
+        });
+        self.connecting = Some(receiver);
+    }
+
+    fn poll_connect(&mut self) {
+        let Some(receiver) = &self.connecting else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(Ok(net)) => {
+                self.connecting = None;
+                self.net = Some(net);
+                self.enter_game();
+            }
+            Ok(Err(error)) => {
+                self.connecting = None;
+                self.menu.page = Page::Disconnected {
+                    reason: format!("{error:#}"),
+                };
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.connecting = None;
+                self.menu.page = Page::Disconnected {
+                    reason: "Connection attempt failed".into(),
+                };
+            }
+        }
+    }
+
+    fn enter_game(&mut self) {
+        self.in_game = true;
+        self.hud = Hud::new(self.font.clone());
+        self.health = None;
+        self.experience = None;
+        self.gamemode = 0;
+        self.slot = 0;
+        self.open_screen(Screen::Playing);
+    }
+
+    fn enter_demo(&mut self) {
+        self.reset_world();
+        self.server = None;
         self.world = demo_world();
         self.sim.spawn(SPAWN.0, SPAWN.1, SPAWN.2, SPAWN.3, SPAWN.4);
         self.sim.sync_camera(&mut self.camera);
-        let world = &self.world;
-        let positions: Vec<SectionPos> = world
-            .columns()
-            .flat_map(|(pos, column)| {
-                column
-                    .sections
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, section)| section.is_some())
-                    .map(|(y, _)| SectionPos {
-                        x: pos.x,
-                        y: y as i32,
-                        z: pos.z,
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        for (pos, mesh) in mesh_sections(world, &positions) {
-            renderer.world_mut().update_section(pos, mesh);
+        if let Some(gfx) = &mut self.gfx {
+            let positions: Vec<SectionPos> = self
+                .world
+                .columns()
+                .flat_map(|(pos, column)| {
+                    column
+                        .sections
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, section)| section.is_some())
+                        .map(|(y, _)| SectionPos {
+                            x: pos.x,
+                            y: y as i32,
+                            z: pos.z,
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            for (pos, mesh) in mesh_sections(&self.world, &positions) {
+                gfx.renderer.world_mut().update_section(pos, mesh);
+            }
         }
-        Ok(Gfx { window, renderer })
+        self.enter_game();
+    }
+
+    fn reset_world(&mut self) {
+        self.net = None;
+        self.world = World::new();
+        self.sim = Sim::new();
+        self.free_fly = false;
+        self.entity_view.clear();
+        if let Some(gfx) = &mut self.gfx {
+            gfx.renderer.world_mut().clear();
+            gfx.renderer.boxes_mut().clear();
+        }
+    }
+
+    fn leave_game(&mut self, page: Page) {
+        let was_online = self.net.is_some();
+        self.reset_world();
+        self.in_game = false;
+        self.hud.screen = Screen::Playing;
+        self.set_grab(false);
+        match page {
+            Page::Servers { .. } if was_online => self.menu.open_servers(&self.lang),
+            Page::Servers { .. } => self.menu.page = Page::Title,
+            other => self.menu.page = other,
+        }
+    }
+
+    fn menu_event(&mut self, event: MenuEvent, event_loop: &ActiveEventLoop) {
+        match event {
+            MenuEvent::Connect(target) => self.start_connect(target),
+            MenuEvent::Demo => self.enter_demo(),
+            MenuEvent::Quit => event_loop.exit(),
+            MenuEvent::CancelConnect => self.connecting = None,
+        }
     }
 
     fn update_network(&mut self) -> Result<()> {
@@ -307,7 +410,10 @@ impl App {
     fn menu_action(&mut self, action: MenuAction, event_loop: &ActiveEventLoop) {
         match action {
             MenuAction::Resume => self.open_screen(Screen::Playing),
-            MenuAction::Quit => event_loop.exit(),
+            MenuAction::Quit => {
+                let _ = event_loop;
+                self.leave_game(Page::Servers { selected: None });
+            }
         }
     }
 
@@ -375,11 +481,7 @@ impl App {
             survival: self.net.is_some() && (self.gamemode == 0 || self.gamemode == 2),
             slot: self.slot,
             food: self.net.as_ref().map(|_| player.food_level),
-            server: self
-                .options
-                .connect
-                .as_ref()
-                .map(|t| format!("{}:{}", t.host, t.port)),
+            server: self.net.as_ref().and(self.server.clone()),
             flying: player.abilities.flying,
         }
     }
@@ -415,19 +517,28 @@ impl App {
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
 
-        if let Err(error) = self.update_network() {
-            self.error = Some(error);
-            event_loop.exit();
-            return;
+        if self.in_game {
+            if let Err(error) = self.update_network() {
+                let reason = format!("{error:#}");
+                let reason = reason
+                    .strip_prefix("disconnected: ")
+                    .unwrap_or(&reason)
+                    .to_string();
+                let reason = chat::plain(&chat::parse(&reason, &self.lang));
+                self.leave_game(Page::Disconnected { reason });
+            }
+        } else {
+            self.menu.poll();
+            self.poll_connect();
         }
 
-        if self.physics_active() {
+        if self.in_game && self.physics_active() {
             if let Err(error) = self.run_physics(dt) {
-                self.error = Some(error);
-                event_loop.exit();
-                return;
+                self.leave_game(Page::Disconnected {
+                    reason: format!("{error:#}"),
+                });
             }
-        } else if !self.sim.is_active() || self.free_fly {
+        } else if self.in_game && (!self.sim.is_active() || self.free_fly) {
             let speed = if self.input.fast() {
                 FLY_SPEED * FAST_MULTIPLIER
             } else {
@@ -447,7 +558,11 @@ impl App {
         let (width, height) = gfx.renderer.size();
         let ui = gfx.renderer.ui_mut();
         ui.begin(width, height, gui_scale(width, height));
-        self.hud.draw(ui, &info, now);
+        if self.in_game {
+            self.hud.draw(ui, &info, now);
+        } else {
+            self.menu.draw(ui, &self.font, now);
+        }
         if !gfx.renderer.render(&self.camera) {
             return;
         }
@@ -494,7 +609,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Focused(false) => {
-                if self.hud.screen == Screen::Playing {
+                if self.in_game && self.hud.screen == Screen::Playing {
                     self.open_screen(Screen::Paused);
                 } else {
                     self.set_grab(false);
@@ -504,8 +619,21 @@ impl ApplicationHandler for App {
                 if let Some(gfx) = &self.gfx {
                     let (width, height) = gfx.renderer.size();
                     let scale = f64::from(gui_scale(width, height));
-                    self.hud
-                        .set_cursor((position.x / scale) as f32, (position.y / scale) as f32);
+                    let (x, y) = ((position.x / scale) as f32, (position.y / scale) as f32);
+                    self.hud.set_cursor(x, y);
+                    self.menu.set_cursor(x, y);
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } if !self.in_game => {
+                if let Some(gfx) = &mut self.gfx {
+                    let size = gfx.renderer.ui_mut().size();
+                    if let Some(event) = self.menu.click(size, &self.lang) {
+                        self.menu_event(event, event_loop);
+                    }
                 }
             }
             WindowEvent::MouseInput {
@@ -524,6 +652,16 @@ impl ApplicationHandler for App {
                 Screen::Playing if !self.grabbed => self.set_grab(true),
                 _ => {}
             },
+            WindowEvent::KeyboardInput { event, .. } if !self.in_game => {
+                let PhysicalKey::Code(code) = event.physical_key else {
+                    return;
+                };
+                if event.state == ElementState::Pressed
+                    && let Some(menu_event) = self.menu.key(code, event.text.as_deref(), &self.lang)
+                {
+                    self.menu_event(menu_event, event_loop);
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return;
@@ -586,7 +724,9 @@ impl ApplicationHandler for App {
                     }
                 }
             }
-            WindowEvent::MouseWheel { delta, .. } if self.hud.screen == Screen::Playing => {
+            WindowEvent::MouseWheel { delta, .. }
+                if self.in_game && self.hud.screen == Screen::Playing =>
+            {
                 let lines = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
@@ -605,6 +745,7 @@ impl ApplicationHandler for App {
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
         if let DeviceEvent::MouseMotion { delta } = event
             && self.grabbed
+            && self.in_game
         {
             if self.physics_active() {
                 self.sim.player.turn(delta.0, delta.1);

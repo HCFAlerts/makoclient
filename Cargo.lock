@@ -1123,6 +1123,7 @@ dependencies = [
  "mimalloc",
  "pollster",
  "profiling",
+ "serde",
  "serde_json",
  "wgpu",
  "winit",

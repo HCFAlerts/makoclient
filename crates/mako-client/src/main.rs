@@ -6,8 +6,10 @@ mod font;
 mod headless;
 mod hud;
 mod input;
+mod menu;
 mod net;
 mod sim;
+mod widgets;
 
 use anyhow::{Context, Result, bail};
 use app::{App, Options};
@@ -61,6 +63,7 @@ fn main() -> Result<()> {
         checker: has("--checker"),
         vsync: !has("--no-vsync"),
         connect,
+        name: name.to_string(),
     };
 
     let event_loop = EventLoop::new()?;
