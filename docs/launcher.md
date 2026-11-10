@@ -48,3 +48,10 @@ The fixture validates the launcher-to-client flow; it is not a vanilla different
 - The installed, stripped binaries pass the full native launch flow on Wayland and X11, including actual client login/movement against the test fixture, demo start/stop and preference persistence.
 - The installed desktop entry passes `desktop-file-validate`; GIO discovers and launches Mako Client, the icon theme resolves its icon, and the launched process registers the expected GTK application ID.
 - The combined workspace passes build, formatting, Clippy and 226 tests (two intentional skips). Dependency/license/advisory checks pass with the pre-existing unused `BSL-1.0` allowance warning.
+
+
+## Original Feather-inspired visual refresh: 2026-11-10
+
+The [reference study](feather-ui-reference.md) records the first-party 2023 launcher and official mod-menu image displaying February 19, 2024. The launcher now uses a persistent icon rail, a full-window blurred version of our own ocean artwork, crisp dark panels, a prominent full-width Mako-blue launch action, saved-server shortcuts and a separate build-information panel. The existing game-launch, profile, server and log controls remain functional.
+
+Validation: the combined workspace passes formatting, Clippy and all 226 tests. The installed application passes native Wayland and X11 tests; Wayland exercises the new quick-join shortcut and X11 exercises the server-list join path. Browser checks cover navigation, dialogs, safe server-name rendering, settings, narrow layouts, and no external requests or script errors. Native screenshots wait for short UI transitions to finish.

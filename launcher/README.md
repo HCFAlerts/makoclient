@@ -49,7 +49,7 @@ python tools/test-launcher.py --backend wayland --screenshots .local/launcher-qa
 
 The test uses temporary application data and a local protocol-47 fixture server. It drives the real webview, checks settings/server persistence across restart, observes the client join and send movement packets, verifies disconnect/log reporting, rejects duplicate launches, and starts/stops the demo. It never modifies your launcher settings or contacts a public server. Screenshots are saved in `.local/`.
 
-The wide hero uses our existing procedural artwork: `brand/render.html?w=1920&h=480&px=3&hz=0.6&mx=0.8&my=0.27&fx=0.65`, captured from the canvas with no logo. Icons are original inline SVG geometry.
+The build-card artwork uses our existing procedural scene: `brand/render.html?w=1920&h=480&px=3&hz=0.6&mx=0.8&my=0.27&fx=0.65`, captured from the canvas with no logo. The full-window backdrop uses our own `brand/out/background-1920x1080.png`. Icons are original inline SVG geometry. The older Feather-inspired layout and dated visual references are documented in `docs/feather-ui-reference.md`.
 
 ## Install in GNOME / Linux applications
 

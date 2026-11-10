@@ -143,6 +143,25 @@ function renderPreferences() {
       .addEventListener("click", () => launch({ mode: "server", index }));
     list.append(card);
   });
+  const shortcuts = $("#quick-server-list");
+  shortcuts.replaceChildren();
+  if (preferences.servers.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "quick-empty";
+    empty.textContent = "Add a test server to keep it one click away.";
+    shortcuts.append(empty);
+  }
+  preferences.servers.slice(0, 3).forEach((server, index) => {
+    const shortcut = document.createElement("div");
+    shortcut.className = "quick-server";
+    shortcut.innerHTML = `<span>${icon("server")}</span><div class="quick-info"><strong></strong><small></small></div><button class="secondary quick-join join-server">Join ${icon("arrow")}</button>`;
+    shortcut.querySelector("strong").textContent = server.name;
+    shortcut.querySelector("small").textContent = server.address;
+    const join = shortcut.querySelector("button");
+    join.setAttribute("aria-label", `Join ${server.name}`);
+    join.addEventListener("click", () => launch({ mode: "server", index }));
+    shortcuts.append(shortcut);
+  });
   updateSession();
 }
 
@@ -211,9 +230,11 @@ $("#refresh-log").addEventListener("click", readLog);
 document.querySelectorAll("[data-page]").forEach((button) => {
   button.addEventListener("click", () => page(button.dataset.page));
 });
-$(".brand").addEventListener("click", (event) => {
-  event.preventDefault();
-  page("play");
+document.querySelectorAll(".brand, .sidebar-brand").forEach((link) => {
+  link.addEventListener("click", (event) => {
+    event.preventDefault();
+    page("play");
+  });
 });
 $("#launch").addEventListener("click", () => {
   const value = $("#destination").value;

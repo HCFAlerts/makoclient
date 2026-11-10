@@ -23,38 +23,43 @@
     <script type="module" src="app.js"></script>
   </head>
   <body>
-    <header class="topbar">
-      <a class="brand" href="#play" aria-label="Mako Client home"
-        ><img src="assets/logo.svg" alt="mako" /><span>client</span></a
-      >
+    <aside class="sidebar" aria-label="Launcher sidebar">
+      <a class="sidebar-brand" href="#play" aria-label="Mako Client home"
+        ><img src="assets/mark.svg" alt="Mako"
+      /></a>
       <nav aria-label="Main navigation">
         <button class="nav-item active" data-page="play" aria-current="page">
-          <span data-icon="play"></span>Play
+          <span data-icon="play"></span><span>Play</span>
         </button>
         <button class="nav-item" data-page="servers">
-          <span data-icon="server"></span>Servers
+          <span data-icon="server"></span><span>Servers</span>
+        </button>
+        <button
+          class="nav-item settings-nav"
+          data-page="settings"
+          aria-label="Settings"
+          title="Settings"
+        >
+          <span data-icon="settings"></span><span>Settings</span>
         </button>
       </nav>
+    </aside>
+    <header class="topbar">
+      <a class="brand" href="#play" aria-label="Mako Client home"
+        >mako <span>client</span></a
+      >
       <div class="topbar-right">
+        <span class="header-version">0.1.0 <span>DEVELOPMENT</span></span>
         <button
           class="profile"
           data-page="settings"
           aria-label="Edit local profile"
         >
-          <span class="avatar" id="avatar">MD</span
+          <span class="avatar" id="avatar">MA</span
           ><span
-            ><strong id="profile-name">MakoDev</strong
-            ><small>Local profile</small></span
+            ><small>Local profile</small
+            ><strong id="profile-name">MakoDev</strong></span
           ><span data-icon="chevron"></span>
-        </button>
-        <span class="divider"></span>
-        <button
-          class="icon-button settings-nav"
-          data-page="settings"
-          aria-label="Settings"
-          title="Settings"
-        >
-          <span data-icon="settings"></span>
         </button>
       </div>
     </header>
@@ -64,86 +69,106 @@
       <section id="page-play" class="page" aria-labelledby="play-heading">
         <div class="page-heading">
           <div>
-            <p class="eyebrow">YOUR NEXT SESSION</p>
+            <p class="eyebrow">PLAY</p>
             <h1 id="play-heading">
               Welcome back<span id="welcome-name">, MakoDev</span>.
             </h1>
           </div>
           <span class="build-badge"><span></span>Development build</span>
         </div>
-        <article class="hero">
-          <div class="hero-copy">
-            <span class="hero-label">A NEW WAY TO PLAY</span>
-            <h2>Into the blue.</h2>
-            <p>Your game. A fresh start.<br />Welcome to Mako Client.</p>
-            <button class="text-button light" id="whats-new">
-              Explore this build <span data-icon="arrow"></span>
-            </button>
-          </div>
-          <span class="hero-caption"
-            ><span data-icon="spark"></span>Made for Mako</span
-          >
-        </article>
-        <section class="launch-panel" aria-label="Launch client">
-          <div class="launch-configuration">
-            <div class="version-field">
-              <label for="version">MINECRAFT VERSION</label>
-              <div class="select-wrap">
-                <span class="version-icon" data-icon="cube"></span
-                ><select id="version">
-                  <option value="1.8.9">1.8.9</option>
-                  <option disabled>1.21.11 — coming later</option>
-                  <option disabled>26.x — coming later</option></select
-                ><span data-icon="chevron"></span>
+        <div class="play-layout">
+          <div class="play-main">
+            <section class="launch-panel" aria-label="Launch client">
+              <div class="panel-heading launch-heading">
+                <h2><span data-icon="cube"></span>Minecraft: Java Edition</h2>
+                <span class="version-tag">1.8.9</span>
               </div>
-            </div>
-            <div class="destination-field">
-              <label for="destination">PLAY MODE</label>
-              <div class="select-wrap">
-                <select id="destination">
-                  <option value="demo">Explore demo world</option></select
-                ><span data-icon="chevron"></span>
+              <div class="launch-configuration">
+                <div class="version-field">
+                  <label for="version">MINECRAFT VERSION</label>
+                  <div class="select-wrap">
+                    <span class="version-icon" data-icon="cube"></span
+                    ><select id="version">
+                      <option value="1.8.9">1.8.9</option>
+                      <option disabled>1.21.11 — coming later</option>
+                      <option disabled>26.x — coming later</option></select
+                    ><span data-icon="chevron"></span>
+                  </div>
+                </div>
+                <div class="destination-field">
+                  <label for="destination">PLAY MODE</label>
+                  <div class="select-wrap">
+                    <select id="destination">
+                      <option value="demo">Explore demo world</option></select
+                    ><span data-icon="chevron"></span>
+                  </div>
+                </div>
+                <button id="launch" class="primary launch-button" disabled>
+                  <span data-icon="play"></span
+                  ><span id="launch-label">Launch client</span>
+                </button>
               </div>
-            </div>
-            <button id="launch" class="primary launch-button" disabled>
-              <span data-icon="play"></span
-              ><span id="launch-label">Launch client</span>
-            </button>
-          </div>
-          <div class="launch-status">
-            <span id="session-dot" class="status-dot"></span
-            ><span id="session-status" aria-live="polite"
-              >Connecting to launcher…</span
-            ><button id="stop" class="text-button danger" hidden>
-              Stop client</button
-            ><button id="view-log" class="text-button" hidden>Client log</button
-            ><button class="text-button" data-page="settings">
-              Launch settings <span data-icon="arrow"></span>
-            </button>
-          </div>
-        </section>
-        <div class="home-bottom">
-          <article class="build-note">
-            <div class="note-icon" data-icon="layers"></div>
-            <div>
-              <p class="eyebrow">THE FIRST CHAPTER</p>
-              <h3>Small build. Real progress.</h3>
+              <div class="launch-status">
+                <span id="session-dot" class="status-dot"></span
+                ><span id="session-status" aria-live="polite"
+                  >Connecting to launcher…</span
+                ><button id="stop" class="text-button danger" hidden>
+                  Stop client</button
+                ><button id="view-log" class="text-button" hidden>
+                  Client log</button
+                ><button class="text-button" data-page="settings">
+                  Launch settings <span data-icon="arrow"></span>
+                </button>
+              </div>
+            </section>
+            <section class="quick-servers" aria-labelledby="quick-heading">
+              <div class="panel-heading">
+                <h2 id="quick-heading">Your servers</h2>
+                <button class="text-button" data-page="servers">
+                  Manage <span data-icon="arrow"></span>
+                </button>
+              </div>
+              <div id="quick-server-list"></div>
+            </section>
+            <div class="profile-note">
+              <span data-icon="shield"></span>
               <p>
-                World rendering, player movement and 1.8.9 server connections.
-                This is where it starts.
+                Use a local profile to explore the demo or join your
+                offline-mode 1.8.9 test server. Microsoft sign-in comes later.
               </p>
             </div>
-          </article>
-          <article class="profile-note">
-            <span data-icon="shield"></span>
-            <div>
-              <h3>Local play, for now.</h3>
-              <p>
-                Explore the demo or join an offline-mode test server. Microsoft
-                sign-in is on the way.
-              </p>
-            </div>
-          </article>
+          </div>
+          <aside class="play-news" aria-label="Build information">
+            <article class="build-card">
+              <div class="build-art">
+                <img
+                  src="assets/ocean.png"
+                  alt="Mako's original pixel-art ocean at night"
+                /><span>MAKO CLIENT</span>
+              </div>
+              <div class="build-copy">
+                <p class="eyebrow">THE FIRST CHAPTER · 0.1.0</p>
+                <h2>Into the blue.</h2>
+                <p>
+                  A new client is taking shape. Try the world, feel the movement
+                  and launch your next session.
+                </p>
+                <button class="primary" id="whats-new">
+                  What's in this build <span data-icon="arrow"></span>
+                </button>
+              </div>
+            </article>
+            <section class="build-status">
+              <span class="note-icon" data-icon="layers"></span>
+              <div>
+                <h3>Development build</h3>
+                <p>
+                  1.8.9 is available for testing. More versions and account
+                  sign-in are still in development.
+                </p>
+              </div>
+            </section>
+          </aside>
         </div>
       </section>
 

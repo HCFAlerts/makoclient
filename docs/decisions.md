@@ -43,6 +43,7 @@ Add every new decision here, with the date.
 | 2026-11-10 | Two layers: vanilla core (proven 1:1) + named patch switches on top; gameplay-visible patches only when the server allows | Improve on vanilla without ban risk |
 | 2026-11-10 | 1.8.9 movement oracle: Legacy Fabric dev mod in the real client, shared JSON scenarios, committed bit-exact traces, Rust probe in CI | Proves physics parity on every push without shipping or reading Mojang code |
 | 2026-11-10 | Per-user Linux desktop install with a GTK application ID matching the desktop entry | GNOME can launch, identify and group the app with its own icon; installed game and launcher survive build cleanup |
+| 2026-11-10 | Take strong visual inspiration from the original 2023–2024 Feather generation: icon rail, blurred scenery, flat panels and a prominent launch area | Founder's requested visual direction; retain Mako colours and original assets |
 
 ## Proposals (not decided yet)
 

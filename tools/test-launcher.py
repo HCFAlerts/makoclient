@@ -206,6 +206,7 @@ class Driver:
         raise AssertionError(f'Timed out: {expression}')
 
     def screenshot(self, path):
+        time.sleep(0.25)
         path.parent.mkdir(parents=True, exist_ok=True)
         data = self.request('GET', self.path('/screenshot'))
         path.write_bytes(base64.b64decode(data))
@@ -256,7 +257,12 @@ def run(args):
                 assert not driver.execute("return document.querySelector('#launch').disabled")
                 assert not driver.execute("return document.documentElement.scrollWidth > innerWidth")
                 driver.screenshot(args.screenshots / 'play.png')
+                driver.click('#whats-new')
+                driver.wait("document.querySelector('#build-dialog').open")
+                driver.screenshot(args.screenshots / 'build-notes.png')
+                driver.click('#build-done')
                 driver.click('.settings-nav')
+                driver.wait("document.querySelector('.settings-nav').getAttribute('aria-current') === 'page'")
                 driver.fill('#player-name', 'LauncherTest')
                 driver.click('#checker')
                 driver.click('#save-settings')
@@ -282,7 +288,11 @@ def run(args):
                 driver.click('#save-server')
                 driver.wait("!document.querySelector('#server-dialog').open")
                 driver.screenshot(args.screenshots / 'servers.png')
-                driver.click('.server-card:nth-child(2) .join-server')
+                if args.backend == 'wayland':
+                    driver.click('nav [data-page="play"]')
+                    driver.click('.quick-server:nth-child(2) .quick-join')
+                else:
+                    driver.click('.server-card:nth-child(2) .join-server')
                 assert server.movement.wait(20), server.errors
                 assert server.username == 'LauncherTest'
                 assert driver.ipc('get_state')['ok']['session']['running']
