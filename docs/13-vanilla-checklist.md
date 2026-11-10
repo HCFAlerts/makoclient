@@ -69,8 +69,8 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Held item and armour rendering | ⬜ | visual | |
 | Mob models (all 1.8.9 mobs) | ⬜ | visual | |
 | Item entities, XP orbs, falling blocks, TNT, paintings, item frames | ⬜ | visual | |
-| Entity metadata (sneaking flag decoded for all entities; burning, invisible, health) | 🟡 | server | |
-| Arm swing (animation packet) and hurt red flash (entity status 2, animation 1) on other players ([screenshot](images/players-sneak-and-hurt.png)); gap: the swing is unit-tested but not yet compared on screen with vanilla | 🟡 | visual | |
+| Entity metadata (sneaking and invisible flags decoded for all entities; burning, health) | 🟡 | server | |
+| Arm swing (animation packet, [screenshot](images/players-arm-swing.png)) and hurt red flash (entity status 2, animation 1, [screenshot](images/players-sneak-and-hurt.png)) on other players; checked on a local server with the `swing` bot scenario | ✅ | visual | |
 
 ## 5. Inventory and items
 
