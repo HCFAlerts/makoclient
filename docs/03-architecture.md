@@ -122,6 +122,7 @@ Rules:
 - 1.8.9: textures, models and language files are inside `versions/1.8.9/1.8.9.jar`. Sounds are in `assets/`, listed in `assets/indexes/1.8.json`.
 - If the player does not have 1.8.9, the launcher downloads it from Mojang for their account (like Horizon).
 - Entity models in 1.8.9 are Java code, not data files. We have to build them ourselves. One of the harder parts.
+- Players today: `mako-render::player_model` holds the box geometry, UV layout and pose math (written from the public skin layout, not from Mojang code). `mako-render::entities` batches textured entity quads in four depth layers (models, see-through labels, depth-tested labels, label text) on one sheet: Steve and Alex from `textures/entity/` in the player's jar plus the font page. `mako-client::animation` ticks other players at 20 Hz (3-step position lerp, body yaw, limb swing, arm swing, hurt time) and samples them with the partial tick. Skins from the session server are not downloaded yet; the `textures` property from the player list is parsed so this can be added.
 
 ## Java float math
 

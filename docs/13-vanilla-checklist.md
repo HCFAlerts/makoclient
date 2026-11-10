@@ -34,7 +34,7 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Pick gaps: 3-tick position smoothing of other players, outlines of stairs, doors, trapdoors, rails, ladders, vines, buttons, levers, signs, snow layers, double plants (cannot be placed by the oracle one half at a time), mushrooms, crops and the remaining outline-only blocks, creative reach, riding | ⬜ | oracle | |
 | Block digging on left click (bare hand, on the ground or airborne, in water or not, survival and creative; gaps: tools, enchantments, haste, mining fatigue, aqua affinity, adventure mode, blocks missing from the hardness table do not dig) | 🟡 | oracle | |
 | Block hitting (sword block), bow charge and release | ⬜ | oracle | |
-| Hurt animation, red flash, damage tilt | ⬜ | visual | |
+| Hurt animation, red flash (other players done), damage tilt of the own camera | 🟡 | visual | |
 | Projectiles: arrows, snowballs, eggs, rods, pearls | ⬜ | server | |
 | Critical hits and particles | ⬜ | visual | |
 
@@ -61,16 +61,16 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Item | Status | Parity | Who |
 | --- | --- | --- | --- |
 | Track spawn, move, look, teleport, destroy | ✅ | server | |
-| Interpolated movement (vanilla 3-step lerp) | 🟡 | visual | |
-| Player model with skin (classic and slim), cape layer | ⬜ | visual | |
+| Interpolated movement (vanilla 3-step lerp): players done; mobs and objects still drawn as smoothed boxes | 🟡 | visual | |
+| Player model: classic and slim, outer layers, default Steve/Alex picked from the UUID and read from the player's jar, head yaw/pitch, body yaw, walk, sneak, invisible players hidden ([screenshots](images/players-walking.png)); gaps: downloaded skins, cape, held item arm pose, world lighting on entities, death animation | 🟡 | visual | |
 | Skins download (session server) and cache | ⬜ | | |
-| Name tags, sneaking name tags, scoreboard team colours | ⬜ | visual | |
+| Name tags (see-through, sneaking ones faint and hidden behind walls, 64/32 block range, [screenshot](images/players-name-tag-through-wall.png)); gap: scoreboard team colours and prefixes, F1 hide | 🟡 | visual | |
 | Player list packet (add, remove, gamemode, ping, display name, textures property parsed), tab list rendering | 🟡 | server | |
 | Held item and armour rendering | ⬜ | visual | |
 | Mob models (all 1.8.9 mobs) | ⬜ | visual | |
 | Item entities, XP orbs, falling blocks, TNT, paintings, item frames | ⬜ | visual | |
 | Entity metadata (sneaking flag decoded for all entities; burning, invisible, health) | 🟡 | server | |
-| Arm swing and hurt animations | ⬜ | visual | |
+| Arm swing (animation packet) and hurt red flash (entity status 2, animation 1) on other players ([screenshot](images/players-sneak-and-hurt.png)); gap: the swing is unit-tested but not yet compared on screen with vanilla | 🟡 | visual | |
 
 ## 5. Inventory and items
 
