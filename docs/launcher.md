@@ -2,7 +2,7 @@
 
 ## Goal
 
-Ship a polished first Tauri desktop launcher on `codex/launcher`, with real client launching and local preferences. Microsoft sign-in, online-mode servers, downloads, updates, mods and cosmetics remain separate milestones.
+Ship a polished first Tauri desktop launcher on the launcher branch, with real client launching and local preferences. Microsoft sign-in, online-mode servers, downloads, updates, mods and cosmetics remain separate milestones.
 
 ## Plan
 
