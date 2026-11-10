@@ -120,6 +120,10 @@ impl Renderer {
         &mut self.world
     }
 
+    pub fn set_occlusion_culling(&mut self, enabled: bool) {
+        self.world.set_occlusion_culling(enabled);
+    }
+
     pub fn size(&self) -> (u32, u32) {
         (self.config.width, self.config.height)
     }

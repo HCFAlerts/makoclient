@@ -10,6 +10,7 @@ use wgpu::util::DeviceExt;
 use crate::arena::FreeList;
 use crate::frustum::Frustum;
 use crate::mesher::{FACE_SLOTS, SectionMesh};
+use crate::occlusion::Occlusion;
 use crate::vertex::PackedVertex;
 use crate::visibility::{ALL_FACES, facing_mask, for_each_run};
 
@@ -41,6 +42,8 @@ pub struct WorldStats {
     pub gpu_bytes: u64,
     pub visible_sections: u32,
     pub culled_sections: u32,
+    pub occluded_sections: u32,
+    pub occlusion_active: bool,
     pub draw_calls: u32,
     pub drawn_quads: u64,
 }
@@ -81,6 +84,8 @@ pub struct WorldRenderer {
     free_slots: Vec<u32>,
     lookup: HashMap<SectionPos, u32>,
     visible: Vec<Visible>,
+    occlusion: Occlusion,
+    occlusion_enabled: bool,
     stats: WorldStats,
 }
 
@@ -348,6 +353,8 @@ impl WorldRenderer {
             free_slots: Vec::new(),
             lookup: HashMap::new(),
             visible: Vec::new(),
+            occlusion: Occlusion::default(),
+            occlusion_enabled: true,
             stats: WorldStats::default(),
         }
     }
@@ -358,6 +365,7 @@ impl WorldRenderer {
 
     pub fn update_section(&mut self, pos: SectionPos, mesh: SectionMesh) {
         profiling::scope!("update_section");
+        self.occlusion.record(pos, mesh.connectivity);
         if mesh.is_empty() || mesh.quad_count() > MAX_QUADS_PER_SECTION as usize {
             self.remove_section(pos);
             return;
@@ -415,7 +423,16 @@ impl WorldRenderer {
         });
     }
 
+    pub fn set_occlusion_culling(&mut self, enabled: bool) {
+        self.occlusion_enabled = enabled;
+    }
+
+    pub fn occlusion_culling(&self) -> bool {
+        self.occlusion_enabled
+    }
+
     pub fn clear(&mut self) {
+        self.occlusion.clear();
         let resident: Vec<SectionPos> = self.resident_positions().collect();
         for pos in resident {
             self.remove_section(pos);
@@ -423,6 +440,7 @@ impl WorldRenderer {
     }
 
     pub fn remove_section(&mut self, pos: SectionPos) {
+        self.occlusion.forget(pos);
         let Some(slot) = self.lookup.remove(&pos) else {
             return;
         };
@@ -467,20 +485,35 @@ impl WorldRenderer {
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&uniform));
         let frustum = Frustum::from_view_proj(view_proj);
         self.visible.clear();
+        let reached = if self.occlusion_enabled {
+            self.occlusion.flood(eye, |p| {
+                let min = Vec3::new((p.x * 16) as f32, (p.y * 16) as f32, (p.z * 16) as f32);
+                frustum.intersects_aabb(min, min + Vec3::splat(SECTION_EXTENT))
+            })
+        } else {
+            None
+        };
+        let occlusion_active = reached.is_some();
         let mut resident = 0u64;
         let mut sections = 0u32;
+        let mut occluded = 0u32;
         for (slot, section) in self.slots.iter().enumerate() {
             let Some(s) = section else { continue };
             sections += 1;
             resident += u64::from(s.len);
-            if frustum.intersects_aabb(s.min, s.min + Vec3::splat(SECTION_EXTENT)) {
-                let center = s.min + Vec3::splat(SECTION_EXTENT * 0.5);
-                self.visible.push(Visible {
-                    dist: (center - eye).length_squared(),
-                    slot: slot as u32,
-                    faces: facing_mask(eye, s.min, s.min + Vec3::splat(SECTION_EXTENT)),
-                });
+            if !frustum.intersects_aabb(s.min, s.min + Vec3::splat(SECTION_EXTENT)) {
+                continue;
             }
+            if reached.is_some_and(|r| !r.contains_key(&s.pos)) {
+                occluded += 1;
+                continue;
+            }
+            let center = s.min + Vec3::splat(SECTION_EXTENT * 0.5);
+            self.visible.push(Visible {
+                dist: (center - eye).length_squared(),
+                slot: slot as u32,
+                faces: facing_mask(eye, s.min, s.min + Vec3::splat(SECTION_EXTENT)),
+            });
         }
         self.visible
             .sort_unstable_by(|a, b| a.dist.total_cmp(&b.dist));
@@ -504,7 +537,9 @@ impl WorldRenderer {
             pages: self.pages.len() as u32,
             gpu_bytes: self.pages.len() as u64 * u64::from(PAGE_VERTICES) * VERTEX_SIZE,
             visible_sections: self.visible.len() as u32,
-            culled_sections: sections - self.visible.len() as u32,
+            culled_sections: sections - self.visible.len() as u32 - occluded,
+            occluded_sections: occluded,
+            occlusion_active,
             draw_calls,
             drawn_quads: quads,
         };

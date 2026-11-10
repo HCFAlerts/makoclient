@@ -90,6 +90,22 @@ Opaque and translucent pipelines already use GPU back-face culling (`cull_mode: 
 | quads submitted per frame | 221127 | 130738 (-41 %) |
 | draw calls per frame | 747 | 794 |
 
+### Kept: section visibility (frustum check verified, cave-style occlusion added)
+
+Frustum culling of sections was already done per section with a tight AABB test against the six planes (`Frustum::intersects_aabb`); nothing to add there. New: at mesh time each section gets a 6x6 face connectivity (flood fill over non-occluding cells, `occlusion::Connectivity`; solid sections with empty meshes keep their entry, so they still block). At draw time `Occlusion::flood` starts at the section of the render camera and walks neighbours that are inside the frustum, only through connected face pairs and only along monotone paths (never stepping back towards the start section, which a straight view ray never does). Unknown or not yet meshed sections count as open, so nothing is hidden wrongly. Fallback to frustum-only for the frame: camera section solid, camera outside the known section bounds (plus world height), or `Renderer::set_occlusion_culling(false)`. Tests: wall, gap, tunnel, frustum limit, camera inside solid, camera outside the world, camera far from any player.
+
+New bench option `--scene hills|caves` (default hills) and `--no-occlusion`. The `caves` scene is solid rock to y=100 with noise tunnels and a ring tunnel at y=41 that the camera flies along (4368 sections, 1.55 M quads).
+
+| scene (4 interleaved pairs, median) | occlusion off | occlusion on |
+| --- | --- | --- |
+| caves: average FPS | 663 | 756 (pairs +46 %, +17 %, +12 %, +17 %) |
+| caves: draw calls / quads per frame | 1889 / 165705 | 867 / 79535 |
+| caves: sections drawn per frame | 1016 | 429 |
+| hills: average FPS | 782 | 753 (-3 %, noise level) |
+| hills: draw calls / quads per frame | 793 / 130308 | 791 / 130196 (222 sections hidden but they hold almost no front-facing quads) |
+
+Cost: meshing gets slower because of the flood fill: 1 thread, 2951 sections, median of 5 interleaved runs 106.8 ms -> 133.8 ms (+25 %); 12 threads 24 ms -> 31 ms. Kept because the occlusion gain in enclosed terrain is large and meshing is off the render path, but this is the thing to optimise if chunk loading becomes a bottleneck. The bench hills scene has almost no occlusion gain.
+
 ## Not measured
 
 Windows, X11 (only Wayland), NVIDIA / Intel GPUs, a weak integrated-graphics PC, input lag, the other clients (vanilla, Sodium, Lunar, ...).

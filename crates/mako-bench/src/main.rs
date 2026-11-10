@@ -11,8 +11,7 @@ use serde_json::{Value, json};
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-const USAGE: &str =
-    "usage: mako-bench [--cpu-only] [--frames N] [--radius R] [--size WxH] [--vsync]";
+const USAGE: &str = "usage: mako-bench [--cpu-only] [--frames N] [--radius R] [--size WxH] [--vsync] [--scene hills|caves] [--no-occlusion]";
 
 pub fn peak_rss_kb() -> Option<u64> {
     std::fs::read_to_string("/proc/self/status")
@@ -116,9 +115,10 @@ fn table(report: &Value) {
     );
     eprintln!("  peak RSS          : {:>9.0} MB", get(g, "peak_rss_mb"));
     eprintln!(
-        "  per frame         : {:.0} draw calls, {:.0} visible sections, {:.0} quads",
+        "  per frame         : {:.0} draw calls, {:.0} visible sections ({:.0} occluded), {:.0} quads",
         get(g, "avg_draw_calls"),
         get(g, "avg_visible_sections"),
+        get(g, "avg_occluded_sections"),
         get(g, "avg_drawn_quads")
     );
 }
@@ -131,6 +131,8 @@ fn main() -> Result<()> {
         radius: 12,
         size: (1280, 720),
         vsync: false,
+        scene: terrain::Scene::Hills,
+        occlusion: true,
     };
     let mut cpu_only = false;
     let mut iter = args.iter();
@@ -139,6 +141,14 @@ fn main() -> Result<()> {
         match arg.as_str() {
             "--cpu-only" => cpu_only = true,
             "--vsync" => settings.vsync = true,
+            "--no-occlusion" => settings.occlusion = false,
+            "--scene" => {
+                settings.scene = match value()?.as_str() {
+                    "hills" => terrain::Scene::Hills,
+                    "caves" => terrain::Scene::Caves,
+                    _ => bail!("{USAGE}"),
+                }
+            }
             "--frames" => settings.frames = value()?.parse()?,
             "--radius" => settings.radius = value()?.parse()?,
             "--size" => settings.size = parse_size(value()?)?,
@@ -164,6 +174,7 @@ fn main() -> Result<()> {
         "session": std::env::var("XDG_SESSION_TYPE").ok(),
         "world": {
             "radius": settings.radius,
+            "scene": settings.scene.name(),
             "columns": world.columns().count(),
             "sections": positions.len(),
             "worldgen_ms": worldgen_ms,
