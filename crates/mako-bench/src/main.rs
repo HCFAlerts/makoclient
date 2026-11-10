@@ -1,5 +1,6 @@
 mod cpu;
 mod gpu;
+mod sim;
 mod terrain;
 
 use std::process::Command;
@@ -77,6 +78,18 @@ fn table(report: &Value) {
         get(c, "decode_ms"),
         get(c, "decode_mb_per_s"),
         get(c, "decode_columns_per_s")
+    );
+    let p = &report["sim_part"];
+    eprintln!(
+        "  walking player    : {:>9.0} ticks/s  {:>7.2} us/tick",
+        get(p, "walk_ticks_per_s"),
+        get(p, "walk_us_per_tick")
+    );
+    eprintln!(
+        "  target pick       : {:>9.0} calls/s  {:>7.2} us/call  ({} entities)",
+        get(p, "picks_per_s"),
+        get(p, "pick_us_per_call"),
+        p["pick_entities"]
     );
     let g = &report["gpu_part"];
     if let Some(error) = g["error"].as_str() {
@@ -188,6 +201,7 @@ fn main() -> Result<()> {
             "worldgen_ms": worldgen_ms,
         },
         "cpu_part": cpu_part,
+        "sim_part": sim::run(&world, settings.radius),
         "gpu_part": gpu_part,
         "peak_rss_mb_whole_process": peak_rss_kb().map(|kb| kb as f64 / 1024.0),
     });

@@ -2679,6 +2679,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "glam",
+ "mako-physics",
  "mako-protocol",
  "mako-render",
  "mako-world",

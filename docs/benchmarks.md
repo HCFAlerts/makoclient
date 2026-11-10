@@ -120,6 +120,28 @@ Fix: `mako_render::MeshQueue`. Dirty sections are queued (deduplicated), each fr
 
 The 0.1 % low and the max frame time stay dominated by outside noise in this environment (even without streaming the max frame was 35-47 ms in two runs), so only the 1 % low improvement is claimed. Cost: a burst of sections appears over several frames instead of one stall.
 
+### Not changed: vertex format, arena, front-to-back order
+
+The vertex is already 8 bytes (position 3x9 bits, corner, face, tile, overlay tile and tint packed in two `u32`, per-section origin from a storage buffer), below the 8-12 byte target, so there is nothing to pack further. Section meshes are already sub-allocated from shared 4M-vertex pages with a free list (no buffer pair per section), and visible sections are already sorted by distance: opaque and cutout are drawn near to far, translucent far to near. Nothing to measure, nothing changed.
+
+### CPU side (measure only, no optimisation)
+
+`mako-bench` now also times the public `mako-physics` API read-only (median of 3 runs, release): a sprinting, periodically jumping player on the bench terrain runs at about 1.55 M ticks/s (0.64 us per tick, `Player::tick`); `pick` with 100 target boxes around the eye runs at about 0.61 M calls/s (1.64 us per call). The tick rate of the game is 20 per second, so both are far below any frame budget.
+
+### Round 2 summary (hills scene, 5 interleaved pairs, base `2372023` vs final, medians)
+
+| metric | base | final |
+| --- | --- | --- |
+| average FPS | 565 | 616 |
+| 1 % low FPS | 140 | 143 |
+| 0.1 % low FPS | 51 | 58 |
+| draw calls per frame | 747 | 792 |
+| quads submitted per frame | 221127 | 130623 |
+| peak RSS (MB) | 234 | 237 |
+| meshing, 1 thread, 2951 sections (ms) | 106.8 | 133.8 (occlusion flood fill) |
+
+The lows in this series are dominated by outside load on the machine; trust the quads, draw calls and the per-feature tables above more than the lows.
+
 ## Not measured
 
 Windows, X11 (only Wayland), NVIDIA / Intel GPUs, a weak integrated-graphics PC, input lag, the other clients (vanilla, Sodium, Lunar, ...).
