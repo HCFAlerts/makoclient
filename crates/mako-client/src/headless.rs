@@ -66,6 +66,9 @@ pub fn run(config: &Config) -> Result<()> {
             let before = (sim.player.x, sim.player.z);
             if let Some(output) = sim.tick(&world, &input) {
                 if let Some(net) = &mut net {
+                    if config.scenario.swings(tick_number) {
+                        net.send_swing()?;
+                    }
                     net.send_tick(&output)?;
                 }
                 summary.record(&sim.player, &output, before);

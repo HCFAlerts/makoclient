@@ -2,6 +2,7 @@ use anyhow::{Result, bail};
 use mako_physics::{Input, Player};
 
 const CIRCLE_DEGREES_PER_TICK: f32 = 4.5;
+const SWING_INTERVAL_TICKS: u64 = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scenario {
@@ -13,11 +14,12 @@ pub enum Scenario {
     SneakEdge,
     Stairs,
     JumpSpam,
+    Swing,
 }
 
 impl Scenario {
     pub const NAMES: &'static str =
-        "idle, walk, sprint, sprint-jump, strafe-circle, sneak-edge, stairs, jump-spam";
+        "idle, walk, sprint, sprint-jump, strafe-circle, sneak-edge, stairs, jump-spam, swing";
 
     pub fn parse(name: &str) -> Result<Self> {
         Ok(match name {
@@ -29,6 +31,7 @@ impl Scenario {
             "sneak-edge" => Self::SneakEdge,
             "stairs" => Self::Stairs,
             "jump-spam" => Self::JumpSpam,
+            "swing" => Self::Swing,
             other => bail!("unknown bot scenario '{other}' (known: {})", Self::NAMES),
         })
     }
@@ -39,7 +42,7 @@ impl Scenario {
             ..Input::default()
         };
         match self {
-            Self::Idle => Input::default(),
+            Self::Idle | Self::Swing => Input::default(),
             Self::Walk => forward,
             Self::Sprint | Self::Stairs => Input {
                 sprint: true,
@@ -69,6 +72,12 @@ impl Scenario {
                 ..forward
             },
         }
+    }
+}
+
+impl Scenario {
+    pub fn swings(self, tick: u64) -> bool {
+        self == Self::Swing && tick.is_multiple_of(SWING_INTERVAL_TICKS)
     }
 }
 
@@ -156,6 +165,16 @@ mod tests {
         Scenario::StrafeCircle.input(1, &mut player);
         Scenario::StrafeCircle.input(2, &mut player);
         assert_eq!(player.yaw, 9.0);
+    }
+
+    #[test]
+    fn swing_stands_still_and_swings_every_ten_ticks() {
+        let mut player = Player::new(0.0, 64.0, 0.0, 0.0, 0.0);
+        let input = Scenario::Swing.input(3, &mut player);
+        assert!(!input.forward && !input.jump && !input.sneak);
+        let swings: Vec<u64> = (0..25).filter(|&t| Scenario::Swing.swings(t)).collect();
+        assert_eq!(swings, vec![0, 10, 20]);
+        assert!(!Scenario::Idle.swings(0));
     }
 
     #[test]
