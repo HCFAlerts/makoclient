@@ -1,11 +1,12 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use glam::Vec3;
 use mako_assets::{BlockAtlas, MinecraftDir};
-use mako_render::{Camera, Renderer, checker_atlas, mesh_sections};
-use mako_world::{SectionPos, World};
+use mako_render::{Boxes, Camera, Renderer, checker_atlas, mesh_sections, rgba};
+use mako_world::{EntityKind, SectionPos, World};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
@@ -13,7 +14,9 @@ use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
+use crate::chat::{self, Translations};
 use crate::demo::{SPAWN, demo_world};
+use crate::hud::{Hud, HudInfo, MenuAction, Screen};
 use crate::input::Input;
 use crate::net::{NetSession, PlayerUpdate, Target};
 use crate::sim::Sim;
@@ -22,6 +25,8 @@ const TITLE: &str = "Mako Client";
 const SMOKE_FRAMES: u32 = 120;
 const FLY_SPEED: f32 = 8.0;
 const FAST_MULTIPLIER: f32 = 3.0;
+const ENTITY_SMOOTHING: f32 = 18.0;
+const ENTITY_SNAP_DISTANCE: f32 = 8.0;
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -46,6 +51,11 @@ pub struct App {
     free_fly: bool,
     input: Input,
     grabbed: bool,
+    hud: Hud,
+    lang: Translations,
+    entity_view: HashMap<i32, Vec3>,
+    health: Option<f32>,
+    fps: u32,
     last_frame: Instant,
     fps_since: Instant,
     fps_frames: u32,
@@ -55,6 +65,21 @@ pub struct App {
 
 fn load_real_atlas() -> Result<BlockAtlas> {
     Ok(MinecraftDir::locate()?.version("1.8.9")?.block_atlas()?)
+}
+
+fn load_translations() -> Translations {
+    let read = || -> Result<Vec<u8>> {
+        Ok(MinecraftDir::locate()?
+            .version("1.8.9")?
+            .read("assets/minecraft/lang/en_US.lang")?)
+    };
+    match read() {
+        Ok(bytes) => Translations::parse(&String::from_utf8_lossy(&bytes)),
+        Err(error) => {
+            log::warn!("cannot load 1.8.9 translations, chat shows raw keys: {error}");
+            Translations::default()
+        }
+    }
 }
 
 fn load_atlas(checker: bool) -> BlockAtlas {
@@ -87,6 +112,11 @@ impl App {
             free_fly: false,
             input: Input::default(),
             grabbed: false,
+            hud: Hud::new(),
+            lang: Translations::default(),
+            entity_view: HashMap::new(),
+            health: None,
+            fps: 0,
             last_frame: now,
             fps_since: now,
             fps_frames: 0,
@@ -110,6 +140,7 @@ impl App {
 
     fn create_gfx(&mut self, event_loop: &ActiveEventLoop) -> Result<Gfx> {
         let atlas = load_atlas(self.options.checker);
+        self.lang = load_translations();
         let window = Arc::new(
             event_loop
                 .create_window(
@@ -178,6 +209,13 @@ impl App {
         if let Some(food) = changes.food {
             self.sim.player.food_level = food;
         }
+        if let Some(health) = changes.health {
+            self.health = Some(health);
+        }
+        let now = Instant::now();
+        for json in &changes.chat {
+            self.hud.push_chat(chat::parse(json, &self.lang), now);
+        }
         for update in &changes.player {
             self.sim.apply(update);
         }
@@ -226,6 +264,76 @@ impl App {
             })?;
         self.sim.sync_camera(&mut self.camera);
         Ok(())
+    }
+
+    fn open_screen(&mut self, screen: Screen) {
+        let playing = screen == Screen::Playing;
+        self.hud.screen = screen;
+        self.set_grab(playing);
+    }
+
+    fn menu_action(&mut self, action: MenuAction, event_loop: &ActiveEventLoop) {
+        match action {
+            MenuAction::Resume => self.open_screen(Screen::Playing),
+            MenuAction::Quit => event_loop.exit(),
+        }
+    }
+
+    fn send_chat(&mut self, text: &str) {
+        if let Some(net) = &mut self.net
+            && let Err(error) = net.send_chat(text)
+        {
+            log::warn!("{error:#}");
+        }
+    }
+
+    fn push_entities(&mut self, boxes: &mut Boxes, dt: f32) {
+        boxes.clear();
+        let k = 1.0 - (-dt * ENTITY_SMOOTHING).exp();
+        let entities = &self.world.entities;
+        self.entity_view.retain(|id, _| entities.get(*id).is_some());
+        for (id, entity) in entities.iter() {
+            let (x, y, z) = entity.pos.to_blocks();
+            let target = Vec3::new(x as f32, y as f32, z as f32);
+            let view = self.entity_view.entry(*id).or_insert(target);
+            if view.distance(target) > ENTITY_SNAP_DISTANCE {
+                *view = target;
+            } else {
+                *view += (target - *view) * k;
+            }
+            let (width, height, color) = match entity.kind {
+                EntityKind::Player { .. } => (0.6, 1.8, rgba(0x0772fe, 1.0)),
+                EntityKind::Mob { .. } => (0.6, 1.8, rgba(0xe5484d, 1.0)),
+                EntityKind::Object { .. } => (0.5, 0.5, rgba(0x8a97a8, 1.0)),
+            };
+            let half = width / 2.0;
+            boxes.push(
+                *view - Vec3::new(half, 0.0, half),
+                *view + Vec3::new(half, height, half),
+                color,
+            );
+        }
+    }
+
+    fn hud_info(&self) -> HudInfo {
+        let player = &self.sim.player;
+        let active = self.sim.is_active();
+        HudInfo {
+            fps: self.fps,
+            position: active.then_some((player.x, player.y, player.z)),
+            yaw: player.yaw,
+            pitch: player.pitch,
+            chunks: self.world.columns().count(),
+            entities: self.world.entities.len(),
+            health: self.net.as_ref().and(self.health),
+            food: self.net.as_ref().map(|_| player.food_level),
+            server: self
+                .options
+                .connect
+                .as_ref()
+                .map(|t| format!("{}:{}", t.host, t.port)),
+            flying: player.abilities.flying,
+        }
     }
 
     fn set_grab(&mut self, grab: bool) {
@@ -280,7 +388,19 @@ impl App {
             self.camera.translate(self.input.movement(), dt, speed);
         }
 
+        let info = self.hud_info();
+        let mut boxes = match &mut self.gfx {
+            Some(gfx) => std::mem::take(gfx.renderer.boxes_mut()),
+            None => return,
+        };
+        self.push_entities(&mut boxes, dt);
         let Some(gfx) = &mut self.gfx else { return };
+        *gfx.renderer.boxes_mut() = boxes;
+        let (width, height) = gfx.renderer.size();
+        let scale = gfx.window.scale_factor() as f32;
+        let ui = gfx.renderer.ui_mut();
+        ui.begin(width, height, scale);
+        self.hud.draw(ui, &info, now);
         if !gfx.renderer.render(&self.camera) {
             return;
         }
@@ -289,8 +409,8 @@ impl App {
         let elapsed = now.duration_since(self.fps_since);
         if elapsed >= Duration::from_secs(1) {
             let fps = self.fps_frames as f32 / elapsed.as_secs_f32();
-            gfx.window
-                .set_title(&format!("{TITLE} - {} FPS", fps.round() as u32));
+            self.fps = fps.round() as u32;
+            gfx.window.set_title(&format!("{TITLE} - {} FPS", self.fps));
             self.fps_since = now;
             self.fps_frames = 0;
         }
@@ -326,24 +446,85 @@ impl ApplicationHandler for App {
                     gfx.renderer.resize(size.width, size.height);
                 }
             }
-            WindowEvent::Focused(false) => self.set_grab(false),
+            WindowEvent::Focused(false) => {
+                if self.hud.screen == Screen::Playing {
+                    self.open_screen(Screen::Paused);
+                } else {
+                    self.set_grab(false);
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some(gfx) = &self.gfx {
+                    let scale = gfx.window.scale_factor();
+                    self.hud
+                        .set_cursor((position.x / scale) as f32, (position.y / scale) as f32);
+                }
+            }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
                 ..
-            } if !self.grabbed => self.set_grab(true),
+            } => match &self.hud.screen {
+                Screen::Paused => {
+                    if let Some(gfx) = &mut self.gfx {
+                        let size = gfx.renderer.ui_mut().size();
+                        if let Some(action) = self.hud.click(size) {
+                            self.menu_action(action, event_loop);
+                        }
+                    }
+                }
+                Screen::Playing if !self.grabbed => self.set_grab(true),
+                _ => {}
+            },
             WindowEvent::KeyboardInput { event, .. } => {
-                if let PhysicalKey::Code(code) = event.physical_key {
-                    let pressed = event.state == ElementState::Pressed;
-                    if code == KeyCode::Escape && pressed {
-                        self.set_grab(false);
-                    } else if code == KeyCode::KeyF && pressed && !event.repeat {
-                        self.toggle_free_fly();
-                    } else if code == KeyCode::KeyG && pressed && !event.repeat {
-                        let flying = self.sim.player.abilities.flying;
-                        self.sim.player.set_flying(!flying);
-                    } else {
-                        self.input.set(code, pressed);
+                let PhysicalKey::Code(code) = event.physical_key else {
+                    return;
+                };
+                let pressed = event.state == ElementState::Pressed;
+                match self.hud.screen.clone() {
+                    Screen::Chat(text) => {
+                        if !pressed {
+                            return;
+                        }
+                        match code {
+                            KeyCode::Escape => self.open_screen(Screen::Playing),
+                            KeyCode::Enter | KeyCode::NumpadEnter => {
+                                self.send_chat(&text);
+                                self.open_screen(Screen::Playing);
+                            }
+                            KeyCode::Backspace => self.hud.backspace(),
+                            _ => {
+                                if let Some(typed) = &event.text {
+                                    self.hud.type_text(typed);
+                                }
+                            }
+                        }
+                    }
+                    Screen::Paused => {
+                        if pressed && code == KeyCode::Escape && !event.repeat {
+                            self.open_screen(Screen::Playing);
+                        }
+                    }
+                    Screen::Playing => {
+                        if !pressed || event.repeat {
+                            self.input.set(code, pressed);
+                            return;
+                        }
+                        match code {
+                            KeyCode::Escape => self.open_screen(Screen::Paused),
+                            KeyCode::KeyT | KeyCode::Enter if self.net.is_some() => {
+                                self.open_screen(Screen::Chat(String::new()));
+                            }
+                            KeyCode::Slash if self.net.is_some() => {
+                                self.open_screen(Screen::Chat("/".to_string()));
+                            }
+                            KeyCode::KeyF => self.toggle_free_fly(),
+                            KeyCode::KeyG => {
+                                let flying = self.sim.player.abilities.flying;
+                                self.sim.player.set_flying(!flying);
+                            }
+                            _ => self.input.set(code, pressed),
+                        }
                     }
                 }
             }

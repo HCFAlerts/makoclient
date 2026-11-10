@@ -1,6 +1,8 @@
 use mako_assets::BlockAtlas;
 
+use crate::boxes::{BoxRenderer, Boxes};
 use crate::camera::Camera;
+use crate::ui::{Ui, UiRenderer};
 use crate::world_renderer::WorldRenderer;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -29,6 +31,10 @@ pub struct Renderer {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     world: WorldRenderer,
+    ui: Ui,
+    ui_renderer: UiRenderer,
+    boxes: Boxes,
+    box_renderer: BoxRenderer,
     depth_view: wgpu::TextureView,
     suspended: bool,
 }
@@ -73,6 +79,8 @@ impl Renderer {
         surface.configure(&device, &config);
 
         let world = WorldRenderer::new(&device, &queue, atlas, config.format, DEPTH_FORMAT);
+        let ui_renderer = UiRenderer::new(&device, config.format);
+        let box_renderer = BoxRenderer::new(&device, config.format, DEPTH_FORMAT);
         let depth_view = create_depth_view(&device, config.width, config.height);
         log::info!("renderer ready, format {:?}", config.format);
 
@@ -82,6 +90,10 @@ impl Renderer {
             queue,
             config,
             world,
+            ui: Ui::new(),
+            ui_renderer,
+            boxes: Boxes::default(),
+            box_renderer,
             depth_view,
             suspended: size.0 == 0 || size.1 == 0,
         })
@@ -93,6 +105,18 @@ impl Renderer {
 
     pub fn world_mut(&mut self) -> &mut WorldRenderer {
         &mut self.world
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        (self.config.width, self.config.height)
+    }
+
+    pub fn ui_mut(&mut self) -> &mut Ui {
+        &mut self.ui
+    }
+
+    pub fn boxes_mut(&mut self) -> &mut Boxes {
+        &mut self.boxes
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -130,8 +154,12 @@ impl Renderer {
         };
 
         let aspect = self.config.width as f32 / self.config.height as f32;
-        self.world
-            .prepare(&camera.view_proj(aspect), camera.position);
+        let view_proj = camera.view_proj(aspect);
+        self.world.prepare(&view_proj, camera.position);
+        self.box_renderer
+            .prepare(&self.device, &self.queue, &view_proj, &self.boxes);
+        self.ui_renderer
+            .prepare(&self.device, &self.queue, &mut self.ui);
 
         let view = frame.texture.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -158,6 +186,23 @@ impl Renderer {
                 ..Default::default()
             });
             self.world.draw(&mut pass);
+            self.box_renderer.draw(&mut pass);
+        }
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ui"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            self.ui_renderer.draw(&mut pass);
         }
         self.queue.submit(Some(encoder.finish()));
         self.queue.present(frame);

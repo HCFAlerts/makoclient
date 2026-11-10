@@ -1,7 +1,9 @@
 mod app;
 mod bot;
+mod chat;
 mod demo;
 mod headless;
+mod hud;
 mod input;
 mod net;
 mod sim;

@@ -19,6 +19,7 @@ mako-world.workspace = true
 mimalloc.workspace = true
 pollster.workspace = true
 profiling.workspace = true
+serde_json.workspace = true
 wgpu.workspace = true
 winit.workspace = true
 
