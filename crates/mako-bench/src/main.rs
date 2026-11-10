@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-const USAGE: &str = "usage: mako-bench [--cpu-only] [--frames N] [--radius R] [--size WxH] [--vsync] [--scene hills|caves] [--no-occlusion]";
+const USAGE: &str = "usage: mako-bench [--cpu-only] [--frames N] [--radius R] [--size WxH] [--vsync] [--scene hills|caves] [--no-occlusion] [--stream sync|queued]";
 
 pub fn peak_rss_kb() -> Option<u64> {
     std::fs::read_to_string("/proc/self/status")
@@ -133,6 +133,7 @@ fn main() -> Result<()> {
         vsync: false,
         scene: terrain::Scene::Hills,
         occlusion: true,
+        stream: gpu::Stream::Off,
     };
     let mut cpu_only = false;
     let mut iter = args.iter();
@@ -141,6 +142,13 @@ fn main() -> Result<()> {
         match arg.as_str() {
             "--cpu-only" => cpu_only = true,
             "--vsync" => settings.vsync = true,
+            "--stream" => {
+                settings.stream = match value()?.as_str() {
+                    "sync" => gpu::Stream::Sync,
+                    "queued" => gpu::Stream::Queued,
+                    _ => bail!("{USAGE}"),
+                }
+            }
             "--no-occlusion" => settings.occlusion = false,
             "--scene" => {
                 settings.scene = match value()?.as_str() {

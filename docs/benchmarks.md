@@ -106,6 +106,20 @@ New bench option `--scene hills|caves` (default hills) and `--no-occlusion`. The
 
 Cost: meshing gets slower because of the flood fill: 1 thread, 2951 sections, median of 5 interleaved runs 106.8 ms -> 133.8 ms (+25 %); 12 threads 24 ms -> 31 ms. Kept because the occlusion gain in enclosed terrain is large and meshing is off the render path, but this is the thing to optimise if chunk loading becomes a bottleneck. The bench hills scene has almost no occlusion gain.
 
+### Kept: budgeted remeshing (`MeshQueue`) for frame-time lows
+
+Frame-time trace (bench now reports `slowest_frames` as [frame index, ms]): in a static scene on a quiet machine the slowest frames are 5-6 ms, spread randomly with no periodic or startup spikes (0.1 % low 164 FPS). Runs with spikes of 30-300 ms in clusters (for example frames 1121-1313 every third frame) coincided with other builds on the machine, so those lows are interference, not the renderer. The real client has a code path that can cause spikes: chunk and block updates were meshed and uploaded synchronously on the main thread (`remesh` in `app.rs`), so a burst of loaded chunks stalls a frame. Meshing already uses all threads (rayon); buffers are sub-allocated from shared 4M-vertex pages, so there is no buffer creation per section.
+
+Fix: `mako_render::MeshQueue`. Dirty sections are queued (deduplicated), each frame the nearest 96 to the render camera are taken and meshed in batches of 8 until a 2 ms budget is used, the rest stay queued. The client uses it for network chunk updates; the initial world load and block-break remeshing stay immediate. New bench option `--stream sync|queued`: every 150 frames 500 sections are re-meshed and re-uploaded (a chunk burst), either all at once or through the queue.
+
+| metric (4 interleaved pairs, hills, median; the machine was noisy) | sync | queued |
+| --- | --- | --- |
+| average FPS | 465 | 515 |
+| 1 % low FPS | 59 | 121 |
+| 0.1 % low FPS | 40 | 51 |
+
+The 0.1 % low and the max frame time stay dominated by outside noise in this environment (even without streaming the max frame was 35-47 ms in two runs), so only the 1 % low improvement is claimed. Cost: a burst of sections appears over several frames instead of one stall.
+
 ## Not measured
 
 Windows, X11 (only Wayland), NVIDIA / Intel GPUs, a weak integrated-graphics PC, input lag, the other clients (vanilla, Sodium, Lunar, ...).
