@@ -30,6 +30,7 @@ final class Scenario {
 		String keys = "";
 		Float yaw;
 		Float pitch;
+		double[] velocity;
 	}
 
 	void validate(String file) {
@@ -44,6 +45,9 @@ final class Scenario {
 		for (Step step : steps) {
 			if (step.ticks <= 0 || !step.keys.matches("[WASDJNR]*")) {
 				throw new IllegalStateException(file + ": steps need ticks > 0 and keys from WASDJNR");
+			}
+			if (step.velocity != null && step.velocity.length != 3) {
+				throw new IllegalStateException(file + ": velocity needs [x, y, z]");
 			}
 		}
 	}
@@ -60,7 +64,7 @@ final class Scenario {
 		int remaining = tick;
 		for (Step step : steps) {
 			if (remaining < step.ticks) {
-				return new Input(step);
+				return new Input(step, remaining == 0);
 			}
 			remaining -= step.ticks;
 		}

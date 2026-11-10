@@ -18,6 +18,8 @@ import net.minecraft.block.BlockState;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.option.GameOptions;
 import net.minecraft.client.option.KeyBinding;
+import net.minecraft.entity.effect.StatusEffect;
+import net.minecraft.entity.effect.StatusEffectInstance;
 import net.minecraft.entity.player.ClientPlayerEntity;
 import net.minecraft.entity.player.ServerPlayerEntity;
 import net.minecraft.server.integrated.IntegratedServer;
@@ -125,6 +127,10 @@ public final class Oracle {
 				}
 				break;
 			case RUN:
+				if (!mc.player.isAlive()) {
+					fail(mc, "player died");
+					break;
+				}
 				trace.add(snapshot(mc.player, tick));
 				tick++;
 				if (tick >= scenario.totalTicks()) {
@@ -192,6 +198,8 @@ public final class Oracle {
 			ServerPlayerEntity player = server.getPlayerManager().getPlayers().get(0);
 			player.getHungerManager().setFoodLevel(20);
 			player.setHealth(20.0F);
+			player.extinguish();
+			player.addStatusEffect(new StatusEffectInstance(StatusEffect.FIRE_RESISTANCE.getId(), 1000000, 0, false, false));
 			player.networkHandler.requestTeleport(target.start.x, target.start.y, target.start.z,
 					target.start.yaw, target.start.pitch);
 		});
@@ -203,13 +211,20 @@ public final class Oracle {
 			return false;
 		}
 		for (Scenario.Box box : scenario.blocks) {
-			BlockState expected = Block.getById(box.id).stateFromData(box.meta);
-			if (mc.world.getBlockState(new BlockPos(box.from[0], box.from[1], box.from[2])) != expected
-					|| mc.world.getBlockState(new BlockPos(box.to[0], box.to[1], box.to[2])) != expected) {
+			if (box.id >= 8 && box.id <= 11) {
+				continue;
+			}
+			Block block = Block.getById(box.id);
+			if (!matches(mc.world.getBlockState(new BlockPos(box.from[0], box.from[1], box.from[2])), block, box.meta)
+					|| !matches(mc.world.getBlockState(new BlockPos(box.to[0], box.to[1], box.to[2])), block, box.meta)) {
 				return false;
 			}
 		}
 		return true;
+	}
+
+	private static boolean matches(BlockState state, Block block, int meta) {
+		return state.getBlock() == block && block.getData(state) == meta;
 	}
 
 	private static void fill(ServerWorld world, Scenario.Box box, BlockState state) {
@@ -239,6 +254,11 @@ public final class Oracle {
 			pitch = input.pitch;
 		}
 		pinRotation(mc);
+		if (input.velocity != null) {
+			mc.player.velocityX = input.velocity[0];
+			mc.player.velocityY = input.velocity[1];
+			mc.player.velocityZ = input.velocity[2];
+		}
 	}
 
 	private void pinRotation(MinecraftClient mc) {

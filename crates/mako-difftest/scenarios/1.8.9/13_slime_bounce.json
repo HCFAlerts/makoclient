@@ -1,0 +1,1 @@
+{"name": "slime_bounce", "start": {"x": 0.5, "y": 12.0, "z": 0.5, "yaw": 0.0, "pitch": 0.0}, "settle": 1, "blocks": [{"from": [-4, 3, -4], "to": [4, 3, 4], "id": 165, "meta": 0}], "steps": [{"ticks": 50, "keys": ""}, {"ticks": 20, "keys": "WJ"}]}

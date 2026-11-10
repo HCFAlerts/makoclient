@@ -1,0 +1,1 @@
+{"name": "sneak_walk_off", "start": {"x": 0.5, "y": 4.0, "z": 0.5, "yaw": 0.0, "pitch": 0.0}, "blocks": [{"from": [-1, 3, -1], "to": [1, 3, 1], "id": 1, "meta": 0}], "steps": [{"ticks": 25, "keys": "WN", "yaw": 30.0}, {"ticks": 25, "keys": "W"}]}

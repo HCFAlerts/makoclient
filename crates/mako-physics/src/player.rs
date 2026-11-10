@@ -617,7 +617,7 @@ impl<R: Ruleset> Player<R> {
         if self.in_web {
             self.in_web = false;
             vx *= 0.25;
-            vy *= 0.05;
+            vy *= f64::from(0.05f32);
             vz *= 0.25;
             self.motion_x = 0.0;
             self.motion_y = 0.0;

@@ -29,13 +29,14 @@ Feed the same input to real Java and to our client. Compare the result. The best
 
 **1. Physics tests (movement traces, implemented for 1.8.9):**
 - Oracle: `tools/oracle-189`, a dev-only Legacy Fabric mod (our own code). It runs inside the real 1.8.9 client, builds each scenario's blocks in a void world, holds the real movement keys and pins yaw/pitch every tick, and records position, motion, rotation and flags as raw IEEE bits.
-- Scenarios: `crates/mako-difftest/scenarios/1.8.9/*.json` (blocks, start, steps of keys `WASDJNR` plus optional yaw/pitch). Shared by the oracle and the Rust probe.
+- Scenarios: `crates/mako-difftest/scenarios/1.8.9/*.json` (blocks, start, steps of keys `WASDJNR` plus optional yaw/pitch, and an optional `velocity` set at the start of a step, like a knockback packet). Shared by the oracle and the Rust probe.
+- The oracle gives fire resistance and full health before each scenario (no effect on movement) and stops with `FAILED` if the player dies, so one bad scenario cannot poison the rest.
 - Traces: `crates/mako-difftest/traces/1.8.9/*.json`, committed. They are measured numbers, not game code, so CI checks them without Java or Minecraft.
 - Probe: `cargo test -p mako-difftest --test movement_189` replays every scenario in `mako-physics` and compares every tick bit for bit.
 - Record again after adding or changing a scenario: `cd tools/oracle-189 && ./gradlew runClient` (needs a desktop session; a game window opens and closes by itself). The first run downloads Minecraft 1.8.9 and Legacy Yarn mappings (CC0) into the Gradle cache. Never run `genSources` and never read decompiled code; the oracle only needs class and field names.
-- Covered today: walking, sprinting, sprint-jumping, strafing with turns, jumping in place, sneaking on an edge, ice, wall collision. All 7 match.
-- Regression found: the walk speed must be computed after the sprint state changes and before moving in the same tick (sprint started one tick late).
-- Next cases: water, lava, ladder, cobweb, soul sand, slime, stairs, slabs, snow layers, knockback, potion effects, sprint double-tap.
+- Covered today (21 scenarios, all match): walking, sprinting, sprint-jumping, strafing with turns, jumping in place, sneaking on an edge, sneaking off an edge, ice, wall collision, water, lava, ladder (climb, slide, sneak-hold), cobweb, soul sand, slime bounce, stairs, slabs, snow layers, fence, knockback on the ground and in the air, double-tap sprint.
+- Regressions found: the walk speed must be computed after the sprint state changes and before moving in the same tick (sprint started one tick late); the vertical cobweb factor is the float `0.05f` widened to double, not the double `0.05`.
+- Next cases: potion effects (speed, slowness, jump boost), flowing water push, bubble-free water exit jumps, vines, sprint-hit slowdown, using items while moving, flying, and the movement packets the client sends each tick.
 
 **2. Packet tests (traffic recording):**
 - A proxy between client and server records packets.

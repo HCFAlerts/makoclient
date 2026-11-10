@@ -76,6 +76,7 @@ struct Step {
     input: Input,
     yaw: Option<f32>,
     pitch: Option<f32>,
+    velocity: Option<[f64; 3]>,
 }
 
 fn steps(scenario: &Value) -> Result<Vec<Step>> {
@@ -99,6 +100,16 @@ fn steps(scenario: &Value) -> Result<Vec<Step>> {
                 },
                 yaw: s.get("yaw").map(num).transpose()?.map(|v| v as f32),
                 pitch: s.get("pitch").map(num).transpose()?.map(|v| v as f32),
+                velocity: s
+                    .get("velocity")
+                    .map(|v| -> Result<[f64; 3]> {
+                        let parts = v.as_array().ok_or("velocity")?;
+                        if parts.len() != 3 {
+                            return Err("velocity needs [x, y, z]".into());
+                        }
+                        Ok([num(&parts[0])?, num(&parts[1])?, num(&parts[2])?])
+                    })
+                    .transpose()?,
             })
         })
         .collect()
@@ -173,10 +184,10 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
 
     let mut inputs = Vec::new();
     for step in steps(&scenario)? {
-        inputs.extend(std::iter::repeat_n(
-            (step.input, step.yaw, step.pitch),
-            step.ticks,
-        ));
+        for i in 0..step.ticks {
+            let velocity = if i == 0 { step.velocity } else { None };
+            inputs.push((step.input, step.yaw, step.pitch, velocity));
+        }
     }
     if inputs.len() != recorded.len() {
         return Err(format!(
@@ -187,7 +198,12 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
         .into());
     }
 
-    for (expected, (input, yaw, pitch)) in recorded.iter().zip(inputs) {
+    for (expected, (input, yaw, pitch, velocity)) in recorded.iter().zip(inputs) {
+        if let Some([x, y, z]) = velocity {
+            player.motion_x = x;
+            player.motion_y = y;
+            player.motion_z = z;
+        }
         if let Some(yaw) = yaw {
             player.yaw = yaw;
         }

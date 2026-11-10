@@ -10,8 +10,9 @@ final class Input {
 	final boolean sprint;
 	final Float yaw;
 	final Float pitch;
+	final double[] velocity;
 
-	Input(Scenario.Step step) {
+	Input(Scenario.Step step, boolean first) {
 		String keys = step.keys;
 		forward = keys.indexOf('W') >= 0;
 		back = keys.indexOf('S') >= 0;
@@ -22,5 +23,6 @@ final class Input {
 		sprint = keys.indexOf('R') >= 0;
 		yaw = step.yaw;
 		pitch = step.pitch;
+		velocity = first ? step.velocity : null;
 	}
 }
