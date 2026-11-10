@@ -1,7 +1,8 @@
-use mako_assets::BlockAtlas;
+use mako_assets::{BlockAtlas, Image};
 
 use crate::boxes::{BoxRenderer, Boxes};
 use crate::camera::Camera;
+use crate::entities::{EntityMesh, EntityRenderer};
 use crate::ui::{Ui, UiRenderer};
 use crate::world_renderer::WorldRenderer;
 
@@ -35,6 +36,8 @@ pub struct Renderer {
     ui_renderer: UiRenderer,
     boxes: Boxes,
     box_renderer: BoxRenderer,
+    entities: EntityMesh,
+    entity_renderer: EntityRenderer,
     depth_view: wgpu::TextureView,
     suspended: bool,
     adapter_info: wgpu::AdapterInfo,
@@ -83,6 +86,7 @@ impl Renderer {
         let world = WorldRenderer::new(&device, &queue, atlas, config.format, DEPTH_FORMAT);
         let ui_renderer = UiRenderer::new(&device, config.format);
         let box_renderer = BoxRenderer::new(&device, config.format, DEPTH_FORMAT);
+        let entity_renderer = EntityRenderer::new(&device, config.format, DEPTH_FORMAT);
         let depth_view = create_depth_view(&device, config.width, config.height);
         log::info!("renderer ready, format {:?}", config.format);
 
@@ -96,6 +100,8 @@ impl Renderer {
             ui_renderer,
             boxes: Boxes::default(),
             box_renderer,
+            entities: EntityMesh::default(),
+            entity_renderer,
             depth_view,
             suspended: size.0 == 0 || size.1 == 0,
             adapter_info,
@@ -123,7 +129,16 @@ impl Renderer {
     }
 
     pub fn set_gui_atlas(&self, rgba: &[u8]) -> bool {
+        self.entity_renderer.set_font(&self.queue, rgba);
         self.ui_renderer.set_gui(&self.queue, rgba)
+    }
+
+    pub fn set_player_skins(&self, steve: &Image, alex: &Image) -> bool {
+        self.entity_renderer.set_skins(&self.queue, steve, alex)
+    }
+
+    pub fn entities_mut(&mut self) -> &mut EntityMesh {
+        &mut self.entities
     }
 
     pub fn boxes_mut(&mut self) -> &mut Boxes {
@@ -169,6 +184,8 @@ impl Renderer {
         self.world.prepare(&view_proj, camera.position);
         self.box_renderer
             .prepare(&self.device, &self.queue, &view_proj, &self.boxes);
+        self.entity_renderer
+            .prepare(&self.device, &self.queue, &view_proj, &self.entities);
         self.ui_renderer
             .prepare(&self.device, &self.queue, &mut self.ui);
 
@@ -198,6 +215,7 @@ impl Renderer {
             });
             self.world.draw(&mut pass);
             self.box_renderer.draw(&mut pass);
+            self.entity_renderer.draw(&mut pass);
         }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

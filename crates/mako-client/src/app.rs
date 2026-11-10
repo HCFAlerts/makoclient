@@ -10,8 +10,11 @@ use mako_physics::{
     Aabb, ClickAction, ClickEnv, Clicker, Target as AttackTarget, entity_box, pick,
 };
 use mako_render::sections_affected_by;
-use mako_render::{Boxes, Camera, Renderer, checker_atlas, mesh_sections, rgba};
-use mako_world::{Entities, EntityKind, SectionPos, World};
+use mako_render::{
+    Boxes, Camera, EntityMesh, PlayerInstance, PlayerPose, Renderer, checker_atlas, mesh_sections,
+    name_tag_anchor, rgba,
+};
+use mako_world::{Entities, EntityKind, SectionPos, SkinModel, World};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{
@@ -21,6 +24,7 @@ use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
+use crate::animation::Animator;
 use crate::chat::{self, Translations};
 use crate::demo::{SPAWN, demo_world};
 use crate::font::BitmapFont;
@@ -39,6 +43,8 @@ const ENTITY_SNAP_DISTANCE: f32 = 8.0;
 const PLAYER_WIDTH: f32 = 0.6;
 const PLAYER_HEIGHT: f32 = 1.8;
 const PLAYER_BORDER: f32 = 0.1;
+const NAME_TAG_RANGE: f32 = 64.0;
+const SNEAKING_NAME_TAG_RANGE: f32 = 32.0;
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -78,6 +84,8 @@ pub struct App {
     server: Option<String>,
     lang: Arc<Translations>,
     entity_view: HashMap<i32, Vec3>,
+    animator: Animator,
+    skins_loaded: bool,
     health: Option<f32>,
     experience: Option<(f32, i32)>,
     gamemode: u8,
@@ -117,6 +125,17 @@ fn load_gui_atlas() -> Option<Vec<u8>> {
         Err(error) => {
             log::warn!("cannot load 1.8.9 GUI textures, HUD sprites are hidden: {error}");
             None
+        }
+    }
+}
+
+fn load_skins(renderer: &Renderer) -> bool {
+    let load = || -> Result<_> { Ok(MinecraftDir::locate()?.version("1.8.9")?.default_skins()?) };
+    match load() {
+        Ok((steve, alex)) => renderer.set_player_skins(&steve, &alex),
+        Err(error) => {
+            log::warn!("cannot load 1.8.9 player skins, players are drawn untextured: {error}");
+            false
         }
     }
 }
@@ -165,6 +184,8 @@ impl App {
             server: None,
             lang: Arc::new(Translations::default()),
             entity_view: HashMap::new(),
+            animator: Animator::default(),
+            skins_loaded: false,
             health: None,
             experience: None,
             gamemode: 0,
@@ -223,6 +244,7 @@ impl App {
             self.font = BitmapFont::from_atlas(&gui);
             self.hud = Hud::new(self.font.clone());
         }
+        self.skins_loaded = load_skins(&renderer);
         if let Some(target) = self.options.connect.clone() {
             self.menu.page = Page::Connecting {
                 target: format!("{}:{}", target.host, target.port),
@@ -314,9 +336,11 @@ impl App {
         self.sim = Sim::new();
         self.free_fly = false;
         self.entity_view.clear();
+        self.animator.clear();
         if let Some(gfx) = &mut self.gfx {
             gfx.renderer.world_mut().clear();
             gfx.renderer.boxes_mut().clear();
+            gfx.renderer.entities_mut().clear();
         }
     }
 
@@ -347,6 +371,10 @@ impl App {
             return Ok(());
         };
         let changes = net.poll(&mut self.world)?;
+        self.animator.track(&self.world.entities);
+        for &(id, event) in &changes.entity_events {
+            self.animator.event(id, event);
+        }
         if changes.respawned {
             self.sim.deactivate();
         }
@@ -520,6 +548,9 @@ impl App {
         let entities = &self.world.entities;
         self.entity_view.retain(|id, _| entities.get(*id).is_some());
         for (id, entity) in entities.iter() {
+            if matches!(entity.kind, EntityKind::Player { .. }) {
+                continue;
+            }
             let (x, y, z) = entity.pos.to_blocks();
             let target = Vec3::new(x as f32, y as f32, z as f32);
             let view = self.entity_view.entry(*id).or_insert(target);
@@ -529,8 +560,9 @@ impl App {
                 *view += (target - *view) * k;
             }
             let (width, height, color) = match entity.kind {
-                EntityKind::Player { .. } => (0.6, 1.8, rgba(0x0772fe, 1.0)),
-                EntityKind::Mob { .. } => (0.6, 1.8, rgba(0xe5484d, 1.0)),
+                EntityKind::Player { .. } | EntityKind::Mob { .. } => {
+                    (0.6, 1.8, rgba(0xe5484d, 1.0))
+                }
                 EntityKind::Object { .. } => (0.5, 0.5, rgba(0x8a97a8, 1.0)),
             };
             let half = width / 2.0;
@@ -539,6 +571,68 @@ impl App {
                 *view + Vec3::new(half, height, half),
                 color,
             );
+        }
+    }
+
+    fn push_players(&self, mesh: &mut EntityMesh) {
+        mesh.clear();
+        let t = self.animator.partial();
+        let viewer = if self.sim.is_active() {
+            let p = &self.sim.player;
+            Vec3::new(p.x as f32, p.y as f32, p.z as f32)
+        } else {
+            self.camera.position
+        };
+        let forward = self.camera.forward();
+        let right = forward.cross(Vec3::Y).normalize_or_zero();
+        let up = right.cross(forward).normalize_or_zero();
+        for (id, entity) in self.world.entities.iter() {
+            let EntityKind::Player { uuid } = entity.kind else {
+                continue;
+            };
+            if entity.is_invisible() {
+                continue;
+            }
+            let Some(motion) = self.animator.get(*id) else {
+                continue;
+            };
+            let sample = motion.sample(t);
+            let sneaking = entity.is_sneaking();
+            let info = self.world.players.get(uuid);
+            mesh.player(&PlayerInstance {
+                position: sample.position,
+                body_yaw: sample.body_yaw,
+                pose: PlayerPose {
+                    head_yaw: sample.head_yaw,
+                    head_pitch: sample.pitch,
+                    limb_swing: sample.limb_swing,
+                    limb_amount: sample.limb_amount,
+                    age: sample.age,
+                    swing: sample.swing,
+                    sneaking,
+                },
+                model: info.map_or(SkinModel::default_for(uuid), |i| i.skin_model()),
+                textured: self.skins_loaded,
+                hurt: sample.hurt,
+            });
+            let Some(info) = info else {
+                continue;
+            };
+            let range = if sneaking {
+                SNEAKING_NAME_TAG_RANGE
+            } else {
+                NAME_TAG_RANGE
+            };
+            if sample.position.distance_squared(viewer) < range * range {
+                mesh.label(
+                    name_tag_anchor(sample.position, sneaking),
+                    right,
+                    up,
+                    self.font.width(&info.name),
+                    self.font.glyph_positions(&info.name),
+                    sneaking,
+                );
+            }
         }
     }
 
@@ -640,13 +734,19 @@ impl App {
         }
 
         let info = self.hud_info();
-        let mut boxes = match &mut self.gfx {
-            Some(gfx) => std::mem::take(gfx.renderer.boxes_mut()),
+        let (mut boxes, mut figures) = match &mut self.gfx {
+            Some(gfx) => (
+                std::mem::take(gfx.renderer.boxes_mut()),
+                std::mem::take(gfx.renderer.entities_mut()),
+            ),
             None => return,
         };
+        self.animator.advance(dt, &self.world.entities);
         self.push_entities(&mut boxes, dt);
+        self.push_players(&mut figures);
         let Some(gfx) = &mut self.gfx else { return };
         *gfx.renderer.boxes_mut() = boxes;
+        *gfx.renderer.entities_mut() = figures;
         let (width, height) = gfx.renderer.size();
         let ui = gfx.renderer.ui_mut();
         ui.begin(width, height, gui_scale(width, height));

@@ -54,6 +54,18 @@ impl BitmapFont {
         text.chars().map(|c| self.advance(Self::code(c))).sum()
     }
 
+    pub fn glyph_positions<'a>(
+        &'a self,
+        text: &'a str,
+    ) -> impl Iterator<Item = (u8, f32)> + Clone + 'a {
+        text.chars().scan(0.0f32, move |pen, c| {
+            let code = Self::code(c);
+            let x = *pen;
+            *pen += self.advance(code);
+            Some((code, x))
+        })
+    }
+
     fn glyphs(&self, ui: &mut Ui, x: f32, y: f32, text: &str, color: Color) -> f32 {
         let mut pen = x;
         for c in text.chars() {
@@ -109,6 +121,13 @@ mod tests {
         assert_eq!(font.width(" "), 5.0);
         assert_eq!(font.width("ii i"), 2.0 + 2.0 + 5.0 + 2.0);
         assert_eq!(font.width("é"), font.width("?"));
+    }
+
+    #[test]
+    fn glyph_positions_follow_advances() {
+        let font = BitmapFont::from_atlas(&atlas_with_glyph(b'i', 1));
+        let placed: Vec<_> = font.glyph_positions("i é").collect();
+        assert_eq!(placed, vec![(b'i', 0.0), (b' ', 2.0), (b'?', 7.0)]);
     }
 
     #[test]

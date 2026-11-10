@@ -2,6 +2,7 @@ use rustc_hash::FxHashMap;
 
 pub const MAX_ENTITIES: usize = 1 << 16;
 pub const FLAG_SNEAKING: u8 = 0x02;
+pub const FLAG_INVISIBLE: u8 = 0x20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntityKind {
@@ -65,6 +66,10 @@ impl Entity {
 
     pub fn is_sneaking(&self) -> bool {
         self.flags & FLAG_SNEAKING != 0
+    }
+
+    pub fn is_invisible(&self) -> bool {
+        self.flags & FLAG_INVISIBLE != 0
     }
 }
 
@@ -202,8 +207,9 @@ mod tests {
 
         entities.set_flags(7, FLAG_SNEAKING);
         assert!(entities.get(7).unwrap().is_sneaking());
-        entities.set_flags(7, 0);
-        assert!(!entities.get(7).unwrap().is_sneaking());
+        entities.set_flags(7, FLAG_INVISIBLE);
+        let e = entities.get(7).unwrap();
+        assert!(e.is_invisible() && !e.is_sneaking());
 
         entities.teleport(7, FixedPos { x: 1, y: 2, z: 3 }, 0, 0, true);
         assert_eq!(entities.get(7).unwrap().pos, FixedPos { x: 1, y: 2, z: 3 });
