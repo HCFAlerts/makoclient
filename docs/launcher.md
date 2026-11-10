@@ -11,3 +11,30 @@ Ship a polished first Tauri desktop launcher on `codex/launcher`, with real clie
 3. Persist player name, display preferences and server entries. Validate inputs in Rust.
 4. Launch the sibling `mako-client` executable without a shell, prevent duplicate launches, track exits and support stopping the client.
 5. Test preference validation/persistence and the child-process lifecycle. Verify the rendered UI and native launch flow, then run workspace checks and push the branch.
+
+## Implemented
+
+- Native Tauri launcher with Play, Servers and Settings screens, original wide ocean artwork, local Poppins fonts and original SVG icons.
+- Direct demo/offline-server launches with validated arguments and a sibling executable; no shell or downloads.
+- Saved profiles, server add/edit/remove, vertical sync and checker textures.
+- Process monitoring, duplicate-launch prevention within the launcher, stop/restart, exit reporting and a bounded client log viewer.
+- Main-window-only command permissions and a local-resource content security policy.
+
+![Native launcher Play screen](images/launcher-play.png)
+
+## Validation: 2026-11-10
+
+- `cargo fmt --all --check` passes.
+- `cargo clippy --all-targets -- -D warnings` passes.
+- `cargo test --workspace`: 213 passed; two ignored (the existing local Minecraft asset test and a child-process fixture invoked by lifecycle tests).
+- Native client and launcher builds pass.
+- Windows and Linux CI build, lint and test steps pass for the implementation commit: [CI run](https://github.com/Jan1k1/mako-client/actions/runs/42787888615).
+- `cargo machete` finds no unused dependencies.
+- `cargo deny check`: advisories, licenses, bans and sources pass. Its existing unused `BSL-1.0` allowance produces a warning.
+- JavaScript syntax checks pass. Browser interaction checks cover navigation, dialogs, settings, server add/edit, safe text rendering, 860px/480px layouts and no external requests or script errors.
+- `python tools/test-launcher.py --backend wayland` passes.
+- `python tools/test-launcher.py --backend x11` passes, with the client also forced onto X11 via XWayland.
+- Each native test saves and reloads preferences across launcher restart, adds/edits/removes a server, rejects invalid settings/addresses, launches the real client against an isolated protocol-47 fixture, observes login and movement packets, rejects a duplicate launch, verifies disconnect status and client log output, and launches/stops the demo.
+- The native test found and now guards against a regression where saving settings left Add server disabled. Its temporary-profile cleanup waits for WebKit's final cache writes.
+
+The fixture validates the launcher-to-client flow; it is not a vanilla differential or anticheat test. Microsoft sign-in, online-mode servers, downloads, signed updates, mods and cosmetics remain future work. Closing the launcher leaves the game process running; process tracking is limited to the current launcher session.

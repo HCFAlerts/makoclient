@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 import argparse
 import base64
+from contextlib import contextmanager
+import errno
 import json
 import os
 from pathlib import Path
@@ -15,6 +17,25 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+@contextmanager
+def temporary_profile():
+    directory = tempfile.mkdtemp(prefix='mako-launcher-ui-')
+    try:
+        yield directory
+    finally:
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                shutil.rmtree(directory)
+                break
+            except FileNotFoundError:
+                break
+            except OSError as error:
+                if error.errno not in (errno.ENOTEMPTY, errno.EBUSY) or time.monotonic() > deadline:
+                    raise
+                time.sleep(0.1)
 
 
 def varint(value):
@@ -213,7 +234,7 @@ def run(args):
     server = TestServer()
     port, native_port = available_port(), available_port()
     driver = Driver(port)
-    with tempfile.TemporaryDirectory(prefix='mako-launcher-ui-') as directory:
+    with temporary_profile() as directory:
         env = {**os.environ, 'GDK_BACKEND': args.backend,
                'XDG_CONFIG_HOME': f'{directory}/config', 'XDG_DATA_HOME': f'{directory}/data',
                'XDG_CACHE_HOME': f'{directory}/cache'}
