@@ -33,6 +33,19 @@ const CROSS_QUADS: [[[u32; 3]; 4]; 2] = [
     [[15, 1, 1], [15, 0, 1], [1, 0, 15], [1, 1, 15]],
 ];
 
+fn neighbour_flags() -> &'static [u32] {
+    static FLAGS: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
+    FLAGS.get_or_init(|| {
+        let tables = render_tables();
+        (0..=u16::MAX)
+            .map(|id| {
+                let info = tables.state(BlockState(id));
+                u32::from(info.occludes) | u32::from(info.group) << 1
+            })
+            .collect()
+    })
+}
+
 pub const PASS_OPAQUE: usize = 0;
 pub const PASS_CUTOUT: usize = 1;
 pub const PASS_TRANSLUCENT: usize = 2;
@@ -78,6 +91,7 @@ pub struct Mesher {
     padded: Box<[BlockState; PAD_VOLUME]>,
     lists: [Vec<PackedVertex>; 3],
     tables: &'static RenderTables,
+    flags: &'static [u32],
 }
 
 impl Default for Mesher {
@@ -92,6 +106,7 @@ impl Mesher {
             padded: Box::new([BlockState::AIR; PAD_VOLUME]),
             lists: [Vec::new(), Vec::new(), Vec::new()],
             tables: render_tables(),
+            flags: neighbour_flags(),
         }
     }
 
@@ -185,6 +200,7 @@ impl Mesher {
 
     fn build(&mut self) {
         let tables = self.tables;
+        let flags = self.flags;
         let padded = &*self.padded;
         let lists = &mut self.lists;
         for y in 0..SECTION_SIZE {
@@ -218,8 +234,9 @@ impl Mesher {
                     for (face, offset) in FACE_OFFSETS.iter().enumerate() {
                         let n = padded[i.wrapping_add_signed(*offset)];
                         if n.0 >= 16 {
-                            let ninfo = tables.state(n);
-                            if ninfo.occludes || (info.group != 0 && info.group == ninfo.group) {
+                            let nf = flags[usize::from(n.0)];
+                            if nf & 1 != 0 || (info.group != 0 && u32::from(info.group) == nf >> 1)
+                            {
                                 continue;
                             }
                         }

@@ -1,0 +1,85 @@
+# Benchmarks
+
+Dated 2026-11-10. Tool: `crates/mako-bench` (a separate binary, not a client `--bench` mode: it needs no menu, network, Minecraft install or input code, so it cannot be disturbed by them).
+
+```
+cargo build --release -p mako-bench
+target/release/mako-bench [--cpu-only] [--frames N] [--radius R] [--size WxH] [--vsync] [--no-multi-draw]
+```
+
+It prints a human table to stderr and one JSON line to stdout.
+
+## What it does
+
+- Builds a deterministic terrain (integer-hash value noise, no assets): hills, sea, sand, trees, tall grass, flowers. Default radius 12 = 625 columns, 2951 sections.
+- CPU part (no window, no GPU): meshing of all sections on one thread and on all threads, chunk-column decode throughput (`mako-protocol`), median of 5 repeats.
+- GPU part: opens a window (vsync off), uses the checker atlas, flies a fixed circular camera path of 120 warm-up + 3000 frames (frame-indexed, so the path does not depend on timing). Reports average FPS, 1 % and 0.1 % lows, startup to first frame, peak RSS, draw calls.
+- "1 % low" = 1000 / mean of the slowest 1 % of frame times (0.1 % likewise). Startup = process start (including terrain generation) to the first presented frame.
+
+## What the scene does NOT include yet
+
+Entity models, players, particles, sky/clouds/sun, real Minecraft textures (checker atlas), lighting, HUD/UI/text, block entities, chunk loading during play, the network and game logic. Do not compare these numbers with other clients yet.
+
+## Machine
+
+Fedora 44, AMD Ryzen 5 PRO 5650U (6C/12T), Radeon Vega (Renoir iGPU, RADV, Mesa 26.2.6, Vulkan), 14 GB RAM, Wayland session, window 1280x720 (compositor kept it; 1920x1015 in the 1080p runs), on AC power, `balanced` tuned profile. The GPU clock is dynamic, so run-to-run noise is about 5 % and the machine drifts by up to 15 % over minutes (thermal / DVFS). Gains below 5 % cannot be proven here.
+Measurements were taken only while no game-client trace recording was running. Base commit for the baseline: `4054ed0` (bench added on top of `c1b65be`).
+
+## Baseline (3 runs, 1280x720, release, commit 4054ed0)
+
+| metric | run 1 | run 2 | run 3 | median |
+| --- | --- | --- | --- | --- |
+| average FPS | 669 | 684 | 676 | 676 |
+| 1 % low FPS | 154 | 176 | 158 | 158 |
+| 0.1 % low FPS | 66 | 145 | 63 | 66 |
+| avg frame ms | 1.49 | 1.46 | 1.48 | 1.48 |
+| max frame ms | 32.7 | 7.6 | 34.7 | 32.7 |
+| startup to first frame ms | 434 (cold shader cache) | 240 | 238 | 240 |
+| peak RSS MB | 218 | 238 | 236 | 236 |
+| meshing, 1 thread, 2951 sections (ms) | 125.9 | 128.7 | 126.4 | 126.4 (42.8 us/section) |
+| meshing, 12 threads (ms) | 27.3 | 28.5 | 33.7 | 28.5 |
+| chunk decode, 625 columns (ms) | 5.2 | 5.3 | 5.3 | 5.3 (6.9 GB/s) |
+
+Per frame: 747 draw calls, 507 visible sections, 221k quads. In the client path (parallel mesh + upload): 39 ms meshing, 13 ms upload, 140 ms GPU init.
+
+Other sizes (single runs): 320x180 gives 1190 FPS average; 1920x1015 gives 409 FPS.
+
+## Where the frame time goes (1280x720)
+
+Temporary timers inside `Renderer::render` (not committed), per frame: waiting for the swapchain image 0.94 ms, `queue.submit` 0.40 ms, present 0.13 ms, world prepare 0.08 ms, command recording 0.04 ms. The frame is GPU-bound. Replacing the opaque fragment shader with a constant colour gave only about 5 % (610 vs 580 FPS), so texturing is not the limit. Moving all vertices off-screen (vertex shader still runs) raised 596 to 882 FPS, so rasterisation of the geometry is the largest controllable part, vertex work and driver/compositor overhead the floor.
+
+## Optimizations
+
+### Kept
+
+1. Mesher: compact neighbour-flag table. The face-culling check read the 52-byte `StateRender` of every neighbour from a 65 536-entry table (cache misses). A 4-byte flag table (occludes + group) is used instead. Mesh output is unchanged (all mesher tests, including the serial/parallel equality test, pass).
+
+| metric (interleaved A/B, 7 runs each, median) | before | after |
+| --- | --- | --- |
+| meshing, 1 thread (ms) | 125.4 | 102.6 (-18 %) |
+| meshing, 12 threads (ms) | 26.3 | 22.0 (-16 %) |
+
+Full interleaved run (3 runs each, 1280x720, median; the machine was slower than during the baseline series, so compare only within this table):
+
+| metric | before | after |
+| --- | --- | --- |
+| average FPS | 608 | 613 (same, GPU-bound) |
+| meshing, 1 thread (ms) | 133.5 | 110.7 (-17 %) |
+| meshing, 12 threads (ms) | 43.3 | 34.7 (-20 %) |
+| in-client mesh at startup (ms) | 47.0 | 33.9 |
+| startup to first frame (ms) | 248 | 227 |
+
+Rendering FPS is not changed by this commit; it speeds up meshing (chunk loading, block updates).
+
+### Tried and dropped
+
+- Skip the overlay texture fetch in the fragment shader when there is no overlay: 628 vs 610 FPS (noise), dropped.
+- One multi-draw-indirect call per pass instead of 747 draws (needs `INDIRECT_FIRST_INSTANCE`; pixel-identical in an offscreen test): 1280x720 787 vs 765 FPS, 320x180 1454 vs 1434 FPS. No gain on this machine, dropped. It may help on a faster GPU or a slower CPU; retest there.
+
+## Not measured
+
+Windows, X11 (only Wayland), NVIDIA / Intel GPUs, a weak integrated-graphics PC, input lag, the other clients (vanilla, Sodium, Lunar, ...).
+
+## Biggest remaining cost
+
+GPU-side geometry: about 221k quads per frame are submitted although many face away from the camera. Per-direction culling of section faces is the next candidate (needs per-direction ranges in the mesh and multi-draw to keep draw counts low).
