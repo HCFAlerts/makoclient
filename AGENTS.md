@@ -15,6 +15,7 @@ Read `docs/README.md` before larger work. Architecture: `docs/03-architecture.md
 - Tests require a Java 17+ JDK on `PATH` for `mako-difftest` math comparisons.
 - Windows: run cargo from PowerShell, not Git Bash (Git Bash ships a coreutils `link` that breaks the MSVC linker). Without Visual Studio Build Tools, use the GNU toolchain locally: `rustup override set stable-x86_64-pc-windows-gnu`.
 - Linux: needs `libxkbcommon-dev` and `libwayland-dev` to build.
+- Launcher: Tauri 2 also needs GTK 3 and WebKitGTK 4.1 development packages (`gtk3-devel webkit2gtk4.1-devel` on Fedora). Build with `cargo build -p mako-client -p mako-launcher`, then `cargo run -p mako-launcher`.
 - Local preview of the website: `node tools/serve.mjs web 4321`.
 
 ## Start of every session

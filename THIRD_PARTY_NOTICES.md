@@ -1,0 +1,15 @@
+# Third-party notices
+
+## Tauri
+
+The launcher uses Tauri 2 and tauri-build, licensed under MIT OR Apache-2.0. Their license texts are retained in `launcher/licenses/TAURI-MIT.txt` and `launcher/licenses/TAURI-APACHE-2.0.txt`.
+
+Source and license: https://github.com/tauri-apps/tauri
+
+Rust dependency versions and transitive dependencies are recorded in `Cargo.lock`; `cargo deny` checks their licenses and advisories. No source code from Minecraft or other client projects is incorporated in the launcher.
+
+## Poppins
+
+The self-hosted Poppins font files are distributed under the SIL Open Font License 1.1. The full notice is retained alongside the fonts in `launcher/assets/fonts/OFL.txt` and `web/assets/fonts/OFL.txt`.
+
+The launcher artwork, logo and icons are our own.

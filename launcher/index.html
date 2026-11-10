@@ -1,0 +1,413 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Mako Client</title>
+    <link
+      rel="preload"
+      href="assets/fonts/poppins-latin-400-normal.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link
+      rel="preload"
+      href="assets/fonts/poppins-latin-600-normal.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="#play" aria-label="Mako Client home"
+        ><img src="assets/logo.svg" alt="mako" /><span>client</span></a
+      >
+      <nav aria-label="Main navigation">
+        <button class="nav-item active" data-page="play" aria-current="page">
+          <span data-icon="play"></span>Play
+        </button>
+        <button class="nav-item" data-page="servers">
+          <span data-icon="server"></span>Servers
+        </button>
+      </nav>
+      <div class="topbar-right">
+        <button
+          class="profile"
+          data-page="settings"
+          aria-label="Edit local profile"
+        >
+          <span class="avatar" id="avatar">MD</span
+          ><span
+            ><strong id="profile-name">MakoDev</strong
+            ><small>Local profile</small></span
+          ><span data-icon="chevron"></span>
+        </button>
+        <span class="divider"></span>
+        <button
+          class="icon-button settings-nav"
+          data-page="settings"
+          aria-label="Settings"
+          title="Settings"
+        >
+          <span data-icon="settings"></span>
+        </button>
+      </div>
+    </header>
+
+    <main>
+      <div id="notice" class="notice" role="status" hidden></div>
+      <section id="page-play" class="page" aria-labelledby="play-heading">
+        <div class="page-heading">
+          <div>
+            <p class="eyebrow">YOUR NEXT SESSION</p>
+            <h1 id="play-heading">
+              Welcome back<span id="welcome-name">, MakoDev</span>.
+            </h1>
+          </div>
+          <span class="build-badge"><span></span>Development build</span>
+        </div>
+        <article class="hero">
+          <div class="hero-copy">
+            <span class="hero-label">A NEW WAY TO PLAY</span>
+            <h2>Into the blue.</h2>
+            <p>Your game. A fresh start.<br />Welcome to Mako Client.</p>
+            <button class="text-button light" id="whats-new">
+              Explore this build <span data-icon="arrow"></span>
+            </button>
+          </div>
+          <span class="hero-caption"
+            ><span data-icon="spark"></span>Made for Mako</span
+          >
+        </article>
+        <section class="launch-panel" aria-label="Launch client">
+          <div class="launch-configuration">
+            <div class="version-field">
+              <label for="version">MINECRAFT VERSION</label>
+              <div class="select-wrap">
+                <span class="version-icon" data-icon="cube"></span
+                ><select id="version">
+                  <option value="1.8.9">1.8.9</option>
+                  <option disabled>1.21.11 — coming later</option>
+                  <option disabled>26.x — coming later</option></select
+                ><span data-icon="chevron"></span>
+              </div>
+            </div>
+            <div class="destination-field">
+              <label for="destination">PLAY MODE</label>
+              <div class="select-wrap">
+                <select id="destination">
+                  <option value="demo">Explore demo world</option></select
+                ><span data-icon="chevron"></span>
+              </div>
+            </div>
+            <button id="launch" class="primary launch-button" disabled>
+              <span data-icon="play"></span
+              ><span id="launch-label">Launch client</span>
+            </button>
+          </div>
+          <div class="launch-status">
+            <span id="session-dot" class="status-dot"></span
+            ><span id="session-status" aria-live="polite"
+              >Connecting to launcher…</span
+            ><button id="stop" class="text-button danger" hidden>
+              Stop client</button
+            ><button id="view-log" class="text-button" hidden>Client log</button
+            ><button class="text-button" data-page="settings">
+              Launch settings <span data-icon="arrow"></span>
+            </button>
+          </div>
+        </section>
+        <div class="home-bottom">
+          <article class="build-note">
+            <div class="note-icon" data-icon="layers"></div>
+            <div>
+              <p class="eyebrow">THE FIRST CHAPTER</p>
+              <h3>Small build. Real progress.</h3>
+              <p>
+                World rendering, player movement and 1.8.9 server connections.
+                This is where it starts.
+              </p>
+            </div>
+          </article>
+          <article class="profile-note">
+            <span data-icon="shield"></span>
+            <div>
+              <h3>Local play, for now.</h3>
+              <p>
+                Explore the demo or join an offline-mode test server. Microsoft
+                sign-in is on the way.
+              </p>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <section
+        id="page-servers"
+        class="page"
+        aria-labelledby="servers-heading"
+        hidden
+      >
+        <div class="page-heading">
+          <div>
+            <p class="eyebrow">FIND YOUR NEXT SESSION</p>
+            <h1 id="servers-heading">
+              Your servers<span class="count" id="server-count">0</span>
+            </h1>
+          </div>
+          <button id="add-server" class="primary">
+            <span data-icon="plus"></span>Add server
+          </button>
+        </div>
+        <div class="information">
+          <span data-icon="info"></span>
+          <p>
+            This build connects to
+            <strong>offline-mode 1.8.9 test servers</strong>. Online-mode
+            servers will need Microsoft sign-in in a future build.
+          </p>
+        </div>
+        <div class="server-list" id="server-list"></div>
+        <div class="empty-state" id="empty-servers" hidden>
+          <div class="empty-icon" data-icon="server"></div>
+          <h2>A place to play.</h2>
+          <p>Save your first test server to keep it one click away.</p>
+          <button class="secondary" id="add-first-server">
+            <span data-icon="plus"></span>Add your first server
+          </button>
+        </div>
+      </section>
+
+      <section
+        id="page-settings"
+        class="page"
+        aria-labelledby="settings-heading"
+        hidden
+      >
+        <div class="page-heading">
+          <div>
+            <p class="eyebrow">MAKE YOURSELF AT HOME</p>
+            <h1 id="settings-heading">Settings</h1>
+          </div>
+          <span class="subtle-label">Saved on this device</span>
+        </div>
+        <form id="settings-form">
+          <section class="settings-section">
+            <div class="settings-heading">
+              <span data-icon="user"></span>
+              <div>
+                <h2>Local profile</h2>
+                <p>A name for your offline test sessions.</p>
+              </div>
+            </div>
+            <div class="settings-content">
+              <label for="player-name">Player name</label
+              ><input
+                id="player-name"
+                name="player-name"
+                minlength="3"
+                maxlength="16"
+                pattern="[A-Za-z0-9_]{3,16}"
+                autocomplete="off"
+                spellcheck="false"
+                required
+              />
+              <p class="field-help">
+                3–16 letters, numbers or underscores. This is not a Microsoft
+                account.
+              </p>
+            </div>
+          </section>
+          <section class="settings-section">
+            <div class="settings-heading">
+              <span data-icon="monitor"></span>
+              <div>
+                <h2>Display</h2>
+                <p>Choose how the client starts.</p>
+              </div>
+            </div>
+            <div class="settings-content">
+              <label class="toggle-row" for="vsync"
+                ><span
+                  ><strong>Vertical sync</strong
+                  ><small
+                    >Match your display refresh rate to reduce screen
+                    tearing.</small
+                  ></span
+                ><input type="checkbox" id="vsync" class="switch" /></label
+              ><label class="toggle-row" for="checker"
+                ><span
+                  ><strong>Checker textures</strong
+                  ><small
+                    >Use test textures instead of your local Minecraft
+                    assets.</small
+                  ></span
+                ><input type="checkbox" id="checker" class="switch"
+              /></label>
+            </div>
+          </section>
+          <div class="settings-actions">
+            <p id="settings-feedback" role="status">
+              Changes apply the next time you launch.
+            </p>
+            <button class="primary" id="save-settings" type="submit">
+              <span data-icon="check"></span>Save changes
+            </button>
+          </div>
+        </form>
+        <div class="about">
+          <img src="assets/logo.svg" alt="Mako" />
+          <div>
+            <strong>Mako Client <span>0.1.0</span></strong>
+            <p>Built in Rust. Made to be yours.</p>
+          </div>
+          <span class="build-badge">Launcher preview</span>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <span
+        ><span class="footer-dot"></span>Mako Client
+        <span class="footer-version">0.1.0</span></span
+      ><span
+        >Not an official Minecraft product. Not affiliated with Mojang or
+        Microsoft.</span
+      ><span class="footer-tag">BUILT IN RUST</span>
+    </footer>
+
+    <dialog id="server-dialog" aria-labelledby="server-dialog-title">
+      <form id="server-form">
+        <div class="dialog-heading">
+          <div>
+            <p class="eyebrow">YOUR NEXT DESTINATION</p>
+            <h2 id="server-dialog-title">Add a server</h2>
+          </div>
+          <button
+            type="button"
+            class="icon-button"
+            id="close-server-dialog"
+            aria-label="Close dialog"
+          >
+            <span data-icon="close"></span>
+          </button>
+        </div>
+        <label for="server-name">Server name</label
+        ><input
+          id="server-name"
+          maxlength="40"
+          placeholder="My practice server"
+          required
+          autocomplete="off"
+        /><label for="server-address">Server address</label
+        ><input
+          id="server-address"
+          maxlength="259"
+          placeholder="localhost:25570"
+          required
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <p class="field-help">
+          Offline-mode 1.8.9 servers only. Default port: 25565.
+        </p>
+        <p id="server-error" class="form-error" role="alert"></p>
+        <div class="dialog-actions">
+          <button type="button" class="secondary" id="cancel-server">
+            Cancel</button
+          ><button type="submit" class="primary" id="save-server">
+            Save server
+          </button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="delete-dialog" aria-labelledby="delete-title">
+      <div class="dialog-heading">
+        <h2 id="delete-title">Remove server?</h2>
+      </div>
+      <p id="delete-description" class="dialog-description"></p>
+      <div class="dialog-actions">
+        <button class="secondary" id="cancel-delete">Keep server</button
+        ><button class="destructive" id="confirm-delete">Remove server</button>
+      </div>
+    </dialog>
+    <dialog id="build-dialog" aria-labelledby="build-title">
+      <div class="dialog-heading">
+        <div>
+          <p class="eyebrow">DEVELOPMENT / 0.1.0</p>
+          <h2 id="build-title">The first chapter.</h2>
+        </div>
+        <button
+          class="icon-button"
+          id="close-build"
+          aria-label="Close build notes"
+        >
+          <span data-icon="close"></span>
+        </button>
+      </div>
+      <p class="dialog-description">
+        A foundation for what comes next. Here's what you can try today.
+      </p>
+      <ul class="build-features">
+        <li>
+          <span data-icon="cube"></span>
+          <div>
+            <strong>Explore a real world</strong>
+            <p>
+              Try the built-in demo with world rendering and player movement.
+            </p>
+          </div>
+        </li>
+        <li>
+          <span data-icon="server"></span>
+          <div>
+            <strong>Join your test server</strong>
+            <p>Connect to offline-mode Minecraft 1.8.9 servers.</p>
+          </div>
+        </li>
+        <li>
+          <span data-icon="settings"></span>
+          <div>
+            <strong>Make it feel like home</strong>
+            <p>Save your local profile, server list and display preferences.</p>
+          </div>
+        </li>
+      </ul>
+      <p class="build-disclaimer">
+        Microsoft sign-in, downloads, updates, mods and cosmetics are not part
+        of this build.
+      </p>
+      <button class="primary full-width" id="build-done">
+        Let's play <span data-icon="arrow"></span>
+      </button>
+    </dialog>
+    <dialog id="log-dialog" aria-labelledby="log-title">
+      <div class="dialog-heading">
+        <div>
+          <p class="eyebrow">LATEST SESSION</p>
+          <h2 id="log-title">Client log</h2>
+        </div>
+        <button
+          class="icon-button"
+          id="close-log"
+          aria-label="Close client log"
+        >
+          <span data-icon="close"></span>
+        </button>
+      </div>
+      <p class="dialog-description">
+        The latest 16 KB of client output. Stored on this device.
+      </p>
+      <pre id="client-log" tabindex="0"></pre>
+      <button class="secondary full-width" id="refresh-log">Refresh log</button>
+    </dialog>
+    <div id="toast" class="toast" role="status" hidden>
+      <span data-icon="check"></span><span id="toast-text"></span>
+    </div>
+  </body>
+</html>

@@ -14,6 +14,8 @@ cargo bench -p mako-render                                 # mesher speed
 
 Flags: `--smoke` (hidden window, 120 frames), `--checker` (no Minecraft textures), `--no-vsync`.
 
+Launcher: `cargo build -p mako-client -p mako-launcher`, then `cargo run -p mako-launcher`. See [launcher setup and features](launcher/README.md).
+
 Tests: `cargo test --workspace`. The `mako-difftest` math comparisons require a Java 17+ JDK on `PATH`.
 
 - Plan and docs: [docs/](docs/README.md)

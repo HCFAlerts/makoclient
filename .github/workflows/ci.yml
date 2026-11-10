@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, codex/launcher]
   pull_request:
 
 env:
@@ -28,8 +28,14 @@ jobs:
           java-version: '17'
       - name: Linux packages
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgtk-3-dev libwebkit2gtk-4.1-dev
       - run: cargo fmt --all --check
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - run: node --check launcher/app.js
+      - run: node --check launcher/icons.js
+      - run: cargo build --workspace
       - run: cargo clippy --workspace --all-targets
       - uses: taiki-e/install-action@v2
         with:

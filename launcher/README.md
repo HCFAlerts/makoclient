@@ -1,0 +1,52 @@
+# Mako launcher
+
+Native desktop launcher built with Tauri 2. Static HTML/CSS/JavaScript; no frontend build step, remote resources or trackers.
+
+## Run
+
+From the repository root:
+
+```sh
+cargo build -p mako-client -p mako-launcher
+cargo run -p mako-launcher
+```
+
+The launcher starts the `mako-client` executable beside itself. Set `MAKO_CLIENT_PATH` to an absolute executable path to use a different local build. The launcher never invokes a shell or downloads executables.
+
+Linux requires GTK 3 and WebKitGTK 4.1 development packages:
+
+```sh
+sudo dnf install gtk3-devel webkit2gtk4.1-devel
+```
+
+Ubuntu CI uses `libgtk-3-dev libwebkit2gtk-4.1-dev`. Windows requires the MSVC build tools and WebView2 runtime, and macOS uses the system WebKit runtime. Run Cargo from PowerShell on Windows.
+
+For a browser-only visual preview: `node tools/serve.mjs launcher 4322`. Launch controls are disabled and preview preferences are temporary.
+
+## This build
+
+- Play: explore the built-in client demo or launch a saved offline-mode 1.8.9 server.
+- Servers: add, edit and remove up to 32 saved test servers.
+- Settings: persist a local player name, vertical sync and checker-texture preference.
+- Session: prevent duplicate client launches, detect exit status, stop a running client and launch again.
+- Client log: inspect or refresh the latest 16 KB of client output inside the launcher.
+- Closing the launcher leaves the client running. Stopping a client from the launcher terminates that process.
+
+Preferences are stored in Tauri's per-user application config directory under `eu.makomc.launcher/preferences.json`. Client output is written to `client.log` in Tauri's application log directory. Invalid preferences fall back to defaults with a visible warning; the original file is retained until the user saves changes.
+
+Microsoft sign-in, online-mode servers, version downloads, signed updates, mods and cosmetics are not implemented. The version selector makes unsupported versions unavailable.
+
+Artwork and icons are our own. Poppins is self-hosted with its OFL notice in `assets/fonts/`.
+
+## Native UI verification
+
+Install `tauri-driver` (`cargo install tauri-driver --locked`) and make `WebKitWebDriver` available on Linux. With the debug client and launcher built, run:
+
+```sh
+python tools/test-launcher.py --backend x11
+python tools/test-launcher.py --backend wayland --screenshots .local/launcher-qa-wayland
+```
+
+The test uses temporary application data and a local protocol-47 fixture server. It drives the real webview, checks settings/server persistence across restart, observes the client join and send movement packets, verifies disconnect/log reporting, rejects duplicate launches, and starts/stops the demo. It never modifies your launcher settings or contacts a public server. Screenshots are saved in `.local/`.
+
+The wide hero uses our existing procedural artwork: `brand/render.html?w=1920&h=480&px=3&hz=0.6&mx=0.8&my=0.27&fx=0.65`, captured from the canvas with no logo. Icons are original inline SVG geometry.
