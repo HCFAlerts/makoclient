@@ -40,6 +40,7 @@ Add every new decision here, with the date.
 | 2026-11-09 | BETA cape concept (`brand/concepts/beta-cape-concept.webp`) | Free for all beta testers, never sold |
 | 2026-11-10 | Match vanilla 1:1 like Horizon: Java oracle mod in the real game + Rust probe + behaviour ledger; never write Rust from decompiled method bodies | Provable parity without Mojang code in the product |
 | 2026-11-10 | Two layers: vanilla core (proven 1:1) + named patch switches on top; gameplay-visible patches only when the server allows | Improve on vanilla without ban risk |
+| 2026-11-10 | 1.8.9 movement oracle: Legacy Fabric dev mod in the real client, shared JSON scenarios, committed bit-exact traces, Rust probe in CI | Proves physics parity on every push without shipping or reading Mojang code |
 
 ## Proposals (not decided yet)
 

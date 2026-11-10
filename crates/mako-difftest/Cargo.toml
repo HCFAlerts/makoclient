@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dev-dependencies]
 mako-physics.workspace = true
+mako-world.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

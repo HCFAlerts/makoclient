@@ -430,6 +430,7 @@ impl<R: Ruleset> Player<R> {
             self.jump_ticks = 0;
         }
 
+        self.ai_move_speed = self.speed_attribute() as f32;
         let strafe = self.move_strafe * 0.98f32;
         let forward = self.move_forward * 0.98f32;
         self.move_with_heading(world, strafe, forward);
@@ -439,7 +440,6 @@ impl<R: Ruleset> Player<R> {
             self.jump_movement_factor =
                 (f64::from(self.jump_movement_factor) + f64::from(SPEED_IN_AIR) * 0.3) as f32;
         }
-        self.ai_move_speed = self.speed_attribute() as f32;
         if self.abilities.flying && self.on_ground {
             self.abilities.flying = false;
         }

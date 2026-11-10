@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "mako-oracle",
+  "version": "0.1.0",
+  "name": "Mako parity oracle",
+  "description": "Dev-only: plays scripted movement scenarios in the real 1.8.9 client and records every tick.",
+  "license": "LicenseRef-Proprietary",
+  "environment": "client",
+  "entrypoints": {},
+  "mixins": ["mako-oracle.mixins.json"],
+  "depends": { "fabricloader": ">=0.18.0", "minecraft": "1.8.9" }
+}

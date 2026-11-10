@@ -9,6 +9,7 @@ dist/
 
 # Minecraft files: never commit
 *.jar
+!/tools/oracle-189/gradle/wrapper/gradle-wrapper.jar
 .minecraft/
 assets/minecraft/
 decompiled*/

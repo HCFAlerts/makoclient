@@ -27,13 +27,15 @@ Feed the same input to real Java and to our client. Compare the result. The best
 - Not 1:1 on purpose: rendering and frame timing. They must look right, not be pixel-identical; this is where we are faster.
 - Approach (like Horizon): the real game is the oracle and the checklist. A Java oracle mod runs the real game, a Rust probe runs ours, a script compares. A behaviour ledger lists every needed behaviour as missing, done or proven. Rust code is never written from decompiled method bodies.
 
-**1. Physics tests (movement traces):**
-- A small Java program loads the 1.8.9 jar from the developer's own install (local only, never in the repo).
-- It calls the player movement function with a given input (keys, rotation, nearby blocks).
-- It writes every tick to JSON (position, velocity, on ground).
-- A Rust test runs the same input in `mako-physics` and compares the numbers **exactly**.
-- For 1.8.9 class names, use mappings with a permissive license (Legacy Fabric Yarn; check the license).
-- Cases: walk, sprint, jump, sneak on edges, water, lava, ladder, cobweb, ice, snow, stairs, slabs, knockback.
+**1. Physics tests (movement traces, implemented for 1.8.9):**
+- Oracle: `tools/oracle-189`, a dev-only Legacy Fabric mod (our own code). It runs inside the real 1.8.9 client, builds each scenario's blocks in a void world, holds the real movement keys and pins yaw/pitch every tick, and records position, motion, rotation and flags as raw IEEE bits.
+- Scenarios: `crates/mako-difftest/scenarios/1.8.9/*.json` (blocks, start, steps of keys `WASDJNR` plus optional yaw/pitch). Shared by the oracle and the Rust probe.
+- Traces: `crates/mako-difftest/traces/1.8.9/*.json`, committed. They are measured numbers, not game code, so CI checks them without Java or Minecraft.
+- Probe: `cargo test -p mako-difftest --test movement_189` replays every scenario in `mako-physics` and compares every tick bit for bit.
+- Record again after adding or changing a scenario: `cd tools/oracle-189 && ./gradlew runClient` (needs a desktop session; a game window opens and closes by itself). The first run downloads Minecraft 1.8.9 and Legacy Yarn mappings (CC0) into the Gradle cache. Never run `genSources` and never read decompiled code; the oracle only needs class and field names.
+- Covered today: walking, sprinting, sprint-jumping, strafing with turns, jumping in place, sneaking on an edge, ice, wall collision. All 7 match.
+- Regression found: the walk speed must be computed after the sprint state changes and before moving in the same tick (sprint started one tick late).
+- Next cases: water, lava, ladder, cobweb, soul sand, slime, stairs, slabs, snow layers, knockback, potion effects, sprint double-tap.
 
 **2. Packet tests (traffic recording):**
 - A proxy between client and server records packets.

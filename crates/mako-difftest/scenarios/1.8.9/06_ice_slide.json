@@ -1,0 +1,3 @@
+{"name": "ice_slide", "start": {"x": 0.5, "y": 4.0, "z": 0.5, "yaw": 0.0, "pitch": 0.0},
+ "blocks": [{"from": [-6, 3, -6], "to": [6, 3, 80], "id": 79, "meta": 0}],
+ "steps": [{"ticks": 25, "keys": "WR"}, {"ticks": 15, "keys": "WRJ"}, {"ticks": 30, "keys": ""}]}
