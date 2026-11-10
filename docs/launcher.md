@@ -73,6 +73,15 @@ Validation: formatting, Clippy and all 251 workspace tests pass (two intentional
 - `MakoClient-<version>-windows-x64/` and `MakoClient-<version>-windows-x64.zip` with `mako-launcher.exe`, `mako-client.exe`, `WebView2Loader.dll` (GNU builds only) and `THIRD_PARTY_NOTICES.md`.
 - With `-Installer`, also `MakoClient-<version>-windows-x64-setup.exe`: a per-user NSIS installer from `cargo tauri build` (needs `cargo install tauri-cli --version ^2 --locked`). The script passes a config override that enables the bundle and installs `mako-client.exe` as a resource beside the launcher. The Tauri CLI downloads NSIS on first use and rewrites the launcher `Cargo.toml` during the build; the script restores the file afterwards.
 
+Installer behaviour (settings in `crates/mako-launcher/tauri.conf.json`):
+
+- Installs per user into `%LOCALAPPDATA%\Mako Client` without administrator rights.
+- Creates the "Mako Client" Start Menu shortcut and, on the finish page or in silent mode, the desktop shortcut.
+- The launcher exe, the shortcuts, the installer, the uninstaller and the Apps list entry use the Mako icon. Publisher "Mako Client".
+- The launcher exe carries version info: product and description "Mako Client", company "Mako Client", file and product version from `tauri.conf.json`, copyright.
+- The uninstaller removes the program files, both shortcuts, the Apps list entry and the remembered install folder (`windows/installer-hooks.nsh`). Player settings (`%APPDATA%\eu.makomc.launcher`) and logs and WebView data (`%LOCALAPPDATA%\eu.makomc.launcher`) stay unless the player ticks "Delete the application data".
+- Silent install: `MakoClient-<version>-windows-x64-setup.exe /S /D=<folder>`. Silent uninstall: `"<folder>\uninstall.exe" /S`.
+
 Notes:
 
 - Works with the MSVC or GNU toolchain, also from a checkout path that contains a space. GNU `windres` passes include folders to its preprocessor without quotes, so the launcher build script reruns itself with `OUT_DIR` relative to the crate and maps the printed paths back. This needs a target folder whose path relative to the crate has no spaces, which holds for the default `target/`.
@@ -81,3 +90,9 @@ Notes:
 - WebView2 is part of Windows 11. The installer bootstraps it on systems without it; the portable zip does not.
 
 Validation on Windows 11 with the GNU toolchain: the portable zip, extracted to a fresh folder, opens the launcher window with the full UI. Launch starts `mako-client.exe` from the same folder with no console window, the game window renders, and Stop ends it. The silent NSIS install (`/S /D=<dir>`) installs both binaries side by side; the installed launcher starts and stops the game, and the uninstaller removes them.
+
+## Windows app on `main`: 2026-11-10
+
+PR #1 is merged into `main`. The zip and the installer were rebuilt from a checkout path with a space and the default `target/` folder. Workspace formatting, Clippy and 253 tests pass there (two intentional skips).
+
+Installer check (silent install to a scratch folder, Windows 11, GNU toolchain): Start Menu and desktop shortcuts named "Mako Client" point to the installed launcher. The Apps entry shows publisher "Mako Client", version 0.1.0 and the Mako icon. The launcher exe is a Windows GUI program with the version info above; the launcher, setup, uninstaller and shortcut icons are the Mako icon. The installed launcher opened its "Mako Client" window. Launch started `mako-client.exe` from the install folder as its child, the game window rendered, no console window appeared, and Stop ended the game. The silent uninstall removed the install folder, both shortcuts, the Apps entry and the registry key with the install folder.

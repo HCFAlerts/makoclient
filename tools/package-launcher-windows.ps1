@@ -64,7 +64,6 @@ try {
         active = $true
         targets = @("nsis")
         resources = @{ $client = "mako-client.exe" }
-        windows = @{ nsis = @{ installMode = "currentUser" } }
       }
     } | ConvertTo-Json -Depth 6 | Set-Content $override -Encoding utf8
     $crate = Join-Path $root "crates\mako-launcher"
