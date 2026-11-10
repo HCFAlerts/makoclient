@@ -1,9 +1,9 @@
 use std::io::Read;
 
 use crate::codec::{
-    read_bool, read_f32, read_f64, read_i8, read_i16, read_remaining, read_string, read_u8,
-    read_var_int, write_bool, write_f32, write_f64, write_i8, write_i16, write_string, write_u8,
-    write_var_int,
+    Position, read_bool, read_f32, read_f64, read_i8, read_i16, read_position, read_remaining,
+    read_string, read_u8, read_var_int, write_bool, write_f32, write_f64, write_i8, write_i16,
+    write_position, write_string, write_u8, write_var_int,
 };
 use crate::error::{Error, Result};
 use crate::packet::Packet;
@@ -224,6 +224,56 @@ impl Packet for HeldItemChange {
 
     fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
         Ok(Self { slot: read_i16(r)? })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DigStatus {
+    Start = 0,
+    Abort = 1,
+    Finish = 2,
+    DropStack = 3,
+    DropItem = 4,
+    ReleaseUse = 5,
+}
+
+impl DigStatus {
+    fn from_id(id: u8) -> Result<Self> {
+        Ok(match id {
+            0 => Self::Start,
+            1 => Self::Abort,
+            2 => Self::Finish,
+            3 => Self::DropStack,
+            4 => Self::DropItem,
+            5 => Self::ReleaseUse,
+            other => return Err(Error::InvalidDigStatus(other)),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayerDigging {
+    pub status: DigStatus,
+    pub position: Position,
+    pub face: u8,
+}
+
+impl Packet for PlayerDigging {
+    const ID: i32 = 0x07;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_u8(out, self.status as u8);
+        write_position(out, self.position);
+        write_u8(out, self.face);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            status: DigStatus::from_id(read_u8(r)?)?,
+            position: read_position(r)?,
+            face: read_u8(r)?,
+        })
     }
 }
 

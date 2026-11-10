@@ -1,12 +1,14 @@
 use std::sync::mpsc::TryRecvError;
 
 use anyhow::{Context, Result, anyhow};
-use mako_physics::{EntityAction, MovePacket, TickOutput};
+use mako_physics::{DigStatus, EntityAction, MovePacket, TickOutput};
 use mako_protocol::client::{Connection, ServerEvent, connect_offline};
+use mako_protocol::codec::Position;
 use mako_protocol::play::ClientPacket;
 use mako_protocol::play::serverbound::{
-    Animation, Chat, EntityAction as EntityActionPacket, EntityActionKind, HeldItemChange, Player,
-    PlayerLook, PlayerPosition, PlayerPositionAndLook, UseAction, UseEntity,
+    Animation, Chat, DigStatus as DigStatusPacket, EntityAction as EntityActionPacket,
+    EntityActionKind, HeldItemChange, Player, PlayerDigging, PlayerLook, PlayerPosition,
+    PlayerPositionAndLook, UseAction, UseEntity,
 };
 use mako_render::sections_affected_by;
 use mako_world::{BlockState, Column, ColumnPos, SECTIONS_PER_COLUMN, SectionPos, World};
@@ -303,6 +305,28 @@ impl NetSession {
         self.connection
             .send(ClientPacket::Animation(Animation))
             .context("cannot send arm swing")
+    }
+
+    pub fn send_dig(&mut self, status: DigStatus, block: [i32; 3], face: u8) -> Result<()> {
+        if !self.joined {
+            return Ok(());
+        }
+        let status = match status {
+            DigStatus::Start => DigStatusPacket::Start,
+            DigStatus::Abort => DigStatusPacket::Abort,
+            DigStatus::Finish => DigStatusPacket::Finish,
+        };
+        self.connection
+            .send(ClientPacket::PlayerDigging(PlayerDigging {
+                status,
+                position: Position {
+                    x: block[0],
+                    y: block[1],
+                    z: block[2],
+                },
+                face,
+            }))
+            .context("cannot send digging")
     }
 
     pub fn send_attack(&mut self, target: i32) -> Result<()> {

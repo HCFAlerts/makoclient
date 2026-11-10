@@ -94,6 +94,7 @@ pub enum ClientPacket {
     Position(serverbound::PlayerPosition),
     Look(serverbound::PlayerLook),
     PositionAndLook(serverbound::PlayerPositionAndLook),
+    PlayerDigging(serverbound::PlayerDigging),
     HeldItemChange(serverbound::HeldItemChange),
     Animation(serverbound::Animation),
     EntityAction(serverbound::EntityAction),
@@ -112,6 +113,7 @@ impl ClientPacket {
             Self::Position(p) => p.encode(),
             Self::Look(p) => p.encode(),
             Self::PositionAndLook(p) => p.encode(),
+            Self::PlayerDigging(p) => p.encode(),
             Self::HeldItemChange(p) => p.encode(),
             Self::Animation(p) => p.encode(),
             Self::EntityAction(p) => p.encode(),
@@ -290,6 +292,26 @@ mod tests {
         });
         round_trip(s::HeldItemChange { slot: 8 });
         round_trip(s::Animation);
+        round_trip(s::PlayerDigging {
+            status: s::DigStatus::Finish,
+            position: Position {
+                x: -3,
+                y: 64,
+                z: 1025,
+            },
+            face: 5,
+        });
+        assert_eq!(
+            s::PlayerDigging {
+                status: s::DigStatus::Start,
+                position: Position { x: 0, y: 4, z: 2 },
+                face: 3,
+            }
+            .encode()
+            .unwrap(),
+            vec![0x07, 0, 0, 0, 0, 0, 0x10, 0, 0, 2, 3]
+        );
+        assert!(s::PlayerDigging::decode(&[0x07, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0]).is_err());
         round_trip(s::EntityAction {
             entity_id: 42,
             action: s::EntityActionKind::StartSprinting,

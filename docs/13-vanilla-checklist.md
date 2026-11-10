@@ -31,7 +31,7 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Attack packet + arm swing packet in vanilla order | ✅ | oracle | |
 | Click cooldown (10-tick miss delay, reset on release) | ✅ | oracle | |
 | Pick gaps: mobs and objects as targets (per-type sizes), 3-tick position smoothing of other players, outlines of stairs, doors, trapdoors, rails, ladders, vines, buttons, levers, signs, snow layers, double plants (cannot be placed by the oracle one half at a time), mushrooms, crops and the remaining outline-only blocks, creative reach, riding | ⬜ | oracle | |
-| Block digging on left click | ⬜ | oracle | |
+| Block digging on left click (bare hand, on the ground or airborne, in water or not, survival and creative; gaps: tools, enchantments, haste, mining fatigue, aqua affinity, adventure mode, blocks missing from the hardness table do not dig) | 🟡 | oracle | |
 | Block hitting (sword block), bow charge and release | ⬜ | oracle | |
 | Hurt animation, red flash, damage tilt | ⬜ | visual | |
 | Projectiles: arrows, snowballs, eggs, rods, pearls | ⬜ | server | |
@@ -48,7 +48,7 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Biome colours (grass, leaves, water) | 🟡 | visual | |
 | Sky, sun, moon, stars, clouds, fog, day/night cycle | ⬜ | visual | |
 | Weather (rain, snow, lightning) | ⬜ | visual | |
-| Block breaking (progress, crack overlay, dig packets) | ⬜ | oracle | |
+| Block breaking (progress, crack overlay, dig packets) | 🟡 | oracle | |
 | Block placing (use packet, face, cursor position) | ⬜ | oracle | |
 | Block outline under crosshair | ⬜ | visual | |
 | Signs, banners, skulls, chests, beacons (tile entities) | ⬜ | visual | |

@@ -7,6 +7,7 @@ final class Scenario {
 	String name;
 	Start start;
 	int settle = 20;
+	boolean creative;
 	List<Box> blocks = new ArrayList<>();
 	List<Step> steps = new ArrayList<>();
 	List<Target> entities = new ArrayList<>();

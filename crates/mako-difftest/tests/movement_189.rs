@@ -3,8 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use mako_physics::{
-    Aabb, ClickAction, Clicker, EntityAction, Input, MovePacket, Pick, Player, SentState, Target,
-    TickOutput, pick,
+    Aabb, ClickAction, ClickEnv, Clicker, DigStatus, EntityAction, Input, MovePacket, Pick, Player,
+    SentState, Target, TickOutput, pick,
 };
 use mako_world::{BlockState, Column, ColumnPos, World};
 use serde_json::Value;
@@ -226,6 +226,18 @@ fn java_packets(expected: &Value) -> Result<Vec<String>> {
             list.push("swing".to_string());
             continue;
         }
+        if kind == "dig" {
+            let at = p["pos"].as_array().ok_or("pos")?;
+            list.push(format!(
+                "dig {} {},{},{} face {}",
+                p["action"].as_str().ok_or("action")?,
+                int(&at[0])?,
+                int(&at[1])?,
+                int(&at[2])?,
+                int(&p["face"])?
+            ));
+            continue;
+        }
         if kind == "use_entity" {
             list.push(format!(
                 "use_entity {} {}",
@@ -300,12 +312,30 @@ fn rust_target(pick: &Pick) -> String {
     match *pick {
         Pick::None => describe("NONE", None, None),
         Pick::Miss { pos } => describe("MISS", None, bits(pos)),
-        Pick::Block { pos, .. } => describe("BLOCK", None, bits(pos)),
+        Pick::Block {
+            pos, block, face, ..
+        } => format!(
+            "{} block={},{},{} face={face}",
+            describe("BLOCK", None, bits(pos)),
+            block[0],
+            block[1],
+            block[2]
+        ),
         Pick::Entity { id, pos, .. } => describe("ENTITY", Some(i64::from(id)), bits(pos)),
     }
 }
 
 fn java_target(target: &Value) -> Result<String> {
+    let mut extra = String::new();
+    if let Some(block) = target.get("block") {
+        extra = format!(
+            " block={},{},{} face={}",
+            int(&block[0])?,
+            int(&block[1])?,
+            int(&block[2])?,
+            int(&target["face"])?
+        );
+    }
     let pos = target
         .get("pos")
         .map(|p| -> Result<[u64; 3]> { Ok([hex64(&p[0])?, hex64(&p[1])?, hex64(&p[2])?]) })
@@ -314,7 +344,15 @@ fn java_target(target: &Value) -> Result<String> {
         target["type"].as_str().ok_or("target type")?,
         target.get("entity").and_then(Value::as_i64),
         pos,
-    ))
+    ) + &extra)
+}
+
+fn dig_name(status: DigStatus) -> &'static str {
+    match status {
+        DigStatus::Start => "START_DESTROY_BLOCK",
+        DigStatus::Abort => "ABORT_DESTROY_BLOCK",
+        DigStatus::Finish => "STOP_DESTROY_BLOCK",
+    }
 }
 
 fn replay(scenario_path: &Path) -> Result<Vec<String>> {
@@ -330,7 +368,11 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
     let ticks = trace["ticks"].as_array().ok_or("ticks")?;
     let (initial, recorded) = ticks.split_first().ok_or("empty trace")?;
 
-    let world = build_world(&scenario)?;
+    let mut world = build_world(&scenario)?;
+    let creative = scenario
+        .get("creative")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let x = f64::from_bits(hex64(&initial["x"])?);
     let y = f64::from_bits(hex64(&initial["y"])?);
     let z = f64::from_bits(hex64(&initial["z"])?);
@@ -341,6 +383,7 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
     player.motion_y = f64::from_bits(hex64(&initial["motion_y"])?);
     player.motion_z = f64::from_bits(hex64(&initial["motion_z"])?);
     player.on_ground = flag(&initial["on_ground"])?;
+    player.abilities.allow_flying = creative;
     let last = &initial["last_sent"];
     if last.is_null() {
         return Err(format!("{name}: trace has no last_sent state; record it again").into());
@@ -399,7 +442,7 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
                 player.eye_position(),
                 player.head_yaw,
                 player.pitch,
-                false,
+                creative,
                 targets(expected)?,
                 &mut scratch,
             );
@@ -408,7 +451,12 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
                 diff.push(format!("tick {tick}: target {rust}, java {java}"));
             }
             actions.clear();
-            clicker.tick(&picked, clicks, hold, false, &mut actions);
+            let env = ClickEnv {
+                creative,
+                on_ground: player.on_ground,
+                eye: player.eye_position(),
+            };
+            clicker.tick(&mut world, &picked, clicks, hold, &env, &mut actions);
             for action in &actions {
                 match *action {
                     ClickAction::Swing => ours.push("swing".to_string()),
@@ -416,6 +464,12 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
                         ours.push(format!("use_entity ATTACK {id}"));
                         player.attack(other);
                     }
+                    ClickAction::Dig {
+                        status,
+                        block: [x, y, z],
+                        face,
+                    } => ours.push(format!("dig {} {x},{y},{z} face {face}", dig_name(status))),
+                    ClickAction::Break { .. } => {}
                 }
             }
         }

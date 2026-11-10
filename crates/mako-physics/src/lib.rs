@@ -1,5 +1,6 @@
 mod aabb;
 mod combat;
+mod dig;
 mod liquid;
 mod math;
 mod player;
@@ -11,8 +12,10 @@ mod tests;
 
 pub use aabb::Aabb;
 pub use combat::{
-    ClickAction, Clicker, Pick, Point, Target, distance, intercept, look_vector, pick,
+    ClickAction, ClickEnv, Clicker, DigStatus, Pick, Point, Target, distance, intercept,
+    look_vector, pick,
 };
+pub use dig::is_diggable;
 pub use math::{cos, floor_double, sin, sqrt_float};
 pub use player::{
     Abilities, Effects, EntityAction, Input, MovePacket, Player, SentState, TickOutput,
