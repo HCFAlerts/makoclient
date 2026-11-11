@@ -157,7 +157,7 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | FPS limit, vsync | 🟡 | | |
 | Screenshots | ⬜ | | |
 | Crash handler and log file | ⬜ | | |
-| Release build profile benchmarked against vanilla and Lunar | ⬜ | | |
+| Release build profile benchmarked against vanilla and Lunar | 🟡 | bench (vanilla 1.8.9 done, Lunar not yet) | |
 
 ## How to work on an item
 

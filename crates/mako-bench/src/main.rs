@@ -1,5 +1,6 @@
 mod cpu;
 mod gpu;
+mod server;
 mod sim;
 mod terrain;
 
@@ -136,9 +137,45 @@ fn table(report: &Value) {
     );
 }
 
+const SERVE_USAGE: &str =
+    "usage: mako-bench serve [--scene hills|caves] [--view N] [--port P] [--sweep-ticks N]";
+
+fn serve(args: &[String]) -> Result<()> {
+    let mut cfg = server::Config {
+        scene: terrain::Scene::Hills,
+        view: 8,
+        port: 25599,
+        sweep_ticks: 600,
+    };
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let mut value = || iter.next().context(SERVE_USAGE);
+        match arg.as_str() {
+            "--scene" => {
+                cfg.scene = match value()?.as_str() {
+                    "hills" => terrain::Scene::Hills,
+                    "caves" => terrain::Scene::Caves,
+                    _ => bail!("{SERVE_USAGE}"),
+                }
+            }
+            "--view" => cfg.view = value()?.parse()?,
+            "--port" => cfg.port = value()?.parse()?,
+            "--sweep-ticks" => cfg.sweep_ticks = value()?.parse()?,
+            _ => bail!("unknown argument {arg}\n{SERVE_USAGE}"),
+        }
+    }
+    if cfg.view < 1 || cfg.sweep_ticks == 0 {
+        bail!("{SERVE_USAGE}");
+    }
+    server::run(&cfg)
+}
+
 fn main() -> Result<()> {
     let started = Instant::now();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("serve") {
+        return serve(&args[1..]);
+    }
     let mut settings = gpu::Settings {
         frames: 3000,
         radius: 12,

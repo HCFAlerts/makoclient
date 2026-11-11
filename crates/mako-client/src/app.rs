@@ -82,6 +82,8 @@ pub struct App {
     pick_boxes: Vec<Aabb>,
     broken: Vec<SectionPos>,
     mesh_queue: MeshQueue,
+    #[cfg(feature = "frame-log")]
+    frame_log: Option<crate::framelog::FrameLog>,
     hud: Hud,
     font: BitmapFont,
     menu: Menu,
@@ -185,6 +187,8 @@ impl App {
             pick_boxes: Vec::new(),
             broken: Vec::new(),
             mesh_queue: MeshQueue::default(),
+            #[cfg(feature = "frame-log")]
+            frame_log: crate::framelog::FrameLog::from_env(),
             hud: Hud::new(BitmapFont::from_atlas(&[])),
             font: BitmapFont::from_atlas(&[]),
             menu: Menu::new(&options.name),
@@ -247,6 +251,15 @@ impl App {
             &atlas,
             self.options.vsync,
         ))?;
+        let info = renderer.adapter_info();
+        log::info!(
+            "graphics adapter: {} ({:?}, {:?}, driver {} {})",
+            info.name,
+            info.backend,
+            info.device_type,
+            info.driver,
+            info.driver_info
+        );
         if let Some(gui) = load_gui_atlas() {
             renderer.set_gui_atlas(&gui);
             self.font = BitmapFont::from_atlas(&gui);
@@ -796,8 +809,14 @@ impl App {
         let (width, height) = gfx.renderer.size();
         let ui = gfx.renderer.ui_mut();
         ui.begin(width, height, gui_scale(width, height));
+        #[cfg(feature = "frame-log")]
+        let draw_hud = self.frame_log.is_none();
+        #[cfg(not(feature = "frame-log"))]
+        let draw_hud = true;
         if self.in_game {
-            self.hud.draw(ui, &info, now);
+            if draw_hud {
+                self.hud.draw(ui, &info, now);
+            }
         } else {
             self.menu.draw(ui, &self.font, now);
         }
@@ -812,6 +831,13 @@ impl App {
         }
         self.frames += 1;
         self.fps_frames += 1;
+        #[cfg(feature = "frame-log")]
+        if let Some(log) = &mut self.frame_log {
+            let chunks = self.net.as_ref().map_or(0, |n| n.stats().chunks_loaded);
+            if log.frame(now, chunks, self.mesh_queue.is_empty()) {
+                event_loop.exit();
+            }
+        }
         let elapsed = now.duration_since(self.fps_since);
         if elapsed >= Duration::from_secs(1) {
             let fps = self.fps_frames as f32 / elapsed.as_secs_f32();
