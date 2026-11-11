@@ -75,6 +75,7 @@ pub struct App {
     attack_held: bool,
     use_clicks: u32,
     use_held: bool,
+    blockers: Vec<Aabb>,
     click_actions: Vec<ClickAction>,
     pick_boxes: Vec<Aabb>,
     broken: Vec<SectionPos>,
@@ -176,6 +177,7 @@ impl App {
             attack_held: false,
             use_clicks: 0,
             use_held: false,
+            blockers: Vec::new(),
             click_actions: Vec::new(),
             pick_boxes: Vec::new(),
             broken: Vec::new(),
@@ -444,6 +446,7 @@ impl App {
         let clicker = &mut self.clicker;
         let clicks = &mut self.clicks;
         let use_clicks = &mut self.use_clicks;
+        let blockers = &mut self.blockers;
         let use_held = self.use_held;
         let actions = &mut self.click_actions;
         let pick_boxes = &mut self.pick_boxes;
@@ -473,11 +476,15 @@ impl App {
                         attack_targets(&world.entities),
                         pick_boxes,
                     );
+                    blockers.clear();
+                    blockers.extend(attack_targets(&world.entities).map(|target| target.bb));
                     let env = ClickEnv {
                         creative,
                         on_ground: player.on_ground,
                         eye: player.eye_position(),
                         food: player.food_level,
+                        player_box: player.bb,
+                        blockers,
                     };
                     actions.clear();
                     let click_input = ClickInput {
@@ -510,7 +517,7 @@ impl App {
                                     net.send_dig(status, block, face)?;
                                 }
                             }
-                            ClickAction::Break { block: [x, y, z] } => {
+                            ClickAction::Changed { block: [x, y, z] } => {
                                 sections_affected_by(x, y, z, broken);
                             }
                             ClickAction::InteractAt { id, hit } => {

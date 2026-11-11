@@ -1,5 +1,6 @@
 use mako_world::{BlockState, ItemStack, World};
 
+use crate::placing::{Placement, is_block_item, place};
 use crate::using::{
     CONTINUOUS_USE, ENCHANTMENT_INFINITY, ENCHANTMENT_UNBREAKING, FINITE_USE, FOOD_FULL,
     ITEM_ARROW, UseKind, bow_releases_arrow, use_kind,
@@ -70,7 +71,7 @@ pub enum ClickAction {
         block: [i32; 3],
         face: u8,
     },
-    Break {
+    Changed {
         block: [i32; 3],
     },
     InteractAt {
@@ -101,11 +102,13 @@ pub struct ClickInput {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct ClickEnv {
+pub struct ClickEnv<'a> {
     pub creative: bool,
     pub on_ground: bool,
     pub eye: Point,
     pub food: i32,
+    pub player_box: Aabb,
+    pub blockers: &'a [Aabb],
 }
 
 #[derive(Debug, Clone)]
@@ -278,14 +281,21 @@ impl Clicker {
                         (offset * 16.0f32) as i32 as u8
                     });
                     let stack = world.inventory.held().cloned();
-                    let places = stack.as_ref().is_some_and(|s| s.item != 0 && s.item < 256);
-                    out.push(ClickAction::UseOnBlock {
-                        block,
-                        face,
-                        cursor,
-                        stack,
-                    });
-                    if places {
+                    let placement = stack
+                        .as_ref()
+                        .filter(|s| is_block_item(s.item))
+                        .map(|s| place(world, s, block, face, &env.player_box, env.blockers));
+                    if placement != Some(Placement::Refused) {
+                        out.push(ClickAction::UseOnBlock {
+                            block,
+                            face,
+                            cursor,
+                            stack,
+                        });
+                    }
+                    if let Some(placement) = placement
+                        && self.apply_placement(world, placement, env, out)
+                    {
                         out.push(ClickAction::Swing);
                         use_item = false;
                     }
@@ -296,6 +306,27 @@ impl Clicker {
         if use_item {
             self.use_held(world, env, out);
         }
+    }
+
+    fn apply_placement(
+        &mut self,
+        world: &mut World,
+        placement: Placement,
+        env: &ClickEnv,
+        out: &mut Vec<ClickAction>,
+    ) -> bool {
+        match placement {
+            Placement::Refused => return false,
+            Placement::Assumed => {}
+            Placement::Placed { at, state } => {
+                world.set_block(at[0], at[1], at[2], state);
+                out.push(ClickAction::Changed { block: at });
+            }
+        }
+        if !env.creative {
+            self.take_one(world);
+        }
+        true
     }
 
     fn use_held(&mut self, world: &mut World, env: &ClickEnv, out: &mut Vec<ClickAction>) {
@@ -404,7 +435,7 @@ impl Clicker {
 
     fn destroy(&mut self, world: &mut World, block: [i32; 3], out: &mut Vec<ClickAction>) {
         world.set_block(block[0], block[1], block[2], BlockState::AIR);
-        out.push(ClickAction::Break { block });
+        out.push(ClickAction::Changed { block });
         self.current[1] = -1;
     }
 

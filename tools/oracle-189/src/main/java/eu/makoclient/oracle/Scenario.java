@@ -11,6 +11,7 @@ final class Scenario {
 	boolean creative;
 	int selected;
 	int food = 20;
+	int[][] probe = new int[0][];
 	List<Stack> hotbar = new ArrayList<>();
 	List<Stack> armor = new ArrayList<>();
 	List<Effect> effects = new ArrayList<>();

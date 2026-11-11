@@ -197,6 +197,15 @@ public final class Oracle {
 				capturing = false;
 				Map<String, Object> state = snapshot(mc.player, tick);
 				state.put("packets", packets);
+				if (scenario.probe.length > 0) {
+					List<Integer> probed = new ArrayList<>();
+					for (int[] at : scenario.probe) {
+						BlockState probeState = mc.world.getBlockState(new BlockPos(at[0], at[1], at[2]));
+						Block probeBlock = probeState.getBlock();
+						probed.add(Block.getIdByBlock(probeBlock) << 4 | probeBlock.getData(probeState));
+					}
+					state.put("probe", probed);
+				}
 				if (scenario.usesItems()) {
 					ItemStack stack = mc.player.inventory.getInvStack(mc.player.inventory.selectedSlot);
 					Map<String, Object> held = new LinkedHashMap<>();
@@ -289,6 +298,12 @@ public final class Oracle {
 			if (clear != null) {
 				for (Scenario.Box box : clear.blocks) {
 					fill(world, box, Block.getById(0).getDefaultState());
+				}
+				if (clear.probe.length > 0) {
+					Scenario.Box area = new Scenario.Box();
+					area.from = new int[] {-4, 4, -3};
+					area.to = new int[] {4, 12, 8};
+					fill(world, area, Block.getById(0).getDefaultState());
 				}
 			}
 			for (Scenario.Box box : target.blocks) {

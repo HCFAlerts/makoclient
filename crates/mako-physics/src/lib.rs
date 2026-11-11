@@ -3,6 +3,7 @@ mod combat;
 mod dig;
 mod liquid;
 mod math;
+mod placing;
 mod player;
 mod rules;
 mod shapes;

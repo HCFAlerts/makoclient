@@ -37,6 +37,8 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Right click use of the held item in the air: use packet with the held stack bytes, release packet, 4-tick repeat delay, press and release rules, slot change and server stack replacement ending a use, entity interact packets before the use | ✅ | oracle | |
 | Sword block, eat (apple, golden apple, steak), drink (potion, milk), bow draw and release with arrow and durability, throw (snowball, egg, ender pearl, splash potion), fishing rod cast and reel, creative differences | ✅ | oracle | |
 | Block hitting: left click, swing and block digging do nothing while a use is active; a dig in progress blocks right click | ✅ | oracle | |
+| Block placement on a block face: packet with position, face and cursor bytes, placement check (replaceable cell, player and entity overlap) before the packet, client-side set and count, creative, last item; plain cube blocks only | 🟡 | oracle | |
+| Placement gaps: orientation-dependent blocks (stairs, slabs, logs, torches, ladders, doors, chests, pistons, furnaces, signs, beds), sneak rules, blocks with a right-click action, buckets and seeds, entity overlap for non-living entities, adventure mode, build height limit message | ⬜ | oracle | |
 | Item use gaps: blocks with a GUI or action (right click on chest, door, button), Unbreaking on bows, other items with a use (buckets, maps, books, boats, flint and steel), eating effects and sounds, interaction results of mobs (villagers, horses) | ⬜ | oracle | |
 | Hurt animation, red flash (other players done), damage tilt of the own camera | 🟡 | visual | |
 | Projectiles: arrows, snowballs, eggs, rods, pearls | ⬜ | server | |

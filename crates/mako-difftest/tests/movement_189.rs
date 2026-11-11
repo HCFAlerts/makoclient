@@ -668,11 +668,14 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
                 diff.push(format!("tick {tick}: target {rust}, java {java}"));
             }
             actions.clear();
+            let blockers: Vec<Aabb> = targets(expected)?.into_iter().map(|t| t.bb).collect();
             let env = ClickEnv {
                 creative,
                 on_ground: player.on_ground,
                 eye: player.eye_position(),
                 food: player.food_level,
+                player_box: player.bb,
+                blockers: &blockers,
             };
             clicker.tick(&mut world, &picked, click_input, &env, &mut actions);
             input.using_item = clicker.is_using();
@@ -688,7 +691,7 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
                         block: [x, y, z],
                         face,
                     } => ours.push(format!("dig {} {x},{y},{z} face {face}", dig_name(*status))),
-                    ClickAction::Break { .. } => {}
+                    ClickAction::Changed { .. } => {}
                     ClickAction::InteractAt { id, hit } => ours.push(format!(
                         "use_entity INTERACT_AT {id} hit={:x},{:x},{:x}",
                         hit[0].to_bits(),
@@ -718,6 +721,22 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
                         ours.push("dig RELEASE_USE_ITEM 0,0,0 face 0".to_string());
                     }
                 }
+            }
+        }
+        for (i, at) in scenario["probe"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let at = at.as_array().ok_or("probe")?;
+            let state = world.block(int(&at[0])?, int(&at[1])?, int(&at[2])?);
+            let want = int(&expected["probe"][i])?;
+            if i32::from(state.0) != want {
+                diff.push(format!(
+                    "tick {tick}: block {at:?} is {}, java {want}",
+                    state.0
+                ));
             }
         }
         let output = player.tick(&world, &input);
