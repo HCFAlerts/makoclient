@@ -21,6 +21,7 @@ import eu.makoclient.oracle.mixin.ClientPlayerInteractionManagerAccessor;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.enchantment.Enchantment;
+import eu.makoclient.oracle.mixin.EntityAccessor;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.sound.SoundCategory;
 import net.minecraft.client.sound.SoundInstance;
@@ -187,6 +188,15 @@ public final class Oracle {
 					last.put("sprinting", sent.makoLastSprinting());
 					last.put("sneaking", sent.makoLastSneaking());
 					initial.put("last_sent", last);
+					if (scenario.sounds) {
+						EntityAccessor entity = (EntityAccessor) mc.player;
+						Map<String, Object> sound = new LinkedHashMap<>();
+						sound.put("step_distance", Integer.toHexString(Float.floatToRawIntBits(entity.makoStepDistance())));
+						sound.put("next_step", entity.makoNextStep());
+						sound.put("in_water", entity.makoTouchingWater());
+						sound.put("fall_distance", Integer.toHexString(Float.floatToRawIntBits(mc.player.fallDistance)));
+						initial.put("sound_state", sound);
+					}
 					trace.add(initial);
 					lastHeld = mc.player.inventory.getInvStack(mc.player.inventory.selectedSlot);
 					tick = 0;

@@ -3,6 +3,6 @@
   "minVersion": "0.8",
   "package": "eu.makoclient.oracle.mixin",
   "compatibilityLevel": "JAVA_8",
-  "client": ["MinecraftClientMixin", "ClientPlayNetworkHandlerMixin", "SoundSystemMixin", "ClientPlayerEntityAccessor", "ClientPlayerInteractionManagerAccessor"],
+  "client": ["MinecraftClientMixin", "ClientPlayNetworkHandlerMixin", "SoundSystemMixin", "EntityAccessor", "ClientPlayerEntityAccessor", "ClientPlayerInteractionManagerAccessor"],
   "injectors": { "defaultRequire": 1 }
 }

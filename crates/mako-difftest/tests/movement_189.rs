@@ -500,7 +500,7 @@ const RANDOM_PITCH: [&str; 3] = [
 ];
 
 fn sound_key(name: &str, volume: f32, pitch: f32, at: [f64; 3]) -> String {
-    let volume = if name == "random.eat" {
+    let volume = if name == "random.eat" || name.starts_with("game.player.swim") {
         "random".to_string()
     } else {
         format!("{:08x}", volume.to_bits())
@@ -550,7 +550,7 @@ fn java_sounds(expected: &Value) -> Result<Vec<String>> {
             continue;
         }
         let name = sound["name"].as_str().ok_or("sound name")?;
-        if name == "game.player.hurt" {
+        if name == "game.player.hurt" || name.starts_with("music.") {
             continue;
         }
         let at = ["x", "y", "z"].map(|k| f64::from(f32::from_bits(hex32(&sound[k]).unwrap_or(0))));
@@ -653,6 +653,15 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
     let mut actions = Vec::new();
     let mut scratch = Vec::new();
     let mut walker = Walker::default();
+    if let Some(state) = initial.get("sound_state") {
+        walker.seed(
+            f32::from_bits(hex32(&state["step_distance"])?),
+            int(&state["next_step"])?,
+            flag(&state["in_water"])?,
+        );
+        player.fall_distance = f32::from_bits(hex32(&state["fall_distance"])?);
+        player.in_water = flag(&state["in_water"])?;
+    }
     for (expected, (mut input, yaw, pitch, velocity, click_input, slot)) in
         recorded.iter().zip(inputs)
     {

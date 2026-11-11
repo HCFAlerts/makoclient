@@ -436,7 +436,7 @@ impl Clicker {
             return;
         };
         if world.inventory.held_identity() == Some((using.slot, using.stamp)) {
-            if (1..=USE_SOUND_COUNT).contains(&using.count) && using.count % USE_SOUND_INTERVAL == 0
+            if (0..=USE_SOUND_COUNT).contains(&using.count) && using.count % USE_SOUND_INTERVAL == 0
             {
                 match world
                     .inventory
@@ -559,7 +559,7 @@ impl Clicker {
             return false;
         };
         self.progress += damage;
-        if self.hit_sound_ticks % HIT_SOUND_INTERVAL == 0 {
+        if self.hit_sound_ticks.is_multiple_of(HIT_SOUND_INTERVAL) {
             self.sounds.push(ClickSound::DigHit { block, id });
         }
         self.hit_sound_ticks = self.hit_sound_ticks.wrapping_add(1);
@@ -1021,7 +1021,7 @@ mod sound_tests {
                 heard.extend(clicker.drain_sounds().map(|sound| (n, sound)));
             }
             assert!(heard.iter().all(|(_, sound)| *sound == expected));
-            assert_eq!(heard.len(), 6, "{heard:?}");
+            assert_eq!(heard.len(), 7, "{heard:?}");
             assert!(heard.windows(2).all(|w| w[1].0 - w[0].0 == 4));
         }
     }

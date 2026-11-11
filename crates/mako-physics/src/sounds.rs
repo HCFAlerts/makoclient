@@ -78,7 +78,7 @@ impl TickEnd {
             pos: [player.x, player.y, player.z],
             on_ground: player.on_ground,
             sneaking: player.sneaking,
-            in_water: player.in_water,
+            in_water: player.touching_water(world),
             motion: [player.motion_x, player.motion_y, player.motion_z],
             can_fly: player.abilities.allow_flying,
             jump_boost: world
@@ -126,6 +126,13 @@ impl Default for Walker {
 }
 
 impl Walker {
+    pub fn seed(&mut self, step_distance: f32, next_step: i32, in_water: bool) {
+        self.step_distance = step_distance;
+        self.next_step = next_step as f32;
+        self.was_in_water = in_water;
+        self.started = true;
+    }
+
     pub fn reset(&mut self) {
         *self = Self::default();
     }
