@@ -5,7 +5,10 @@ It joins one client to a flat stone world and then sends a scoreboard sidebar,
 teams, a below-name objective, a tab list with header and footer, a title, an
 action bar, a wither boss bar and chat lines with click and hover events.
 
-    python3 tools/ui-fixture-server.py [port]
+    python3 tools/ui-fixture-server.py [port] [--plain]
+
+--plain only sends players, teams and the below-name objective, so name
+tags and the third person view can be checked without the other overlays.
 
 Then run: cargo run -p mako-client -- --connect 127.0.0.1:<port>
 """
@@ -18,7 +21,9 @@ import time
 
 PROTOCOL = 47
 HOST = "127.0.0.1"
-PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 25577
+PLAIN = "--plain" in sys.argv
+ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
+PORT = int(ARGS[0]) if ARGS else 25577
 
 
 def varint(value):
@@ -72,6 +77,10 @@ def uuid_bytes(n):
     return struct.pack(">QQ", 0, n)
 
 
+def angle(degrees):
+    return ((int(degrees * 256 / 360) + 128) % 256) - 128
+
+
 def fixed(value):
     return struct.pack(">i", int(round(value * 32)))
 
@@ -112,7 +121,7 @@ def player_list_add(entries):
 def spawn_player(entity_id, uuid, x, y, z, yaw):
     body = varint(entity_id) + uuid_bytes(uuid)
     body += fixed(x) + fixed(y) + fixed(z)
-    body += struct.pack(">bbh", int(yaw * 256 / 360), 0, 0) + b"\x7f"
+    body += struct.pack(">bbh", angle(yaw), 0, 0) + b"\x7f"
     return frame(0x0C, body)
 
 
@@ -203,8 +212,35 @@ def serve(sock):
     sock.sendall(player_list_add(tab_players()))
     sock.sendall(spawn_player(10, 201, 3.0, 4.0, 8.0, 200))
     sock.sendall(spawn_player(11, 202, -3.0, 4.0, 12.0, 160))
-    sock.sendall(spawn_wither(12, 0.5, 4.0, 22.5, "§dMako Boss", 210.0))
+    if not PLAIN:
+        sock.sendall(spawn_wither(12, 0.5, 4.0, 22.5, "§dMako Boss", 210.0))
 
+    send_scene(sock, stop)
+
+
+def send_scene(sock, stop):
+    if not PLAIN:
+        send_overlays(sock)
+    send_teams(sock)
+    tick = 0
+    while not stop.is_set():
+        if not PLAIN:
+            sock.sendall(chat({"text": "\u00a7a+25 coins \u00a77| \u00a7bMana 40/40"}, 2))
+        sock.sendall(frame(0x00, varint(tick)))
+        tick += 1
+        time.sleep(1.0)
+
+
+def send_teams(sock):
+    sock.sendall(team("red", "Red", "§c[RED] ", "§r", ["Alice"], color=12))
+    sock.sendall(team("blue", "Blue", "§9[BLU] ", "§r", ["Bob", "MakoDev"], color=9))
+    sock.sendall(objective("hp", 0, "§c❤", "integer"))
+    sock.sendall(display(2, "hp"))
+    sock.sendall(score("Alice", "hp", 20))
+    sock.sendall(score("Bob", "hp", 13))
+
+
+def send_overlays(sock):
     sock.sendall(objective("side", 0, "§6§lMAKO NETWORK"))
     sock.sendall(display(1, "side"))
     lines = [
@@ -220,12 +256,6 @@ def serve(sock):
     ]
     for owner, value in lines:
         sock.sendall(score(owner, "side", value))
-    sock.sendall(team("red", "Red", "§c[RED] ", "§r", ["Alice"], color=12))
-    sock.sendall(team("blue", "Blue", "§9[BLU] ", "§r", ["Bob", "MakoDev"], color=9))
-    sock.sendall(objective("hp", 0, "§c❤", "integer"))
-    sock.sendall(display(2, "hp"))
-    sock.sendall(score("Alice", "hp", 20))
-    sock.sendall(score("Bob", "hp", 13))
     sock.sendall(objective("ping", 0, "ms"))
     sock.sendall(display(0, "ping"))
     for uuid, name, _, ping in tab_players():
@@ -283,13 +313,6 @@ def serve(sock):
     sock.sendall(title(1, {"text": "Fight for the crown", "color": "red"}))
     sock.sendall(title(0, {"text": "Round 1", "color": "gold"}))
 
-    tick = 0
-    while not stop.is_set():
-        sock.sendall(chat({"text": "§a+25 coins §7| §bMana 40/40"}, 2))
-        sock.sendall(frame(0x00, varint(tick)))
-        tick += 1
-        time.sleep(1.0)
-
 
 def main():
     listener = socket.socket()
@@ -301,8 +324,8 @@ def main():
         conn, _ = listener.accept()
         try:
             serve(conn)
-        except (ConnectionError, OSError):
-            pass
+        except (ConnectionError, OSError) as error:
+            print(f"connection ended: {error}", flush=True)
         finally:
             conn.close()
 

@@ -70,8 +70,8 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Interpolated movement (vanilla 3-step lerp): players done; mobs and objects still drawn as smoothed boxes | 🟡 | visual | |
 | Player model: classic and slim, outer layers, default Steve/Alex picked from the UUID and read from the player's jar, head yaw/pitch, body yaw, walk, sneak, invisible players hidden ([screenshots](images/players-walking.png)); gaps: downloaded skins, cape, held item arm pose, world lighting on entities, death animation | 🟡 | visual | |
 | Skins download (session server) and cache | ⬜ | | |
-| Name tags (see-through, sneaking ones faint and hidden behind walls, 64/32 block range, [screenshot](images/players-name-tag-through-wall.png)); gap: scoreboard team colours and prefixes, F1 hide | 🟡 | visual | |
-| Player list packet (add, remove, gamemode, ping, display name, textures property parsed), tab list rendering | 🟡 | server | |
+| Name tags (see-through, sneaking ones faint and hidden behind walls, 64/32 block range, [screenshot](images/players-name-tag-through-wall.png)); scoreboard team prefix, suffix and colours, team name tag visibility rules, below-name objective line within 10 blocks and not while sneaking, hidden with F1 ([screenshot](images/view-third-person-back.png)); gap: translucent friendly invisible players | 🟡 | visual | |
+| Player list packet (add, remove, gamemode, ping, display name, textures property parsed), tab list header and footer, tab list rendering ([screenshot](images/server-ui-tab-list.png)) | ✅ | server | |
 | Held item and armour rendering | ⬜ | visual | |
 | Mob models (all 1.8.9 mobs) | ⬜ | visual | |
 | Item entities, XP orbs, falling blocks, TNT, paintings, item frames | ⬜ | visual | |
@@ -101,14 +101,14 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Absorption, poison, wither, hardcore hearts, armour, air bubbles, hunger shake | ⬜ | visual | |
 | XP bar and level | ✅ | visual | |
 | Chat (vanilla font, colours, fade, input line) | ✅ | visual | |
-| Chat scroll, click/hover events, unicode font | ⬜ | visual | |
+| Chat: wrapping at 320 px, scroll (wheel 7 lines, shift 1, Page Up and Down), click events (open URL only after a confirmation screen, run and suggest command) and hover text ([screenshot](images/server-ui-chat.png)); gap: unicode font, show_item hover | 🟡 | visual | |
 | Debug screen F3 (basic left/right text) | 🟡 | visual | |
-| Titles and action bar | ⬜ | visual | |
-| Boss bar | ⬜ | visual | |
-| Scoreboard sidebar | ⬜ | visual | |
-| Tab list | ⬜ | visual | |
+| Titles and action bar: title, subtitle, times, clear, reset, fade in, stay, fade out, 4x and 2x scale, action bar above the hotbar with fade ([screenshot](images/server-ui-hud.png)) | ✅ | visual | |
+| Boss bar from a nearby wither or ender dragon (custom name, health, 100-frame linger after leaving view); gap: max health from the entity properties packet | 🟡 | visual | |
+| Scoreboard sidebar: objectives, scores, display slots, teams; sorted score descending then name, 15 lines, red scores, team prefix and suffix, team colour slots ([screenshot](images/server-ui-hud.png)) | ✅ | visual | |
+| Tab list: columns of 20 rows, 80 players, ping bars, default skin heads (vanilla only shows heads on encrypted connections; ours always until online mode exists), spectators faded, team and name sort, list objective values and hearts ([screenshot](images/server-ui-tab-list.png)) | ✅ | visual | |
 | Potion effect icons (inventory) | ⬜ | visual | |
-| F1 hide HUD, F2 screenshot, F5 camera modes | ⬜ | | |
+| F1 hide HUD and name tags, F2 screenshot (PNG in `screenshots/` of the install, UTC time in the name), F5 first person, third person back and front with wall clipping and the own player model ([screenshot](images/view-third-person-front.png)) | ✅ | | |
 
 ## 7. Screens and menus
 
@@ -155,7 +155,7 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Fullscreen, window resize, GUI scale | 🟡 | | |
 | Mouse: raw input, sensitivity like vanilla | 🟡 | oracle | |
 | FPS limit, vsync | 🟡 | | |
-| Screenshots | ⬜ | | |
+| Screenshots (F2) | ✅ | | |
 | Crash handler and log file | ⬜ | | |
 | Release build profile benchmarked against vanilla and Lunar | ⬜ | | |
 
@@ -165,3 +165,7 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 2. Behaviour change → add an oracle scenario or server test first, then code until it matches.
 3. Visual item → side-by-side screenshot with vanilla in the PR.
 4. `cargo fmt --all`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, then PR.
+
+## Checking server UIs by hand
+
+`python3 tools/ui-fixture-server.py 25577` (add `--plain` for players only) is an offline server that sends a scoreboard, teams, tab header and footer, a title, an action bar, a wither boss bar and chat events. Join it with `mako-client --connect 127.0.0.1:25577`. For screenshots without touching the desktop: `--capture out.png [--capture-after FRAMES] [--capture-tab] [--capture-chat] [--capture-view back|front]` saves one frame and exits. Not yet compared against the oracle: sorting, line limits and fade timing follow the known 1.8.9 rules and are covered by unit tests only.

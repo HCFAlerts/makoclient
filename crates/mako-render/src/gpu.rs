@@ -173,7 +173,14 @@ impl Renderer {
             return None;
         }
         let (width, height) = (self.config.width, self.config.height);
-        let row = width * 4;
+        let Some(pixel_bytes) = capture_pixel_bytes(self.config.format) else {
+            log::warn!(
+                "surface format {:?} is not supported for screenshots",
+                self.config.format
+            );
+            return None;
+        };
+        let row = width * pixel_bytes as u32;
         let padded =
             row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -214,23 +221,14 @@ impl Renderer {
             log::warn!("cannot map the screenshot buffer");
             return None;
         }
-        let swap = matches!(
-            self.config.format,
-            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
-        );
         let Ok(mapped) = buffer.slice(..).get_mapped_range() else {
             log::warn!("cannot read the screenshot buffer");
             return None;
         };
         let mut rgba = Vec::with_capacity((row * height) as usize);
         for line in mapped.chunks(padded as usize).take(height as usize) {
-            let (pixels, _) = line[..row as usize].as_chunks::<4>();
-            for pixel in pixels {
-                if swap {
-                    rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
-                } else {
-                    rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
-                }
+            for pixel in line[..row as usize].chunks_exact(pixel_bytes) {
+                rgba.extend_from_slice(&capture_pixel(self.config.format, pixel));
             }
         }
         drop(mapped);
@@ -342,6 +340,46 @@ impl Renderer {
     }
 }
 
+fn capture_pixel_bytes(format: wgpu::TextureFormat) -> Option<usize> {
+    match format {
+        wgpu::TextureFormat::Rgba8Unorm
+        | wgpu::TextureFormat::Rgba8UnormSrgb
+        | wgpu::TextureFormat::Bgra8Unorm
+        | wgpu::TextureFormat::Bgra8UnormSrgb => Some(4),
+        wgpu::TextureFormat::Rgba16Float => Some(8),
+        _ => None,
+    }
+}
+
+fn half_to_f32(bits: u16) -> f32 {
+    let sign = if bits >> 15 == 1 { -1.0 } else { 1.0 };
+    let exponent = i32::from((bits >> 10) & 0x1f);
+    let fraction = f32::from(bits & 0x3ff);
+    let magnitude = match exponent {
+        0 => fraction * 2f32.powi(-24),
+        31 if fraction == 0.0 => f32::INFINITY,
+        31 => f32::NAN,
+        _ => (1.0 + fraction / 1024.0) * 2f32.powi(exponent - 15),
+    };
+    sign * magnitude
+}
+
+fn capture_pixel(format: wgpu::TextureFormat, bytes: &[u8]) -> [u8; 4] {
+    match format {
+        wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => {
+            [bytes[2], bytes[1], bytes[0], 255]
+        }
+        wgpu::TextureFormat::Rgba16Float => {
+            let channel = |i: usize| {
+                let value = half_to_f32(u16::from_le_bytes([bytes[i * 2], bytes[i * 2 + 1]]));
+                (value.clamp(0.0, 1.0) * 255.0).round() as u8
+            };
+            [channel(0), channel(1), channel(2), 255]
+        }
+        _ => [bytes[0], bytes[1], bytes[2], 255],
+    }
+}
+
 fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
     device
         .create_texture(&wgpu::TextureDescriptor {
@@ -359,4 +397,35 @@ fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Te
             view_formats: &[],
         })
         .create_view(&Default::default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn half_floats_decode() {
+        assert_eq!(half_to_f32(0x0000), 0.0);
+        assert_eq!(half_to_f32(0x3c00), 1.0);
+        assert_eq!(half_to_f32(0x3800), 0.5);
+        assert_eq!(half_to_f32(0xbc00), -1.0);
+        assert!(half_to_f32(0x7c00).is_infinite());
+        assert!(half_to_f32(0x7e00).is_nan());
+        assert!((half_to_f32(0x0001) - 5.96e-8).abs() < 1e-9);
+    }
+
+    #[test]
+    fn pixels_convert_per_format() {
+        let bgra = wgpu::TextureFormat::Bgra8Unorm;
+        assert_eq!(capture_pixel(bgra, &[1, 2, 3, 4]), [3, 2, 1, 255]);
+        let rgba = wgpu::TextureFormat::Rgba8Unorm;
+        assert_eq!(capture_pixel(rgba, &[1, 2, 3, 4]), [1, 2, 3, 255]);
+        let float = wgpu::TextureFormat::Rgba16Float;
+        let bytes = [0x00, 0x3c, 0x00, 0x38, 0x00, 0x00, 0x00, 0x3c];
+        assert_eq!(capture_pixel(float, &bytes), [255, 128, 0, 255]);
+        let overflow = [0x00, 0x7c, 0x00, 0xbc, 0x00, 0x7e, 0, 0];
+        assert_eq!(capture_pixel(float, &overflow), [255, 0, 0, 255]);
+        assert_eq!(capture_pixel_bytes(float), Some(8));
+        assert_eq!(capture_pixel_bytes(wgpu::TextureFormat::R8Unorm), None);
+    }
 }
