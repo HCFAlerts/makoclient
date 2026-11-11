@@ -112,23 +112,29 @@ fn check_for_updates(app: tauri::AppHandle, state: State<'_, Mutex<Launcher>>) -
         .lock()
         .map_err(|_| "Launcher state is unavailable.".to_string())?;
     let updates = launcher.updates.clone();
+    let channel = launcher.preferences.update_channel;
     if updates.begin_check() {
         tauri::async_runtime::spawn(async move {
-            update::run_check_started(&app, &updates).await;
+            update::run_check_started(&app, &updates, channel).await;
         });
     }
     launcher.snapshot().map_err(|error| format!("{error:#}"))
 }
 
+fn install_staged(app: &tauri::AppHandle, launcher: &mut Launcher) -> Result<()> {
+    let running = launcher.process.status()?.running;
+    launcher
+        .updates
+        .install(running)
+        .map_err(anyhow::Error::msg)?;
+    app.restart()
+}
+
 #[tauri::command]
 fn install_update(app: tauri::AppHandle, state: State<'_, Mutex<Launcher>>) -> CommandResult {
     with_launcher(state, |launcher| {
-        let running = launcher.process.status()?.running;
-        launcher
-            .updates
-            .install(running)
-            .map_err(anyhow::Error::msg)?;
-        app.restart()
+        install_staged(&app, launcher)?;
+        launcher.snapshot()
     })
 }
 
@@ -157,14 +163,36 @@ fn update_settings(app: &tauri::App) -> Option<update::Settings> {
 fn spawn_update_scheduler(app: tauri::AppHandle, updates: Arc<Updates>) {
     tauri::async_runtime::spawn(async move {
         let mut last_check: Option<Instant> = None;
+        let mut last_channel = None;
+        let mut startup = true;
         loop {
-            let auto = app
+            let (auto, channel) = app
                 .state::<Mutex<Launcher>>()
                 .lock()
-                .is_ok_and(|launcher| launcher.preferences.auto_update);
+                .map(|launcher| {
+                    (
+                        launcher.preferences.auto_update,
+                        launcher.preferences.update_channel,
+                    )
+                })
+                .unwrap_or((false, update::Channel::Stable));
+            if last_channel.is_some_and(|previous| previous != channel) {
+                updates.reset();
+                last_check = None;
+            }
+            last_channel = Some(channel);
             if update::auto_check_due(auto, last_check.map(|at| at.elapsed())) {
                 last_check = Some(Instant::now());
-                update::run_check(&app, &updates).await;
+                update::run_check(&app, &updates, channel).await;
+                if startup && updates.is_ready() {
+                    let state = app.state::<Mutex<Launcher>>();
+                    if let Ok(mut launcher) = state.lock()
+                        && let Err(error) = install_staged(&app, &mut launcher)
+                    {
+                        eprintln!("Automatic update postponed: {error:#}");
+                    }
+                }
+                startup = false;
             }
             tokio::time::sleep(update::SCHEDULER_TICK).await;
         }

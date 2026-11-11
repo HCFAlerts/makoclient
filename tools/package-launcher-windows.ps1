@@ -1,6 +1,8 @@
 param(
   [switch]$Installer,
-  [switch]$Release
+  [switch]$Release,
+  [ValidateSet("stable", "experimental")]
+  [string]$Channel = "stable"
 )
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
@@ -10,11 +12,21 @@ $out = Join-Path $root ".local\launcher-windows"
 $config = Get-Content (Join-Path $root "crates\mako-launcher\tauri.conf.json") -Raw | ConvertFrom-Json
 $version = $config.version
 $name = "MakoClient-$version-windows-x64"
+$keyDir = Join-Path $env:USERPROFILE ".mako"
 
 if ($Release) {
   $Installer = $true
+  if (-not $env:MAKO_UPDATE_ENDPOINT) {
+    $env:MAKO_UPDATE_ENDPOINT = "https://updates.makoclient.com/{channel}/latest.json?target={{target}}&arch={{arch}}&current_version={{current_version}}"
+  }
+  if (-not $env:MAKO_UPDATE_PUBKEY -and (Test-Path (Join-Path $keyDir "mako-update.key.pub"))) {
+    $env:MAKO_UPDATE_PUBKEY = (Get-Content (Join-Path $keyDir "mako-update.key.pub") -Raw).Trim()
+  }
+  if (-not $env:TAURI_SIGNING_PRIVATE_KEY -and (Test-Path (Join-Path $keyDir "mako-update.key"))) {
+    $env:TAURI_SIGNING_PRIVATE_KEY = Join-Path $keyDir "mako-update.key"
+  }
   foreach ($variable in @("TAURI_SIGNING_PRIVATE_KEY", "MAKO_UPDATE_ENDPOINT", "MAKO_UPDATE_PUBKEY")) {
-    if (-not [Environment]::GetEnvironmentVariable($variable)) { throw "$variable is not set." }
+    if (-not [Environment]::GetEnvironmentVariable($variable)) { throw "$variable is not set and no key was found in $keyDir." }
   }
   if ($null -eq $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) { $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = "" }
 }
@@ -94,7 +106,7 @@ try {
     Write-Host "Installer: $installerPath"
 
     if ($Release) {
-      $releaseDir = Join-Path $root ".local\release\$version"
+      $releaseDir = Join-Path $root ".local\release\$Channel\$version"
       New-Item -ItemType Directory -Force $releaseDir | Out-Null
       $updateName = "$name-setup.exe"
       Copy-Item $installerPath (Join-Path $releaseDir $updateName) -Force
@@ -103,15 +115,14 @@ try {
       $hashes = Get-ChildItem $releaseDir -File | Where-Object { $_.Extension -in @(".exe", ".zip") } |
         ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" }
       Set-Content (Join-Path $releaseDir "SHA256SUMS-windows") $hashes -Encoding ascii
-      Invoke-Checked python @((Join-Path $root "tools\release-manifest.py"), "--version", $version,
-        "--endpoint", $env:MAKO_UPDATE_ENDPOINT, "--out", $releaseDir,
+      $channelEndpoint = $env:MAKO_UPDATE_ENDPOINT.Replace("{channel}", $Channel)
+      Invoke-Checked node @((Join-Path $root "tools\release-manifest.mjs"), "--version", $version,
+        "--endpoint", $channelEndpoint, "--out", $releaseDir,
         "--artifact", (Join-Path $releaseDir $updateName),
         "--platform", "windows-x86_64", "--platform", "windows-x86_64-nsis")
-      $endpointBase = ($env:MAKO_UPDATE_ENDPOINT -split "\?")[0]
       Write-Host ""
       Write-Host "Release folder: $releaseDir"
-      Write-Host "Upload by hand to $($endpointBase.Substring(0, $endpointBase.LastIndexOf('/')))/$version/ : $updateName, $updateName.sig, the portable zip, SHA256SUMS-windows"
-      Write-Host "Then upload latest.json to $endpointBase (last, after the artifacts)."
+      Write-Host "Publish it: tools\publish-updates.ps1 -Channel $Channel -Version $version"
     }
   }
 } finally {

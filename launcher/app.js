@@ -19,6 +19,7 @@ const defaults = {
   vsync: true,
   checker: false,
   auto_update: true,
+  update_channel: "stable",
   servers: [{ name: "Local test server", address: "localhost:25570" }],
 };
 
@@ -74,6 +75,7 @@ function fillSettings() {
   $("#vsync").checked = state.preferences.vsync;
   $("#checker").checked = state.preferences.checker;
   $("#auto-update").checked = state.preferences.auto_update;
+  $("#update-channel").value = state.preferences.update_channel ?? "stable";
   $("#settings-feedback").textContent = "";
   $("#settings-feedback").classList.remove("error");
 }
@@ -468,6 +470,7 @@ $("#settings-form").addEventListener("submit", async (event) => {
     vsync: $("#vsync").checked,
     checker: $("#checker").checked,
     auto_update: $("#auto-update").checked,
+    update_channel: $("#update-channel").value,
   };
   pending = true;
   $("#save-settings").disabled = true;

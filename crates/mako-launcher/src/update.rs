@@ -1,7 +1,7 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::utils::config::BundleType;
 use tauri::{AppHandle, Runtime};
 use tauri_plugin_updater::{Error as UpdaterError, Update, UpdaterExt};
@@ -11,6 +11,24 @@ use url::Url;
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 pub const SCHEDULER_TICK: Duration = Duration::from_secs(30);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const CHANNEL_TOKEN: &str = "{channel}";
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Channel {
+    #[default]
+    Stable,
+    Experimental,
+}
+
+impl Channel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Experimental => "experimental",
+        }
+    }
+}
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SettingsError {
@@ -22,7 +40,7 @@ pub enum SettingsError {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
-    pub endpoint: Url,
+    endpoint: String,
     pub pubkey: String,
 }
 
@@ -38,20 +56,28 @@ impl Settings {
         ) else {
             return Ok(None);
         };
-        let endpoint = Url::parse(endpoint).map_err(|_| SettingsError::InvalidEndpoint)?;
-        match endpoint.scheme() {
-            "https" => {}
-            "http" if allow_insecure => {}
-            "http" => return Err(SettingsError::InsecureEndpoint),
-            _ => return Err(SettingsError::InvalidEndpoint),
-        }
-        if endpoint.host_str().is_none() {
-            return Err(SettingsError::InvalidEndpoint);
-        }
-        Ok(Some(Self {
-            endpoint,
+        let settings = Self {
+            endpoint: endpoint.to_string(),
             pubkey: pubkey.to_string(),
-        }))
+        };
+        for channel in [Channel::Stable, Channel::Experimental] {
+            let url = settings.endpoint_for(channel)?;
+            match url.scheme() {
+                "https" => {}
+                "http" if allow_insecure => {}
+                "http" => return Err(SettingsError::InsecureEndpoint),
+                _ => return Err(SettingsError::InvalidEndpoint),
+            }
+            if url.host_str().is_none() {
+                return Err(SettingsError::InvalidEndpoint);
+            }
+        }
+        Ok(Some(settings))
+    }
+
+    pub fn endpoint_for(&self, channel: Channel) -> Result<Url, SettingsError> {
+        Url::parse(&self.endpoint.replace(CHANNEL_TOKEN, channel.as_str()))
+            .map_err(|_| SettingsError::InvalidEndpoint)
     }
 }
 
@@ -174,6 +200,19 @@ impl Updates {
         self.set_phase(Phase::Failed { message });
     }
 
+    pub fn reset(&self) {
+        self.with_inner(|inner| {
+            if !matches!(inner.phase, Phase::Checking | Phase::Downloading { .. }) {
+                inner.phase = Phase::Idle;
+                inner.staged = None;
+            }
+        });
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.can_install && matches!(self.view().phase, Phase::Ready { .. })
+    }
+
     fn progress(&self, version: &str, chunk: usize, total: Option<u64>) {
         self.with_inner(|inner| {
             let already = match &inner.phase {
@@ -244,14 +283,18 @@ fn friendly(error: &UpdaterError) -> String {
     .to_string()
 }
 
-pub async fn run_check<R: Runtime>(app: &AppHandle<R>, updates: &Updates) {
+pub async fn run_check<R: Runtime>(app: &AppHandle<R>, updates: &Updates, channel: Channel) {
     if updates.begin_check() {
-        run_check_started(app, updates).await;
+        run_check_started(app, updates, channel).await;
     }
 }
 
-pub async fn run_check_started<R: Runtime>(app: &AppHandle<R>, updates: &Updates) {
-    if let Err(message) = check_and_download(app, updates).await {
+pub async fn run_check_started<R: Runtime>(
+    app: &AppHandle<R>,
+    updates: &Updates,
+    channel: Channel,
+) {
+    if let Err(message) = check_and_download(app, updates, channel).await {
         updates.fail(message);
     }
 }
@@ -259,15 +302,19 @@ pub async fn run_check_started<R: Runtime>(app: &AppHandle<R>, updates: &Updates
 async fn check_and_download<R: Runtime>(
     app: &AppHandle<R>,
     updates: &Updates,
+    channel: Channel,
 ) -> Result<(), String> {
     let settings = updates
         .settings
         .as_ref()
         .ok_or_else(|| "Updates are not available in this build.".to_string())?;
+    let endpoint = settings
+        .endpoint_for(channel)
+        .map_err(|error| error.to_string())?;
     let updater = app
         .updater_builder()
         .pubkey(settings.pubkey.clone())
-        .endpoints(vec![settings.endpoint.clone()])
+        .endpoints(vec![endpoint])
         .and_then(|builder| builder.timeout(REQUEST_TIMEOUT).build())
         .map_err(|error| friendly(&error))?;
     let Some(update) = updater.check().await.map_err(|error| friendly(&error))? else {
@@ -402,6 +449,48 @@ mod tests {
         assert_eq!(value["message"], "Could not reach the update server.");
         assert!(updates.begin_check());
         Ok(())
+    }
+
+    #[test]
+    fn channel_token_picks_the_endpoint_per_channel() -> Result<(), SettingsError> {
+        let template = "https://updates.example.test/{channel}/latest.json?target={{target}}";
+        let settings = Settings::parse(Some(template), Some("key"), false)?
+            .ok_or(SettingsError::InvalidEndpoint)?;
+        assert_eq!(
+            settings.endpoint_for(Channel::Stable)?.path(),
+            "/stable/latest.json"
+        );
+        assert_eq!(
+            settings.endpoint_for(Channel::Experimental)?.path(),
+            "/experimental/latest.json"
+        );
+        let plain = Settings::parse(Some(ENDPOINT), Some("key"), false)?
+            .ok_or(SettingsError::InvalidEndpoint)?;
+        assert_eq!(
+            plain.endpoint_for(Channel::Experimental)?,
+            plain.endpoint_for(Channel::Stable)?
+        );
+        assert_eq!(
+            Settings::parse(Some("http://{channel}.example.test/x"), Some("key"), false),
+            Err(SettingsError::InsecureEndpoint)
+        );
+        assert_eq!(
+            serde_json::to_value(Channel::Experimental).ok(),
+            Some(serde_json::json!("experimental"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reset_drops_a_finished_check_but_not_one_in_flight() {
+        let updates = enabled();
+        updates.fail("x".into());
+        updates.reset();
+        assert_eq!(updates.view().phase, Phase::Idle);
+        assert!(updates.begin_check());
+        updates.reset();
+        assert_eq!(updates.view().phase, Phase::Checking);
+        assert!(!updates.is_ready());
     }
 
     #[test]
