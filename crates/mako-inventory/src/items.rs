@@ -240,7 +240,7 @@ mod tests {
             Some("item.dyePowder.blue.name")
         );
         assert_eq!(
-            language_key(&stack(1, 3)).as_deref(),
+            language_key(&stack(1, 4)).as_deref(),
             Some("tile.stone.dioriteSmooth.name")
         );
         assert_eq!(
