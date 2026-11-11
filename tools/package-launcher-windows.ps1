@@ -11,7 +11,12 @@ $root = Split-Path $PSScriptRoot -Parent
 $out = Join-Path $root ".local\launcher-windows"
 $config = Get-Content (Join-Path $root "crates\mako-launcher\tauri.conf.json") -Raw | ConvertFrom-Json
 $version = $config.version
-$name = "MakoClient-$version-windows-x64"
+switch ($env:PROCESSOR_ARCHITECTURE) {
+  "ARM64" { $winFileArch = "windows-arm64"; $winPlatform = "windows-aarch64" }
+  "AMD64" { $winFileArch = "windows-x64"; $winPlatform = "windows-x86_64" }
+  default { throw "Unsupported Windows architecture: $($env:PROCESSOR_ARCHITECTURE)" }
+}
+$name = "MakoClient-$version-$winFileArch"
 $keyDir = Join-Path $env:USERPROFILE ".mako"
 
 if ($Release) {
@@ -119,7 +124,7 @@ try {
       Invoke-Checked node @((Join-Path $root "tools\release-manifest.mjs"), "--version", $version,
         "--endpoint", $channelEndpoint, "--out", $releaseDir,
         "--artifact", (Join-Path $releaseDir $updateName),
-        "--platform", "windows-x86_64", "--platform", "windows-x86_64-nsis")
+        "--platform", $winPlatform, "--platform", "$winPlatform-nsis")
       Write-Host ""
       Write-Host "Release folder: $releaseDir"
       Write-Host "Publish it: tools\publish-updates.ps1 -Channel $Channel -Version $version"

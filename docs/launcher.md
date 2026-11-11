@@ -90,6 +90,7 @@ Installer behaviour (settings in `crates/mako-launcher/tauri.conf.json`):
 - The launcher exe carries version info: product and description "Mako Client", company "Mako Client", file and product version from `tauri.conf.json`, copyright.
 - The uninstaller removes the program files, both shortcuts, the Apps list entry and the remembered install folder (`windows/installer-hooks.nsh`). Player settings (`%APPDATA%\eu.makomc.launcher`) and logs and WebView data (`%LOCALAPPDATA%\eu.makomc.launcher`) stay unless the player ticks "Delete the application data".
 - Silent install: `MakoClient-<version>-windows-x64-setup.exe /S /D=<folder>`. Silent uninstall: `"<folder>\uninstall.exe" /S`.
+- On ARM64 the same scripts name the files `MakoClient-<version>-windows-arm64` and `MakoClient-<version>-linux-aarch64`, and the update manifest uses `windows-aarch64` / `linux-aarch64`.
 
 Notes:
 

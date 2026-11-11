@@ -67,14 +67,20 @@ trap restore EXIT
 bundle="$target/release/bundle/appimage"
 appimage="$(find "$bundle" -maxdepth 1 -name '*.AppImage' -printf '%T@ %p\n' | sort -rn | head -n1 | cut -d' ' -f2-)"
 [ -f "$appimage" ] && [ -f "$appimage.sig" ] || { echo "Bundle output is incomplete in $bundle" >&2; exit 1; }
-name="MakoClient-$version-linux-x86_64"
+host_arch="$(uname -m)"
+case "$host_arch" in
+  x86_64) linux_platform=linux-x86_64 ;;
+  aarch64|arm64) linux_platform=linux-aarch64 ;;
+  *) echo "Unsupported Linux architecture: $host_arch" >&2; exit 1 ;;
+esac
+name="MakoClient-$version-$linux_platform"
 cp "$appimage" "$out/$name.AppImage"
 cp "$appimage.sig" "$out/$name.AppImage.sig"
 (cd "$out" && sha256sum "$name.AppImage" > "SHA256SUMS-linux")
 
 if [ "$skip_manifest" = 0 ]; then
   python3 "$root/tools/release-manifest.py" --version "$version" --endpoint "$MAKO_UPDATE_ENDPOINT" --out "$out" \
-  --artifact "$out/$name.AppImage" --platform linux-x86_64 --platform linux-x86_64-appimage
+  --artifact "$out/$name.AppImage" --platform "$linux_platform" --platform "${linux_platform}-appimage"
 fi
 
 base="${MAKO_UPDATE_ENDPOINT%%\?*}"
