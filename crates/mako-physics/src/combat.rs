@@ -93,6 +93,19 @@ pub enum ClickAction {
     ReleaseUse,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClickSound {
+    DigHit { id: u16 },
+    Broke { block: [i32; 3], id: u16 },
+    Placed { block: [i32; 3], id: u16 },
+    Eat,
+    Drink,
+}
+
+const HIT_SOUND_INTERVAL: u32 = 4;
+const USE_SOUND_COUNT: i32 = 25;
+const USE_SOUND_INTERVAL: i32 = 4;
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ClickInput {
     pub clicks: u32,
@@ -122,6 +135,8 @@ pub struct Clicker {
     synced_slot: u8,
     right_delay: i32,
     using: Option<Using>,
+    hit_sound_ticks: u32,
+    sounds: Vec<ClickSound>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -143,6 +158,8 @@ impl Default for Clicker {
             synced_slot: 0,
             right_delay: 0,
             using: None,
+            hit_sound_ticks: 0,
+            sounds: Vec::new(),
         }
     }
 }
@@ -153,6 +170,10 @@ impl Clicker {
             self.synced_slot = selected;
             selected
         })
+    }
+
+    pub fn drain_sounds(&mut self) -> std::vec::Drain<'_, ClickSound> {
+        self.sounds.drain(..)
     }
 
     pub fn is_using(&self) -> bool {
@@ -320,6 +341,10 @@ impl Clicker {
             Placement::Assumed => {}
             Placement::Placed { at, state } => {
                 world.set_block(at[0], at[1], at[2], state);
+                self.sounds.push(ClickSound::Placed {
+                    block: at,
+                    id: state.id(),
+                });
                 out.push(ClickAction::Changed { block: at });
             }
         }
@@ -411,6 +436,18 @@ impl Clicker {
             return;
         };
         if world.inventory.held_identity() == Some((using.slot, using.stamp)) {
+            if (1..=USE_SOUND_COUNT).contains(&using.count) && using.count % USE_SOUND_INTERVAL == 0
+            {
+                match world
+                    .inventory
+                    .held()
+                    .map(|stack| use_kind(stack.item, stack.damage))
+                {
+                    Some(UseKind::Food { .. }) => self.sounds.push(ClickSound::Eat),
+                    Some(UseKind::Drink) => self.sounds.push(ClickSound::Drink),
+                    _ => {}
+                }
+            }
             using.count -= 1;
         } else {
             self.using = None;
@@ -434,6 +471,10 @@ impl Clicker {
     }
 
     fn destroy(&mut self, world: &mut World, block: [i32; 3], out: &mut Vec<ClickAction>) {
+        self.sounds.push(ClickSound::Broke {
+            block,
+            id: world.block(block[0], block[1], block[2]).id(),
+        });
         world.set_block(block[0], block[1], block[2], BlockState::AIR);
         out.push(ClickAction::Changed { block });
         self.current[1] = -1;
@@ -483,6 +524,7 @@ impl Clicker {
             self.current = block;
             self.hit_item = world.inventory.held().cloned();
             self.progress = 0.0;
+            self.hit_sound_ticks = 0;
         }
         true
     }
@@ -517,6 +559,10 @@ impl Clicker {
             return false;
         };
         self.progress += damage;
+        if self.hit_sound_ticks % HIT_SOUND_INTERVAL == 0 {
+            self.sounds.push(ClickSound::DigHit { id });
+        }
+        self.hit_sound_ticks = self.hit_sound_ticks.wrapping_add(1);
         if self.progress >= 1.0 {
             self.hitting = false;
             out.push(ClickAction::Dig {
@@ -818,5 +864,165 @@ pub fn pick(
         }
     } else {
         behind
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod sound_tests {
+    use mako_world::{Column, ColumnPos, Section};
+
+    use super::*;
+
+    const DIRT: u16 = 3;
+    const BLOCK: [i32; 3] = [1, 60, 1];
+
+    fn world_with(id: u16) -> World {
+        let mut world = World::new();
+        let mut column = Column::empty();
+        column.sections[3]
+            .get_or_insert_with(Section::empty)
+            .set(1, 12, 1, BlockState::new(id, 0));
+        world.insert_column(ColumnPos { x: 0, z: 0 }, column);
+        world
+    }
+
+    fn aim() -> Pick {
+        Pick::Block {
+            pos: [1.5, 60.5, 1.0],
+            block: BLOCK,
+            face: 1,
+        }
+    }
+
+    fn env(creative: bool) -> ClickEnv<'static> {
+        ClickEnv {
+            creative,
+            on_ground: true,
+            eye: [0.0, 62.0, 0.0],
+            food: 20,
+            player_box: Aabb::new(10.0, 70.0, 10.0, 11.0, 72.0, 11.0),
+            blockers: &[],
+        }
+    }
+
+    fn hold_ticks(
+        clicker: &mut Clicker,
+        world: &mut World,
+        creative: bool,
+        ticks: usize,
+    ) -> Vec<(usize, ClickSound)> {
+        let mut out = Vec::new();
+        let mut heard = Vec::new();
+        for n in 0..ticks {
+            let input = ClickInput {
+                clicks: u32::from(n == 0),
+                held: true,
+                ..ClickInput::default()
+            };
+            clicker.tick(world, &aim(), input, &env(creative), &mut out);
+            out.clear();
+            heard.extend(clicker.drain_sounds().map(|sound| (n, sound)));
+        }
+        heard
+    }
+
+    #[test]
+    fn digging_plays_a_hit_every_four_ticks_then_the_break() {
+        let mut world = world_with(DIRT);
+        let mut clicker = Clicker::default();
+        let heard = hold_ticks(&mut clicker, &mut world, false, 24);
+        let hits: Vec<usize> = heard
+            .iter()
+            .filter(|(_, s)| matches!(s, ClickSound::DigHit { id: DIRT }))
+            .map(|(tick, _)| *tick)
+            .collect();
+        assert_eq!(hits.len(), 4);
+        assert!(hits.windows(2).all(|w| w[1] - w[0] == 4), "{hits:?}");
+        let (tick, last) = heard.last().unwrap();
+        assert_eq!(
+            *last,
+            ClickSound::Broke {
+                block: BLOCK,
+                id: DIRT
+            }
+        );
+        assert!(*tick > hits[3]);
+        assert_eq!(world.block(1, 60, 1).id(), 0);
+    }
+
+    #[test]
+    fn creative_break_plays_only_the_break_sound() {
+        let mut world = world_with(DIRT);
+        let mut clicker = Clicker::default();
+        let heard = hold_ticks(&mut clicker, &mut world, true, 1);
+        assert_eq!(
+            heard,
+            [(
+                0,
+                ClickSound::Broke {
+                    block: BLOCK,
+                    id: DIRT
+                }
+            )]
+        );
+    }
+
+    fn stack(item: u16) -> ItemStack {
+        ItemStack {
+            item,
+            count: 5,
+            damage: 0,
+            enchantments: Vec::new(),
+            tag_hash: 0,
+            raw_tag: None,
+        }
+    }
+
+    #[test]
+    fn placing_a_block_plays_its_place_sound() {
+        let mut world = world_with(DIRT);
+        assert!(world.inventory.set_slot(36, Some(stack(1))));
+        let mut clicker = Clicker::default();
+        let mut out = Vec::new();
+        let input = ClickInput {
+            use_clicks: 1,
+            ..ClickInput::default()
+        };
+        clicker.tick(&mut world, &aim(), input, &env(false), &mut out);
+        let heard: Vec<ClickSound> = clicker.drain_sounds().collect();
+        assert_eq!(
+            heard,
+            [ClickSound::Placed {
+                block: [1, 61, 1],
+                id: 1
+            }]
+        );
+    }
+
+    #[test]
+    fn eating_and_drinking_tick_every_four_ticks_near_the_end() {
+        for (item, expected) in [(260, ClickSound::Eat), (335, ClickSound::Drink)] {
+            let mut world = world_with(DIRT);
+            assert!(world.inventory.set_slot(36, Some(stack(item))));
+            let mut clicker = Clicker::default();
+            let mut out = Vec::new();
+            let mut env = env(false);
+            env.food = 10;
+            let mut heard = Vec::new();
+            for n in 0..40 {
+                let input = ClickInput {
+                    use_held: true,
+                    use_clicks: u32::from(n == 0),
+                    ..ClickInput::default()
+                };
+                clicker.tick(&mut world, &Pick::None, input, &env, &mut out);
+                out.clear();
+                heard.extend(clicker.drain_sounds().map(|sound| (n, sound)));
+            }
+            assert!(heard.iter().all(|(_, sound)| *sound == expected));
+            assert_eq!(heard.len(), 6, "{heard:?}");
+            assert!(heard.windows(2).all(|w| w[1].0 - w[0].0 == 4));
+        }
     }
 }

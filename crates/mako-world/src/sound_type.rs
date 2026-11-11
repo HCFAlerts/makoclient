@@ -27,7 +27,7 @@ pub const GRASS: SoundType = kind("dig.grass", "step.grass", 1.0, 1.0);
 pub const SAND: SoundType = kind("dig.sand", "step.sand", 1.0, 1.0);
 pub const CLOTH: SoundType = kind("dig.cloth", "step.cloth", 1.0, 1.0);
 pub const SNOW: SoundType = kind("dig.snow", "step.snow", 1.0, 1.0);
-pub const GLASS: SoundType = kind("random.glass", "step.stone", 1.0, 1.0);
+pub const GLASS: SoundType = kind("dig.glass", "step.stone", 1.0, 1.0);
 pub const LADDER: SoundType = kind("dig.wood", "step.ladder", 1.0, 1.0);
 pub const SLIME: SoundType = kind("mob.slime.big", "mob.slime.small", 1.0, 1.0);
 pub const ANVIL: SoundType = SoundType {
@@ -62,10 +62,24 @@ pub fn sound_type(id: u16) -> Option<SoundType> {
         "ladder" => LADDER,
         "slime" => SLIME,
         "anvil" => ANVIL,
-        "gold_block" | "iron_block" | "diamond_block" | "emerald_block" | "redstone_block"
-        | "iron_door" | "iron_bars" | "cauldron" | "hopper" | "rail" | "golden_rail"
-        | "detector_rail" | "activator_rail" | "command_block" | "mob_spawner"
-        | "tripwire_hook" | "light_weighted_pressure_plate" | "heavy_weighted_pressure_plate"
+        "gold_block"
+        | "iron_block"
+        | "diamond_block"
+        | "emerald_block"
+        | "redstone_block"
+        | "iron_door"
+        | "iron_bars"
+        | "cauldron"
+        | "hopper"
+        | "rail"
+        | "golden_rail"
+        | "detector_rail"
+        | "activator_rail"
+        | "command_block"
+        | "mob_spawner"
+        | "tripwire_hook"
+        | "light_weighted_pressure_plate"
+        | "heavy_weighted_pressure_plate"
         | "iron_trapdoor" => METAL,
         n if is_wood(n) => WOOD,
         _ => STONE,
@@ -173,6 +187,6 @@ mod tests {
         assert_eq!(METAL.frequency, 1.5);
         assert_eq!(ANVIL.volume, 0.3);
         assert_eq!(ANVIL.place, "random.anvil_land");
-        assert_eq!(GLASS.dig, "random.glass");
+        assert_eq!(GLASS.dig, "dig.glass");
     }
 }

@@ -14,8 +14,8 @@ mod tests;
 
 pub use aabb::Aabb;
 pub use combat::{
-    ClickAction, ClickEnv, ClickInput, Clicker, DigStatus, Pick, Point, Target, distance,
-    entity_box, intercept, look_vector, pick,
+    ClickAction, ClickEnv, ClickInput, ClickSound, Clicker, DigStatus, Pick, Point, Target,
+    distance, entity_box, intercept, look_vector, pick,
 };
 pub use dig::is_diggable;
 pub use math::{cos, floor_double, sin, sqrt_float};
