@@ -37,8 +37,70 @@ function fitScene() {
   );
 }
 
+const ART = {
+  ocean: [480, 270],
+  breach: [240, 135],
+  isle: [240, 135],
+  dusk: [240, 135],
+  storm: [240, 135],
+};
+const SCENES = [
+  ["breach", "176,44"],
+  ["isle", "140,40"],
+  ["dusk", "66,84"],
+  ["storm", "152,58"],
+];
+
+function fitArt(element) {
+  const size = ART[element.dataset.art];
+  if (!size) return;
+  const [width, height] = size;
+  const ratio = window.devicePixelRatio || 1;
+  const box = element.getBoundingClientRect();
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+  const least = Math.max(1, Math.round((rem / 16) * ratio));
+  const cover = Math.max(box.width / width, box.height / height) * ratio;
+  const pixel = Math.max(least, Math.ceil(cover - 0.001)) / ratio;
+  const [fx, fy] = (element.dataset.focus ?? `${width / 2},${height / 2}`)
+    .split(",")
+    .map(Number);
+  const place = (room, length, focus) =>
+    Math.round(
+      Math.min(0, Math.max(room - length * pixel, room / 2 - focus * pixel)) *
+        ratio,
+    ) / ratio;
+  element.style.setProperty(
+    "background-size",
+    `${width * pixel}px ${height * pixel}px`,
+  );
+  element.style.setProperty(
+    "background-position",
+    `${place(box.width, width, fx)}px ${place(box.height, height, fy)}px`,
+  );
+}
+
+const artObserver = new ResizeObserver((entries) => {
+  for (const entry of entries) fitArt(entry.target);
+});
+
+function watchArt(root = document) {
+  root.querySelectorAll("[data-art]").forEach((element) => {
+    artObserver.observe(element);
+  });
+}
+
+function sceneFor(element, index) {
+  const [art, focus] = SCENES[index % SCENES.length];
+  element.dataset.art = art;
+  element.dataset.focus = focus;
+}
+
 fitScene();
-window.addEventListener("resize", fitScene);
+watchArt();
+window.addEventListener("resize", () => {
+  fitScene();
+  document.querySelectorAll("[data-art]").forEach(fitArt);
+});
 
 function notify(message) {
   $("#toast-text").textContent = message;
@@ -160,6 +222,8 @@ function renderUpdate() {
   const version = update.current_version;
   $("#about-version").textContent = version;
   $("#footer-version").textContent = `Mako Client ${version}`;
+  $(".release-version").textContent = version;
+  $("#build-title").textContent = `Changelog · ${version}`;
   for (const element of document.querySelectorAll(
     "#update-section, [data-updates]",
   ))
@@ -255,10 +319,11 @@ function renderPreferences() {
   preferences.servers.forEach((server, index) => {
     const card = document.createElement("article");
     card.className = "server-card";
-    card.innerHTML = `<div class="server-avatar">${icon("server")}</div><div class="server-details"><h2></h2><p></p></div><div class="server-tools"><button class="icon-button edit-server">${icon("edit")}</button><button class="icon-button danger remove-server">${icon("trash")}</button></div><button class="btn accent join-server">${icon("play")}<span>Join</span></button>`;
+    card.innerHTML = `<div class="server-avatar" aria-hidden="true"></div><div class="server-details"><h2></h2><p></p></div><div class="server-tools"><button class="icon-button edit-server">${icon("edit")}</button><button class="icon-button danger remove-server">${icon("trash")}</button></div><button class="btn accent join-server">${icon("play")}<span>Join</span></button>`;
     card
       .querySelector(".join-server")
       .setAttribute("aria-label", `Join ${server.name}`);
+    sceneFor(card.querySelector(".server-avatar"), index);
     card.querySelector("h2").textContent = server.name;
     card.querySelector("p").textContent = server.address;
     const edit = card.querySelector(".edit-server");
@@ -279,18 +344,25 @@ function renderPreferences() {
       .addEventListener("click", () => launch({ mode: "server", index }));
     list.append(card);
   });
+  watchArt(list);
   const shortcuts = $("#quick-server-list");
   shortcuts.replaceChildren();
   if (preferences.servers.length === 0) {
-    const empty = document.createElement("p");
-    empty.className = "quick-empty";
-    empty.textContent = "No servers";
+    const empty = document.createElement("div");
+    empty.className = "quick-server quick-empty";
+    empty.innerHTML = `<span class="quick-art" aria-hidden="true"></span><div class="quick-info"><strong>No servers yet</strong><small>Save one to join it in one click</small></div><button class="link accent">Add <span data-icon="arrow">${icon("arrow")}</span></button>`;
+    sceneFor(empty.querySelector(".quick-art"), 3);
+    empty.querySelector("button").addEventListener("click", () => {
+      page("servers");
+      openServer();
+    });
     shortcuts.append(empty);
   }
   preferences.servers.slice(0, 3).forEach((server, index) => {
     const shortcut = document.createElement("div");
     shortcut.className = "quick-server";
-    shortcut.innerHTML = `<span>${icon("server")}</span><div class="quick-info"><strong></strong><small></small></div><button class="link accent quick-join join-server">Join <span data-icon="arrow">${icon("arrow")}</span></button>`;
+    shortcut.innerHTML = `<span class="quick-art" aria-hidden="true"></span><div class="quick-info"><strong></strong><small></small></div><button class="link accent quick-join join-server">Join <span data-icon="arrow">${icon("arrow")}</span></button>`;
+    sceneFor(shortcut.querySelector(".quick-art"), index);
     shortcut.querySelector("strong").textContent = server.name;
     shortcut.querySelector("small").textContent = server.address;
     const join = shortcut.querySelector("button");
@@ -298,6 +370,7 @@ function renderPreferences() {
     join.addEventListener("click", () => launch({ mode: "server", index }));
     shortcuts.append(shortcut);
   });
+  watchArt(shortcuts);
   updateSession();
 }
 

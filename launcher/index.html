@@ -20,6 +20,9 @@
       crossorigin
     />
     <link rel="preload" href="assets/ocean.png" as="image" />
+    <link rel="preload" href="assets/breach.png" as="image" />
+    <link rel="preload" href="assets/isle.png" as="image" />
+    <link rel="preload" href="assets/dusk.png" as="image" />
     <link rel="stylesheet" href="style.css" />
     <script type="module" src="app.js"></script>
   </head>
@@ -124,15 +127,48 @@
               <h2 id="update-heading">
                 What’s new <span class="release-version">0.1.0</span>
               </h2>
+              <button class="link" id="whats-new">
+                Changelog <span data-icon="arrow"></span>
+              </button>
             </div>
-            <ul class="pixel-list">
-              <li>In-game server browser</li>
-              <li>Direct connect</li>
-              <li>Saved servers</li>
-            </ul>
-            <button class="link" id="whats-new">
-              Changelog <span data-icon="arrow"></span>
-            </button>
+            <div class="news-grid">
+              <article class="news-card">
+                <div
+                  class="news-art"
+                  data-art="breach"
+                  data-focus="146,52"
+                  aria-hidden="true"
+                ></div>
+                <div class="news-body">
+                  <h3>Server browser</h3>
+                  <p>Find and join servers from the title screen.</p>
+                </div>
+              </article>
+              <article class="news-card">
+                <div
+                  class="news-art"
+                  data-art="isle"
+                  data-focus="128,58"
+                  aria-hidden="true"
+                ></div>
+                <div class="news-body">
+                  <h3>Saved servers</h3>
+                  <p>Save up to 32 servers or connect by address.</p>
+                </div>
+              </article>
+              <article class="news-card">
+                <div
+                  class="news-art"
+                  data-art="dusk"
+                  data-focus="84,82"
+                  aria-hidden="true"
+                ></div>
+                <div class="news-body">
+                  <h3>Automatic updates</h3>
+                  <p>New versions install on start, Stable or Experimental.</p>
+                </div>
+              </article>
+            </div>
           </section>
         </div>
       </section>
@@ -143,8 +179,10 @@
         hidden
       >
         <div class="panel">
-          <div class="panel-title">
-            <h1 id="servers-heading">Servers</h1>
+          <div class="page-hero" data-art="ocean" data-focus="350,146">
+            <div class="panel-title">
+              <h1 id="servers-heading">Servers</h1>
+            </div>
           </div>
           <div class="toolbar">
             <div class="toolbar-start">
@@ -157,11 +195,19 @@
           </div>
           <div class="server-list" id="server-list"></div>
           <div class="empty-state" id="empty-servers" hidden>
-            <h2>No servers yet</h2>
-            <p>Save a server to join it with one click.</p>
-            <button class="btn accent" id="add-first-server">
-              <span data-icon="plus"></span>Add server
-            </button>
+            <div
+              class="empty-art"
+              data-art="storm"
+              data-focus="140,70"
+              aria-hidden="true"
+            ></div>
+            <div class="empty-copy">
+              <h2>No servers yet</h2>
+              <p>Save a server to join it with one click.</p>
+              <button class="btn accent" id="add-first-server">
+                <span data-icon="plus"></span>Add server
+              </button>
+            </div>
           </div>
         </div>
       </section>
@@ -171,7 +217,11 @@
         aria-labelledby="settings-heading"
         hidden
       >
-        <div class="panel-title settings-title">
+        <div
+          class="page-hero panel-title settings-title"
+          data-art="ocean"
+          data-focus="96,136"
+        >
           <h1 id="settings-heading">Settings</h1>
           <div class="settings-actions">
             <p id="settings-feedback" role="status"></p>
@@ -363,12 +413,8 @@
       </div>
     </dialog>
     <dialog id="build-dialog" aria-labelledby="build-title">
-      <div class="dialog-art">
-        <img src="assets/ocean.png" alt="Original Mako ocean artwork" /><img
-          class="art-mark"
-          src="assets/mark.svg"
-          alt=""
-        />
+      <div class="dialog-art" data-art="breach" data-focus="128,58">
+        <img class="art-mark" src="assets/mark.svg" alt="" />
       </div>
       <div class="dialog-heading">
         <h2 id="build-title">Changelog · 0.1.0</h2>
@@ -384,6 +430,7 @@
         <li>Title screen with an in-game multiplayer server browser.</li>
         <li>Direct connect and saved servers for Minecraft 1.8.9.</li>
         <li>Player name and display settings saved between sessions.</li>
+        <li>Automatic updates with Stable and Experimental channels.</li>
       </ul>
       <p class="field-help">
         Offline-mode servers only. Microsoft sign-in is not available.
