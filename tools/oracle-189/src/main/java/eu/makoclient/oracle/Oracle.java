@@ -22,6 +22,8 @@ import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.enchantment.Enchantment;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.sound.SoundCategory;
+import net.minecraft.client.sound.SoundInstance;
 import net.minecraft.client.option.GameOptions;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.entity.Entity;
@@ -92,6 +94,8 @@ public final class Oracle {
 	private ItemStack lastHeld;
 	private Thread tickThread;
 	private List<Map<String, Object>> received = new ArrayList<>();
+	private List<Map<String, Object>> sounds = new ArrayList<>();
+	private boolean inSoundPacket;
 
 	public static Oracle get() {
 		return INSTANCE;
@@ -142,6 +146,7 @@ public final class Oracle {
 					boxes = targetBoxes();
 				}
 				packets = new ArrayList<>();
+				sounds = new ArrayList<>();
 				capturing = true;
 				break;
 			default:
@@ -197,6 +202,9 @@ public final class Oracle {
 				capturing = false;
 				Map<String, Object> state = snapshot(mc.player, tick);
 				state.put("packets", packets);
+				if (scenario.sounds) {
+					state.put("sounds", sounds);
+				}
 				if (scenario.probe.length > 0) {
 					List<Integer> probed = new ArrayList<>();
 					for (int[] at : scenario.probe) {
@@ -250,6 +258,7 @@ public final class Oracle {
 		}
 		GameOptions options = mc.options;
 		options.pauseOnLostFocus = false;
+		options.setSoundVolume(SoundCategory.MASTER, 0.0F);
 		File saves = new File(mc.runDirectory, "saves/" + WORLD);
 		deleteTree(saves);
 		LevelInfo info = new LevelInfo(0L, LevelInfo.GameMode.SURVIVAL, false, false, LevelGeneratorType.FLAT)
@@ -554,6 +563,27 @@ public final class Oracle {
 		r.put("count", stack == null ? 0 : stack.count);
 		r.put("damage", stack == null ? 0 : stack.getData());
 		received.add(r);
+	}
+
+	public void soundPacket(boolean start) {
+		if (receiving()) {
+			inSoundPacket = start;
+		}
+	}
+
+	public void soundPlayed(SoundInstance sound) {
+		if (!receiving() || scenario == null || !scenario.sounds) {
+			return;
+		}
+		Map<String, Object> s = new LinkedHashMap<>();
+		s.put("name", sound.getIdentifier().getPath());
+		s.put("volume", Integer.toHexString(Float.floatToRawIntBits(sound.getVolume())));
+		s.put("pitch", Integer.toHexString(Float.floatToRawIntBits(sound.getPitch())));
+		s.put("x", Integer.toHexString(Float.floatToRawIntBits(sound.getX())));
+		s.put("y", Integer.toHexString(Float.floatToRawIntBits(sound.getY())));
+		s.put("z", Integer.toHexString(Float.floatToRawIntBits(sound.getZ())));
+		s.put("from_server", inSoundPacket);
+		sounds.add(s);
 	}
 
 	public void receivedStatus(EntityStatusS2CPacket packet) {

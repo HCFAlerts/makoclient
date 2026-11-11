@@ -3,8 +3,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use mako_physics::{
-    Aabb, ClickAction, ClickEnv, ClickInput, Clicker, DigStatus, EntityAction, Input, MovePacket,
-    Pick, Player, SentState, Target, TickOutput, entity_box, pick,
+    Aabb, ClickAction, ClickEnv, ClickInput, ClickSound, Clicker, Cue, DigStatus, EntityAction,
+    Input, MovePacket, Pick, Player, SentState, Target, TickEnd, TickOutput, TickStart, Walker,
+    break_cue, entity_box, hit_cue, pick,
 };
 use mako_protocol::Packet;
 use mako_protocol::play::serverbound::PlayerBlockPlacement;
@@ -492,6 +493,78 @@ fn dig_name(status: DigStatus) -> &'static str {
     }
 }
 
+const RANDOM_PITCH: [&str; 3] = [
+    "game.player.swim",
+    "game.player.swim.splash",
+    "random.drink",
+];
+
+fn sound_key(name: &str, volume: f32, pitch: f32, at: [f64; 3]) -> String {
+    let volume = if name == "random.eat" {
+        "random".to_string()
+    } else {
+        format!("{:08x}", volume.to_bits())
+    };
+    let pitch = if RANDOM_PITCH.contains(&name) || name == "random.eat" {
+        "random".to_string()
+    } else {
+        format!("{:08x}", pitch.to_bits())
+    };
+    let [x, y, z] = at.map(|c| format!("{:08x}", (c as f32).to_bits()));
+    format!("{name} v={volume} p={pitch} at {x} {y} {z}")
+}
+
+fn rust_sounds(cues: &[Cue], clicks: &[ClickSound], own: [f64; 3]) -> Vec<String> {
+    let mut keys: Vec<String> = cues
+        .iter()
+        .map(|c| sound_key(c.event, c.volume, c.pitch, c.at))
+        .collect();
+    for click in clicks {
+        let cue = match *click {
+            ClickSound::DigHit { block, id } => hit_cue(block, id),
+            ClickSound::Broke { block, id } => break_cue(block, id),
+            ClickSound::Placed { .. } => None,
+            ClickSound::Eat => Some(Cue {
+                event: "random.eat",
+                at: own,
+                volume: 0.0,
+                pitch: 0.0,
+            }),
+            ClickSound::Drink => Some(Cue {
+                event: "random.drink",
+                at: own,
+                volume: 0.5,
+                pitch: 0.0,
+            }),
+        };
+        keys.extend(cue.map(|c| sound_key(c.event, c.volume, c.pitch, c.at)));
+    }
+    keys.sort();
+    keys
+}
+
+fn java_sounds(expected: &Value) -> Result<Vec<String>> {
+    let mut keys = Vec::new();
+    for sound in expected["sounds"].as_array().into_iter().flatten() {
+        if sound["from_server"].as_bool() == Some(true) {
+            continue;
+        }
+        let name = sound["name"].as_str().ok_or("sound name")?;
+        if name == "game.player.hurt" {
+            continue;
+        }
+        let at = ["x", "y", "z"].map(|k| f64::from(f32::from_bits(hex32(&sound[k]).unwrap_or(0))));
+        keys.push(sound_key(
+            name,
+            f32::from_bits(hex32(&sound["volume"])?),
+            f32::from_bits(hex32(&sound["pitch"])?),
+            at,
+        ));
+    }
+    keys.sort();
+    Ok(keys)
+}
+
 fn replay(scenario_path: &Path) -> Result<Vec<String>> {
     let scenario: Value = serde_json::from_str(&fs::read_to_string(scenario_path)?)?;
     let name = scenario["name"].as_str().ok_or("name")?;
@@ -579,6 +652,7 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
     clicker.sync_slot(world.inventory.selected());
     let mut actions = Vec::new();
     let mut scratch = Vec::new();
+    let mut walker = Walker::default();
     for (expected, (mut input, yaw, pitch, velocity, click_input, slot)) in
         recorded.iter().zip(inputs)
     {
@@ -739,7 +813,27 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
                 ));
             }
         }
+        let click_sounds: Vec<ClickSound> = clicker.drain_sounds().collect();
+        let sound_start = TickStart::of(&player);
         let output = player.tick(&world, &input);
+        if expected.get("sounds").is_some() {
+            let mut cues = Vec::new();
+            let mut roll = || 0.5;
+            walker.tick(
+                &sound_start,
+                &TickEnd::of(&player, &world),
+                &mut roll,
+                &mut cues,
+            );
+            let own = [sound_start.pos[0], sound_start.pos[1], sound_start.pos[2]];
+            let (rust, java) = (
+                rust_sounds(&cues, &click_sounds, own),
+                java_sounds(expected)?,
+            );
+            if rust != java {
+                diff.push(format!("tick {tick}: sounds {rust:?}, java {java:?}"));
+            }
+        }
         diff.extend(mismatches(&player, expected, tick)?);
         ours.extend(rust_packets(&output));
         let java = java_packets(expected)?;

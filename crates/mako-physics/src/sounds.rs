@@ -106,11 +106,23 @@ fn floor_sound(floor: u16, above: u16) -> Option<SoundType> {
     sound_type::sound_type(floor)
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Walker {
     step_distance: f32,
     next_step: f32,
     was_in_water: bool,
+    started: bool,
+}
+
+impl Default for Walker {
+    fn default() -> Self {
+        Self {
+            step_distance: 0.0,
+            next_step: 1.0,
+            was_in_water: false,
+            started: false,
+        }
+    }
 }
 
 impl Walker {
@@ -200,6 +212,10 @@ impl Walker {
         roll: &mut dyn FnMut() -> f32,
         out: &mut Vec<Cue>,
     ) {
+        if !self.started {
+            self.started = true;
+            self.was_in_water = end.in_water;
+        }
         if end.in_water && !self.was_in_water {
             let [mx, my, mz] = start.motion;
             let speed = (mx * mx * 0.2 + my * my + mz * mz * 0.2).sqrt() as f32 * 0.2;
@@ -307,7 +323,7 @@ mod tests {
         let mut walker = Walker::default();
         let steps = walk(&mut walker, GRASS, 40, 0.2158);
         let stone = walk(&mut Walker::default(), STONE, 40, 0.2158);
-        assert_eq!(steps.len(), 6);
+        assert_eq!(steps.len(), 5);
         assert_eq!(steps[0].event, "step.grass");
         assert_eq!(stone[0].event, "step.stone");
         assert!((steps[0].volume - 0.15).abs() < 1e-6);
@@ -356,6 +372,7 @@ mod tests {
     fn swimming_adds_the_swim_sound_before_the_step() {
         let mut walker = Walker::default();
         let mut out = Vec::new();
+        walker.tick(&start_at(0.0), &end_at(0.0, 0), &mut roll(), &mut out);
         let mut end = end_at(2.0, WATER);
         end.in_water = true;
         end.motion = [0.2, 0.0, 0.2];
@@ -372,6 +389,7 @@ mod tests {
     fn splash_plays_once_on_entering_water() {
         let mut walker = Walker::default();
         let mut out = Vec::new();
+        walker.tick(&start_at(0.0), &end_at(0.0, 0), &mut roll(), &mut out);
         let mut end = end_at(0.0, 0);
         end.on_ground = false;
         end.in_water = true;
