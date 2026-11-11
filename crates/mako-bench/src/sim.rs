@@ -44,9 +44,11 @@ fn picks(world: &World, radius: i32) -> f64 {
         .map(|i| {
             let a = i as f64 * 2.399;
             let r = 2.0 + (i % 10) as f64 * 1.5;
+            let (x, y, z) = (cx + r * a.cos(), eye[1] - 1.62, cz + r * a.sin());
             Target {
                 id: i as i32,
-                bb: entity_box(cx + r * a.cos(), eye[1] - 1.62, cz + r * a.sin(), 0.6, 1.8),
+                origin: [x, y, z],
+                bb: entity_box(x, y, z, 0.6, 1.8),
                 border: 0.1,
                 player: i % 2 == 0,
             }

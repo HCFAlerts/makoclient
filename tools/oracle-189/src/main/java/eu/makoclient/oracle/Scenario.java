@@ -1,5 +1,6 @@
 package eu.makoclient.oracle;
 
+import com.google.gson.annotations.SerializedName;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -8,6 +9,13 @@ final class Scenario {
 	Start start;
 	int settle = 20;
 	boolean creative;
+	int selected;
+	int food = 20;
+	int[][] probe = new int[0][];
+	List<Stack> hotbar = new ArrayList<>();
+	List<Stack> armor = new ArrayList<>();
+	List<Effect> effects = new ArrayList<>();
+	List<Event> events = new ArrayList<>();
 	List<Box> blocks = new ArrayList<>();
 	List<Step> steps = new ArrayList<>();
 	List<Target> entities = new ArrayList<>();
@@ -18,6 +26,30 @@ final class Scenario {
 		double z;
 		float yaw;
 		float pitch;
+	}
+
+	static final class Stack {
+		int slot;
+		int item;
+		int count = 1;
+		int damage;
+		int[][] ench = new int[0][];
+		String name;
+	}
+
+	static final class Effect {
+		int id;
+		int amplifier;
+		int duration = 1000000;
+	}
+
+	static final class Event {
+		int tick;
+		Stack replace;
+		@SerializedName("held_slot")
+		Integer heldSlot;
+		@SerializedName("client_effect")
+		Effect clientEffect;
 	}
 
 	static final class Box {
@@ -42,6 +74,7 @@ final class Scenario {
 		Float yaw;
 		Float pitch;
 		double[] velocity;
+		Integer slot;
 	}
 
 	void validate(String file) {
@@ -53,6 +86,30 @@ final class Scenario {
 				throw new IllegalStateException(file + ": block boxes need from and to [x, y, z]");
 			}
 		}
+		if (selected < 0 || selected > 8) {
+			throw new IllegalStateException(file + ": selected needs 0..8");
+		}
+		for (Stack stack : hotbar) {
+			if (stack.slot < 0 || stack.slot > 8) {
+				throw new IllegalStateException(file + ": hotbar slot needs 0..8");
+			}
+		}
+		for (Stack stack : armor) {
+			if (stack.slot < 0 || stack.slot > 3) {
+				throw new IllegalStateException(file + ": armor slot needs 0..3");
+			}
+		}
+		for (Event event : events) {
+			if (event.tick < 0 || event.tick >= totalTicks()) {
+				throw new IllegalStateException(file + ": event tick is outside the scenario");
+			}
+			if (event.replace != null && (event.replace.slot < 0 || event.replace.slot > 8)) {
+				throw new IllegalStateException(file + ": event slot needs 0..8");
+			}
+			if (event.heldSlot != null && (event.heldSlot < 0 || event.heldSlot > 8)) {
+				throw new IllegalStateException(file + ": event held slot needs 0..8");
+			}
+		}
 		for (Target target : entities) {
 			boolean known = "player".equals(target.type) || "pig".equals(target.type)
 					|| "mob".equals(target.type) || ("object".equals(target.type) && target.name != null);
@@ -61,8 +118,11 @@ final class Scenario {
 			}
 		}
 		for (Step step : steps) {
-			if (step.ticks <= 0 || !step.keys.matches("[WASDJNRLC]*")) {
-				throw new IllegalStateException(file + ": steps need ticks > 0 and keys from WASDJNRLC");
+			if (step.ticks <= 0 || !step.keys.matches("[WASDJNRLCUV]*")) {
+				throw new IllegalStateException(file + ": steps need ticks > 0 and keys from WASDJNRLCUV");
+			}
+			if (step.slot != null && (step.slot < 0 || step.slot > 8)) {
+				throw new IllegalStateException(file + ": step slot needs 0..8");
 			}
 			if (step.velocity != null && step.velocity.length != 3) {
 				throw new IllegalStateException(file + ": velocity needs [x, y, z]");
@@ -75,7 +135,16 @@ final class Scenario {
 			return true;
 		}
 		for (Step step : steps) {
-			if (step.keys.indexOf('L') >= 0 || step.keys.indexOf('C') >= 0) {
+			if (step.keys.matches(".*[LCUV].*")) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	boolean usesItems() {
+		for (Step step : steps) {
+			if (step.keys.matches(".*[UV].*")) {
 				return true;
 			}
 		}

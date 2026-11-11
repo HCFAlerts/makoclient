@@ -1,0 +1,1 @@
+{"name": "dig_wood_shovel_planks", "start": {"x": 0.5, "y": 4.0, "z": 0.5, "yaw": 0.0, "pitch": 40.0}, "hotbar": [{"slot": 0, "item": 269, "count": 1}], "blocks": [{"from": [-6, 3, -6], "to": [6, 3, 12], "id": 1, "meta": 0}, {"from": [0, 4, 2], "to": [0, 4, 2], "id": 5, "meta": 0}], "steps": [{"ticks": 3, "keys": ""}, {"ticks": 85, "keys": "L"}, {"ticks": 3, "keys": ""}]}

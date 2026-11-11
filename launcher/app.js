@@ -3,6 +3,7 @@ import { decorate, icon } from "./icons.js";
 const $ = (selector) => document.querySelector(selector);
 const invoke = window.__TAURI__?.core?.invoke;
 const preview = !invoke;
+const appWindow = window.__TAURI__?.window?.getCurrentWindow?.();
 let state;
 let pending = false;
 let editingIndex = null;
@@ -11,15 +12,30 @@ let toastTimer;
 let logAvailable = false;
 let stateVersion = 0;
 let pollFailed = false;
+let manualCheck = false;
 
 const defaults = {
   player_name: "MakoDev",
   vsync: true,
   checker: false,
+  auto_update: true,
   servers: [{ name: "Local test server", address: "localhost:25570" }],
 };
 
 decorate();
+
+function fitScene() {
+  const ratio = window.devicePixelRatio || 1;
+  const cover = Math.max(innerWidth / 480, innerHeight / 270) * ratio;
+  const pixel = Math.ceil(cover - 0.001) / ratio;
+  document.documentElement.style.setProperty(
+    "--art-size",
+    `${480 * pixel}px ${270 * pixel}px`,
+  );
+}
+
+fitScene();
+window.addEventListener("resize", fitScene);
 
 function notify(message) {
   $("#toast-text").textContent = message;
@@ -47,8 +63,9 @@ function page(name) {
     if (active) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   });
+  document.body.dataset.page = name;
   if (name === "settings") fillSettings();
-  window.scrollTo(0, 0);
+  $("main").scrollTo(0, 0);
 }
 
 function fillSettings() {
@@ -56,6 +73,7 @@ function fillSettings() {
   $("#player-name").value = state.preferences.player_name;
   $("#vsync").checked = state.preferences.vsync;
   $("#checker").checked = state.preferences.checker;
+  $("#auto-update").checked = state.preferences.auto_update;
   $("#settings-feedback").textContent = "";
   $("#settings-feedback").classList.remove("error");
 }
@@ -71,6 +89,11 @@ function updateSession() {
     : pending
       ? "Starting…"
       : "Launch";
+  $("#launch").dataset.state = session.running
+    ? "running"
+    : pending
+      ? "starting"
+      : "idle";
   $("#stop").hidden = !session.running;
   $("#stop").disabled = pending;
   if (session.running || session.failed || session.exit_code !== null)
@@ -80,18 +103,127 @@ function updateSession() {
     `status-dot ${session.failed ? "error" : session.running ? "running" : ""}`;
   let message = "";
   if (preview) message = "Browser preview";
-  else if (session.running) message = "Client running";
+  else if (session.running) message = "Game running";
   else if (session.failed)
-    message = `Client exited${session.exit_code !== null ? ` with code ${session.exit_code}` : " unexpectedly"}.`;
-  else if (!state.client_available) message = "Client executable not found";
-  else if (session.exit_code === 0) message = "Client exited.";
+    message =
+      session.exit_code !== null
+        ? `Game exited with code ${session.exit_code}`
+        : "Game stopped unexpectedly";
+  else if (!state.client_available) message = "Game executable not found";
+  else if (session.exit_code === 0) message = "Game closed";
   $("#launch-status").hidden = !message && !logAvailable;
+  renderUpdate();
   $("#session-status").textContent = message;
   document.querySelectorAll(".join-server").forEach((button) => {
     button.disabled =
       preview || pending || session.running || !state.client_available;
   });
 }
+
+function percent(update) {
+  return update.total
+    ? Math.min(100, Math.floor((update.downloaded / update.total) * 100))
+    : null;
+}
+
+function updateText(update) {
+  switch (update.phase) {
+    case "checking":
+      return "Checking for updates…";
+    case "up_to_date":
+      return "You have the latest version.";
+    case "available":
+      return `Version ${update.version} is available. Download it from the Mako Client website.`;
+    case "downloading": {
+      const done = percent(update);
+      return `Downloading version ${update.version}${done === null ? "…" : ` (${done}%)`}`;
+    }
+    case "ready":
+      return `Version ${update.version} is ready. Restart to update.`;
+    case "failed":
+      return update.message;
+    default:
+      return "";
+  }
+}
+
+function renderUpdate() {
+  const update = state?.update;
+  if (!update) return;
+  const version = update.current_version;
+  $("#about-version").textContent = version;
+  $("#footer-version").textContent = `Mako Client ${version}`;
+  $("#update-section").hidden = !update.enabled;
+  const pill = $("#update-pill");
+  if (!update.enabled) {
+    pill.hidden = true;
+    return;
+  }
+  $("#update-version").textContent = version;
+  const status = $("#update-status");
+  status.textContent = updateText(update);
+  status.classList.toggle("error", update.phase === "failed");
+  const busy = update.phase === "checking" || update.phase === "downloading";
+  $("#check-updates").disabled = busy || update.phase === "ready";
+  const ready = update.phase === "ready";
+  const running = state.session.running;
+  $("#restart-update").hidden = !ready;
+  $("#restart-update").disabled = pending || running;
+  $("#restart-update").title = running ? "Close the game first." : "";
+  let text = "";
+  if (ready) text = "Restart to update";
+  else if (update.phase === "downloading") {
+    const done = percent(update);
+    text = `Updating${done === null ? "…" : ` ${done}%`}`;
+  } else if (update.phase === "available")
+    text = `Version ${update.version} available`;
+  pill.hidden = !text;
+  pill.textContent = text;
+  pill.dataset.tone = ready ? "ready" : "";
+  pill.disabled = ready && running;
+  pill.title = ready && running ? "Close the game first." : "";
+  if (manualCheck && !["checking", "downloading"].includes(update.phase)) {
+    manualCheck = false;
+    if (update.phase === "up_to_date") notify("Mako Client is up to date.");
+    else if (update.phase === "ready")
+      notify(`Version ${update.version} is ready.`);
+    else if (update.phase === "failed") notify(update.message);
+  }
+}
+
+async function checkUpdates() {
+  if (preview) return;
+  manualCheck = true;
+  try {
+    state = await invoke("check_for_updates");
+    stateVersion += 1;
+    renderPreferences();
+  } catch (error) {
+    manualCheck = false;
+    notice(errorText(error), true);
+  }
+}
+
+async function installUpdate() {
+  if (preview || pending) return;
+  pending = true;
+  renderUpdate();
+  try {
+    await invoke("install_update");
+  } catch (error) {
+    notice(errorText(error), true);
+  } finally {
+    pending = false;
+    updateSession();
+  }
+}
+
+$("#check-updates").addEventListener("click", checkUpdates);
+$("#restart-update").addEventListener("click", installUpdate);
+$("#update-pill").addEventListener("click", () => {
+  if (state.update.phase === "ready") installUpdate();
+  else page("settings");
+});
 
 function renderPreferences() {
   const preferences = state.preferences;
@@ -106,11 +238,14 @@ function renderPreferences() {
     destination.value = selected;
   const list = $("#server-list");
   list.replaceChildren();
-  $("#empty-servers").hidden = preferences.servers.length > 0;
+  const count = preferences.servers.length;
+  $("#empty-servers").hidden = count > 0;
+  list.hidden = count === 0;
+  $("#server-count").textContent = `${count} of 32 servers saved`;
   preferences.servers.forEach((server, index) => {
     const card = document.createElement("article");
     card.className = "server-card";
-    card.innerHTML = `<div class="server-avatar">${icon("server")}</div><div class="server-details"><h2></h2><p></p></div><button class="icon-button edit-server">${icon("edit")}</button><button class="icon-button remove-server">${icon("trash")}</button><button class="primary join-server">${icon("play")}<span>Join</span></button>`;
+    card.innerHTML = `<div class="server-avatar">${icon("server")}</div><div class="server-details"><h2></h2><p></p></div><button class="icon-button edit-server">${icon("edit")}</button><button class="icon-button remove-server">${icon("trash")}</button><button class="link accent join-server">${icon("play")}<span>Join</span></button>`;
     card
       .querySelector(".join-server")
       .setAttribute("aria-label", `Join ${server.name}`);
@@ -145,7 +280,7 @@ function renderPreferences() {
   preferences.servers.slice(0, 3).forEach((server, index) => {
     const shortcut = document.createElement("div");
     shortcut.className = "quick-server";
-    shortcut.innerHTML = `<span>${icon("server")}</span><div class="quick-info"><strong></strong><small></small></div><button class="secondary quick-join join-server">Join ${icon("arrow")}</button>`;
+    shortcut.innerHTML = `<span>${icon("server")}</span><div class="quick-info"><strong></strong><small></small></div><button class="link accent quick-join join-server">Join <span data-icon="arrow">${icon("arrow")}</span></button>`;
     shortcut.querySelector("strong").textContent = server.name;
     shortcut.querySelector("small").textContent = server.address;
     const join = shortcut.querySelector("button");
@@ -222,12 +357,18 @@ $("#refresh-log").addEventListener("click", readLog);
 document.querySelectorAll("[data-page]").forEach((button) => {
   button.addEventListener("click", () => page(button.dataset.page));
 });
-document.querySelectorAll(".brand, .sidebar-brand").forEach((link) => {
-  link.addEventListener("click", (event) => {
-    event.preventDefault();
-    page("play");
-  });
+$(".brand").addEventListener("click", (event) => {
+  event.preventDefault();
+  page("play");
 });
+if (appWindow) {
+  $("#window-controls").hidden = false;
+  $("#window-minimize").addEventListener("click", () => appWindow.minimize());
+  $("#window-maximize").addEventListener("click", () =>
+    appWindow.toggleMaximize(),
+  );
+  $("#window-close").addEventListener("click", () => appWindow.close());
+}
 $("#launch").addEventListener("click", () => {
   const value = $("#destination").value;
   launch(
@@ -326,6 +467,7 @@ $("#settings-form").addEventListener("submit", async (event) => {
     player_name: $("#player-name").value.trim(),
     vsync: $("#vsync").checked,
     checker: $("#checker").checked,
+    auto_update: $("#auto-update").checked,
   };
   pending = true;
   $("#save-settings").disabled = true;
@@ -353,6 +495,7 @@ async function refresh() {
     if (pending || version !== stateVersion) return;
     state.session = fresh.session;
     state.client_available = fresh.client_available;
+    state.update = fresh.update;
     if (pollFailed) {
       pollFailed = false;
       notice(state.warning, Boolean(state.warning));
@@ -372,12 +515,18 @@ try {
         client_available: false,
         session: { running: false, exit_code: null, failed: false },
         warning: null,
+        update: {
+          enabled: false,
+          can_install: false,
+          current_version: "0.1.0",
+          phase: "idle",
+        },
       }
     : await invoke("get_state");
-  if (preview) notice("Browser preview");
-  else if (state.warning) notice(state.warning, true);
+  if (state.warning) notice(state.warning, true);
   renderPreferences();
   fillSettings();
+  renderUpdate();
   document.body.dataset.ready = "true";
   setInterval(() => {
     if (!document.hidden) refresh();

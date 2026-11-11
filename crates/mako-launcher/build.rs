@@ -9,10 +9,16 @@ const COMMANDS: &[&str] = &[
     "launch_client",
     "stop_client",
     "read_client_log",
+    "check_for_updates",
+    "install_update",
 ];
 const CHILD_MARKER: &str = "MAKO_LAUNCHER_BUILD_CHILD";
+const UPDATE_ENV: &[&str] = &["MAKO_UPDATE_ENDPOINT", "MAKO_UPDATE_PUBKEY"];
 
 fn main() -> Result<(), Box<dyn Error>> {
+    for name in UPDATE_ENV {
+        println!("cargo:rerun-if-env-changed={name}");
+    }
     if let Some(out_dir) = out_dir_needing_relative_path() {
         return build_with_relative_out_dir(&out_dir);
     }

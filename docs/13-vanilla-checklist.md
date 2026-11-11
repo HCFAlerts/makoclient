@@ -16,8 +16,9 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Knockback (ground, air), explosions | ✅ | oracle + server | |
 | Movement and sprint/sneak packets | ✅ | oracle | |
 | Potion effects: speed, slowness, jump boost | 🟡 | oracle | |
+| Potion effects on the local player (entity effect and remove packets; haste and mining fatigue used for digging) | 🟡 | oracle | |
 | Flowing water push, vines, beds, doors, trapdoors, glass panes, walls | ⬜ | oracle | |
-| Using an item while moving (eat, bow, block with sword) | ⬜ | oracle | |
+| Using an item while moving (eat, drink, bow, sword block): 0.2 input slowdown, sprint ends when use starts and restarts on release, jumping and strafing while blocking | ✅ | oracle | |
 | Sprint-hit slowdown and sprint reset (W-tap) | ✅ | oracle | |
 | Creative flying, spectator | 🟡 | oracle | |
 | Fall damage hand-off, landing on slime/hay | ⬜ | server | |
@@ -32,8 +33,13 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Click cooldown (10-tick miss delay, reset on release) | ✅ | oracle | |
 | Mobs and objects as targets: fixed-size kinds (see docs/04); gap: sizes that depend on entity metadata (baby zombies and animals, skeleton type, slime and magma cube size, guardian, armor stand, horse), item frames, paintings, leash knots, falling blocks, ender dragon parts | 🟡 | oracle | |
 | Pick gaps: 3-tick position smoothing of other players, outlines of stairs, doors, trapdoors, rails, ladders, vines, buttons, levers, signs, snow layers, double plants (cannot be placed by the oracle one half at a time), mushrooms, crops and the remaining outline-only blocks, creative reach, riding | ⬜ | oracle | |
-| Block digging on left click (bare hand, on the ground or airborne, in water or not, survival and creative; gaps: tools, enchantments, haste, mining fatigue, aqua affinity, adventure mode, blocks missing from the hardness table do not dig) | 🟡 | oracle | |
-| Block hitting (sword block), bow charge and release | ⬜ | oracle | |
+| Block digging on left click (bare hand or tool, on the ground or airborne, in water or not, survival and creative; tool class and tier speeds, harvest rule, Efficiency, Haste, Mining Fatigue, Aqua Affinity, tool change, tag change and server held slot change while digging; gaps: adventure mode, blocks missing from the hardness table do not dig) | 🟡 | oracle | |
+| Right click use of the held item in the air: use packet with the held stack bytes, release packet, 4-tick repeat delay, press and release rules, slot change and server stack replacement ending a use, entity interact packets before the use | ✅ | oracle | |
+| Sword block, eat (apple, golden apple, steak), drink (potion, milk), bow draw and release with arrow and durability, throw (snowball, egg, ender pearl, splash potion), fishing rod cast and reel, creative differences | ✅ | oracle | |
+| Block hitting: left click, swing and block digging do nothing while a use is active; a dig in progress blocks right click | ✅ | oracle | |
+| Block placement on a block face: packet with position, face and cursor bytes, placement check (replaceable cell, player and entity overlap) before the packet, client-side set and count, creative, last item; plain cube blocks only | 🟡 | oracle | |
+| Placement gaps: orientation-dependent blocks (stairs, slabs, logs, torches, ladders, doors, chests, pistons, furnaces, signs, beds), sneak rules, blocks with a right-click action, buckets and seeds, entity overlap for non-living entities, adventure mode, build height limit message | ⬜ | oracle | |
+| Item use gaps: blocks with a GUI or action (right click on chest, door, button), Unbreaking on bows, other items with a use (buckets, maps, books, boats, flint and steel), eating effects and sounds, interaction results of mobs (villagers, horses) | ⬜ | oracle | |
 | Hurt animation, red flash (other players done), damage tilt of the own camera | 🟡 | visual | |
 | Projectiles: arrows, snowballs, eggs, rods, pearls | ⬜ | server | |
 | Critical hits and particles | ⬜ | visual | |
@@ -76,9 +82,9 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 
 | Item | Status | Parity | Who |
 | --- | --- | --- | --- |
-| Slot and NBT decoding (window items, set slot) | ⬜ | server | |
-| Hotbar selection (scroll, 1–9), held item change packet | 🟡 | oracle | |
-| Item rendering in GUI (block items 3D, flat items, durability bar, count) | ⬜ | visual | |
+| Slot and NBT decoding (window items, set slot; player window 0 only, enchantments kept, other NBT skipped with size and depth limits) | 🟡 | server | |
+| Hotbar selection (scroll, 1–9), held item change packet (sent before the tick's clicks, echoed after a server change) | ✅ | oracle | |
+| Item rendering in GUI (block items 3D, flat items, durability bar, count; hotbar done, [screenshot](images/hotbar-items.png); gaps: enchantment glint, dyed leather, spawn egg and firework colours, chests, skulls and banners, pickup pop, animated compass and clock) | 🟡 | visual | |
 | Player inventory screen (E), crafting 2x2 | ⬜ | server | |
 | Containers: chest, furnace, crafting table, anvil, enchanting, brewing | ⬜ | server | |
 | Click modes: pick up, shift-click, drag, number keys, drop (Q) | ⬜ | oracle | |
@@ -149,7 +155,7 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Fullscreen, window resize, GUI scale | 🟡 | | |
 | Mouse: raw input, sensitivity like vanilla | 🟡 | oracle | |
 | FPS limit, vsync | 🟡 | | |
-| Screenshots | ⬜ | | |
+| Screenshots (offscreen `--screenshot` of the demo scene works; F2 in game not yet) | 🟡 | | |
 | Crash handler and log file | ⬜ | | |
 | Release build profile benchmarked against vanilla and Lunar | 🟡 | bench (vanilla 1.8.9 done, Lunar not yet) | |
 

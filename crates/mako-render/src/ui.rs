@@ -4,7 +4,7 @@ use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
 const ATLAS_SIZE: u32 = 1024;
-pub const GUI_SIZE: u32 = 512;
+pub const GUI_SIZE: u32 = mako_assets::GUI_ATLAS_SIZE;
 const GLYPH_PADDING: u32 = 1;
 const MAX_TEXT_PX: f32 = 256.0;
 const REGULAR_TTF: &[u8] = include_bytes!("../assets/fonts/Poppins-Regular.ttf");
@@ -174,6 +174,26 @@ impl Ui {
             self.vertices.push(UiVertex {
                 pos: [px, py],
                 uv: [u, v],
+                color: tint,
+                local: [0.0, 0.0],
+                half: [0.0, 0.0],
+                shape: [0.0, 2.0],
+            });
+        }
+        self.push_quad(base);
+    }
+
+    pub fn quad(&mut self, x: f32, y: f32, pos: &[[f32; 2]; 4], uv: &[[f32; 2]; 4], tint: Color) {
+        if tint[3] <= 0.0 {
+            return;
+        }
+        let s = self.scale;
+        let g = GUI_SIZE as f32;
+        let base = self.vertices.len() as u32;
+        for (p, t) in pos.iter().zip(uv) {
+            self.vertices.push(UiVertex {
+                pos: [(x + p[0]) * s, (y + p[1]) * s],
+                uv: [t[0] / g, t[1] / g],
                 color: tint,
                 local: [0.0, 0.0],
                 half: [0.0, 0.0],

@@ -4,8 +4,22 @@
     {
       "name": "web",
       "runtimeExecutable": "node",
-      "runtimeArgs": ["tools/serve.mjs", "web", "4321"],
+      "runtimeArgs": [
+        "tools/serve.mjs",
+        "web",
+        "4321"
+      ],
       "port": 4321
+    },
+    {
+      "name": "launcher",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "tools/serve.mjs",
+        "launcher",
+        "4322"
+      ],
+      "port": 4322
     }
   ]
 }

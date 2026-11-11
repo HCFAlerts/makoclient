@@ -2,10 +2,13 @@ use rustc_hash::FxHashMap;
 
 pub mod blocks;
 pub mod entities;
+pub mod inventory;
+pub mod item_data;
 pub mod players;
 pub mod sizes;
 
 pub use entities::{Entities, Entity, EntityKind, FixedPos};
+pub use inventory::{Effect, Effects, Enchantment, Inventory, ItemStack};
 pub use players::{
     PlayerInfo, PlayerList, PlayerListUpdate, ProfileProperty, SkinModel, SkinTextures,
 };
@@ -118,6 +121,8 @@ pub struct World {
     columns: FxHashMap<ColumnPos, Column>,
     pub entities: Entities,
     pub players: PlayerList,
+    pub inventory: Inventory,
+    pub effects: Effects,
 }
 
 impl World {

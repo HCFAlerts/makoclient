@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use glam::Vec3;
 use mako_assets::{BlockAtlas, MinecraftDir};
 use mako_physics::{
-    Aabb, ClickAction, ClickEnv, Clicker, Target as AttackTarget, entity_box, pick,
+    Aabb, ClickAction, ClickEnv, ClickInput, Clicker, Target as AttackTarget, entity_box, pick,
 };
 use mako_render::sections_affected_by;
 use mako_render::{
@@ -26,10 +26,11 @@ use winit::window::{CursorGrabMode, Window, WindowId};
 
 use crate::animation::Animator;
 use crate::chat::{self, Translations};
-use crate::demo::{SPAWN, demo_world};
+use crate::demo::{SPAWN, demo_world, section_positions};
 use crate::font::BitmapFont;
 use crate::hud::{Hud, HudInfo, MenuAction, Screen, gui_scale};
 use crate::input::Input;
+use crate::items::ItemIcons;
 use crate::menu::{Menu, MenuEvent, Page};
 use crate::net::{NetSession, PlayerUpdate, Target};
 use crate::sim::{Phase, Sim};
@@ -75,6 +76,9 @@ pub struct App {
     clicker: Clicker,
     clicks: u32,
     attack_held: bool,
+    use_clicks: u32,
+    use_held: bool,
+    blockers: Vec<Aabb>,
     click_actions: Vec<ClickAction>,
     pick_boxes: Vec<Aabb>,
     broken: Vec<SectionPos>,
@@ -83,6 +87,7 @@ pub struct App {
     frame_log: Option<crate::framelog::FrameLog>,
     hud: Hud,
     font: BitmapFont,
+    item_icons: Arc<ItemIcons>,
     menu: Menu,
     in_game: bool,
     connecting: Option<Receiver<Result<NetSession>>>,
@@ -94,7 +99,6 @@ pub struct App {
     health: Option<f32>,
     experience: Option<(f32, i32)>,
     gamemode: u8,
-    slot: u8,
     fps: u32,
     last_frame: Instant,
     fps_since: Instant,
@@ -122,11 +126,21 @@ fn load_translations() -> Translations {
     }
 }
 
-fn load_gui_atlas() -> Option<Vec<u8>> {
-    let load =
-        || -> Result<Vec<u8>> { Ok(MinecraftDir::locate()?.version("1.8.9")?.gui_atlas()?.rgba) };
+pub fn load_gui_atlas() -> Option<(Vec<u8>, ItemIcons)> {
+    let load = || -> Result<(Vec<u8>, ItemIcons)> {
+        let mut jar = MinecraftDir::locate()?.version("1.8.9")?;
+        let atlas = jar.gui_atlas()?;
+        let models = jar.item_models(&atlas.icons);
+        log::info!(
+            "loaded {} item icons and {} item models",
+            atlas.icons.len(),
+            models.len()
+        );
+        let icons = ItemIcons::new(models, &atlas);
+        Ok((atlas.image.rgba, icons))
+    };
     match load() {
-        Ok(rgba) => Some(rgba),
+        Ok(loaded) => Some(loaded),
         Err(error) => {
             log::warn!("cannot load 1.8.9 GUI textures, HUD sprites are hidden: {error}");
             None
@@ -145,7 +159,7 @@ fn load_skins(renderer: &Renderer) -> bool {
     }
 }
 
-fn load_atlas(checker: bool) -> BlockAtlas {
+pub fn load_atlas(checker: bool) -> BlockAtlas {
     if checker {
         return checker_atlas();
     }
@@ -178,6 +192,9 @@ impl App {
             clicker: Clicker::default(),
             clicks: 0,
             attack_held: false,
+            use_clicks: 0,
+            use_held: false,
+            blockers: Vec::new(),
             click_actions: Vec::new(),
             pick_boxes: Vec::new(),
             broken: Vec::new(),
@@ -186,6 +203,7 @@ impl App {
             frame_log: crate::framelog::FrameLog::from_env(),
             hud: Hud::new(BitmapFont::from_atlas(&[])),
             font: BitmapFont::from_atlas(&[]),
+            item_icons: Arc::default(),
             menu: Menu::new(&options.name),
             in_game: false,
             connecting: None,
@@ -197,7 +215,6 @@ impl App {
             health: None,
             experience: None,
             gamemode: 0,
-            slot: 0,
             fps: 0,
             last_frame: now,
             fps_since: now,
@@ -257,10 +274,11 @@ impl App {
             info.driver,
             info.driver_info
         );
-        if let Some(gui) = load_gui_atlas() {
+        if let Some((gui, icons)) = load_gui_atlas() {
             renderer.set_gui_atlas(&gui);
             self.font = BitmapFont::from_atlas(&gui);
-            self.hud = Hud::new(self.font.clone());
+            self.item_icons = Arc::new(icons);
+            self.hud = self.new_hud();
         }
         self.skins_loaded = load_skins(&renderer);
         if let Some(target) = self.options.connect.clone() {
@@ -307,13 +325,18 @@ impl App {
         }
     }
 
+    fn new_hud(&self) -> Hud {
+        let mut hud = Hud::new(self.font.clone());
+        hud.items = self.item_icons.clone();
+        hud
+    }
+
     fn enter_game(&mut self) {
         self.in_game = true;
-        self.hud = Hud::new(self.font.clone());
+        self.hud = self.new_hud();
         self.health = None;
         self.experience = None;
         self.gamemode = 0;
-        self.slot = 0;
         self.open_screen(Screen::Playing);
     }
 
@@ -324,23 +347,7 @@ impl App {
         self.sim.spawn(SPAWN.0, SPAWN.1, SPAWN.2, SPAWN.3, SPAWN.4);
         self.sim.sync_camera(&mut self.camera);
         if let Some(gfx) = &mut self.gfx {
-            let positions: Vec<SectionPos> = self
-                .world
-                .columns()
-                .flat_map(|(pos, column)| {
-                    column
-                        .sections
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, section)| section.is_some())
-                        .map(|(y, _)| SectionPos {
-                            x: pos.x,
-                            y: y as i32,
-                            z: pos.z,
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .collect();
+            let positions = section_positions(&self.world);
             for (pos, mesh) in mesh_sections(&self.world, &positions) {
                 gfx.renderer.world_mut().update_section(pos, mesh);
             }
@@ -353,6 +360,7 @@ impl App {
         self.world = World::new();
         self.mesh_queue.clear();
         self.sim = Sim::new();
+        self.clicker = Clicker::default();
         self.free_fly = false;
         self.entity_view.clear();
         self.animator.clear();
@@ -397,15 +405,15 @@ impl App {
         if changes.respawned {
             self.sim.deactivate();
         }
+        if changes.finished_use {
+            self.clicker.finish_use();
+        }
         if let Some(gamemode) = changes.gamemode {
             self.gamemode = gamemode & 7;
             self.sim.set_gamemode(gamemode);
         }
         if let Some(experience) = changes.experience {
             self.experience = Some(experience);
-        }
-        if let Some(slot) = changes.held_slot {
-            self.slot = slot;
         }
         if let Some(food) = changes.food {
             self.sim.player.food_level = food;
@@ -453,6 +461,9 @@ impl App {
         let net = &mut self.net;
         let clicker = &mut self.clicker;
         let clicks = &mut self.clicks;
+        let use_clicks = &mut self.use_clicks;
+        let blockers = &mut self.blockers;
+        let use_held = self.use_held;
         let actions = &mut self.click_actions;
         let pick_boxes = &mut self.pick_boxes;
         let broken = &mut self.broken;
@@ -461,8 +472,14 @@ impl App {
         let spectator = self.gamemode == 3;
         self.sim
             .advance(&mut self.world, dt, &input, |phase| match phase {
-                Phase::Before(player, world) => {
+                Phase::Before(player, world, tick_input) => {
                     let pending = std::mem::take(clicks);
+                    let pending_use = std::mem::take(use_clicks);
+                    if let Some(slot) = clicker.sync_slot(world.inventory.selected())
+                        && let Some(net) = net
+                    {
+                        net.send_held_slot(slot)?;
+                    }
                     if spectator {
                         return Ok(());
                     }
@@ -475,15 +492,27 @@ impl App {
                         attack_targets(&world.entities),
                         pick_boxes,
                     );
+                    blockers.clear();
+                    blockers.extend(attack_targets(&world.entities).map(|target| target.bb));
                     let env = ClickEnv {
                         creative,
                         on_ground: player.on_ground,
                         eye: player.eye_position(),
+                        food: player.food_level,
+                        player_box: player.bb,
+                        blockers,
                     };
                     actions.clear();
-                    clicker.tick(world, &picked, pending, held, &env, actions);
-                    for action in actions.iter() {
-                        match *action {
+                    let click_input = ClickInput {
+                        clicks: pending,
+                        held,
+                        use_clicks: pending_use,
+                        use_held,
+                    };
+                    clicker.tick(world, &picked, click_input, &env, actions);
+                    tick_input.using_item = clicker.is_using();
+                    for action in actions.drain(..) {
+                        match action {
                             ClickAction::Swing => {
                                 if let Some(net) = net {
                                     net.send_swing()?;
@@ -504,8 +533,38 @@ impl App {
                                     net.send_dig(status, block, face)?;
                                 }
                             }
-                            ClickAction::Break { block: [x, y, z] } => {
+                            ClickAction::Changed { block: [x, y, z] } => {
                                 sections_affected_by(x, y, z, broken);
+                            }
+                            ClickAction::InteractAt { id, hit } => {
+                                if let Some(net) = net {
+                                    net.send_interact(id, Some(hit))?;
+                                }
+                            }
+                            ClickAction::Interact { id } => {
+                                if let Some(net) = net {
+                                    net.send_interact(id, None)?;
+                                }
+                            }
+                            ClickAction::UseOnBlock {
+                                block,
+                                face,
+                                cursor,
+                                stack,
+                            } => {
+                                if let Some(net) = net {
+                                    net.send_use_on_block(block, face, cursor, stack)?;
+                                }
+                            }
+                            ClickAction::UseItem { stack } => {
+                                if let Some(net) = net {
+                                    net.send_use_item(stack)?;
+                                }
+                            }
+                            ClickAction::ReleaseUse => {
+                                if let Some(net) = net {
+                                    net.send_release_use()?;
+                                }
                             }
                         }
                     }
@@ -649,16 +708,7 @@ impl App {
     }
 
     fn select_slot(&mut self, slot: u8) {
-        let slot = slot.min(8);
-        if slot == self.slot {
-            return;
-        }
-        self.slot = slot;
-        if let Some(net) = &mut self.net
-            && let Err(error) = net.send_held_slot(slot)
-        {
-            log::warn!("{error:#}");
-        }
+        self.world.inventory.select(slot);
     }
 
     fn hud_info(&self) -> HudInfo {
@@ -674,7 +724,6 @@ impl App {
             health: self.net.as_ref().and(self.health),
             experience: self.net.as_ref().and(self.experience),
             survival: self.net.is_some() && (self.gamemode == 0 || self.gamemode == 2),
-            slot: self.slot,
             food: self.net.as_ref().map(|_| player.food_level),
             server: self.net.as_ref().and(self.server.clone()),
             flying: player.abilities.flying,
@@ -703,6 +752,8 @@ impl App {
             self.grabbed = false;
             self.clicks = 0;
             self.attack_held = false;
+            self.use_clicks = 0;
+            self.use_held = false;
             self.input.clear();
         }
     }
@@ -768,7 +819,7 @@ impl App {
         let draw_hud = true;
         if self.in_game {
             if draw_hud {
-                self.hud.draw(ui, &info, now);
+                self.hud.draw(ui, &info, &self.world.inventory, now);
             }
         } else {
             self.menu.draw(ui, &self.font, now);
@@ -884,6 +935,19 @@ impl ApplicationHandler for App {
                 button: MouseButton::Left,
                 ..
             } => self.attack_held = false,
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } if self.in_game && self.grabbed && self.hud.screen == Screen::Playing => {
+                self.use_clicks += 1;
+                self.use_held = true;
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Right,
+                ..
+            } => self.use_held = false,
             WindowEvent::KeyboardInput { event, .. } if !self.in_game => {
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return;
@@ -965,7 +1029,8 @@ impl ApplicationHandler for App {
                 };
                 if lines.abs() >= 0.5 {
                     let step: i32 = if lines > 0.0 { -1 } else { 1 };
-                    let slot = (i32::from(self.slot) + step).rem_euclid(9) as u8;
+                    let slot =
+                        (i32::from(self.world.inventory.selected()) + step).rem_euclid(9) as u8;
                     self.select_slot(slot);
                 }
             }
@@ -1016,6 +1081,7 @@ fn attack_targets(entities: &Entities) -> impl Iterator<Item = AttackTarget> + '
         let (x, y, z) = entity.pos.to_blocks();
         Some(AttackTarget {
             id: *id,
+            origin: [x, y, z],
             bb: entity_box(x, y, z, width, height),
             border,
             player,
