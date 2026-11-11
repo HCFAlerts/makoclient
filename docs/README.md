@@ -18,6 +18,7 @@ Status: 2026-11-09. Planning. No game code yet.
 | [10-organization.md](10-organization.md) | How we work, roles, tools, code quality |
 | [11-ui-design.md](11-ui-design.md) | UI style (Feather-like, Mako blue), screens |
 | [12-tooling.md](12-tooling.md) | Modern Rust tools, faster builds, release optimization |
+| [14-peakstone.md](14-peakstone.md) | Peakstone mod marketplace and the Mako ecosystem |
 | [decisions.md](decisions.md) | Every decision, with date |
 | [risks-and-questions.md](risks-and-questions.md) | Risks and open questions |
 

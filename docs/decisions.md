@@ -64,3 +64,4 @@ Add every new decision here, with the date.
 | Backend hosted in the EU (Hetzner) | [03-architecture.md](03-architecture.md#backend) |
 | Azalea as reference for the 26.x adapter | [03-architecture.md](03-architecture.md#existing-open-source-libraries) |
 | Website on makoclient.com served by the Cloudflare Worker `mako-site` (static files from `web/`, `tools/site-worker/wrangler.jsonc`), no trackers | [README.md](README.md) |
+| Peakstone (peakstone.app) is the marketplace for Rust-based WASM mods, with one-click install in the launcher; ecosystem of marketplace, client and server software | [14-peakstone.md](14-peakstone.md) |
