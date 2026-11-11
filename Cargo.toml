@@ -11,11 +11,14 @@ publish = false
 
 [workspace.dependencies]
 mako-assets = { path = "crates/mako-assets" }
+mako-audio = { path = "crates/mako-audio" }
 mako-physics = { path = "crates/mako-physics" }
 mako-protocol = { path = "crates/mako-protocol" }
 mako-render = { path = "crates/mako-render" }
 mako-world = { path = "crates/mako-world" }
 anyhow = "1"
+cpal = "0.18"
+crossbeam-queue = "0.3"
 base64 = "0.22"
 bytemuck = { version = "1.24", features = ["derive"] }
 divan = "0.1"
@@ -24,6 +27,7 @@ flate2 = "1"
 fontdue = "0.9.5"
 glam = { version = "0.30", features = ["bytemuck"] }
 log = "0.4"
+lewton = "0.10"
 mimalloc = { version = "0.1", default-features = false }
 png = "0.18"
 pollster = "0.4"
