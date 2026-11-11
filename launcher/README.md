@@ -21,7 +21,7 @@ sudo dnf install gtk3-devel webkit2gtk4.1-devel
 
 Ubuntu CI uses `libgtk-3-dev libwebkit2gtk-4.1-dev`. Windows requires the MSVC build tools and WebView2 runtime, and macOS uses the system WebKit runtime. Run Cargo from PowerShell on Windows.
 
-For a browser-only visual preview: `node tools/serve.mjs launcher 4322`. Launch controls are disabled and preview preferences are temporary.
+For a browser-only visual preview: `node tools/serve.mjs launcher 4322`. Launch controls are disabled, the status line says "Browser preview" and preview preferences are temporary.
 
 ## This build
 
@@ -53,7 +53,7 @@ python tools/test-launcher.py --backend wayland --screenshots .local/launcher-qa
 
 The test uses temporary application data and a local protocol-47 fixture server. It drives the real webview, checks settings/server persistence across restart, observes the client join and send movement packets, verifies the in-game disconnect/log flow and unexpected process exits, rejects duplicate launches, and starts/stops the main menu. It never modifies your launcher settings or contacts a public server. Screenshots are saved in `.local/`.
 
-The Play banner and the changelog card use our existing procedural scene: `brand/render.html?w=1920&h=480&px=3&hz=0.6&mx=0.8&my=0.27&fx=0.65`, captured from the canvas with no logo. The banner shows it unscaled so the pixels stay crisp. Icons are original inline SVG geometry. The visual references are documented in `docs/feather-ui-reference.md`.
+The window background and the changelog art are `assets/ocean.png`: our own 3840x2160 pixel-art night ocean, drawn at 480x270 by `tools/render-launcher-art.mjs` and scaled up 8x. Regenerate it with `node tools/render-launcher-art.mjs` (optional arguments: output path and scale). `app.js` sizes it to a whole number of device pixels per art pixel that covers the window, so it stays crisp at any size; keep that 480x270 grid in sync if the art size changes. Icons are original inline SVG geometry. The design rules are in `docs/11-ui-design.md`; the visual references in `docs/feather-ui-reference.md`.
 
 The window has no system title bar. The top bar is the drag region (double-click toggles maximize) and carries our own minimize, maximize and close buttons; `capabilities/main.json` allows only these window actions next to the launcher commands. The window stays resizable from its edges.
 

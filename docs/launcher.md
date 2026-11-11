@@ -14,7 +14,7 @@ Ship a polished first Tauri desktop launcher on the launcher branch, with real c
 
 ## Implemented
 
-- Native Tauri launcher with Play, Servers and Settings screens, original wide ocean artwork, local Poppins fonts and original SVG icons.
+- Native Tauri launcher with Play, Servers and Settings screens over our own full-window 4K pixel-art ocean, local Poppins fonts and original SVG icons.
 - Direct main-menu/offline-server launches with validated arguments and a sibling executable; no shell or downloads.
 - Saved profiles, server add/edit/remove, vertical sync and checker textures.
 - Process monitoring, duplicate-launch prevention within the launcher, stop/restart, exit reporting and a bounded client log viewer.
@@ -167,3 +167,22 @@ Publish the last good build again under a new, higher version number (for exampl
 
 - Domain and hosting for update files. Suggestion: Cloudflare R2 with a custom domain (fits the free tier), for example `updates.<domain>/latest.json`.
 - Create the real signing key (above) and where to store it.
+
+## Full-bleed redesign: 2026-11-11
+
+The founder tested the top-bar build on Windows and found the design "really bad": everything sat in boxed or pill-shaped containers, the art was a small banner, a "Client exited." strip covered it, and a maximized window kept a narrow centred column with wide empty margins. This pass changes only the look; every function stays.
+
+- **Art.** `launcher/assets/ocean.png` is a new 3840x2160 picture of our night ocean: stars, a dithered moon, islands with moonlit edges, the moon path and a shark fin cutting through it. `tools/render-launcher-art.mjs` draws it at 480x270 and scales it up 8x into an indexed PNG (26 KB) with Node's built-in `zlib` only. The output is the same on every run; regenerate it with `node tools/render-launcher-art.mjs`.
+- **Full bleed.** The art fills the whole window behind the UI. `app.js` picks the smallest whole number of device pixels per art pixel that still covers the window, so the pixels stay square and the dithering stays even at every size and scale factor (3 px at 1180x780, 4 px at 1920x1080, 6 px at 2560x1440, 8 px at 3840x2160). Soft gradients darken only the top bar, the area behind the title and the bottom dock. Servers and Settings dim the scene further.
+- **No boxes.** Tabs, the player name, the window buttons and the destination picker are plain text and icons. The active tab has a glowing underline. Lists are open rows split by hairlines. Inputs are underlined fields and switches are square. "Launch" is the one solid shape: a Mako-blue block with stepped pixel corners and a darker bottom edge.
+- **Game state.** The strip is gone. A quiet line under Launch shows the state with a small coloured square and the same actions: "Game closed · Client log", "Game running · Stop · Client log", "Game exited with code 1 · Client log", "Game executable not found".
+- **Space.** Sizes follow the window through `clamp()`; there is no fixed column. Play puts the version, Launch and the destination at the top left, the saved servers and "What's new" in a dock at the bottom, and keeps the moon and its reflection free on the right.
+- **Dialogs** have no card: the content sits on a dark, blurred backdrop with underlined fields and text actions. The server dialog focuses its name field.
+- The top bar keeps its order (brand, three tabs, update notice, player name, window buttons), so the update test still reaches "Restart to update" with five Tab presses. A future "Sign in with Microsoft" control goes between the update notice and the player name.
+- The screenshot at the top of this page shows this version at the default 1180x780.
+
+Validation:
+
+- Real launcher, release build with the GNU toolchain on Windows 11: renders at 1180x780, at 1730x687 and maximized at 2560x1392. Minimize, maximize, restore and close work (clicks posted to the webview, window state read back).
+- Browser preview with a stand-in for the Tauri commands: screenshots at 860x640, 1180x780, 1746x696, 1920x1032, 2000x1125, 2560x1392 and 3840x2160; the running, closed, exit-code, missing-executable and warning states, a toast, the update states in the top bar and in Settings, and all four dialogs. Add, edit and remove a server (a name with HTML renders as text), save settings and reject an invalid name, launch and stop, client log, changelog and the keyboard order all work. No horizontal scroll, no console errors, no external requests. The plain preview (`node tools/serve.mjs launcher 4322`) still shows "Browser preview".
+- Not run here: `tools/test-launcher.py` and `tools/test-launcher-updates.py` (Linux only); the selectors they use are unchanged. Not checked: dragging the window by hand, and the look in WebKitGTK on Linux.
