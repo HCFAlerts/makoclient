@@ -220,7 +220,7 @@ impl Layout {
 
     pub fn enchanting() -> Self {
         let mut slots = vec![
-            spec(25, 47, Store::Container(0), Rule::Any),
+            spec(15, 47, Store::Container(0), Rule::Any),
             spec(35, 47, Store::Container(1), Rule::Lapis),
         ];
         push_player_slots(&mut slots, 84, 142);

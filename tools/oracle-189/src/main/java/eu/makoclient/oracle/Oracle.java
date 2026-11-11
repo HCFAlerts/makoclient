@@ -39,6 +39,7 @@ import net.minecraft.entity.passive.PigEntity;
 import net.minecraft.entity.player.ClientPlayerEntity;
 import net.minecraft.entity.player.OtherClientPlayerEntity;
 import net.minecraft.entity.player.ServerPlayerEntity;
+import net.minecraft.inventory.Inventory;
 import net.minecraft.inventory.SimpleInventory;
 import net.minecraft.inventory.slot.Slot;
 import net.minecraft.item.Item;
@@ -603,10 +604,18 @@ public final class Oracle {
 			factory = new CraftingTableBlock.ClientDummyScreenHandlerProvider(world, CONTAINER_AT);
 		} else if ("anvil".equals(window.kind)) {
 			factory = new AnvilBlock.AnvilNameableHandler(world, CONTAINER_AT);
-		} else {
+		} else if ("enchanting".equals(window.kind)) {
 			factory = (NamedScreenHandlerFactory) world.getBlockEntity(CONTAINER_AT);
+		} else {
+			player.openInventory((Inventory) world.getBlockEntity(CONTAINER_AT));
+			fillOpenWindow(player, window);
+			return;
 		}
 		player.openHandledScreen(factory);
+		fillOpenWindow(player, window);
+	}
+
+	private static void fillOpenWindow(ServerPlayerEntity player, Scenario.Window window) {
 		ScreenHandler handler = player.openScreenHandler;
 		for (Scenario.Stack spec : window.items) {
 			handler.getSlot(spec.slot).setStack(stack(spec));

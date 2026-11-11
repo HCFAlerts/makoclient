@@ -213,6 +213,26 @@ pub fn flat_texture(stack: &ItemStack) -> Option<&'static str> {
     })
 }
 
+pub fn flat_texture_names() -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = ITEMS.iter().map(|d| d.texture).collect();
+    names.extend(DYE_TEXTURES);
+    names.extend(FISH_RAW.iter().map(|f| f.1));
+    names.extend(FISH_COOKED.iter().map(|f| f.1));
+    names.extend([
+        "charcoal",
+        "potion_bottle_splash",
+        "leather_helmet_overlay",
+        "leather_chestplate_overlay",
+        "leather_leggings_overlay",
+        "leather_boots_overlay",
+        "potion_overlay",
+        "spawn_egg_overlay",
+    ]);
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
 pub fn overlay_texture(stack: &ItemStack) -> Option<&'static str> {
     match stack.item {
         298 => Some("leather_helmet_overlay"),

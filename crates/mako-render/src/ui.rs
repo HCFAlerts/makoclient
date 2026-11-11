@@ -183,6 +183,37 @@ impl Ui {
         self.push_quad(base);
     }
 
+    pub fn sprite_quad(&mut self, corners: [[f32; 2]; 4], src: [f32; 4], tint: Color) {
+        if tint[3] <= 0.0 {
+            return;
+        }
+        let s = self.scale;
+        let g = GUI_SIZE as f32;
+        let (u0, v0, u1, v1) = (
+            src[0] / g,
+            src[1] / g,
+            (src[0] + src[2]) / g,
+            (src[1] + src[3]) / g,
+        );
+        let base = self.vertices.len() as u32;
+        for (point, u, v) in [
+            (corners[0], u0, v0),
+            (corners[1], u1, v0),
+            (corners[2], u1, v1),
+            (corners[3], u0, v1),
+        ] {
+            self.vertices.push(UiVertex {
+                pos: [point[0] * s, point[1] * s],
+                uv: [u, v],
+                color: tint,
+                local: [0.0, 0.0],
+                half: [0.0, 0.0],
+                shape: [0.0, 2.0],
+            });
+        }
+        self.push_quad(base);
+    }
+
     pub fn line_height(&self, size: f32) -> f32 {
         size * 1.5
     }

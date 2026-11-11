@@ -425,6 +425,7 @@ impl Session {
             return out;
         } else if self.gui.ignore_release {
             self.gui.ignore_release = false;
+            return out;
         } else if self.gui.drag_splitting && !self.gui.drag_slots.is_empty() {
             let limit = self.gui.drag_limit;
             let slots = std::mem::take(&mut self.gui.drag_slots);
