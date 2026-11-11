@@ -9,7 +9,7 @@ use std::io::{BufReader, Cursor, Read};
 use std::path::{Path, PathBuf};
 
 pub use atlas::{MAX_ATLAS_SIZE, pack_atlas};
-pub use items::{ItemSheet, ItemTexture};
+pub use items::{GuiQuad, ICON, ItemModel, ItemModels, Layer};
 
 pub const MAX_IMAGE_SIZE: u32 = 4096;
 const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
@@ -32,6 +32,8 @@ pub enum Error {
     Zip(#[from] zip::result::ZipError),
     #[error("png: {0}")]
     Png(#[from] png::DecodingError),
+    #[error("png encoding: {0}")]
+    PngEncode(#[from] png::EncodingError),
     #[error("unsupported image: {0}")]
     UnsupportedImage(String),
 }
@@ -172,6 +174,17 @@ impl VersionJar {
 }
 
 pub const GUI_ATLAS_SIZE: u32 = 1024;
+pub const GUI_ICONS_TOP: u32 = 768;
+const GRASS_COLORMAP: &str = "assets/minecraft/textures/colormap/grass.png";
+const FOLIAGE_COLORMAP: &str = "assets/minecraft/textures/colormap/foliage.png";
+
+#[derive(Debug, Clone)]
+pub struct GuiAtlas {
+    pub image: Image,
+    pub icons: HashMap<String, [f32; 2]>,
+    pub grass: u32,
+    pub foliage: u32,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GuiSheet {
@@ -205,6 +218,12 @@ pub const GUI_BACKGROUND: GuiSheet = GuiSheet {
     y: 256,
     size: 16,
 };
+pub const GUI_INVENTORY: GuiSheet = GuiSheet {
+    path: "assets/minecraft/textures/gui/container/inventory.png",
+    x: 512,
+    y: 0,
+    size: 256,
+};
 const fn container_sheet(path: &'static str, x: u32, y: u32) -> GuiSheet {
     GuiSheet {
         path,
@@ -214,50 +233,42 @@ const fn container_sheet(path: &'static str, x: u32, y: u32) -> GuiSheet {
     }
 }
 
-pub const GUI_INVENTORY: GuiSheet = container_sheet(
-    "assets/minecraft/textures/gui/container/inventory.png",
-    0,
-    512,
-);
 pub const GUI_CHEST: GuiSheet = container_sheet(
     "assets/minecraft/textures/gui/container/generic_54.png",
-    256,
-    512,
+    768,
+    0,
 );
 pub const GUI_FURNACE: GuiSheet = container_sheet(
     "assets/minecraft/textures/gui/container/furnace.png",
-    512,
-    512,
+    256,
+    256,
 );
 pub const GUI_DISPENSER: GuiSheet = container_sheet(
     "assets/minecraft/textures/gui/container/dispenser.png",
-    768,
     512,
+    256,
 );
 pub const GUI_CRAFTING: GuiSheet = container_sheet(
     "assets/minecraft/textures/gui/container/crafting_table.png",
-    0,
     768,
-);
-pub const GUI_ANVIL: GuiSheet = container_sheet(
-    "assets/minecraft/textures/gui/container/anvil.png",
     256,
-    768,
 );
+pub const GUI_ANVIL: GuiSheet =
+    container_sheet("assets/minecraft/textures/gui/container/anvil.png", 0, 512);
 pub const GUI_ENCHANTING: GuiSheet = container_sheet(
     "assets/minecraft/textures/gui/container/enchanting_table.png",
+    256,
     512,
-    768,
 );
 pub const GUI_BREWING: GuiSheet = container_sheet(
     "assets/minecraft/textures/gui/container/brewing_stand.png",
-    768,
-    768,
+    512,
+    512,
 );
 pub const GUI_HOPPER: GuiSheet = container_sheet(
     "assets/minecraft/textures/gui/container/hopper.png",
-    256,
-    256,
+    768,
+    512,
 );
 pub const GUI_SHEETS: [GuiSheet; 13] = [
     GUI_WIDGETS,
@@ -275,13 +286,35 @@ pub const GUI_SHEETS: [GuiSheet; 13] = [
     GUI_HOPPER,
 ];
 
-pub const ITEM_SHEET_X: u32 = 512;
-pub const ITEM_SHEET_Y: u32 = 0;
-pub const ITEM_TILE: u32 = 16;
-pub const ITEM_SHEET_TILES: u32 = 32;
+fn colormap_center(jar: &mut VersionJar, path: &str, fallback: u32) -> u32 {
+    let image = match jar.read(path).and_then(|bytes| decode_png(&bytes)) {
+        Ok(image) => image,
+        Err(e) => {
+            log::warn!("cannot read {path}: {e}");
+            return fallback;
+        }
+    };
+    let (x, y) = (127 * image.width / 256, 127 * image.height / 256);
+    let i = ((y * image.width + x) * 4) as usize;
+    match image.rgba.get(i..i + 3) {
+        Some(&[r, g, b]) => (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b),
+        _ => fallback,
+    }
+}
 
 impl VersionJar {
-    pub fn gui_atlas(&mut self) -> Result<Image> {
+    pub fn gui_atlas(&mut self) -> Result<GuiAtlas> {
+        let mut image = self.gui_sheets()?;
+        let icons = items::place_icons(self, &mut image.rgba, GUI_ATLAS_SIZE, GUI_ICONS_TOP)?;
+        Ok(GuiAtlas {
+            image,
+            icons,
+            grass: colormap_center(self, GRASS_COLORMAP, 0x79c05a),
+            foliage: colormap_center(self, FOLIAGE_COLORMAP, 0x59ae30),
+        })
+    }
+
+    fn gui_sheets(&mut self) -> Result<Image> {
         let size = GUI_ATLAS_SIZE as usize;
         let mut rgba = vec![0u8; size * size * 4];
         for sheet in GUI_SHEETS {
@@ -329,6 +362,17 @@ impl VersionJar {
 fn texture_stem<'a>(name: &'a str, dir: &str) -> Option<&'a str> {
     let stem = name.strip_prefix(dir)?.strip_suffix(".png")?;
     (!stem.is_empty() && !stem.contains('/')).then_some(stem)
+}
+
+pub fn encode_png(image: &Image) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, image.width, image.height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(&image.rgba)?;
+    writer.finish()?;
+    Ok(out)
 }
 
 pub fn decode_png(bytes: &[u8]) -> Result<Image> {
@@ -464,6 +508,16 @@ mod tests {
         let img = decode_png(&png).unwrap();
         assert_eq!((img.width, img.height), (2, 1));
         assert_eq!(img.rgba, data);
+    }
+
+    #[test]
+    fn encoded_png_decodes_to_the_same_pixels() {
+        let image = Image {
+            width: 3,
+            height: 2,
+            rgba: (0..24).collect(),
+        };
+        assert_eq!(decode_png(&encode_png(&image).unwrap()).unwrap(), image);
     }
 
     #[test]

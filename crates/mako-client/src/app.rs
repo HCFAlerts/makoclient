@@ -12,8 +12,8 @@ use mako_physics::{
 };
 use mako_render::sections_affected_by;
 use mako_render::{
-    Boxes, Camera, EntityMesh, PlayerInstance, PlayerPose, Renderer, checker_atlas, mesh_sections,
-    name_tag_anchor, rgba,
+    Boxes, Camera, EntityMesh, MeshQueue, PlayerInstance, PlayerPose, Renderer, checker_atlas,
+    mesh_sections, name_tag_anchor, rgba,
 };
 use mako_world::{Entities, EntityKind, SectionPos, SkinModel, World};
 use winit::application::ApplicationHandler;
@@ -28,18 +28,17 @@ use winit::window::{CursorGrabMode, Window, WindowId};
 use crate::animation::Animator;
 use crate::chat::{self, Translations};
 use crate::containers::ContainerUi;
-use crate::demo::{SPAWN, demo_world};
+use crate::demo::{SPAWN, demo_world, section_positions};
 use crate::font::BitmapFont;
 use crate::hud::{Hud, HudInfo, MenuAction, Screen, gui_scale};
 use crate::input::Input;
-use crate::item_icons::ItemIcons;
+use crate::items::ItemIcons;
 use crate::menu::{Menu, MenuEvent, Page};
 use crate::net::{NetSession, PlayerUpdate, Target};
 use crate::sim::{Phase, Sim};
 
 const TITLE: &str = "Mako Client";
 const SMOKE_FRAMES: u32 = 120;
-const INVENTORY_AFTER_FRAMES: u32 = 90;
 const FLY_SPEED: f32 = 8.0;
 const FAST_MULTIPLIER: f32 = 3.0;
 const ENTITY_SMOOTHING: f32 = 18.0;
@@ -51,19 +50,10 @@ const NAME_TAG_RANGE: f32 = 64.0;
 const SNEAKING_NAME_TAG_RANGE: f32 = 32.0;
 
 #[derive(Debug, Clone)]
-pub struct Screenshot {
-    pub path: std::path::PathBuf,
-    pub frame: u32,
-    pub cursor: Option<(f32, f32)>,
-}
-
-#[derive(Debug, Clone)]
 pub struct Options {
     pub smoke: bool,
     pub checker: bool,
     pub vsync: bool,
-    pub open_inventory: bool,
-    pub screenshot: Option<Screenshot>,
     pub connect: Option<Target>,
     pub name: String,
 }
@@ -72,6 +62,8 @@ struct Gfx {
     window: Arc<Window>,
     renderer: Renderer,
 }
+
+const MESH_BUDGET: std::time::Duration = std::time::Duration::from_millis(2);
 
 pub struct App {
     options: Options,
@@ -92,11 +84,14 @@ pub struct App {
     click_actions: Vec<ClickAction>,
     pick_boxes: Vec<Aabb>,
     broken: Vec<SectionPos>,
+    mesh_queue: MeshQueue,
+    #[cfg(feature = "frame-log")]
+    frame_log: Option<crate::framelog::FrameLog>,
     hud: Hud,
+    font: BitmapFont,
     containers: ContainerUi,
     container_shown: bool,
-    pending_inventory: bool,
-    font: BitmapFont,
+    item_icons: Arc<ItemIcons>,
     menu: Menu,
     in_game: bool,
     connecting: Option<Receiver<Result<NetSession>>>,
@@ -116,20 +111,11 @@ pub struct App {
     error: Option<anyhow::Error>,
 }
 
-fn write_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
-    let file = std::io::BufWriter::new(std::fs::File::create(path)?);
-    let mut encoder = png::Encoder::new(file, width, height);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder.write_header()?.write_image_data(rgba)?;
-    Ok(())
-}
-
 fn load_real_atlas() -> Result<BlockAtlas> {
     Ok(MinecraftDir::locate()?.version("1.8.9")?.block_atlas()?)
 }
 
-fn load_translations() -> Translations {
+pub fn load_translations() -> Translations {
     let read = || -> Result<Vec<u8>> {
         Ok(MinecraftDir::locate()?
             .version("1.8.9")?
@@ -144,15 +130,21 @@ fn load_translations() -> Translations {
     }
 }
 
-fn load_gui_atlas() -> Option<(Vec<u8>, ItemIcons)> {
+pub fn load_gui_atlas() -> Option<(Vec<u8>, ItemIcons)> {
     let load = || -> Result<(Vec<u8>, ItemIcons)> {
         let mut jar = MinecraftDir::locate()?.version("1.8.9")?;
-        let mut rgba = jar.gui_atlas()?.rgba;
-        let icons = ItemIcons::load(&mut jar, &mut rgba);
-        Ok((rgba, icons))
+        let atlas = jar.gui_atlas()?;
+        let models = jar.item_models(&atlas.icons);
+        log::info!(
+            "loaded {} item icons and {} item models",
+            atlas.icons.len(),
+            models.len()
+        );
+        let icons = ItemIcons::new(models, &atlas);
+        Ok((atlas.image.rgba, icons))
     };
     match load() {
-        Ok(rgba) => Some(rgba),
+        Ok(loaded) => Some(loaded),
         Err(error) => {
             log::warn!("cannot load 1.8.9 GUI textures, HUD sprites are hidden: {error}");
             None
@@ -171,7 +163,7 @@ fn load_skins(renderer: &Renderer) -> bool {
     }
 }
 
-fn load_atlas(checker: bool) -> BlockAtlas {
+pub fn load_atlas(checker: bool) -> BlockAtlas {
     if checker {
         return checker_atlas();
     }
@@ -210,11 +202,14 @@ impl App {
             click_actions: Vec::new(),
             pick_boxes: Vec::new(),
             broken: Vec::new(),
+            mesh_queue: MeshQueue::default(),
+            #[cfg(feature = "frame-log")]
+            frame_log: crate::framelog::FrameLog::from_env(),
             hud: Hud::new(BitmapFont::from_atlas(&[])),
-            containers: ContainerUi::new(ItemIcons::empty()),
-            container_shown: false,
-            pending_inventory: options.open_inventory,
             font: BitmapFont::from_atlas(&[]),
+            containers: ContainerUi::new(),
+            container_shown: false,
+            item_icons: Arc::default(),
             menu: Menu::new(&options.name),
             in_game: false,
             connecting: None,
@@ -275,11 +270,20 @@ impl App {
             &atlas,
             self.options.vsync,
         ))?;
+        let info = renderer.adapter_info();
+        log::info!(
+            "graphics adapter: {} ({:?}, {:?}, driver {} {})",
+            info.name,
+            info.backend,
+            info.device_type,
+            info.driver,
+            info.driver_info
+        );
         if let Some((gui, icons)) = load_gui_atlas() {
             renderer.set_gui_atlas(&gui);
-            self.containers.set_icons(icons);
             self.font = BitmapFont::from_atlas(&gui);
-            self.hud = Hud::new(self.font.clone());
+            self.item_icons = Arc::new(icons);
+            self.hud = self.new_hud();
         }
         self.skins_loaded = load_skins(&renderer);
         if let Some(target) = self.options.connect.clone() {
@@ -326,9 +330,15 @@ impl App {
         }
     }
 
+    fn new_hud(&self) -> Hud {
+        let mut hud = Hud::new(self.font.clone());
+        hud.items = self.item_icons.clone();
+        hud
+    }
+
     fn enter_game(&mut self) {
         self.in_game = true;
-        self.hud = Hud::new(self.font.clone());
+        self.hud = self.new_hud();
         self.health = None;
         self.experience = None;
         self.gamemode = 0;
@@ -344,23 +354,7 @@ impl App {
         self.sim.spawn(SPAWN.0, SPAWN.1, SPAWN.2, SPAWN.3, SPAWN.4);
         self.sim.sync_camera(&mut self.camera);
         if let Some(gfx) = &mut self.gfx {
-            let positions: Vec<SectionPos> = self
-                .world
-                .columns()
-                .flat_map(|(pos, column)| {
-                    column
-                        .sections
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, section)| section.is_some())
-                        .map(|(y, _)| SectionPos {
-                            x: pos.x,
-                            y: y as i32,
-                            z: pos.z,
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .collect();
+            let positions = section_positions(&self.world);
             for (pos, mesh) in mesh_sections(&self.world, &positions) {
                 gfx.renderer.world_mut().update_section(pos, mesh);
             }
@@ -373,6 +367,7 @@ impl App {
         self.containers.reset();
         self.container_shown = false;
         self.world = World::new();
+        self.mesh_queue.clear();
         self.sim = Sim::new();
         self.clicker = Clicker::default();
         self.free_fly = false;
@@ -458,15 +453,8 @@ impl App {
         {
             self.sim.sync_camera(&mut self.camera);
         }
+        self.mesh_queue.push(&changes.dirty);
         self.sync_container_grab();
-        if !changes.dirty.is_empty()
-            && let Some(gfx) = &mut self.gfx
-        {
-            profiling::scope!("remesh");
-            for (pos, mesh) in mesh_sections(&self.world, &changes.dirty) {
-                gfx.renderer.world_mut().update_section(pos, mesh);
-            }
-        }
         Ok(())
     }
 
@@ -848,7 +836,6 @@ impl App {
             health: self.net.as_ref().and(self.health),
             experience: self.net.as_ref().and(self.experience),
             survival: self.net.is_some() && (self.gamemode == 0 || self.gamemode == 2),
-            slot: self.world.inventory.selected(),
             food: self.net.as_ref().map(|_| player.food_level),
             server: self.net.as_ref().and(self.server.clone()),
             flying: player.abilities.flying,
@@ -906,16 +893,6 @@ impl App {
             self.poll_connect();
         }
 
-        if let Some(shot) = &self.options.screenshot
-            && let Some((x, y)) = shot.cursor
-        {
-            self.containers.mouse_moved(x, y);
-        }
-        if self.pending_inventory && self.frames >= INVENTORY_AFTER_FRAMES && self.net.is_some() {
-            self.pending_inventory = false;
-            self.open_container();
-        }
-
         if self.in_game && self.physics_active() {
             if let Err(error) = self.run_physics(dt) {
                 self.leave_game(Page::Disconnected {
@@ -948,36 +925,42 @@ impl App {
         let (width, height) = gfx.renderer.size();
         let ui = gfx.renderer.ui_mut();
         ui.begin(width, height, gui_scale(width, height));
+        #[cfg(feature = "frame-log")]
+        let draw_hud = self.frame_log.is_none();
+        #[cfg(not(feature = "frame-log"))]
+        let draw_hud = true;
         if self.in_game {
-            self.hud.draw(ui, &info, now);
-            self.containers
-                .draw_hotbar_items(ui, &self.font, &self.world.inventory);
-            self.containers
-                .draw(ui, &self.font, &self.world.inventory, &self.lang);
+            if draw_hud {
+                self.hud.draw(ui, &info, &self.world.inventory, now);
+                self.containers.draw(
+                    ui,
+                    &self.font,
+                    &self.world.inventory,
+                    &self.item_icons,
+                    &self.lang,
+                );
+            }
         } else {
             self.menu.draw(ui, &self.font, now);
         }
-        let shot = self
-            .options
-            .screenshot
-            .as_ref()
-            .is_some_and(|s| self.frames >= s.frame);
-        if shot {
-            gfx.renderer.request_capture();
-        }
+        self.mesh_queue.pump(
+            &self.world,
+            gfx.renderer.world_mut(),
+            self.camera.position,
+            MESH_BUDGET,
+        );
         if !gfx.renderer.render(&self.camera) {
             return;
         }
-        if shot && let Some((width, height, rgba)) = gfx.renderer.take_capture() {
-            if let Some(options) = &self.options.screenshot
-                && let Err(error) = write_png(&options.path, width, height, &rgba)
-            {
-                log::warn!("cannot write screenshot: {error:#}");
-            }
-            event_loop.exit();
-        }
         self.frames += 1;
         self.fps_frames += 1;
+        #[cfg(feature = "frame-log")]
+        if let Some(log) = &mut self.frame_log {
+            let chunks = self.net.as_ref().map_or(0, |n| n.stats().chunks_loaded);
+            if log.frame(now, chunks, self.mesh_queue.is_empty()) {
+                event_loop.exit();
+            }
+        }
         let elapsed = now.duration_since(self.fps_since);
         if elapsed >= Duration::from_secs(1) {
             let fps = self.fps_frames as f32 / elapsed.as_secs_f32();

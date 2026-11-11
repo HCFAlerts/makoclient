@@ -1,0 +1,505 @@
+use std::sync::Mutex;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use tauri::utils::config::BundleType;
+use tauri::{AppHandle, Runtime};
+use tauri_plugin_updater::{Error as UpdaterError, Update, UpdaterExt};
+use thiserror::Error;
+use url::Url;
+
+pub const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+pub const SCHEDULER_TICK: Duration = Duration::from_secs(30);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const CHANNEL_TOKEN: &str = "{channel}";
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Channel {
+    #[default]
+    Stable,
+    Experimental,
+}
+
+impl Channel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Experimental => "experimental",
+        }
+    }
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum SettingsError {
+    #[error("The update endpoint is not a valid URL.")]
+    InvalidEndpoint,
+    #[error("The update endpoint must use https.")]
+    InsecureEndpoint,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    endpoint: String,
+    pub pubkey: String,
+}
+
+impl Settings {
+    pub fn parse(
+        endpoint: Option<&str>,
+        pubkey: Option<&str>,
+        allow_insecure: bool,
+    ) -> Result<Option<Self>, SettingsError> {
+        let (Some(endpoint), Some(pubkey)) = (
+            endpoint.map(str::trim).filter(|value| !value.is_empty()),
+            pubkey.map(str::trim).filter(|value| !value.is_empty()),
+        ) else {
+            return Ok(None);
+        };
+        let settings = Self {
+            endpoint: endpoint.to_string(),
+            pubkey: pubkey.to_string(),
+        };
+        for channel in [Channel::Stable, Channel::Experimental] {
+            let url = settings.endpoint_for(channel)?;
+            match url.scheme() {
+                "https" => {}
+                "http" if allow_insecure => {}
+                "http" => return Err(SettingsError::InsecureEndpoint),
+                _ => return Err(SettingsError::InvalidEndpoint),
+            }
+            if url.host_str().is_none() {
+                return Err(SettingsError::InvalidEndpoint);
+            }
+        }
+        Ok(Some(settings))
+    }
+
+    pub fn endpoint_for(&self, channel: Channel) -> Result<Url, SettingsError> {
+        Url::parse(&self.endpoint.replace(CHANNEL_TOKEN, channel.as_str()))
+            .map_err(|_| SettingsError::InvalidEndpoint)
+    }
+}
+
+pub fn can_self_update(bundle: Option<BundleType>, appimage_env: bool) -> bool {
+    match bundle {
+        Some(BundleType::Nsis) => cfg!(windows),
+        Some(BundleType::AppImage) => cfg!(target_os = "linux") && appimage_env,
+        _ => false,
+    }
+}
+
+pub fn auto_check_due(auto_update: bool, since_last_check: Option<Duration>) -> bool {
+    auto_update && since_last_check.is_none_or(|elapsed| elapsed >= CHECK_INTERVAL)
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(tag = "phase", rename_all = "snake_case")]
+pub enum Phase {
+    Idle,
+    Checking,
+    UpToDate,
+    Available {
+        version: String,
+    },
+    Downloading {
+        version: String,
+        downloaded: u64,
+        total: Option<u64>,
+    },
+    Ready {
+        version: String,
+    },
+    Failed {
+        message: String,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct View {
+    pub enabled: bool,
+    pub can_install: bool,
+    pub current_version: String,
+    #[serde(flatten)]
+    pub phase: Phase,
+}
+
+struct Staged {
+    update: Update,
+    bytes: Vec<u8>,
+}
+
+struct Inner {
+    phase: Phase,
+    staged: Option<Staged>,
+}
+
+pub struct Updates {
+    settings: Option<Settings>,
+    can_install: bool,
+    current_version: String,
+    inner: Mutex<Inner>,
+}
+
+impl Updates {
+    pub fn new(settings: Option<Settings>, can_install: bool, current_version: String) -> Self {
+        Self {
+            settings,
+            can_install,
+            current_version,
+            inner: Mutex::new(Inner {
+                phase: Phase::Idle,
+                staged: None,
+            }),
+        }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.settings.is_some()
+    }
+
+    pub fn view(&self) -> View {
+        let phase = self
+            .inner
+            .lock()
+            .map_or_else(|_| Phase::Idle, |inner| inner.phase.clone());
+        View {
+            enabled: self.enabled(),
+            can_install: self.can_install,
+            current_version: self.current_version.clone(),
+            phase,
+        }
+    }
+
+    fn with_inner<T>(&self, action: impl FnOnce(&mut Inner) -> T) -> Option<T> {
+        self.inner.lock().ok().map(|mut inner| action(&mut inner))
+    }
+
+    pub fn begin_check(&self) -> bool {
+        if !self.enabled() {
+            return false;
+        }
+        self.with_inner(|inner| {
+            if matches!(
+                inner.phase,
+                Phase::Checking | Phase::Downloading { .. } | Phase::Ready { .. }
+            ) {
+                return false;
+            }
+            inner.phase = Phase::Checking;
+            true
+        })
+        .unwrap_or(false)
+    }
+
+    fn set_phase(&self, phase: Phase) {
+        self.with_inner(|inner| inner.phase = phase);
+    }
+
+    pub fn fail(&self, message: String) {
+        self.set_phase(Phase::Failed { message });
+    }
+
+    pub fn reset(&self) {
+        self.with_inner(|inner| {
+            if !matches!(inner.phase, Phase::Checking | Phase::Downloading { .. }) {
+                inner.phase = Phase::Idle;
+                inner.staged = None;
+            }
+        });
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.can_install && matches!(self.view().phase, Phase::Ready { .. })
+    }
+
+    fn progress(&self, version: &str, chunk: usize, total: Option<u64>) {
+        self.with_inner(|inner| {
+            let already = match &inner.phase {
+                Phase::Downloading { downloaded, .. } => *downloaded,
+                _ => 0,
+            };
+            inner.phase = Phase::Downloading {
+                version: version.to_string(),
+                downloaded: already.saturating_add(chunk as u64),
+                total,
+            };
+        });
+    }
+
+    fn stage(&self, update: Update, bytes: Vec<u8>) {
+        self.with_inner(|inner| {
+            inner.phase = Phase::Ready {
+                version: update.version.clone(),
+            };
+            inner.staged = Some(Staged { update, bytes });
+        });
+    }
+
+    pub fn install(&self, client_running: bool) -> Result<(), String> {
+        if client_running {
+            return Err("Close the game before updating.".into());
+        }
+        let staged = self
+            .with_inner(|inner| {
+                if matches!(inner.phase, Phase::Ready { .. }) {
+                    inner.staged.take()
+                } else {
+                    None
+                }
+            })
+            .flatten()
+            .ok_or_else(|| "No update is ready to install.".to_string())?;
+        match staged.update.install(&staged.bytes) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let message = friendly(&error);
+                self.fail(message.clone());
+                Err(message)
+            }
+        }
+    }
+}
+
+fn friendly(error: &UpdaterError) -> String {
+    match error {
+        UpdaterError::Minisign(_)
+        | UpdaterError::Base64(_)
+        | UpdaterError::SignatureUtf8(_)
+        | UpdaterError::SignedVersionMismatch { .. } => {
+            "The update did not pass the signature check and was discarded."
+        }
+        UpdaterError::Reqwest(_) | UpdaterError::Network(_) | UpdaterError::ReleaseNotFound => {
+            "Could not reach the update server."
+        }
+        UpdaterError::TargetNotFound(_) | UpdaterError::TargetsNotFound(_) => {
+            "No update is published for this system."
+        }
+        UpdaterError::Io(_)
+        | UpdaterError::TempDirNotFound
+        | UpdaterError::TempDirNotOnSameMountPoint => "The update could not be written to disk.",
+        _ => "The update could not be installed.",
+    }
+    .to_string()
+}
+
+pub async fn run_check<R: Runtime>(app: &AppHandle<R>, updates: &Updates, channel: Channel) {
+    if updates.begin_check() {
+        run_check_started(app, updates, channel).await;
+    }
+}
+
+pub async fn run_check_started<R: Runtime>(
+    app: &AppHandle<R>,
+    updates: &Updates,
+    channel: Channel,
+) {
+    if let Err(message) = check_and_download(app, updates, channel).await {
+        updates.fail(message);
+    }
+}
+
+async fn check_and_download<R: Runtime>(
+    app: &AppHandle<R>,
+    updates: &Updates,
+    channel: Channel,
+) -> Result<(), String> {
+    let settings = updates
+        .settings
+        .as_ref()
+        .ok_or_else(|| "Updates are not available in this build.".to_string())?;
+    let endpoint = settings
+        .endpoint_for(channel)
+        .map_err(|error| error.to_string())?;
+    let updater = app
+        .updater_builder()
+        .pubkey(settings.pubkey.clone())
+        .endpoints(vec![endpoint])
+        .and_then(|builder| builder.timeout(REQUEST_TIMEOUT).build())
+        .map_err(|error| friendly(&error))?;
+    let Some(update) = updater.check().await.map_err(|error| friendly(&error))? else {
+        updates.set_phase(Phase::UpToDate);
+        return Ok(());
+    };
+    if !updates.can_install {
+        updates.set_phase(Phase::Available {
+            version: update.version.clone(),
+        });
+        return Ok(());
+    }
+    let version = update.version.clone();
+    updates.progress(&version, 0, None);
+    let bytes = update
+        .download(
+            |chunk, total| updates.progress(&version, chunk, total),
+            || {},
+        )
+        .await
+        .map_err(|error| friendly(&error))?;
+    updates.stage(update, bytes);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ENDPOINT: &str = "https://updates.example.test/latest.json?target={{target}}&arch={{arch}}&current_version={{current_version}}";
+
+    #[test]
+    fn updater_is_off_without_endpoint_or_key() {
+        assert_eq!(Settings::parse(None, None, false), Ok(None));
+        assert_eq!(Settings::parse(Some(ENDPOINT), None, false), Ok(None));
+        assert_eq!(Settings::parse(None, Some("key"), false), Ok(None));
+        assert_eq!(Settings::parse(Some("  "), Some("key"), false), Ok(None));
+        assert_eq!(Settings::parse(Some(ENDPOINT), Some(" "), false), Ok(None));
+        let updates = Updates::new(None, true, "0.1.0".into());
+        assert!(!updates.enabled());
+        assert!(!updates.begin_check());
+        let view = updates.view();
+        assert!(!view.enabled);
+        assert_eq!(view.phase, Phase::Idle);
+    }
+
+    #[test]
+    fn endpoint_must_be_https_unless_the_test_override_is_on() {
+        let local = "http://127.0.0.1:8080/latest.json";
+        assert_eq!(
+            Settings::parse(Some(local), Some("key"), false),
+            Err(SettingsError::InsecureEndpoint)
+        );
+        assert!(
+            Settings::parse(Some(local), Some("key"), true)
+                .is_ok_and(|settings| settings.is_some())
+        );
+        for endpoint in [
+            "ftp://example.test/latest.json",
+            "file:///tmp/latest.json",
+            "not a url",
+            "https://",
+        ] {
+            assert!(
+                Settings::parse(Some(endpoint), Some("key"), true).is_err(),
+                "{endpoint}"
+            );
+        }
+        let settings = Settings::parse(Some(ENDPOINT), Some("key"), false);
+        assert!(
+            settings
+                .is_ok_and(|settings| settings.is_some_and(|settings| settings.pubkey == "key"))
+        );
+    }
+
+    #[test]
+    fn only_nsis_and_appimage_installs_update_themselves() {
+        assert!(!can_self_update(None, false));
+        assert!(!can_self_update(None, true));
+        assert!(!can_self_update(Some(BundleType::Deb), true));
+        assert!(!can_self_update(Some(BundleType::Msi), false));
+        assert_eq!(
+            can_self_update(Some(BundleType::Nsis), false),
+            cfg!(windows)
+        );
+        assert_eq!(
+            can_self_update(Some(BundleType::AppImage), true),
+            cfg!(target_os = "linux")
+        );
+        assert!(!can_self_update(Some(BundleType::AppImage), false));
+    }
+
+    #[test]
+    fn checks_run_on_start_then_every_six_hours_and_only_when_enabled() {
+        assert!(auto_check_due(true, None));
+        assert!(!auto_check_due(false, None));
+        assert!(!auto_check_due(
+            true,
+            Some(CHECK_INTERVAL - Duration::from_secs(1))
+        ));
+        assert!(auto_check_due(true, Some(CHECK_INTERVAL)));
+        assert!(!auto_check_due(false, Some(CHECK_INTERVAL * 2)));
+    }
+
+    fn enabled() -> Updates {
+        let settings = Settings::parse(Some(ENDPOINT), Some("key"), false)
+            .ok()
+            .flatten();
+        Updates::new(settings, true, "0.1.0".into())
+    }
+
+    #[test]
+    fn state_sent_to_the_ui_has_a_flat_phase_tag() -> Result<(), serde_json::Error> {
+        let updates = enabled();
+        assert_eq!(
+            serde_json::to_value(updates.view())?,
+            serde_json::json!({"enabled": true, "can_install": true, "current_version": "0.1.0", "phase": "idle"})
+        );
+        assert!(updates.begin_check());
+        assert_eq!(updates.view().phase, Phase::Checking);
+        assert!(!updates.begin_check());
+        updates.progress("0.2.0", 10, Some(100));
+        updates.progress("0.2.0", 15, Some(100));
+        assert_eq!(
+            serde_json::to_value(updates.view())?["downloaded"],
+            serde_json::json!(25)
+        );
+        assert!(!updates.begin_check());
+        updates.fail("Could not reach the update server.".into());
+        let value = serde_json::to_value(updates.view())?;
+        assert_eq!(value["phase"], "failed");
+        assert_eq!(value["message"], "Could not reach the update server.");
+        assert!(updates.begin_check());
+        Ok(())
+    }
+
+    #[test]
+    fn channel_token_picks_the_endpoint_per_channel() -> Result<(), SettingsError> {
+        let template = "https://updates.example.test/{channel}/latest.json?target={{target}}";
+        let settings = Settings::parse(Some(template), Some("key"), false)?
+            .ok_or(SettingsError::InvalidEndpoint)?;
+        assert_eq!(
+            settings.endpoint_for(Channel::Stable)?.path(),
+            "/stable/latest.json"
+        );
+        assert_eq!(
+            settings.endpoint_for(Channel::Experimental)?.path(),
+            "/experimental/latest.json"
+        );
+        let plain = Settings::parse(Some(ENDPOINT), Some("key"), false)?
+            .ok_or(SettingsError::InvalidEndpoint)?;
+        assert_eq!(
+            plain.endpoint_for(Channel::Experimental)?,
+            plain.endpoint_for(Channel::Stable)?
+        );
+        assert_eq!(
+            Settings::parse(Some("http://{channel}.example.test/x"), Some("key"), false),
+            Err(SettingsError::InsecureEndpoint)
+        );
+        assert_eq!(
+            serde_json::to_value(Channel::Experimental).ok(),
+            Some(serde_json::json!("experimental"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reset_drops_a_finished_check_but_not_one_in_flight() {
+        let updates = enabled();
+        updates.fail("x".into());
+        updates.reset();
+        assert_eq!(updates.view().phase, Phase::Idle);
+        assert!(updates.begin_check());
+        updates.reset();
+        assert_eq!(updates.view().phase, Phase::Checking);
+        assert!(!updates.is_ready());
+    }
+
+    #[test]
+    fn install_is_refused_while_the_game_runs_or_nothing_is_staged() {
+        let updates = enabled();
+        assert_eq!(
+            updates.install(true),
+            Err("Close the game before updating.".into())
+        );
+        assert!(updates.install(false).is_err());
+    }
+}

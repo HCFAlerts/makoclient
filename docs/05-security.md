@@ -40,11 +40,13 @@ Marketing: "We never see your password or your token."
 
 ## Updates
 
-- Every update is **signed** (the Tauri updater uses Ed25519 signatures).
-- The private key stays offline, not on a server, not in CI without protection.
-- HTTPS only.
-- The client rejects updates without a valid signature.
-- Rollback to the previous version is possible.
+- Every update is **signed** (the Tauri updater uses minisign / Ed25519 signatures). The public key is compiled into the launcher; the update is checked against it before it is kept.
+- The private key stays offline: in a password manager, never in the repo, on a server or in CI. Losing it means players must reinstall by hand. Setup and rollback: [launcher.md](launcher.md#updates-2026-11-10).
+- HTTPS only. A plain `http` endpoint is refused by the launcher and by the plugin in release builds. Only a local test build (config override that is never shipped) allows it.
+- The client rejects updates without a valid signature. The signature also names the version it was made for (`requireSignedVersion`), so a tampered `latest.json` cannot pair a new version number with an older signed build. Older or equal versions are never installed.
+- The request carries only the target, the CPU architecture and the current version, in the URL. No player name, UUID, machine id or token.
+- Nothing is installed while the game runs. The player starts the install ("Restart to update").
+- Rollback: publish the last good build again under a new, higher version number.
 
 ## Code signing
 

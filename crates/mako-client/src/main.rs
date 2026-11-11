@@ -5,13 +5,16 @@ mod chat;
 mod containers;
 mod demo;
 mod font;
+#[cfg(feature = "frame-log")]
+mod framelog;
 mod headless;
 mod hud;
 mod input;
-mod item_icons;
+mod items;
 mod menu;
 mod net;
 mod sim;
+mod snapshot;
 mod tooltip;
 mod widgets;
 
@@ -42,6 +45,23 @@ fn main() -> Result<()> {
         .map(|address| Target::parse(address, name))
         .transpose()?;
 
+    if let Some(path) = value("--screenshot") {
+        let size = value("--size").unwrap_or("1280x720");
+        let (width, height) = size
+            .split_once('x')
+            .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+            .filter(|&(w, h): &(u32, u32)| (1..=8192).contains(&w) && (1..=8192).contains(&h))
+            .context("--size must look like 1280x720")?;
+        let scene = snapshot::Scene {
+            name: value("--scene"),
+            cursor: value("--cursor").and_then(|v| {
+                let (x, y) = v.split_once(',')?;
+                Some((x.parse().ok()?, y.parse().ok()?))
+            }),
+        };
+        return snapshot::run(std::path::Path::new(path), width, height, &scene);
+    }
+
     if has("--headless") {
         let scenario_name = value("--bot");
         if connect.is_none() && scenario_name.is_none() {
@@ -66,17 +86,6 @@ fn main() -> Result<()> {
         smoke: has("--smoke"),
         checker: has("--checker"),
         vsync: !has("--no-vsync"),
-        open_inventory: has("--open-inventory"),
-        screenshot: value("--screenshot").map(|path| app::Screenshot {
-            path: path.into(),
-            frame: value("--screenshot-frame")
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(300),
-            cursor: value("--screenshot-cursor").and_then(|v| {
-                let (x, y) = v.split_once(',')?;
-                Some((x.parse().ok()?, y.parse().ok()?))
-            }),
-        }),
         connect,
         name: name.to_string(),
     };

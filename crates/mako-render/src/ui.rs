@@ -4,7 +4,7 @@ use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
 const ATLAS_SIZE: u32 = 1024;
-pub const GUI_SIZE: u32 = 1024;
+pub const GUI_SIZE: u32 = mako_assets::GUI_ATLAS_SIZE;
 const GLYPH_PADDING: u32 = 1;
 const MAX_TEXT_PX: f32 = 256.0;
 const REGULAR_TTF: &[u8] = include_bytes!("../assets/fonts/Poppins-Regular.ttf");
@@ -183,28 +183,17 @@ impl Ui {
         self.push_quad(base);
     }
 
-    pub fn sprite_quad(&mut self, corners: [[f32; 2]; 4], src: [f32; 4], tint: Color) {
+    pub fn quad(&mut self, x: f32, y: f32, pos: &[[f32; 2]; 4], uv: &[[f32; 2]; 4], tint: Color) {
         if tint[3] <= 0.0 {
             return;
         }
         let s = self.scale;
         let g = GUI_SIZE as f32;
-        let (u0, v0, u1, v1) = (
-            src[0] / g,
-            src[1] / g,
-            (src[0] + src[2]) / g,
-            (src[1] + src[3]) / g,
-        );
         let base = self.vertices.len() as u32;
-        for (point, u, v) in [
-            (corners[0], u0, v0),
-            (corners[1], u1, v0),
-            (corners[2], u1, v1),
-            (corners[3], u0, v1),
-        ] {
+        for (p, t) in pos.iter().zip(uv) {
             self.vertices.push(UiVertex {
-                pos: [point[0] * s, point[1] * s],
-                uv: [u, v],
+                pos: [(x + p[0]) * s, (y + p[1]) * s],
+                uv: [t[0] / g, t[1] / g],
                 color: tint,
                 local: [0.0, 0.0],
                 half: [0.0, 0.0],

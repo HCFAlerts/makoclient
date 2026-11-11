@@ -1,0 +1,147 @@
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+
+use anyhow::{Context, Result};
+use glam::Vec3;
+use mako_render::{Camera, Renderer, mesh_sections};
+
+use crate::app::{load_atlas, load_gui_atlas, load_translations};
+use crate::chat::Translations;
+use crate::containers::ContainerUi;
+use crate::demo::{SPAWN, demo_world, section_positions};
+use crate::font::BitmapFont;
+use crate::hud::{Hud, HudInfo, gui_scale};
+use crate::net::WindowUpdate;
+use crate::sim::Sim;
+use mako_world::{Inventory, ItemStack};
+
+pub struct Scene<'a> {
+    pub name: Option<&'a str>,
+    pub cursor: Option<(f32, f32)>,
+}
+
+fn stack(item: u16, count: u8, damage: i16, ench: &[(i16, i16)]) -> Option<ItemStack> {
+    let mut stack = ItemStack::new(item, count, damage);
+    stack.enchantments = ench
+        .iter()
+        .map(|&(id, level)| mako_world::Enchantment { id, level })
+        .collect();
+    stack.tag_hash = u64::from(!ench.is_empty());
+    Some(stack)
+}
+
+fn kit() -> Vec<Option<ItemStack>> {
+    let mut items = vec![None; 45];
+    items[36] = stack(276, 1, 120, &[(16, 5), (20, 2)]);
+    items[37] = stack(261, 1, 40, &[(48, 3)]);
+    items[38] = stack(322, 3, 1, &[]);
+    items[39] = stack(1, 64, 0, &[]);
+    items[40] = stack(5, 32, 0, &[]);
+    items[41] = stack(35, 16, 14, &[]);
+    items[42] = stack(262, 64, 0, &[]);
+    items[43] = stack(373, 1, 8226, &[]);
+    items[44] = stack(364, 12, 0, &[]);
+    items[5] = stack(310, 1, 20, &[(0, 4)]);
+    items[6] = stack(311, 1, 0, &[]);
+    items[9] = stack(2, 64, 0, &[]);
+    items[10] = stack(17, 64, 1, &[]);
+    items[11] = stack(54, 8, 0, &[]);
+    items[12] = stack(61, 4, 0, &[]);
+    items[13] = stack(263, 16, 0, &[]);
+    items[14] = stack(351, 5, 4, &[]);
+    items[15] = stack(264, 7, 0, &[]);
+    items
+}
+
+fn chest(player: &[Option<ItemStack>]) -> Vec<Option<ItemStack>> {
+    let mut items = vec![None; 63];
+    items[0] = stack(1, 64, 0, &[]);
+    items[1] = stack(4, 32, 0, &[]);
+    items[2] = stack(267, 1, 0, &[]);
+    items[3] = stack(260, 16, 0, &[]);
+    items[9] = stack(368, 16, 0, &[]);
+    items[10] = stack(332, 16, 0, &[]);
+    items[11] = stack(276, 1, 0, &[(16, 2)]);
+    items[12] = stack(35, 64, 3, &[]);
+    items[13] = stack(95, 12, 5, &[]);
+    items[14] = stack(44, 8, 3, &[]);
+    items[26] = stack(138, 1, 0, &[]);
+    items[27..54].clone_from_slice(&player[9..36]);
+    items[54..63].clone_from_slice(&player[36..45]);
+    items
+}
+
+fn windows(scene: &Scene, inv: &mut Inventory, lang: &Translations) -> ContainerUi {
+    let mut ui = ContainerUi::new();
+    let player = kit();
+    let mut updates = vec![WindowUpdate::Items {
+        window_id: 0,
+        items: player.clone(),
+    }];
+    match scene.name {
+        Some("chest") => {
+            updates.push(WindowUpdate::Open {
+                id: 1,
+                kind: "minecraft:container".into(),
+                title: "{\"text\":\"Kit menu\"}".into(),
+                slots: 27,
+            });
+            updates.push(WindowUpdate::Items {
+                window_id: 1,
+                items: chest(&player),
+            });
+        }
+        Some("inventory") => {
+            ui.open_inventory();
+        }
+        _ => {}
+    }
+    ui.apply(inv, updates, lang);
+    if let Some((x, y)) = scene.cursor {
+        ui.mouse_moved(x, y);
+    }
+    ui
+}
+
+pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
+    let atlas = load_atlas(false);
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let mut renderer = pollster::block_on(Renderer::offscreen(&instance, (width, height), &atlas))?;
+    let mut font = BitmapFont::from_atlas(&[]);
+    let mut hud = Hud::new(font.clone());
+    if let Some((gui, icons)) = load_gui_atlas() {
+        renderer.set_gui_atlas(&gui);
+        font = BitmapFont::from_atlas(&gui);
+        hud = Hud::new(font.clone());
+        hud.items = Arc::new(icons);
+    }
+    let world = demo_world();
+    let lang = load_translations();
+    let mut inventory = world.inventory.clone();
+    let mut containers = windows(scene, &mut inventory, &lang);
+    let icons = hud.items.clone();
+    for (pos, mesh) in mesh_sections(&world, &section_positions(&world)) {
+        renderer.world_mut().update_section(pos, mesh);
+    }
+    let mut sim = Sim::new();
+    sim.spawn(SPAWN.0, SPAWN.1, SPAWN.2, SPAWN.3, SPAWN.4);
+    let mut camera = Camera::new(Vec3::ZERO, 0.0, 0.0);
+    sim.sync_camera(&mut camera);
+    let info = HudInfo {
+        health: Some(20.0),
+        food: Some(20),
+        experience: Some((0.35, 7)),
+        survival: true,
+        ..HudInfo::default()
+    };
+    let ui = renderer.ui_mut();
+    ui.begin(width, height, gui_scale(width, height));
+    hud.draw(ui, &info, &inventory, Instant::now());
+    containers.draw(ui, &font, &inventory, &icons, &lang);
+    let image = renderer.capture(&camera)?;
+    let png = mako_assets::encode_png(&image)?;
+    std::fs::write(path, png).with_context(|| format!("cannot write {}", path.display()))?;
+    println!("screenshot {width}x{height} saved to {}", path.display());
+    Ok(())
+}

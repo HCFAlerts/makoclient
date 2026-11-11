@@ -4,7 +4,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 256,
         key: "shovelIron",
-        texture: "iron_shovel",
+
         max_stack: 1,
         max_damage: 250,
         naming: Naming::Plain,
@@ -12,7 +12,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 257,
         key: "pickaxeIron",
-        texture: "iron_pickaxe",
+
         max_stack: 1,
         max_damage: 250,
         naming: Naming::Plain,
@@ -20,7 +20,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 258,
         key: "hatchetIron",
-        texture: "iron_axe",
+
         max_stack: 1,
         max_damage: 250,
         naming: Naming::Plain,
@@ -28,7 +28,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 259,
         key: "flintAndSteel",
-        texture: "flint_and_steel",
+
         max_stack: 1,
         max_damage: 64,
         naming: Naming::Plain,
@@ -36,7 +36,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 260,
         key: "apple",
-        texture: "apple",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -44,7 +44,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 261,
         key: "bow",
-        texture: "bow_standby",
+
         max_stack: 1,
         max_damage: 384,
         naming: Naming::Plain,
@@ -52,7 +52,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 262,
         key: "arrow",
-        texture: "arrow",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -60,7 +60,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 263,
         key: "coal",
-        texture: "coal",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Coal,
@@ -68,7 +68,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 264,
         key: "diamond",
-        texture: "diamond",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -76,7 +76,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 265,
         key: "ingotIron",
-        texture: "iron_ingot",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -84,7 +84,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 266,
         key: "ingotGold",
-        texture: "gold_ingot",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -92,7 +92,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 267,
         key: "swordIron",
-        texture: "iron_sword",
+
         max_stack: 1,
         max_damage: 250,
         naming: Naming::Plain,
@@ -100,7 +100,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 268,
         key: "swordWood",
-        texture: "wood_sword",
+
         max_stack: 1,
         max_damage: 59,
         naming: Naming::Plain,
@@ -108,7 +108,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 269,
         key: "shovelWood",
-        texture: "wood_shovel",
+
         max_stack: 1,
         max_damage: 59,
         naming: Naming::Plain,
@@ -116,7 +116,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 270,
         key: "pickaxeWood",
-        texture: "wood_pickaxe",
+
         max_stack: 1,
         max_damage: 59,
         naming: Naming::Plain,
@@ -124,7 +124,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 271,
         key: "hatchetWood",
-        texture: "wood_axe",
+
         max_stack: 1,
         max_damage: 59,
         naming: Naming::Plain,
@@ -132,7 +132,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 272,
         key: "swordStone",
-        texture: "stone_sword",
+
         max_stack: 1,
         max_damage: 131,
         naming: Naming::Plain,
@@ -140,7 +140,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 273,
         key: "shovelStone",
-        texture: "stone_shovel",
+
         max_stack: 1,
         max_damage: 131,
         naming: Naming::Plain,
@@ -148,7 +148,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 274,
         key: "pickaxeStone",
-        texture: "stone_pickaxe",
+
         max_stack: 1,
         max_damage: 131,
         naming: Naming::Plain,
@@ -156,7 +156,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 275,
         key: "hatchetStone",
-        texture: "stone_axe",
+
         max_stack: 1,
         max_damage: 131,
         naming: Naming::Plain,
@@ -164,7 +164,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 276,
         key: "swordDiamond",
-        texture: "diamond_sword",
+
         max_stack: 1,
         max_damage: 1561,
         naming: Naming::Plain,
@@ -172,7 +172,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 277,
         key: "shovelDiamond",
-        texture: "diamond_shovel",
+
         max_stack: 1,
         max_damage: 1561,
         naming: Naming::Plain,
@@ -180,7 +180,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 278,
         key: "pickaxeDiamond",
-        texture: "diamond_pickaxe",
+
         max_stack: 1,
         max_damage: 1561,
         naming: Naming::Plain,
@@ -188,7 +188,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 279,
         key: "hatchetDiamond",
-        texture: "diamond_axe",
+
         max_stack: 1,
         max_damage: 1561,
         naming: Naming::Plain,
@@ -196,7 +196,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 280,
         key: "stick",
-        texture: "stick",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -204,7 +204,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 281,
         key: "bowl",
-        texture: "bowl",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -212,7 +212,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 282,
         key: "mushroomStew",
-        texture: "mushroom_stew",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Plain,
@@ -220,7 +220,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 283,
         key: "swordGold",
-        texture: "gold_sword",
+
         max_stack: 1,
         max_damage: 32,
         naming: Naming::Plain,
@@ -228,7 +228,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 284,
         key: "shovelGold",
-        texture: "gold_shovel",
+
         max_stack: 1,
         max_damage: 32,
         naming: Naming::Plain,
@@ -236,7 +236,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 285,
         key: "pickaxeGold",
-        texture: "gold_pickaxe",
+
         max_stack: 1,
         max_damage: 32,
         naming: Naming::Plain,
@@ -244,7 +244,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 286,
         key: "hatchetGold",
-        texture: "gold_axe",
+
         max_stack: 1,
         max_damage: 32,
         naming: Naming::Plain,
@@ -252,7 +252,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 287,
         key: "string",
-        texture: "string",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -260,7 +260,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 288,
         key: "feather",
-        texture: "feather",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -268,7 +268,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 289,
         key: "sulphur",
-        texture: "gunpowder",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -276,7 +276,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 290,
         key: "hoeWood",
-        texture: "wood_hoe",
+
         max_stack: 1,
         max_damage: 59,
         naming: Naming::Plain,
@@ -284,7 +284,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 291,
         key: "hoeStone",
-        texture: "stone_hoe",
+
         max_stack: 1,
         max_damage: 131,
         naming: Naming::Plain,
@@ -292,7 +292,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 292,
         key: "hoeIron",
-        texture: "iron_hoe",
+
         max_stack: 1,
         max_damage: 250,
         naming: Naming::Plain,
@@ -300,7 +300,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 293,
         key: "hoeDiamond",
-        texture: "diamond_hoe",
+
         max_stack: 1,
         max_damage: 1561,
         naming: Naming::Plain,
@@ -308,7 +308,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 294,
         key: "hoeGold",
-        texture: "gold_hoe",
+
         max_stack: 1,
         max_damage: 32,
         naming: Naming::Plain,
@@ -316,7 +316,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 295,
         key: "seeds",
-        texture: "seeds_wheat",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -324,7 +324,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 296,
         key: "wheat",
-        texture: "wheat",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -332,7 +332,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 297,
         key: "bread",
-        texture: "bread",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -340,7 +340,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 298,
         key: "helmetCloth",
-        texture: "leather_helmet",
+
         max_stack: 1,
         max_damage: 55,
         naming: Naming::Plain,
@@ -348,7 +348,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 299,
         key: "chestplateCloth",
-        texture: "leather_chestplate",
+
         max_stack: 1,
         max_damage: 80,
         naming: Naming::Plain,
@@ -356,7 +356,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 300,
         key: "leggingsCloth",
-        texture: "leather_leggings",
+
         max_stack: 1,
         max_damage: 75,
         naming: Naming::Plain,
@@ -364,7 +364,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 301,
         key: "bootsCloth",
-        texture: "leather_boots",
+
         max_stack: 1,
         max_damage: 65,
         naming: Naming::Plain,
@@ -372,7 +372,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 302,
         key: "helmetChain",
-        texture: "chainmail_helmet",
+
         max_stack: 1,
         max_damage: 165,
         naming: Naming::Plain,
@@ -380,7 +380,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 303,
         key: "chestplateChain",
-        texture: "chainmail_chestplate",
+
         max_stack: 1,
         max_damage: 240,
         naming: Naming::Plain,
@@ -388,7 +388,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 304,
         key: "leggingsChain",
-        texture: "chainmail_leggings",
+
         max_stack: 1,
         max_damage: 225,
         naming: Naming::Plain,
@@ -396,7 +396,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 305,
         key: "bootsChain",
-        texture: "chainmail_boots",
+
         max_stack: 1,
         max_damage: 195,
         naming: Naming::Plain,
@@ -404,7 +404,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 306,
         key: "helmetIron",
-        texture: "iron_helmet",
+
         max_stack: 1,
         max_damage: 165,
         naming: Naming::Plain,
@@ -412,7 +412,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 307,
         key: "chestplateIron",
-        texture: "iron_chestplate",
+
         max_stack: 1,
         max_damage: 240,
         naming: Naming::Plain,
@@ -420,7 +420,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 308,
         key: "leggingsIron",
-        texture: "iron_leggings",
+
         max_stack: 1,
         max_damage: 225,
         naming: Naming::Plain,
@@ -428,7 +428,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 309,
         key: "bootsIron",
-        texture: "iron_boots",
+
         max_stack: 1,
         max_damage: 195,
         naming: Naming::Plain,
@@ -436,7 +436,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 310,
         key: "helmetDiamond",
-        texture: "diamond_helmet",
+
         max_stack: 1,
         max_damage: 363,
         naming: Naming::Plain,
@@ -444,7 +444,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 311,
         key: "chestplateDiamond",
-        texture: "diamond_chestplate",
+
         max_stack: 1,
         max_damage: 528,
         naming: Naming::Plain,
@@ -452,7 +452,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 312,
         key: "leggingsDiamond",
-        texture: "diamond_leggings",
+
         max_stack: 1,
         max_damage: 495,
         naming: Naming::Plain,
@@ -460,7 +460,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 313,
         key: "bootsDiamond",
-        texture: "diamond_boots",
+
         max_stack: 1,
         max_damage: 429,
         naming: Naming::Plain,
@@ -468,7 +468,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 314,
         key: "helmetGold",
-        texture: "gold_helmet",
+
         max_stack: 1,
         max_damage: 77,
         naming: Naming::Plain,
@@ -476,7 +476,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 315,
         key: "chestplateGold",
-        texture: "gold_chestplate",
+
         max_stack: 1,
         max_damage: 112,
         naming: Naming::Plain,
@@ -484,7 +484,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 316,
         key: "leggingsGold",
-        texture: "gold_leggings",
+
         max_stack: 1,
         max_damage: 105,
         naming: Naming::Plain,
@@ -492,7 +492,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 317,
         key: "bootsGold",
-        texture: "gold_boots",
+
         max_stack: 1,
         max_damage: 91,
         naming: Naming::Plain,
@@ -500,7 +500,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 318,
         key: "flint",
-        texture: "flint",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -508,7 +508,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 319,
         key: "porkchopRaw",
-        texture: "porkchop_raw",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -516,7 +516,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 320,
         key: "porkchopCooked",
-        texture: "porkchop_cooked",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -524,7 +524,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 321,
         key: "painting",
-        texture: "painting",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -532,7 +532,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 322,
         key: "appleGold",
-        texture: "apple_golden",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::GoldenApple,
@@ -540,7 +540,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 323,
         key: "sign",
-        texture: "sign",
+
         max_stack: 16,
         max_damage: 0,
         naming: Naming::Plain,
@@ -548,7 +548,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 324,
         key: "doorOak",
-        texture: "door_wood",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -556,7 +556,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 325,
         key: "bucket",
-        texture: "bucket_empty",
+
         max_stack: 16,
         max_damage: 0,
         naming: Naming::Plain,
@@ -564,7 +564,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 326,
         key: "bucketWater",
-        texture: "bucket_water",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Plain,
@@ -572,7 +572,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 327,
         key: "bucketLava",
-        texture: "bucket_lava",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Plain,
@@ -580,7 +580,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 328,
         key: "minecart",
-        texture: "minecart_normal",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Plain,
@@ -588,7 +588,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 329,
         key: "saddle",
-        texture: "saddle",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Plain,
@@ -596,7 +596,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 330,
         key: "doorIron",
-        texture: "door_iron",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -604,7 +604,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 331,
         key: "redstone",
-        texture: "redstone_dust",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -612,7 +612,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 332,
         key: "snowball",
-        texture: "snowball",
+
         max_stack: 16,
         max_damage: 0,
         naming: Naming::Plain,
@@ -620,7 +620,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 333,
         key: "boat",
-        texture: "boat",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Plain,
@@ -628,7 +628,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 334,
         key: "leather",
-        texture: "leather",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -636,7 +636,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 335,
         key: "milk",
-        texture: "bucket_milk",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Plain,
@@ -644,7 +644,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 336,
         key: "brick",
-        texture: "brick",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -652,7 +652,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 337,
         key: "clay",
-        texture: "clay_ball",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -660,7 +660,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 338,
         key: "reeds",
-        texture: "reeds",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -668,7 +668,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 339,
         key: "paper",
-        texture: "paper",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -676,7 +676,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 340,
         key: "book",
-        texture: "book_normal",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -684,7 +684,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 341,
         key: "slimeball",
-        texture: "slimeball",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -692,7 +692,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 342,
         key: "minecartChest",
-        texture: "minecart_chest",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Plain,
@@ -700,7 +700,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 343,
         key: "minecartFurnace",
-        texture: "minecart_furnace",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Plain,
@@ -708,7 +708,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 344,
         key: "egg",
-        texture: "egg",
+
         max_stack: 16,
         max_damage: 0,
         naming: Naming::Plain,
@@ -716,7 +716,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 345,
         key: "compass",
-        texture: "compass",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -724,7 +724,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 346,
         key: "fishingRod",
-        texture: "fishing_rod_uncast",
+
         max_stack: 1,
         max_damage: 64,
         naming: Naming::Plain,
@@ -732,7 +732,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 347,
         key: "clock",
-        texture: "clock",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -740,7 +740,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 348,
         key: "yellowDust",
-        texture: "glowstone_dust",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -748,7 +748,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 349,
         key: "fish.cod.raw",
-        texture: "fish_cod_raw",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::FishRaw,
@@ -756,7 +756,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 350,
         key: "fish.cod.cooked",
-        texture: "fish_cod_cooked",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::FishCooked,
@@ -764,7 +764,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 351,
         key: "dyePowder.black",
-        texture: "dye_powder_black",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Dye,
@@ -772,7 +772,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 352,
         key: "bone",
-        texture: "bone",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -780,7 +780,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 353,
         key: "sugar",
-        texture: "sugar",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -788,7 +788,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 354,
         key: "cake",
-        texture: "cake",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Plain,
@@ -796,7 +796,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 355,
         key: "bed",
-        texture: "bed",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Plain,
@@ -804,7 +804,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 356,
         key: "diode",
-        texture: "repeater",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -812,7 +812,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 357,
         key: "cookie",
-        texture: "cookie",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -820,7 +820,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 358,
         key: "map",
-        texture: "map_filled",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -828,7 +828,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 359,
         key: "shears",
-        texture: "shears",
+
         max_stack: 1,
         max_damage: 238,
         naming: Naming::Plain,
@@ -836,7 +836,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 360,
         key: "melon",
-        texture: "melon",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -844,7 +844,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 361,
         key: "seeds_pumpkin",
-        texture: "seeds_pumpkin",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -852,7 +852,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 362,
         key: "seeds_melon",
-        texture: "seeds_melon",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -860,7 +860,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 363,
         key: "beefRaw",
-        texture: "beef_raw",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -868,7 +868,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 364,
         key: "beefCooked",
-        texture: "beef_cooked",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -876,7 +876,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 365,
         key: "chickenRaw",
-        texture: "chicken_raw",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -884,7 +884,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 366,
         key: "chickenCooked",
-        texture: "chicken_cooked",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -892,7 +892,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 367,
         key: "rottenFlesh",
-        texture: "rotten_flesh",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -900,7 +900,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 368,
         key: "enderPearl",
-        texture: "ender_pearl",
+
         max_stack: 16,
         max_damage: 0,
         naming: Naming::Plain,
@@ -908,7 +908,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 369,
         key: "blazeRod",
-        texture: "blaze_rod",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -916,7 +916,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 370,
         key: "ghastTear",
-        texture: "ghast_tear",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -924,7 +924,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 371,
         key: "goldNugget",
-        texture: "gold_nugget",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -932,7 +932,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 372,
         key: "netherStalkSeeds",
-        texture: "nether_wart",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -940,7 +940,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 373,
         key: "potion",
-        texture: "potion_bottle_drinkable",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Potion,
@@ -948,7 +948,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 374,
         key: "glassBottle",
-        texture: "potion_bottle_empty",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -956,7 +956,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 375,
         key: "spiderEye",
-        texture: "spider_eye",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -964,7 +964,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 376,
         key: "fermentedSpiderEye",
-        texture: "spider_eye_fermented",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -972,7 +972,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 377,
         key: "blazePowder",
-        texture: "blaze_powder",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -980,7 +980,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 378,
         key: "magmaCream",
-        texture: "magma_cream",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -988,7 +988,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 379,
         key: "brewingStand",
-        texture: "brewing_stand",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -996,7 +996,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 380,
         key: "cauldron",
-        texture: "cauldron",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1004,7 +1004,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 381,
         key: "eyeOfEnder",
-        texture: "ender_eye",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1012,7 +1012,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 382,
         key: "speckledMelon",
-        texture: "melon_speckled",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1020,7 +1020,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 383,
         key: "monsterPlacer",
-        texture: "spawn_egg",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::SpawnEgg,
@@ -1028,7 +1028,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 384,
         key: "expBottle",
-        texture: "experience_bottle",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1036,7 +1036,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 385,
         key: "fireball",
-        texture: "fireball",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1044,7 +1044,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 386,
         key: "writingBook",
-        texture: "book_writable",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1052,7 +1052,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 387,
         key: "writtenBook",
-        texture: "book_written",
+
         max_stack: 16,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1060,7 +1060,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 388,
         key: "emerald",
-        texture: "emerald",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1068,7 +1068,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 389,
         key: "frame",
-        texture: "item_frame",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1076,7 +1076,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 390,
         key: "flowerPot",
-        texture: "flower_pot",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1084,7 +1084,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 391,
         key: "carrots",
-        texture: "carrot",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1092,7 +1092,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 392,
         key: "potato",
-        texture: "potato",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1100,7 +1100,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 393,
         key: "potatoBaked",
-        texture: "potato_baked",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1108,7 +1108,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 394,
         key: "potatoPoisonous",
-        texture: "potato_poisonous",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1116,7 +1116,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 395,
         key: "emptyMap",
-        texture: "map_empty",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1124,7 +1124,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 396,
         key: "carrotGolden",
-        texture: "carrot_golden",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1132,7 +1132,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 397,
         key: "skull.skeleton",
-        texture: "skull",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Skull,
@@ -1140,7 +1140,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 398,
         key: "carrotOnAStick",
-        texture: "carrot_on_a_stick",
+
         max_stack: 1,
         max_damage: 25,
         naming: Naming::Plain,
@@ -1148,7 +1148,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 399,
         key: "netherStar",
-        texture: "nether_star",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1156,7 +1156,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 400,
         key: "pumpkinPie",
-        texture: "pumpkin_pie",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1164,7 +1164,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 401,
         key: "fireworks",
-        texture: "fireworks",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1172,7 +1172,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 402,
         key: "fireworksCharge",
-        texture: "fireworks_charge",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1180,7 +1180,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 403,
         key: "enchantedBook",
-        texture: "book_enchanted",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1188,7 +1188,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 404,
         key: "comparator",
-        texture: "comparator",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1196,7 +1196,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 405,
         key: "netherbrick",
-        texture: "netherbrick",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1204,7 +1204,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 406,
         key: "netherquartz",
-        texture: "quartz",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1212,7 +1212,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 407,
         key: "minecartTnt",
-        texture: "minecart_tnt",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1220,7 +1220,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 408,
         key: "minecartHopper",
-        texture: "minecart_hopper",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1228,7 +1228,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 409,
         key: "prismarineShard",
-        texture: "prismarine_shard",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1236,7 +1236,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 410,
         key: "prismarineCrystals",
-        texture: "prismarine_crystals",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1244,7 +1244,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 411,
         key: "rabbitRaw",
-        texture: "rabbit_raw",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1252,7 +1252,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 412,
         key: "rabbitCooked",
-        texture: "rabbit_cooked",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1260,7 +1260,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 413,
         key: "rabbitStew",
-        texture: "rabbit_stew",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1268,7 +1268,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 414,
         key: "rabbitFoot",
-        texture: "rabbit_foot",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1276,7 +1276,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 415,
         key: "rabbitHide",
-        texture: "rabbit_hide",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1284,7 +1284,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 416,
         key: "armorStand",
-        texture: "wooden_armorstand",
+
         max_stack: 16,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1292,7 +1292,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 417,
         key: "horsearmormetal",
-        texture: "iron_horse_armor",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1300,7 +1300,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 418,
         key: "horsearmorgold",
-        texture: "gold_horse_armor",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1308,7 +1308,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 419,
         key: "horsearmordiamond",
-        texture: "diamond_horse_armor",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1316,7 +1316,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 420,
         key: "leash",
-        texture: "lead",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1324,7 +1324,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 421,
         key: "nameTag",
-        texture: "name_tag",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1332,7 +1332,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 422,
         key: "minecartCommandBlock",
-        texture: "minecart_command_block",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1340,7 +1340,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 423,
         key: "muttonRaw",
-        texture: "mutton_raw",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1348,7 +1348,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 424,
         key: "muttonCooked",
-        texture: "mutton_cooked",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1356,7 +1356,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 425,
         key: "banner.black",
-        texture: "banner_base",
+
         max_stack: 16,
         max_damage: 0,
         naming: Naming::Banner,
@@ -1364,7 +1364,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 427,
         key: "doorSpruce",
-        texture: "door_spruce",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1372,7 +1372,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 428,
         key: "doorBirch",
-        texture: "door_birch",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1380,7 +1380,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 429,
         key: "doorJungle",
-        texture: "door_jungle",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1388,7 +1388,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 430,
         key: "doorAcacia",
-        texture: "door_acacia",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1396,7 +1396,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 431,
         key: "doorDarkOak",
-        texture: "door_dark_oak",
+
         max_stack: 64,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1404,7 +1404,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 2256,
         key: "record",
-        texture: "record_13",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1412,7 +1412,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 2257,
         key: "record",
-        texture: "record_cat",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1420,7 +1420,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 2258,
         key: "record",
-        texture: "record_blocks",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1428,7 +1428,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 2259,
         key: "record",
-        texture: "record_chirp",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1436,7 +1436,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 2260,
         key: "record",
-        texture: "record_far",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1444,7 +1444,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 2261,
         key: "record",
-        texture: "record_mall",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1452,7 +1452,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 2262,
         key: "record",
-        texture: "record_mellohi",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1460,7 +1460,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 2263,
         key: "record",
-        texture: "record_stal",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1468,7 +1468,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 2264,
         key: "record",
-        texture: "record_strad",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1476,7 +1476,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 2265,
         key: "record",
-        texture: "record_ward",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1484,7 +1484,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 2266,
         key: "record",
-        texture: "record_11",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Plain,
@@ -1492,7 +1492,7 @@ pub const ITEMS: &[ItemDef] = &[
     ItemDef {
         id: 2267,
         key: "record",
-        texture: "record_wait",
+
         max_stack: 1,
         max_damage: 0,
         naming: Naming::Plain,

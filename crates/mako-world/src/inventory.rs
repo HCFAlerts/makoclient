@@ -22,6 +22,17 @@ pub struct ItemStack {
 }
 
 impl ItemStack {
+    pub fn new(item: u16, count: u8, damage: i16) -> Self {
+        Self {
+            item,
+            count,
+            damage,
+            enchantments: Vec::new(),
+            tag_hash: 0,
+            raw_tag: None,
+        }
+    }
+
     pub fn enchantment_level(&self, id: i16) -> i16 {
         self.enchantments
             .iter()

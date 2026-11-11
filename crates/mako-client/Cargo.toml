@@ -19,7 +19,6 @@ mako-render.workspace = true
 mako-world.workspace = true
 mimalloc.workspace = true
 pollster.workspace = true
-png.workspace = true
 profiling.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -27,6 +26,7 @@ wgpu.workspace = true
 winit.workspace = true
 
 [features]
+frame-log = []
 tracy = ["profiling/profile-with-tracy"]
 
 [lints]

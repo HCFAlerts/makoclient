@@ -5,6 +5,8 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::update::Channel;
+
 const MAX_CONFIG_BYTES: u64 = 65536;
 pub const MAX_SERVERS: usize = 32;
 
@@ -20,6 +22,8 @@ pub struct Preferences {
     pub player_name: String,
     pub vsync: bool,
     pub checker: bool,
+    pub auto_update: bool,
+    pub update_channel: Channel,
     pub servers: Vec<Server>,
 }
 
@@ -29,6 +33,8 @@ impl Default for Preferences {
             player_name: "MakoDev".into(),
             vsync: true,
             checker: false,
+            auto_update: true,
+            update_channel: Channel::Stable,
             servers: vec![Server {
                 name: "Local test server".into(),
                 address: "localhost:25570".into(),
@@ -186,6 +192,28 @@ mod tests {
         assert!(load(&path).is_err());
         fs::write(&path, vec![b' '; MAX_CONFIG_BYTES as usize + 1])?;
         assert!(load(&path).is_err());
+        fs::remove_dir_all(directory)?;
+        Ok(())
+    }
+
+    #[test]
+    fn automatic_updates_default_on_and_persist() -> Result<()> {
+        assert!(Preferences::default().auto_update);
+        let old: Preferences = serde_json::from_str(r#"{"player_name":"Jan1k"}"#)?;
+        assert!(old.auto_update);
+        assert_eq!(old.update_channel, Channel::Stable);
+        let beta: Preferences = serde_json::from_str(r#"{"update_channel":"experimental"}"#)?;
+        assert_eq!(beta.update_channel, Channel::Experimental);
+        assert!(serde_json::from_str::<Preferences>(r#"{"update_channel":"nightly"}"#).is_err());
+        let directory =
+            std::env::temp_dir().join(format!("mako-auto-update-{}", std::process::id()));
+        let path = directory.join("preferences.json");
+        let preferences = Preferences {
+            auto_update: false,
+            ..Preferences::default()
+        };
+        save(&path, &preferences)?;
+        assert!(!load(&path)?.auto_update);
         fs::remove_dir_all(directory)?;
         Ok(())
     }

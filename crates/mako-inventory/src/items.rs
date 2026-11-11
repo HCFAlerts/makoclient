@@ -40,24 +40,6 @@ const DYES: [&str; 16] = [
     "orange",
     "white",
 ];
-const DYE_TEXTURES: [&str; 16] = [
-    "dye_powder_black",
-    "dye_powder_red",
-    "dye_powder_green",
-    "dye_powder_brown",
-    "dye_powder_blue",
-    "dye_powder_purple",
-    "dye_powder_cyan",
-    "dye_powder_silver",
-    "dye_powder_gray",
-    "dye_powder_pink",
-    "dye_powder_lime",
-    "dye_powder_yellow",
-    "dye_powder_light_blue",
-    "dye_powder_magenta",
-    "dye_powder_orange",
-    "dye_powder_white",
-];
 const SKULLS: [&str; 5] = [
     "skull.skeleton",
     "skull.wither",
@@ -65,16 +47,13 @@ const SKULLS: [&str; 5] = [
     "skull.char",
     "skull.creeper",
 ];
-const FISH_RAW: [(&str, &str); 4] = [
-    ("fish.cod.raw", "fish_cod_raw"),
-    ("fish.salmon.raw", "fish_salmon_raw"),
-    ("fish.clownfish.raw", "fish_clownfish_raw"),
-    ("fish.pufferfish.raw", "fish_pufferfish_raw"),
+const FISH_RAW: [&str; 4] = [
+    "fish.cod.raw",
+    "fish.salmon.raw",
+    "fish.clownfish.raw",
+    "fish.pufferfish.raw",
 ];
-const FISH_COOKED: [(&str, &str); 2] = [
-    ("fish.cod.cooked", "fish_cod_cooked"),
-    ("fish.salmon.cooked", "fish_salmon_cooked"),
-];
+const FISH_COOKED: [&str; 2] = ["fish.cod.cooked", "fish.salmon.cooked"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Naming {
@@ -100,7 +79,6 @@ pub enum Naming {
 pub struct ItemDef {
     pub id: u16,
     pub key: &'static str,
-    pub texture: &'static str,
     pub max_stack: u8,
     pub max_damage: u16,
     pub naming: Naming,
@@ -184,8 +162,8 @@ pub fn language_key(stack: &ItemStack) -> Option<String> {
         Naming::Plain => def.key.to_string(),
         Naming::Coal => if meta == 1 { "charcoal" } else { "coal" }.to_string(),
         Naming::GoldenApple => "appleGold".to_string(),
-        Naming::FishRaw => FISH_RAW[meta.min(3)].0.to_string(),
-        Naming::FishCooked => FISH_COOKED[meta.min(1)].0.to_string(),
+        Naming::FishRaw => FISH_RAW[meta.min(3)].to_string(),
+        Naming::FishCooked => FISH_COOKED[meta.min(1)].to_string(),
         Naming::Dye => format!("dyePowder.{}", DYES[meta & 15]),
         Naming::Skull => SKULLS[meta.min(4)].to_string(),
         Naming::Banner => format!("banner.{}", DYES[meta & 15]),
@@ -200,55 +178,6 @@ pub fn language_key(stack: &ItemStack) -> Option<String> {
         _ => def.key.to_string(),
     };
     Some(format!("item.{key}.name"))
-}
-
-pub fn flat_texture(stack: &ItemStack) -> Option<&'static str> {
-    let def = item_def(stack.item)?;
-    let meta = usize::try_from(stack.damage).unwrap_or(0);
-    Some(match def.naming {
-        Naming::Coal if meta == 1 => "charcoal",
-        Naming::FishRaw => FISH_RAW[meta.min(3)].1,
-        Naming::FishCooked => FISH_COOKED[meta.min(1)].1,
-        Naming::Dye => DYE_TEXTURES[meta & 15],
-        Naming::Potion if stack.damage & 0x4000 != 0 => "potion_bottle_splash",
-        _ => def.texture,
-    })
-}
-
-pub fn flat_texture_names() -> Vec<&'static str> {
-    let mut names: Vec<&'static str> = ITEMS.iter().map(|d| d.texture).collect();
-    names.extend(DYE_TEXTURES);
-    names.extend(FISH_RAW.iter().map(|f| f.1));
-    names.extend(FISH_COOKED.iter().map(|f| f.1));
-    names.extend([
-        "charcoal",
-        "potion_bottle_splash",
-        "leather_helmet_overlay",
-        "leather_chestplate_overlay",
-        "leather_leggings_overlay",
-        "leather_boots_overlay",
-        "potion_overlay",
-        "spawn_egg_overlay",
-    ]);
-    names.sort_unstable();
-    names.dedup();
-    names
-}
-
-pub fn overlay_texture(stack: &ItemStack) -> Option<&'static str> {
-    match stack.item {
-        298 => Some("leather_helmet_overlay"),
-        299 => Some("leather_chestplate_overlay"),
-        300 => Some("leather_leggings_overlay"),
-        301 => Some("leather_boots_overlay"),
-        373 => Some("potion_overlay"),
-        383 => Some("spawn_egg_overlay"),
-        _ => None,
-    }
-}
-
-pub fn is_enchantable_glint(stack: &ItemStack) -> bool {
-    !stack.enchantments.is_empty() || (stack.item == 322 && stack.damage > 0)
 }
 
 pub fn same_item(a: &ItemStack, b: &ItemStack) -> bool {

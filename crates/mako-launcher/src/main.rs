@@ -2,15 +2,18 @@
 
 mod preferences;
 mod process;
+mod update;
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use anyhow::{Context, Result};
 use preferences::Preferences;
 use process::{ClientProcess, Session, Target};
 use serde::Serialize;
 use tauri::{Manager, State};
+use update::Updates;
 
 struct Launcher {
     preferences: Preferences,
@@ -19,6 +22,7 @@ struct Launcher {
     log_path: PathBuf,
     warning: Option<String>,
     process: ClientProcess,
+    updates: Arc<Updates>,
 }
 
 #[derive(Serialize)]
@@ -27,6 +31,7 @@ struct Snapshot {
     client_available: bool,
     session: Session,
     warning: Option<String>,
+    update: update::View,
 }
 
 impl Launcher {
@@ -36,6 +41,7 @@ impl Launcher {
             client_available: self.client_path.is_file(),
             session: self.process.status()?,
             warning: self.warning.clone(),
+            update: self.updates.view(),
         })
     }
 }
@@ -100,8 +106,102 @@ fn read_client_log(state: State<'_, Mutex<Launcher>>) -> std::result::Result<Str
     })
 }
 
+#[tauri::command]
+fn check_for_updates(app: tauri::AppHandle, state: State<'_, Mutex<Launcher>>) -> CommandResult {
+    let mut launcher = state
+        .lock()
+        .map_err(|_| "Launcher state is unavailable.".to_string())?;
+    let updates = launcher.updates.clone();
+    let channel = launcher.preferences.update_channel;
+    if updates.begin_check() {
+        tauri::async_runtime::spawn(async move {
+            update::run_check_started(&app, &updates, channel).await;
+        });
+    }
+    launcher.snapshot().map_err(|error| format!("{error:#}"))
+}
+
+fn install_staged(app: &tauri::AppHandle, launcher: &mut Launcher) -> Result<()> {
+    let running = launcher.process.status()?.running;
+    launcher
+        .updates
+        .install(running)
+        .map_err(anyhow::Error::msg)?;
+    app.restart()
+}
+
+#[tauri::command]
+fn install_update(app: tauri::AppHandle, state: State<'_, Mutex<Launcher>>) -> CommandResult {
+    with_launcher(state, |launcher| {
+        install_staged(&app, launcher)?;
+        launcher.snapshot()
+    })
+}
+
+fn update_settings(app: &tauri::App) -> Option<update::Settings> {
+    let allow_insecure = app
+        .config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|config| config.get("dangerousInsecureTransportProtocol"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    match update::Settings::parse(
+        option_env!("MAKO_UPDATE_ENDPOINT"),
+        option_env!("MAKO_UPDATE_PUBKEY"),
+        allow_insecure,
+    ) {
+        Ok(settings) => settings,
+        Err(error) => {
+            eprintln!("Updates are off: {error}");
+            None
+        }
+    }
+}
+
+fn spawn_update_scheduler(app: tauri::AppHandle, updates: Arc<Updates>) {
+    tauri::async_runtime::spawn(async move {
+        let mut last_check: Option<Instant> = None;
+        let mut last_channel = None;
+        let mut startup = true;
+        loop {
+            let (auto, channel) = app
+                .state::<Mutex<Launcher>>()
+                .lock()
+                .map(|launcher| {
+                    (
+                        launcher.preferences.auto_update,
+                        launcher.preferences.update_channel,
+                    )
+                })
+                .unwrap_or((false, update::Channel::Stable));
+            if last_channel.is_some_and(|previous| previous != channel) {
+                updates.reset();
+                last_check = None;
+            }
+            last_channel = Some(channel);
+            if update::auto_check_due(auto, last_check.map(|at| at.elapsed())) {
+                last_check = Some(Instant::now());
+                update::run_check(&app, &updates, channel).await;
+                if startup && updates.is_ready() {
+                    let state = app.state::<Mutex<Launcher>>();
+                    if let Ok(mut launcher) = state.lock()
+                        && let Err(error) = install_staged(&app, &mut launcher)
+                    {
+                        eprintln!("Automatic update postponed: {error:#}");
+                    }
+                }
+                startup = false;
+            }
+            tokio::time::sleep(update::SCHEDULER_TICK).await;
+        }
+    });
+}
+
 fn main() -> Result<()> {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize();
@@ -126,8 +226,28 @@ fn main() -> Result<()> {
             };
             let client_path = match std::env::var_os("MAKO_CLIENT_PATH") {
                 Some(path) => std::path::absolute(PathBuf::from(path))?,
-                None => std::env::current_exe()?.with_file_name(format!("mako-client{}", std::env::consts::EXE_SUFFIX)),
+                None => {
+                    let file_name = format!("mako-client{}", std::env::consts::EXE_SUFFIX);
+                    let beside = std::env::current_exe()?.with_file_name(&file_name);
+                    let bundled = app.path().resource_dir().map(|dir| dir.join(&file_name));
+                    match bundled {
+                        Ok(bundled) if !beside.is_file() && bundled.is_file() => bundled,
+                        _ => beside,
+                    }
+                }
             };
+            let settings = update_settings(app);
+            let updates = Arc::new(Updates::new(
+                settings,
+                update::can_self_update(
+                    tauri::utils::platform::bundle_type(),
+                    std::env::var_os("APPIMAGE").is_some(),
+                ),
+                app.package_info().version.to_string(),
+            ));
+            if updates.enabled() {
+                spawn_update_scheduler(app.handle().clone(), updates.clone());
+            }
             app.manage(Mutex::new(Launcher {
                 preferences,
                 config_path,
@@ -135,10 +255,11 @@ fn main() -> Result<()> {
                 log_path: log_directory.join("client.log"),
                 warning,
                 process: ClientProcess::default(),
+                updates,
             }));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, stop_client, read_client_log])
+        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, stop_client, read_client_log, check_for_updates, install_update])
         .run(tauri::generate_context!())
         .context("Could not run Mako launcher.")
 }

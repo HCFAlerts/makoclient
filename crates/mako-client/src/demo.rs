@@ -1,4 +1,7 @@
-use mako_world::{BlockState, Column, ColumnPos, SECTION_SIZE, Section, World};
+use mako_world::inventory::HOTBAR_START;
+use mako_world::{
+    BlockState, Column, ColumnPos, Inventory, ItemStack, SECTION_SIZE, Section, SectionPos, World,
+};
 
 const RADIUS: i32 = 2;
 const GROUND: i32 = 60;
@@ -174,31 +177,48 @@ pub fn demo_world() -> World {
             false => world.set_block(x, top, 15, *state),
         };
     }
+    fill_hotbar(&mut world.inventory);
     world
+}
+
+fn fill_hotbar(inventory: &mut Inventory) {
+    let hotbar = [
+        ItemStack::new(276, 1, 700),
+        ItemStack::new(261, 1, 90),
+        ItemStack::new(2, 64, 0),
+        ItemStack::new(4, 64, 0),
+        ItemStack::new(5, 32, 0),
+        ItemStack::new(20, 16, 0),
+        ItemStack::new(85, 8, 0),
+        ItemStack::new(322, 5, 0),
+        ItemStack::new(368, 16, 0),
+    ];
+    for (i, stack) in hotbar.into_iter().enumerate() {
+        inventory.set_slot(HOTBAR_START + i, Some(stack));
+    }
+}
+
+pub fn section_positions(world: &World) -> Vec<SectionPos> {
+    let mut out = Vec::new();
+    for (pos, column) in world.columns() {
+        for (y, section) in column.sections.iter().enumerate() {
+            if section.is_some() {
+                out.push(SectionPos {
+                    x: pos.x,
+                    y: y as i32,
+                    z: pos.z,
+                });
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use mako_render::{SectionMesh, mesh_sections};
-    use mako_world::SectionPos;
 
     use super::*;
-
-    fn section_positions(world: &World) -> Vec<SectionPos> {
-        let mut out = Vec::new();
-        for (pos, column) in world.columns() {
-            for (y, section) in column.sections.iter().enumerate() {
-                if section.is_some() {
-                    out.push(SectionPos {
-                        x: pos.x,
-                        y: y as i32,
-                        z: pos.z,
-                    });
-                }
-            }
-        }
-        out
-    }
 
     #[test]
     fn terrain_layers_are_stacked() {

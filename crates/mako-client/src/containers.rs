@@ -11,7 +11,7 @@ use mako_world::{Inventory, ItemStack};
 
 use crate::chat::{self, Translations};
 use crate::font::BitmapFont;
-use crate::item_icons::ItemIcons;
+use crate::items::ItemIcons;
 use crate::net::WindowUpdate;
 use crate::tooltip;
 
@@ -25,7 +25,6 @@ const TOOLTIP_BORDER: u32 = 0x505000ff;
 pub struct ContainerUi {
     session: Session,
     title: String,
-    icons: ItemIcons,
     mouse: (i32, i32),
     shift: bool,
     ctrl: bool,
@@ -48,21 +47,16 @@ fn sheet_for(kind: Kind) -> GuiSheet {
 }
 
 impl ContainerUi {
-    pub fn new(icons: ItemIcons) -> Self {
+    pub fn new() -> Self {
         Self {
             session: Session::new(),
             title: String::new(),
-            icons,
             mouse: (0, 0),
             shift: false,
             ctrl: false,
             started: Instant::now(),
             dragging: false,
         }
-    }
-
-    pub fn set_icons(&mut self, icons: ItemIcons) {
-        self.icons = icons;
     }
 
     pub fn is_open(&self) -> bool {
@@ -171,18 +165,14 @@ impl ContainerUi {
         self.session.key_pressed(inv, key, self.ctrl, focus)
     }
 
-    pub fn draw_hotbar_items(&self, ui: &mut Ui, font: &BitmapFont, inv: &Inventory) {
-        let (w, h) = ui.size();
-        let left = (w / 2.0 - 91.0).floor() + 3.0;
-        for i in 0..9 {
-            if let Some(stack) = inv.slot(mako_world::inventory::HOTBAR_START + i) {
-                self.icons
-                    .draw_full(ui, font, left + i as f32 * 20.0, h - 19.0, stack);
-            }
-        }
-    }
-
-    pub fn draw(&mut self, ui: &mut Ui, font: &BitmapFont, inv: &Inventory, lang: &Translations) {
+    pub fn draw(
+        &mut self,
+        ui: &mut Ui,
+        font: &BitmapFont,
+        inv: &Inventory,
+        icons: &ItemIcons,
+        lang: &Translations,
+    ) {
         if !self.session.is_open() {
             return;
         }
@@ -226,7 +216,7 @@ impl ContainerUi {
         for (i, spec) in window.layout.slots.iter().enumerate() {
             let (x, y) = (ox + f32::from(spec.x), oy + f32::from(spec.y));
             if let Some(stack) = window.stack(inv, i) {
-                self.icons.draw_full(ui, font, x, y, stack);
+                draw_stack(ui, font, icons, x, y, stack);
             }
             if hover == Some(i) {
                 ui.rect(x, y, 16.0, 16.0, rgba(0xffffff, 0.5), 0.0);
@@ -234,7 +224,7 @@ impl ContainerUi {
         }
         let (mx, my) = (self.mouse.0 as f32, self.mouse.1 as f32);
         if let Some(stack) = &self.session.cursor {
-            self.icons.draw_full(ui, font, mx - 8.0, my - 8.0, stack);
+            draw_stack(ui, font, icons, mx - 8.0, my - 8.0, stack);
         } else if let Some(stack) = hover.and_then(|i| window.stack(inv, i)) {
             Self::tooltip(ui, font, lang, stack, mx, my, (w, h));
         }
@@ -295,4 +285,16 @@ impl ContainerUi {
 fn translate(lang: &Translations, key: &str) -> String {
     let json = serde_json::json!({ "translate": key }).to_string();
     chat::plain(&chat::parse(&json, lang))
+}
+
+fn draw_stack(
+    ui: &mut Ui,
+    font: &BitmapFont,
+    icons: &ItemIcons,
+    x: f32,
+    y: f32,
+    stack: &ItemStack,
+) {
+    icons.draw(ui, x, y, stack);
+    icons.draw_overlay(ui, font, x, y, stack);
 }

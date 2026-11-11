@@ -4,6 +4,7 @@
 - `out/`: exported PNGs (backgrounds, banners for X, YouTube and Discord, social preview, avatar).
 - `render.html`: renders the pixel-art scene (from `web/scene.js`) at any size, with or without the logo.
 - `export.ps1`: regenerates everything in `out/` with headless Edge or Chrome.
+- The launcher's 4K ocean background is drawn by `tools/render-launcher-art.mjs` (Node only, no browser) into `launcher/assets/ocean.png`.
 
 Font: Poppins 400/600, self-hosted in `web/assets/fonts/` (SIL OFL, see `OFL.txt`).
 
