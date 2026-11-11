@@ -16,6 +16,10 @@ pub enum ClientboundPacket {
     Respawn(clientbound::Respawn),
     PlayerPositionAndLook(clientbound::PlayerPositionAndLook),
     HeldItemChange(clientbound::HeldItemChange),
+    SetSlot(clientbound::SetSlot),
+    WindowItems(clientbound::WindowItems),
+    EntityEffect(clientbound::EntityEffect),
+    RemoveEntityEffect(clientbound::RemoveEntityEffect),
     ConfirmTransaction(clientbound::ConfirmTransaction),
     ChunkData(clientbound::ChunkData),
     MultiBlockChange(clientbound::MultiBlockChange),
@@ -60,6 +64,12 @@ impl ClientboundPacket {
                 Self::PlayerPositionAndLook(c::PlayerPositionAndLook::decode(payload)?)
             }
             c::HeldItemChange::ID => Self::HeldItemChange(c::HeldItemChange::decode(payload)?),
+            c::SetSlot::ID => Self::SetSlot(c::SetSlot::decode(payload)?),
+            c::WindowItems::ID => Self::WindowItems(c::WindowItems::decode(payload)?),
+            c::EntityEffect::ID => Self::EntityEffect(c::EntityEffect::decode(payload)?),
+            c::RemoveEntityEffect::ID => {
+                Self::RemoveEntityEffect(c::RemoveEntityEffect::decode(payload)?)
+            }
             c::ConfirmTransaction::ID => {
                 Self::ConfirmTransaction(c::ConfirmTransaction::decode(payload)?)
             }
@@ -114,6 +124,7 @@ pub enum ClientPacket {
     Look(serverbound::PlayerLook),
     PositionAndLook(serverbound::PlayerPositionAndLook),
     PlayerDigging(serverbound::PlayerDigging),
+    BlockPlacement(serverbound::PlayerBlockPlacement),
     HeldItemChange(serverbound::HeldItemChange),
     Animation(serverbound::Animation),
     EntityAction(serverbound::EntityAction),
@@ -134,6 +145,7 @@ impl ClientPacket {
             Self::Look(p) => p.encode(),
             Self::PositionAndLook(p) => p.encode(),
             Self::PlayerDigging(p) => p.encode(),
+            Self::BlockPlacement(p) => p.encode(),
             Self::HeldItemChange(p) => p.encode(),
             Self::Animation(p) => p.encode(),
             Self::EntityAction(p) => p.encode(),
@@ -189,7 +201,7 @@ impl Pose {
 
 #[cfg(test)]
 mod tests {
-    use mako_world::{BlockState, Column, ColumnPos, Section};
+    use mako_world::{BlockState, Column, ColumnPos, Enchantment, ItemStack, Section};
 
     use super::clientbound as c;
     use super::serverbound as s;
@@ -249,6 +261,34 @@ mod tests {
             flags: 0x1f,
         });
         round_trip(c::HeldItemChange { slot: 4 });
+        let pick = crate::slot::reread(ItemStack {
+            item: 257,
+            count: 1,
+            damage: 12,
+            enchantments: vec![Enchantment { id: 32, level: 3 }],
+            tag_hash: 0,
+            raw_tag: None,
+        });
+        round_trip(c::SetSlot {
+            window_id: 0,
+            slot: 36,
+            item: Some(pick.clone()),
+        });
+        round_trip(c::WindowItems {
+            window_id: 0,
+            items: vec![None, Some(pick), None],
+        });
+        round_trip(c::EntityEffect {
+            entity_id: 300,
+            effect_id: 3,
+            amplifier: 1,
+            duration: 600,
+            hide_particles: true,
+        });
+        round_trip(c::RemoveEntityEffect {
+            entity_id: 300,
+            effect_id: 3,
+        });
         round_trip(c::BlockChange {
             position: Position { x: 5, y: 70, z: -5 },
             state: BlockState::new(35, 14),
@@ -313,6 +353,32 @@ mod tests {
         });
         round_trip(s::HeldItemChange { slot: 8 });
         round_trip(s::Animation);
+        let sword = ItemStack {
+            item: 267,
+            count: 1,
+            damage: 0,
+            enchantments: Vec::new(),
+            tag_hash: 0,
+            raw_tag: None,
+        };
+        let air = s::PlayerBlockPlacement::in_air(Some(sword.clone()));
+        assert_eq!(
+            air.encode().unwrap(),
+            [
+                &[0x08][..],
+                &[0xff; 9],
+                &[0x01, 0x0b, 0x01, 0, 0, 0, 0, 0, 0]
+            ]
+            .concat()
+        );
+        round_trip(air);
+        round_trip(s::PlayerBlockPlacement {
+            position: Position { x: 0, y: 4, z: 2 },
+            face: 2,
+            item: Some(sword),
+            cursor: [8, 5, 0],
+        });
+        round_trip(s::PlayerBlockPlacement::in_air(None));
         round_trip(s::PlayerDigging {
             status: s::DigStatus::Finish,
             position: Position {

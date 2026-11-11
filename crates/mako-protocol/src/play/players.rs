@@ -241,6 +241,7 @@ impl Packet for PlayerListItem {
 pub const ANIMATION_SWING_ARM: u8 = 0;
 pub const ANIMATION_TAKE_DAMAGE: u8 = 1;
 pub const STATUS_HURT: i8 = 2;
+pub const STATUS_ITEM_USE_FINISHED: i8 = 9;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Animation {

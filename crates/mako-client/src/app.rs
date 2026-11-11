@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use glam::Vec3;
 use mako_assets::{BlockAtlas, MinecraftDir};
 use mako_physics::{
-    Aabb, ClickAction, ClickEnv, Clicker, Target as AttackTarget, entity_box, pick,
+    Aabb, ClickAction, ClickEnv, ClickInput, Clicker, Target as AttackTarget, entity_box, pick,
 };
 use mako_render::sections_affected_by;
 use mako_render::{
@@ -73,6 +73,9 @@ pub struct App {
     clicker: Clicker,
     clicks: u32,
     attack_held: bool,
+    use_clicks: u32,
+    use_held: bool,
+    blockers: Vec<Aabb>,
     click_actions: Vec<ClickAction>,
     pick_boxes: Vec<Aabb>,
     broken: Vec<SectionPos>,
@@ -89,7 +92,6 @@ pub struct App {
     health: Option<f32>,
     experience: Option<(f32, i32)>,
     gamemode: u8,
-    slot: u8,
     fps: u32,
     last_frame: Instant,
     fps_since: Instant,
@@ -173,6 +175,9 @@ impl App {
             clicker: Clicker::default(),
             clicks: 0,
             attack_held: false,
+            use_clicks: 0,
+            use_held: false,
+            blockers: Vec::new(),
             click_actions: Vec::new(),
             pick_boxes: Vec::new(),
             broken: Vec::new(),
@@ -189,7 +194,6 @@ impl App {
             health: None,
             experience: None,
             gamemode: 0,
-            slot: 0,
             fps: 0,
             last_frame: now,
             fps_since: now,
@@ -295,7 +299,6 @@ impl App {
         self.health = None;
         self.experience = None;
         self.gamemode = 0;
-        self.slot = 0;
         self.open_screen(Screen::Playing);
     }
 
@@ -334,6 +337,7 @@ impl App {
         self.net = None;
         self.world = World::new();
         self.sim = Sim::new();
+        self.clicker = Clicker::default();
         self.free_fly = false;
         self.entity_view.clear();
         self.animator.clear();
@@ -378,15 +382,15 @@ impl App {
         if changes.respawned {
             self.sim.deactivate();
         }
+        if changes.finished_use {
+            self.clicker.finish_use();
+        }
         if let Some(gamemode) = changes.gamemode {
             self.gamemode = gamemode & 7;
             self.sim.set_gamemode(gamemode);
         }
         if let Some(experience) = changes.experience {
             self.experience = Some(experience);
-        }
-        if let Some(slot) = changes.held_slot {
-            self.slot = slot;
         }
         if let Some(food) = changes.food {
             self.sim.player.food_level = food;
@@ -441,6 +445,9 @@ impl App {
         let net = &mut self.net;
         let clicker = &mut self.clicker;
         let clicks = &mut self.clicks;
+        let use_clicks = &mut self.use_clicks;
+        let blockers = &mut self.blockers;
+        let use_held = self.use_held;
         let actions = &mut self.click_actions;
         let pick_boxes = &mut self.pick_boxes;
         let broken = &mut self.broken;
@@ -449,8 +456,14 @@ impl App {
         let spectator = self.gamemode == 3;
         self.sim
             .advance(&mut self.world, dt, &input, |phase| match phase {
-                Phase::Before(player, world) => {
+                Phase::Before(player, world, tick_input) => {
                     let pending = std::mem::take(clicks);
+                    let pending_use = std::mem::take(use_clicks);
+                    if let Some(slot) = clicker.sync_slot(world.inventory.selected())
+                        && let Some(net) = net
+                    {
+                        net.send_held_slot(slot)?;
+                    }
                     if spectator {
                         return Ok(());
                     }
@@ -463,15 +476,27 @@ impl App {
                         attack_targets(&world.entities),
                         pick_boxes,
                     );
+                    blockers.clear();
+                    blockers.extend(attack_targets(&world.entities).map(|target| target.bb));
                     let env = ClickEnv {
                         creative,
                         on_ground: player.on_ground,
                         eye: player.eye_position(),
+                        food: player.food_level,
+                        player_box: player.bb,
+                        blockers,
                     };
                     actions.clear();
-                    clicker.tick(world, &picked, pending, held, &env, actions);
-                    for action in actions.iter() {
-                        match *action {
+                    let click_input = ClickInput {
+                        clicks: pending,
+                        held,
+                        use_clicks: pending_use,
+                        use_held,
+                    };
+                    clicker.tick(world, &picked, click_input, &env, actions);
+                    tick_input.using_item = clicker.is_using();
+                    for action in actions.drain(..) {
+                        match action {
                             ClickAction::Swing => {
                                 if let Some(net) = net {
                                     net.send_swing()?;
@@ -492,8 +517,38 @@ impl App {
                                     net.send_dig(status, block, face)?;
                                 }
                             }
-                            ClickAction::Break { block: [x, y, z] } => {
+                            ClickAction::Changed { block: [x, y, z] } => {
                                 sections_affected_by(x, y, z, broken);
+                            }
+                            ClickAction::InteractAt { id, hit } => {
+                                if let Some(net) = net {
+                                    net.send_interact(id, Some(hit))?;
+                                }
+                            }
+                            ClickAction::Interact { id } => {
+                                if let Some(net) = net {
+                                    net.send_interact(id, None)?;
+                                }
+                            }
+                            ClickAction::UseOnBlock {
+                                block,
+                                face,
+                                cursor,
+                                stack,
+                            } => {
+                                if let Some(net) = net {
+                                    net.send_use_on_block(block, face, cursor, stack)?;
+                                }
+                            }
+                            ClickAction::UseItem { stack } => {
+                                if let Some(net) = net {
+                                    net.send_use_item(stack)?;
+                                }
+                            }
+                            ClickAction::ReleaseUse => {
+                                if let Some(net) = net {
+                                    net.send_release_use()?;
+                                }
                             }
                         }
                     }
@@ -637,16 +692,7 @@ impl App {
     }
 
     fn select_slot(&mut self, slot: u8) {
-        let slot = slot.min(8);
-        if slot == self.slot {
-            return;
-        }
-        self.slot = slot;
-        if let Some(net) = &mut self.net
-            && let Err(error) = net.send_held_slot(slot)
-        {
-            log::warn!("{error:#}");
-        }
+        self.world.inventory.select(slot);
     }
 
     fn hud_info(&self) -> HudInfo {
@@ -662,7 +708,7 @@ impl App {
             health: self.net.as_ref().and(self.health),
             experience: self.net.as_ref().and(self.experience),
             survival: self.net.is_some() && (self.gamemode == 0 || self.gamemode == 2),
-            slot: self.slot,
+            slot: self.world.inventory.selected(),
             food: self.net.as_ref().map(|_| player.food_level),
             server: self.net.as_ref().and(self.server.clone()),
             flying: player.abilities.flying,
@@ -691,6 +737,8 @@ impl App {
             self.grabbed = false;
             self.clicks = 0;
             self.attack_held = false;
+            self.use_clicks = 0;
+            self.use_held = false;
             self.input.clear();
         }
     }
@@ -853,6 +901,19 @@ impl ApplicationHandler for App {
                 button: MouseButton::Left,
                 ..
             } => self.attack_held = false,
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } if self.in_game && self.grabbed && self.hud.screen == Screen::Playing => {
+                self.use_clicks += 1;
+                self.use_held = true;
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Right,
+                ..
+            } => self.use_held = false,
             WindowEvent::KeyboardInput { event, .. } if !self.in_game => {
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return;
@@ -934,7 +995,8 @@ impl ApplicationHandler for App {
                 };
                 if lines.abs() >= 0.5 {
                     let step: i32 = if lines > 0.0 { -1 } else { 1 };
-                    let slot = (i32::from(self.slot) + step).rem_euclid(9) as u8;
+                    let slot =
+                        (i32::from(self.world.inventory.selected()) + step).rem_euclid(9) as u8;
                     self.select_slot(slot);
                 }
             }
@@ -978,6 +1040,7 @@ fn attack_targets(entities: &Entities) -> impl Iterator<Item = AttackTarget> + '
         let (x, y, z) = entity.pos.to_blocks();
         Some(AttackTarget {
             id: *id,
+            origin: [x, y, z],
             bb: entity_box(x, y, z, width, height),
             border,
             player,

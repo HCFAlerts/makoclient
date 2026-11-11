@@ -653,6 +653,7 @@ const fn build_outline() -> [u8; 256] {
     t[38] = SMALL;
     t[50] = TORCH;
     t[76] = TORCH;
+    t[30] = FULL_OUTLINE;
     t[175] = FULL_OUTLINE;
     t
 }

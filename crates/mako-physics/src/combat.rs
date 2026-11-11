@@ -1,7 +1,13 @@
-use mako_world::{BlockState, World};
+use mako_world::{BlockState, ItemStack, World};
+
+use crate::placing::{Placement, is_block_item, place};
+use crate::using::{
+    CONTINUOUS_USE, ENCHANTMENT_INFINITY, ENCHANTMENT_UNBREAKING, FINITE_USE, FOOD_FULL,
+    ITEM_ARROW, UseKind, bow_releases_arrow, use_kind,
+};
 
 use crate::aabb::Aabb;
-use crate::dig::damage_per_tick;
+use crate::dig::{damage_per_tick, same_held_item};
 use crate::math::{cos, floor_double, sin};
 use crate::shapes::{collision_boxes, is_lava, is_water, selection_boxes};
 
@@ -13,6 +19,7 @@ const CREATIVE_BLOCK_REACH: f64 = 5.0;
 const CREATIVE_ENTITY_REACH: f64 = 6.0;
 const SURVIVAL_ENTITY_REACH: f64 = 3.0;
 const MISS_COOLDOWN: i32 = 10;
+const USE_DELAY: i32 = 4;
 const HIT_DELAY: i32 = 5;
 const FACES: [[u8; 2]; 3] = [[4, 5], [0, 1], [2, 3]];
 const MAX_CELL_STEPS: usize = 201;
@@ -20,6 +27,7 @@ const MAX_CELL_STEPS: usize = 201;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Target {
     pub id: i32,
+    pub origin: Point,
     pub bb: Aabb,
     pub border: f32,
     pub player: bool,
@@ -39,6 +47,7 @@ pub enum Pick {
     Entity {
         id: i32,
         pos: Point,
+        origin: Point,
         player: bool,
     },
 }
@@ -50,7 +59,7 @@ pub enum DigStatus {
     Finish,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ClickAction {
     Swing,
     Attack {
@@ -62,25 +71,64 @@ pub enum ClickAction {
         block: [i32; 3],
         face: u8,
     },
-    Break {
+    Changed {
         block: [i32; 3],
     },
+    InteractAt {
+        id: i32,
+        hit: [f32; 3],
+    },
+    Interact {
+        id: i32,
+    },
+    UseOnBlock {
+        block: [i32; 3],
+        face: u8,
+        cursor: [u8; 3],
+        stack: Option<ItemStack>,
+    },
+    UseItem {
+        stack: Option<ItemStack>,
+    },
+    ReleaseUse,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ClickInput {
+    pub clicks: u32,
+    pub held: bool,
+    pub use_clicks: u32,
+    pub use_held: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct ClickEnv {
+pub struct ClickEnv<'a> {
     pub creative: bool,
     pub on_ground: bool,
     pub eye: Point,
+    pub food: i32,
+    pub player_box: Aabb,
+    pub blockers: &'a [Aabb],
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Clicker {
     cooldown: i32,
     delay: i32,
     current: [i32; 3],
     hitting: bool,
+    hit_item: Option<ItemStack>,
     progress: f32,
+    synced_slot: u8,
+    right_delay: i32,
+    using: Option<Using>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Using {
+    slot: usize,
+    stamp: u64,
+    count: i32,
 }
 
 impl Default for Clicker {
@@ -90,24 +138,71 @@ impl Default for Clicker {
             delay: 0,
             current: [-1, -1, -1],
             hitting: false,
+            hit_item: None,
             progress: 0.0,
+            synced_slot: 0,
+            right_delay: 0,
+            using: None,
         }
     }
 }
 
 impl Clicker {
+    pub fn sync_slot(&mut self, selected: u8) -> Option<u8> {
+        (self.synced_slot != selected).then(|| {
+            self.synced_slot = selected;
+            selected
+        })
+    }
+
+    pub fn is_using(&self) -> bool {
+        self.using.is_some()
+    }
+
+    pub fn finish_use(&mut self) {
+        self.using = None;
+    }
+
     pub fn tick(
         &mut self,
         world: &mut World,
         pick: &Pick,
-        clicks: u32,
-        held: bool,
+        input: ClickInput,
         env: &ClickEnv,
         out: &mut Vec<ClickAction>,
     ) {
         if self.cooldown > 0 {
             self.cooldown -= 1;
         }
+        if self.right_delay > 0 {
+            self.right_delay -= 1;
+        }
+        if self.is_using() {
+            if !input.use_held {
+                out.push(ClickAction::ReleaseUse);
+                self.stop_using(world, env.creative);
+            }
+        } else {
+            self.left_clicks(world, pick, input.clicks, env, out);
+            for _ in 0..input.use_clicks {
+                self.right_click(world, pick, env, out);
+            }
+        }
+        if input.use_held && self.right_delay == 0 && !self.is_using() {
+            self.right_click(world, pick, env, out);
+        }
+        self.left_hold(world, pick, input.held, env, out);
+        self.update_use(world);
+    }
+
+    fn left_clicks(
+        &mut self,
+        world: &mut World,
+        pick: &Pick,
+        clicks: u32,
+        env: &ClickEnv,
+        out: &mut Vec<ClickAction>,
+    ) {
         for _ in 0..clicks {
             if self.cooldown > 0 {
                 continue;
@@ -128,10 +223,20 @@ impl Clicker {
                 }
             }
         }
+    }
+
+    fn left_hold(
+        &mut self,
+        world: &mut World,
+        pick: &Pick,
+        held: bool,
+        env: &ClickEnv,
+        out: &mut Vec<ClickAction>,
+    ) {
         if !held {
             self.cooldown = 0;
         }
-        if self.cooldown > 0 {
+        if self.cooldown > 0 || self.is_using() {
             return;
         }
         match *pick {
@@ -143,6 +248,177 @@ impl Clicker {
             }
             _ => self.reset(out),
         }
+    }
+
+    fn right_click(
+        &mut self,
+        world: &mut World,
+        pick: &Pick,
+        env: &ClickEnv,
+        out: &mut Vec<ClickAction>,
+    ) {
+        if self.hitting {
+            return;
+        }
+        self.right_delay = USE_DELAY;
+        let mut use_item = true;
+        match *pick {
+            Pick::Entity {
+                id, pos, origin, ..
+            } => {
+                let hit = [
+                    (pos[0] - origin[0]) as f32,
+                    (pos[1] - origin[1]) as f32,
+                    (pos[2] - origin[2]) as f32,
+                ];
+                out.push(ClickAction::InteractAt { id, hit });
+                out.push(ClickAction::Interact { id });
+            }
+            Pick::Block { pos, block, face } => {
+                if world.block(block[0], block[1], block[2]).id() != 0 {
+                    let cursor = [0, 1, 2].map(|axis| {
+                        let offset = (pos[axis] - f64::from(block[axis])) as f32;
+                        (offset * 16.0f32) as i32 as u8
+                    });
+                    let stack = world.inventory.held().cloned();
+                    let placement = stack
+                        .as_ref()
+                        .filter(|s| is_block_item(s.item))
+                        .map(|s| place(world, s, block, face, &env.player_box, env.blockers));
+                    if placement != Some(Placement::Refused) {
+                        out.push(ClickAction::UseOnBlock {
+                            block,
+                            face,
+                            cursor,
+                            stack,
+                        });
+                    }
+                    if let Some(placement) = placement
+                        && self.apply_placement(world, placement, env, out)
+                    {
+                        out.push(ClickAction::Swing);
+                        use_item = false;
+                    }
+                }
+            }
+            Pick::Miss { .. } | Pick::None => {}
+        }
+        if use_item {
+            self.use_held(world, env, out);
+        }
+    }
+
+    fn apply_placement(
+        &mut self,
+        world: &mut World,
+        placement: Placement,
+        env: &ClickEnv,
+        out: &mut Vec<ClickAction>,
+    ) -> bool {
+        match placement {
+            Placement::Refused => return false,
+            Placement::Assumed => {}
+            Placement::Placed { at, state } => {
+                world.set_block(at[0], at[1], at[2], state);
+                out.push(ClickAction::Changed { block: at });
+            }
+        }
+        if !env.creative {
+            self.take_one(world);
+        }
+        true
+    }
+
+    fn use_held(&mut self, world: &mut World, env: &ClickEnv, out: &mut Vec<ClickAction>) {
+        let Some(stack) = world.inventory.held() else {
+            return;
+        };
+        let kind = use_kind(stack.item, stack.damage);
+        let infinite = stack.enchantment_level(ENCHANTMENT_INFINITY) > 0;
+        out.push(ClickAction::UseItem {
+            stack: Some(stack.clone()),
+        });
+        match kind {
+            UseKind::Sword => self.start_use(world, CONTINUOUS_USE),
+            UseKind::Food { always } => {
+                if (always || env.food < FOOD_FULL) && !env.creative {
+                    self.start_use(world, FINITE_USE);
+                }
+            }
+            UseKind::Drink => self.start_use(world, FINITE_USE),
+            UseKind::Bow => {
+                if env.creative || infinite || world.inventory.has_item(ITEM_ARROW) {
+                    self.start_use(world, CONTINUOUS_USE);
+                }
+            }
+            UseKind::Throw => {
+                if !env.creative {
+                    self.take_one(world);
+                }
+            }
+            UseKind::Rod => out.push(ClickAction::Swing),
+            UseKind::Nothing => {}
+        }
+    }
+
+    fn take_one(&mut self, world: &mut World) {
+        let empty = world.inventory.held_mut().is_some_and(|stack| {
+            stack.count = stack.count.saturating_sub(1);
+            stack.count == 0
+        });
+        if empty {
+            world.inventory.clear_held();
+        }
+    }
+
+    fn start_use(&mut self, world: &World, count: i32) {
+        self.using =
+            world
+                .inventory
+                .held_identity()
+                .map(|(slot, stamp)| Using { slot, stamp, count });
+    }
+
+    fn stop_using(&mut self, world: &mut World, creative: bool) {
+        let Some(using) = self.using.take() else {
+            return;
+        };
+        let Some(stack) = world.inventory.held() else {
+            return;
+        };
+        if use_kind(stack.item, stack.damage) != UseKind::Bow
+            || !bow_releases_arrow(CONTINUOUS_USE - using.count)
+        {
+            return;
+        }
+        let infinite = creative || stack.enchantment_level(ENCHANTMENT_INFINITY) > 0;
+        if !infinite && !world.inventory.has_item(ITEM_ARROW) {
+            return;
+        }
+        if !creative
+            && let Some(bow) = world.inventory.held_mut()
+            && bow.enchantment_level(ENCHANTMENT_UNBREAKING) == 0
+        {
+            bow.damage = bow.damage.saturating_add(1);
+        }
+        if !infinite {
+            world.inventory.consume_item(ITEM_ARROW);
+        }
+    }
+
+    fn update_use(&mut self, world: &World) {
+        let Some(using) = &mut self.using else {
+            return;
+        };
+        if world.inventory.held_identity() == Some((using.slot, using.stamp)) {
+            using.count -= 1;
+        } else {
+            self.using = None;
+        }
+    }
+
+    fn hitting_position(&self, world: &World, block: [i32; 3]) -> bool {
+        self.current == block && same_held_item(self.hit_item.as_ref(), world.inventory.held())
     }
 
     fn reset(&mut self, out: &mut Vec<ClickAction>) {
@@ -159,7 +435,7 @@ impl Clicker {
 
     fn destroy(&mut self, world: &mut World, block: [i32; 3], out: &mut Vec<ClickAction>) {
         world.set_block(block[0], block[1], block[2], BlockState::AIR);
-        out.push(ClickAction::Break { block });
+        out.push(ClickAction::Changed { block });
         self.current[1] = -1;
     }
 
@@ -182,7 +458,7 @@ impl Clicker {
             self.delay = HIT_DELAY;
             return true;
         }
-        if self.hitting && self.current == block {
+        if self.hitting && self.hitting_position(world, block) {
             return true;
         }
         let Some(damage) = damage_per_tick(world, id, env.on_ground, env.eye) else {
@@ -205,6 +481,7 @@ impl Clicker {
         } else {
             self.hitting = true;
             self.current = block;
+            self.hit_item = world.inventory.held().cloned();
             self.progress = 0.0;
         }
         true
@@ -233,7 +510,7 @@ impl Clicker {
             self.destroy(world, block, out);
             return true;
         }
-        if self.current != block {
+        if !self.hitting_position(world, block) {
             return self.click_block(world, block, face, id, env, out);
         }
         let Some(damage) = damage_per_tick(world, id, env.on_ground, env.eye) else {
@@ -536,6 +813,7 @@ pub fn pick(
         Pick::Entity {
             id: target.id,
             pos,
+            origin: target.origin,
             player: target.player,
         }
     } else {

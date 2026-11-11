@@ -3,17 +3,19 @@ mod combat;
 mod dig;
 mod liquid;
 mod math;
+mod placing;
 mod player;
 mod rules;
 mod shapes;
+mod using;
 
 #[cfg(test)]
 mod tests;
 
 pub use aabb::Aabb;
 pub use combat::{
-    ClickAction, ClickEnv, Clicker, DigStatus, Pick, Point, Target, distance, entity_box,
-    intercept, look_vector, pick,
+    ClickAction, ClickEnv, ClickInput, Clicker, DigStatus, Pick, Point, Target, distance,
+    entity_box, intercept, look_vector, pick,
 };
 pub use dig::is_diggable;
 pub use math::{cos, floor_double, sin, sqrt_float};
