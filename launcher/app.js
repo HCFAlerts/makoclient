@@ -105,7 +105,9 @@ function updateSession() {
 }
 
 function percent(update) {
-  return update.total ? Math.min(100, Math.floor((update.downloaded / update.total) * 100)) : null;
+  return update.total
+    ? Math.min(100, Math.floor((update.downloaded / update.total) * 100))
+    : null;
 }
 
 function updateText(update) {
@@ -157,7 +159,8 @@ function renderUpdate() {
   else if (update.phase === "downloading") {
     const done = percent(update);
     text = `Updating${done === null ? "…" : ` ${done}%`}`;
-  } else if (update.phase === "available") text = `Version ${update.version} available`;
+  } else if (update.phase === "available")
+    text = `Version ${update.version} available`;
   pill.hidden = !text;
   pill.textContent = text;
   pill.dataset.tone = ready ? "ready" : "";
@@ -166,7 +169,8 @@ function renderUpdate() {
   if (manualCheck && !["checking", "downloading"].includes(update.phase)) {
     manualCheck = false;
     if (update.phase === "up_to_date") notify("Mako Client is up to date.");
-    else if (update.phase === "ready") notify(`Version ${update.version} is ready.`);
+    else if (update.phase === "ready")
+      notify(`Version ${update.version} is ready.`);
     else if (update.phase === "failed") notify(update.message);
   }
 }
@@ -492,7 +496,12 @@ try {
         client_available: false,
         session: { running: false, exit_code: null, failed: false },
         warning: null,
-        update: { enabled: false, can_install: false, current_version: "0.1.0", phase: "idle" },
+        update: {
+          enabled: false,
+          can_install: false,
+          current_version: "0.1.0",
+          phase: "idle",
+        },
       }
     : await invoke("get_state");
   if (preview) notice("Browser preview");
