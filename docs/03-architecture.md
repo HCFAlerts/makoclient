@@ -60,7 +60,7 @@ The launcher starts the sibling `mako-client` executable directly, with validate
 
 Preferences are validated and atomically replaced in the per-user application config directory. Only the main local window has permission to read launcher state, save preferences, launch/stop the client and read a bounded tail of the client log. The window is frameless with our own title bar, so it may also drag, minimize, maximize and close itself. There is no general shell, filesystem or remote command access.
 
-Microsoft sign-in, downloads, signed updates, mods and cosmetics are later milestones. See [launcher instructions](../launcher/README.md) and [implementation plan](launcher.md).
+Signed updates use `tauri-plugin-updater` (module `update.rs`; see [Updates](launcher.md#updates-2026-11-10)). The update request is made in Rust, so the webview CSP stays closed to the network; the webview only gets two small commands of our own (`check_for_updates`, `install_update`), never the plugin's permissions. Microsoft sign-in, downloads, mods and cosmetics are later milestones. See [launcher instructions](../launcher/README.md) and [implementation plan](launcher.md).
 
 ## Existing open-source libraries
 
