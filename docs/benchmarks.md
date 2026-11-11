@@ -76,10 +76,80 @@ Rendering FPS is not changed by this commit; it speeds up meshing (chunk loading
 - Skip the overlay texture fetch in the fragment shader when there is no overlay: 628 vs 610 FPS (noise), dropped.
 - One multi-draw-indirect call per pass instead of 747 draws (needs `INDIRECT_FIRST_INSTANCE`; pixel-identical in an offscreen test): 1280x720 787 vs 765 FPS, 320x180 1454 vs 1434 FPS. No gain on this machine, dropped. It may help on a faster GPU or a slower CPU; retest there.
 
+## Round 2 (branch perf/render-2)
+
+All round 2 numbers are interleaved A/B runs (A,B,A,B,...), 1280x720, medians; base = origin/main `2372023`. The machine drifts, so absolute FPS differs between series.
+
+### Kept: per-direction culling of section faces
+
+Opaque and translucent pipelines already use GPU back-face culling (`cull_mode: Back`); the cutout pipeline has none (leaves and plants can be seen from behind through holes) and is drawn whole. The mesher now sorts the quads of each pass by direction (`face_counts`), and `WorldRenderer::prepare` computes, from the camera passed to the renderer (never from the player), which of the six directions can face the camera for each section (`visibility::facing_mask`: a +Y face of a section is only front-facing when the eye is above the section's lowest plane, and so on per axis). Only runs of visible directions are drawn; neighbouring visible directions are merged into one draw call. Test: for 200 eyes plus edge cases, every quad that is front-facing for the eye is inside a drawn range.
+
+| metric (8 interleaved pairs, median) | before | after |
+| --- | --- | --- |
+| average FPS | 543 | 643 (+18 %) |
+| quads submitted per frame | 221127 | 130738 (-41 %) |
+| draw calls per frame | 747 | 794 |
+
+### Kept: section visibility (frustum check verified, cave-style occlusion added)
+
+Frustum culling of sections was already done per section with a tight AABB test against the six planes (`Frustum::intersects_aabb`); nothing to add there. New: at mesh time each section gets a 6x6 face connectivity (flood fill over non-occluding cells, `occlusion::Connectivity`; solid sections with empty meshes keep their entry, so they still block; only `remove_section`, used when a chunk unloads, forgets it). At draw time `Occlusion::flood` starts at the section of the render camera and walks neighbours that are inside the frustum, only through connected face pairs and only along monotone paths (never stepping back towards the start section, which a straight view ray never does). Unknown or not yet meshed sections count as open, so nothing is hidden wrongly. Fallback to frustum-only for the frame: camera section solid, camera outside the known section bounds (plus world height), or `Renderer::set_occlusion_culling(false)`. Tests: wall, gap, tunnel, frustum limit, camera inside solid, camera outside the world, camera far from any player.
+
+New bench option `--scene hills|caves` (default hills) and `--no-occlusion`. The `caves` scene is solid rock to y=100 with noise tunnels and a ring tunnel at y=41 that the camera flies along (4368 sections, 1.55 M quads).
+
+| scene (interleaved pairs, median; machine quiet, load below 1.5 at the start) | occlusion off | occlusion on |
+| --- | --- | --- |
+| caves, 5 pairs: average FPS | 990 | 1217 (pairs +26 %, +35 %, +22 %, +16 %, +19 %; median +23 %) |
+| caves: draw calls / quads per frame | 1889 / 165705 | 919 / 83204 |
+| caves: sections drawn per frame | 1016 | 460 |
+| hills, 4 quiet pairs: average FPS | 831 | 833 (same within noise) |
+| hills: draw calls / quads per frame | 793 / 130308 | 793 / 130308 (221 sections hidden, they hold no front-facing quads) |
+
+Per-frame cost on open terrain. The first version flooded from the camera section every frame through hash maps and tested the frustum per visited section; on the open hills scene that made occlusion on 7 % slower than off (666 vs 720 FPS, 5 pairs). Now the flood does not depend on the view direction, so its result is cached per camera section and per change of the occlusion graph (a section was meshed with different connectivity, unloaded, or the known bounds grew), and the visited set is a dense array indexed relative to the known section bounds instead of a hash map. The per-section frustum test stays in `prepare`, so a cache hit costs one array lookup per resident section. Tests cover the invalidation (camera section, graph change, bounds growth, clear) and that a cached result equals a fresh flood. The dense array covers only the camera section plus or minus 40 sections on each axis (the largest view distance a 1.8.9 server can send is 32 chunks, plus a margin) intersected with the known bounds, so at most 81^3 = 531441 cells whatever the bounds are (the bounds only grow, so far teleports or far arenas in one world used to make them huge); sections outside that box count as not reached, the cell indices stay far below `u32::MAX`, and all coordinate arithmetic saturates. Tests: two sections 100,000 apart give a small box and the neighbours are still reached, a camera far from an old area gives the same result as a world that never had the old area, and sections at `i32::MAX` / `i32::MIN` do not overflow. Re-check after the clipping, 3 interleaved pairs each (the load was 0.6 at the start, only another agent's idle Gradle daemon was running): hills on vs off 865 vs 813 FPS, caves 1330 vs 995 FPS (+34 %), drawn quads and draw calls unchanged (hills 130308 / 793, caves 83204 / 919). Because the flood is no longer limited to the frustum it can reach a few more sections than before (caves: 460 instead of 428 drawn, 83204 instead of 79467 quads). Result: hills on vs off 833 vs 831 FPS in the 4 quiet pairs (pairs 5 and 6 of that series ran while the machine got busy and are left out: 701/677 and 625/659 FPS), caves keep a +23 % gain.
+
+Bug fix after review: the first version of this commit dropped the occlusion entry of a section whose mesh was empty (a fully solid buried section), because the empty-mesh path went through `remove_section`, so such sections were treated as open. Fixed (the entry is now only forgotten on a real unload; two tests with a no-op GPU backend cover it and fail on the old code). Measured right after the fix (before the flood rewrite described above): caves 765 -> 982 FPS (median +28 %), hills 720 -> 666 FPS. Before the fix the series gave caves 663 -> 756 FPS (428 -> 429 sections drawn, 79467 vs 79535 quads), hills 782 -> 753. The fix changed the drawn sections and quads by under 0.1 % in these two scenes, because the buried solid sections there are surrounded by surfaces that are reached anyway; the FPS difference between the series is machine drift.
+
+Cost: meshing gets slower because of the flood fill: 1 thread, 2951 sections, interleaved runs: 108.5 -> 135.7 ms in the first pair, +21 % to +25 % in four of five pairs (the machine got loaded later in the series); 12 threads about 24 ms -> 31 ms. Kept because the occlusion gain in enclosed terrain is large and meshing is off the render path, but this is the thing to optimise if chunk loading becomes a bottleneck. The bench hills scene has almost no occlusion gain.
+
+### Kept: budgeted remeshing (`MeshQueue`) for frame-time lows
+
+Frame-time trace (bench now reports `slowest_frames` as [frame index, ms]): in a static scene on a quiet machine the slowest frames are 5-6 ms, spread randomly with no periodic or startup spikes (0.1 % low 164 FPS). Runs with spikes of 30-300 ms in clusters (for example frames 1121-1313 every third frame) coincided with other builds on the machine, so those lows are interference, not the renderer. The real client has a code path that can cause spikes: chunk and block updates were meshed and uploaded synchronously on the main thread (`remesh` in `app.rs`), so a burst of loaded chunks stalls a frame. Meshing already uses all threads (rayon); buffers are sub-allocated from shared 4M-vertex pages, so there is no buffer creation per section.
+
+Fix: `mako_render::MeshQueue`. Dirty sections are queued (deduplicated), each frame the nearest 96 to the render camera are taken and meshed in batches of 8 until a 2 ms budget is used, the rest stay queued. The client uses it for network chunk updates; the initial world load and block-break remeshing stay immediate. New bench option `--stream sync|queued`: every 150 frames 500 sections are re-meshed and re-uploaded (a chunk burst), either all at once or through the queue.
+
+| metric (4 interleaved pairs, hills, median; the machine was noisy) | sync | queued |
+| --- | --- | --- |
+| average FPS | 465 | 515 |
+| 1 % low FPS | 59 | 121 |
+| 0.1 % low FPS | 40 | 51 |
+
+The 0.1 % low and the max frame time stay dominated by outside noise in this environment (even without streaming the max frame was 35-47 ms in two runs), so only the 1 % low improvement is claimed. Cost: a burst of sections appears over several frames instead of one stall.
+
+### Not changed: vertex format, arena, front-to-back order
+
+The vertex is already 8 bytes (position 3x9 bits, corner, face, tile, overlay tile and tint packed in two `u32`, per-section origin from a storage buffer), below the 8-12 byte target, so there is nothing to pack further. Section meshes are already sub-allocated from shared 4M-vertex pages with a free list (no buffer pair per section), and visible sections are already sorted by distance: opaque and cutout are drawn near to far, translucent far to near. Nothing to measure, nothing changed.
+
+### CPU side (measure only, no optimisation)
+
+`mako-bench` now also times the public `mako-physics` API read-only (median of 3 runs, release): a sprinting, periodically jumping player on the bench terrain runs at about 1.55 M ticks/s (0.64 us per tick, `Player::tick`); `pick` with 100 target boxes around the eye runs at about 0.61 M calls/s (1.64 us per call). The tick rate of the game is 20 per second, so both are far below any frame budget.
+
+### Round 2 summary (hills scene, 5 interleaved pairs, base `2372023` vs final, medians)
+
+| metric | base | final |
+| --- | --- | --- |
+| average FPS | 565 | 616 |
+| 1 % low FPS | 140 | 143 |
+| 0.1 % low FPS | 51 | 58 |
+| draw calls per frame | 747 | 792 |
+| quads submitted per frame | 221127 | 130623 |
+| peak RSS (MB) | 234 | 237 |
+| meshing, 1 thread, 2951 sections (ms) | 106.8 | 133.8 (occlusion flood fill) |
+
+The lows in this series are dominated by outside load on the machine; trust the quads, draw calls and the per-feature tables above more than the lows.
+
 ## Not measured
 
 Windows, X11 (only Wayland), NVIDIA / Intel GPUs, a weak integrated-graphics PC, input lag, the other clients (vanilla, Sodium, Lunar, ...).
 
 ## Biggest remaining cost
 
-GPU-side geometry: about 221k quads per frame are submitted although many face away from the camera. Per-direction culling of section faces is the next candidate (needs per-direction ranges in the mesh and multi-draw to keep draw counts low).
+GPU-side geometry is still the largest cost: about 130k quads per frame on the hills scene after direction culling (down from 221k). The cutout pass (leaves, plants, glass-like blocks) has no back-face culling and is drawn in all directions, so it is the next candidate, but culling it changes what is visible through leaf holes. The second cost is on the CPU: meshing got about 25 % slower from the occlusion flood fill (a few dozen microseconds per section), which matters when many chunks load at once; the per-frame flood also costs the hills scene a few percent where it hides nothing.

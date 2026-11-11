@@ -11,8 +11,8 @@ use mako_physics::{
 };
 use mako_render::sections_affected_by;
 use mako_render::{
-    Boxes, Camera, EntityMesh, PlayerInstance, PlayerPose, Renderer, checker_atlas, mesh_sections,
-    name_tag_anchor, rgba,
+    Boxes, Camera, EntityMesh, MeshQueue, PlayerInstance, PlayerPose, Renderer, checker_atlas,
+    mesh_sections, name_tag_anchor, rgba,
 };
 use mako_world::{Entities, EntityKind, SectionPos, SkinModel, World};
 use winit::application::ApplicationHandler;
@@ -60,6 +60,8 @@ struct Gfx {
     renderer: Renderer,
 }
 
+const MESH_BUDGET: std::time::Duration = std::time::Duration::from_millis(2);
+
 pub struct App {
     options: Options,
     gfx: Option<Gfx>,
@@ -79,6 +81,7 @@ pub struct App {
     click_actions: Vec<ClickAction>,
     pick_boxes: Vec<Aabb>,
     broken: Vec<SectionPos>,
+    mesh_queue: MeshQueue,
     hud: Hud,
     font: BitmapFont,
     menu: Menu,
@@ -181,6 +184,7 @@ impl App {
             click_actions: Vec::new(),
             pick_boxes: Vec::new(),
             broken: Vec::new(),
+            mesh_queue: MeshQueue::default(),
             hud: Hud::new(BitmapFont::from_atlas(&[])),
             font: BitmapFont::from_atlas(&[]),
             menu: Menu::new(&options.name),
@@ -336,6 +340,7 @@ impl App {
     fn reset_world(&mut self) {
         self.net = None;
         self.world = World::new();
+        self.mesh_queue.clear();
         self.sim = Sim::new();
         self.clicker = Clicker::default();
         self.free_fly = false;
@@ -412,14 +417,7 @@ impl App {
         {
             self.sim.sync_camera(&mut self.camera);
         }
-        if !changes.dirty.is_empty()
-            && let Some(gfx) = &mut self.gfx
-        {
-            profiling::scope!("remesh");
-            for (pos, mesh) in mesh_sections(&self.world, &changes.dirty) {
-                gfx.renderer.world_mut().update_section(pos, mesh);
-            }
-        }
+        self.mesh_queue.push(&changes.dirty);
         Ok(())
     }
 
@@ -803,6 +801,12 @@ impl App {
         } else {
             self.menu.draw(ui, &self.font, now);
         }
+        self.mesh_queue.pump(
+            &self.world,
+            gfx.renderer.world_mut(),
+            self.camera.position,
+            MESH_BUDGET,
+        );
         if !gfx.renderer.render(&self.camera) {
             return;
         }

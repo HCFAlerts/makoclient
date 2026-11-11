@@ -2720,6 +2720,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "glam",
+ "mako-physics",
  "mako-protocol",
  "mako-render",
  "mako-world",
@@ -2810,6 +2811,7 @@ dependencies = [
  "log",
  "mako-assets",
  "mako-world",
+ "pollster",
  "profiling",
  "rayon",
  "thiserror 2.0.21",

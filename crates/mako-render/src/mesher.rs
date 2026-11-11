@@ -2,6 +2,7 @@ use mako_world::blocks::{RenderKind, RenderTables, StateRender, render_tables};
 use mako_world::{BlockState, SECTION_SIZE, Section, SectionPos, World};
 use rayon::prelude::*;
 
+use crate::occlusion::Connectivity;
 use crate::vertex::{FACE_CROSS, PackedVertex, VertexFields};
 
 const PAD: usize = SECTION_SIZE + 2;
@@ -46,14 +47,28 @@ fn neighbour_flags() -> &'static [u32] {
     })
 }
 
+pub const FACE_SLOTS: usize = 7;
 pub const PASS_OPAQUE: usize = 0;
 pub const PASS_CUTOUT: usize = 1;
 pub const PASS_TRANSLUCENT: usize = 2;
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SectionMesh {
     pub vertices: Vec<PackedVertex>,
     pub counts: [u32; 3],
+    pub face_counts: [[u32; FACE_SLOTS]; 3],
+    pub connectivity: Connectivity,
+}
+
+impl Default for SectionMesh {
+    fn default() -> Self {
+        Self {
+            vertices: Vec::new(),
+            counts: [0; 3],
+            face_counts: [[0; FACE_SLOTS]; 3],
+            connectivity: Connectivity::OPEN,
+        }
+    }
 }
 
 impl SectionMesh {
@@ -89,9 +104,10 @@ const fn pad_index(x: usize, y: usize, z: usize) -> usize {
 
 pub struct Mesher {
     padded: Box<[BlockState; PAD_VOLUME]>,
-    lists: [Vec<PackedVertex>; 3],
+    lists: [[Vec<PackedVertex>; FACE_SLOTS]; 3],
     tables: &'static RenderTables,
     flags: &'static [u32],
+    flood_stack: Vec<u16>,
 }
 
 impl Default for Mesher {
@@ -104,9 +120,10 @@ impl Mesher {
     pub fn new() -> Self {
         Self {
             padded: Box::new([BlockState::AIR; PAD_VOLUME]),
-            lists: [Vec::new(), Vec::new(), Vec::new()],
+            lists: Default::default(),
             tables: render_tables(),
             flags: neighbour_flags(),
+            flood_stack: Vec::new(),
         }
     }
 
@@ -115,11 +132,36 @@ impl Mesher {
             return SectionMesh::default();
         };
         self.load(world, pos, section);
-        for list in &mut self.lists {
+        for list in self.lists.iter_mut().flatten() {
             list.clear();
         }
+        let connectivity = self.connectivity();
         self.build();
-        self.finish()
+        self.finish(connectivity)
+    }
+
+    fn connectivity(&mut self) -> Connectivity {
+        let flags = self.flags;
+        let mut rows = [0u16; 256];
+        let mut open_cells = 0;
+        for y in 0..SECTION_SIZE {
+            for z in 0..SECTION_SIZE {
+                let base = pad_index(0, y, z);
+                let mut row = 0u16;
+                for (x, state) in self.padded[base..base + SECTION_SIZE].iter().enumerate() {
+                    if state.0 < 16 || flags[usize::from(state.0)] & 1 == 0 {
+                        row |= 1 << x;
+                    }
+                }
+                rows[y * SECTION_SIZE + z] = row;
+                open_cells += row.count_ones();
+            }
+        }
+        match open_cells {
+            0 => Connectivity::CLOSED,
+            4096 => Connectivity::OPEN,
+            _ => Connectivity::from_open_rows(&rows, &mut self.flood_stack),
+        }
     }
 
     fn load(&mut self, world: &World, pos: SectionPos, section: &Section) {
@@ -220,9 +262,16 @@ impl Mesher {
                         RenderKind::Air | RenderKind::Unsupported => continue,
                     };
                     let origin = [x as u32, y as u32, z as u32];
-                    let list = &mut lists[pass];
+                    let lists = &mut lists[pass];
                     if info.kind == RenderKind::Cross {
-                        emit_cross(tables, padded, i, info, origin, list);
+                        emit_cross(
+                            tables,
+                            padded,
+                            i,
+                            info,
+                            origin,
+                            &mut lists[FACE_CROSS as usize],
+                        );
                         continue;
                     }
                     let top =
@@ -240,28 +289,40 @@ impl Mesher {
                                 continue;
                             }
                         }
-                        emit_face(list, info, face, origin, top);
+                        emit_face(&mut lists[face], info, face, origin, top);
                     }
                 }
             }
         }
     }
 
-    fn finish(&self) -> SectionMesh {
-        let counts = [
-            self.lists[0].len() as u32,
-            self.lists[1].len() as u32,
-            self.lists[2].len() as u32,
-        ];
-        let total: usize = self.lists.iter().map(Vec::len).sum();
+    fn finish(&self, connectivity: Connectivity) -> SectionMesh {
+        let mut counts = [0u32; 3];
+        let mut face_counts = [[0u32; FACE_SLOTS]; 3];
+        let mut total = 0;
+        for (pass, lists) in self.lists.iter().enumerate() {
+            for (face, list) in lists.iter().enumerate() {
+                face_counts[pass][face] = list.len() as u32;
+                counts[pass] += list.len() as u32;
+                total += list.len();
+            }
+        }
         if total == 0 {
-            return SectionMesh::default();
+            return SectionMesh {
+                connectivity,
+                ..SectionMesh::default()
+            };
         }
         let mut vertices = Vec::with_capacity(total);
-        for list in &self.lists {
+        for list in self.lists.iter().flatten() {
             vertices.extend_from_slice(list);
         }
-        SectionMesh { vertices, counts }
+        SectionMesh {
+            vertices,
+            counts,
+            face_counts,
+            connectivity,
+        }
     }
 }
 
@@ -664,6 +725,42 @@ mod tests {
         }
         assert_eq!(par.len(), 9);
         assert_eq!(par[4].1.quad_count(), 512);
+    }
+
+    #[test]
+    fn connectivity_follows_the_non_occluding_cells() {
+        let mut w = world();
+        w.set_block(3, 3, 3, STONE);
+        assert!(mesh(&w, 0, 0, 0).connectivity.is_open());
+        assert!(mesh(&w, 5, 5, 5).connectivity.is_open());
+
+        for y in 0..16 {
+            for z in 0..16 {
+                w.set_block(8, y, z, STONE);
+            }
+        }
+        let c = mesh(&w, 0, 0, 0).connectivity;
+        assert!(!c.connects(4, 5));
+        assert!(c.connects(0, 1));
+        assert!(c.connects(0, 4));
+
+        w.set_block(8, 4, 4, GLASS);
+        assert!(mesh(&w, 0, 0, 0).connectivity.connects(4, 5));
+    }
+
+    #[test]
+    fn solid_section_is_closed_even_with_an_empty_mesh() {
+        let mut w = world();
+        for x in 0..48 {
+            for y in 0..48 {
+                for z in 0..48 {
+                    w.set_block(x - 16, y, z - 16, STONE);
+                }
+            }
+        }
+        let m = mesh(&w, 0, 1, 0);
+        assert!(m.is_empty());
+        assert!(m.connectivity.is_closed());
     }
 
     #[test]
