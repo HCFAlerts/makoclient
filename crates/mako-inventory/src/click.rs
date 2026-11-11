@@ -573,7 +573,7 @@ impl Window {
             if self.merge(inv, stack, 3, 4, false) {
                 return true;
             }
-        } else if self.valid(0, stack) && stack.count == 1 {
+        } else if self.valid(0, stack) {
             return self.merge(inv, stack, 0, 3, false);
         }
         if (4..31).contains(&index) {

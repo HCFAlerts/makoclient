@@ -32,6 +32,7 @@ pub enum Store {
 pub enum Rule {
     Any,
     Armor(u8),
+    Single,
     Output,
     Fuel,
     Lapis,
@@ -220,7 +221,7 @@ impl Layout {
 
     pub fn enchanting() -> Self {
         let mut slots = vec![
-            spec(15, 47, Store::Container(0), Rule::Any),
+            spec(15, 47, Store::Container(0), Rule::Single),
             spec(35, 47, Store::Container(1), Rule::Lapis),
         ];
         push_player_slots(&mut slots, 84, 142);
@@ -382,7 +383,7 @@ impl Window {
             return false;
         };
         match slot.rule {
-            Rule::Any => true,
+            Rule::Any | Rule::Single => true,
             Rule::Armor(kind) => {
                 armor_slot(stack.item) == Some(kind)
                     || (kind == 0 && (stack.item == 86 || stack.item == 397))
@@ -397,7 +398,7 @@ impl Window {
 
     pub fn limit(&self, index: usize, stack: &ItemStack) -> u8 {
         match self.layout.slots.get(index).map(|s| s.rule) {
-            Some(Rule::Armor(_) | Rule::Potion) => 1,
+            Some(Rule::Armor(_) | Rule::Potion | Rule::Single) => 1,
             Some(Rule::Fuel) if stack.item == 325 => 1,
             _ => 64,
         }
