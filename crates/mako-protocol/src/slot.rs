@@ -30,6 +30,7 @@ const TAG_INT_ARRAY: u8 = 11;
 const HASH_MULTIPLIER: u64 = 0x9E37_79B9_7F4A_7C15;
 const HASH_CHUNK: usize = 256;
 const NAME_HEAD: usize = 8;
+pub const MAX_RAW_TAG: usize = 16384;
 
 fn mix(hash: u64, value: u64) -> u64 {
     (hash.rotate_left(5) ^ value).wrapping_mul(HASH_MULTIPLIER)
@@ -241,6 +242,24 @@ fn read_item_tag<R: Read>(r: &mut R, out: &mut Vec<Enchantment>) -> Result<u64> 
     }
 }
 
+struct Capture<'a, R> {
+    inner: &'a mut R,
+    raw: Vec<u8>,
+    overflow: bool,
+}
+
+impl<R: Read> Read for Capture<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if self.raw.len() + n > MAX_RAW_TAG {
+            self.overflow = true;
+        } else {
+            self.raw.extend_from_slice(&buf[..n]);
+        }
+        Ok(n)
+    }
+}
+
 pub fn read_slot<R: Read>(r: &mut R) -> Result<Option<ItemStack>> {
     let item = read_i16(r)?;
     if item < 0 {
@@ -249,13 +268,20 @@ pub fn read_slot<R: Read>(r: &mut R) -> Result<Option<ItemStack>> {
     let count = read_i8(r)?;
     let damage = read_i16(r)?;
     let mut enchantments = Vec::new();
-    let tag_hash = read_item_tag(r, &mut enchantments)?;
+    let mut capture = Capture {
+        inner: r,
+        raw: Vec::new(),
+        overflow: false,
+    };
+    let tag_hash = read_item_tag(&mut capture, &mut enchantments)?;
+    let raw_tag = (tag_hash != 0 && !capture.overflow).then(|| capture.raw.into_boxed_slice());
     Ok(Some(ItemStack {
         item: item as u16,
         count: count as u8,
         damage,
         enchantments,
         tag_hash,
+        raw_tag,
     }))
 }
 
@@ -272,6 +298,10 @@ pub fn write_slot(out: &mut Vec<u8>, stack: Option<&ItemStack>) {
     write_i16(out, stack.item as i16);
     write_i8(out, stack.count as i8);
     write_i16(out, stack.damage);
+    if let Some(raw) = &stack.raw_tag {
+        out.extend_from_slice(raw);
+        return;
+    }
     if stack.enchantments.is_empty() {
         write_u8(out, TAG_END);
         return;
@@ -317,6 +347,7 @@ mod tests {
                 .map(|&(id, level)| Enchantment { id, level })
                 .collect(),
             tag_hash: 0,
+            raw_tag: None,
         }
     }
 

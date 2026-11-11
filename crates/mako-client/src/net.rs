@@ -5,13 +5,17 @@ use mako_physics::{DigStatus, EntityAction, MovePacket, TickOutput};
 use mako_protocol::client::{Connection, ServerEvent, connect_offline};
 use mako_protocol::codec::Position;
 use mako_protocol::play::ClientPacket;
-use mako_protocol::play::players::{ANIMATION_SWING_ARM, ANIMATION_TAKE_DAMAGE, STATUS_HURT};
+use mako_protocol::play::players::{
+    ANIMATION_SWING_ARM, ANIMATION_TAKE_DAMAGE, STATUS_HURT, STATUS_ITEM_USE_FINISHED,
+};
 use mako_protocol::play::serverbound::{
     Animation, Chat, ConfirmTransaction, DigStatus as DigStatusPacket,
-    EntityAction as EntityActionPacket, EntityActionKind, HeldItemChange, Player, PlayerDigging,
-    PlayerLook, PlayerPosition, PlayerPositionAndLook, UseAction, UseEntity,
+    EntityAction as EntityActionPacket, EntityActionKind, HeldItemChange, Player,
+    PlayerBlockPlacement, PlayerDigging, PlayerLook, PlayerPosition, PlayerPositionAndLook,
+    UseAction, UseEntity,
 };
 use mako_render::sections_affected_by;
+use mako_world::ItemStack;
 use mako_world::inventory::HOTBAR_SIZE;
 use mako_world::{
     BlockState, Column, ColumnPos, Effect, Inventory, SECTIONS_PER_COLUMN, SectionPos, World,
@@ -84,6 +88,7 @@ pub struct Changes {
     pub experience: Option<(f32, i32)>,
     pub gamemode: Option<u8>,
     pub respawned: bool,
+    pub finished_use: bool,
     pub entity_events: Vec<(i32, EntityEvent)>,
 }
 
@@ -302,6 +307,9 @@ impl NetSession {
                 if status == STATUS_HURT {
                     changes.entity_events.push((id, EntityEvent::Hurt));
                 }
+                if status == STATUS_ITEM_USE_FINISHED && self.joined && id == self.entity_id {
+                    changes.finished_use = true;
+                }
             }
             ServerEvent::PlayerList(update) => world.players.apply(update),
             ServerEvent::EntitiesDestroyed(ids) => {
@@ -404,6 +412,67 @@ impl NetSession {
                 face,
             }))
             .context("cannot send digging")
+    }
+
+    pub fn send_use_item(&mut self, item: Option<ItemStack>) -> Result<()> {
+        if !self.joined {
+            return Ok(());
+        }
+        self.connection
+            .send(ClientPacket::BlockPlacement(PlayerBlockPlacement::in_air(
+                item,
+            )))
+            .context("cannot send item use")
+    }
+
+    pub fn send_use_on_block(
+        &mut self,
+        block: [i32; 3],
+        face: u8,
+        cursor: [u8; 3],
+        item: Option<ItemStack>,
+    ) -> Result<()> {
+        if !self.joined {
+            return Ok(());
+        }
+        self.connection
+            .send(ClientPacket::BlockPlacement(PlayerBlockPlacement {
+                position: Position {
+                    x: block[0],
+                    y: block[1],
+                    z: block[2],
+                },
+                face,
+                item,
+                cursor,
+            }))
+            .context("cannot send block use")
+    }
+
+    pub fn send_release_use(&mut self) -> Result<()> {
+        if !self.joined {
+            return Ok(());
+        }
+        self.connection
+            .send(ClientPacket::PlayerDigging(PlayerDigging {
+                status: DigStatusPacket::ReleaseUse,
+                position: Position { x: 0, y: 0, z: 0 },
+                face: 0,
+            }))
+            .context("cannot send item release")
+    }
+
+    pub fn send_interact(&mut self, target: i32, hit: Option<[f32; 3]>) -> Result<()> {
+        if !self.joined {
+            return Ok(());
+        }
+        let action = match hit {
+            Some([x, y, z]) => UseAction::InteractAt { x, y, z },
+            None => UseAction::Interact,
+        };
+        self.connection
+            .send(ClientPacket::UseEntity(UseEntity { target, action }))
+            .context("cannot send interaction")
     }
 
     pub fn send_attack(&mut self, target: i32) -> Result<()> {

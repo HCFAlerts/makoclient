@@ -2,6 +2,7 @@ package eu.makoclient.oracle;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import io.netty.buffer.Unpooled;
 import java.io.File;
 import java.io.IOException;
 import java.io.Reader;
@@ -38,9 +39,14 @@ import net.minecraft.network.packet.c2s.play.ClientCommandC2SPacket;
 import net.minecraft.network.packet.c2s.play.HandSwingC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerInteractEntityC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerActionC2SPacket;
+import net.minecraft.network.packet.c2s.play.PlayerInteractBlockC2SPacket;
+import net.minecraft.util.PacketByteBuf;
 import net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket;
+import net.minecraft.network.packet.s2c.play.EntityStatusS2CPacket;
 import net.minecraft.network.packet.s2c.play.GameStateChangeS2CPacket;
+import net.minecraft.network.packet.s2c.play.HealthUpdateS2CPacket;
+import net.minecraft.network.packet.s2c.play.ScreenHandlerSlotUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.HeldItemChangeS2CPacket;
 import net.minecraft.network.packet.s2c.play.PlayerAbilitiesS2CPacket;
 import net.minecraft.server.integrated.IntegratedServer;
@@ -84,6 +90,8 @@ public final class Oracle {
 	private boolean focused;
 	private boolean creativeNow;
 	private ItemStack lastHeld;
+	private Thread tickThread;
+	private List<Map<String, Object>> received = new ArrayList<>();
 
 	public static Oracle get() {
 		return INSTANCE;
@@ -110,6 +118,7 @@ public final class Oracle {
 		if (!enabled) {
 			return;
 		}
+		tickThread = Thread.currentThread();
 		switch (phase) {
 			case BOOT:
 				boot(mc);
@@ -176,6 +185,7 @@ public final class Oracle {
 					trace.add(initial);
 					lastHeld = mc.player.inventory.getInvStack(mc.player.inventory.selectedSlot);
 					tick = 0;
+					received = new ArrayList<>();
 					phase = Phase.RUN;
 				}
 				break;
@@ -187,6 +197,19 @@ public final class Oracle {
 				capturing = false;
 				Map<String, Object> state = snapshot(mc.player, tick);
 				state.put("packets", packets);
+				if (scenario.usesItems()) {
+					ItemStack stack = mc.player.inventory.getInvStack(mc.player.inventory.selectedSlot);
+					Map<String, Object> held = new LinkedHashMap<>();
+					held.put("item", stack == null ? -1 : Item.getRawId(stack.getItem()));
+					held.put("count", stack == null ? 0 : stack.count);
+					held.put("damage", stack == null ? 0 : stack.getData());
+					state.put("held", held);
+					state.put("using", mc.player.isUsingItem());
+					state.put("use_ticks", mc.player.getItemUseTicks());
+					state.put("food", mc.player.getHungerManager().getFoodLevel());
+					state.put("received", received);
+					received = new ArrayList<>();
+				}
 				if (!scenario.events.isEmpty()) {
 					ItemStack held = mc.player.inventory.getInvStack(mc.player.inventory.selectedSlot);
 					state.put("selected", mc.player.inventory.selectedSlot);
@@ -272,7 +295,7 @@ public final class Oracle {
 				fill(world, box, Block.getById(box.id).stateFromData(box.meta));
 			}
 			ServerPlayerEntity player = server.getPlayerManager().getPlayers().get(0);
-			player.getHungerManager().setFoodLevel(20);
+			player.getHungerManager().setFoodLevel(target.food);
 			player.setHealth(20.0F);
 			player.extinguish();
 			player.clearStatusEffects();
@@ -395,6 +418,10 @@ public final class Oracle {
 		KeyBinding.setKeyPressed(o.sneakKey.getCode(), input.sneak);
 		KeyBinding.setKeyPressed(o.sprintKey.getCode(), input.sprint);
 		KeyBinding.setKeyPressed(o.attackKey.getCode(), input.attackHeld);
+		KeyBinding.setKeyPressed(o.useKey.getCode(), input.useHeld);
+		if (input.useClick) {
+			KeyBinding.onKeyPressed(o.useKey.getCode());
+		}
 		if (input.slot != null) {
 			mc.player.inventory.selectedSlot = input.slot;
 		}
@@ -495,6 +522,49 @@ public final class Oracle {
 		}
 	}
 
+	private boolean receiving() {
+		return phase == Phase.RUN && Thread.currentThread() == tickThread;
+	}
+
+	public void receivedSlot(ScreenHandlerSlotUpdateS2CPacket packet) {
+		if (!receiving()) {
+			return;
+		}
+		Map<String, Object> r = new LinkedHashMap<>();
+		ItemStack stack = packet.getItemStack();
+		r.put("type", "slot");
+		r.put("window", packet.getSyncId());
+		r.put("slot", packet.getSlot());
+		r.put("item", stack == null ? -1 : Item.getRawId(stack.getItem()));
+		r.put("count", stack == null ? 0 : stack.count);
+		r.put("damage", stack == null ? 0 : stack.getData());
+		received.add(r);
+	}
+
+	public void receivedStatus(EntityStatusS2CPacket packet) {
+		if (!receiving()) {
+			return;
+		}
+		MinecraftClient mc = MinecraftClient.getInstance();
+		if (packet.getEntity(mc.world) != mc.player) {
+			return;
+		}
+		Map<String, Object> r = new LinkedHashMap<>();
+		r.put("type", "status");
+		r.put("status", (int) packet.getStatus());
+		received.add(r);
+	}
+
+	public void receivedHealth(HealthUpdateS2CPacket packet) {
+		if (!receiving()) {
+			return;
+		}
+		Map<String, Object> r = new LinkedHashMap<>();
+		r.put("type", "health");
+		r.put("food", packet.getFood());
+		received.add(r);
+	}
+
 	public void sent(Packet<?> packet) {
 		if (!capturing) {
 			return;
@@ -525,6 +595,25 @@ public final class Oracle {
 			BlockPos pos = action.getPos();
 			p.put("pos", Arrays.asList(pos.getX(), pos.getY(), pos.getZ()));
 			p.put("face", action.getDirection().getId());
+		} else if (packet instanceof PlayerInteractBlockC2SPacket) {
+			PlayerInteractBlockC2SPacket use = (PlayerInteractBlockC2SPacket) packet;
+			p.put("type", "use_item");
+			BlockPos at = use.getPos();
+			p.put("pos", Arrays.asList(at.getX(), at.getY(), at.getZ()));
+			p.put("face", use.getDirectionId());
+			PacketByteBuf buf = new PacketByteBuf(Unpooled.buffer());
+			try {
+				use.write(buf);
+			} catch (IOException e) {
+				throw new IllegalStateException(e);
+			}
+			byte[] bytes = new byte[buf.readableBytes()];
+			buf.getBytes(buf.readerIndex(), bytes);
+			StringBuilder hex = new StringBuilder();
+			for (byte b : bytes) {
+				hex.append(String.format("%02x", b));
+			}
+			p.put("wire", hex.toString());
 		} else if (packet instanceof UpdateSelectedSlotC2SPacket) {
 			p.put("type", "held_item");
 			p.put("slot", ((UpdateSelectedSlotC2SPacket) packet).getSelectedSlot());
@@ -535,6 +624,12 @@ public final class Oracle {
 			p.put("type", "use_entity");
 			p.put("action", use.getType().name());
 			p.put("entity", targets.indexOf(use.getEntity(MinecraftClient.getInstance().world)));
+			if (use.getType() == PlayerInteractEntityC2SPacket.Type.INTERACT_AT) {
+				p.put("hit", Arrays.asList(
+						Integer.toHexString(Float.floatToRawIntBits((float) use.getHitPosition().x)),
+						Integer.toHexString(Float.floatToRawIntBits((float) use.getHitPosition().y)),
+						Integer.toHexString(Float.floatToRawIntBits((float) use.getHitPosition().z))));
+			}
 		} else {
 			return;
 		}

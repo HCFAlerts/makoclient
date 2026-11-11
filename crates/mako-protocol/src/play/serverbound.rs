@@ -7,6 +7,8 @@ use crate::codec::{
 };
 use crate::error::{Error, Result};
 use crate::packet::Packet;
+use crate::slot::{read_slot, write_slot};
+use mako_world::ItemStack;
 
 pub const MAX_CHAT_CHARS: usize = 100;
 pub const MAX_PLUGIN_DATA: usize = 32767;
@@ -273,6 +275,53 @@ impl Packet for PlayerDigging {
             status: DigStatus::from_id(read_u8(r)?)?,
             position: read_position(r)?,
             face: read_u8(r)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayerBlockPlacement {
+    pub position: Position,
+    pub face: u8,
+    pub item: Option<ItemStack>,
+    pub cursor: [u8; 3],
+}
+
+impl PlayerBlockPlacement {
+    pub const AIR: Position = Position {
+        x: -1,
+        y: -1,
+        z: -1,
+    };
+    pub const AIR_FACE: u8 = 255;
+
+    pub fn in_air(item: Option<ItemStack>) -> Self {
+        Self {
+            position: Self::AIR,
+            face: Self::AIR_FACE,
+            item,
+            cursor: [0; 3],
+        }
+    }
+}
+
+impl Packet for PlayerBlockPlacement {
+    const ID: i32 = 0x08;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_position(out, self.position);
+        write_u8(out, self.face);
+        write_slot(out, self.item.as_ref());
+        out.extend_from_slice(&self.cursor);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            position: read_position(r)?,
+            face: read_u8(r)?,
+            item: read_slot(r)?,
+            cursor: [read_u8(r)?, read_u8(r)?, read_u8(r)?],
         })
     }
 }

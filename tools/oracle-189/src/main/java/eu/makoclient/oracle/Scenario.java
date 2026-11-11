@@ -10,6 +10,7 @@ final class Scenario {
 	int settle = 20;
 	boolean creative;
 	int selected;
+	int food = 20;
 	List<Stack> hotbar = new ArrayList<>();
 	List<Stack> armor = new ArrayList<>();
 	List<Effect> effects = new ArrayList<>();
@@ -116,8 +117,8 @@ final class Scenario {
 			}
 		}
 		for (Step step : steps) {
-			if (step.ticks <= 0 || !step.keys.matches("[WASDJNRLC]*")) {
-				throw new IllegalStateException(file + ": steps need ticks > 0 and keys from WASDJNRLC");
+			if (step.ticks <= 0 || !step.keys.matches("[WASDJNRLCUV]*")) {
+				throw new IllegalStateException(file + ": steps need ticks > 0 and keys from WASDJNRLCUV");
 			}
 			if (step.slot != null && (step.slot < 0 || step.slot > 8)) {
 				throw new IllegalStateException(file + ": step slot needs 0..8");
@@ -133,7 +134,16 @@ final class Scenario {
 			return true;
 		}
 		for (Step step : steps) {
-			if (step.keys.indexOf('L') >= 0 || step.keys.indexOf('C') >= 0) {
+			if (step.keys.matches(".*[LCUV].*")) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	boolean usesItems() {
+		for (Step step : steps) {
+			if (step.keys.matches(".*[UV].*")) {
 				return true;
 			}
 		}

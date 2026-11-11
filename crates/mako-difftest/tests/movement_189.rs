@@ -3,9 +3,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use mako_physics::{
-    Aabb, ClickAction, ClickEnv, Clicker, DigStatus, EntityAction, Input, MovePacket, Pick, Player,
-    SentState, Target, TickOutput, entity_box, pick,
+    Aabb, ClickAction, ClickEnv, ClickInput, Clicker, DigStatus, EntityAction, Input, MovePacket,
+    Pick, Player, SentState, Target, TickOutput, entity_box, pick,
 };
+use mako_protocol::Packet;
+use mako_protocol::play::serverbound::PlayerBlockPlacement;
 use mako_world::inventory::{ARMOR_START, HOTBAR_START};
 use mako_world::{
     BlockState, Column, ColumnPos, Effect, Enchantment, ItemStack, World, mob_size, object_size,
@@ -115,6 +117,7 @@ fn stack(spec: &Value) -> Result<ItemStack> {
             .and_then(|d| Ok(i16::try_from(d)?))?,
         enchantments,
         tag_hash,
+        raw_tag: None,
     })
 }
 
@@ -168,6 +171,8 @@ struct Step {
     velocity: Option<[f64; 3]>,
     click: bool,
     hold: bool,
+    use_click: bool,
+    use_hold: bool,
     slot: Option<u8>,
 }
 
@@ -204,6 +209,8 @@ fn steps(scenario: &Value) -> Result<Vec<Step>> {
                     .transpose()?,
                 click: keys.contains('C'),
                 hold: keys.contains('L'),
+                use_click: keys.contains('V'),
+                use_hold: keys.contains('U'),
                 slot: s
                     .get("slot")
                     .map(int)
@@ -336,11 +343,24 @@ fn java_packets(expected: &Value) -> Result<Vec<String>> {
             continue;
         }
         if kind == "use_entity" {
-            list.push(format!(
+            let mut s = format!(
                 "use_entity {} {}",
                 p["action"].as_str().ok_or("action")?,
                 p["entity"].as_i64().ok_or("entity")?
-            ));
+            );
+            if let Some(hit) = p.get("hit") {
+                s += &format!(
+                    " hit={},{},{}",
+                    hit[0].as_str().ok_or("hit")?,
+                    hit[1].as_str().ok_or("hit")?,
+                    hit[2].as_str().ok_or("hit")?
+                );
+            }
+            list.push(s);
+            continue;
+        }
+        if kind == "use_item" {
+            list.push(format!("use_item {}", p["wire"].as_str().ok_or("wire")?));
             continue;
         }
         let mut s = kind.to_string();
@@ -383,8 +403,19 @@ fn targets(expected: &Value) -> Result<Vec<Target>> {
         if b.len() != 6 {
             return Err("box needs six values".into());
         }
+        let origin = match e.get("at").and_then(Value::as_array) {
+            Some(at) => {
+                let at = at
+                    .iter()
+                    .map(|v| hex64(v).map(f64::from_bits))
+                    .collect::<Result<Vec<f64>>>()?;
+                [at[0], at[1], at[2]]
+            }
+            None => [(b[0] + b[3]) / 2.0, b[1], (b[2] + b[5]) / 2.0],
+        };
         out.push(Target {
             id: i32::try_from(i)?,
+            origin,
             bb: Aabb::new(b[0], b[1], b[2], b[3], b[4], b[5]),
             border: f32::from_bits(hex32(&e["margin"])?),
             player: flag(&e["player"])?,
@@ -444,6 +475,15 @@ fn java_target(target: &Value) -> Result<String> {
     ) + &extra)
 }
 
+fn use_wire(packet: &PlayerBlockPlacement) -> Result<String> {
+    let bytes = packet.encode()?;
+    let body = bytes.get(1..).ok_or("empty packet")?;
+    Ok(format!(
+        "use_item {}",
+        body.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    ))
+}
+
 fn dig_name(status: DigStatus) -> &'static str {
     match status {
         DigStatus::Start => "START_DESTROY_BLOCK",
@@ -482,6 +522,7 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
     player.motion_z = f64::from_bits(hex64(&initial["motion_z"])?);
     player.on_ground = flag(&initial["on_ground"])?;
     player.abilities.allow_flying = creative;
+    player.food_level = scenario.get("food").map_or(Ok(20), int)?;
     let last = &initial["last_sent"];
     if last.is_null() {
         return Err(format!("{name}: trace has no last_sent state; record it again").into());
@@ -503,8 +544,19 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
             let velocity = if i == 0 { step.velocity } else { None };
             let clicks = u32::from(step.click || step.hold && i == 0);
             let slot = if i == 0 { step.slot } else { None };
+            let use_clicks = u32::from(step.use_click || step.use_hold && i == 0);
             inputs.push((
-                step.input, step.yaw, step.pitch, velocity, clicks, step.hold, slot,
+                step.input,
+                step.yaw,
+                step.pitch,
+                velocity,
+                ClickInput {
+                    clicks,
+                    held: step.hold,
+                    use_clicks,
+                    use_held: step.use_hold,
+                },
+                slot,
             ));
         }
     }
@@ -527,7 +579,8 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
     clicker.sync_slot(world.inventory.selected());
     let mut actions = Vec::new();
     let mut scratch = Vec::new();
-    for (expected, (input, yaw, pitch, velocity, clicks, hold, slot)) in recorded.iter().zip(inputs)
+    for (expected, (mut input, yaw, pitch, velocity, click_input, slot)) in
+        recorded.iter().zip(inputs)
     {
         if let Some([x, y, z]) = velocity {
             player.motion_x = x;
@@ -543,6 +596,29 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
         let tick = expected["tick"].as_i64().ok_or("tick")?;
         let mut diff = Vec::new();
         let mut ours = Vec::new();
+        for message in expected["received"].as_array().into_iter().flatten() {
+            match message["type"].as_str() {
+                Some("slot") if int(&message["window"])? == 0 => {
+                    let item = int(&message["item"])?;
+                    let stack = u16::try_from(item).ok().map(|item| -> Result<ItemStack> {
+                        Ok(ItemStack {
+                            item,
+                            count: u8::try_from(int(&message["count"])?)?,
+                            damage: i16::try_from(int(&message["damage"])?)?,
+                            enchantments: Vec::new(),
+                            tag_hash: 0,
+                            raw_tag: None,
+                        })
+                    });
+                    world
+                        .inventory
+                        .set_slot(usize::try_from(int(&message["slot"])?)?, stack.transpose()?);
+                }
+                Some("status") if int(&message["status"])? == 9 => clicker.finish_use(),
+                Some("health") => player.food_level = int(&message["food"])?,
+                _ => {}
+            }
+        }
         for event in &events {
             if i64::from(int(&event["tick"])?) == tick
                 && let Some(spec) = event.get("client_effect")
@@ -596,21 +672,51 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
                 creative,
                 on_ground: player.on_ground,
                 eye: player.eye_position(),
+                food: player.food_level,
             };
-            clicker.tick(&mut world, &picked, clicks, hold, &env, &mut actions);
+            clicker.tick(&mut world, &picked, click_input, &env, &mut actions);
+            input.using_item = clicker.is_using();
             for action in &actions {
-                match *action {
+                match action {
                     ClickAction::Swing => ours.push("swing".to_string()),
                     ClickAction::Attack { id, player: other } => {
                         ours.push(format!("use_entity ATTACK {id}"));
-                        player.attack(other);
+                        player.attack(*other);
                     }
                     ClickAction::Dig {
                         status,
                         block: [x, y, z],
                         face,
-                    } => ours.push(format!("dig {} {x},{y},{z} face {face}", dig_name(status))),
+                    } => ours.push(format!("dig {} {x},{y},{z} face {face}", dig_name(*status))),
                     ClickAction::Break { .. } => {}
+                    ClickAction::InteractAt { id, hit } => ours.push(format!(
+                        "use_entity INTERACT_AT {id} hit={:x},{:x},{:x}",
+                        hit[0].to_bits(),
+                        hit[1].to_bits(),
+                        hit[2].to_bits()
+                    )),
+                    ClickAction::Interact { id } => ours.push(format!("use_entity INTERACT {id}")),
+                    ClickAction::UseOnBlock {
+                        block,
+                        face,
+                        cursor,
+                        stack,
+                    } => ours.push(use_wire(&PlayerBlockPlacement {
+                        position: mako_protocol::codec::Position {
+                            x: block[0],
+                            y: block[1],
+                            z: block[2],
+                        },
+                        face: *face,
+                        item: stack.clone(),
+                        cursor: *cursor,
+                    })?),
+                    ClickAction::UseItem { stack } => {
+                        ours.push(use_wire(&PlayerBlockPlacement::in_air(stack.clone()))?);
+                    }
+                    ClickAction::ReleaseUse => {
+                        ours.push("dig RELEASE_USE_ITEM 0,0,0 face 0".to_string());
+                    }
                 }
             }
         }

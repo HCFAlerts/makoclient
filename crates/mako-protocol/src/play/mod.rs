@@ -124,6 +124,7 @@ pub enum ClientPacket {
     Look(serverbound::PlayerLook),
     PositionAndLook(serverbound::PlayerPositionAndLook),
     PlayerDigging(serverbound::PlayerDigging),
+    BlockPlacement(serverbound::PlayerBlockPlacement),
     HeldItemChange(serverbound::HeldItemChange),
     Animation(serverbound::Animation),
     EntityAction(serverbound::EntityAction),
@@ -144,6 +145,7 @@ impl ClientPacket {
             Self::Look(p) => p.encode(),
             Self::PositionAndLook(p) => p.encode(),
             Self::PlayerDigging(p) => p.encode(),
+            Self::BlockPlacement(p) => p.encode(),
             Self::HeldItemChange(p) => p.encode(),
             Self::Animation(p) => p.encode(),
             Self::EntityAction(p) => p.encode(),
@@ -265,6 +267,7 @@ mod tests {
             damage: 12,
             enchantments: vec![Enchantment { id: 32, level: 3 }],
             tag_hash: 0,
+            raw_tag: None,
         });
         round_trip(c::SetSlot {
             window_id: 0,
@@ -350,6 +353,32 @@ mod tests {
         });
         round_trip(s::HeldItemChange { slot: 8 });
         round_trip(s::Animation);
+        let sword = ItemStack {
+            item: 267,
+            count: 1,
+            damage: 0,
+            enchantments: Vec::new(),
+            tag_hash: 0,
+            raw_tag: None,
+        };
+        let air = s::PlayerBlockPlacement::in_air(Some(sword.clone()));
+        assert_eq!(
+            air.encode().unwrap(),
+            [
+                &[0x08][..],
+                &[0xff; 9],
+                &[0x01, 0x0b, 0x01, 0, 0, 0, 0, 0, 0]
+            ]
+            .concat()
+        );
+        round_trip(air);
+        round_trip(s::PlayerBlockPlacement {
+            position: Position { x: 0, y: 4, z: 2 },
+            face: 2,
+            item: Some(sword),
+            cursor: [8, 5, 0],
+        });
+        round_trip(s::PlayerBlockPlacement::in_air(None));
         round_trip(s::PlayerDigging {
             status: s::DigStatus::Finish,
             position: Position {
