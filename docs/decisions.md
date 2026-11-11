@@ -37,6 +37,8 @@ Add every new decision here, with the date.
 | 2026-11-09 | Release (early access) ships 1.8.9 and 1.21.11 together; early access moves to April 2027 | Most PvP players are on one of these two; one version is not enough to launch |
 | 2026-11-09 | Physics crate is version-aware (rulesets); 1.8.9 first, 1.21.11 next | Avoid a rewrite for the second version |
 | 2026-11-09 | Start `mako-difftest` with a standalone Java 17+ math oracle in Linux and Windows CI | Catch numerical mismatches before adding full vanilla movement traces |
+| 2026-11-11 | Updates: Stable and Experimental channels, automatic install on launcher start, hosted on updates.makoclient.com (Cloudflare Pages) | Founder wants updates to reach players without manual installers |
+| 2026-11-11 | Launcher: Feather-style flat panels on Servers and Settings, ocean art stays on Play | Founder picked Feather screenshots as the model |
 | 2026-11-09 | BETA cape concept (`brand/concepts/beta-cape-concept.webp`) | Free for all beta testers, never sold |
 | 2026-11-10 | Launcher foundation: Tauri 2, static local UI, direct launch of the sibling client executable | Provide a usable launcher now without a frontend dependency stack or unsigned downloads |
 | 2026-11-10 | Match vanilla 1:1 like Horizon: Java oracle mod in the real game + Rust probe + behaviour ledger; never write Rust from decompiled method bodies | Provable parity without Mojang code in the product |
