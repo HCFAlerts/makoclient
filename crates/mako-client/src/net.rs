@@ -9,10 +9,9 @@ use mako_protocol::play::players::{
     ANIMATION_SWING_ARM, ANIMATION_TAKE_DAMAGE, STATUS_HURT, STATUS_ITEM_USE_FINISHED,
 };
 use mako_protocol::play::serverbound::{
-    Animation, Chat, DigStatus as DigStatusPacket,
-    EntityAction as EntityActionPacket, EntityActionKind, HeldItemChange, Player,
-    PlayerBlockPlacement, PlayerDigging, PlayerLook, PlayerPosition, PlayerPositionAndLook,
-    UseAction, UseEntity,
+    Animation, Chat, DigStatus as DigStatusPacket, EntityAction as EntityActionPacket,
+    EntityActionKind, HeldItemChange, Player, PlayerBlockPlacement, PlayerDigging, PlayerLook,
+    PlayerPosition, PlayerPositionAndLook, UseAction, UseEntity,
 };
 use mako_render::sections_affected_by;
 use mako_world::ItemStack;

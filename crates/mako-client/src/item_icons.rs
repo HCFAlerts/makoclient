@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 use mako_assets::{ItemSheet, ItemTexture, VersionJar};
 use mako_inventory::items::{self, flat_texture, flat_texture_names, overlay_texture};
 use mako_render::{Color, Ui, rgb};
-use mako_world::ItemStack;
 use mako_world::BlockState;
+use mako_world::ItemStack;
 use mako_world::blocks::{Face, RenderKind, render_tables, tint};
 
 use crate::font::BitmapFont;
@@ -93,10 +93,20 @@ const FALLBACKS: &[Fallback] = &[
     fb(156, Shape::Cube, "quartz_block_top", "quartz_block_side"),
     fb(163, Shape::Cube, "planks_acacia", "planks_acacia"),
     fb(164, Shape::Cube, "planks_big_oak", "planks_big_oak"),
-    fb(180, Shape::Cube, "red_sandstone_top", "red_sandstone_normal"),
+    fb(
+        180,
+        Shape::Cube,
+        "red_sandstone_top",
+        "red_sandstone_normal",
+    ),
     fb(44, Shape::Half, "stone_slab_top", "stone_slab_side"),
     fb(126, Shape::Half, "planks_oak", "planks_oak"),
-    fb(182, Shape::Half, "red_sandstone_top", "red_sandstone_normal"),
+    fb(
+        182,
+        Shape::Half,
+        "red_sandstone_top",
+        "red_sandstone_normal",
+    ),
     fb(78, Shape::Half, "snow", "snow"),
     fb(96, Shape::Cube, "trapdoor", "trapdoor"),
     fb(167, Shape::Cube, "iron_trapdoor", "iron_trapdoor"),
@@ -111,13 +121,23 @@ const FALLBACKS: &[Fallback] = &[
     fb(148, Shape::Half, "iron_block", "iron_block"),
     fb(106, Shape::Flat, "vine", "vine"),
     fb(111, Shape::Flat, "waterlily", "waterlily"),
-    fb(151, Shape::Half, "daylight_detector_top", "daylight_detector_side"),
+    fb(
+        151,
+        Shape::Half,
+        "daylight_detector_top",
+        "daylight_detector_side",
+    ),
     fb(54, Shape::Cube, "planks_oak", "planks_oak"),
     fb(146, Shape::Cube, "planks_oak", "planks_oak"),
     fb(130, Shape::Cube, "obsidian", "obsidian"),
     fb(145, Shape::Cube, "anvil_top_damaged_0", "anvil_base"),
     fb(154, Shape::Cube, "hopper_top", "hopper_outside"),
-    fb(116, Shape::Half, "enchanting_table_top", "enchanting_table_side"),
+    fb(
+        116,
+        Shape::Half,
+        "enchanting_table_top",
+        "enchanting_table_side",
+    ),
     fb(138, Shape::Cube, "glass", "glass"),
     fb(122, Shape::Flat, "dragon_egg", "dragon_egg"),
     fb(120, Shape::Half, "endframe_top", "endframe_side"),
@@ -183,10 +203,6 @@ impl ItemIcons {
         }
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.sheet.is_empty()
-    }
-
     fn tile(tile: ItemTexture) -> [f32; 4] {
         [tile.x as f32, tile.y as f32, 16.0, 16.0]
     }
@@ -250,7 +266,11 @@ impl ItemIcons {
                 match f.shape {
                     Shape::Flat => self.flat(ui, x, y, block(up), WHITE),
                     Shape::Cube | Shape::Half => {
-                        let faces = [(block(up), None, [255; 3]), (block(side), None, [255; 3]), (block(side), None, [255; 3])];
+                        let faces = [
+                            (block(up), None, [255; 3]),
+                            (block(side), None, [255; 3]),
+                            (block(side), None, [255; 3]),
+                        ];
                         let height = if f.shape == Shape::Half { 0.5 } else { 1.0 };
                         self.cube(ui, x, y, faces, height);
                     }
@@ -267,10 +287,16 @@ impl ItemIcons {
         faces: [(Option<ItemTexture>, Option<ItemTexture>, [u8; 3]); 3],
         height: f32,
     ) {
-        let (cx, cy) = (x + SIZE / 2.0, y + SIZE / 2.0 + (1.0 - height) * 0.25 * SCALE);
+        let (cx, cy) = (
+            x + SIZE / 2.0,
+            y + SIZE / 2.0 + (1.0 - height) * 0.25 * SCALE,
+        );
         let top = height - 0.5;
         let project = |v: [f32; 3]| -> [f32; 2] {
-            let (cos, sin) = (-std::f32::consts::FRAC_1_SQRT_2, -std::f32::consts::FRAC_1_SQRT_2);
+            let (cos, sin) = (
+                -std::f32::consts::FRAC_1_SQRT_2,
+                -std::f32::consts::FRAC_1_SQRT_2,
+            );
             let x1 = v[0] * cos + v[2] * sin;
             let z1 = -v[0] * sin + v[2] * cos;
             let (c30, s30) = (0.866_025_4_f32, 0.5_f32);
@@ -280,15 +306,30 @@ impl ItemIcons {
         let low = -0.5;
         let shapes: [([[f32; 3]; 4], f32); 3] = [
             (
-                [[-0.5, top, -0.5], [0.5, top, -0.5], [0.5, top, 0.5], [-0.5, top, 0.5]],
+                [
+                    [-0.5, top, -0.5],
+                    [0.5, top, -0.5],
+                    [0.5, top, 0.5],
+                    [-0.5, top, 0.5],
+                ],
                 1.0,
             ),
             (
-                [[0.5, top, 0.5], [0.5, top, -0.5], [0.5, low, -0.5], [0.5, low, 0.5]],
+                [
+                    [0.5, top, 0.5],
+                    [0.5, top, -0.5],
+                    [0.5, low, -0.5],
+                    [0.5, low, 0.5],
+                ],
                 SHADE_LEFT,
             ),
             (
-                [[0.5, top, -0.5], [-0.5, top, -0.5], [-0.5, low, -0.5], [0.5, low, -0.5]],
+                [
+                    [0.5, top, -0.5],
+                    [-0.5, top, -0.5],
+                    [-0.5, low, -0.5],
+                    [0.5, low, -0.5],
+                ],
                 SHADE_RIGHT,
             ),
         ];
@@ -304,7 +345,11 @@ impl ItemIcons {
                 ]
             };
             if let Some(tile) = base {
-                ui.sprite_quad(points, Self::tile(tile), color(tint_rgb != [255; 3] && overlay.is_none()));
+                ui.sprite_quad(
+                    points,
+                    Self::tile(tile),
+                    color(tint_rgb != [255; 3] && overlay.is_none()),
+                );
             }
             if let Some(tile) = overlay {
                 ui.sprite_quad(points, Self::tile(tile), color(true));

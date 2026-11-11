@@ -19,6 +19,7 @@ mako-render.workspace = true
 mako-world.workspace = true
 mimalloc.workspace = true
 pollster.workspace = true
+png.workspace = true
 profiling.workspace = true
 serde.workspace = true
 serde_json.workspace = true

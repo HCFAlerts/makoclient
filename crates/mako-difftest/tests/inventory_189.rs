@@ -30,7 +30,7 @@ fn int(v: &Value) -> Result<i64> {
 }
 
 fn from_hex(text: &str) -> Result<Vec<u8>> {
-    if text.len() % 2 != 0 {
+    if !text.len().is_multiple_of(2) {
         return Err("odd hex length".into());
     }
     (0..text.len())
@@ -67,10 +67,7 @@ fn java_packets(tick: &Value) -> Result<Vec<String>> {
             kind,
             "click_window" | "close_window" | "confirm" | "client_status"
         ) {
-            list.push(format!(
-                "{kind} {}",
-                p["wire"].as_str().ok_or("wire")?
-            ));
+            list.push(format!("{kind} {}", p["wire"].as_str().ok_or("wire")?));
         }
     }
     Ok(list)
@@ -94,7 +91,7 @@ fn drag_add(entry: &str) -> Option<(String, u16)> {
 fn canonical(list: Vec<String>) -> Vec<String> {
     let mut out = Vec::new();
     let mut group: Vec<(String, u16)> = Vec::new();
-    let mut flush = |group: &mut Vec<(String, u16)>, out: &mut Vec<String>| {
+    let flush = |group: &mut Vec<(String, u16)>, out: &mut Vec<String>| {
         if group.is_empty() {
             return;
         }
@@ -253,7 +250,10 @@ fn compare_state(
 ) -> Result {
     let open = ui.get("screen").and_then(Value::as_str).is_some();
     if open != session.is_open() {
-        problems.push(format!("tick {tick}: screen open {open}, ours {}", session.is_open()));
+        problems.push(format!(
+            "tick {tick}: screen open {open}, ours {}",
+            session.is_open()
+        ));
     }
     let window = session.window();
     let id = int(&ui["window"])?;
@@ -310,7 +310,12 @@ fn replay(scenario_path: &Path, trace_path: &Path) -> Result<Vec<String>> {
     let ticks = trace["ticks"].as_array().ok_or("ticks")?;
     let initial = &ticks[0]["ui"];
     let mut inv = Inventory::default();
-    for (i, wire) in initial["slots"].as_array().ok_or("slots")?.iter().enumerate() {
+    for (i, wire) in initial["slots"]
+        .as_array()
+        .ok_or("slots")?
+        .iter()
+        .enumerate()
+    {
         inv.set_slot(i, stack_from_wire(wire)?);
     }
     let mut session = Session::new();

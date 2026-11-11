@@ -28,12 +28,22 @@ impl Window {
         self.drag.slots.clear();
     }
 
-    fn can_add(&self, inv: &Inventory, index: usize, stack: &ItemStack, size_matters: bool) -> bool {
+    fn can_add(
+        &self,
+        inv: &Inventory,
+        index: usize,
+        stack: &ItemStack,
+        size_matters: bool,
+    ) -> bool {
         match self.stack(inv, index) {
             None => true,
             Some(held) => {
                 if same_item(held, stack) && tags_equal(held, stack) {
-                    let extra = if size_matters { 0 } else { u32::from(stack.count) };
+                    let extra = if size_matters {
+                        0
+                    } else {
+                        u32::from(stack.count)
+                    };
                     u32::from(held.count) + extra <= u32::from(max_stack(stack.item))
                 } else {
                     false
@@ -47,7 +57,12 @@ impl Window {
         !(output && matches!(self.layout.kind, Kind::Player | Kind::Crafting))
     }
 
-    fn take_from_slot(&mut self, inv: &mut Inventory, index: usize, count: u8) -> Option<ItemStack> {
+    fn take_from_slot(
+        &mut self,
+        inv: &mut Inventory,
+        index: usize,
+        count: u8,
+    ) -> Option<ItemStack> {
         let stack = self.stack_mut(inv, index)?;
         let part = split(stack, count);
         let empty = stack.count == 0;
@@ -61,10 +76,12 @@ impl Window {
         if !matches!(self.layout.kind, Kind::Player | Kind::Crafting) {
             return Vec::new();
         }
-        let end = if self.layout.kind == Kind::Player { 5 } else { 10 };
-        (1..end)
-            .map(|i| self.stack(inv, i).cloned())
-            .collect()
+        let end = if self.layout.kind == Kind::Player {
+            5
+        } else {
+            10
+        };
+        (1..end).map(|i| self.stack(inv, i).cloned()).collect()
     }
 
     pub fn slot_click(
@@ -214,7 +231,10 @@ impl Window {
                     && tags_equal(&slot_stack, &held)
                 {
                     let count = slot_stack.count;
-                    if count > 0 && u32::from(count) + u32::from(held.count) <= u32::from(max_stack(held.item)) {
+                    if count > 0
+                        && u32::from(count) + u32::from(held.count)
+                            <= u32::from(max_stack(held.item))
+                    {
                         held.count += count;
                         self.set_stack(inv, index, None);
                     }
@@ -340,9 +360,8 @@ impl Window {
     ) {
         let previous = self.drag.event;
         self.drag.event = (button & 3) as u8;
-        if (previous != 1 || self.drag.event != 2) && previous != self.drag.event {
-            self.reset_drag();
-        } else if cursor.is_none() {
+        let changed = (previous != 1 || self.drag.event != 2) && previous != self.drag.event;
+        if changed || cursor.is_none() {
             self.reset_drag();
         } else if self.drag.event == 0 {
             self.drag.mode = ((button >> 2) & 3) as u8;
@@ -499,7 +518,7 @@ impl Window {
                 if index == 2 {
                     self.merge(inv, &mut stack, 3, 39, true)
                 } else if index != 0 && index != 1 {
-                    index >= 3 && index < 39 && self.merge(inv, &mut stack, 0, 2, false)
+                    (3..39).contains(&index) && self.merge(inv, &mut stack, 0, 2, false)
                 } else {
                     self.merge(inv, &mut stack, 3, 39, false)
                 }
@@ -521,7 +540,12 @@ impl Window {
         Some(original)
     }
 
-    fn transfer_player(&mut self, inv: &mut Inventory, stack: &mut ItemStack, index: usize) -> bool {
+    fn transfer_player(
+        &mut self,
+        inv: &mut Inventory,
+        stack: &mut ItemStack,
+        index: usize,
+    ) -> bool {
         if index == 0 || (1..9).contains(&index) {
             return self.merge(inv, stack, 9, 45, index == 0);
         }
@@ -540,7 +564,12 @@ impl Window {
         }
     }
 
-    fn transfer_enchanting(&mut self, inv: &mut Inventory, stack: &mut ItemStack, index: usize) -> bool {
+    fn transfer_enchanting(
+        &mut self,
+        inv: &mut Inventory,
+        stack: &mut ItemStack,
+        index: usize,
+    ) -> bool {
         if index < 2 {
             return self.merge(inv, stack, 2, 38, true);
         }
@@ -565,7 +594,12 @@ impl Window {
         true
     }
 
-    fn transfer_brewing(&mut self, inv: &mut Inventory, stack: &mut ItemStack, index: usize) -> bool {
+    fn transfer_brewing(
+        &mut self,
+        inv: &mut Inventory,
+        stack: &mut ItemStack,
+        index: usize,
+    ) -> bool {
         if index < 4 {
             return self.merge(inv, stack, 4, 40, true);
         }

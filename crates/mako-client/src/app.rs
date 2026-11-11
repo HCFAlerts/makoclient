@@ -39,6 +39,7 @@ use crate::sim::{Phase, Sim};
 
 const TITLE: &str = "Mako Client";
 const SMOKE_FRAMES: u32 = 120;
+const INVENTORY_AFTER_FRAMES: u32 = 90;
 const FLY_SPEED: f32 = 8.0;
 const FAST_MULTIPLIER: f32 = 3.0;
 const ENTITY_SMOOTHING: f32 = 18.0;
@@ -50,10 +51,19 @@ const NAME_TAG_RANGE: f32 = 64.0;
 const SNEAKING_NAME_TAG_RANGE: f32 = 32.0;
 
 #[derive(Debug, Clone)]
+pub struct Screenshot {
+    pub path: std::path::PathBuf,
+    pub frame: u32,
+    pub cursor: Option<(f32, f32)>,
+}
+
+#[derive(Debug, Clone)]
 pub struct Options {
     pub smoke: bool,
     pub checker: bool,
     pub vsync: bool,
+    pub open_inventory: bool,
+    pub screenshot: Option<Screenshot>,
     pub connect: Option<Target>,
     pub name: String,
 }
@@ -85,6 +95,7 @@ pub struct App {
     hud: Hud,
     containers: ContainerUi,
     container_shown: bool,
+    pending_inventory: bool,
     font: BitmapFont,
     menu: Menu,
     in_game: bool,
@@ -103,6 +114,15 @@ pub struct App {
     fps_frames: u32,
     frames: u32,
     error: Option<anyhow::Error>,
+}
+
+fn write_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
+    let file = std::io::BufWriter::new(std::fs::File::create(path)?);
+    let mut encoder = png::Encoder::new(file, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.write_header()?.write_image_data(rgba)?;
+    Ok(())
 }
 
 fn load_real_atlas() -> Result<BlockAtlas> {
@@ -193,6 +213,7 @@ impl App {
             hud: Hud::new(BitmapFont::from_atlas(&[])),
             containers: ContainerUi::new(ItemIcons::empty()),
             container_shown: false,
+            pending_inventory: options.open_inventory,
             font: BitmapFont::from_atlas(&[]),
             menu: Menu::new(&options.name),
             in_game: false,
@@ -885,6 +906,16 @@ impl App {
             self.poll_connect();
         }
 
+        if let Some(shot) = &self.options.screenshot
+            && let Some((x, y)) = shot.cursor
+        {
+            self.containers.mouse_moved(x, y);
+        }
+        if self.pending_inventory && self.frames >= INVENTORY_AFTER_FRAMES && self.net.is_some() {
+            self.pending_inventory = false;
+            self.open_container();
+        }
+
         if self.in_game && self.physics_active() {
             if let Err(error) = self.run_physics(dt) {
                 self.leave_game(Page::Disconnected {
@@ -926,8 +957,24 @@ impl App {
         } else {
             self.menu.draw(ui, &self.font, now);
         }
+        let shot = self
+            .options
+            .screenshot
+            .as_ref()
+            .is_some_and(|s| self.frames >= s.frame);
+        if shot {
+            gfx.renderer.request_capture();
+        }
         if !gfx.renderer.render(&self.camera) {
             return;
+        }
+        if shot && let Some((width, height, rgba)) = gfx.renderer.take_capture() {
+            if let Some(options) = &self.options.screenshot
+                && let Err(error) = write_png(&options.path, width, height, &rgba)
+            {
+                log::warn!("cannot write screenshot: {error:#}");
+            }
+            event_loop.exit();
         }
         self.frames += 1;
         self.fps_frames += 1;

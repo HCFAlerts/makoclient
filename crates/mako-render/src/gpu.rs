@@ -41,6 +41,8 @@ pub struct Renderer {
     depth_view: wgpu::TextureView,
     suspended: bool,
     adapter_info: wgpu::AdapterInfo,
+    capture_requested: bool,
+    captured: Option<(u32, u32, Vec<u8>)>,
 }
 
 impl Renderer {
@@ -81,6 +83,7 @@ impl Renderer {
         } else {
             wgpu::PresentMode::AutoNoVsync
         };
+        config.usage |= wgpu::TextureUsages::COPY_SRC;
         surface.configure(&device, &config);
 
         let world = WorldRenderer::new(&device, &queue, atlas, config.format, DEPTH_FORMAT);
@@ -104,6 +107,8 @@ impl Renderer {
             entity_renderer,
             depth_view,
             suspended: size.0 == 0 || size.1 == 0,
+            capture_requested: false,
+            captured: None,
             adapter_info,
         })
     }
@@ -157,6 +162,54 @@ impl Renderer {
         self.config.width = width;
         self.config.height = height;
         self.reconfigure();
+    }
+
+    pub fn request_capture(&mut self) {
+        self.capture_requested = true;
+    }
+
+    pub fn take_capture(&mut self) -> Option<(u32, u32, Vec<u8>)> {
+        self.captured.take()
+    }
+
+    fn finish_capture(&mut self, buffer: &wgpu::Buffer, padded: u32, bytes: u32) {
+        let slice = buffer.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        if self
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .is_err()
+        {
+            return;
+        }
+        let (width, height) = (self.config.width, self.config.height);
+        let Ok(data) = slice.get_mapped_range() else {
+            return;
+        };
+        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+        for row in 0..height {
+            let start = (row * padded) as usize;
+            let line = &data[start..start + (width * bytes) as usize];
+            match self.config.format {
+                wgpu::TextureFormat::Rgba16Float => {
+                    for px in line.as_chunks::<8>().0 {
+                        for c in 0..4 {
+                            let value = half_to_f32(u16::from_le_bytes([px[c * 2], px[c * 2 + 1]]));
+                            rgba.push((value.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+                        }
+                    }
+                }
+                wgpu::TextureFormat::Bgra8Unorm => {
+                    for px in line.as_chunks::<4>().0 {
+                        rgba.extend([px[2], px[1], px[0], px[3]]);
+                    }
+                }
+                _ => rgba.extend_from_slice(line),
+            }
+        }
+        drop(data);
+        buffer.unmap();
+        self.captured = Some((width, height, rgba));
     }
 
     fn reconfigure(&mut self) {
@@ -233,12 +286,54 @@ impl Renderer {
             });
             self.ui_renderer.draw(&mut pass);
         }
+        let readback = std::mem::take(&mut self.capture_requested).then(|| {
+            let (width, height) = (self.config.width, self.config.height);
+            let bytes = self.config.format.block_copy_size(None).unwrap_or(4);
+            let padded = (width * bytes).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("capture"),
+                size: u64::from(padded) * u64::from(height),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            encoder.copy_texture_to_buffer(
+                frame.texture.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(padded),
+                        rows_per_image: None,
+                    },
+                },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            (buffer, padded, bytes)
+        });
         self.queue.submit(Some(encoder.finish()));
+        if let Some((buffer, padded, bytes)) = readback {
+            self.finish_capture(&buffer, padded, bytes);
+        }
         self.queue.present(frame);
         if suboptimal {
             self.reconfigure();
         }
         true
+    }
+}
+
+fn half_to_f32(bits: u16) -> f32 {
+    let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let exponent = i32::from((bits >> 10) & 0x1f);
+    let fraction = f32::from(bits & 0x3ff);
+    match exponent {
+        0 => sign * fraction * 2f32.powi(-24),
+        31 => sign * f32::INFINITY,
+        _ => sign * (1.0 + fraction / 1024.0) * 2f32.powi(exponent - 15),
     }
 }
 

@@ -84,13 +84,13 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | --- | --- | --- | --- |
 | Slot and NBT decoding (window items, set slot, open window, window property, close window; enchantments kept, whole tag hashed and its bytes kept for resending, size and depth limits) | ✅ | server | |
 | Hotbar selection (scroll, 1–9), held item change packet (sent before the tick's clicks, echoed after a server change) | ✅ | oracle | |
-| Item rendering in GUI (block items as small 3D blocks, flat items, durability bar, count; hotbar and all windows) | 🟡 | visual | |
-| Player inventory screen (E): armor, 2x2 crafting, main inventory, hotbar, cursor stack, close; clicks | ✅ | oracle | |
-| Containers: chest (single and double), ender chest, hopper, dispenser, dropper, furnace, crafting table, anvil, enchanting table, brewing stand: layout, slot rules, shift-click, clicks, rejected clicks, close | ✅ | oracle | |
+| Item rendering in GUI (block items as small 3D blocks, flat items, durability bar, count; hotbar and all windows, [screenshot](images/inventory-screen.png)); gaps: enchantment glint, block shapes of stairs, slabs, fences, doors, chests are approximated, heads | 🟡 | visual | |
+| Player inventory screen (E): armor, 2x2 crafting, main inventory, hotbar, cursor stack, close; clicks ([screenshot](images/inventory-screen.png)); gap: the player model is not drawn in the preview | ✅ | oracle | |
+| Containers: chest (single and double), ender chest, hopper, dispenser, dropper, furnace, crafting table, anvil, enchanting table, brewing stand: layout, slot rules, shift-click, clicks, rejected clicks, close ([screenshot](images/inventory-chest-tooltip.png), checked on a local fixture server: `cargo run -p mako-client --example window_fixture`) | ✅ | oracle | |
 | Click modes: pick up and place (left, right), shift-click, number keys, drop (Q, Ctrl+Q, outside), drag (left and right paint), double click, middle click; action counter, clicked item, client prediction, Confirm Transaction and the answer to a rejected click (94 scenarios, byte for byte) | ✅ | oracle | |
 | Client-side crafting recipes and anvil result prediction (result slots are refreshed by the server only) | ⬜ | oracle | |
 | Furnace flame and arrow, enchanting levels and book, anvil cost, brewing progress (window properties are decoded, not drawn) | ⬜ | visual | |
-| Item tooltips (name from the language file, enchantment names with numerals, custom name, lore, colour codes) | 🟡 | visual | |
+| Item tooltips (name from the language file, enchantment names with numerals, custom name, lore, colour codes, [screenshot](images/inventory-chest-tooltip.png)); gaps: potion and spawn egg names, banners | 🟡 | visual | |
 | Enchantment glint, leather and potion colours from item data, spawn egg and head item names | ⬜ | visual | |
 | Creative inventory | ⬜ | server | |
 

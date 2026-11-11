@@ -165,7 +165,9 @@ pub fn language_key(stack: &ItemStack) -> Option<String> {
             Naming::Multi3(names) => names.get(meta & 3).copied().map(str::to_string),
             Naming::Multi7(names) => names.get(meta & 7).copied().map(str::to_string),
             Naming::Color => Some(COLORS[meta & 15].to_string()),
-            Naming::Anvil => Some(["intact", "slightlyDamaged", "veryDamaged"][(meta >> 2).min(2)].to_string()),
+            Naming::Anvil => {
+                Some(["intact", "slightlyDamaged", "veryDamaged"][(meta >> 2).min(2)].to_string())
+            }
             Naming::Quartz => Some(["default", "chiseled", "lines"][meta.min(2)].to_string()),
             _ => None,
         };

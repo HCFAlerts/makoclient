@@ -71,7 +71,8 @@ impl<'a> Reader<'a> {
     }
 
     fn u16(&mut self) -> Option<usize> {
-        self.take(2).map(|b| usize::from(u16::from_be_bytes([b[0], b[1]])))
+        self.take(2)
+            .map(|b| usize::from(u16::from_be_bytes([b[0], b[1]])))
     }
 
     fn i32(&mut self) -> Option<usize> {
@@ -185,13 +186,10 @@ fn translate(lang: &Translations, key: &str) -> String {
 }
 
 fn enchantment_name(lang: &Translations, id: i16, level: i16) -> String {
-    let name = ENCHANTMENTS
-        .iter()
-        .find(|(i, _)| *i == id)
-        .map_or_else(
-            || format!("Unknown {id}"),
-            |(_, key)| translate(lang, &format!("enchantment.{key}")),
-        );
+    let name = ENCHANTMENTS.iter().find(|(i, _)| *i == id).map_or_else(
+        || format!("Unknown {id}"),
+        |(_, key)| translate(lang, &format!("enchantment.{key}")),
+    );
     let level = if (1..=10).contains(&level) {
         translate(lang, &format!("enchantment.level.{level}"))
     } else {

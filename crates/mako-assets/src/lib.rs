@@ -214,15 +214,21 @@ const fn container_sheet(path: &'static str, x: u32, y: u32) -> GuiSheet {
     }
 }
 
-pub const GUI_INVENTORY: GuiSheet =
-    container_sheet("assets/minecraft/textures/gui/container/inventory.png", 0, 512);
+pub const GUI_INVENTORY: GuiSheet = container_sheet(
+    "assets/minecraft/textures/gui/container/inventory.png",
+    0,
+    512,
+);
 pub const GUI_CHEST: GuiSheet = container_sheet(
     "assets/minecraft/textures/gui/container/generic_54.png",
     256,
     512,
 );
-pub const GUI_FURNACE: GuiSheet =
-    container_sheet("assets/minecraft/textures/gui/container/furnace.png", 512, 512);
+pub const GUI_FURNACE: GuiSheet = container_sheet(
+    "assets/minecraft/textures/gui/container/furnace.png",
+    512,
+    512,
+);
 pub const GUI_DISPENSER: GuiSheet = container_sheet(
     "assets/minecraft/textures/gui/container/dispenser.png",
     768,
@@ -233,8 +239,11 @@ pub const GUI_CRAFTING: GuiSheet = container_sheet(
     0,
     768,
 );
-pub const GUI_ANVIL: GuiSheet =
-    container_sheet("assets/minecraft/textures/gui/container/anvil.png", 256, 768);
+pub const GUI_ANVIL: GuiSheet = container_sheet(
+    "assets/minecraft/textures/gui/container/anvil.png",
+    256,
+    768,
+);
 pub const GUI_ENCHANTING: GuiSheet = container_sheet(
     "assets/minecraft/textures/gui/container/enchanting_table.png",
     512,
@@ -245,8 +254,11 @@ pub const GUI_BREWING: GuiSheet = container_sheet(
     768,
     768,
 );
-pub const GUI_HOPPER: GuiSheet =
-    container_sheet("assets/minecraft/textures/gui/container/hopper.png", 256, 256);
+pub const GUI_HOPPER: GuiSheet = container_sheet(
+    "assets/minecraft/textures/gui/container/hopper.png",
+    256,
+    256,
+);
 pub const GUI_SHEETS: [GuiSheet; 13] = [
     GUI_WIDGETS,
     GUI_ICONS,

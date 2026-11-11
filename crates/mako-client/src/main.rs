@@ -66,6 +66,17 @@ fn main() -> Result<()> {
         smoke: has("--smoke"),
         checker: has("--checker"),
         vsync: !has("--no-vsync"),
+        open_inventory: has("--open-inventory"),
+        screenshot: value("--screenshot").map(|path| app::Screenshot {
+            path: path.into(),
+            frame: value("--screenshot-frame")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(300),
+            cursor: value("--screenshot-cursor").and_then(|v| {
+                let (x, y) = v.split_once(',')?;
+                Some((x.parse().ok()?, y.parse().ok()?))
+            }),
+        }),
         connect,
         name: name.to_string(),
     };

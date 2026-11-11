@@ -10,11 +10,11 @@ use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use mako_protocol::packet::{LoginSuccess, packet_id};
 use mako_protocol::play::clientbound::{
     ConfirmTransaction, JoinGame, KeepAlive, PlayerPositionAndLook, SetSlot, WindowItems,
 };
 use mako_protocol::play::window::{ClickWindow, OpenWindow};
-use mako_protocol::packet::{LoginSuccess, packet_id};
 use mako_protocol::{FrameCodec, Packet};
 use mako_world::{Enchantment, ItemStack};
 
@@ -78,6 +78,9 @@ fn chest() -> Vec<Option<ItemStack>> {
     items[13] = stack(95, 12, 5, &[]);
     items[14] = stack(44, 8, 3, &[]);
     items[26] = stack(138, 1, 0, &[]);
+    let player = kit();
+    items[27..54].clone_from_slice(&player[9..36]);
+    items[54..63].clone_from_slice(&player[36..45]);
     items
 }
 

@@ -310,7 +310,10 @@ impl Session {
         let outside = window.outside(x, y);
         let middle = button == BUTTON_MIDDLE;
         self.gui.double_click = self.gui.last_slot == slot
-            && self.gui.last_time.is_some_and(|t| now_ms.wrapping_sub(t) < DOUBLE_CLICK_MS)
+            && self
+                .gui
+                .last_time
+                .is_some_and(|t| now_ms.wrapping_sub(t) < DOUBLE_CLICK_MS)
             && self.gui.last_button == button;
         self.gui.ignore_release = false;
         if button == 0 || button == 1 || middle {
@@ -442,7 +445,8 @@ impl Session {
             } else {
                 let shifting = id != OUTSIDE && shift;
                 if shifting {
-                    self.gui.shift_clicked = slot.and_then(|s| self.window().stack(inv, s).cloned());
+                    self.gui.shift_clicked =
+                        slot.and_then(|s| self.window().stack(inv, s).cloned());
                 }
                 self.click(inv, id, button, i32::from(shifting), &mut out);
             }

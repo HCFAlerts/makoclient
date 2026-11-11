@@ -2704,6 +2704,7 @@ dependencies = [
  "mako-render",
  "mako-world",
  "mimalloc",
+ "png",
  "pollster",
  "profiling",
  "serde",

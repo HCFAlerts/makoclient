@@ -139,10 +139,6 @@ impl ContainerUi {
         self.session.open_inventory()
     }
 
-    pub fn close(&mut self, inv: &mut Inventory) -> Vec<ClientPacket> {
-        self.session.close(inv)
-    }
-
     pub fn mouse_moved(&mut self, x: f32, y: f32) {
         self.mouse = (x.floor() as i32, y.floor() as i32);
     }
@@ -264,9 +260,30 @@ impl ContainerUi {
             left = x - 16.0 - width;
         }
         let top = (y - 12.0).clamp(4.0, (h - height - 4.0).max(4.0));
-        ui.rect(left - 3.0, top - 4.0, width + 6.0, height + 8.0, rgba(TOOLTIP_BACKGROUND & 0xffffff, 0.94), 0.0);
-        ui.rect(left - 3.0, top - 4.0, width + 6.0, 1.0, rgba(TOOLTIP_BORDER & 0xffffff, 0.8), 0.0);
-        ui.rect(left - 3.0, top + height + 3.0, width + 6.0, 1.0, rgba(0x28007f, 0.8), 0.0);
+        ui.rect(
+            left - 3.0,
+            top - 4.0,
+            width + 6.0,
+            height + 8.0,
+            rgba(TOOLTIP_BACKGROUND & 0xffffff, 0.94),
+            0.0,
+        );
+        ui.rect(
+            left - 3.0,
+            top - 4.0,
+            width + 6.0,
+            1.0,
+            rgba(TOOLTIP_BORDER & 0xffffff, 0.8),
+            0.0,
+        );
+        ui.rect(
+            left - 3.0,
+            top + height + 3.0,
+            width + 6.0,
+            1.0,
+            rgba(0x28007f, 0.8),
+            0.0,
+        );
         let mut at = top;
         for (i, line) in lines.iter().enumerate() {
             font.draw(ui, left, at, &line.text, line.color);

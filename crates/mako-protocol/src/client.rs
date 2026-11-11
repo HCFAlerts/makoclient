@@ -557,7 +557,9 @@ impl ReadLoop {
                 title: p.title,
                 slot_count: p.slot_count,
             })?,
-            ClientboundPacket::CloseWindow(p) => self.emit(ServerEvent::WindowClosed(p.window_id))?,
+            ClientboundPacket::CloseWindow(p) => {
+                self.emit(ServerEvent::WindowClosed(p.window_id))?
+            }
             ClientboundPacket::WindowProperty(p) => self.emit(ServerEvent::WindowProperty {
                 window_id: p.window_id,
                 property: p.property,
