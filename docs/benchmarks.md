@@ -96,15 +96,17 @@ Frustum culling of sections was already done per section with a tight AABB test 
 
 New bench option `--scene hills|caves` (default hills) and `--no-occlusion`. The `caves` scene is solid rock to y=100 with noise tunnels and a ring tunnel at y=41 that the camera flies along (4368 sections, 1.55 M quads).
 
-| scene (4 interleaved pairs, median) | occlusion off | occlusion on |
+| scene (interleaved pairs, median; machine quiet, load below 1.5 at the start) | occlusion off | occlusion on |
 | --- | --- | --- |
-| caves: average FPS | 765 | 982 (pairs +10 %, +49 %, +16 %, +32 %, +14 %; median +28 %) |
-| caves: draw calls / quads per frame | 1889 / 165705 | 866 / 79467 |
-| caves: sections drawn per frame | 1016 | 428 |
-| hills: average FPS | 720 | 666 (-7 %: no gain, the per-frame flood costs a little) |
-| hills: draw calls / quads per frame | 793 / 130308 | 791 / 130196 (222 sections hidden but they hold almost no front-facing quads) |
+| caves, 5 pairs: average FPS | 990 | 1217 (pairs +26 %, +35 %, +22 %, +16 %, +19 %; median +23 %) |
+| caves: draw calls / quads per frame | 1889 / 165705 | 919 / 83204 |
+| caves: sections drawn per frame | 1016 | 460 |
+| hills, 4 quiet pairs: average FPS | 831 | 833 (same within noise) |
+| hills: draw calls / quads per frame | 793 / 130308 | 793 / 130308 (221 sections hidden, they hold no front-facing quads) |
 
-Bug fix after review: the first version of this commit dropped the occlusion entry of a section whose mesh was empty (a fully solid buried section), because the empty-mesh path went through `remove_section`, so such sections were treated as open. Fixed (the entry is now only forgotten on a real unload; two tests with a no-op GPU backend cover it and fail on the old code). The numbers above are re-measured after the fix; before the fix the same series gave caves 663 -> 756 FPS (428 -> 429 sections drawn, 79467 vs 79535 quads), hills 782 -> 753. The fix changed the drawn sections and quads by under 0.1 % in these two scenes, because the buried solid sections there are surrounded by surfaces that are reached anyway; the FPS difference between the series is machine drift.
+Per-frame cost on open terrain. The first version flooded from the camera section every frame through hash maps and tested the frustum per visited section; on the open hills scene that made occlusion on 7 % slower than off (666 vs 720 FPS, 5 pairs). Now the flood does not depend on the view direction, so its result is cached per camera section and per change of the occlusion graph (a section was meshed with different connectivity, unloaded, or the known bounds grew), and the visited set is a dense array indexed relative to the known section bounds instead of a hash map. The per-section frustum test stays in `prepare`, so a cache hit costs one array lookup per resident section. Tests cover the invalidation (camera section, graph change, bounds growth, clear) and that a cached result equals a fresh flood. Because the flood is no longer limited to the frustum it can reach a few more sections than before (caves: 460 instead of 428 drawn, 83204 instead of 79467 quads). Result: hills on vs off 833 vs 831 FPS in the 4 quiet pairs (pairs 5 and 6 of that series ran while the machine got busy and are left out: 701/677 and 625/659 FPS), caves keep a +23 % gain.
+
+Bug fix after review: the first version of this commit dropped the occlusion entry of a section whose mesh was empty (a fully solid buried section), because the empty-mesh path went through `remove_section`, so such sections were treated as open. Fixed (the entry is now only forgotten on a real unload; two tests with a no-op GPU backend cover it and fail on the old code). Measured right after the fix (before the flood rewrite described above): caves 765 -> 982 FPS (median +28 %), hills 720 -> 666 FPS. Before the fix the series gave caves 663 -> 756 FPS (428 -> 429 sections drawn, 79467 vs 79535 quads), hills 782 -> 753. The fix changed the drawn sections and quads by under 0.1 % in these two scenes, because the buried solid sections there are surrounded by surfaces that are reached anyway; the FPS difference between the series is machine drift.
 
 Cost: meshing gets slower because of the flood fill: 1 thread, 2951 sections, interleaved runs: 108.5 -> 135.7 ms in the first pair, +21 % to +25 % in four of five pairs (the machine got loaded later in the series); 12 threads about 24 ms -> 31 ms. Kept because the occlusion gain in enclosed terrain is large and meshing is off the render path, but this is the thing to optimise if chunk loading becomes a bottleneck. The bench hills scene has almost no occlusion gain.
 
