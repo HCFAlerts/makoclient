@@ -11,8 +11,8 @@
   font-display: swap;
 }
 :root {
-  --bg: #02060f;
-  --night: 3, 9, 24;
+  --bg: #07090d;
+  --night: 7, 9, 13;
   --text: #eef4fa;
   --soft: #b8c4d6;
   --muted: #7b889c;
@@ -24,11 +24,12 @@
   --good: #45d483;
   --bad: #ff6b78;
   --gutter: clamp(20px, 4.4vw, 96px);
-  --bar: clamp(52px, 3.7rem, 72px);
+  --bar: clamp(64px, 4.4rem, 96px);
+  --banner: clamp(380px, 72vh, 1000px);
   --content: 80rem;
   --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
   font-family: Poppins, sans-serif;
-  font-size: clamp(14px, 0.25vw + 0.6vh + 6px, 24px);
+  font-size: clamp(16px, 0.3vw + 0.7vh + 7px, 27px);
   font-synthesis: none;
   color: var(--text);
   background: var(--bg);
@@ -112,12 +113,11 @@ button:disabled {
 .status-action:focus-visible,
 .update-link:focus-visible,
 .profile:focus-visible,
-.brand:focus-visible {
-  outline: none;
-  text-decoration-line: underline;
-  text-decoration-thickness: 2px;
-  text-decoration-color: var(--accent-bright);
-  text-underline-offset: 6px;
+.brand:focus-visible,
+.nav-item:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 6px;
+  border-radius: 4px;
 }
 a {
   color: inherit;
@@ -140,11 +140,17 @@ svg {
 
 .scene {
   position: fixed;
-  inset: 0;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--banner);
   z-index: -1;
-  background: var(--bg) url("assets/ocean.png") no-repeat 78% 30%;
+  background: var(--bg) url("assets/ocean.png") no-repeat 78% 24%;
   background-size: var(--art-size, cover);
   image-rendering: pixelated;
+  -webkit-mask-image: linear-gradient(180deg, #000 58%, transparent);
+  mask-image: linear-gradient(180deg, #000 58%, transparent);
+  transition: opacity 0.4s var(--ease);
 }
 .scene::before,
 .scene::after {
@@ -161,30 +167,17 @@ svg {
     ),
     linear-gradient(
       90deg,
-      rgba(var(--night), 0.6),
-      rgba(var(--night), 0.22) 36%,
-      rgba(var(--night), 0) 60%
-    ),
-    linear-gradient(
-      0deg,
-      rgba(var(--night), 0.94),
-      rgba(var(--night), 0.62) 20%,
-      rgba(var(--night), 0) 44%
+      rgba(var(--night), 0.7),
+      rgba(var(--night), 0.25) 38%,
+      rgba(var(--night), 0) 62%
     );
 }
 .scene::after {
-  background: linear-gradient(
-    90deg,
-    rgba(var(--night), 0.9),
-    rgba(var(--night), 0.74) 50%,
-    rgba(var(--night), 0.42)
-  );
-  opacity: 0;
-  transition: opacity 0.4s var(--ease);
+  display: none;
 }
-body[data-page="servers"] .scene::after,
-body[data-page="settings"] .scene::after {
-  opacity: 1;
+body[data-page="servers"] .scene,
+body[data-page="settings"] .scene {
+  opacity: 0;
 }
 
 .topbar {
@@ -200,15 +193,15 @@ body[data-page="settings"] .scene::after {
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 0.7rem;
-  font-size: 0.78rem;
+  gap: 0.8rem;
+  font-size: 0.92rem;
   font-weight: 600;
   letter-spacing: 0.22em;
   text-transform: uppercase;
   white-space: nowrap;
 }
 .brand img {
-  width: 2rem;
+  width: 2.5rem;
   height: auto;
 }
 .brand span span {
@@ -217,49 +210,20 @@ body[data-page="settings"] .scene::after {
 nav {
   display: flex;
   align-self: stretch;
-  gap: clamp(18px, 2.2vw, 40px);
+  gap: clamp(24px, 2.6vw, 48px);
 }
 .nav-item {
-  position: relative;
   color: var(--muted);
-  font-size: 0.92rem;
+  font-size: 1.12rem;
   font-weight: 600;
   white-space: nowrap;
-}
-.nav-item::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: calc(50% + 0.95rem);
-  height: 2px;
-  background: var(--accent-bright);
-  box-shadow: 0 0 12px rgba(7, 114, 254, 0.95);
-  opacity: 0;
-  transform: scaleX(0.4);
-  transition:
-    opacity 0.2s,
-    transform 0.25s var(--ease);
 }
 .nav-item:hover {
   color: var(--soft);
 }
 .nav-item.active {
   color: var(--text);
-}
-.nav-item.active::after {
-  opacity: 1;
-  transform: none;
-}
-.nav-item:focus-visible {
-  outline: none;
-  color: var(--text);
-}
-.nav-item:focus-visible::after {
-  opacity: 1;
-  transform: none;
-  background: var(--text);
-  box-shadow: 0 0 12px rgba(238, 244, 250, 0.6);
+  text-shadow: 0 0 18px rgba(90, 162, 255, 0.55);
 }
 .topbar-end {
   display: flex;
@@ -274,7 +238,7 @@ nav {
   align-items: center;
   gap: 0.55rem;
   color: var(--accent-bright);
-  font-size: 0.84rem;
+  font-size: 0.98rem;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -294,10 +258,10 @@ nav {
 .profile {
   display: inline-flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.6rem;
   min-width: 0;
   color: var(--soft);
-  font-size: 0.9rem;
+  font-size: 1.05rem;
   font-weight: 600;
 }
 .profile [data-icon] {
@@ -317,15 +281,15 @@ nav {
   align-items: center;
 }
 .window-button {
-  width: 2.5rem;
-  height: 2.5rem;
+  width: 2.9rem;
+  height: 2.9rem;
   display: grid;
   place-items: center;
   color: var(--muted);
 }
 .window-button svg {
-  width: 1rem;
-  height: 1rem;
+  width: 1.15rem;
+  height: 1.15rem;
 }
 .window-button:hover {
   color: var(--text);
@@ -372,18 +336,10 @@ main {
 }
 
 .hero {
-  margin-top: clamp(20px, 10vh, 150px);
-}
-.eyebrow {
-  color: var(--accent-bright);
-  font-size: 0.72rem;
-  font-weight: 600;
-  letter-spacing: 0.3em;
-  text-transform: uppercase;
+  margin-top: clamp(20px, 9vh, 150px);
 }
 .hero h1 {
-  margin-top: 0.15rem;
-  font-size: clamp(2.5rem, 2.2vw + 2.6vh, 6rem);
+  font-size: clamp(2.6rem, 2.3vw + 2.8vh, 6.4rem);
   font-weight: 600;
   line-height: 1.04;
   letter-spacing: -0.025em;
@@ -404,11 +360,11 @@ main {
   align-items: center;
   justify-content: center;
   gap: 0.85rem;
-  min-width: clamp(220px, 15.5rem, 320px);
-  height: clamp(54px, 4.1rem, 80px);
+  min-width: clamp(240px, 16rem, 360px);
+  height: clamp(60px, 4.3rem, 92px);
   padding: 0 2.2rem 4px;
   color: #fff;
-  font-size: 1.05rem;
+  font-size: 1.15rem;
   font-weight: 600;
   letter-spacing: 0.22em;
   text-transform: uppercase;
@@ -490,7 +446,7 @@ main {
 }
 .field-label {
   color: var(--muted);
-  font-size: 0.68rem;
+  font-size: 0.78rem;
   font-weight: 600;
   letter-spacing: 0.22em;
   text-transform: uppercase;
@@ -504,25 +460,24 @@ main {
   appearance: none;
   -webkit-appearance: none;
   max-width: 18rem;
-  padding: 0.1rem 1.8rem 0.2rem 0;
+  padding: 0.1rem 1.8rem 0.1rem 0;
   background: none;
   border: 0;
-  border-bottom: 1px solid var(--line);
-  border-radius: 0;
+  border-radius: 4px;
   color: var(--text);
-  font-size: 1.12rem;
+  font-size: 1.2rem;
   font-weight: 600;
   text-overflow: ellipsis;
   cursor: pointer;
   outline: none;
-  transition: border-color 0.16s;
+  transition: color 0.16s;
 }
 .destination:hover select {
-  border-bottom-color: rgba(238, 244, 250, 0.4);
+  color: #fff;
 }
 .destination select:focus-visible {
-  border-bottom-color: var(--accent-bright);
-  box-shadow: 0 1px 0 var(--accent-bright);
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 4px;
 }
 select option {
   background: #0b1322;
@@ -542,7 +497,7 @@ select option {
   gap: 0.3rem 0.7rem;
   margin-top: 1.15rem;
   color: var(--soft);
-  font-size: 0.86rem;
+  font-size: 0.98rem;
   animation: rise 0.25s var(--ease);
 }
 .status-dot {
@@ -563,11 +518,8 @@ select option {
 .status-action {
   display: inline-flex;
   align-items: center;
-  color: var(--text);
+  color: var(--accent-bright);
   font-weight: 600;
-  text-decoration: underline;
-  text-decoration-color: rgba(238, 244, 250, 0.3);
-  text-underline-offset: 4px;
 }
 .status-action::before {
   content: "·";
@@ -576,7 +528,7 @@ select option {
   color: var(--muted);
 }
 .status-action:hover {
-  text-decoration-color: currentColor;
+  color: #8ec0ff;
 }
 .status-action.danger {
   color: var(--bad);
@@ -595,13 +547,12 @@ select option {
   align-items: baseline;
   justify-content: space-between;
   gap: 1rem;
-  padding-bottom: 0.7rem;
-  border-bottom: 1px solid var(--line);
+  padding-bottom: 0.4rem;
 }
 .section-heading h2,
 .settings-section h2 {
   color: var(--soft);
-  font-size: 0.72rem;
+  font-size: 0.86rem;
   font-weight: 600;
   letter-spacing: 0.24em;
   text-transform: uppercase;
@@ -616,7 +567,7 @@ select option {
   align-items: center;
   gap: 0.5rem;
   color: var(--soft);
-  font-size: 0.86rem;
+  font-size: 1rem;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -647,12 +598,15 @@ select option {
 .quick-server {
   display: flex;
   align-items: center;
-  gap: 0.9rem;
-  min-height: 3.3rem;
-  border-bottom: 1px solid var(--hairline);
+  gap: 1rem;
+  min-height: 4rem;
 }
 .quick-server > span {
   color: var(--accent-bright);
+}
+.quick-server > span svg {
+  width: 1.5rem;
+  height: 1.5rem;
 }
 .quick-info {
   flex: 1;
@@ -671,19 +625,19 @@ select option {
 }
 .quick-info strong {
   flex: 0 1 auto;
-  font-size: 0.95rem;
+  font-size: 1.15rem;
   font-weight: 600;
 }
 .quick-info small {
   flex: 1 1 0;
   min-width: 4rem;
   color: var(--muted);
-  font-size: 0.82rem;
+  font-size: 0.95rem;
 }
 .quick-empty {
   padding: 1rem 0;
   color: var(--muted);
-  font-size: 0.9rem;
+  font-size: 1rem;
 }
 .whats-new .link {
   margin-top: 1rem;
@@ -692,10 +646,10 @@ select option {
   display: grid;
   gap: 0.5rem;
   margin: 0;
-  padding: 0.95rem 0 0;
+  padding: 0.6rem 0 0;
   list-style: none;
   color: var(--soft);
-  font-size: 0.92rem;
+  font-size: 1.05rem;
 }
 .pixel-list li {
   position: relative;
@@ -726,10 +680,6 @@ select option {
   min-height: 0;
   text-shadow: none;
 }
-body[data-page="servers"] .scene::after,
-body[data-page="settings"] .scene::after {
-  background: #07090d;
-}
 .panel {
   flex: 1 1 0;
   display: flex;
@@ -748,7 +698,7 @@ body[data-page="settings"] .scene::after {
   gap: 1rem;
 }
 .panel-title h1 {
-  font-size: 1.15rem;
+  font-size: 1.5rem;
   font-weight: 600;
   letter-spacing: 0.02em;
   text-transform: uppercase;
@@ -775,11 +725,11 @@ body[data-page="settings"] .scene::after {
   display: inline-flex;
   align-items: center;
   gap: 0.35em;
-  min-height: 2.4rem;
-  padding: 0 0.9rem;
+  min-height: 2.7rem;
+  padding: 0 1rem;
   background: var(--surface-3);
   border-radius: 6px;
-  font-size: 0.85rem;
+  font-size: 0.98rem;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -788,11 +738,11 @@ body[data-page="settings"] .scene::after {
   align-items: center;
   justify-content: center;
   gap: 0.45em;
-  min-height: 2.4rem;
-  padding: 0 1rem;
+  min-height: 2.7rem;
+  padding: 0 1.15rem;
   background: var(--surface-3);
   border-radius: 6px;
-  font-size: 0.85rem;
+  font-size: 0.98rem;
   font-weight: 600;
   white-space: nowrap;
   transition:
@@ -821,19 +771,19 @@ body[data-page="settings"] .scene::after {
 
 .server-list {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 21rem), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 24rem), 1fr));
   align-content: start;
-  gap: 0.75rem;
+  gap: 0.9rem;
   min-height: 0;
   overflow: auto;
 }
 .server-card {
   display: grid;
-  grid-template-columns: 4.5rem minmax(0, 1fr) auto;
+  grid-template-columns: 5.5rem minmax(0, 1fr) auto;
   grid-template-rows: auto 1fr;
-  gap: 0.15rem 0.9rem;
-  min-height: 6rem;
-  padding: 0.75rem;
+  gap: 0.2rem 1rem;
+  min-height: 7.2rem;
+  padding: 0.9rem;
   background: var(--surface-2);
   border-radius: var(--radius);
   animation: page-in 0.3s var(--ease) backwards;
@@ -846,15 +796,15 @@ body[data-page="settings"] .scene::after {
   grid-row: 1 / 3;
   display: grid;
   place-items: center;
-  width: 4.5rem;
-  height: 4.5rem;
+  width: 5.5rem;
+  height: 5.5rem;
   background: var(--surface-3);
   border-radius: 6px;
   color: var(--accent-bright);
 }
 .server-avatar svg {
-  width: 1.8rem;
-  height: 1.8rem;
+  width: 2.2rem;
+  height: 2.2rem;
 }
 .server-details {
   min-width: 0;
@@ -862,7 +812,7 @@ body[data-page="settings"] .scene::after {
 }
 .server-details h2 {
   overflow: hidden;
-  font-size: 1rem;
+  font-size: 1.2rem;
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -870,7 +820,7 @@ body[data-page="settings"] .scene::after {
 .server-details p {
   overflow: hidden;
   color: var(--muted);
-  font-size: 0.8rem;
+  font-size: 0.95rem;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -879,8 +829,8 @@ body[data-page="settings"] .scene::after {
   gap: 0.4rem;
 }
 .icon-button {
-  width: 2.1rem;
-  height: 2.1rem;
+  width: 2.5rem;
+  height: 2.5rem;
   display: grid;
   place-items: center;
   background: var(--surface-3);
@@ -910,7 +860,7 @@ body[data-page="settings"] .scene::after {
   grid-column: 2 / 4;
   align-self: end;
   justify-self: end;
-  min-height: 2.1rem;
+  min-height: 2.5rem;
 }
 .join-server svg {
   width: 0.85em;
@@ -967,12 +917,12 @@ label.setting-card {
 .setting-head > span,
 .setting-head > legend {
   padding: 0;
-  font-size: 0.92rem;
+  font-size: 1.05rem;
   font-weight: 600;
 }
 .setting-head small {
   color: var(--muted);
-  font-size: 0.78rem;
+  font-size: 0.9rem;
 }
 .setting-control {
   display: flex;
@@ -1096,12 +1046,8 @@ input[type="checkbox"]:checked::before {
   display: flex;
   justify-content: space-between;
   gap: 1rem;
-  padding: 0.55rem 0;
-  border-bottom: 1px solid var(--edge);
-  font-size: 0.86rem;
-}
-.about dl div:last-child {
-  border-bottom: 0;
+  padding: 0.45rem 0;
+  font-size: 0.98rem;
 }
 .about dt {
   color: var(--muted);
@@ -1120,7 +1066,7 @@ footer {
   gap: 1rem;
   padding: 0 var(--gutter) clamp(10px, 1.8vh, 20px);
   color: var(--muted);
-  font-size: 0.7rem;
+  font-size: 0.8rem;
   white-space: nowrap;
 }
 
@@ -1229,9 +1175,10 @@ dialog::backdrop {
 #client-log {
   max-height: min(52vh, 32rem);
   margin: 0;
-  padding: 1rem 0;
+  padding: 1rem;
   overflow: auto;
-  border-block: 1px solid var(--line);
+  background: #0f1217;
+  border-radius: 8px;
   color: var(--soft);
   font:
     0.82rem/1.65 ui-monospace,

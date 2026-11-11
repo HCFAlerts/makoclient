@@ -27,7 +27,9 @@ decorate();
 
 function fitScene() {
   const ratio = window.devicePixelRatio || 1;
-  const cover = Math.max(innerWidth / 480, innerHeight / 270) * ratio;
+  const scene = document.querySelector(".scene");
+  const height = scene?.clientHeight || innerHeight;
+  const cover = Math.max(innerWidth / 480, height / 270) * ratio;
   const pixel = Math.ceil(cover - 0.001) / ratio;
   document.documentElement.style.setProperty(
     "--art-size",

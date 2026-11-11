@@ -198,4 +198,13 @@ Validation:
 
 ## Feather-style panels: 2026-11-11
 
-The founder chose Feather's launcher screens as the model (see [feather-ui-reference.md](feather-ui-reference.md)). Play keeps the full-bleed ocean art. Servers and Settings now sit on a solid near-black page with flat panels: an uppercase page title, a toolbar row with chips and one Mako-blue action, server cards in a grid (icon tile, name and address, square edit and red delete buttons, a blue "Join"), and settings as a two-column grid of cards (bold label left, short muted description right, the control below: rounded toggles with On/Off, round radio buttons for the channel, filled inputs).
+The founder chose Feather's launcher screens as the model (see [feather-ui-reference.md](feather-ui-reference.md)). Play keeps the ocean art (now a banner, see below). Servers and Settings now sit on a solid near-black page with flat panels: an uppercase page title, a toolbar row with chips and one Mako-blue action, server cards in a grid (icon tile, name and address, square edit and red delete buttons, a blue "Join"), and settings as a two-column grid of cards (bold label left, short muted description right, the control below: rounded toggles with On/Off, round radio buttons for the channel, filled inputs).
+
+## Banner, larger sizes, no underlines: 2026-11-11
+
+Founder feedback on 0.1.2: the art should sit only behind the Launch area with the rest near-black, everything was too small (tabs, servers), no "Version" label above the title, and no underlines.
+
+- **Banner.** The ocean art covers only the top of the Play page (`--banner`: 72% of the window height, 380–1000 px) and fades into `#07090d` with a CSS mask. `app.js` fits the whole-pixel scale to the banner, not the window. Servers and Settings hide it.
+- **Sizes.** Base size `clamp(16px, 0.3vw + 0.7vh + 7px, 27px)` (was 14–24 px). Taller top bar, tabs at 1.12 rem, a larger brand, profile, window buttons, Launch block, quick servers, "What's new", server cards, chips, buttons and setting labels.
+- **No underlines.** Removed the active-tab line, the destination underline, the section and row separators, the underlined status actions and the underline focus style. The active tab is white with a soft glow; focus is a blue outline.
+- Checked in the browser preview at 1180x780, 1746x696 and 2560x1392 on Play, Servers and Settings; no console errors.
