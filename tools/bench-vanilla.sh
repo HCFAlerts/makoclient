@@ -8,7 +8,8 @@
 #     --warmup S               seconds after the chunks were sent (default 20)
 #     --seconds S              measurement window (default 30)
 #     --display x11|wayland    display backend for our client (default x11; vanilla is always X11)
-#     --kinds "vanilla ours"   what to run (also: vanilla-default)
+#     --kinds "vanilla ours"   what to run (also: vanilla-default, ours-before)
+#     --before-client PATH     client binary for the kind ours-before (a build to compare the one under test with)
 #     --out DIR                results directory (default .local/bench-vanilla/<timestamp>)
 #     --no-wait                do not wait for a quiet machine (the run is still logged as busy)
 #     --check-quiet            only print whether the machine is quiet right now
@@ -30,6 +31,7 @@ warmup=20
 seconds=30
 display=x11
 kinds="vanilla ours"
+before_client=""
 wait_quiet=1
 check_only=0
 out="$root/.local/bench-vanilla/$(date +%Y%m%d-%H%M%S)"
@@ -44,6 +46,7 @@ while [[ $# -gt 0 ]]; do
     --seconds) seconds="$2"; shift 2 ;;
     --display) display="$2"; shift 2 ;;
     --kinds) kinds="$2"; shift 2 ;;
+    --before-client) before_client="$2"; shift 2 ;;
     --out) out="$2"; shift 2 ;;
     --no-wait) wait_quiet=0; shift ;;
     --check-quiet) check_only=1; shift ;;
@@ -64,6 +67,10 @@ mkdir -p "$mc_dir/versions/1.8.9"
 ln -sf "$mc_jar" "$mc_dir/versions/1.8.9/1.8.9.jar"
 bench="$root/target/release/mako-bench"
 client="$root/target/release/mako-client"
+if [[ " $kinds " == *" ours-before "* && ! -x "$before_client" ]]; then
+  echo "the kind ours-before needs --before-client PATH to an executable client" >&2
+  exit 2
+fi
 results="$out/results.jsonl"
 server_pid=""
 game_pid=""
@@ -159,7 +166,9 @@ run_one() {
 
   local session_x11=1
   local frames="$dir/frames.txt"
-  if [[ "$kind" == "ours" ]]; then
+  if [[ "$kind" == ours || "$kind" == ours-before ]]; then
+    local game="$client"
+    [[ "$kind" == ours-before ]] && game="$before_client"
     local chunks=$(((2 * view + 1) * (2 * view + 1)))
     local envs=(env MAKO_MINECRAFT_DIR="$mc_dir" MAKO_BENCH_OUT="$frames" MAKO_BENCH_WARMUP="$warmup" MAKO_BENCH_SECONDS="$seconds" MAKO_BENCH_CHUNKS="$chunks" RUST_LOG=info,wgpu_hal=off,wgpu_core=warn)
     if [[ "$display" == "x11" ]]; then
@@ -167,7 +176,7 @@ run_one() {
     else
       session_x11=0
     fi
-    setsid "${envs[@]}" "$client" --connect "127.0.0.1:$port" --name Bench --no-vsync > "$dir/client.log" 2>&1 &
+    setsid "${envs[@]}" "$game" --connect "127.0.0.1:$port" --name Bench --no-vsync > "$dir/client.log" 2>&1 &
     game_pid=$!
   else
     write_options "$view" "$kind"

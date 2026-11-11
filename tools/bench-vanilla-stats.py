@@ -148,6 +148,7 @@ def main():
     result["gl_renderer"] = info_value(info, "gl_renderer")
     result["java"] = info_value(info, "java")
     result["wgpu_adapter"] = client_log_value(log, r"graphics adapter: (.*)")
+    result["present_mode"] = client_log_value(log, r"present mode (\w+)")
     print(json.dumps(result))
 
 
