@@ -4,6 +4,8 @@ mod bot;
 mod chat;
 mod demo;
 mod font;
+#[cfg(feature = "frame-log")]
+mod framelog;
 mod headless;
 mod hud;
 mod input;

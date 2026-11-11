@@ -21,8 +21,16 @@ tasks.withType(JavaCompile).configureEach {
 loom {
 	runs {
 		client {
-			vmArg "-Dmako.oracle.scenarios=${project.findProperty('oracleScenarios') ?: file('../../crates/mako-difftest/scenarios/1.8.9').absolutePath}"
-			vmArg "-Dmako.oracle.out=${project.findProperty('oracleOut') ?: file('../../crates/mako-difftest/traces/1.8.9').absolutePath}"
+			if (project.hasProperty("benchPort")) {
+				vmArg "-Dmako.bench.info=${project.findProperty('benchInfo') ?: file('run/bench-info.txt').absolutePath}"
+				vmArg "-Dmako.bench.out=${project.findProperty('benchOut') ?: file('run/bench-frames.txt').absolutePath}"
+				vmArg "-Dmako.bench.warmup=${project.findProperty('benchWarmup') ?: '20'}"
+				vmArg "-Dmako.bench.seconds=${project.findProperty('benchSeconds') ?: '30'}"
+				programArgs "--server", "127.0.0.1", "--port", "${project.benchPort}", "--width", "1280", "--height", "720"
+			} else {
+				vmArg "-Dmako.oracle.scenarios=${project.findProperty('oracleScenarios') ?: file('../../crates/mako-difftest/scenarios/1.8.9').absolutePath}"
+				vmArg "-Dmako.oracle.out=${project.findProperty('oracleOut') ?: file('../../crates/mako-difftest/traces/1.8.9').absolutePath}"
+			}
 		}
 	}
 }
