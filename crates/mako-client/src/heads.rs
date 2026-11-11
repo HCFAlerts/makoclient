@@ -5,8 +5,8 @@ use mako_world::SkinModel;
 const HEAD_SIZE: u32 = 8;
 const FACE_U: u32 = 8;
 const FACE_V: u32 = 8;
-const STEVE_AT: (u32, u32) = (GUI_ATLAS_SIZE - 16, GUI_ATLAS_SIZE - HEAD_SIZE);
-const ALEX_AT: (u32, u32) = (GUI_ATLAS_SIZE - HEAD_SIZE, GUI_ATLAS_SIZE - HEAD_SIZE);
+const STEVE_AT: (u32, u32) = (768, 256);
+const ALEX_AT: (u32, u32) = (776, 256);
 
 fn at(model: SkinModel) -> (u32, u32) {
     match model {

@@ -14,7 +14,7 @@ Ship a polished first Tauri desktop launcher on the launcher branch, with real c
 
 ## Implemented
 
-- Native Tauri launcher with Play, Servers and Settings screens, original wide ocean artwork, local Poppins fonts and original SVG icons.
+- Native Tauri launcher with Play, Servers and Settings screens over our own full-window 4K pixel-art ocean, local Poppins fonts and original SVG icons.
 - Direct main-menu/offline-server launches with validated arguments and a sibling executable; no shell or downloads.
 - Saved profiles, server add/edit/remove, vertical sync and checker textures.
 - Process monitoring, duplicate-launch prevention within the launcher, stop/restart, exit reporting and a bounded client log viewer.
@@ -63,7 +63,16 @@ Replaced the dashboard-style headings, generic helper copy, development/version 
 
 The native fixture now checks that server disconnection keeps the game process alive at its own disconnect menu. The game records that reason in the client log. The fixture then terminates only the client matching its unique server address to verify unexpected-exit reporting before testing a new main-menu launch/stop. WebDriver startup waits for both the proxy and native driver endpoints to avoid a connection-refused race.
 
-Validation: formatting, Clippy and all 251 workspace tests pass (two intentional skips). Browser interactions pass at 1180, 860 and 480 px without external requests or script errors. The installed GNOME app passes native Wayland and X11 tests, including real client login/movement, disconnect logging while the game stays open, forced unexpected exit, restart and preference persistence. The screenshot above shows the installed native launcher.
+Validation: formatting, Clippy and all 251 workspace tests pass (two intentional skips). Browser interactions pass at 1180, 860 and 480 px without external requests or script errors. The installed GNOME app passes native Wayland and X11 tests, including real client login/movement, disconnect logging while the game stays open, forced unexpected exit, restart and preference persistence.
+
+
+## Top-bar layout and frameless window: 2026-11-10
+
+The founder found the icon-rail version dated and the launch action too low. The launcher now follows the 2025 references in the [reference study](feather-ui-reference.md): a frameless window with our own top bar (brand, **Play · Servers · Settings** tabs, player chip, minimize/maximize/close), solid dark panels, and a Play page that opens with a banner card of our ocean artwork. “Launch” and the destination picker sit at the top-left of the banner, at about 28% of the window height instead of about 62%. Running and error states use a strip on the banner's bottom edge, so the launch controls never move. Servers is a card grid with a full-width “Join” per card; Settings uses panel rows with switches and a side card of real version facts. Toasts appear under the top bar and do not take clicks.
+
+The window sets `decorations: false`. The top bar is the Tauri drag region and the capability file adds only the drag, minimize, maximize and close window permissions. The old full-window backdrop image was removed.
+
+Validation: formatting, Clippy and all 288 workspace tests pass (two intentional skips). The native Wayland and X11 tests pass with the frameless window, including real client login/movement, exit/log reporting, restart and preference persistence. Browser checks cover 860, 1024, 1180 and 1600 px widths, all dialogs and a 16-character player name. The screenshot at the top shows this version. Not tested: the frameless window on Windows (dragging, edge resizing and snap behaviour need a check on the Windows PC).
 
 
 ## Windows package: 2026-11-10
@@ -96,3 +105,84 @@ Validation on Windows 11 with the GNU toolchain: the portable zip, extracted to 
 PR #1 is merged into `main`. The zip and the installer were rebuilt from a checkout path with a space and the default `target/` folder. Workspace formatting, Clippy and 253 tests pass there (two intentional skips).
 
 Installer check (silent install to a scratch folder, Windows 11, GNU toolchain): Start Menu and desktop shortcuts named "Mako Client" point to the installed launcher. The Apps entry shows publisher "Mako Client", version 0.1.0 and the Mako icon. The launcher exe is a Windows GUI program with the version info above; the launcher, setup, uninstaller and shortcut icons are the Mako icon. The installed launcher opened its "Mako Client" window. Launch started `mako-client.exe` from the install folder as its child, the game window rendered, no console window appeared, and Stop ended the game. The silent uninstall removed the install folder, both shortcuts, the Apps entry and the registry key with the install folder.
+
+## Updates: 2026-11-10
+
+The launcher and the game client update together. `mako-client` ships inside the same bundle as the launcher (as a resource beside it in the NSIS install, inside the AppImage on Linux), so one signed update replaces both.
+
+### How it works
+
+- Official Tauri updater plugin (`tauri-plugin-updater`). Updates are minisign (Ed25519) signed, fetched over HTTPS and rejected without a valid signature. The signature also records the version it was made for (`requireSignedVersion`), and an update that is not newer than the running version is ignored, so a forged `latest.json` cannot force a downgrade.
+- Build-time settings, read with `option_env!`: `MAKO_UPDATE_ENDPOINT` (https URL of `latest.json`, with `?target={{target}}&arch={{arch}}&current_version={{current_version}}`) and `MAKO_UPDATE_PUBKEY` (the public key text). If either is missing or invalid, or the endpoint is plain `http`, the updater is off and the UI shows nothing about updates. No real endpoint or key is in the repo.
+- The request is made in Rust. It carries only the target, architecture and current version in the URL; no player name, UUID, machine id or other identifier. The webview CSP is unchanged, and the webview gets only our two commands `check_for_updates` and `install_update`, not the plugin's permissions.
+- A check runs when the launcher starts and every 6 hours while it is open, if "Check for updates automatically" (Settings, default on, saved with the other preferences) is on. Settings also has a "Check for updates" button.
+- Self-update works only for the Windows per-user NSIS install and the Linux AppImage (detected from the bundle type the Tauri bundler stamps into the binary, plus `$APPIMAGE` on Linux). In the Windows portable zip and the dev install (`tools/install-launcher.py`) the launcher only shows "Version X is available" and never replaces files.
+- When an update is found on a self-updating install, it is downloaded and verified at once, with progress in the top bar and Settings. Then the top bar and Settings offer "Restart to update". Installing is refused while the game runs (checked in Rust under the launcher state lock, so the game cannot start in between). Any failure shows a short message and keeps the current version; nothing is installed before the player asks.
+- TLS uses the platform stack (`native-tls`: Schannel on Windows, the system OpenSSL on Linux). The plugin's rustls option pulls `webpki-root-certs` (CDLA-Permissive-2.0), which `cargo deny` does not allow.
+- Plain HTTP is allowed only for a local test build: the test passes a Tauri config override (`plugins.updater.dangerousInsecureTransportProtocol`) that is never part of a release.
+
+### Keys (founder)
+
+Create the real key once, on a trusted machine:
+
+```sh
+cargo tauri signer generate -w ~/mako-update.key
+```
+
+It writes the private key and `mako-update.key.pub` (the public key, safe to share). Choose a password.
+
+- Keep the private key file and its password in a password manager (offline copy as well). Never put them in the repo, on a server, in a chat or in unprotected CI.
+- If the private key is lost or leaked, no update can be signed any more (or a leaked key can sign fake updates). Players must then download and reinstall by hand, with a new public key built in. Keep a backup.
+- The public key text goes into `MAKO_UPDATE_PUBKEY` when building a release. It is compiled into the launcher.
+
+### Releasing
+
+Set the environment, then run the script for each platform (they may run on different machines; each adds its entries to the same `latest.json` if you copy the release folder over, or merge by hand):
+
+```sh
+export MAKO_UPDATE_ENDPOINT='https://<update host>/latest.json?target={{target}}&arch={{arch}}&current_version={{current_version}}'
+export MAKO_UPDATE_PUBKEY='<contents of mako-update.key.pub>'
+export TAURI_SIGNING_PRIVATE_KEY=~/mako-update.key        # key text or file path
+export TAURI_SIGNING_PRIVATE_KEY_PASSWORD='...'           # read from the password manager, not typed into history
+tools/package-launcher-linux.sh                            # Linux AppImage
+```
+
+On Windows (PowerShell, same variables as `$env:`): `tools/package-launcher-windows.ps1 -Release`. Raise `version` in `crates/mako-launcher/tauri.conf.json` first.
+
+The scripts write `.local/release/<version>/` with the installer or AppImage (the same file is the update payload) and its `.sig`, SHA-256 sums and `latest.json` (via `tools/release-manifest.py`), and print the upload list. They never print, log or write the key or password. Upload by hand: the artifacts to `<base>/<version>/`, then `latest.json` to the endpoint path last. Artifact URLs in `latest.json` are `<base>/<version>/<file>`, where `<base>` is the endpoint without its file name and query.
+
+### Rollback
+
+Publish the last good build again under a new, higher version number (for example 0.3.1 is bad: rebuild 0.3.0's source as 0.3.2, sign and upload it). Players on 0.3.1 then update to 0.3.2. Downgrades to a lower number are refused on purpose, so never re-upload an old version number. To stop a bad rollout quickly, set `latest.json` back to the previous good entry before it spreads.
+
+### Tested
+
+- Unit tests (`cargo test -p mako-launcher`): updater off without endpoint or key, https required unless the test override is on, only NSIS/AppImage installs self-update, the 6-hour schedule, the state sent to the UI, install refused while the game runs, the preference default and persistence (including old files without the field).
+- `python tools/test-launcher-updates.py` (Linux): generates two throwaway key pairs in a temp folder, builds AppImage A (0.1.0) and B (0.1.1) with `tools/package-launcher-linux.sh` and a local `http://127.0.0.1` endpoint (test-only config override), and runs A from an AppImage file. Results: a manifest offering a lower version is ignored (nothing downloaded); a manifest announcing 9.9.9 for a build signed as 0.1.1 is rejected; a signature from another key is rejected; a tampered payload is rejected. After each rejection A still runs and the AppImage file is byte-identical. The valid update is downloaded and verified without touching the installed file; "Restart to update" replaces the AppImage with B byte for byte and B starts and contacts the server as 0.1.1. Manifest requests contain only `target`, `arch`, `current_version`. The test runs inside `gamescope --backend headless` and a private D-Bus session, so keys go only to that isolated display and the single-instance check cannot hand over to a launcher you have open. The restart button is reached by keyboard (Tab x5, Enter) because WebDriver could not attach to the AppImage. Rejections are proven by the unchanged file and the server log, not by reading the UI text.
+- `python tools/test-launcher.py` on Wayland and X11 passes (updates off in debug builds: the update section and pill stay hidden, `auto_update` defaults on and is saved).
+- Not exercised: the "install refused while the game runs" path end to end (unit tested only), the visual look of the update row and pill with updates enabled (no screenshot taken), HTTPS (the test uses http through the override), and a failed install rolling back.
+- Not tested on Windows: everything (NSIS self-update, the `-Release` script, Schannel TLS), since no Windows machine was available. The Windows path follows the plugin's documented behaviour and must be tried on the PC before the first public release. Also not tested against a real HTTPS host.
+
+### Founder decisions needed
+
+- Domain and hosting for update files. Suggestion: Cloudflare R2 with a custom domain (fits the free tier), for example `updates.<domain>/latest.json`.
+- Create the real signing key (above) and where to store it.
+
+## Full-bleed redesign: 2026-11-11
+
+The founder tested the top-bar build on Windows and found the design "really bad": everything sat in boxed or pill-shaped containers, the art was a small banner, a "Client exited." strip covered it, and a maximized window kept a narrow centred column with wide empty margins. This pass changes only the look; every function stays.
+
+- **Art.** `launcher/assets/ocean.png` is a new 3840x2160 picture of our night ocean: stars, a dithered moon, islands with moonlit edges, the moon path and a shark fin cutting through it. `tools/render-launcher-art.mjs` draws it at 480x270 and scales it up 8x into an indexed PNG (26 KB) with Node's built-in `zlib` only. The output is the same on every run; regenerate it with `node tools/render-launcher-art.mjs`.
+- **Full bleed.** The art fills the whole window behind the UI. `app.js` picks the smallest whole number of device pixels per art pixel that still covers the window, so the pixels stay square and the dithering stays even at every size and scale factor (3 px at 1180x780, 4 px at 1920x1080, 6 px at 2560x1440, 8 px at 3840x2160). Soft gradients darken only the top bar, the area behind the title and the bottom dock. Servers and Settings dim the scene further.
+- **No boxes.** Tabs, the player name, the window buttons and the destination picker are plain text and icons. The active tab has a glowing underline. Lists are open rows split by hairlines. Inputs are underlined fields and switches are square. "Launch" is the one solid shape: a Mako-blue block with stepped pixel corners and a darker bottom edge.
+- **Game state.** The strip is gone. A quiet line under Launch shows the state with a small coloured square and the same actions: "Game closed · Client log", "Game running · Stop · Client log", "Game exited with code 1 · Client log", "Game executable not found".
+- **Space.** Sizes follow the window through `clamp()`; there is no fixed column. Play puts the version, Launch and the destination at the top left, the saved servers and "What's new" in a dock at the bottom, and keeps the moon and its reflection free on the right.
+- **Dialogs** have no card: the content sits on a dark, blurred backdrop with underlined fields and text actions. The server dialog focuses its name field.
+- The top bar keeps its order (brand, three tabs, update notice, player name, window buttons), so the update test still reaches "Restart to update" with five Tab presses. A future "Sign in with Microsoft" control goes between the update notice and the player name.
+- The screenshot at the top of this page shows this version at the default 1180x780.
+
+Validation:
+
+- Real launcher, release build with the GNU toolchain on Windows 11: renders at 1180x780, at 1730x687 and maximized at 2560x1392. Minimize, maximize, restore and close work (clicks posted to the webview, window state read back).
+- Browser preview with a stand-in for the Tauri commands: screenshots at 860x640, 1180x780, 1746x696, 1920x1032, 2000x1125, 2560x1392 and 3840x2160; the running, closed, exit-code, missing-executable and warning states, a toast, the update states in the top bar and in Settings, and all four dialogs. Add, edit and remove a server (a name with HTML renders as text), save settings and reject an invalid name, launch and stop, client log, changelog and the keyboard order all work. No horizontal scroll, no console errors, no external requests. The plain preview (`node tools/serve.mjs launcher 4322`) still shows "Browser preview".
+- Not run here: `tools/test-launcher.py` and `tools/test-launcher-updates.py` (Linux only); the selectors they use are unchanged. Not checked: dragging the window by hand, and the look in WebKitGTK on Linux.

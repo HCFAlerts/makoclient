@@ -3,10 +3,13 @@ use std::time::Instant;
 
 use mako_assets::{GUI_ICONS, GUI_WIDGETS};
 use mako_render::{Ui, rgb, rgba};
+use mako_world::Inventory;
+use mako_world::inventory::HOTBAR_START;
 
 use crate::chat::{Click, Span, Styled, Translations};
 use crate::chat_view::ChatView;
 use crate::font::{BitmapFont, LINE};
+use crate::items::ItemIcons;
 use crate::server_ui::ServerUi;
 use crate::widgets::{self, BUTTON_H, Rect};
 
@@ -70,7 +73,6 @@ pub struct HudInfo {
     pub food: Option<i32>,
     pub experience: Option<(f32, i32)>,
     pub survival: bool,
-    pub slot: u8,
     pub server: Option<String>,
     pub flying: bool,
 }
@@ -84,6 +86,7 @@ pub struct Hud {
     chat: ChatView,
     lang: Arc<Translations>,
     cursor: (f32, f32),
+    pub items: Arc<ItemIcons>,
 }
 
 pub fn icon(u: f32, v: f32, w: f32, h: f32) -> [f32; 4] {
@@ -113,6 +116,7 @@ impl Hud {
             chat: ChatView::default(),
             lang: Arc::new(Translations::default()),
             cursor: (-1.0, -1.0),
+            items: Arc::default(),
         }
     }
 
@@ -212,7 +216,7 @@ impl Hud {
             .and_then(|b| b.action)
     }
 
-    pub fn draw(&self, ui: &mut Ui, info: &HudInfo, now: Instant) {
+    pub fn draw(&self, ui: &mut Ui, info: &HudInfo, inventory: &Inventory, now: Instant) {
         let size = ui.size();
         if self.hidden && self.screen == Screen::Playing {
             return;
@@ -220,7 +224,7 @@ impl Hud {
         if self.screen != Screen::Paused && !self.debug {
             Self::crosshair(ui, size);
         }
-        Self::hotbar(ui, size, info.slot);
+        self.hotbar(ui, size, inventory);
         if info.survival {
             self.vitals(ui, size, info);
         }
@@ -246,7 +250,8 @@ impl Hud {
         ui.sprite(x, y, 16.0, 16.0, icon(0.0, 0.0, 16.0, 16.0), rgb(WHITE));
     }
 
-    fn hotbar(ui: &mut Ui, (w, h): (f32, f32), slot: u8) {
+    fn hotbar(&self, ui: &mut Ui, (w, h): (f32, f32), inventory: &Inventory) {
+        let slot = inventory.selected();
         let x = (w / 2.0 - 91.0).floor();
         ui.sprite(
             x,
@@ -265,6 +270,19 @@ impl Hud {
             widget(0.0, 22.0, 24.0, 24.0),
             rgb(WHITE),
         );
+        let top = h - 19.0;
+        for i in 0..9 {
+            if let Some(stack) = inventory.slot(HOTBAR_START + i) {
+                let ix = x + 3.0 + i as f32 * 20.0;
+                self.items.draw(ui, ix, top, stack);
+            }
+        }
+        for i in 0..9 {
+            if let Some(stack) = inventory.slot(HOTBAR_START + i) {
+                let ix = x + 3.0 + i as f32 * 20.0;
+                self.items.draw_overlay(ui, &self.font, ix, top, stack);
+            }
+        }
     }
 
     fn vitals(&self, ui: &mut Ui, (w, h): (f32, f32), info: &HudInfo) {
@@ -554,10 +572,16 @@ mod tests {
             food: Some(17),
             experience: Some((0.4, 12)),
             survival: true,
-            slot: 3,
             server: Some("127.0.0.1:25570".into()),
             ..HudInfo::default()
         };
+        let mut inventory = Inventory::default();
+        inventory.select(3);
+        inventory.set_slot(HOTBAR_START, Some(mako_world::ItemStack::new(1, 64, 0)));
+        inventory.set_slot(
+            HOTBAR_START + 1,
+            Some(mako_world::ItemStack::new(276, 1, 700)),
+        );
         let now = Instant::now();
         hud.push_chat(
             vec![Span {
@@ -576,7 +600,7 @@ mod tests {
             ] {
                 hud.screen = screen;
                 ui.begin(1280, 720, gui_scale(1280, 720));
-                hud.draw(&mut ui, &info, now);
+                hud.draw(&mut ui, &info, &inventory, now);
             }
         }
     }

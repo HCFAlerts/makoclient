@@ -7,7 +7,7 @@ Reference: OG Feather Client (2023–2024). The founder considers it the best cl
 - Dark, flat, calm. The game stays the focus.
 - One accent colour: Mako blue. Everything else is greys.
 - Big, clear click targets. Readable in one glance during a fight.
-- Rounded corners, no heavy shadows, no glossy gradients.
+- In game: rounded panels, no heavy shadows, no glossy gradients. In the launcher: no panels at all; content sits on our art (see Launcher below).
 - Fast: the in-game UI is drawn by our own wgpu UI, no web view in game.
 - No ads, no pop-ups. The store lives in the menu only.
 
@@ -36,13 +36,15 @@ In game, panels sit on a blurred, dimmed world.
 
 ### Launcher (Tauri)
 
-- Persistent left icon rail: **Play · Servers · Settings**, with the Mako mark at the top. Compact header with the product name, actual player name and a plain user outline; no fabricated avatar.
-- A dimmed, blurred version of our ocean scene fills the window behind crisp dark panels. Mako blue is the action and selection colour.
-- Play: underlined “Minecraft 1.8.9” and destination controls, a split “Launch” button, actual saved-server shortcuts and an original-art changelog panel. No idle status slogans, development badges, version pills or welcome copy.
-- Servers: working add/edit/remove and join actions. Settings: centered flat groups, bold headings, underlined player-name input and square display checkboxes. Keep copy to labels, real feedback and necessary errors.
+- The art is the background. Our 4K pixel-art night ocean (`launcher/assets/ocean.png`, drawn by `tools/render-launcher-art.mjs`) fills the whole window at a whole number of device pixels per art pixel, so it stays crisp at every size. Soft dark gradients appear only where text needs contrast. No banner card, frame or border around it.
+- No boxes and no pills. Text and icons sit directly on the art: plain-text tabs with a glowing underline on the active one, the player name as an icon plus text, plain window icons, the destination as text with a caret. Lists are open rows split by hairlines; inputs are underlined; switches are square. The only solid shape is “Launch”: a Mako-blue block with stepped pixel corners.
+- Frameless window with our own top bar: Mako mark and name, then **Play · Servers · Settings**, and on the right the update notice, the actual player name (no fabricated avatar) and minimize, maximize and close. The bar is the drag region. A future “Sign in with Microsoft” control goes next to the player name.
+- Play: “Minecraft 1.8.9”, Launch and the destination at the top left, in the upper third of the window. A quiet line under Launch shows the game state with a small coloured square and its actions (“Game closed · Client log”). Saved-server shortcuts and a short “What’s new” sit in a dock at the bottom; the moon and its reflection stay free on the right. No idle status slogans, development badges or welcome copy.
+- Servers and Settings use the same open style over a dimmed scene: server rows with edit, remove and “Join”; settings in columns of rows with the launcher and game versions under “About”. Dialogs float on a blurred backdrop without a card. Keep copy to labels, real feedback and necessary errors.
+- Sizes scale with the window through `clamp()`; content is never held in a narrow centred column.
 - Future mods and cosmetics screens appear when those features are implemented.
 
-The [dated Feather reference study](feather-ui-reference.md) records the original launcher and mod-menu references, the visual patterns we use, and the boundary between launcher UI and the future native in-game UI.
+The [Feather reference study](feather-ui-reference.md) records the launcher and mod-menu references (2023 to the 2025 launcher and its successor Dawn), the visual patterns we use, and the boundary between launcher UI and the future native in-game UI.
 
 ### Title screen (in game)
 

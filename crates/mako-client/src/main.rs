@@ -6,10 +6,13 @@ mod chat;
 mod chat_view;
 mod demo;
 mod font;
+#[cfg(feature = "frame-log")]
+mod framelog;
 mod headless;
 mod heads;
 mod hud;
 mod input;
+mod items;
 mod links;
 mod menu;
 mod net;
@@ -17,6 +20,7 @@ mod scoreboard_ui;
 mod screenshot;
 mod server_ui;
 mod sim;
+mod snapshot;
 mod text;
 mod titles;
 mod view;
@@ -48,6 +52,16 @@ fn main() -> Result<()> {
     let connect = value("--connect")
         .map(|address| Target::parse(address, name))
         .transpose()?;
+
+    if let Some(path) = value("--screenshot") {
+        let size = value("--size").unwrap_or("1280x720");
+        let (width, height) = size
+            .split_once('x')
+            .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+            .filter(|&(w, h): &(u32, u32)| (1..=8192).contains(&w) && (1..=8192).contains(&h))
+            .context("--size must look like 1280x720")?;
+        return snapshot::run(std::path::Path::new(path), width, height);
+    }
 
     if has("--headless") {
         let scenario_name = value("--bot");

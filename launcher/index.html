@@ -19,91 +19,117 @@
       type="font/woff2"
       crossorigin
     />
+    <link rel="preload" href="assets/ocean.png" as="image" />
     <link rel="stylesheet" href="style.css" />
     <script type="module" src="app.js"></script>
   </head>
   <body>
-    <aside class="sidebar" aria-label="Launcher sidebar">
-      <a class="sidebar-brand" href="#play" aria-label="Mako Client home"
-        ><img src="assets/mark.svg" alt="Mako"
-      /></a>
+    <div class="scene" aria-hidden="true"></div>
+    <header class="topbar" data-tauri-drag-region>
+      <a class="brand" href="#play" aria-label="Mako Client home"
+        ><img src="assets/mark.svg" alt="" /><span
+          >Mako <span>Client</span></span
+        ></a
+      >
       <nav aria-label="Main navigation">
         <button class="nav-item active" data-page="play" aria-current="page">
-          <span data-icon="play"></span><span>Play</span>
+          Play
         </button>
-        <button class="nav-item" data-page="servers">
-          <span data-icon="server"></span><span>Servers</span>
-        </button>
-        <button
-          class="nav-item settings-nav"
-          data-page="settings"
-          aria-label="Settings"
-          title="Settings"
-        >
-          <span data-icon="settings"></span><span>Settings</span>
+        <button class="nav-item" data-page="servers">Servers</button>
+        <button class="nav-item settings-nav" data-page="settings">
+          Settings
         </button>
       </nav>
-    </aside>
-    <header class="topbar">
-      <a class="brand" href="#play" aria-label="Mako Client home"
-        >mako <span>client</span></a
-      >
-      <button class="profile" data-page="settings" aria-label="Player settings">
-        <span data-icon="user"></span><span id="profile-name">MakoDev</span>
-        <span data-icon="chevron"></span>
-      </button>
+      <div class="topbar-end" data-tauri-drag-region>
+        <button class="update-link" id="update-pill" type="button" hidden>
+          Restart to update
+        </button>
+        <button class="profile" data-page="settings" aria-label="Player settings">
+          <span data-icon="user"></span><span id="profile-name">MakoDev</span>
+        </button>
+        <div class="window-controls" id="window-controls" hidden>
+          <button
+            class="window-button"
+            id="window-minimize"
+            aria-label="Minimize"
+            title="Minimize"
+          >
+            <span data-icon="minimize"></span>
+          </button>
+          <button
+            class="window-button"
+            id="window-maximize"
+            aria-label="Maximize"
+            title="Maximize"
+          >
+            <span data-icon="maximize"></span>
+          </button>
+          <button
+            class="window-button close"
+            id="window-close"
+            aria-label="Close"
+            title="Close"
+          >
+            <span data-icon="close"></span>
+          </button>
+        </div>
+      </div>
     </header>
 
     <main>
-      <div id="notice" class="notice" role="status" hidden></div>
+      <p id="notice" class="notice" role="status" hidden></p>
       <section id="page-play" class="page" aria-label="Play">
         <div class="hero">
-          <p class="hero-label">Version</p>
+          <p class="eyebrow">Version</p>
           <h1>Minecraft 1.8.9</h1>
           <div class="launch-row">
-            <button id="launch" class="primary launch-button" disabled>
-              <span class="launch-symbol" data-icon="play"></span
-              ><span id="launch-label">Launch</span>
+            <button id="launch" class="launch-button" disabled>
+              <span data-icon="play"></span><span id="launch-label">Launch</span>
             </button>
-            <label class="select-wrap destination-field">
+            <label class="destination">
               <span class="field-label">Destination</span>
-              <select id="destination" aria-label="Launch destination">
-                <option value="demo">Main menu</option>
-              </select>
-              <span data-icon="chevron"></span>
+              <span class="select-line">
+                <select id="destination" aria-label="Launch destination">
+                  <option value="demo">Main menu</option>
+                </select>
+                <span data-icon="chevron"></span>
+              </span>
             </label>
           </div>
           <div class="launch-status" id="launch-status" hidden>
             <span id="session-dot" class="status-dot"></span
             ><span id="session-status" aria-live="polite"></span>
-            <button id="stop" class="chip-button danger" hidden>Stop</button>
-            <button id="view-log" class="chip-button" hidden>Client log</button>
+            <button id="stop" class="status-action danger" hidden>Stop</button>
+            <button id="view-log" class="status-action" hidden>
+              Client log
+            </button>
           </div>
         </div>
-        <div class="play-dock">
-          <section class="panel quick-servers" aria-labelledby="quick-heading">
-            <div class="panel-heading">
+        <div class="dock">
+          <section class="quick-servers" aria-labelledby="quick-heading">
+            <div class="section-heading">
               <h2 id="quick-heading">Servers</h2>
-              <button class="text-button" data-page="servers">
+              <button class="link" data-page="servers">
                 Manage <span data-icon="arrow"></span>
               </button>
             </div>
             <div id="quick-server-list"></div>
           </section>
-          <article class="panel update-card" aria-labelledby="update-heading">
-            <div class="panel-heading">
-              <h2 id="update-heading">What’s new</h2>
-              <span class="release-version">0.1.0</span>
+          <section class="whats-new" aria-labelledby="update-heading">
+            <div class="section-heading">
+              <h2 id="update-heading">
+                What’s new <span class="release-version">0.1.0</span>
+              </h2>
             </div>
             <ul class="pixel-list">
               <li>In-game server browser</li>
               <li>Direct connect</li>
               <li>Saved servers</li>
             </ul>
-            <button class="text-button" id="whats-new">
+            <button class="link" id="whats-new">
               Changelog <span data-icon="arrow"></span>
             </button>
-          </article>
+          </section>
         </div>
       </section>
       <section
@@ -113,15 +139,18 @@
         hidden
       >
         <div class="page-heading">
-          <h1 id="servers-heading">Servers</h1>
-          <button id="add-server" class="primary">
+          <div>
+            <h1 id="servers-heading">Servers</h1>
+            <p class="page-meta" id="server-count"></p>
+          </div>
+          <button id="add-server" class="link accent">
             <span data-icon="plus"></span>Add server
           </button>
         </div>
         <div class="server-list" id="server-list"></div>
         <div class="empty-state" id="empty-servers" hidden>
-          <h2>No servers</h2>
-          <button class="secondary" id="add-first-server">
+          <h2>No servers yet</h2>
+          <button class="link accent" id="add-first-server">
             <span data-icon="plus"></span>Add server
           </button>
         </div>
@@ -132,11 +161,24 @@
         aria-labelledby="settings-heading"
         hidden
       >
-        <h1 id="settings-heading">Settings</h1>
-        <form id="settings-form">
+        <div class="page-heading">
+          <h1 id="settings-heading">Settings</h1>
+          <div class="settings-actions">
+            <p id="settings-feedback" role="status"></p>
+            <button
+              class="link accent"
+              id="save-settings"
+              type="submit"
+              form="settings-form"
+            >
+              <span data-icon="check"></span>Save changes
+            </button>
+          </div>
+        </div>
+        <form id="settings-form" class="settings-grid">
           <section class="settings-section">
             <h2>Player</h2>
-            <div class="setting-row">
+            <div class="setting-row setting-field">
               <label for="player-name"
                 >Name<small>3–16 letters, numbers or underscores</small></label
               ><input
@@ -158,29 +200,63 @@
               ><span>Vertical sync</span><input type="checkbox" id="vsync"
             /></label>
             <label class="setting-row" for="checker"
-              ><span>Checker textures</span><input type="checkbox" id="checker"
+              ><span>Checker textures</span
+              ><input type="checkbox" id="checker"
             /></label>
           </section>
-          <div class="settings-actions">
-            <p id="settings-feedback" role="status"></p>
-            <button class="primary" id="save-settings" type="submit">
-              Save changes
-            </button>
-          </div>
+          <section class="settings-section" id="update-section" hidden>
+            <h2>Updates</h2>
+            <label class="setting-row" for="auto-update"
+              ><span>Check for updates automatically</span
+              ><input type="checkbox" id="auto-update"
+            /></label>
+            <div class="setting-row">
+              <span
+                >Mako Client <span id="update-version">0.1.0</span
+                ><small id="update-status" role="status"></small
+              ></span>
+              <button class="link" id="check-updates" type="button">
+                Check for updates
+              </button>
+              <button
+                class="link accent"
+                id="restart-update"
+                type="button"
+                hidden
+              >
+                Restart to update
+              </button>
+            </div>
+          </section>
+          <section class="settings-section about" aria-labelledby="about-heading">
+            <h2 id="about-heading">About</h2>
+            <dl>
+              <div>
+                <dt>Launcher</dt>
+                <dd id="about-version">0.1.0</dd>
+              </div>
+              <div>
+                <dt>Minecraft</dt>
+                <dd>1.8.9</dd>
+              </div>
+              <div>
+                <dt>Servers</dt>
+                <dd>Offline mode</dd>
+              </div>
+            </dl>
+          </section>
         </form>
       </section>
     </main>
     <footer>
-      <span>Mako Client 0.1.0</span
+      <span id="footer-version">Mako Client 0.1.0</span
       ><span>Not affiliated with Mojang or Microsoft.</span>
     </footer>
 
     <dialog id="server-dialog" aria-labelledby="server-dialog-title">
       <form id="server-form">
         <div class="dialog-heading">
-          <div>
-            <h2 id="server-dialog-title">Add a server</h2>
-          </div>
+          <h2 id="server-dialog-title">Add a server</h2>
           <button
             type="button"
             class="icon-button"
@@ -197,6 +273,7 @@
           placeholder="My server"
           required
           autocomplete="off"
+          autofocus
         /><label for="server-address">Server address</label
         ><input
           id="server-address"
@@ -211,10 +288,9 @@
         </p>
         <p id="server-error" class="form-error" role="alert"></p>
         <div class="dialog-actions">
-          <button type="button" class="secondary" id="cancel-server">
-            Cancel</button
-          ><button type="submit" class="primary" id="save-server">
-            Save server
+          <button type="button" class="link" id="cancel-server">Cancel</button
+          ><button type="submit" class="link accent" id="save-server">
+            <span data-icon="check"></span>Save server
           </button>
         </div>
       </form>
@@ -225,8 +301,10 @@
       </div>
       <p id="delete-description" class="dialog-description"></p>
       <div class="dialog-actions">
-        <button class="secondary" id="cancel-delete">Keep server</button
-        ><button class="destructive" id="confirm-delete">Remove server</button>
+        <button class="link" id="cancel-delete">Keep server</button
+        ><button class="link danger" id="confirm-delete">
+          <span data-icon="trash"></span>Remove server
+        </button>
       </div>
     </dialog>
     <dialog id="build-dialog" aria-labelledby="build-title">
@@ -238,9 +316,7 @@
         />
       </div>
       <div class="dialog-heading">
-        <div>
-          <h2 id="build-title">Changelog · 0.1.0</h2>
-        </div>
+        <h2 id="build-title">Changelog · 0.1.0</h2>
         <button
           class="icon-button"
           id="close-build"
@@ -257,13 +333,15 @@
       <p class="field-help">
         Offline-mode servers only. Microsoft sign-in is not available.
       </p>
-      <button class="primary full-width" id="build-done">Done</button>
+      <div class="dialog-actions">
+        <button class="link accent" id="build-done" autofocus>
+          <span data-icon="check"></span>Done
+        </button>
+      </div>
     </dialog>
     <dialog id="log-dialog" aria-labelledby="log-title">
       <div class="dialog-heading">
-        <div>
-          <h2 id="log-title">Client log</h2>
-        </div>
+        <h2 id="log-title">Client log</h2>
         <button
           class="icon-button"
           id="close-log"
@@ -276,7 +354,11 @@
         The latest 16 KB of client output. Stored on this device.
       </p>
       <pre id="client-log" tabindex="0" aria-label="Client log output"></pre>
-      <button class="secondary full-width" id="refresh-log">Refresh log</button>
+      <div class="dialog-actions">
+        <button class="link" id="refresh-log">
+          <span data-icon="refresh"></span>Refresh log
+        </button>
+      </div>
     </dialog>
     <div id="toast" class="toast" role="status" hidden>
       <span data-icon="check"></span><span id="toast-text"></span>

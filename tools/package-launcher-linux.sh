@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Build the signed Linux release: signed AppImage (it is also the update payload) and latest.json.
+# Needs: cargo install tauri-cli --version '^2' --locked
+# Environment: TAURI_SIGNING_PRIVATE_KEY (key text or file path), TAURI_SIGNING_PRIVATE_KEY_PASSWORD,
+#              MAKO_UPDATE_ENDPOINT (https URL of latest.json), MAKO_UPDATE_PUBKEY (public key text).
+# Optional: --config-extra FILE  extra Tauri config merged last, and --skip-manifest (both used by
+#           tools/test-launcher-updates.py, which builds against a local http server).
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+extra=""
+skip_manifest=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --config-extra) extra="${2:?--config-extra needs a file}"; shift 2 ;;
+    --skip-manifest) skip_manifest=1; shift ;;
+    *) echo "Unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+
+for name in TAURI_SIGNING_PRIVATE_KEY MAKO_UPDATE_ENDPOINT MAKO_UPDATE_PUBKEY; do
+  if [ -z "${!name:-}" ]; then echo "$name is not set." >&2; exit 1; fi
+done
+command -v cargo-tauri >/dev/null || { echo "Install the Tauri CLI first: cargo install tauri-cli --version '^2' --locked" >&2; exit 1; }
+export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="${TAURI_SIGNING_PRIVATE_KEY_PASSWORD-}"
+
+cd "$root"
+target="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+version="$(python3 - "$extra" <<'PY'
+import json, sys
+config = json.load(open('crates/mako-launcher/tauri.conf.json'))
+if sys.argv[1]:
+    config.update(json.load(open(sys.argv[1])))
+print(config['version'])
+PY
+)"
+out="$root/.local/release/$version"
+work="$root/.local/release-work"
+rm -rf "$out" "$work"
+mkdir -p "$out" "$work"
+
+cargo build --release -p mako-client
+client="$target/release/mako-client"
+python3 - "$client" "$work/tauri.linux.json" <<'PY'
+import json, os, sys
+config = {
+    "bundle": {"active": True, "targets": ["appimage"], "createUpdaterArtifacts": True,
+               "resources": {sys.argv[1]: "mako-client"}},
+    "plugins": {"updater": {"pubkey": os.environ["MAKO_UPDATE_PUBKEY"], "requireSignedVersion": True}},
+}
+json.dump(config, open(sys.argv[2], "w"))
+PY
+configs=(--config "$work/tauri.linux.json")
+[ -n "$extra" ] && configs+=(--config "$extra")
+
+manifest="$root/crates/mako-launcher/Cargo.toml"
+backup="$work/Cargo.toml.orig"
+cp "$manifest" "$backup"
+restore() { cp "$backup" "$manifest"; }
+trap restore EXIT
+(cd crates/mako-launcher && NO_STRIP=true cargo tauri build --bundles appimage "${configs[@]}" >"$work/build.log" 2>&1) || {
+  echo "Build failed. Last lines of $work/build.log:" >&2
+  tail -n 40 "$work/build.log" >&2
+  exit 1
+}
+
+bundle="$target/release/bundle/appimage"
+appimage="$(find "$bundle" -maxdepth 1 -name '*.AppImage' -printf '%T@ %p\n' | sort -rn | head -n1 | cut -d' ' -f2-)"
+[ -f "$appimage" ] && [ -f "$appimage.sig" ] || { echo "Bundle output is incomplete in $bundle" >&2; exit 1; }
+name="MakoClient-$version-linux-x86_64"
+cp "$appimage" "$out/$name.AppImage"
+cp "$appimage.sig" "$out/$name.AppImage.sig"
+(cd "$out" && sha256sum "$name.AppImage" > "SHA256SUMS-linux")
+
+if [ "$skip_manifest" = 0 ]; then
+  python3 "$root/tools/release-manifest.py" --version "$version" --endpoint "$MAKO_UPDATE_ENDPOINT" --out "$out" \
+  --artifact "$out/$name.AppImage" --platform linux-x86_64 --platform linux-x86_64-appimage
+fi
+
+base="${MAKO_UPDATE_ENDPOINT%%\?*}"
+base="${base%/*}"
+echo
+echo "Release folder: $out"
+echo "Upload by hand:"
+echo "  $name.AppImage, $name.AppImage.sig, SHA256SUMS-linux  ->  $base/$version/"
+echo "  latest.json  ->  ${MAKO_UPDATE_ENDPOINT%%\?*}   (upload last, after the artifacts)"

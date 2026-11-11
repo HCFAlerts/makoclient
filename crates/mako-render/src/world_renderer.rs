@@ -9,8 +9,10 @@ use wgpu::util::DeviceExt;
 
 use crate::arena::FreeList;
 use crate::frustum::Frustum;
-use crate::mesher::SectionMesh;
+use crate::mesher::{FACE_SLOTS, SectionMesh};
+use crate::occlusion::Occlusion;
 use crate::vertex::PackedVertex;
+use crate::visibility::{ALL_FACES, facing_mask, for_each_run};
 
 pub const MAX_TILES: usize = 1024;
 pub const MAX_SECTION_SLOTS: usize = 1 << 16;
@@ -40,6 +42,8 @@ pub struct WorldStats {
     pub gpu_bytes: u64,
     pub visible_sections: u32,
     pub culled_sections: u32,
+    pub occluded_sections: u32,
+    pub occlusion_active: bool,
     pub draw_calls: u32,
     pub drawn_quads: u64,
 }
@@ -57,12 +61,14 @@ struct GpuSection {
     offset: u32,
     len: u32,
     counts: [u32; 3],
+    face_counts: [[u32; FACE_SLOTS]; 3],
 }
 
 #[derive(Clone, Copy)]
 struct Visible {
     dist: f32,
     slot: u32,
+    faces: u8,
 }
 
 pub struct WorldRenderer {
@@ -78,6 +84,8 @@ pub struct WorldRenderer {
     free_slots: Vec<u32>,
     lookup: HashMap<SectionPos, u32>,
     visible: Vec<Visible>,
+    occlusion: Occlusion,
+    occlusion_enabled: bool,
     stats: WorldStats,
 }
 
@@ -345,6 +353,8 @@ impl WorldRenderer {
             free_slots: Vec::new(),
             lookup: HashMap::new(),
             visible: Vec::new(),
+            occlusion: Occlusion::default(),
+            occlusion_enabled: true,
             stats: WorldStats::default(),
         }
     }
@@ -355,8 +365,9 @@ impl WorldRenderer {
 
     pub fn update_section(&mut self, pos: SectionPos, mesh: SectionMesh) {
         profiling::scope!("update_section");
+        self.occlusion.record(pos, mesh.connectivity);
         if mesh.is_empty() || mesh.quad_count() > MAX_QUADS_PER_SECTION as usize {
-            self.remove_section(pos);
+            self.drop_resident(pos);
             return;
         }
         let len = mesh.vertices.len() as u32;
@@ -383,7 +394,7 @@ impl WorldRenderer {
         };
         let Some((page, offset)) = self.allocate(len) else {
             log::warn!("cannot allocate {len} vertices for {pos:?}");
-            self.remove_section(pos);
+            self.drop_resident(pos);
             return;
         };
         self.queue.write_buffer(
@@ -408,10 +419,20 @@ impl WorldRenderer {
             offset,
             len,
             counts: mesh.counts,
+            face_counts: mesh.face_counts,
         });
     }
 
+    pub fn set_occlusion_culling(&mut self, enabled: bool) {
+        self.occlusion_enabled = enabled;
+    }
+
+    pub fn occlusion_culling(&self) -> bool {
+        self.occlusion_enabled
+    }
+
     pub fn clear(&mut self) {
+        self.occlusion.clear();
         let resident: Vec<SectionPos> = self.resident_positions().collect();
         for pos in resident {
             self.remove_section(pos);
@@ -419,6 +440,11 @@ impl WorldRenderer {
     }
 
     pub fn remove_section(&mut self, pos: SectionPos) {
+        self.occlusion.forget(pos);
+        self.drop_resident(pos);
+    }
+
+    fn drop_resident(&mut self, pos: SectionPos) {
         let Some(slot) = self.lookup.remove(&pos) else {
             return;
         };
@@ -463,19 +489,32 @@ impl WorldRenderer {
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&uniform));
         let frustum = Frustum::from_view_proj(view_proj);
         self.visible.clear();
+        let reached = if self.occlusion_enabled {
+            self.occlusion.flood(eye)
+        } else {
+            None
+        };
+        let occlusion_active = reached.is_some();
         let mut resident = 0u64;
         let mut sections = 0u32;
+        let mut occluded = 0u32;
         for (slot, section) in self.slots.iter().enumerate() {
             let Some(s) = section else { continue };
             sections += 1;
             resident += u64::from(s.len);
-            if frustum.intersects_aabb(s.min, s.min + Vec3::splat(SECTION_EXTENT)) {
-                let center = s.min + Vec3::splat(SECTION_EXTENT * 0.5);
-                self.visible.push(Visible {
-                    dist: (center - eye).length_squared(),
-                    slot: slot as u32,
-                });
+            if !frustum.intersects_aabb(s.min, s.min + Vec3::splat(SECTION_EXTENT)) {
+                continue;
             }
+            if reached.is_some_and(|r| !r.contains(s.pos)) {
+                occluded += 1;
+                continue;
+            }
+            let center = s.min + Vec3::splat(SECTION_EXTENT * 0.5);
+            self.visible.push(Visible {
+                dist: (center - eye).length_squared(),
+                slot: slot as u32,
+                faces: facing_mask(eye, s.min, s.min + Vec3::splat(SECTION_EXTENT)),
+            });
         }
         self.visible
             .sort_unstable_by(|a, b| a.dist.total_cmp(&b.dist));
@@ -484,8 +523,13 @@ impl WorldRenderer {
         let mut quads = 0u64;
         for v in &self.visible {
             if let Some(s) = &self.slots[v.slot as usize] {
-                draw_calls += s.counts.iter().filter(|&&c| c > 0).count() as u32;
-                quads += u64::from(s.counts.iter().sum::<u32>() / 4);
+                for kind in 0..3 {
+                    let mask = if kind == 1 { ALL_FACES } else { v.faces };
+                    for_each_run(&s.face_counts[kind], mask, |_, len| {
+                        draw_calls += 1;
+                        quads += u64::from(len / 4);
+                    });
+                }
             }
         }
         self.stats = WorldStats {
@@ -494,7 +538,9 @@ impl WorldRenderer {
             pages: self.pages.len() as u32,
             gpu_bytes: self.pages.len() as u64 * u64::from(PAGE_VERTICES) * VERTEX_SIZE,
             visible_sections: self.visible.len() as u32,
-            culled_sections: sections - self.visible.len() as u32,
+            culled_sections: sections - self.visible.len() as u32 - occluded,
+            occluded_sections: occluded,
+            occlusion_active,
             draw_calls,
             drawn_quads: quads,
         };
@@ -514,20 +560,22 @@ impl WorldRenderer {
                 let Some(s) = &self.slots[v.slot as usize] else {
                     return;
                 };
-                let count = s.counts[kind];
-                if count == 0 {
+                if s.counts[kind] == 0 {
                     return;
                 }
                 if page != s.page {
                     page = s.page;
                     pass.set_vertex_buffer(0, self.pages[page as usize].buffer.slice(..));
                 }
-                let start: u32 = s.counts[..kind].iter().sum();
-                pass.draw_indexed(
-                    0..count / 4 * 6,
-                    (s.offset + start) as i32,
-                    v.slot..v.slot + 1,
-                );
+                let pass_start: u32 = s.counts[..kind].iter().sum();
+                let mask = if kind == 1 { ALL_FACES } else { v.faces };
+                for_each_run(&s.face_counts[kind], mask, |start, len| {
+                    pass.draw_indexed(
+                        0..len / 4 * 6,
+                        (s.offset + pass_start + start) as i32,
+                        v.slot..v.slot + 1,
+                    );
+                });
             };
             if kind == 2 {
                 self.visible.iter().rev().for_each(&mut draw);
@@ -547,5 +595,94 @@ impl WorldRenderer {
 
     pub fn resident_positions(&self) -> impl Iterator<Item = SectionPos> + '_ {
         self.slots.iter().flatten().map(|s| s.pos)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::Vec3;
+    use mako_world::SectionPos;
+
+    use super::*;
+    use crate::occlusion::Connectivity;
+    use crate::vertex::PackedVertex;
+
+    fn renderer() -> WorldRenderer {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::NOOP,
+            backend_options: wgpu::BackendOptions {
+                noop: wgpu::NoopBackendOptions {
+                    enable: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        WorldRenderer::new(
+            &device,
+            &queue,
+            &crate::checker_atlas(),
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            wgpu::TextureFormat::Depth32Float,
+        )
+    }
+
+    fn pos(x: i32) -> SectionPos {
+        SectionPos { x, y: 0, z: 0 }
+    }
+
+    fn eye(x: i32) -> Vec3 {
+        Vec3::new(x as f32 * 16.0 + 8.0, 8.0, 8.0)
+    }
+
+    fn empty(connectivity: Connectivity) -> SectionMesh {
+        SectionMesh {
+            connectivity,
+            ..SectionMesh::default()
+        }
+    }
+
+    fn reaches(r: &mut WorldRenderer, from: i32, target: i32) -> bool {
+        r.occlusion.flood(eye(from)).unwrap().contains(pos(target))
+    }
+
+    #[test]
+    fn solid_section_with_an_empty_mesh_keeps_blocking_until_it_is_unloaded() {
+        let mut r = renderer();
+        for x in -2..=4 {
+            r.update_section(pos(x), empty(Connectivity::OPEN));
+        }
+        r.update_section(pos(1), empty(Connectivity::CLOSED));
+        assert!(reaches(&mut r, 0, 1));
+        assert!(!reaches(&mut r, 0, 2));
+        assert_eq!(r.section_count(), 0);
+
+        r.remove_section(pos(1));
+        assert!(reaches(&mut r, 0, 2));
+    }
+
+    #[test]
+    fn replacing_a_resident_mesh_by_an_empty_closed_one_keeps_the_entry() {
+        let mut r = renderer();
+        for x in -2..=4 {
+            r.update_section(pos(x), empty(Connectivity::OPEN));
+        }
+        r.update_section(
+            pos(1),
+            SectionMesh {
+                vertices: vec![PackedVertex { w0: 0, w1: 0 }; 4],
+                counts: [4, 0, 0],
+                face_counts: [[4, 0, 0, 0, 0, 0, 0], [0; 7], [0; 7]],
+                connectivity: Connectivity::OPEN,
+            },
+        );
+        assert_eq!(r.section_count(), 1);
+        r.update_section(pos(1), empty(Connectivity::CLOSED));
+        assert_eq!(r.section_count(), 0);
+        assert!(!reaches(&mut r, 0, 2));
     }
 }
