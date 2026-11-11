@@ -130,6 +130,7 @@ impl BossBar {
             return;
         };
         let (w, _) = ui.size();
+        let w = w.ceil();
         let x = (w / 2.0 - BAR_WIDTH / 2.0).floor();
         let filled = (shown.ratio * (BAR_WIDTH + 1.0)).floor().min(BAR_WIDTH);
         ui.sprite(
@@ -154,7 +155,7 @@ impl BossBar {
         draw_spans(
             font,
             ui,
-            (w / 2.0 - half, BAR_TOP - 10.0),
+            ((w / 2.0).floor() - half, BAR_TOP - 10.0),
             &shown.name,
             1.0,
             true,

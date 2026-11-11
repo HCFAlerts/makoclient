@@ -2,7 +2,7 @@ use mako_assets::{GUI_ATLAS_SIZE, GUI_FONT};
 use mako_render::{Color, Ui};
 
 const CELL: u32 = 8;
-const SPACE_WIDTH: u8 = 4;
+const SPACE_WIDTH: u8 = 3;
 pub const LINE: f32 = 9.0;
 
 #[derive(Debug, Clone)]
@@ -136,8 +136,8 @@ mod tests {
     fn widths_come_from_glyph_pixels() {
         let font = BitmapFont::from_atlas(&atlas_with_glyph(b'i', 1));
         assert_eq!(font.width("i"), 2.0);
-        assert_eq!(font.width(" "), 5.0);
-        assert_eq!(font.width("ii i"), 2.0 + 2.0 + 5.0 + 2.0);
+        assert_eq!(font.width(" "), 4.0);
+        assert_eq!(font.width("ii i"), 2.0 + 2.0 + 4.0 + 2.0);
         assert_eq!(font.width("é"), font.width("?"));
     }
 

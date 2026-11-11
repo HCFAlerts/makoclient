@@ -118,7 +118,8 @@ impl TitleState {
             return;
         }
         let (w, h) = ui.size();
-        let (cx, cy) = (w / 2.0, h / 2.0);
+        let (w, h) = (w.ceil(), h.ceil());
+        let (cx, cy) = ((w / 2.0).floor(), (h / 2.0).floor());
         let alpha = alpha as f32 / 255.0;
         let half = |spans: &[Span]| ((spans_width(font, spans) as i32) / 2) as f32;
         draw_spans_scaled(
@@ -180,8 +181,9 @@ impl ActionBar {
             return;
         }
         let (w, h) = ui.size();
+        let (w, h) = (w.ceil(), h.ceil());
         let width = spans_width(font, &self.text);
-        let x = w / 2.0 - ((width as i32) / 2) as f32;
+        let x = (w / 2.0).floor() - ((width as i32) / 2) as f32;
         draw_spans_scaled(
             font,
             ui,

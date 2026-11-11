@@ -147,6 +147,8 @@ struct TabEntry {
 
 #[derive(Debug, Default)]
 pub struct TabList {
+    // vanilla only draws heads on encrypted connections, and online mode does not exist yet
+    pub heads: bool,
     key: Option<(u64, u64, u64, i32)>,
     entries: Vec<TabEntry>,
     hearts: Option<bool>,
@@ -247,14 +249,21 @@ impl TabList {
         }
     }
 
-    fn banner(&self, ui: &mut Ui, font: &BitmapFont, lines: &[Vec<Span>], y: &mut f32, w: f32) {
+    fn banner(
+        &self,
+        ui: &mut Ui,
+        font: &BitmapFont,
+        lines: &[Vec<Span>],
+        y: &mut f32,
+        (w, list_width): (f32, f32),
+    ) {
         if lines.is_empty() {
             return;
         }
         let widest = lines
             .iter()
             .map(|l| spans_width(font, l))
-            .fold(0.0, f32::max);
+            .fold(list_width, f32::max);
         let half = (widest / 2.0).floor();
         ui.rect(
             (w / 2.0).floor() - half - 1.0,
@@ -288,7 +297,7 @@ impl TabList {
             Some(false) => self.max_score,
             None => 0.0,
         };
-        let head_width = 9.0;
+        let head_width = if self.heads { 9.0 } else { 0.0 };
         let cell = ((cols as f32 * (head_width + self.max_name + value_width + 13.0))
             .min(w - 50.0)
             / cols as f32)
@@ -296,7 +305,7 @@ impl TabList {
         let total = cell * cols as f32 + (cols - 1) as f32 * TAB_COLUMN_GAP;
         let left = (w / 2.0).floor() - (total / 2.0).floor();
         let mut y = 10.0;
-        self.banner(ui, font, &self.header, &mut y, w);
+        self.banner(ui, font, &self.header, &mut y, (w, total));
         if !self.header.is_empty() {
             y += 1.0;
         }
@@ -317,7 +326,9 @@ impl TabList {
             let Some(entry) = self.entries.get(slot) else {
                 continue;
             };
-            heads::draw(ui, x, cy, entry.model);
+            if self.heads {
+                heads::draw(ui, x, cy, entry.model);
+            }
             let tx = x + head_width;
             let alpha = if entry.spectator {
                 SPECTATOR_ALPHA
@@ -342,7 +353,7 @@ impl TabList {
             );
         }
         y += rows as f32 * LINE + 1.0;
-        self.banner(ui, font, &self.footer, &mut y, w);
+        self.banner(ui, font, &self.footer, &mut y, (w, total));
     }
 
     fn draw_value(&self, ui: &mut Ui, font: &BitmapFont, score: i32, (x1, x2): (f32, f32), y: f32) {
@@ -588,6 +599,7 @@ mod tests {
         board.set_display(SLOT_LIST, "hp");
         board.set_score("Real", "hp", 7);
         let mut tab = TabList::default();
+        tab.heads = true;
         tab.sync(&players, &board, (0, &[], &[]), 427.0, &font());
         assert_eq!(chat::plain(&tab.entries[0].name), "Shown");
         assert_eq!(tab.hearts, Some(true));
