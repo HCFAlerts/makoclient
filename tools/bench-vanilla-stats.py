@@ -4,6 +4,8 @@ import argparse
 import json
 import os
 import re
+import statistics
+import sys
 
 
 def read_frametimes(directory):
@@ -62,7 +64,42 @@ def client_log_value(path, pattern):
     return None
 
 
+SUMMARY_FIELDS = [
+    ("avg_fps", "avg FPS", 0),
+    ("low_1pct_fps", "1 % low", 0),
+    ("low_0_1pct_fps", "0.1 % low", 0),
+    ("median_ms", "median ms", 2),
+    ("p99_ms", "p99 ms", 2),
+    ("cpu_percent_of_one_core", "CPU % of one core", 0),
+    ("rss_mb", "RSS MB", 0),
+]
+
+
+def summary(paths):
+    rows = []
+    for path in paths:
+        with open(path, encoding="utf-8") as handle:
+            rows.extend(json.loads(line) for line in handle if line.strip())
+    groups = {}
+    for row in rows:
+        key = (row["scene"], row["view"], row["kind"], row["display"])
+        groups.setdefault(key, []).append(row)
+    header = ["scene", "view", "client", "display", "runs", "quiet"] + [f[1] for f in SUMMARY_FIELDS]
+    print("| " + " | ".join(header) + " |")
+    print("|" + " --- |" * len(header))
+    for key in sorted(groups):
+        runs = groups[key]
+        cells = [key[0], str(key[1]), key[2], key[3], str(len(runs)), f"{sum(r['quiet_at_start'] for r in runs)}/{len(runs)}"]
+        for field, _, digits in SUMMARY_FIELDS:
+            values = [r[field] for r in runs if r.get(field) is not None]
+            cells.append(f"{statistics.median(values):.{digits}f}" if values else "-")
+        print("| " + " | ".join(cells) + " |")
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "summary":
+        summary(sys.argv[2:])
+        return
     parser = argparse.ArgumentParser()
     parser.add_argument("--tag", required=True)
     parser.add_argument("--kind", required=True)

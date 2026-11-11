@@ -153,3 +153,60 @@ Windows, X11 (only Wayland), NVIDIA / Intel GPUs, a weak integrated-graphics PC,
 ## Biggest remaining cost
 
 GPU-side geometry is still the largest cost: about 130k quads per frame on the hills scene after direction culling (down from 221k). The cutout pass (leaves, plants, glass-like blocks) has no back-face culling and is drawn in all directions, so it is the next candidate, but culling it changes what is visible through leaf holes. The second cost is on the CPU: meshing got about 25 % slower from the occlusion flood fill (a few dozen microseconds per section), which matters when many chunks load at once; the per-frame flood also costs the hills scene a few percent where it hides nothing.
+
+## Mako vs vanilla 1.8.9
+
+Measured on 2026-11-11 on the same laptop (Ryzen 5 PRO 5650U, Radeon Vega iGPU, Fedora 44, Mesa 26.2.6, GNOME on Wayland, on AC power, `balanced` profile). Command: `tools/bench-vanilla.sh` (see its header; `tools/bench-vanilla-stats.py summary <results.jsonl>` prints the table). Raw frame logs stay in `.local/bench-vanilla/` and are not committed.
+
+### Method
+
+- One benchmark server for both clients: `mako-bench serve --scene hills|caves --view N` (offline mode, protocol 47, own code, no vanilla server jar). It sends the bench terrain as chunk data (the square of `2N+1` chunks around the spawn), keeps the time at noon, sends keep-alives, puts the player at a fixed spot (hills: on the grass at 8.5, 68, 8.5; caves: inside the ring tunnel) and sends a position-and-look packet every tick with the same yaw sweep (360 degrees in 600 ticks, pitch 5 degrees down). Both clients join as creative players, so both see the same world and the same camera path.
+- Vanilla: the real 1.8.9 client started through the Loom run configuration of `tools/oracle-189` (Fabric loader 0.18.3, Legacy Yarn names, Java 25.0.4.1 OpenJDK 64-Bit Server VM with default flags, started with `--width 1280 --height 720`). The oracle mod got a bench mode (`Bench.java`): it hides the HUD through the public option field and records the time between consecutive game-loop iterations. Vanilla options are written to `run/options.txt` before each run. `useNativeTransport:false` is needed because Netty's epoll transport of 1.8.9 does not work on Java 25.
+- Ours: release build of `mako-client` with the dev-only cargo feature `frame-log` (not in normal builds). Started with `--no-vsync`, it records the time between consecutive presented frames, skips the HUD and writes frame times, CPU time and peak RSS to a file. Textures come from the same 1.8.9 client jar (`MAKO_MINECRAFT_DIR` pointing to a symlink in `.local/`), as vanilla.
+- Timers: MangoHud was tried first (it loads into the Java GL process with `mangohud --dlsym`) but produced no log and no control socket for the Java client here, so both sides use in-process timers. Frame time = interval between consecutive frames in the game loop (vanilla) or between consecutive presented frames (ours).
+- Warm-up 20 s, then 30 s measured. For ours the warm-up starts when all chunks have arrived and the mesh queue is empty; for vanilla when the player has entered the world (the chunks arrive in the same burst and vanilla builds its chunk meshes in the background during the warm-up).
+- Display: both through X11 (XWayland; ours with `WAYLAND_DISPLAY` unset, vanilla's LWJGL2 is X11 only). One extra line for ours on Wayland. The whole run was started with `gnome-session-inhibit --inhibit idle` so the screen did not blank; no system or GNOME setting was changed. FPS above 1000 shows that XWayland did not cap the frame rate.
+- Quiet machine: every run started with a 1-minute load average below 1.5 and no cargo, rustc, gradle, java or compiler process using CPU other than the started game (the script checks this and logs it in `results.jsonl`; the number of runs that started quiet is in the table). Runs alternate vanilla, ours, vanilla, ours (3 pairs per setting). The load average rises while our own runs go, so values just under 1.5 at the start are caused by the previous run.
+- Hardware rendering: vanilla reports `AMD Radeon Graphics (radeonsi, renoir, ACO, DRM 3.64, 7.2.15-200.fc44.x86_64)`, OpenGL 4.6 Compatibility Profile Mesa 26.2.6. Ours reports the wgpu adapter `AMD Radeon Graphics (RADV RENOIR)`, Vulkan, IntegratedGpu, driver radv Mesa 26.2.6. Neither uses software rendering.
+
+### Settings
+
+| setting | vanilla 1.8.9 | Mako Client |
+| --- | --- | --- |
+| window | 1280x720 (`--width/--height`) | 1280x720 |
+| vsync | off (`enableVsync:false`) | off (`--no-vsync`, present mode AutoNoVsync) |
+| frame cap | Max Framerate unlimited (`maxFps:260`) | none |
+| render distance | 8 and 12 chunks | the server sends a square of 8 or 12 chunks; we render all loaded chunks |
+| graphics | Fancy (`fancyGraphics:true`) | cutout leaves (all faces, like Fancy) |
+| smooth lighting | off (`ao:0`) | none (flat shade per face) |
+| clouds | off | not rendered |
+| VBOs | on (`useVbo:true`) | n/a (own vertex buffers) |
+| particles | minimal (`particles:2`) | not rendered |
+| HUD | hidden | not drawn |
+| FBO | on | n/a |
+| extra vanilla run | default video settings (vsync on, Max Framerate 120, smooth lighting max, clouds on, VBOs off, particles all) with the same server, render distance 12 | |
+
+### Results (median of 3 runs per row)
+
+| scene | view | client | display | runs | quiet start | avg FPS | 1 % low | 0.1 % low | median ms | p99 ms | CPU % of one core | RSS MB |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| caves | 8 | ours | x11 | 3 | 3/3 | 1443 | 625 | 482 | 0.65 | 1.45 | 92 | 207 |
+| caves | 8 | vanilla | x11 | 3 | 3/3 | 689 | 199 | 140 | 1.26 | 3.87 | 119 | 874 |
+| hills | 8 | ours | wayland | 3 | 2/3 | 1066 | 176 | 104 | 0.75 | 4.93 | 65 | 213 |
+| hills | 8 | ours | x11 | 3 | 3/3 | 1051 | 483 | 371 | 0.93 | 1.90 | 75 | 203 |
+| hills | 8 | vanilla | x11 | 3 | 3/3 | 457 | 139 | 105 | 1.93 | 5.77 | 129 | 805 |
+| hills | 12 | ours | wayland | 3 | 3/3 | 865 | 163 | 92 | 0.91 | 5.21 | 66 | 241 |
+| hills | 12 | ours | x11 | 3 | 3/3 | 838 | 433 | 336 | 1.17 | 2.12 | 73 | 233 |
+| hills | 12 | vanilla | x11 | 3 | 3/3 | 376 | 121 | 96 | 2.31 | 6.75 | 144 | 899 |
+| hills | 12 | vanilla-default | x11 | 3 | 3/3 | 60 | 43 | 25 | 16.65 | 17.65 | 33 | 806 |
+
+Reading it: on the hills scene Mako Client averages about 2.3x the FPS of vanilla at render distance 8 (1051 vs 457) and 2.2x at 12 (838 vs 376), with 3.5x better 1 % lows (483 vs 139 and 433 vs 121), 0.5-0.6 of the CPU time and a quarter of the memory (203 vs 805 MB; vanilla's figure is the JVM with its default heap). On the caves scene (enclosed tunnels, where our occlusion culling helps) the ratio is 2.1x (1443 vs 689). With vanilla's default video settings (vsync on) it runs at 60 FPS. On Wayland natively our average is the same as through XWayland, but the lows are much worse (1 % low about 170 FPS, p99 about 5 ms): the cause was not investigated. Use the X11 rows for the comparison.
+
+### Caveats
+
+- Mako Client does less work per frame than vanilla. Not drawn by us: sky gradient, sun and moon, stars, fog, clouds (also off in vanilla here), entities and their shadows, particles, block entities, the held item (not checked whether vanilla hides it with the HUD), weather, biome colours (we use fixed tints, the server sends biome 1 for every column) and real lighting (the server sends full sky light for every block, so both show flat light). Part of the gap is therefore not a like-for-like win; the number to quote is "world geometry plus shading, same scene, same camera".
+- The vanilla client runs under Fabric Loader with Mixin (one injection at the head of the game loop and one at tick) and the Loom dev environment, on Java 25 instead of the usual Java 8, with default JVM flags. The per-frame cost of the mod is a timestamp and a list append; the JVM choice can move vanilla's numbers either way.
+- Frame time is measured inside each process, with slightly different definitions (see Method). The two runs differ in when the warm-up starts.
+- The terrain is the synthetic bench terrain (hills, sea, trees, plants), not a real map; the player stands on the ground and sweeps the camera in a circle. A PvP map with entities, players and effects will have different numbers.
+- Our render distance is the amount of data the server sends; vanilla's own chunk selection and culling (shape of the loaded area, frustum, occlusion) may draw a slightly different set of chunks. The Wayland rows are one setup on one compositor.
+- Not measured: Windows, NVIDIA/Intel, other vanilla Java versions, Lunar (the checklist row stays partly done until a Lunar run exists).
