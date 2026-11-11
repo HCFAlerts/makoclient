@@ -1,6 +1,6 @@
 # Mako Client: rules for AI agents
 
-Mako Client is a closed-source Minecraft: Java Edition PvP client written in Rust. Own engine, multiplayer only. First target: 1.8.9 (protocol 47). Windows and Linux from day one. A small website lives in `web/`.
+Mako Client is a closed-source Minecraft: Java Edition PvP client written in Rust. Own engine. Multiplayer, plus singleplayer through a local official server the launcher downloads at runtime. First target: 1.8.9 (protocol 47). Windows and Linux from day one. A small website lives in `web/`.
 
 Read `docs/README.md` before larger work. Architecture: `docs/03-architecture.md`. Decisions: `docs/decisions.md`.
 
