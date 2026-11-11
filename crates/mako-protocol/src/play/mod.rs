@@ -1,6 +1,7 @@
 pub mod clientbound;
 pub mod players;
 pub mod serverbound;
+pub mod sound;
 
 use crate::error::Result;
 use crate::packet::Packet;
@@ -45,6 +46,8 @@ pub enum ClientboundPacket {
     Animation(players::Animation),
     EntityStatus(players::EntityStatus),
     EntityMetadata(players::EntityMetadata),
+    SoundEffect(sound::SoundEffect),
+    WorldEffect(sound::WorldEffect),
     Unknown(i32),
 }
 
@@ -109,6 +112,8 @@ impl ClientboundPacket {
             players::EntityMetadata::ID => {
                 Self::EntityMetadata(players::EntityMetadata::decode(payload)?)
             }
+            sound::SoundEffect::ID => Self::SoundEffect(sound::SoundEffect::decode(payload)?),
+            sound::WorldEffect::ID => Self::WorldEffect(sound::WorldEffect::decode(payload)?),
             other => Self::Unknown(other),
         })
     }
