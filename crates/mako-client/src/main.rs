@@ -9,7 +9,10 @@ mod hud;
 mod input;
 mod menu;
 mod net;
+mod options;
+mod settings;
 mod sim;
+mod sound;
 mod widgets;
 
 use anyhow::{Context, Result, bail};

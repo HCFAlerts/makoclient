@@ -47,6 +47,7 @@ Add every new decision here, with the date.
 | 2026-11-10 | Take strong visual inspiration from the original 2023–2024 Feather generation: icon rail, blurred scenery, flat panels and a prominent launch area | Founder's requested visual direction; retain Mako colours and original assets |
 | 2026-11-10 | In-game UI in our own wgpu layer: rounded panels drawn by SDF, Poppins (OFL, bundled with `OFL.txt`) rasterized by `fontdue` (MIT/Apache/Zlib) into a glyph atlas on demand; chat translations read from the player's own 1.8.9 jar at runtime | Fast, our own look from `11-ui-design.md`, no Mojang assets in the repo |
 | 2026-11-10 | Other players use the default Steve/Alex skin (chosen from the UUID like vanilla) read from the player's jar; no session server calls yet, the `textures` property is parsed for later | No network calls to Mojang without a privacy and caching plan; vanilla shows the same default until a skin loads |
+| 2026-11-11 | Audio stack: cpal 0.18 (Apache-2.0) for output, lewton 0.10 (MIT OR Apache-2.0) for Ogg Vorbis, own mixer, crossbeam-queue for the lock-free voice queue. Sounds read at runtime from the player's asset index (`indexes/1.8.json`), never committed | Pure Rust, permissive licences, WASAPI on Windows and ALSA (PipeWire, PulseAudio) on Linux; full control over vanilla volume categories, pitch and 16-block linear falloff |
 
 ## Proposals (not decided yet)
 

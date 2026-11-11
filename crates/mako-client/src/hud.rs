@@ -30,6 +30,7 @@ pub enum Screen {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
     Resume,
+    Options,
     Quit,
 }
 
@@ -47,7 +48,7 @@ const BUTTONS: [Button; 3] = [
     },
     Button {
         label: "Options...",
-        action: None,
+        action: Some(MenuAction::Options),
         row: 96.0,
     },
     Button {
@@ -155,6 +156,13 @@ impl Hud {
             BUTTON_W,
             BUTTON_H,
         )
+    }
+
+    pub fn button_hovered(&self, size: (f32, f32)) -> bool {
+        self.screen == Screen::Paused
+            && BUTTONS
+                .iter()
+                .any(|b| Self::button_rect(size, b).contains(self.cursor))
     }
 
     pub fn click(&self, size: (f32, f32)) -> Option<MenuAction> {
@@ -426,7 +434,14 @@ mod tests {
         assert_eq!(hud.click(size), Some(MenuAction::Resume));
         let options = Hud::button_rect(size, &BUTTONS[1]);
         hud.set_cursor(options.x + 5.0, options.y + 5.0);
-        assert_eq!(hud.click(size), None);
+        assert_eq!(hud.click(size), Some(MenuAction::Options));
+        assert!(hud.button_hovered(size));
+        hud.set_cursor(0.0, 0.0);
+        assert!(!hud.button_hovered(size));
+        hud.screen = Screen::Playing;
+        hud.set_cursor(options.x + 5.0, options.y + 5.0);
+        assert!(!hud.button_hovered(size));
+        hud.screen = Screen::Paused;
         let quit = Hud::button_rect(size, &BUTTONS[2]);
         hud.set_cursor(quit.x + 1.0, quit.y + 1.0);
         assert_eq!(hud.click(size), Some(MenuAction::Quit));

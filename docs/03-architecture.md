@@ -41,7 +41,7 @@ One Cargo workspace. One job per crate.
 | `mako-assets` | Load textures, models and sounds from the player's install. |
 | `mako-render` | wgpu rendering: chunks, entities, particles, sky. |
 | `mako-ui` | In-game UI: menus, HUD, HUD editor, PvP modules. |
-| `mako-audio` | Sound. |
+| `mako-audio` | Sound: sound list parser, Ogg decoding, mixer, music streaming and cpal output. |
 | `mako-mods` | Mod API and WASM sandbox. |
 | `mako-social` | Client for our backend. |
 | `mako-client` | Main binary: window, input, game loop. Ties everything together. |
@@ -123,6 +123,15 @@ Rules:
 - If the player does not have 1.8.9, the launcher downloads it from Mojang for their account (like Horizon).
 - Entity models in 1.8.9 are Java code, not data files. We have to build them ourselves. One of the harder parts.
 - Players today: `mako-render::player_model` holds the box geometry, UV layout and pose math (written from the public skin layout, not from Mojang code). `mako-render::entities` batches textured entity quads in four depth layers (models, see-through labels, depth-tested labels, label text) on one sheet: Steve and Alex from `textures/entity/` in the player's jar plus the font page. `mako-client::animation` ticks other players at 20 Hz (3-step position lerp, body yaw, limb swing, arm swing, hurt time) and samples them with the partial tick. Skins from the session server are not downloaded yet; the `textures` property from the player list is parsed so this can be added.
+
+## Audio
+
+- `mako-assets::AssetStore` reads `assets/indexes/1.8.json` from the same Minecraft directory as the jar and returns files from `assets/objects` by hash (hash format, sizes and entry count are validated).
+- `mako-audio` parses `minecraft/sounds.json` (events, categories, variants with weight, volume, pitch, stream flag and event redirects). A worker thread owns the cpal stream, picks a variant, decodes the Ogg file once and caches it (96M samples cap), then hands a voice to the audio callback through a lock-free queue. The callback only mixes: up to 32 voices, linear resampling for pitch (clamped 0.5 to 2.0) and device rate, per-category volume (master, music, records, weather, blocks, hostile, neutral, players, ambient) read from atomics, short gain ramps against clicks, and clipping. It never blocks, locks or reads files.
+- Positional sounds fade linearly to zero at 16 blocks (16 times the volume when a server sends a volume above 1) and pan with equal power from the listener yaw. The listener is the camera. Stereo files are attenuated but not panned.
+- Music is streamed: the worker decodes Ogg packets into a ring of stereo frames that the mixer plays; a scheduler picks tracks with the vanilla waiting times (menu 1 to 30 s, survival 10 to 20 min, creative and nether 1 to 3 min).
+- Without a sound list or an output device the client runs silently. `--smoke` never opens an output device.
+- Client hooks live in `mako-client::sound` (footsteps, landing, swimming, dig and break sounds, eating and drinking, UI click, server sound packets) and the volume sliders in `mako-client::options`; volumes are stored in `settings.json` in the config directory next to `servers.json`. Block sound types per block are in `mako-world::sound_type`.
 
 ## Java float math
 

@@ -95,7 +95,7 @@ pub enum ClickAction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClickSound {
-    DigHit { id: u16 },
+    DigHit { block: [i32; 3], id: u16 },
     Broke { block: [i32; 3], id: u16 },
     Placed { block: [i32; 3], id: u16 },
     Eat,
@@ -560,7 +560,7 @@ impl Clicker {
         };
         self.progress += damage;
         if self.hit_sound_ticks % HIT_SOUND_INTERVAL == 0 {
-            self.sounds.push(ClickSound::DigHit { id });
+            self.sounds.push(ClickSound::DigHit { block, id });
         }
         self.hit_sound_ticks = self.hit_sound_ticks.wrapping_add(1);
         if self.progress >= 1.0 {
@@ -934,7 +934,7 @@ mod sound_tests {
         let heard = hold_ticks(&mut clicker, &mut world, false, 24);
         let hits: Vec<usize> = heard
             .iter()
-            .filter(|(_, s)| matches!(s, ClickSound::DigHit { id: DIRT }))
+            .filter(|(_, s)| matches!(s, ClickSound::DigHit { id: DIRT, .. }))
             .map(|(tick, _)| *tick)
             .collect();
         assert_eq!(hits.len(), 4);

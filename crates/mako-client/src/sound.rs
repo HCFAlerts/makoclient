@@ -1,0 +1,239 @@
+use std::sync::Arc;
+
+use glam::Vec3;
+use mako_assets::MinecraftDir;
+use mako_audio::{Audio, Listener, MusicContext, Volumes};
+use mako_physics::{
+    ClickSound, Cue, Player, TickEnd, TickStart, Walker, break_cue, hit_cue, place_cue,
+};
+use mako_world::World;
+
+use crate::net::NetSound;
+
+const ASSET_INDEX: &str = "1.8";
+const UI_CLICK_VOLUME: f32 = 0.25;
+const EXPLOSION_VOLUME: f32 = 4.0;
+const EXPLOSION_PITCH: f32 = 0.7;
+
+pub struct Rng(u64);
+
+impl Rng {
+    pub fn new(seed: u64) -> Self {
+        Self(seed | 1)
+    }
+
+    pub fn next_f32(&mut self) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 40) as f32 / (1u64 << 24) as f32
+    }
+
+    pub fn spread(&mut self, width: f32) -> f32 {
+        (self.next_f32() - self.next_f32()) * width
+    }
+}
+
+pub struct Sounds {
+    audio: Audio,
+    walker: Walker,
+    rng: Rng,
+    start: TickStart,
+    cues: Vec<Cue>,
+}
+
+impl Sounds {
+    pub fn new(volumes: Arc<Volumes>, enabled: bool) -> Self {
+        let audio = if enabled {
+            match MinecraftDir::locate().and_then(|dir| dir.asset_store(ASSET_INDEX)) {
+                Ok(store) => Audio::start(store, volumes),
+                Err(error) => {
+                    log::warn!("sound is off: {error}");
+                    Audio::silent(volumes)
+                }
+            }
+        } else {
+            Audio::silent(volumes)
+        };
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0x2545_F491, |d| d.as_nanos() as u64);
+        Self {
+            audio,
+            walker: Walker::default(),
+            rng: Rng::new(seed),
+            start: TickStart::default(),
+            cues: Vec::new(),
+        }
+    }
+
+    pub fn volumes(&self) -> &Arc<Volumes> {
+        self.audio.volumes()
+    }
+
+    pub fn set_listener(&self, position: Vec3, mc_yaw_degrees: f32) {
+        self.audio.set_listener(Listener {
+            x: f64::from(position.x),
+            y: f64::from(position.y),
+            z: f64::from(position.z),
+            yaw: mc_yaw_degrees,
+        });
+    }
+
+    pub fn set_music(&self, context: Option<MusicContext>) {
+        self.audio.set_music(context);
+    }
+
+    pub fn reset(&mut self) {
+        self.walker.reset();
+    }
+
+    pub fn ui_click(&self) {
+        self.audio
+            .play("gui.button.press", None, UI_CLICK_VOLUME, 1.0);
+    }
+
+    pub fn named(&self, name: &str, at: [f64; 3], volume: f32, pitch: f32) {
+        self.audio.play(name, Some(at), volume, pitch);
+    }
+
+    fn cue(&self, cue: Cue) {
+        self.audio
+            .play(cue.event, Some(cue.at), cue.volume, cue.pitch);
+    }
+
+    pub fn net(&mut self, sound: &NetSound, own: [f64; 3]) {
+        match sound {
+            NetSound::Named {
+                name,
+                at,
+                volume,
+                pitch,
+            } => self.named(name, *at, *volume, *pitch),
+            NetSound::BlockBroken { at, block } => {
+                if let Some(cue) = break_cue(*at, *block) {
+                    self.cue(cue);
+                }
+            }
+            NetSound::Explosion { at } => {
+                let pitch = (1.0 + self.rng.spread(0.2)) * EXPLOSION_PITCH;
+                self.named("random.explode", *at, EXPLOSION_VOLUME, pitch);
+            }
+            NetSound::Entity { event, at } => {
+                let pitch = 1.0 + self.rng.spread(0.2);
+                self.named(event, at.unwrap_or(own), 1.0, pitch);
+            }
+        }
+    }
+
+    pub fn clicker(&mut self, sound: ClickSound, own: [f64; 3], online: bool) {
+        match sound {
+            ClickSound::DigHit { block, id } => {
+                if let Some(cue) = hit_cue(block, id) {
+                    self.cue(cue);
+                }
+            }
+            ClickSound::Broke { block, id } => {
+                if let Some(cue) = break_cue(block, id) {
+                    self.cue(cue);
+                }
+            }
+            ClickSound::Placed { block, id } => {
+                if !online && let Some(cue) = place_cue(block, id) {
+                    self.cue(cue);
+                }
+            }
+            ClickSound::Eat => {
+                let volume = 0.5 + 0.5 * f32::from(self.rng.next_f32() >= 0.5);
+                let pitch = 1.0 + self.rng.spread(0.2);
+                self.named("random.eat", own, volume, pitch);
+            }
+            ClickSound::Drink => {
+                let pitch = 0.9 + self.rng.next_f32() * 0.1;
+                self.named("random.drink", own, 0.5, pitch);
+            }
+        }
+    }
+
+    pub fn begin_tick(&mut self, player: &Player) {
+        self.start = TickStart::of(player);
+    }
+
+    pub fn end_tick(&mut self, player: &Player, world: &World) {
+        let end = TickEnd::of(player, world);
+        self.cues.clear();
+        let rng = &mut self.rng;
+        self.walker
+            .tick(&self.start, &end, &mut || rng.next_f32(), &mut self.cues);
+        for i in 0..self.cues.len() {
+            self.cue(self.cues[i]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rng_stays_in_range_and_varies() {
+        let mut rng = Rng::new(1);
+        let values: Vec<f32> = (0..1000).map(|_| rng.next_f32()).collect();
+        assert!(values.iter().all(|v| (0.0..1.0).contains(v)));
+        assert!(values.windows(2).any(|w| w[0] != w[1]));
+    }
+
+    #[test]
+    #[ignore]
+    #[allow(clippy::unwrap_used)]
+    fn plays_every_hook_on_the_real_device() {
+        let volumes = Arc::new(Volumes::default());
+        volumes.set(mako_audio::Category::Master, 0.15);
+        let mut sounds = Sounds::new(volumes, true);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let own = [0.0, 0.0, 0.0];
+        sounds.set_listener(Vec3::new(0.0, 1.6, 0.0), 0.0);
+        sounds.ui_click();
+        sounds.net(
+            &NetSound::Named {
+                name: "random.pop".into(),
+                at: [2.0, 0.0, 2.0],
+                volume: 1.0,
+                pitch: 1.0,
+            },
+            own,
+        );
+        sounds.net(
+            &NetSound::Entity {
+                event: "game.player.hurt",
+                at: None,
+            },
+            own,
+        );
+        sounds.clicker(
+            ClickSound::DigHit {
+                block: [1, 0, 1],
+                id: 3,
+            },
+            own,
+            true,
+        );
+        sounds.clicker(
+            ClickSound::Broke {
+                block: [1, 0, 1],
+                id: 3,
+            },
+            own,
+            true,
+        );
+        sounds.clicker(ClickSound::Eat, own, true);
+        sounds.net(
+            &NetSound::BlockBroken {
+                at: [3, 0, 0],
+                block: 20,
+            },
+            own,
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+    }
+}

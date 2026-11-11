@@ -15,11 +15,11 @@ use mako_protocol::play::serverbound::{
     UseAction, UseEntity,
 };
 use mako_render::sections_affected_by;
-use mako_world::ItemStack;
 use mako_world::inventory::HOTBAR_SIZE;
 use mako_world::{
     BlockState, Column, ColumnPos, Effect, Inventory, SECTIONS_PER_COLUMN, SectionPos, World,
 };
+use mako_world::{EntityKind, ItemStack};
 
 const MAX_EVENTS_PER_POLL: usize = 4096;
 const MAX_CHAT_CHARS: usize = mako_protocol::play::serverbound::MAX_CHAT_CHARS;
@@ -54,6 +54,9 @@ pub struct NetStats {
     pub knockbacks: usize,
     pub explosions: usize,
 }
+
+const STATUS_DEATH: i8 = 3;
+const EFFECT_BLOCK_BREAK: i32 = 2001;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Teleport {
@@ -90,6 +93,28 @@ pub struct Changes {
     pub respawned: bool,
     pub finished_use: bool,
     pub entity_events: Vec<(i32, EntityEvent)>,
+    pub sounds: Vec<NetSound>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum NetSound {
+    Named {
+        name: String,
+        at: [f64; 3],
+        volume: f32,
+        pitch: f32,
+    },
+    BlockBroken {
+        at: [i32; 3],
+        block: u16,
+    },
+    Entity {
+        event: &'static str,
+        at: Option<[f64; 3]>,
+    },
+    Explosion {
+        at: [f64; 3],
+    },
 }
 
 pub struct NetSession {
@@ -307,8 +332,45 @@ impl NetSession {
                 if status == STATUS_HURT {
                     changes.entity_events.push((id, EntityEvent::Hurt));
                 }
+                let event = match status {
+                    STATUS_HURT => Some("game.player.hurt"),
+                    STATUS_DEATH => Some("game.player.die"),
+                    _ => None,
+                };
+                if let Some(event) = event {
+                    if self.joined && id == self.entity_id {
+                        changes.sounds.push(NetSound::Entity { event, at: None });
+                    } else if let Some(entity) = world.entities.get(id)
+                        && matches!(entity.kind, EntityKind::Player { .. })
+                    {
+                        let (x, y, z) = entity.pos.to_blocks();
+                        changes.sounds.push(NetSound::Entity {
+                            event,
+                            at: Some([x, y, z]),
+                        });
+                    }
+                }
                 if status == STATUS_ITEM_USE_FINISHED && self.joined && id == self.entity_id {
                     changes.finished_use = true;
+                }
+            }
+            ServerEvent::Sound {
+                name,
+                position,
+                volume,
+                pitch,
+            } => changes.sounds.push(NetSound::Named {
+                name,
+                at: position,
+                volume,
+                pitch,
+            }),
+            ServerEvent::WorldEffect { id, position, data } => {
+                if id == EFFECT_BLOCK_BREAK {
+                    changes.sounds.push(NetSound::BlockBroken {
+                        at: position,
+                        block: (data & 0xfff) as u16,
+                    });
                 }
             }
             ServerEvent::PlayerList(update) => world.players.apply(update),
@@ -326,9 +388,13 @@ impl NetSession {
                 }
             }
             ServerEvent::Explosion {
+                center,
                 blocks,
                 player_motion,
             } => {
+                changes.sounds.push(NetSound::Explosion {
+                    at: center.map(f64::from),
+                });
                 for (x, y, z) in blocks {
                     if world.set_block(x, y, z, BlockState::AIR).is_some() {
                         self.scratch.clear();

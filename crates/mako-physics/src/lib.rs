@@ -7,6 +7,7 @@ mod placing;
 mod player;
 mod rules;
 mod shapes;
+mod sounds;
 mod using;
 
 #[cfg(test)]
@@ -24,3 +25,4 @@ pub use player::{
 };
 pub use rules::{BlockEffect, Ruleset, V189, Version};
 pub use shapes::{Kind, blocks_movement, collision_boxes, kind, slipperiness};
+pub use sounds::{Cue, TickEnd, TickStart, Walker, break_cue, hit_cue, place_cue};
