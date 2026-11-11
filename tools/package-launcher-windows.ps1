@@ -31,16 +31,16 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed" }
   $target = $metadata.target_directory
   Invoke-Checked cargo @("build", "--release", "-p", "mako-client", "-p", "mako-launcher")
-  $release = Join-Path $target "release"
+  $buildDir = Join-Path $target "release"
 
   $stage = Join-Path $out $name
   $zip = Join-Path $out "$name.zip"
   if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
   New-Item -ItemType Directory -Force $stage | Out-Null
   foreach ($binary in @("mako-launcher.exe", "mako-client.exe")) {
-    Copy-Item (Join-Path $release $binary) $stage
+    Copy-Item (Join-Path $buildDir $binary) $stage
   }
-  $loader = Join-Path $release "WebView2Loader.dll"
+  $loader = Join-Path $buildDir "WebView2Loader.dll"
   if (Test-Path $loader) { Copy-Item $loader $stage }
   Copy-Item (Join-Path $root "THIRD_PARTY_NOTICES.md") $stage
 
@@ -66,7 +66,7 @@ try {
     if (-not (Get-Command cargo-tauri -ErrorAction SilentlyContinue)) {
       throw "Install the Tauri CLI first: cargo install tauri-cli --version ^2 --locked"
     }
-    $client = (Join-Path $release "mako-client.exe").Replace("\", "/")
+    $client = (Join-Path $buildDir "mako-client.exe").Replace("\", "/")
     $override = Join-Path $out "tauri.windows.json"
     $bundle = @{
       active = $true
@@ -87,7 +87,7 @@ try {
       Pop-Location
       [IO.File]::WriteAllText($manifest, $manifestText)
     }
-    $setup = Get-ChildItem (Join-Path $release "bundle\nsis") -Filter "*-setup.exe" |
+    $setup = Get-ChildItem (Join-Path $buildDir "bundle\nsis") -Filter "*-setup.exe" |
       Sort-Object LastWriteTime -Descending | Select-Object -First 1
     $installerPath = Join-Path $out "$name-setup.exe"
     Copy-Item $setup.FullName $installerPath -Force
