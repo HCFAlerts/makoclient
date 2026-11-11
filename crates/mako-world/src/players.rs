@@ -78,10 +78,16 @@ impl PlayerListUpdate {
 #[derive(Debug, Default)]
 pub struct PlayerList {
     by_uuid: FxHashMap<u128, PlayerInfo>,
+    generation: u64,
 }
 
 impl PlayerList {
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     pub fn apply(&mut self, update: PlayerListUpdate) {
+        self.generation += 1;
         match update {
             PlayerListUpdate::Add(players) => {
                 for info in players {
@@ -138,6 +144,7 @@ impl PlayerList {
     }
 
     pub fn clear(&mut self) {
+        self.generation += 1;
         self.by_uuid.clear();
     }
 }

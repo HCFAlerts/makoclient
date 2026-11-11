@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::io::{BufReader, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -6,6 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use mako_world::scoreboard::{ObjectiveMode, TeamAction};
 use mako_world::{
     BlockState, Column, ColumnPos, Entity, EntityKind, FixedPos, ItemStack, PlayerListUpdate,
 };
@@ -19,6 +21,7 @@ use crate::packet::{
     PROTOCOL_VERSION, Packet, SetCompression as LoginSetCompression, packet_id,
 };
 use crate::play::players::metadata_flags;
+use crate::play::server_ui::{TitleAction, boss_metadata};
 use crate::play::serverbound::{self, ClientSettings, PlayerPositionAndLook};
 use crate::play::{ClientPacket, ClientboundPacket, Pose};
 use crate::status;
@@ -32,6 +35,10 @@ const BRAND_CHANNEL: &str = "MC|Brand";
 const BRAND: &str = "mako";
 const VIEW_DISTANCE: i8 = 8;
 const SKIN_PARTS_ALL: u8 = 0x7f;
+const MOB_ENDER_DRAGON: u8 = 63;
+const MOB_WITHER: u8 = 64;
+const MAX_BOSSES: usize = 64;
+const CHAT_ACTION_BAR: i8 = 2;
 
 #[derive(Debug, Clone)]
 pub enum ServerEvent {
@@ -167,6 +174,34 @@ pub enum ServerEvent {
     Explosion {
         blocks: Vec<(i32, i32, i32)>,
         player_motion: [f32; 3],
+    },
+    Objective {
+        name: String,
+        mode: ObjectiveMode,
+    },
+    Score {
+        owner: String,
+        objective: String,
+        value: Option<i32>,
+    },
+    DisplayObjective {
+        slot: i8,
+        objective: String,
+    },
+    Team {
+        name: String,
+        action: TeamAction,
+    },
+    TabHeaderFooter {
+        header: String,
+        footer: String,
+    },
+    Title(TitleAction),
+    ActionBar(String),
+    BossData {
+        id: i32,
+        name: Option<String>,
+        health: Option<f32>,
     },
     Disconnected(String),
 }
@@ -360,6 +395,7 @@ pub fn connect_offline(host: &str, port: u16, username: &str) -> Result<Connecti
                 events: event_tx,
                 shared: Arc::clone(&shared),
                 dimension: 0,
+                bosses: HashSet::new(),
             };
             move || ctx.run()
         })?;
@@ -403,6 +439,7 @@ struct ReadLoop {
     events: Sender<ServerEvent>,
     shared: Arc<Shared>,
     dimension: i32,
+    bosses: HashSet<i32>,
 }
 
 impl ReadLoop {
@@ -461,6 +498,9 @@ impl ReadLoop {
                     level_type: p.level_type,
                     reduced_debug: p.reduced_debug_info,
                 })?;
+            }
+            ClientboundPacket::Chat(p) if p.position == CHAT_ACTION_BAR => {
+                self.emit(ServerEvent::ActionBar(p.json))?;
             }
             ClientboundPacket::Chat(p) => self.emit(ServerEvent::Chat(p.json))?,
             ClientboundPacket::TimeUpdate(p) => self.emit(ServerEvent::TimeUpdate {
@@ -620,12 +660,26 @@ impl ReadLoop {
                     id: p.entity_id,
                     entity,
                 })?;
+                if matches!(p.kind, MOB_ENDER_DRAGON | MOB_WITHER)
+                    && (self.bosses.len() < MAX_BOSSES || self.bosses.contains(&p.entity_id))
+                {
+                    self.bosses.insert(p.entity_id);
+                    let boss = boss_metadata(&p.metadata).unwrap_or_default();
+                    self.emit(ServerEvent::BossData {
+                        id: p.entity_id,
+                        name: boss.name,
+                        health: boss.health,
+                    })?;
+                }
             }
             ClientboundPacket::EntityVelocity(p) => self.emit(ServerEvent::EntityVelocity {
                 id: p.entity_id,
                 velocity: p.velocity,
             })?,
             ClientboundPacket::DestroyEntities(p) => {
+                for id in &p.entity_ids {
+                    self.bosses.remove(id);
+                }
                 self.emit(ServerEvent::EntitiesDestroyed(p.entity_ids))?;
             }
             ClientboundPacket::EntityRelativeMove(p) => self.emit(ServerEvent::EntityMoved {
@@ -682,6 +736,16 @@ impl ReadLoop {
                 status: p.status,
             })?,
             ClientboundPacket::EntityMetadata(p) => {
+                if self.bosses.contains(&p.entity_id)
+                    && let Ok(boss) = boss_metadata(&p.metadata)
+                    && (boss.name.is_some() || boss.health.is_some())
+                {
+                    self.emit(ServerEvent::BossData {
+                        id: p.entity_id,
+                        name: boss.name,
+                        health: boss.health,
+                    })?;
+                }
                 if let Ok(Some(flags)) = metadata_flags(&p.metadata) {
                     self.emit(ServerEvent::EntityFlags {
                         id: p.entity_id,
@@ -689,6 +753,32 @@ impl ReadLoop {
                     })?;
                 }
             }
+            ClientboundPacket::ScoreboardObjective(p) => self.emit(ServerEvent::Objective {
+                name: p.name,
+                mode: p.mode,
+            })?,
+            ClientboundPacket::UpdateScore(p) => self.emit(ServerEvent::Score {
+                owner: p.owner,
+                objective: p.objective,
+                value: p.value,
+            })?,
+            ClientboundPacket::DisplayScoreboard(p) => {
+                self.emit(ServerEvent::DisplayObjective {
+                    slot: p.slot,
+                    objective: p.objective,
+                })?;
+            }
+            ClientboundPacket::Teams(p) => self.emit(ServerEvent::Team {
+                name: p.name,
+                action: p.action,
+            })?,
+            ClientboundPacket::PlayerListHeaderFooter(p) => {
+                self.emit(ServerEvent::TabHeaderFooter {
+                    header: p.header,
+                    footer: p.footer,
+                })?;
+            }
+            ClientboundPacket::Title(p) => self.emit(ServerEvent::Title(p.action))?,
             ClientboundPacket::Unknown(_) => {
                 self.shared.skipped.fetch_add(1, Ordering::Relaxed);
             }
@@ -1198,6 +1288,143 @@ mod tests {
             panic!("expected EntitiesDestroyed");
         };
         assert_eq!(ids, vec![2]);
+        assert!(matches!(expect_event(&conn), ServerEvent::Disconnected(_)));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn server_ui_packets_become_events() {
+        use crate::play::server_ui as ui;
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login_with_compression();
+            s.send(&cb::ChatMessage {
+                json: "{\"text\":\"bar\"}".into(),
+                position: 2,
+            });
+            s.send(&cb::ChatMessage {
+                json: "{\"text\":\"system\"}".into(),
+                position: 1,
+            });
+            s.send(&ui::ScoreboardObjective {
+                name: "side".into(),
+                mode: ObjectiveMode::Remove,
+            });
+            s.send(&ui::UpdateScore {
+                owner: "a".into(),
+                objective: "side".into(),
+                value: Some(-3),
+            });
+            s.send(&ui::DisplayScoreboard {
+                slot: 1,
+                objective: "side".into(),
+            });
+            s.send(&ui::Teams {
+                name: "t".into(),
+                action: TeamAction::Remove,
+            });
+            s.send(&ui::PlayerListHeaderFooter {
+                header: "h".into(),
+                footer: "f".into(),
+            });
+            s.send(&ui::Title {
+                action: TitleAction::Reset,
+            });
+            let mut metadata = vec![0x66];
+            metadata.extend_from_slice(&75.0f32.to_be_bytes());
+            metadata.push(0x7f);
+            s.send(&cb::SpawnMob {
+                entity_id: 9,
+                kind: 64,
+                pos: FixedPos { x: 0, y: 0, z: 0 },
+                yaw: 0,
+                pitch: 0,
+                head_yaw: 0,
+                velocity: [0; 3],
+                metadata: metadata.clone(),
+            });
+            s.send(&cb::SpawnMob {
+                entity_id: 10,
+                kind: 54,
+                pos: FixedPos { x: 0, y: 0, z: 0 },
+                yaw: 0,
+                pitch: 0,
+                head_yaw: 0,
+                velocity: [0; 3],
+                metadata: metadata.clone(),
+            });
+            s.send(&EntityMetadata {
+                entity_id: 10,
+                metadata: metadata.clone(),
+            });
+            let mut named = vec![0x82, 2, b'H', b'i'];
+            named.push(0x7f);
+            s.send(&EntityMetadata {
+                entity_id: 9,
+                metadata: named,
+            });
+            s.finish();
+        });
+
+        let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        let ServerEvent::ActionBar(bar) = expect_event(&conn) else {
+            panic!("expected ActionBar");
+        };
+        assert_eq!(bar, "{\"text\":\"bar\"}");
+        let ServerEvent::Chat(system) = expect_event(&conn) else {
+            panic!("expected Chat");
+        };
+        assert_eq!(system, "{\"text\":\"system\"}");
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::Objective {
+                mode: ObjectiveMode::Remove,
+                ..
+            }
+        ));
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::Score {
+                value: Some(-3),
+                ..
+            }
+        ));
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::DisplayObjective { slot: 1, .. }
+        ));
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::Team {
+                action: TeamAction::Remove,
+                ..
+            }
+        ));
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::TabHeaderFooter { .. }
+        ));
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::Title(TitleAction::Reset)
+        ));
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::EntitySpawned { id: 9, .. }
+        ));
+        let ServerEvent::BossData { id, name, health } = expect_event(&conn) else {
+            panic!("expected BossData");
+        };
+        assert_eq!((id, name, health), (9, None, Some(75.0)));
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::EntitySpawned { id: 10, .. }
+        ));
+        let ServerEvent::BossData { id, name, health } = expect_event(&conn) else {
+            panic!("expected BossData");
+        };
+        assert_eq!((id, name.as_deref(), health), (9, Some("Hi"), None));
         assert!(matches!(expect_event(&conn), ServerEvent::Disconnected(_)));
         server.join().unwrap();
     }

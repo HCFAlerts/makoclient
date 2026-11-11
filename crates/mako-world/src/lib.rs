@@ -4,6 +4,7 @@ pub mod blocks;
 pub mod entities;
 pub mod inventory;
 pub mod players;
+pub mod scoreboard;
 pub mod sizes;
 
 pub use entities::{Entities, Entity, EntityKind, FixedPos};
@@ -11,6 +12,7 @@ pub use inventory::{Effect, Effects, Enchantment, Inventory, ItemStack};
 pub use players::{
     PlayerInfo, PlayerList, PlayerListUpdate, ProfileProperty, SkinModel, SkinTextures,
 };
+pub use scoreboard::Scoreboard;
 pub use sizes::{EntitySize, mob_size, object_size};
 
 pub const SECTION_SIZE: usize = 16;
@@ -122,6 +124,7 @@ pub struct World {
     pub players: PlayerList,
     pub inventory: Inventory,
     pub effects: Effects,
+    pub scoreboard: Scoreboard,
 }
 
 impl World {

@@ -1,5 +1,6 @@
 pub mod clientbound;
 pub mod players;
+pub mod server_ui;
 pub mod serverbound;
 
 use crate::error::Result;
@@ -45,6 +46,12 @@ pub enum ClientboundPacket {
     Animation(players::Animation),
     EntityStatus(players::EntityStatus),
     EntityMetadata(players::EntityMetadata),
+    ScoreboardObjective(server_ui::ScoreboardObjective),
+    UpdateScore(server_ui::UpdateScore),
+    DisplayScoreboard(server_ui::DisplayScoreboard),
+    Teams(server_ui::Teams),
+    PlayerListHeaderFooter(server_ui::PlayerListHeaderFooter),
+    Title(server_ui::Title),
     Unknown(i32),
 }
 
@@ -109,6 +116,20 @@ impl ClientboundPacket {
             players::EntityMetadata::ID => {
                 Self::EntityMetadata(players::EntityMetadata::decode(payload)?)
             }
+            server_ui::ScoreboardObjective::ID => {
+                Self::ScoreboardObjective(server_ui::ScoreboardObjective::decode(payload)?)
+            }
+            server_ui::UpdateScore::ID => {
+                Self::UpdateScore(server_ui::UpdateScore::decode(payload)?)
+            }
+            server_ui::DisplayScoreboard::ID => {
+                Self::DisplayScoreboard(server_ui::DisplayScoreboard::decode(payload)?)
+            }
+            server_ui::Teams::ID => Self::Teams(server_ui::Teams::decode(payload)?),
+            server_ui::PlayerListHeaderFooter::ID => {
+                Self::PlayerListHeaderFooter(server_ui::PlayerListHeaderFooter::decode(payload)?)
+            }
+            server_ui::Title::ID => Self::Title(server_ui::Title::decode(payload)?),
             other => Self::Unknown(other),
         })
     }
