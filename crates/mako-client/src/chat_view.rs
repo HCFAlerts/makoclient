@@ -13,8 +13,8 @@ pub const CHAT_VISIBLE: usize = 10;
 pub const CHAT_OPEN_VISIBLE: usize = 20;
 pub const CHAT_WIDTH: f32 = 320.0;
 const CHAT_SHOW: Duration = Duration::from_secs(10);
-const BOTTOM_MARGIN: f32 = 48.0;
-const TEXT_LEFT: f32 = 4.0;
+const BOTTOM_MARGIN: f32 = 28.0;
+const TEXT_LEFT: f32 = 2.0;
 const WHEEL_LINES: i32 = 7;
 const HOVER_MIN_WIDTH: f32 = 200.0;
 const TOOLTIP_BACKGROUND: u32 = 0x100010;
@@ -51,7 +51,7 @@ impl ChatView {
         if pieces.is_empty() {
             return;
         }
-        let wrapped = wrap_styled(font, pieces, CHAT_WIDTH);
+        let wrapped = wrap_styled(font, pieces, CHAT_WIDTH, font.char_advance(' '));
         let added = wrapped.len();
         for pieces in wrapped {
             self.lines.push_back(ChatLine { pieces, at: now });

@@ -66,7 +66,7 @@ pub fn colored_glyphs<'a>(
         })
 }
 
-fn wrap_ranges(font: &BitmapFont, chars: &[char], max: f32) -> Vec<Range<usize>> {
+fn wrap_ranges(font: &BitmapFont, chars: &[char], max: f32, indent: f32) -> Vec<Range<usize>> {
     let mut lines = Vec::new();
     let (mut start, mut i, mut width) = (0, 0, 0.0f32);
     let mut last_space = None;
@@ -76,7 +76,7 @@ fn wrap_ranges(font: &BitmapFont, chars: &[char], max: f32) -> Vec<Range<usize>>
             lines.push(start..i);
             start = i + 1;
             i = start;
-            width = 0.0;
+            width = indent;
             last_space = None;
             continue;
         }
@@ -93,7 +93,7 @@ fn wrap_ranges(font: &BitmapFont, chars: &[char], max: f32) -> Vec<Range<usize>>
                 }
             }
             i = start;
-            width = 0.0;
+            width = indent;
             continue;
         }
         if c == ' ' {
@@ -108,7 +108,12 @@ fn wrap_ranges(font: &BitmapFont, chars: &[char], max: f32) -> Vec<Range<usize>>
     lines
 }
 
-pub fn wrap_styled(font: &BitmapFont, pieces: &[Styled], max: f32) -> Vec<Vec<Styled>> {
+pub fn wrap_styled(
+    font: &BitmapFont,
+    pieces: &[Styled],
+    max: f32,
+    indent: f32,
+) -> Vec<Vec<Styled>> {
     let mut chars = Vec::new();
     let mut owner = Vec::new();
     'fill: for (index, piece) in pieces.iter().enumerate() {
@@ -120,10 +125,21 @@ pub fn wrap_styled(font: &BitmapFont, pieces: &[Styled], max: f32) -> Vec<Vec<St
             owner.push(index);
         }
     }
-    wrap_ranges(font, &chars, max)
+    wrap_ranges(font, &chars, max, indent)
         .into_iter()
-        .map(|range| {
+        .enumerate()
+        .map(|(number, range)| {
             let mut line: Vec<Styled> = Vec::new();
+            if number > 0 && indent > 0.0 {
+                line.push(Styled {
+                    span: Span {
+                        text: " ".into(),
+                        color: mako_render::rgb(0xffffff),
+                    },
+                    click: None,
+                    hover: None,
+                });
+            }
             for k in range {
                 let piece = &pieces[owner[k]];
                 match line.last_mut() {
@@ -158,7 +174,7 @@ pub fn wrap_spans(font: &BitmapFont, spans: &[Span], max: f32) -> Vec<Vec<Span>>
             hover: None,
         })
         .collect();
-    wrap_styled(font, &pieces, max)
+    wrap_styled(font, &pieces, max, 0.0)
         .into_iter()
         .map(|line| line.into_iter().map(|piece| piece.span).collect())
         .collect()
@@ -224,7 +240,7 @@ mod tests {
             click: click.clone(),
             hover: None,
         }];
-        let lines = wrap_styled(&font(), &pieces, 320.0);
+        let lines = wrap_styled(&font(), &pieces, 320.0, 0.0);
         assert!(lines.iter().all(|l| l.iter().all(|p| p.click == click)));
         let chars: usize = lines
             .iter()

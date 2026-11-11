@@ -168,4 +168,20 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 
 ## Checking server UIs by hand
 
-`python3 tools/ui-fixture-server.py 25577` (add `--plain` for players only) is an offline server that sends a scoreboard, teams, tab header and footer, a title, an action bar, a wither boss bar and chat events. Join it with `mako-client --connect 127.0.0.1:25577`. For screenshots without touching the desktop: `--capture out.png [--capture-after FRAMES] [--capture-tab] [--capture-chat] [--capture-view back|front]` saves one frame and exits. Not yet compared against the oracle: sorting, line limits and fade timing follow the known 1.8.9 rules and are covered by unit tests only.
+`python3 tools/ui-fixture-server.py 25577` (add `--plain` for players only, `--measure` for the 22-score scoreboard with ties and timed events `--title-at S`, `--bar-at S`, `--boss-away-at S`) is an offline server that sends a scoreboard, teams, tab header and footer, a title, an action bar, a wither boss bar and chat events. Join it with `mako-client --connect 127.0.0.1:25577`. For screenshots without touching the desktop: `--capture out.png [--capture-after FRAMES] [--capture-tab] [--capture-chat] [--capture-view back|front]` saves one frame and exits.
+
+The real 1.8.9 client (`tools/oracle-189`) joins the same server: `tools/oracle-ui-shots.sh OUT_DIR <server args> -- -PshotDir=OUT_DIR -PshotStart=MS [-PshotTab=true]` saves screenshots, and `-PprobeOut=FILE -PprobeX0 -PprobeX1 -PprobeY` logs one pixel row per frame with a timestamp. It needs `useNativeTransport:false` in `tools/oracle-189/run/options.txt` because the netty epoll transport fails on Java 25. Our screenshot of the same scene was compared with the real one at 1280x720 (GUI scale 3).
+
+### Measured against the real client (2026-11-11)
+
+| Item | Result |
+| --- | --- |
+| Sidebar order and limit | Score descending, then name ascending ignoring case. The 15 line limit skips by the count *before* hidden `#` names are removed, so 22 scores with one `#` name show 14 lines (fixed: we kept 15). Rectangle edges, text and score columns match to the pixel. |
+| Tab list | Order (spectators last, team name, name), 2 columns of 17, header and footer, ping bars, list objective values and text positions match to the pixel. Header and footer backgrounds span the full list width (fixed). No heads on an unencrypted connection (fixed: heads are now off; our client has no online mode yet). Gap: spectator names are italic. |
+| Title | Fade in 10 ticks, stay 70, fade out 20, linear alpha, gone after about 5.05 s (measured from a probe row). Scale 4 and 2 and centring match to the pixel after using integer centres (fixed). |
+| Action bar | No shadow, 3 s, linear fade over the last second, position matches to the pixel. |
+| Boss bar | Position, fill and name match to the pixel. It disappears 103 frames (1.7 s at 60 fps) after the wither is destroyed, so the linger is counted in frames. |
+| Chat | Bottom of the chat is 28 px above the screen bottom (we had 48, fixed), text starts 2 px from the left (we had 4, fixed), wrapped lines are indented by one space and wrap earlier because of it (fixed). Wrapping, line positions and rectangles match to the pixel. |
+| Font | A space advances 4 px, not 5 (fixed; this also changed chat and name tag widths). |
+
+Still unverified against the real client: scroll step sizes (7 lines per wheel notch, 1 with shift, Page Up and Down), hover tooltip look, click handling, F1 and F5 behaviour, the below-name line (compared by eye only), the boss bar choice when several withers are in view, team colour sidebar slots, hearts in the list objective, bold and italic styles (we draw them plain), the heart glyph in the below-name line (needs the unicode font).

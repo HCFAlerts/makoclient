@@ -34,6 +34,7 @@ def option(name, default):
 
 TITLE_AT = option("--title-at", 99999.0)
 BAR_AT = option("--bar-at", 99999.0)
+BOSS_AWAY_AT = option("--boss-away-at", 99999.0)
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--") and a.replace(".", "").isdigit()]
 PORT = int(ARGS[0]) if ARGS else 25577
 
@@ -254,6 +255,10 @@ def send_measure(sock, stop):
             sock.sendall(title(1, {"text": "Sub", "color": "red"}))
             sock.sendall(title(0, {"text": "Title", "color": "gold"}))
             print(f"title {int(time.time() * 1000)}", flush=True)
+        if elapsed >= BOSS_AWAY_AT and "boss" not in done:
+            done.add("boss")
+            sock.sendall(frame(0x13, varint(1) + varint(12)))
+            print(f"boss {int(time.time() * 1000)}", flush=True)
         if elapsed >= BAR_AT and "bar" not in done:
             done.add("bar")
             sock.sendall(chat({"text": "Action bar text"}, 2))

@@ -145,7 +145,7 @@ mod tests {
     fn glyph_positions_follow_advances() {
         let font = BitmapFont::from_atlas(&atlas_with_glyph(b'i', 1));
         let placed: Vec<_> = font.glyph_positions("i é").collect();
-        assert_eq!(placed, vec![(b'i', 0.0), (b' ', 2.0), (b'?', 7.0)]);
+        assert_eq!(placed, vec![(b'i', 0.0), (b' ', 2.0), (b'?', 6.0)]);
     }
 
     #[test]
