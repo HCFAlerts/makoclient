@@ -41,6 +41,9 @@
         </button>
       </nav>
       <div class="topbar-end" data-tauri-drag-region>
+        <button class="update-pill" id="update-pill" type="button" hidden>
+          <span id="update-pill-text"></span>
+        </button>
         <button
           class="profile"
           data-page="settings"
@@ -200,6 +203,29 @@
                 ><input type="checkbox" id="checker"
               /></label>
             </section>
+            <section class="panel settings-section" id="update-section" hidden>
+              <h2>Updates</h2>
+              <label class="setting-row" for="auto-update"
+                ><span>Check for updates automatically</span
+                ><input type="checkbox" id="auto-update"
+              /></label>
+              <div class="setting-row">
+                <span
+                  >Mako Client <span id="update-version">0.1.0</span
+                  ><small id="update-status" role="status"></small></span
+                >
+                <button
+                  class="secondary"
+                  id="check-updates"
+                  type="button"
+                >
+                  Check for updates
+                </button>
+                <button class="primary" id="restart-update" type="button" hidden>
+                  Restart to update
+                </button>
+              </div>
+            </section>
             <div class="settings-actions">
               <p id="settings-feedback" role="status"></p>
               <button class="primary" id="save-settings" type="submit">
@@ -213,7 +239,7 @@
             <dl>
               <div>
                 <dt>Launcher</dt>
-                <dd>0.1.0</dd>
+                <dd id="about-version">0.1.0</dd>
               </div>
               <div>
                 <dt>Minecraft</dt>
@@ -229,7 +255,7 @@
       </section>
     </main>
     <footer>
-      <span>Mako Client 0.1.0</span
+      <span id="footer-version">Mako Client 0.1.0</span
       ><span>Not affiliated with Mojang or Microsoft.</span>
     </footer>
 

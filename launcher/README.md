@@ -34,9 +34,13 @@ For a browser-only visual preview: `node tools/serve.mjs launcher 4322`. Launch 
 
 Preferences are stored in Tauri's per-user application config directory under `eu.makomc.launcher/preferences.json`. Client output is written to `client.log` in Tauri's application log directory. Invalid preferences fall back to defaults with a visible warning; the original file is retained until the user saves changes.
 
-Microsoft sign-in, online-mode servers, version downloads, signed updates, mods and cosmetics are not implemented. The version control shows only the implemented Minecraft 1.8.9 target.
+Microsoft sign-in, online-mode servers, version downloads, mods and cosmetics are not implemented. The version control shows only the implemented Minecraft 1.8.9 target.
 
 Artwork and icons are our own. Poppins is self-hosted with its OFL notice in `assets/fonts/`.
+
+## Updates
+
+Signed self-updates (Windows NSIS install, Linux AppImage) are built in but off unless `MAKO_UPDATE_ENDPOINT` and `MAKO_UPDATE_PUBKEY` are set at build time. Other installs only show that a newer version exists. Release steps, keys, rollback and the local end-to-end test (`python tools/test-launcher-updates.py`) are in [docs/launcher.md](../docs/launcher.md#updates-2026-11-10).
 
 ## Native UI verification
 
