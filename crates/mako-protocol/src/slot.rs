@@ -215,11 +215,7 @@ fn read_enchantments<R: Read>(r: &mut R, out: &mut Vec<Enchantment>) -> Result<u
     Ok(hash)
 }
 
-fn read_item_tag<R: Read>(r: &mut R, out: &mut Vec<Enchantment>) -> Result<u64> {
-    let root = read_u8(r)?;
-    if root == TAG_END {
-        return Ok(0);
-    }
+fn read_item_tag<R: Read>(r: &mut R, root: u8, out: &mut Vec<Enchantment>) -> Result<u64> {
     let len = u64::from(read_u16(r)?);
     hash_bytes(r, len)?;
     if root != TAG_COMPOUND {
@@ -267,14 +263,20 @@ pub fn read_slot<R: Read>(r: &mut R) -> Result<Option<ItemStack>> {
     }
     let count = read_i8(r)?;
     let damage = read_i16(r)?;
+    let root = read_u8(r)?;
     let mut enchantments = Vec::new();
-    let mut capture = Capture {
-        inner: r,
-        raw: Vec::new(),
-        overflow: false,
+    let (tag_hash, raw_tag) = if root == TAG_END {
+        (0, None)
+    } else {
+        let mut capture = Capture {
+            inner: r,
+            raw: vec![root],
+            overflow: false,
+        };
+        let hash = read_item_tag(&mut capture, root, &mut enchantments)?;
+        let raw = (!capture.overflow).then(|| capture.raw.into_boxed_slice());
+        (hash, raw)
     };
-    let tag_hash = read_item_tag(&mut capture, &mut enchantments)?;
-    let raw_tag = (tag_hash != 0 && !capture.overflow).then(|| capture.raw.into_boxed_slice());
     Ok(Some(ItemStack {
         item: item as u16,
         count: count as u8,
@@ -467,6 +469,24 @@ mod tests {
         };
         assert_ne!(hash_of(&list(1, 2)), hash_of(&list(2, 1)));
         assert_eq!(hash_of(&list(1, 2)), hash_of(&list(1, 2)));
+    }
+
+    #[test]
+    fn tagged_slots_write_back_their_exact_tag_bytes() {
+        let mut tags = display(&[string_tag("Name", "Pick"), string_tag("Owner", "Ann")]);
+        tags.push(TAG_END);
+        let bytes = with_root(&tags);
+        let stack = read_slot(&mut bytes.as_slice()).unwrap().unwrap();
+        assert_eq!(stack.raw_tag.as_deref(), Some(&bytes[HEADER.len()..]));
+        let mut again = Vec::new();
+        write_slot(&mut again, Some(&stack));
+        assert_eq!(again, bytes);
+
+        let mut plain = HEADER.to_vec();
+        plain.push(TAG_END);
+        let stack = read_slot(&mut plain.as_slice()).unwrap().unwrap();
+        assert!(stack.raw_tag.is_none());
+        assert_eq!(stack.tag_hash, 0);
     }
 
     #[test]
