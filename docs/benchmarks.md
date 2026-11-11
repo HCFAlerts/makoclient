@@ -200,7 +200,7 @@ Measured on 2026-11-11 on the same laptop (Ryzen 5 PRO 5650U, Radeon Vega iGPU, 
 | hills | 12 | vanilla | x11 | 3 | 3/3 | 376 | 121 | 96 | 2.31 | 6.75 | 144 | 899 |
 | hills | 12 | vanilla-default | x11 | 3 | 3/3 | 60 | 43 | 25 | 16.65 | 17.65 | 33 | 806 |
 
-Reading it: on the hills scene Mako Client averages about 2.3x the FPS of vanilla at render distance 8 (1051 vs 457) and 2.2x at 12 (838 vs 376), with 3.5x better 1 % lows (483 vs 139 and 433 vs 121), 0.5-0.6 of the CPU time and a quarter of the memory (203 vs 805 MB; vanilla's figure is the JVM with its default heap). On the caves scene (enclosed tunnels, where our occlusion culling helps) the ratio is 2.1x (1443 vs 689). With vanilla's default video settings (vsync on) it runs at 60 FPS. On Wayland natively our average is the same as through XWayland, but the lows are much worse (1 % low about 170 FPS, p99 about 5 ms): the cause was not investigated. Use the X11 rows for the comparison.
+Reading it: on the hills scene Mako Client averages about 2.3x the FPS of vanilla at render distance 8 (1051 vs 457) and 2.2x at 12 (838 vs 376), with 3.5x better 1 % lows (483 vs 139 and 433 vs 121), 0.5-0.6 of the CPU time and a quarter of the memory (203 vs 805 MB; vanilla's figure is the JVM with its default heap). On the caves scene (enclosed tunnels, where our occlusion culling helps) the ratio is 2.1x (1443 vs 689). With vanilla's default video settings (vsync on) it runs at 60 FPS. On Wayland natively our average was the same as through XWayland, but the lows were much worse (1 % low about 170 FPS, p99 about 5 ms). The cause is the Mailbox present mode that GNOME's compositor forces with vsync off, and it is fixed since: see [Native Wayland frame-time lows](#native-wayland-frame-time-lows-2026-11-11). The Wayland rows of the table above are from before the fix; use the X11 rows for the comparison with vanilla.
 
 ### Caveats
 
@@ -210,3 +210,82 @@ Reading it: on the hills scene Mako Client averages about 2.3x the FPS of vanill
 - The terrain is the synthetic bench terrain (hills, sea, trees, plants), not a real map; the player stands on the ground and sweeps the camera in a circle. A PvP map with entities, players and effects will have different numbers.
 - Our render distance is the amount of data the server sends; vanilla's own chunk selection and culling (shape of the loaded area, frustum, occlusion) may draw a slightly different set of chunks. The Wayland rows are one setup on one compositor.
 - Not measured: Windows, NVIDIA/Intel, other vanilla Java versions, Lunar (the checklist row stays partly done until a Lunar run exists).
+
+## Native Wayland frame-time lows (2026-11-11)
+
+In the comparison with vanilla (above) the native Wayland rows had the same average FPS as XWayland (hills, view 8: 1066 vs 1051) but a 1 % low of 176 instead of 483 FPS and a p99 frame time of 4.93 instead of 1.90 ms. This section finds the cause, fixes it and measures before and after. The fix is in `crates/mako-render/src/pacing.rs` and `gpu.rs`; X11, Windows and vsync on are unchanged.
+
+Machine and setup as above (Ryzen 5 PRO 5650U, Radeon Vega iGPU with RADV, Mesa 26.2.6, kernel 7.2.15, GNOME Shell and Mutter 50.6, wgpu 30.0.1, winit 0.30.13, AC power, `balanced`, window 1280x720). The laptop was rebooted between the first diagnosis runs and the sweep and the final series, with fewer applications open afterwards, so Mutter's own load and the absolute numbers differ between the tables below.
+
+### Cause
+
+Short version: with vsync off, native Wayland can only use the Mailbox present mode on this compositor, and every presented frame is one buffer commit to Mutter. At about 1000 FPS about once per display refresh the compositor does not hand a buffer back for 3-5 ms and the client waits inside `vkAcquireNextImageKHR`. More swapchain images do not help; presenting fewer frames does.
+
+1. **Present mode.** wgpu `AutoNoVsync` tries Immediate, then Mailbox, then Fifo. The surface offers (the client logs this now): through XWayland `Immediate, Mailbox, Fifo, FifoRelaxed` (from `vulkaninfo`), on native Wayland `Mailbox, Fifo`. Mesa's Wayland WSI only offers Immediate when the compositor has `wp_tearing_control_v1`; `wayland-info` shows that Mutter 50.6 does not (it has `wp_fifo_v1`, `wp_commit_timing_v1`, `wp_presentation` and explicit sync). So X11 runs Immediate and Wayland runs Mailbox. The frame latency was the wgpu default 2; for Mailbox Mesa creates `max(4, latency + 1)` images (counted as `zwp_linux_buffer_params_v1.create_immed` requests with `WAYLAND_DEBUG=client`: 4, 4, 4, 6, 9 images for latency 1, 2, 3, 5, 8).
+2. **Where the slow frames are.** Temporary timers (not committed) around `get_current_texture`, prepare, encode, `submit` and `present` in `Renderer::render`. On native Wayland almost every frame of 3 ms or more is slow inside `get_current_texture`, and the stalls come once per refresh. First diagnosis run, before the reboot: 1775 of 28870 frames (6.2 %) were 3 ms or longer, 1773 of them in acquire, median 4.97 ms; the time between two stalls had a median of 16.66 ms (p10 16.07, p90 17.27), the refresh period of the 60.049 Hz panel. After the reboot the same picture with shorter stalls (sweep below: 2.8 % of the frames, mean 3.5 ms). A patched copy of wgpu-hal (not committed) split the call in the first run: wgpu's own wait for the GPU averaged 0.007 ms (p99.9 0.06 ms), and all 1240 calls of 3 ms or more were in `vkAcquireNextImageKHR` (mean 4.25 ms). So the GPU keeps up; the driver waits for the compositor to give a buffer back. The time between the end of one frame and the start of the next (winit event loop) is 0.03 ms, the same as on X11.
+3. **Not the swapchain size.** Single 15 s runs (8 s warm-up) after the reboot, quiet machine, on a prototype build with environment switches for the frame latency and for the minimum time between two presents (2 frames in flight in the paced runs):
+
+   | condition (hills, view 8) | avg FPS | 1 % low | p99 ms | frames ≥ 3 ms | acquire p99 ms |
+   | --- | --- | --- | --- | --- | --- |
+   | Wayland, latency 2 (default, 4 images) | 1017 | 241 | 3.45 | 2.83 % | 2.89 |
+   | Wayland, latency 5 (6 images) | 959 | 224 | 3.61 | 4.11 % | 2.82 |
+   | Wayland, latency 8 (9 images) | 880 | 218 | 3.67 | 4.68 % | 2.93 |
+   | Wayland, latency 12 (13 images) | 947 | 207 | 3.84 | 4.79 % | 2.95 |
+   | Wayland, presents at least 1 ms apart | 1060 | 313 | 2.59 | 0.10 % | 0.13 |
+   | Wayland, at least 2 ms apart | 1086 | 314 | 2.73 | 0.12 % | 0.12 |
+   | Wayland, at least 4.2 ms apart (a quarter refresh) | 1083 | 316 | 2.75 | 0.14 % | 0.12 |
+   | Wayland, at least 8.3 ms apart (half a refresh) | 1099 | 290 | 2.72 | 0.21 % | 0.11 |
+   | XWayland (Immediate) | 958 | 525 | 1.77 | 0.01 % | 1.16 |
+
+   Four, six, nine or thirteen images stall the same way, and limiting how often a frame is presented removes the stalls (the acquire p99 falls from 2.9 to 0.12 ms) whatever the limit between 1 and 8.3 ms. So the stalls do not come from running out of buffers but from the rate of commits. The unpaced Wayland runs sit at about 1000-1100 FPS in every series, the rate the compositor sustains here, while a frame outside a stall takes 0.7-0.8 ms.
+4. **Compositor load** (`top -H` during the sweep runs): the gnome-shell main thread used 39 % of a core while the unpaced client committed about 1000 frames per second, 22 % with the paced client and 22 % with the XWayland client, where the Xwayland main thread took 20 % (idle: 3 %) and does the per-frame work. The X11 and Wayland protocol traffic was not traced, so how Xwayland hands frames to Mutter is not verified; what the numbers show is that Mutter's own load stays at repaint level behind Xwayland and rises by 17 points with the native flood.
+5. **Not the cause:** wgpu's wait for the GPU, the GPU itself, winit's event loop, the CPU work of the renderer (0.35-0.42 ms for prepare, encode and submit on both backends) and the frame log.
+
+### Fix
+
+- `choose_present_mode` replaces wgpu's `Auto*` modes with the same fallback order (vsync off: Immediate, Mailbox, Fifo; vsync on: FifoRelaxed, Fifo), so the choice can be tested and is logged with the modes the surface offers (`present mode Mailbox (the surface offers [Mailbox, Fifo])`). X11, Windows and vsync on get the mode they got before.
+- When vsync is off and the chosen mode is Mailbox (a compositor without a tearing mode), `Renderer` presents at most once every `refresh period / 4` (4.16 ms at 60 Hz; never closer than 2 ms, never further apart than half a period) and draws the frames in between into an off-screen texture of the surface format. A frame that is not presented does not acquire a swapchain image, so it cannot wait for the compositor. wgpu's acquire no longer limits how far the CPU runs ahead of the GPU then, so `InFlight` keeps at most three frames in flight (`Device::poll` on the submission three frames back, the depth of the three-image swapchain X11 gets). Two frames in flight, tried first, left a p99 of 2.7 ms (the CPU then waits for the GPU whenever the compositor's own GPU work delays ours, which the `present` timer showed); three gives about 1.7 ms.
+- The refresh rate comes from winit (`MonitorHandle::refresh_rate_millihertz`, the first monitor if the window has not entered an output yet), 60 Hz if unknown.
+- Every frame is still drawn, so the frame log and the FPS counter count drawn frames, as on X11. `mako-bench` uses the same renderer and is paced the same way on such a compositor.
+- Cost: the picture the compositor shows is the newest presented frame, at most 4.2 ms old at 60 Hz (about 2 ms on average) instead of at most one frame time (about 1 ms); the unpaced path had its own 3-5 ms stalls before the compositor took the frame. This is an estimate: input lag was not measured.
+
+### Results
+
+Interleaved pairs (before, after, before, after, ...) on the quiet machine (other builds and test runs were paused): hills, view 8, 1280x720, 20 s warm-up and 30 s measured, every run started with a load average below 1.5 and no cargo, rustc, gradle or java process using CPU. "Before" is the head of `bench/vanilla-189` (`43dd08a`), "after" is this change. Commands (raw logs stay in `.local/`):
+
+```
+tools/bench-vanilla.sh --kinds "ours-before ours" --before-client <old client> --display wayland --views 8 --pairs 5
+tools/bench-vanilla.sh --kinds "ours-before ours" --before-client <old client> --display x11 --views 8 --pairs 3
+```
+
+Native Wayland, every pair (median in the last row):
+
+| pair | before: avg FPS | 1 % low | 0.1 % low | p99 ms | after: avg FPS | 1 % low | 0.1 % low | p99 ms |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 943 | 105 | 49 | 4.77 | 1177 | 374 | 164 | 2.11 |
+| 3 | 1063 | 251 | 140 | 3.46 | 1256 | 489 | 237 | 1.74 |
+| 4 | 1064 | 245 | 124 | 3.44 | 1235 | 477 | 224 | 1.75 |
+| 5 | 1024 | 160 | 57 | 3.57 | 1239 | 486 | 234 | 1.74 |
+| 6 | 1113 | 251 | 143 | 3.44 | 1373 | 514 | 255 | 1.65 |
+| median | 1063 | 245 | 124 | 3.46 | 1239 | 486 | 234 | 1.74 |
+
+Pair 2 is left out: another process disturbed its "before" run (the load went from 1.31 to 2.11 during the run and one frame took 232 ms; its "after" run gave 1241 FPS and a 1 % low of 484). A sixth pair, run later, replaces it.
+
+Medians (`tools/bench-vanilla-stats.py summary`):
+
+| scene | view | client | display | runs | quiet start | avg FPS | 1 % low | 0.1 % low | median ms | p99 ms | CPU % of one core | RSS MB |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| hills | 8 | before | wayland | 5 | 5/5 | 1063 | 245 | 124 | 0.83 | 3.46 | 67 | 211 |
+| hills | 8 | after | wayland | 5 | 5/5 | 1239 | 486 | 234 | 0.81 | 1.74 | 54 | 213 |
+| hills | 8 | before | x11 | 3 | 3/3 | 961 | 512 | 463 | 1.03 | 1.88 | 68 | 201 |
+| hills | 8 | after | x11 | 3 | 3/3 | 961 | 506 | 435 | 1.02 | 1.87 | 67 | 203 |
+
+Reading it: on native Wayland the 1 % low doubles (245 to 486 FPS, in all five pairs 2.0-3.6x), the p99 frame time halves (3.46 to 1.74 ms), the average rises by 17 % (1063 to 1239 FPS) and the client needs 13 points less of a core (fewer commits, no acquire for most frames). Frames of 3 ms or more fell from 2.8-4.4 % of all frames (6.7 % in the spoiled pair) to 0.01 % (3-4 frames per run; 40 frames in the first run). The after numbers on Wayland now match X11 in 1 % low (486 vs 506) and p99 (1.74 vs 1.87 ms) and are 29 % higher in average FPS (1239 vs 961). X11 did not change (961 vs 961 FPS, 1 % low 506 vs 512). One X11 "after" run (pair 2) was worse, with a 1 % low of 339, 79 frames of 3 ms or more and one 20 ms frame; that code path is identical to before and the other two pairs differ by under 4 %, so it is taken as noise (the cause was not found). The log shows `Immediate` and no pacing on X11.
+
+Vsync on is unchanged: the client logs `present mode Fifo (the surface offers [Mailbox, Fifo])` without the pacing line; one 15 s run each on Wayland gives 60 FPS with the old and the new client (p99 21.6 and 18.4 ms).
+
+### What is left
+
+- The 0.1 % low on Wayland (234 FPS) stays below X11's (435): every native Wayland run, before and after the fix, has three frames of 24-42 ms, about one every 10 s, while the X11 runs have none (except one 20 ms frame in the worse run). The sweep timers put them into the same acquire call (maximum acquire time 28-37 ms), so the compositor did not hand a buffer back for 30 ms. The cause was not investigated.
+- One compositor on one machine: GNOME 50.6 / Mutter on an AMD iGPU. A compositor with `wp_tearing_control_v1` makes Mesa offer Immediate, so it is not paced (not tested here). Not measured: input lag, a discrete GPU, high-refresh displays (the interval is computed for them, not tested), view distance 12, fullscreen (Mutter can scan out a fullscreen window directly, which may change the picture).
+- Frames that are not presented are drawn in full. That is what an uncapped frame rate means; a frame cap would save the work but changes what the benchmark measures.
