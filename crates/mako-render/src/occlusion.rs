@@ -138,12 +138,46 @@ pub fn section_of(eye: Vec3) -> SectionPos {
 pub struct Occlusion {
     graph: HashMap<SectionPos, Connectivity, CoordBuild>,
     bounds: Option<([i32; 3], [i32; 3])>,
-    visited: HashMap<SectionPos, u8, CoordBuild>,
-    queue: Vec<(SectionPos, u8)>,
+    version: u64,
+    cache: Reach,
+    queue: Vec<(u32, u8)>,
+    recomputes: u32,
+}
+
+#[derive(Default)]
+pub struct Reach {
+    origin: [i32; 3],
+    dims: [usize; 3],
+    entries: Vec<u8>,
+    start: Option<SectionPos>,
+    version: u64,
+}
+
+impl Reach {
+    fn index(&self, p: SectionPos) -> Option<usize> {
+        let rel = [
+            p.x - self.origin[0],
+            p.y - self.origin[1],
+            p.z - self.origin[2],
+        ];
+        if rel
+            .iter()
+            .zip(self.dims)
+            .any(|(&r, d)| r < 0 || r as usize >= d)
+        {
+            return None;
+        }
+        Some((rel[1] as usize * self.dims[2] + rel[2] as usize) * self.dims[0] + rel[0] as usize)
+    }
+
+    pub fn contains(&self, p: SectionPos) -> bool {
+        self.index(p).is_some_and(|i| self.entries[i] != 0)
+    }
 }
 
 impl Occlusion {
     pub fn record(&mut self, pos: SectionPos, conn: Connectivity) {
+        let before = self.bounds;
         let (lo, hi) = self
             .bounds
             .get_or_insert(([pos.x, 0, pos.z], [pos.x, 15, pos.z]));
@@ -151,20 +185,27 @@ impl Occlusion {
             lo[i] = lo[i].min(v);
             hi[i] = hi[i].max(v);
         }
-        if conn.is_open() {
-            self.graph.remove(&pos);
+        let grown = before != self.bounds;
+        let changed = if conn.is_open() {
+            self.graph.remove(&pos).is_some()
         } else {
-            self.graph.insert(pos, conn);
+            self.graph.insert(pos, conn) != Some(conn)
+        };
+        if grown || changed {
+            self.version += 1;
         }
     }
 
     pub fn forget(&mut self, pos: SectionPos) {
-        self.graph.remove(&pos);
+        if self.graph.remove(&pos).is_some() {
+            self.version += 1;
+        }
     }
 
     pub fn clear(&mut self) {
         self.graph.clear();
         self.bounds = None;
+        self.version += 1;
     }
 
     fn inside_bounds(&self, p: SectionPos) -> bool {
@@ -178,47 +219,77 @@ impl Occlusion {
         })
     }
 
-    pub fn flood(
-        &mut self,
-        eye: Vec3,
-        in_frustum: impl Fn(SectionPos) -> bool,
-    ) -> Option<&HashMap<SectionPos, u8, CoordBuild>> {
+    pub fn recomputes(&self) -> u32 {
+        self.recomputes
+    }
+
+    pub fn flood(&mut self, eye: Vec3) -> Option<&Reach> {
         let start = section_of(eye);
         if !self.inside_bounds(start) || self.graph.get(&start).is_some_and(|c| c.is_closed()) {
             return None;
         }
-        self.visited.clear();
+        if self.cache.start == Some(start) && self.cache.version == self.version {
+            return Some(&self.cache);
+        }
+        self.recomputes += 1;
+        let (lo, hi) = self.bounds?;
+        let reach = &mut self.cache;
+        reach.origin = [lo[0] - 1, lo[1] - 1, lo[2] - 1];
+        reach.dims = [
+            (hi[0] - lo[0] + 3) as usize,
+            (hi[1] - lo[1] + 3) as usize,
+            (hi[2] - lo[2] + 3) as usize,
+        ];
+        let cells = reach.dims[0] * reach.dims[1] * reach.dims[2];
+        reach.entries.clear();
+        reach.entries.resize(cells, 0);
+        reach.start = Some(start);
+        reach.version = self.version;
         self.queue.clear();
-        self.visited.insert(start, 1 << START_ENTRY);
-        self.queue.push((start, START_ENTRY));
-        while let Some((p, entry)) = self.queue.pop() {
+        let start_index = reach.index(start)?;
+        reach.entries[start_index] = 1 << START_ENTRY;
+        self.queue.push((start_index as u32, START_ENTRY));
+        let [dx, dy, dz] = reach.dims;
+        let origin = reach.origin;
+        while let Some((index, entry)) = self.queue.pop() {
+            let index = index as usize;
+            let x = index % dx;
+            let z = index / dx % dz;
+            let y = index / (dx * dz);
+            debug_assert!(y < dy);
+            let p = SectionPos {
+                x: x as i32 + origin[0],
+                y: y as i32 + origin[1],
+                z: z as i32 + origin[2],
+            };
             let conn = self.graph.get(&p).copied().unwrap_or(Connectivity::OPEN);
+            let rel = [p.x - start.x, p.y - start.y, p.z - start.z];
             for (face, step) in STEP.iter().enumerate() {
                 if entry != START_ENTRY && !conn.connects(usize::from(entry), face) {
                     continue;
                 }
-                let rel = [p.x - start.x, p.y - start.y, p.z - start.z];
-                let toward_start = (0..3).any(|a| rel[a] * step[a] < 0);
-                if toward_start {
+                if (0..3).any(|a| rel[a] * step[a] < 0) {
                     continue;
                 }
-                let q = SectionPos {
-                    x: p.x + step[0],
-                    y: p.y + step[1],
-                    z: p.z + step[2],
-                };
-                if !self.inside_bounds(q) || !in_frustum(q) {
+                let q = [x as i32 + step[0], y as i32 + step[1], z as i32 + step[2]];
+                if q[0] < 0
+                    || q[1] < 0
+                    || q[2] < 0
+                    || q[0] as usize >= dx
+                    || q[1] as usize >= dy
+                    || q[2] as usize >= dz
+                {
                     continue;
                 }
+                let qi = (q[1] as usize * dz + q[2] as usize) * dx + q[0] as usize;
                 let bit = 1u8 << (face ^ 1);
-                let seen = self.visited.entry(q).or_insert(0);
-                if *seen & bit == 0 {
-                    *seen |= bit;
-                    self.queue.push((q, (face ^ 1) as u8));
+                if reach.entries[qi] & bit == 0 {
+                    reach.entries[qi] |= bit;
+                    self.queue.push((qi as u32, (face ^ 1) as u8));
                 }
             }
         }
-        Some(&self.visited)
+        Some(&self.cache)
     }
 }
 
@@ -312,12 +383,12 @@ mod tests {
         for z in -2..=2 {
             o.record(pos(2, 0, z), Connectivity::CLOSED);
         }
-        let seen = o.flood(eye_in(pos(0, 0, 0)), |_| true).unwrap();
-        assert!(seen.contains_key(&pos(1, 0, 0)));
-        assert!(seen.contains_key(&pos(2, 0, 0)));
-        assert!(!seen.contains_key(&pos(3, 0, 0)));
-        assert!(!seen.contains_key(&pos(5, 0, 1)));
-        assert!(seen.contains_key(&pos(-5, 0, 0)));
+        let seen = o.flood(eye_in(pos(0, 0, 0))).unwrap();
+        assert!(seen.contains(pos(1, 0, 0)));
+        assert!(seen.contains(pos(2, 0, 0)));
+        assert!(!seen.contains(pos(3, 0, 0)));
+        assert!(!seen.contains(pos(5, 0, 1)));
+        assert!(seen.contains(pos(-5, 0, 0)));
     }
 
     #[test]
@@ -326,11 +397,11 @@ mod tests {
         for z in -2..=1 {
             o.record(pos(2, 0, z), Connectivity::CLOSED);
         }
-        let seen = o.flood(eye_in(pos(0, 0, 0)), |_| true).unwrap();
-        assert!(seen.contains_key(&pos(3, 0, 2)));
-        assert!(!seen.contains_key(&pos(3, 0, 0)));
-        assert!(!seen.contains_key(&pos(3, 0, 1)));
-        assert!(!seen.contains_key(&pos(3, 0, -2)));
+        let seen = o.flood(eye_in(pos(0, 0, 0))).unwrap();
+        assert!(seen.contains(pos(3, 0, 2)));
+        assert!(!seen.contains(pos(3, 0, 0)));
+        assert!(!seen.contains(pos(3, 0, 1)));
+        assert!(!seen.contains(pos(3, 0, -2)));
     }
 
     #[test]
@@ -341,38 +412,113 @@ mod tests {
         for z in -2..=2 {
             o.record(pos(2, 0, z), straight);
         }
-        let seen = o.flood(eye_in(pos(0, 0, 0)), |_| true).unwrap();
-        assert!(seen.contains_key(&pos(2, 0, 0)));
-        assert!(seen.contains_key(&pos(3, 0, 0)));
+        let seen = o.flood(eye_in(pos(0, 0, 0))).unwrap();
+        assert!(seen.contains(pos(2, 0, 0)));
+        assert!(seen.contains(pos(3, 0, 0)));
 
         let mut vertical = Connectivity::CLOSED;
         vertical.link(1 << 0 | 1 << 1);
         o.record(pos(2, 0, 0), vertical);
-        let seen = o.flood(eye_in(pos(0, 0, 0)), |_| true).unwrap();
-        assert!(seen.contains_key(&pos(2, 0, 0)));
-        assert!(!seen.contains_key(&pos(3, 0, 0)));
-        assert!(seen.contains_key(&pos(3, 0, 1)));
+        let seen = o.flood(eye_in(pos(0, 0, 0))).unwrap();
+        assert!(seen.contains(pos(2, 0, 0)));
+        assert!(!seen.contains(pos(3, 0, 0)));
+        assert!(seen.contains(pos(3, 0, 1)));
+    }
+
+    fn reached_set(o: &mut Occlusion, from: SectionPos) -> Vec<SectionPos> {
+        let reach = o.flood(eye_in(from)).unwrap();
+        let mut out = Vec::new();
+        for x in -8..=8 {
+            for y in -1..=1 {
+                for z in -4..=4 {
+                    if reach.contains(pos(x, y, z)) {
+                        out.push(pos(x, y, z));
+                    }
+                }
+            }
+        }
+        out
     }
 
     #[test]
-    fn frustum_limits_the_flood() {
+    fn same_camera_section_and_graph_reuse_the_result() {
         let mut o = corridor();
-        let seen = o.flood(eye_in(pos(0, 0, 0)), |p| p.x <= 1).unwrap();
-        assert!(seen.contains_key(&pos(1, 0, 0)));
-        assert!(!seen.contains_key(&pos(2, 0, 0)));
+        let first = reached_set(&mut o, pos(0, 0, 0));
+        assert_eq!(o.recomputes(), 1);
+        let again = reached_set(&mut o, pos(0, 0, 0));
+        assert_eq!(first, again);
+        assert_eq!(o.recomputes(), 1);
+        o.record(pos(3, 0, 0), Connectivity::OPEN);
+        o.record(pos(4, 0, 0), Connectivity::OPEN);
+        reached_set(&mut o, pos(0, 0, 0));
+        assert_eq!(o.recomputes(), 1);
+    }
+
+    #[test]
+    fn cache_is_invalidated_by_camera_section_graph_and_bounds_changes() {
+        let mut o = corridor();
+        reached_set(&mut o, pos(0, 0, 0));
+        reached_set(&mut o, pos(1, 0, 0));
+        assert_eq!(o.recomputes(), 2);
+
+        o.record(pos(3, 0, 0), Connectivity::CLOSED);
+        let blocked = reached_set(&mut o, pos(1, 0, 0));
+        assert_eq!(o.recomputes(), 3);
+        assert!(!blocked.contains(&pos(4, 0, 0)));
+
+        o.forget(pos(3, 0, 0));
+        let open = reached_set(&mut o, pos(1, 0, 0));
+        assert_eq!(o.recomputes(), 4);
+        assert!(open.contains(&pos(4, 0, 0)));
+
+        o.record(pos(7, 0, 0), Connectivity::OPEN);
+        reached_set(&mut o, pos(1, 0, 0));
+        assert_eq!(o.recomputes(), 5);
+
+        o.clear();
+        o.record(pos(0, 0, 0), Connectivity::OPEN);
+        let fresh = reached_set(&mut o, pos(0, 0, 0));
+        assert_eq!(o.recomputes(), 6);
+        assert!(fresh.contains(&pos(0, 0, 0)));
+        assert!(!fresh.contains(&pos(5, 0, 0)));
+    }
+
+    fn walled() -> Occlusion {
+        let mut o = corridor();
+        for z in -2..=1 {
+            o.record(pos(2, 0, z), Connectivity::CLOSED);
+        }
+        o
+    }
+
+    #[test]
+    fn cached_result_equals_a_fresh_flood() {
+        let mut cached = walled();
+        for from in [
+            pos(0, 0, 0),
+            pos(-3, 0, 1),
+            pos(0, 0, 0),
+            pos(5, 0, -2),
+            pos(0, 0, 0),
+        ] {
+            assert_eq!(
+                reached_set(&mut cached, from),
+                reached_set(&mut walled(), from)
+            );
+        }
     }
 
     #[test]
     fn camera_inside_solid_or_outside_the_world_falls_back() {
         let mut o = corridor();
         o.record(pos(0, 0, 0), Connectivity::CLOSED);
-        assert!(o.flood(eye_in(pos(0, 0, 0)), |_| true).is_none());
-        assert!(o.flood(eye_in(pos(1, 0, 0)), |_| true).is_some());
-        assert!(o.flood(Vec3::new(5000.0, 40.0, 0.0), |_| true).is_none());
-        assert!(o.flood(Vec3::new(0.0, 3000.0, 0.0), |_| true).is_none());
-        assert!(o.flood(Vec3::new(-7.0, 8.0, -20.0), |_| true).is_some());
+        assert!(o.flood(eye_in(pos(0, 0, 0))).is_none());
+        assert!(o.flood(eye_in(pos(1, 0, 0))).is_some());
+        assert!(o.flood(Vec3::new(5000.0, 40.0, 0.0)).is_none());
+        assert!(o.flood(Vec3::new(0.0, 3000.0, 0.0)).is_none());
+        assert!(o.flood(Vec3::new(-7.0, 8.0, -20.0)).is_some());
         let mut empty = Occlusion::default();
-        assert!(empty.flood(Vec3::ZERO, |_| true).is_none());
+        assert!(empty.flood(Vec3::ZERO).is_none());
     }
 
     #[test]
@@ -381,8 +527,8 @@ mod tests {
         for z in -2..=2 {
             o.record(pos(2, 0, z), Connectivity::CLOSED);
         }
-        let seen = o.flood(eye_in(pos(5, 0, 0)), |_| true).unwrap();
-        assert!(seen.contains_key(&pos(3, 0, 0)));
-        assert!(!seen.contains_key(&pos(1, 0, 0)));
+        let seen = o.flood(eye_in(pos(5, 0, 0))).unwrap();
+        assert!(seen.contains(pos(3, 0, 0)));
+        assert!(!seen.contains(pos(1, 0, 0)));
     }
 }

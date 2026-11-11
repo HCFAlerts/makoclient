@@ -490,10 +490,7 @@ impl WorldRenderer {
         let frustum = Frustum::from_view_proj(view_proj);
         self.visible.clear();
         let reached = if self.occlusion_enabled {
-            self.occlusion.flood(eye, |p| {
-                let min = Vec3::new((p.x * 16) as f32, (p.y * 16) as f32, (p.z * 16) as f32);
-                frustum.intersects_aabb(min, min + Vec3::splat(SECTION_EXTENT))
-            })
+            self.occlusion.flood(eye)
         } else {
             None
         };
@@ -508,7 +505,7 @@ impl WorldRenderer {
             if !frustum.intersects_aabb(s.min, s.min + Vec3::splat(SECTION_EXTENT)) {
                 continue;
             }
-            if reached.is_some_and(|r| !r.contains_key(&s.pos)) {
+            if reached.is_some_and(|r| !r.contains(s.pos)) {
                 occluded += 1;
                 continue;
             }
@@ -650,10 +647,7 @@ mod tests {
     }
 
     fn reaches(r: &mut WorldRenderer, from: i32, target: i32) -> bool {
-        r.occlusion
-            .flood(eye(from), |_| true)
-            .unwrap()
-            .contains_key(&pos(target))
+        r.occlusion.flood(eye(from)).unwrap().contains(pos(target))
     }
 
     #[test]
