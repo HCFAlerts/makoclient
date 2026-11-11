@@ -155,7 +155,7 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Fullscreen, window resize, GUI scale | 🟡 | | |
 | Mouse: raw input, sensitivity like vanilla | 🟡 | oracle | |
 | FPS limit, vsync | 🟡 | | |
-| Screenshots | ⬜ | | |
+| Screenshots (offscreen `--screenshot` of the demo scene works; F2 in game not yet) | 🟡 | | |
 | Crash handler and log file | ⬜ | | |
 | Release build profile benchmarked against vanilla and Lunar | 🟡 | bench (vanilla 1.8.9 done, Lunar not yet) | |
 

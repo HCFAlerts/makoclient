@@ -26,7 +26,7 @@ use winit::window::{CursorGrabMode, Window, WindowId};
 
 use crate::animation::Animator;
 use crate::chat::{self, Translations};
-use crate::demo::{SPAWN, demo_world};
+use crate::demo::{SPAWN, demo_world, section_positions};
 use crate::font::BitmapFont;
 use crate::hud::{Hud, HudInfo, MenuAction, Screen, gui_scale};
 use crate::input::Input;
@@ -124,7 +124,7 @@ fn load_translations() -> Translations {
     }
 }
 
-fn load_gui_atlas() -> Option<Vec<u8>> {
+pub fn load_gui_atlas() -> Option<Vec<u8>> {
     let load =
         || -> Result<Vec<u8>> { Ok(MinecraftDir::locate()?.version("1.8.9")?.gui_atlas()?.rgba) };
     match load() {
@@ -147,7 +147,7 @@ fn load_skins(renderer: &Renderer) -> bool {
     }
 }
 
-fn load_atlas(checker: bool) -> BlockAtlas {
+pub fn load_atlas(checker: bool) -> BlockAtlas {
     if checker {
         return checker_atlas();
     }
@@ -326,23 +326,7 @@ impl App {
         self.sim.spawn(SPAWN.0, SPAWN.1, SPAWN.2, SPAWN.3, SPAWN.4);
         self.sim.sync_camera(&mut self.camera);
         if let Some(gfx) = &mut self.gfx {
-            let positions: Vec<SectionPos> = self
-                .world
-                .columns()
-                .flat_map(|(pos, column)| {
-                    column
-                        .sections
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, section)| section.is_some())
-                        .map(|(y, _)| SectionPos {
-                            x: pos.x,
-                            y: y as i32,
-                            z: pos.z,
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .collect();
+            let positions = section_positions(&self.world);
             for (pos, mesh) in mesh_sections(&self.world, &positions) {
                 gfx.renderer.world_mut().update_section(pos, mesh);
             }

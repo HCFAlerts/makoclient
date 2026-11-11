@@ -30,6 +30,8 @@ pub enum Error {
     Zip(#[from] zip::result::ZipError),
     #[error("png: {0}")]
     Png(#[from] png::DecodingError),
+    #[error("png encoding: {0}")]
+    PngEncode(#[from] png::EncodingError),
     #[error("unsupported image: {0}")]
     UnsupportedImage(String),
 }
@@ -256,6 +258,17 @@ fn texture_stem<'a>(name: &'a str, dir: &str) -> Option<&'a str> {
     (!stem.is_empty() && !stem.contains('/')).then_some(stem)
 }
 
+pub fn encode_png(image: &Image) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, image.width, image.height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(&image.rgba)?;
+    writer.finish()?;
+    Ok(out)
+}
+
 pub fn decode_png(bytes: &[u8]) -> Result<Image> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
@@ -389,6 +402,16 @@ mod tests {
         let img = decode_png(&png).unwrap();
         assert_eq!((img.width, img.height), (2, 1));
         assert_eq!(img.rgba, data);
+    }
+
+    #[test]
+    fn encoded_png_decodes_to_the_same_pixels() {
+        let image = Image {
+            width: 3,
+            height: 2,
+            rgba: (0..24).collect(),
+        };
+        assert_eq!(decode_png(&encode_png(&image).unwrap()).unwrap(), image);
     }
 
     #[test]
