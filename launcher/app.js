@@ -24,6 +24,19 @@ const defaults = {
 
 decorate();
 
+function fitScene() {
+  const ratio = window.devicePixelRatio || 1;
+  const cover = Math.max(innerWidth / 480, innerHeight / 270) * ratio;
+  const pixel = Math.ceil(cover - 0.001) / ratio;
+  document.documentElement.style.setProperty(
+    "--art-size",
+    `${480 * pixel}px ${270 * pixel}px`,
+  );
+}
+
+fitScene();
+window.addEventListener("resize", fitScene);
+
 function notify(message) {
   $("#toast-text").textContent = message;
   $("#toast").hidden = false;
@@ -90,11 +103,14 @@ function updateSession() {
     `status-dot ${session.failed ? "error" : session.running ? "running" : ""}`;
   let message = "";
   if (preview) message = "Browser preview";
-  else if (session.running) message = "Client running";
+  else if (session.running) message = "Game running";
   else if (session.failed)
-    message = `Client exited${session.exit_code !== null ? ` with code ${session.exit_code}` : " unexpectedly"}.`;
-  else if (!state.client_available) message = "Client executable not found";
-  else if (session.exit_code === 0) message = "Client exited.";
+    message =
+      session.exit_code !== null
+        ? `Game exited with code ${session.exit_code}`
+        : "Game stopped unexpectedly";
+  else if (!state.client_available) message = "Game executable not found";
+  else if (session.exit_code === 0) message = "Game closed";
   $("#launch-status").hidden = !message && !logAvailable;
   renderUpdate();
   $("#session-status").textContent = message;
@@ -222,11 +238,15 @@ function renderPreferences() {
     destination.value = selected;
   const list = $("#server-list");
   list.replaceChildren();
-  $("#empty-servers").hidden = preferences.servers.length > 0;
+  const count = preferences.servers.length;
+  $("#empty-servers").hidden = count > 0;
+  list.hidden = count === 0;
+  $("#server-count").textContent =
+    `${count} of 32 ${count === 1 ? "server" : "servers"} saved`;
   preferences.servers.forEach((server, index) => {
     const card = document.createElement("article");
     card.className = "server-card";
-    card.innerHTML = `<div class="server-avatar">${icon("server")}</div><div class="server-details"><h2></h2><p></p></div><button class="icon-button edit-server">${icon("edit")}</button><button class="icon-button remove-server">${icon("trash")}</button><button class="primary join-server">${icon("play")}<span>Join</span></button>`;
+    card.innerHTML = `<div class="server-avatar">${icon("server")}</div><div class="server-details"><h2></h2><p></p></div><button class="icon-button edit-server">${icon("edit")}</button><button class="icon-button remove-server">${icon("trash")}</button><button class="link accent join-server">${icon("play")}<span>Join</span></button>`;
     card
       .querySelector(".join-server")
       .setAttribute("aria-label", `Join ${server.name}`);
@@ -261,7 +281,7 @@ function renderPreferences() {
   preferences.servers.slice(0, 3).forEach((server, index) => {
     const shortcut = document.createElement("div");
     shortcut.className = "quick-server";
-    shortcut.innerHTML = `<span>${icon("server")}</span><div class="quick-info"><strong></strong><small></small></div><button class="secondary quick-join join-server">Join ${icon("arrow")}</button>`;
+    shortcut.innerHTML = `<span>${icon("server")}</span><div class="quick-info"><strong></strong><small></small></div><button class="link accent quick-join join-server">Join <span data-icon="arrow">${icon("arrow")}</span></button>`;
     shortcut.querySelector("strong").textContent = server.name;
     shortcut.querySelector("small").textContent = server.address;
     const join = shortcut.querySelector("button");
@@ -504,8 +524,7 @@ try {
         },
       }
     : await invoke("get_state");
-  if (preview) notice("Browser preview");
-  else if (state.warning) notice(state.warning, true);
+  if (state.warning) notice(state.warning, true);
   renderPreferences();
   fillSettings();
   renderUpdate();
