@@ -1,0 +1,15 @@
+{
+  "name": "mako-updates",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "../../.local/updates-site",
+    "not_found_handling": "none"
+  },
+  "workers_dev": false,
+  "routes": [
+    {
+      "pattern": "updates.makoclient.com",
+      "custom_domain": true
+    }
+  ]
+}

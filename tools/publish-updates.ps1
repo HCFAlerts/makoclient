@@ -2,7 +2,6 @@ param(
   [ValidateSet("stable", "experimental")]
   [string]$Channel = "stable",
   [string]$Version,
-  [string]$Project = "mako-updates",
   [string]$BaseUrl = "https://updates.makoclient.com"
 )
 $ErrorActionPreference = "Stop"
@@ -66,11 +65,7 @@ Copy-Item (Join-Path $release "latest.json") (Join-Path $site "$Channel\latest.j
   X-Content-Type-Options: nosniff
 "@ | Set-Content (Join-Path $site "_headers") -Encoding ascii
 
-$projects = & npx --yes wrangler@4 pages project list 2>$null | Out-String
-if ($projects -notmatch [regex]::Escape($Project)) {
-  Invoke-Wrangler @("pages", "project", "create", $Project, "--production-branch", "main")
-}
-Invoke-Wrangler @("pages", "deploy", $site, "--project-name", $Project, "--branch", "main", "--commit-dirty=true")
+Invoke-Wrangler @("deploy", "--config", (Join-Path $root "tools\updates-worker\wrangler.jsonc"))
 
 Write-Host ""
 Write-Host "Published $Version to the $Channel channel: $BaseUrl/$Channel/latest.json"
