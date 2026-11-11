@@ -125,6 +125,7 @@ const STEP: [[i32; 3]; 6] = [
     [-1, 0, 0],
 ];
 const START_ENTRY: u8 = 6;
+const REACH_RADIUS: i32 = 40;
 
 pub fn section_of(eye: Vec3) -> SectionPos {
     SectionPos {
@@ -170,6 +171,10 @@ impl Reach {
         Some((rel[1] as usize * self.dims[2] + rel[2] as usize) * self.dims[0] + rel[0] as usize)
     }
 
+    pub fn cells(&self) -> usize {
+        self.entries.len()
+    }
+
     pub fn contains(&self, p: SectionPos) -> bool {
         self.index(p).is_some_and(|i| self.entries[i] != 0)
     }
@@ -210,12 +215,9 @@ impl Occlusion {
 
     fn inside_bounds(&self, p: SectionPos) -> bool {
         self.bounds.is_some_and(|(lo, hi)| {
-            p.x >= lo[0] - 1
-                && p.x <= hi[0] + 1
-                && p.y >= lo[1] - 1
-                && p.y <= hi[1] + 1
-                && p.z >= lo[2] - 1
-                && p.z <= hi[2] + 1
+            let near =
+                |v: i32, l: i32, h: i32| v >= l.saturating_sub(1) && v <= h.saturating_add(1);
+            near(p.x, lo[0], hi[0]) && near(p.y, lo[1], hi[1]) && near(p.z, lo[2], hi[2])
         })
     }
 
@@ -233,13 +235,22 @@ impl Occlusion {
         }
         self.recomputes += 1;
         let (lo, hi) = self.bounds?;
+        let around = [start.x, start.y, start.z];
+        let mut origin = [0i32; 3];
+        let mut dims = [0usize; 3];
+        for a in 0..3 {
+            let low = lo[a]
+                .saturating_sub(1)
+                .max(around[a].saturating_sub(REACH_RADIUS));
+            let high = hi[a]
+                .saturating_add(1)
+                .min(around[a].saturating_add(REACH_RADIUS));
+            origin[a] = low;
+            dims[a] = (i64::from(high) - i64::from(low) + 1).max(0) as usize;
+        }
         let reach = &mut self.cache;
-        reach.origin = [lo[0] - 1, lo[1] - 1, lo[2] - 1];
-        reach.dims = [
-            (hi[0] - lo[0] + 3) as usize,
-            (hi[1] - lo[1] + 3) as usize,
-            (hi[2] - lo[2] + 3) as usize,
-        ];
+        reach.origin = origin;
+        reach.dims = dims;
         let cells = reach.dims[0] * reach.dims[1] * reach.dims[2];
         reach.entries.clear();
         reach.entries.resize(cells, 0);
@@ -506,6 +517,88 @@ mod tests {
                 reached_set(&mut walled(), from)
             );
         }
+    }
+
+    const MAX_CELLS: usize = (2 * REACH_RADIUS as usize + 1).pow(3);
+
+    #[test]
+    fn far_apart_sections_give_a_small_box_and_the_neighbours_are_reached() {
+        let mut o = Occlusion::default();
+        o.record(pos(0, 0, 0), Connectivity::OPEN);
+        o.record(pos(100_000, 0, 0), Connectivity::OPEN);
+        let reach = o.flood(eye_in(pos(0, 0, 0))).unwrap();
+        assert!(reach.cells() <= MAX_CELLS);
+        assert!(reach.contains(pos(1, 0, 0)));
+        assert!(reach.contains(pos(-1, 0, 1)));
+        assert!(!reach.contains(pos(REACH_RADIUS + 1, 0, 0)));
+    }
+
+    #[test]
+    fn a_far_camera_is_not_affected_by_an_old_area() {
+        let mut old = corridor();
+        for z in -2..=2 {
+            old.record(pos(2, 0, z), Connectivity::CLOSED);
+        }
+        let shift = 50_000;
+        for x in shift - 3..=shift + 3 {
+            for z in -2..=2 {
+                old.record(pos(x, 0, z), Connectivity::OPEN);
+            }
+        }
+        old.record(pos(shift + 2, 0, 0), Connectivity::CLOSED);
+        let mut fresh = Occlusion::default();
+        for x in shift - 3..=shift + 3 {
+            for z in -2..=2 {
+                fresh.record(pos(x, 0, z), Connectivity::OPEN);
+            }
+        }
+        fresh.record(pos(shift + 2, 0, 0), Connectivity::CLOSED);
+        let from = pos(shift, 0, 0);
+        let a = old.flood(eye_in(from)).unwrap();
+        assert!(a.cells() <= MAX_CELLS);
+        let mut seen_old = Vec::new();
+        for x in shift - 3..=shift + 3 {
+            for z in -2..=2 {
+                seen_old.push(a.contains(pos(x, 0, z)));
+            }
+        }
+        let b = fresh.flood(eye_in(from)).unwrap();
+        let mut seen_fresh = Vec::new();
+        for x in shift - 3..=shift + 3 {
+            for z in -2..=2 {
+                seen_fresh.push(b.contains(pos(x, 0, z)));
+            }
+        }
+        assert_eq!(seen_old, seen_fresh);
+        assert!(
+            !old.flood(eye_in(from))
+                .unwrap()
+                .contains(pos(shift + 3, 0, 0))
+        );
+    }
+
+    #[test]
+    fn extreme_coordinates_neither_overflow_nor_allocate_much() {
+        let mut o = Occlusion::default();
+        o.record(pos(i32::MAX, 0, i32::MAX), Connectivity::OPEN);
+        o.record(pos(i32::MIN, 0, i32::MIN), Connectivity::OPEN);
+        o.record(pos(i32::MAX - 1, 0, i32::MAX), Connectivity::OPEN);
+        let reach = o
+            .flood(Vec3::new(
+                i32::MAX as f32 * 16.0,
+                8.0,
+                i32::MAX as f32 * 16.0,
+            ))
+            .unwrap();
+        assert!(reach.cells() <= MAX_CELLS);
+        let reach = o
+            .flood(Vec3::new(
+                i32::MIN as f32 * 16.0,
+                8.0,
+                i32::MIN as f32 * 16.0,
+            ))
+            .unwrap();
+        assert!(reach.cells() <= MAX_CELLS);
     }
 
     #[test]
