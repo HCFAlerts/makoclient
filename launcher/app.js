@@ -241,8 +241,7 @@ function renderPreferences() {
   const count = preferences.servers.length;
   $("#empty-servers").hidden = count > 0;
   list.hidden = count === 0;
-  $("#server-count").textContent =
-    `${count} of 32 ${count === 1 ? "server" : "servers"} saved`;
+  $("#server-count").textContent = `${count} of 32 servers saved`;
   preferences.servers.forEach((server, index) => {
     const card = document.createElement("article");
     card.className = "server-card";
