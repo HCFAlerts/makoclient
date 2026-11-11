@@ -18,11 +18,11 @@ These three are the targets. No other versions are planned. **Release (early acc
 | --- | --- | --- | --- |
 | Windows 10/11 x64 | Day 1 | Founder (PC) | DX12 and Vulkan |
 | Linux x64 | **Day 1** | Founder (laptop) | Vulkan, OpenGL fallback. X11 and Wayland. |
-| Linux ARM64 | Before early access | Raspberry Pi 4/5 as the proof machine | Vulkan (v3dv on the Pi). CI and a `linux-aarch64` AppImage. Gameplay on a real Pi still has to be checked. |
-| Windows 11 ARM64 | Before early access | When we have an ARM Windows machine | DX12 and Vulkan. Same portable zip and NSIS installer, named `windows-arm64`. |
+| Linux ARM64 | Before early access | Raspberry Pi 4/5 as the proof machine | Vulkan (v3dv on the Pi). A `linux-aarch64` AppImage, built on an ARM64 machine. Gameplay on a real Pi still has to be checked. |
+| Windows 11 ARM64 | Before early access | When we have an ARM Windows machine | DX12 and Vulkan. Same portable zip and NSIS installer, named `windows-arm64`, built on that machine. |
 | macOS (Apple Silicon) | Later | Friend with a Mac | Metal. Needs an Apple Developer account (99 USD/year) for notarization. |
 
-- CI builds Windows x64, Linux x64 and Linux ARM64. macOS stays later; we do not need to own a Mac, only test on one. Windows ARM64 packages are produced when the release script runs on an ARM Windows machine.
+- ARM64 and x64 packages are built on a machine of that architecture with the release scripts. GitHub Actions is not used for this while it is unpaid. macOS stays later; we do not need to own a Mac, only test on one.
 - Linux packages: AppImage and `.deb` at launch. Flatpak later. ARM64 ships as AppImage first.
 - Windows installer: Tauri bundler (NSIS or MSI).
 

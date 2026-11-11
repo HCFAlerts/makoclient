@@ -23,7 +23,7 @@ AI writes code fast. These things wait on the world, not on code:
 | Phase | When (estimate) | Product | Marketing | Done when |
 | --- | --- | --- | --- | --- |
 | 0 | by 2026-11-23 | Repo and CI, domain, website with waitlist, Azure app + Mojang request | TikTok, Discord, first videos | Request sent, website live, first video out |
-| 1 | by 2026-12-13 | Window, wgpu renderer, 1.8.9 assets from the player's install. **Windows and Linux** (x64, plus ARM64 in CI and release packages). | Devlog "first world" | We see a 1.8.9 world on Windows and Linux x64 |
+| 1 | by 2026-12-13 | Window, wgpu renderer, 1.8.9 assets from the player's install. **Windows and Linux** (x64, plus ARM64 packages built on an ARM machine). | Devlog "first world" | We see a 1.8.9 world on Windows and Linux x64 |
 | 2 | by 2027-01-03 | 1.8.9 protocol, offline server, chunks and entities | Video "first connection" | We walk around a server |
 | 3 | by 2027-01-31 | 1.8.9 physics and combat, differential tests, Grim test server | Video "first PvP" | Differential tests pass, Grim does not flag us |
 | 4 | by 2027-02-14 | UI, HUD, PvP modules, benchmark | FPS and input-lag comparison | Playable PvP, measured advantage |
