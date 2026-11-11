@@ -12,11 +12,12 @@ use mako_world::{
 
 use crate::chunk::has_sky_light;
 use crate::codec::write_string;
+use crate::crypto::{self, CipherReader, CipherWriter};
 use crate::error::{Error, Result};
 use crate::frame::FrameCodec;
 use crate::packet::{
-    EncryptionRequest, Handshake, LoginDisconnect, LoginStart, LoginSuccess, NextState,
-    PROTOCOL_VERSION, Packet, SetCompression as LoginSetCompression, packet_id,
+    EncryptionRequest, EncryptionResponse, Handshake, LoginDisconnect, LoginStart, LoginSuccess,
+    NextState, PROTOCOL_VERSION, Packet, SetCompression as LoginSetCompression, packet_id,
 };
 use crate::play::players::metadata_flags;
 use crate::play::serverbound::{self, ClientSettings, PlayerPositionAndLook};
@@ -278,14 +279,64 @@ impl Drop for Connection {
     }
 }
 
+pub type SessionJoin<'a> = &'a dyn Fn(&str) -> std::result::Result<(), String>;
+
+type Reader = CipherReader<BufReader<TcpStream>>;
+type Writer = CipherWriter<TcpStream>;
+
 pub fn connect_offline(host: &str, port: u16, username: &str) -> Result<Connection> {
+    connect(host, port, username, None)
+}
+
+pub fn connect_online(
+    host: &str,
+    port: u16,
+    username: &str,
+    join: SessionJoin<'_>,
+) -> Result<Connection> {
+    connect(host, port, username, Some(join))
+}
+
+fn encrypt_login(
+    payload: &[u8],
+    join: Option<SessionJoin<'_>>,
+    reader: &mut Reader,
+    writer: &mut Writer,
+    codec: &FrameCodec,
+) -> Result<()> {
+    let Some(join) = join else {
+        return Err(Error::EncryptionRequired);
+    };
+    if reader.is_encrypted() {
+        return Err(Error::EncryptionRepeated);
+    }
+    let request = EncryptionRequest::decode(payload)?;
+    let secret = crypto::shared_secret()?;
+    let response = EncryptionResponse {
+        shared_secret: crypto::encrypt_for_server(&request.public_key, &secret)?,
+        verify_token: crypto::encrypt_for_server(&request.public_key, &request.verify_token)?,
+    };
+    let hash = crypto::server_hash(&request.server_id, &secret, &request.public_key);
+    join(&hash).map_err(Error::SessionJoin)?;
+    status::send(writer, codec, &response)?;
+    writer.enable(&secret);
+    reader.enable(&secret);
+    Ok(())
+}
+
+fn connect(
+    host: &str,
+    port: u16,
+    username: &str,
+    join: Option<SessionJoin<'_>>,
+) -> Result<Connection> {
     let stream = status::connect(host, port, CONNECT_TIMEOUT)?;
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(LOGIN_TIMEOUT))?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
 
-    let mut reader = BufReader::new(stream.try_clone()?);
-    let mut login_stream = stream.try_clone()?;
+    let mut reader = CipherReader::new(BufReader::new(stream.try_clone()?));
+    let mut login_stream = CipherWriter::new(stream.try_clone()?);
     let mut codec = FrameCodec::new();
 
     status::send(
@@ -315,7 +366,9 @@ pub fn connect_offline(host: &str, port: u16, username: &str) -> Result<Connecti
                     LoginDisconnect::decode(&payload)?.reason,
                 ));
             }
-            EncryptionRequest::ID => return Err(Error::EncryptionRequired),
+            EncryptionRequest::ID => {
+                encrypt_login(&payload, join, &mut reader, &mut login_stream, &codec)?;
+            }
             LoginSetCompression::ID => {
                 codec.set_compression(LoginSetCompression::decode(&payload)?.threshold);
             }
@@ -376,7 +429,7 @@ pub fn connect_offline(host: &str, port: u16, username: &str) -> Result<Connecti
     })
 }
 
-fn write_loop(mut stream: TcpStream, mut codec: FrameCodec, rx: Receiver<Outgoing>) {
+fn write_loop(mut stream: Writer, mut codec: FrameCodec, rx: Receiver<Outgoing>) {
     let mut buf = Vec::new();
     while let Ok(message) = rx.recv() {
         match message {
@@ -393,11 +446,11 @@ fn write_loop(mut stream: TcpStream, mut codec: FrameCodec, rx: Receiver<Outgoin
             Outgoing::Shutdown => break,
         }
     }
-    let _ = stream.shutdown(Shutdown::Both);
+    let _ = stream.get_ref().shutdown(Shutdown::Both);
 }
 
 struct ReadLoop {
-    reader: BufReader<TcpStream>,
+    reader: Reader,
     codec: FrameCodec,
     out: Sender<Outgoing>,
     events: Sender<ServerEvent>,
@@ -720,8 +773,8 @@ mod tests {
     const WAIT: Duration = Duration::from_secs(5);
 
     struct ServerSide {
-        stream: TcpStream,
-        reader: BufReader<TcpStream>,
+        stream: CipherWriter<TcpStream>,
+        reader: CipherReader<BufReader<TcpStream>>,
         codec: FrameCodec,
     }
 
@@ -729,9 +782,9 @@ mod tests {
         fn accept(listener: &TcpListener) -> Self {
             let (stream, _) = listener.accept().unwrap();
             stream.set_read_timeout(Some(WAIT)).unwrap();
-            let reader = BufReader::new(stream.try_clone().unwrap());
+            let reader = CipherReader::new(BufReader::new(stream.try_clone().unwrap()));
             Self {
-                stream,
+                stream: CipherWriter::new(stream),
                 reader,
                 codec: FrameCodec::new(),
             }
@@ -748,7 +801,7 @@ mod tests {
         }
 
         fn finish(&mut self) {
-            let _ = self.stream.shutdown(Shutdown::Write);
+            let _ = self.stream.get_ref().shutdown(Shutdown::Write);
             let mut sink = Vec::new();
             let _ = std::io::Read::read_to_end(&mut self.reader, &mut sink);
         }
@@ -763,6 +816,10 @@ mod tests {
 
         fn login_with_compression(&mut self) {
             self.login();
+            self.login_compressed_success();
+        }
+
+        fn login_compressed_success(&mut self) {
             self.send(&LoginSetCompression { threshold: 256 });
             self.codec.set_compression(256);
             self.send(&LoginSuccess {
@@ -1324,6 +1381,161 @@ mod tests {
         let err = connect_offline("127.0.0.1", port, "Tester").err().unwrap();
         assert!(matches!(err, Error::EncryptionRequired));
         server.join().unwrap();
+    }
+
+    fn server_key() -> (rsa::PrivateKey, Vec<u8>) {
+        use rsa::pkcs8::EncodePublicKey;
+        let private = rsa::PrivateKey::new(&mut getrandom::SysRng, 1024).unwrap();
+        let der = private.to_public_key().to_public_key_der().unwrap();
+        (private, der.as_bytes().to_vec())
+    }
+
+    #[test]
+    fn online_login_joins_the_session_and_encrypts_both_directions() {
+        let (listener, port) = listener();
+        let (private, public_key) = server_key();
+        let server = std::thread::spawn({
+            let public_key = public_key.clone();
+            move || {
+                let mut s = ServerSide::accept(&listener);
+                s.login();
+                s.send(&EncryptionRequest {
+                    server_id: String::new(),
+                    public_key: public_key.clone(),
+                    verify_token: vec![4, 5, 6, 7],
+                });
+                let response = EncryptionResponse::decode(&s.read()).unwrap();
+                let secret: [u8; 16] = private
+                    .pkcs1v15_decrypt(&response.shared_secret)
+                    .unwrap()
+                    .try_into()
+                    .unwrap();
+                assert_eq!(
+                    private.pkcs1v15_decrypt(&response.verify_token).unwrap(),
+                    [4, 5, 6, 7]
+                );
+                s.stream.enable(&secret);
+                s.reader.enable(&secret);
+                s.login_compressed_success();
+                s.send(&cb::JoinGame {
+                    entity_id: 9,
+                    gamemode: 0,
+                    dimension: 0,
+                    difficulty: 0,
+                    max_players: 10,
+                    level_type: "default".into(),
+                    reduced_debug_info: false,
+                });
+                s.send(&cb::KeepAlive { id: 77 });
+                let brand = s.read();
+                let _settings = s.read();
+                let keep_alive = serverbound::KeepAlive::decode(&s.read()).unwrap();
+                s.send(&cb::Disconnect { reason: "x".into() });
+                s.finish();
+                (
+                    crypto::server_hash("", &secret, &public_key),
+                    brand,
+                    keep_alive.id,
+                )
+            }
+        });
+
+        let joined = Mutex::new(Vec::new());
+        let join = |hash: &str| {
+            joined.lock().unwrap().push(hash.to_string());
+            Ok(())
+        };
+        let conn = connect_online("127.0.0.1", port, "Tester", &join).unwrap();
+        assert_eq!(conn.uuid(), "11111111-2222-3333-4444-555555555555");
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::Joined { entity_id: 9, .. }
+        ));
+        assert!(matches!(expect_event(&conn), ServerEvent::Disconnected(_)));
+        let (expected_hash, brand, keep_alive) = server.join().unwrap();
+        assert_eq!(*joined.lock().unwrap(), [expected_hash]);
+        assert_eq!(
+            serverbound::PluginMessage::decode(&brand).unwrap().channel,
+            "MC|Brand"
+        );
+        assert_eq!(keep_alive, 77);
+    }
+
+    #[test]
+    fn failed_session_join_stops_the_login() {
+        let (listener, port) = listener();
+        let (_, public_key) = server_key();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login();
+            s.send(&EncryptionRequest {
+                server_id: "abc".into(),
+                public_key,
+                verify_token: vec![1],
+            });
+            let mut rest = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut s.reader, &mut rest);
+            rest
+        });
+        let join = |_: &str| Err("Invalid token".to_string());
+        let err = connect_online("127.0.0.1", port, "Tester", &join)
+            .err()
+            .unwrap();
+        assert!(matches!(err, Error::SessionJoin(ref m) if m == "Invalid token"));
+        assert!(server.join().unwrap().is_empty());
+    }
+
+    #[test]
+    fn bad_key_or_repeated_request_is_rejected_before_joining() {
+        for repeated in [false, true] {
+            let (listener, port) = listener();
+            let (private, public_key) = server_key();
+            let server = std::thread::spawn(move || {
+                let mut s = ServerSide::accept(&listener);
+                s.login();
+                let key = if repeated {
+                    public_key.clone()
+                } else {
+                    vec![0x30, 0x03, 1, 2, 3]
+                };
+                s.send(&EncryptionRequest {
+                    server_id: String::new(),
+                    public_key: key,
+                    verify_token: vec![1],
+                });
+                if repeated {
+                    let response = EncryptionResponse::decode(&s.read()).unwrap();
+                    let secret: [u8; 16] = private
+                        .pkcs1v15_decrypt(&response.shared_secret)
+                        .unwrap()
+                        .try_into()
+                        .unwrap();
+                    s.stream.enable(&secret);
+                    s.send(&EncryptionRequest {
+                        server_id: String::new(),
+                        public_key,
+                        verify_token: vec![1],
+                    });
+                }
+                s.finish();
+            });
+            let calls = Mutex::new(0);
+            let join = |_: &str| {
+                *calls.lock().unwrap() += 1;
+                Ok(())
+            };
+            let err = connect_online("127.0.0.1", port, "Tester", &join)
+                .err()
+                .unwrap();
+            if repeated {
+                assert!(matches!(err, Error::EncryptionRepeated));
+                assert_eq!(*calls.lock().unwrap(), 1);
+            } else {
+                assert!(matches!(err, Error::InvalidPublicKey));
+                assert_eq!(*calls.lock().unwrap(), 0);
+            }
+            server.join().unwrap();
+        }
     }
 
     #[test]

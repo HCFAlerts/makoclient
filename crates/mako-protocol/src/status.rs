@@ -98,8 +98,8 @@ pub fn strip_formatting(text: &str) -> String {
     out
 }
 
-pub(crate) fn send<P: Packet>(
-    stream: &mut TcpStream,
+pub(crate) fn send<P: Packet, W: Write>(
+    stream: &mut W,
     codec: &FrameCodec,
     packet: &P,
 ) -> Result<()> {

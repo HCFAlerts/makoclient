@@ -60,8 +60,18 @@ pub enum Error {
     InvalidNbt(&'static str),
     #[error("login rejected: {0}")]
     LoginDisconnected(String),
-    #[error("server requires online mode (encryption)")]
+    #[error("this server needs a Microsoft account; sign in from the launcher")]
     EncryptionRequired,
+    #[error("server sent an invalid public key")]
+    InvalidPublicKey,
+    #[error("could not encrypt the login reply")]
+    Encryption,
+    #[error("the system random number generator failed")]
+    Random,
+    #[error("server asked for encryption twice")]
+    EncryptionRepeated,
+    #[error("could not verify the session: {0}")]
+    SessionJoin(String),
     #[error("too many login packets")]
     LoginTooLong,
     #[error("connection closed")]

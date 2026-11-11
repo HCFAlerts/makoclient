@@ -243,6 +243,28 @@ impl Packet for EncryptionRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncryptionResponse {
+    pub shared_secret: Vec<u8>,
+    pub verify_token: Vec<u8>,
+}
+
+impl Packet for EncryptionResponse {
+    const ID: i32 = 0x01;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_byte_array(out, &self.shared_secret, MAX_KEY_BYTES)?;
+        write_byte_array(out, &self.verify_token, MAX_KEY_BYTES)
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            shared_secret: read_byte_array(r, MAX_KEY_BYTES)?,
+            verify_token: read_byte_array(r, MAX_KEY_BYTES)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoginSuccess {
     pub uuid: String,
     pub name: String,
@@ -383,6 +405,68 @@ mod tests {
         };
         let bytes = p.encode().unwrap();
         assert_eq!(EncryptionRequest::decode(&bytes).unwrap(), p);
+        round_trip(EncryptionResponse {
+            shared_secret: vec![1; 128],
+            verify_token: vec![2; 128],
+        });
+    }
+
+    #[test]
+    fn malformed_or_oversized_encryption_requests_are_rejected() {
+        let mut oversized_key = Vec::new();
+        write_var_int(&mut oversized_key, EncryptionRequest::ID);
+        write_string(&mut oversized_key, "", 20).unwrap();
+        write_var_int(&mut oversized_key, (MAX_KEY_BYTES + 1) as i32);
+        oversized_key.extend(std::iter::repeat_n(0, MAX_KEY_BYTES + 1));
+        write_var_int(&mut oversized_key, 4);
+        oversized_key.extend([1, 2, 3, 4]);
+        assert!(matches!(
+            EncryptionRequest::decode(&oversized_key),
+            Err(Error::ArrayTooLong { .. })
+        ));
+
+        let mut huge_length = Vec::new();
+        write_var_int(&mut huge_length, EncryptionRequest::ID);
+        write_string(&mut huge_length, "", 20).unwrap();
+        write_var_int(&mut huge_length, i32::MAX);
+        assert!(matches!(
+            EncryptionRequest::decode(&huge_length),
+            Err(Error::ArrayTooLong { .. })
+        ));
+
+        let mut negative = Vec::new();
+        write_var_int(&mut negative, EncryptionRequest::ID);
+        write_string(&mut negative, "", 20).unwrap();
+        write_var_int(&mut negative, -1);
+        assert!(matches!(
+            EncryptionRequest::decode(&negative),
+            Err(Error::NegativeLength(-1))
+        ));
+
+        let mut long_id = Vec::new();
+        write_var_int(&mut long_id, EncryptionRequest::ID);
+        write_string(&mut long_id, &"x".repeat(21), 21).unwrap();
+        assert!(matches!(
+            EncryptionRequest::decode(&long_id),
+            Err(Error::StringTooLong { .. })
+        ));
+
+        let valid = EncryptionRequest {
+            server_id: "abc".into(),
+            public_key: vec![9; 162],
+            verify_token: vec![1, 2, 3, 4],
+        }
+        .encode()
+        .unwrap();
+        for cut in [1, 5, 100, valid.len() - 1] {
+            assert!(EncryptionRequest::decode(&valid[..cut]).is_err(), "{cut}");
+        }
+        let mut trailing = valid.clone();
+        trailing.push(0);
+        assert!(matches!(
+            EncryptionRequest::decode(&trailing),
+            Err(Error::TrailingBytes(1))
+        ));
     }
 
     #[test]
