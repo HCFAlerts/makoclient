@@ -22,6 +22,15 @@ function Invoke-Wrangler {
   if ($LASTEXITCODE -ne 0) { throw "wrangler $($Arguments -join ' ') failed with exit code $LASTEXITCODE" }
 }
 
+function Test-Older {
+  param([string]$Candidate, [string]$Than)
+  $candidateBase, $candidatePre = $Candidate.Split("-", 2)
+  $thanBase, $thanPre = $Than.Split("-", 2)
+  $order = ([version]$candidateBase).CompareTo([version]$thanBase)
+  if ($order -ne 0) { return $order -lt 0 }
+  return [bool]$candidatePre -and -not $thanPre
+}
+
 & npx --yes wrangler@4 whoami *> $null
 if ($LASTEXITCODE -ne 0) { throw "Not logged in to Cloudflare. Run: npx wrangler login" }
 
@@ -29,6 +38,7 @@ $site = Join-Path $root ".local\updates-site"
 if (Test-Path $site) { Remove-Item $site -Recurse -Force }
 New-Item -ItemType Directory -Force $site | Out-Null
 
+$liveVersions = @{}
 foreach ($other in @("stable", "experimental") | Where-Object { $_ -ne $Channel }) {
   try {
     $live = Invoke-RestMethod "$BaseUrl/$other/latest.json" -TimeoutSec 20
@@ -36,12 +46,13 @@ foreach ($other in @("stable", "experimental") | Where-Object { $_ -ne $Channel 
     Write-Host "No live $other channel yet."
     continue
   }
+  $liveVersions[$other] = $live.version
   $dir = Join-Path $site $other
   New-Item -ItemType Directory -Force $dir | Out-Null
   $live | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $dir "latest.json") -Encoding utf8
   foreach ($platform in $live.platforms.PSObject.Properties) {
     $url = $platform.Value.url
-    if (-not $url.StartsWith("$BaseUrl/$other/")) { throw "Unexpected artifact URL in the live $other channel: $url" }
+    if (-not $url.StartsWith("$BaseUrl/")) { throw "Unexpected artifact URL in the live $other channel: $url" }
     $file = Join-Path $site ($url.Substring($BaseUrl.Length + 1).Replace("/", "\"))
     if (-not (Test-Path $file)) {
       New-Item -ItemType Directory -Force (Split-Path $file) | Out-Null
@@ -57,6 +68,15 @@ Get-ChildItem $release -File | Where-Object { $_.Name -ne "latest.json" } | ForE
   Copy-Item $_.FullName $target
 }
 Copy-Item (Join-Path $release "latest.json") (Join-Path $site "$Channel\latest.json")
+
+if ($Channel -eq "stable") {
+  $experimental = $liveVersions["experimental"]
+  if (-not $experimental -or (Test-Older $experimental $Version)) {
+    New-Item -ItemType Directory -Force (Join-Path $site "experimental") | Out-Null
+    Copy-Item (Join-Path $release "latest.json") (Join-Path $site "experimental\latest.json") -Force
+    Write-Host "The experimental channel also gets $Version."
+  }
+}
 
 @"
 /*/latest.json

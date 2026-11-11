@@ -9,6 +9,8 @@ use thiserror::Error;
 use url::Url;
 
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+pub const RETRY_INTERVAL: Duration = Duration::from_secs(2 * 60);
+pub const STARTUP_INSTALL_WINDOW: Duration = Duration::from_secs(10 * 60);
 pub const SCHEDULER_TICK: Duration = Duration::from_secs(30);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const CHANNEL_TOKEN: &str = "{channel}";
@@ -79,6 +81,17 @@ impl Settings {
         Url::parse(&self.endpoint.replace(CHANNEL_TOKEN, channel.as_str()))
             .map_err(|_| SettingsError::InvalidEndpoint)
     }
+
+    pub fn endpoints_for(&self, channel: Channel) -> Result<Vec<Url>, SettingsError> {
+        let mut endpoints = vec![self.endpoint_for(channel)?];
+        if channel == Channel::Experimental {
+            let stable = self.endpoint_for(Channel::Stable)?;
+            if !endpoints.contains(&stable) {
+                endpoints.push(stable);
+            }
+        }
+        Ok(endpoints)
+    }
 }
 
 pub fn can_self_update(bundle: Option<BundleType>, appimage_env: bool) -> bool {
@@ -89,8 +102,17 @@ pub fn can_self_update(bundle: Option<BundleType>, appimage_env: bool) -> bool {
     }
 }
 
-pub fn auto_check_due(auto_update: bool, since_last_check: Option<Duration>) -> bool {
-    auto_update && since_last_check.is_none_or(|elapsed| elapsed >= CHECK_INTERVAL)
+pub fn auto_check_due(
+    auto_update: bool,
+    since_last_check: Option<Duration>,
+    last_failed: bool,
+) -> bool {
+    let interval = if last_failed {
+        RETRY_INTERVAL
+    } else {
+        CHECK_INTERVAL
+    };
+    auto_update && since_last_check.is_none_or(|elapsed| elapsed >= interval)
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -213,6 +235,10 @@ impl Updates {
         self.can_install && matches!(self.view().phase, Phase::Ready { .. })
     }
 
+    pub fn failed(&self) -> bool {
+        matches!(self.view().phase, Phase::Failed { .. })
+    }
+
     fn progress(&self, version: &str, chunk: usize, total: Option<u64>) {
         self.with_inner(|inner| {
             let already = match &inner.phase {
@@ -308,13 +334,13 @@ async fn check_and_download<R: Runtime>(
         .settings
         .as_ref()
         .ok_or_else(|| "Updates are not available in this build.".to_string())?;
-    let endpoint = settings
-        .endpoint_for(channel)
+    let endpoints = settings
+        .endpoints_for(channel)
         .map_err(|error| error.to_string())?;
     let updater = app
         .updater_builder()
         .pubkey(settings.pubkey.clone())
-        .endpoints(vec![endpoint])
+        .endpoints(endpoints)
         .and_then(|builder| builder.timeout(REQUEST_TIMEOUT).build())
         .map_err(|error| friendly(&error))?;
     let Some(update) = updater.check().await.map_err(|error| friendly(&error))? else {
@@ -409,14 +435,50 @@ mod tests {
 
     #[test]
     fn checks_run_on_start_then_every_six_hours_and_only_when_enabled() {
-        assert!(auto_check_due(true, None));
-        assert!(!auto_check_due(false, None));
+        assert!(auto_check_due(true, None, false));
+        assert!(!auto_check_due(false, None, false));
         assert!(!auto_check_due(
             true,
-            Some(CHECK_INTERVAL - Duration::from_secs(1))
+            Some(CHECK_INTERVAL - Duration::from_secs(1)),
+            false
         ));
-        assert!(auto_check_due(true, Some(CHECK_INTERVAL)));
-        assert!(!auto_check_due(false, Some(CHECK_INTERVAL * 2)));
+        assert!(auto_check_due(true, Some(CHECK_INTERVAL), false));
+        assert!(!auto_check_due(false, Some(CHECK_INTERVAL * 2), false));
+    }
+
+    #[test]
+    fn failed_checks_retry_after_two_minutes() {
+        assert!(!auto_check_due(
+            true,
+            Some(RETRY_INTERVAL - Duration::from_secs(1)),
+            true
+        ));
+        assert!(auto_check_due(true, Some(RETRY_INTERVAL), true));
+        assert!(!auto_check_due(false, Some(RETRY_INTERVAL), true));
+        assert!(!auto_check_due(true, Some(RETRY_INTERVAL), false));
+    }
+
+    #[test]
+    fn experimental_falls_back_to_stable() -> Result<(), SettingsError> {
+        let template = "https://updates.example.test/{channel}/latest.json";
+        let settings = Settings::parse(Some(template), Some("key"), false)?
+            .ok_or(SettingsError::InvalidEndpoint)?;
+        let paths = |channel| -> Result<Vec<String>, SettingsError> {
+            Ok(settings
+                .endpoints_for(channel)?
+                .iter()
+                .map(|url| url.path().to_string())
+                .collect())
+        };
+        assert_eq!(paths(Channel::Stable)?, ["/stable/latest.json"]);
+        assert_eq!(
+            paths(Channel::Experimental)?,
+            ["/experimental/latest.json", "/stable/latest.json"]
+        );
+        let plain = Settings::parse(Some(ENDPOINT), Some("key"), false)?
+            .ok_or(SettingsError::InvalidEndpoint)?;
+        assert_eq!(plain.endpoints_for(Channel::Experimental)?.len(), 1);
+        Ok(())
     }
 
     fn enabled() -> Updates {

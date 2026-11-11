@@ -162,7 +162,9 @@ fn update_settings(app: &tauri::App) -> Option<update::Settings> {
 
 fn spawn_update_scheduler(app: tauri::AppHandle, updates: Arc<Updates>) {
     tauri::async_runtime::spawn(async move {
+        let started = Instant::now();
         let mut last_check: Option<Instant> = None;
+        let mut last_failed = false;
         let mut last_channel = None;
         let mut startup = true;
         loop {
@@ -179,11 +181,16 @@ fn spawn_update_scheduler(app: tauri::AppHandle, updates: Arc<Updates>) {
             if last_channel.is_some_and(|previous| previous != channel) {
                 updates.reset();
                 last_check = None;
+                last_failed = false;
             }
             last_channel = Some(channel);
-            if update::auto_check_due(auto, last_check.map(|at| at.elapsed())) {
+            if update::auto_check_due(auto, last_check.map(|at| at.elapsed()), last_failed) {
                 last_check = Some(Instant::now());
                 update::run_check(&app, &updates, channel).await;
+                last_failed = updates.failed();
+                if startup && started.elapsed() > update::STARTUP_INSTALL_WINDOW {
+                    startup = false;
+                }
                 if startup && updates.is_ready() {
                     let state = app.state::<Mutex<Launcher>>();
                     if let Ok(mut launcher) = state.lock()
@@ -192,7 +199,9 @@ fn spawn_update_scheduler(app: tauri::AppHandle, updates: Arc<Updates>) {
                         eprintln!("Automatic update postponed: {error:#}");
                     }
                 }
-                startup = false;
+                if !last_failed {
+                    startup = false;
+                }
             }
             tokio::time::sleep(update::SCHEDULER_TICK).await;
         }
