@@ -356,9 +356,11 @@ impl Scoreboard {
 
     pub fn sidebar_scores<'a>(&'a self, objective: &str, out: &mut Vec<(&'a str, i32)>) {
         self.sorted_scores(objective, out);
+        let total = out.len();
         out.retain(|(owner, _)| !owner.starts_with('#'));
         if out.len() > SIDEBAR_LINES {
-            out.drain(..out.len() - SIDEBAR_LINES);
+            let skip = (total - SIDEBAR_LINES).min(out.len());
+            out.drain(..skip);
         }
     }
 }
@@ -410,7 +412,7 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_keeps_the_fifteen_highest_and_hides_hash_names() {
+    fn sidebar_skips_by_the_unfiltered_count_so_hash_names_cost_a_line() {
         let mut board = Scoreboard::default();
         objective(&mut board, "side");
         for i in 0..40 {
@@ -418,9 +420,9 @@ mod tests {
         }
         board.set_score("#hidden", "side", 1000);
         let kept = lines(&board, "side");
-        assert_eq!(kept.len(), SIDEBAR_LINES);
-        assert_eq!(kept[0].1, 25);
-        assert_eq!(kept[14].1, 39);
+        assert_eq!(kept.len(), SIDEBAR_LINES - 1);
+        assert_eq!(kept[0].1, 26);
+        assert_eq!(kept[13].1, 39);
         assert!(kept.iter().all(|l| l.0 != "#hidden"));
     }
 

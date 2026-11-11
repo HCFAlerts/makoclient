@@ -13,6 +13,7 @@ public abstract class MinecraftClientMixin {
 	@Inject(method = "runGameLoop", at = @At("HEAD"))
 	private void makoBenchFrame(CallbackInfo ci) {
 		Bench.beforeFrame((MinecraftClient) (Object) this);
+		eu.makoclient.oracle.Shot.beforeFrame((MinecraftClient) (Object) this);
 	}
 
 	@Inject(method = "tick", at = @At("HEAD"))

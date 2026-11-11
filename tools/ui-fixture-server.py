@@ -22,7 +22,19 @@ import time
 PROTOCOL = 47
 HOST = "127.0.0.1"
 PLAIN = "--plain" in sys.argv
-ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
+MEASURE = "--measure" in sys.argv
+
+
+def option(name, default):
+    for i, arg in enumerate(sys.argv):
+        if arg == name and i + 1 < len(sys.argv):
+            return float(sys.argv[i + 1])
+    return default
+
+
+TITLE_AT = option("--title-at", 99999.0)
+BAR_AT = option("--bar-at", 99999.0)
+ARGS = [a for a in sys.argv[1:] if not a.startswith("--") and a.replace(".", "").isdigit()]
 PORT = int(ARGS[0]) if ARGS else 25577
 
 
@@ -218,7 +230,45 @@ def serve(sock):
     send_scene(sock, stop)
 
 
+def send_measure(sock, stop):
+    names = ["alpha", "Bravo", "charlie", "Delta", "echo", "Foxtrot", "golf", "Hotel", "india",
+             "Juliet", "kilo", "Lima", "mike", "November", "oscar", "Papa", "quebec", "Romeo",
+             "sierra", "Tango", "neg", "#hidden"]
+    values = [5, 5, 5, 5, 3, 3, 9, 9, 1, 1, 1, 7, 7, 2, 2, 2, 8, 4, 6, 0, -5, 100]
+    sock.sendall(objective("side", 0, "Measure"))
+    sock.sendall(display(1, "side"))
+    for owner, value in zip(names, values):
+        sock.sendall(score(owner, "side", value))
+    sock.sendall(objective("ping", 0, "ms"))
+    sock.sendall(display(0, "ping"))
+    for _, name, _, ping in tab_players():
+        sock.sendall(score(name, "ping", ping))
+    sock.sendall(header_footer({"text": "Header line"}, {"text": "Footer line"}))
+    start = time.time()
+    done = set()
+    tick = 0
+    while not stop.is_set():
+        elapsed = time.time() - start
+        if elapsed >= TITLE_AT and "title" not in done:
+            done.add("title")
+            sock.sendall(title(1, {"text": "Sub", "color": "red"}))
+            sock.sendall(title(0, {"text": "Title", "color": "gold"}))
+            print(f"title {int(time.time() * 1000)}", flush=True)
+        if elapsed >= BAR_AT and "bar" not in done:
+            done.add("bar")
+            sock.sendall(chat({"text": "Action bar text"}, 2))
+            print(f"bar {int(time.time() * 1000)}", flush=True)
+        if elapsed >= tick + 1:
+            sock.sendall(frame(0x00, varint(tick)))
+            tick += 1
+        time.sleep(0.02)
+
+
 def send_scene(sock, stop):
+    if MEASURE:
+        send_teams(sock)
+        send_measure(sock, stop)
+        return
     if not PLAIN:
         send_overlays(sock)
     send_teams(sock)
