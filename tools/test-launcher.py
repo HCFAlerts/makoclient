@@ -276,7 +276,10 @@ def run(args):
                 else:
                     raise RuntimeError('Native WebDriver did not become ready')
                 driver.start(executable)
-                assert driver.ipc('get_state')['ok']['client_available']
+                initial = driver.ipc('get_state')['ok']
+                assert initial['client_available']
+                assert initial['update']['enabled'] is False and initial['preferences']['auto_update'] is True
+                assert driver.execute("return document.querySelector('#update-section').hidden && document.querySelector('#update-pill').hidden")
                 assert not driver.execute("return document.querySelector('#launch').disabled")
                 assert not driver.execute("return document.documentElement.scrollWidth > innerWidth")
                 driver.screenshot(args.screenshots / 'play.png')
@@ -292,7 +295,7 @@ def run(args):
                 driver.wait("document.querySelector('#settings-feedback').textContent.startsWith('Saved.')")
                 driver.screenshot(args.screenshots / 'settings.png')
                 preferences = driver.ipc('get_state')['ok']['preferences']
-                assert preferences['player_name'] == 'LauncherTest' and preferences['checker']
+                assert preferences['player_name'] == 'LauncherTest' and preferences['checker'] and preferences['auto_update']
                 assert not driver.execute("return document.querySelector('#add-server').disabled")
                 invalid = {**preferences, 'player_name': '--bad name'}
                 assert 'error' in driver.ipc('save_preferences', {'preferences': invalid})

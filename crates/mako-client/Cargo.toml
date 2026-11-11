@@ -26,6 +26,7 @@ wgpu.workspace = true
 winit.workspace = true
 
 [features]
+frame-log = []
 tracy = ["profiling/profile-with-tracy"]
 
 [lints]
