@@ -3,6 +3,6 @@
   "minVersion": "0.8",
   "package": "eu.makoclient.oracle.mixin",
   "compatibilityLevel": "JAVA_8",
-  "client": ["MinecraftClientMixin", "ClientPlayNetworkHandlerMixin", "ClientPlayerEntityAccessor", "ClientPlayerInteractionManagerAccessor"],
+  "client": ["MinecraftClientMixin", "ClientPlayNetworkHandlerMixin", "ClientPlayerEntityAccessor", "ClientPlayerInteractionManagerAccessor", "HandledScreenAccessor", "ScreenMixin", "HandledScreenMixin", "ClientConnectionMixin", "ScreenHandlerAccessor"],
   "injectors": { "defaultRequire": 1 }
 }

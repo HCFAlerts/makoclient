@@ -4,7 +4,7 @@ use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
 const ATLAS_SIZE: u32 = 1024;
-pub const GUI_SIZE: u32 = 512;
+pub const GUI_SIZE: u32 = 1024;
 const GLYPH_PADDING: u32 = 1;
 const MAX_TEXT_PX: f32 = 256.0;
 const REGULAR_TTF: &[u8] = include_bytes!("../assets/fonts/Poppins-Regular.ttf");

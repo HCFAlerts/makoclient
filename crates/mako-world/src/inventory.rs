@@ -62,6 +62,10 @@ impl Inventory {
         self.slots.get(index)?.as_ref()
     }
 
+    pub fn slot_mut(&mut self, index: usize) -> Option<&mut ItemStack> {
+        self.slots.get_mut(index)?.as_mut()
+    }
+
     pub fn set_slot(&mut self, index: usize, stack: Option<ItemStack>) -> bool {
         match self.slots.get_mut(index) {
             Some(slot) => {

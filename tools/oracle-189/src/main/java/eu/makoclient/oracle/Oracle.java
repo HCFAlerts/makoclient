@@ -18,24 +18,37 @@ import java.util.UUID;
 import com.mojang.authlib.GameProfile;
 import eu.makoclient.oracle.mixin.ClientPlayerEntityAccessor;
 import eu.makoclient.oracle.mixin.ClientPlayerInteractionManagerAccessor;
+import eu.makoclient.oracle.mixin.HandledScreenAccessor;
+import eu.makoclient.oracle.mixin.ScreenHandlerAccessor;
 import net.minecraft.block.Block;
+import net.minecraft.block.AnvilBlock;
 import net.minecraft.block.BlockState;
+import net.minecraft.block.CraftingTableBlock;
 import net.minecraft.enchantment.Enchantment;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.screen.Screen;
+import net.minecraft.client.gui.screen.ingame.HandledScreen;
 import net.minecraft.client.option.GameOptions;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityType;
+import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.effect.StatusEffect;
 import net.minecraft.entity.effect.StatusEffectInstance;
 import net.minecraft.entity.passive.PigEntity;
 import net.minecraft.entity.player.ClientPlayerEntity;
 import net.minecraft.entity.player.OtherClientPlayerEntity;
 import net.minecraft.entity.player.ServerPlayerEntity;
+import net.minecraft.inventory.SimpleInventory;
+import net.minecraft.inventory.slot.Slot;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.network.Packet;
+import net.minecraft.network.packet.c2s.play.ClickWindowC2SPacket;
 import net.minecraft.network.packet.c2s.play.ClientCommandC2SPacket;
+import net.minecraft.network.packet.c2s.play.ClientStatusC2SPacket;
+import net.minecraft.network.packet.c2s.play.ConfirmGuiActionC2SPacket;
+import net.minecraft.network.packet.c2s.play.GuiCloseC2SPacket;
 import net.minecraft.network.packet.c2s.play.HandSwingC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerInteractEntityC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerActionC2SPacket;
@@ -43,12 +56,19 @@ import net.minecraft.network.packet.c2s.play.PlayerInteractBlockC2SPacket;
 import net.minecraft.util.PacketByteBuf;
 import net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket;
+import net.minecraft.network.packet.s2c.play.CloseScreenS2CPacket;
+import net.minecraft.network.packet.s2c.play.ConfirmGuiActionS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityStatusS2CPacket;
 import net.minecraft.network.packet.s2c.play.GameStateChangeS2CPacket;
 import net.minecraft.network.packet.s2c.play.HealthUpdateS2CPacket;
+import net.minecraft.network.packet.s2c.play.InventoryS2CPacket;
+import net.minecraft.network.packet.s2c.play.OpenScreenS2CPacket;
+import net.minecraft.network.packet.s2c.play.ScreenHandlerPropertyUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.ScreenHandlerSlotUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.HeldItemChangeS2CPacket;
 import net.minecraft.network.packet.s2c.play.PlayerAbilitiesS2CPacket;
+import net.minecraft.screen.NamedScreenHandlerFactory;
+import net.minecraft.screen.ScreenHandler;
 import net.minecraft.server.integrated.IntegratedServer;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.hit.BlockHitResult;
@@ -92,6 +112,10 @@ public final class Oracle {
 	private ItemStack lastHeld;
 	private Thread tickThread;
 	private List<Map<String, Object>> received = new ArrayList<>();
+	private int setupDelay;
+	private Boolean shiftNow;
+	private Boolean controlNow;
+	private Screen lastScreen;
 
 	public static Oracle get() {
 		return INSTANCE;
@@ -129,7 +153,11 @@ public final class Oracle {
 				}
 				break;
 			case SETUP:
-				setup(mc);
+				if (setupDelay > 0) {
+					setupDelay--;
+				} else {
+					setup(mc);
+				}
 				break;
 			case SETTLE:
 				pinRotation(mc);
@@ -141,7 +169,6 @@ public final class Oracle {
 					mc.focused = true;
 					boxes = targetBoxes();
 				}
-				packets = new ArrayList<>();
 				capturing = true;
 				break;
 			default:
@@ -182,10 +209,15 @@ public final class Oracle {
 					last.put("sprinting", sent.makoLastSprinting());
 					last.put("sneaking", sent.makoLastSneaking());
 					initial.put("last_sent", last);
+					if (scenario.windows()) {
+						initial.put("ui", uiState(mc));
+					}
 					trace.add(initial);
 					lastHeld = mc.player.inventory.getInvStack(mc.player.inventory.selectedSlot);
 					tick = 0;
 					received = new ArrayList<>();
+					packets = new ArrayList<>();
+					capturing = true;
 					phase = Phase.RUN;
 				}
 				break;
@@ -205,6 +237,11 @@ public final class Oracle {
 						probed.add(Block.getIdByBlock(probeBlock) << 4 | probeBlock.getData(probeState));
 					}
 					state.put("probe", probed);
+				}
+				if (scenario.windows()) {
+					state.put("ui", uiState(mc));
+					state.put("received", received);
+					received = new ArrayList<>();
 				}
 				if (scenario.usesItems()) {
 					ItemStack stack = mc.player.inventory.getInvStack(mc.player.inventory.selectedSlot);
@@ -231,8 +268,14 @@ public final class Oracle {
 				}
 				trace.add(state);
 				tick++;
+				packets = new ArrayList<>();
+				capturing = tick < scenario.totalTicks();
 				if (tick >= scenario.totalTicks()) {
 					releaseKeys(mc);
+					if (mc.currentScreen != null) {
+						mc.player.closeHandledScreen();
+						setupDelay = 10;
+					}
 					mc.focused = focused;
 					removeTargets(mc);
 					write();
@@ -242,6 +285,130 @@ public final class Oracle {
 			default:
 				break;
 		}
+	}
+
+	public boolean rawKey(int key) {
+		if (enabled && phase == Phase.RUN) {
+			if (key == org.lwjgl.input.Keyboard.KEY_LSHIFT || key == org.lwjgl.input.Keyboard.KEY_RSHIFT) {
+				return Boolean.TRUE.equals(shiftNow);
+			}
+			return false;
+		}
+		return org.lwjgl.input.Keyboard.isKeyDown(key);
+	}
+
+	public Boolean shiftOverride() {
+		return enabled && phase == Phase.RUN ? Boolean.valueOf(Boolean.TRUE.equals(shiftNow)) : null;
+	}
+
+	public Boolean controlOverride() {
+		return enabled && phase == Phase.RUN ? Boolean.valueOf(Boolean.TRUE.equals(controlNow)) : null;
+	}
+
+	public boolean screenInput(Screen screen) {
+		if (!enabled || phase != Phase.RUN || !(screen instanceof HandledScreen)) {
+			return false;
+		}
+		MinecraftClient mc = MinecraftClient.getInstance();
+		for (Scenario.Event event : scenario.events) {
+			if (event.tick == tick && event.ui != null && event.ui.open == null && mc.currentScreen == screen) {
+				ui(mc, (HandledScreen) screen, event.ui);
+			}
+		}
+		return true;
+	}
+
+	private void ui(MinecraftClient mc, HandledScreen screen, Scenario.Ui action) {
+		HandledScreenAccessor accessor = (HandledScreenAccessor) screen;
+		shiftNow = action.shift;
+		controlNow = action.ctrl;
+		try {
+			if (action.mouse != null) {
+				int[] at = slotPosition(screen, action.slot);
+				if ("press".equals(action.mouse)) {
+					accessor.makoClicked(at[0], at[1], action.button);
+				} else if ("drag".equals(action.mouse)) {
+					accessor.makoDragged(at[0], at[1], action.button, 100L);
+				} else if ("release".equals(action.mouse)) {
+					accessor.makoReleased(at[0], at[1], action.button);
+				} else {
+					throw new IllegalStateException("unknown mouse action " + action.mouse);
+				}
+			} else if (action.key != null) {
+				Slot focus = action.hover == null || action.hover < 0 ? null : screen.screenHandler.slots.get(action.hover);
+				accessor.makoFocus(focus);
+				accessor.makoKey(action.ch == null || action.ch.isEmpty() ? '\0' : action.ch.charAt(0), action.key);
+				accessor.makoFocus(null);
+			} else if (action.close != null) {
+				accessor.makoKey('\0', 1);
+			}
+		} finally {
+			shiftNow = null;
+			controlNow = null;
+		}
+	}
+
+	private static int[] slotPosition(HandledScreen screen, Integer slot) {
+		HandledScreenAccessor accessor = (HandledScreenAccessor) screen;
+		if (slot == null || slot < 0) {
+			return new int[] {1, 1};
+		}
+		Slot target = screen.screenHandler.slots.get(slot);
+		return new int[] {accessor.makoX() + target.x + 8, accessor.makoY() + target.y + 8};
+	}
+
+	private Map<String, Object> uiState(MinecraftClient mc) {
+		Map<String, Object> ui = new LinkedHashMap<>();
+		Screen screen = mc.currentScreen;
+		ui.put("screen", screen == null ? null : screen.getClass().getSimpleName());
+		ScreenHandler handler = mc.player.openScreenHandler;
+		ui.put("window", handler.syncId);
+		ui.put("cursor", stackWire(mc.player.inventory.getCursorStack()));
+		List<String> slots = new ArrayList<>();
+		for (Slot slot : handler.slots) {
+			slots.add(stackWire(slot.getStack()));
+		}
+		ui.put("slots", slots);
+		if (screen instanceof HandledScreen && screen != lastScreen) {
+			HandledScreenAccessor accessor = (HandledScreenAccessor) screen;
+			Map<String, Object> gui = new LinkedHashMap<>();
+			gui.put("width", accessor.makoWidth());
+			gui.put("height", accessor.makoHeight());
+			List<List<Integer>> positions = new ArrayList<>();
+			for (Slot slot : handler.slots) {
+				positions.add(Arrays.asList(slot.x, slot.y));
+			}
+			gui.put("slots", positions);
+			ui.put("gui", gui);
+		}
+		lastScreen = screen;
+		return ui;
+	}
+
+	private static String stackWire(ItemStack stack) {
+		PacketByteBuf buf = new PacketByteBuf(Unpooled.buffer());
+		buf.writeItemStack(stack);
+		return hex(buf);
+	}
+
+	private static String packetWire(Packet<?> packet) {
+		PacketByteBuf buf = new PacketByteBuf(Unpooled.buffer());
+		try {
+			packet.write(buf);
+		} catch (IOException e) {
+			throw new IllegalStateException(e);
+		}
+		return hex(buf);
+	}
+
+	private static String hex(PacketByteBuf buf) {
+		byte[] bytes = new byte[buf.readableBytes()];
+		buf.getBytes(buf.readerIndex(), bytes);
+		StringBuilder hex = new StringBuilder();
+		for (byte b : bytes) {
+			hex.append(String.format("%02x", b));
+		}
+		return hex.toString();
 	}
 
 	private void boot(MinecraftClient mc) {
@@ -293,6 +460,11 @@ public final class Oracle {
 		digging.makoSetProgress(0.0F);
 		digging.makoSetBreakingPos(new BlockPos(-1, -1, -1));
 		mc.player.inventory.selectedSlot = target.selected;
+		if (mc.currentScreen != null) {
+			mc.player.closeHandledScreen();
+		}
+		mc.player.inventory.setCursorStack(null);
+		((ScreenHandlerAccessor) mc.player.playerScreenHandler).makoSetActionId((short) 0);
 		server.submit(() -> {
 			ServerWorld world = server.getWorld(0);
 			if (clear != null) {
@@ -318,7 +490,23 @@ public final class Oracle {
 			for (Scenario.Effect effect : target.effects) {
 				player.addStatusEffect(new StatusEffectInstance(effect.id, effect.duration, effect.amplifier, false, false));
 			}
+			if (player.openScreenHandler != player.playerScreenHandler) {
+				player.closeOpenedScreenHandler();
+			}
 			player.inventory.clear();
+			player.inventory.setCursorStack(null);
+			for (int i = 0; i < 5; i++) {
+				player.playerScreenHandler.getSlot(i).setStack(null);
+			}
+			world.setBlockState(CONTAINER_AT, Block.getById(0).getDefaultState());
+			for (Entity entity : new ArrayList<>(world.entities)) {
+				if (entity instanceof ItemEntity) {
+					entity.remove();
+				}
+			}
+			for (Scenario.Stack stack : target.inventory) {
+				player.playerScreenHandler.getSlot(stack.slot).setStack(stack(stack));
+			}
 			for (Scenario.Stack stack : target.hotbar) {
 				player.inventory.setInvStack(stack.slot, stack(stack));
 			}
@@ -355,10 +543,73 @@ public final class Oracle {
 					player.networkHandler.sendPacket(new HeldItemChangeS2CPacket(slot));
 				});
 			}
+			if (event.ui != null && "inventory".equals(event.ui.open)) {
+				KeyBinding.onKeyPressed(mc.options.inventoryKey.getCode());
+			}
+			if (event.open != null) {
+				Scenario.Window window = event.open;
+				server.submit(() -> openWindow(server, mc, window));
+			}
+			if (event.set != null) {
+				Scenario.Stack spec = event.set;
+				server.submit(() -> {
+					ServerPlayerEntity player = serverPlayer(mc);
+					ScreenHandler handler = spec.container ? player.openScreenHandler : player.playerScreenHandler;
+					ItemStack value = spec.item < 0 ? null : stack(spec);
+					handler.getSlot(spec.slot).setStack(value);
+					if (spec.silent) {
+						handler.trackedStacks.set(spec.slot, value == null ? null : value.copy());
+					}
+				});
+			}
+			if (event.serverClose) {
+				server.submit(() -> serverPlayer(mc).closeHandledScreen());
+			}
 			if (event.clientEffect != null) {
 				Scenario.Effect effect = event.clientEffect;
 				mc.player.addStatusEffect(new StatusEffectInstance(effect.id, effect.duration, effect.amplifier, false, false));
 			}
+		}
+	}
+
+	private static final BlockPos CONTAINER_AT = new BlockPos(2, 4, 0);
+
+	private void openWindow(IntegratedServer server, MinecraftClient mc, Scenario.Window window) {
+		ServerPlayerEntity player = serverPlayer(mc);
+		ServerWorld world = server.getWorld(0);
+		if ("chest".equals(window.kind)) {
+			SimpleInventory inventory = new SimpleInventory(window.title, true, window.rows * 9);
+			for (Scenario.Stack spec : window.items) {
+				inventory.setInvStack(spec.slot, stack(spec));
+			}
+			player.openInventory(inventory);
+			return;
+		}
+		int id;
+		switch (window.kind) {
+			case "hopper": id = 154; break;
+			case "dispenser": id = 23; break;
+			case "dropper": id = 158; break;
+			case "furnace": id = 61; break;
+			case "brewing": id = 117; break;
+			case "enchanting": id = 116; break;
+			case "crafting": id = 58; break;
+			case "anvil": id = 145; break;
+			default: throw new IllegalStateException("unknown window kind " + window.kind);
+		}
+		world.setBlockState(CONTAINER_AT, Block.getById(id).getDefaultState());
+		NamedScreenHandlerFactory factory;
+		if ("crafting".equals(window.kind)) {
+			factory = new CraftingTableBlock.ClientDummyScreenHandlerProvider(world, CONTAINER_AT);
+		} else if ("anvil".equals(window.kind)) {
+			factory = new AnvilBlock.AnvilNameableHandler(world, CONTAINER_AT);
+		} else {
+			factory = (NamedScreenHandlerFactory) world.getBlockEntity(CONTAINER_AT);
+		}
+		player.openHandledScreen(factory);
+		ScreenHandler handler = player.openScreenHandler;
+		for (Scenario.Stack spec : window.items) {
+			handler.getSlot(spec.slot).setStack(stack(spec));
 		}
 	}
 
@@ -380,6 +631,12 @@ public final class Oracle {
 		}
 		for (Scenario.Stack stack : scenario.hotbar) {
 			ItemStack seen = mc.player.inventory.getInvStack(stack.slot);
+			if (seen == null || Item.getRawId(seen.getItem()) != stack.item || seen.count != stack.count) {
+				return false;
+			}
+		}
+		for (Scenario.Stack stack : scenario.inventory) {
+			ItemStack seen = mc.player.playerScreenHandler.getSlot(stack.slot).getStack();
 			if (seen == null || Item.getRawId(seen.getItem()) != stack.item || seen.count != stack.count) {
 				return false;
 			}
@@ -553,6 +810,69 @@ public final class Oracle {
 		r.put("item", stack == null ? -1 : Item.getRawId(stack.getItem()));
 		r.put("count", stack == null ? 0 : stack.count);
 		r.put("damage", stack == null ? 0 : stack.getData());
+		r.put("wire", stackWire(stack));
+		received.add(r);
+	}
+
+	public void receivedItems(InventoryS2CPacket packet) {
+		if (!receiving()) {
+			return;
+		}
+		Map<String, Object> r = new LinkedHashMap<>();
+		r.put("type", "window_items");
+		r.put("window", packet.getScreenId());
+		List<String> items = new ArrayList<>();
+		for (ItemStack stack : packet.getSlotStacks()) {
+			items.add(stackWire(stack));
+		}
+		r.put("items", items);
+		received.add(r);
+	}
+
+	public void receivedOpen(OpenScreenS2CPacket packet) {
+		if (!receiving()) {
+			return;
+		}
+		Map<String, Object> r = new LinkedHashMap<>();
+		r.put("type", "open_window");
+		r.put("wire", packetWire(packet));
+		r.put("window", packet.getId());
+		r.put("kind", packet.getName());
+		r.put("slots", packet.getSlotCount());
+		received.add(r);
+	}
+
+	public void receivedClose(CloseScreenS2CPacket packet) {
+		if (!receiving()) {
+			return;
+		}
+		Map<String, Object> r = new LinkedHashMap<>();
+		r.put("type", "close_window");
+		r.put("wire", packetWire(packet));
+		received.add(r);
+	}
+
+	public void receivedConfirm(ConfirmGuiActionS2CPacket packet) {
+		if (!receiving()) {
+			return;
+		}
+		Map<String, Object> r = new LinkedHashMap<>();
+		r.put("type", "confirm");
+		r.put("window", packet.getId());
+		r.put("action", (int) packet.getActionId());
+		r.put("accepted", packet.wasAccepted());
+		received.add(r);
+	}
+
+	public void receivedProperty(ScreenHandlerPropertyUpdateS2CPacket packet) {
+		if (!receiving()) {
+			return;
+		}
+		Map<String, Object> r = new LinkedHashMap<>();
+		r.put("type", "property");
+		r.put("window", packet.getSyncId());
+		r.put("property", packet.getPropertyId());
+		r.put("value", packet.getValue());
 		received.add(r);
 	}
 
@@ -578,6 +898,16 @@ public final class Oracle {
 		r.put("type", "health");
 		r.put("food", packet.getFood());
 		received.add(r);
+	}
+
+	public void sentOnConnection(Packet<?> packet) {
+		if (!capturing || !(packet instanceof ConfirmGuiActionC2SPacket)) {
+			return;
+		}
+		Map<String, Object> p = new LinkedHashMap<>();
+		p.put("type", "confirm");
+		p.put("wire", packetWire(packet));
+		packets.add(p);
 	}
 
 	public void sent(Packet<?> packet) {
@@ -616,19 +946,23 @@ public final class Oracle {
 			BlockPos at = use.getPos();
 			p.put("pos", Arrays.asList(at.getX(), at.getY(), at.getZ()));
 			p.put("face", use.getDirectionId());
-			PacketByteBuf buf = new PacketByteBuf(Unpooled.buffer());
-			try {
-				use.write(buf);
-			} catch (IOException e) {
-				throw new IllegalStateException(e);
-			}
-			byte[] bytes = new byte[buf.readableBytes()];
-			buf.getBytes(buf.readerIndex(), bytes);
-			StringBuilder hex = new StringBuilder();
-			for (byte b : bytes) {
-				hex.append(String.format("%02x", b));
-			}
-			p.put("wire", hex.toString());
+			p.put("wire", packetWire(use));
+		} else if (packet instanceof ClickWindowC2SPacket) {
+			ClickWindowC2SPacket click = (ClickWindowC2SPacket) packet;
+			p.put("type", "click_window");
+			p.put("window", click.getSyncId());
+			p.put("slot", click.getSlot());
+			p.put("button", click.getButton());
+			p.put("mode", click.getActionType());
+			p.put("action", (int) click.getTransactionId());
+			p.put("wire", packetWire(click));
+		} else if (packet instanceof GuiCloseC2SPacket) {
+			p.put("type", "close_window");
+			p.put("wire", packetWire(packet));
+		} else if (packet instanceof ClientStatusC2SPacket) {
+			p.put("type", "client_status");
+			p.put("mode", ((ClientStatusC2SPacket) packet).getMode().name());
+			p.put("wire", packetWire(packet));
 		} else if (packet instanceof UpdateSelectedSlotC2SPacket) {
 			p.put("type", "held_item");
 			p.put("slot", ((UpdateSelectedSlotC2SPacket) packet).getSelectedSlot());

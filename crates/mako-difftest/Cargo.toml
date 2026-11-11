@@ -7,6 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dev-dependencies]
+mako-inventory.workspace = true
 mako-physics.workspace = true
 mako-protocol.workspace = true
 mako-world.workspace = true
