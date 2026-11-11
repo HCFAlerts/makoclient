@@ -12,6 +12,7 @@ env_logger.workspace = true
 glam.workspace = true
 log.workspace = true
 mako-assets.workspace = true
+mako-inventory.workspace = true
 mako-physics.workspace = true
 mako-protocol.workspace = true
 mako-render.workspace = true

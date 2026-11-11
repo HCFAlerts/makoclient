@@ -9,7 +9,7 @@ use mako_protocol::play::players::{
     ANIMATION_SWING_ARM, ANIMATION_TAKE_DAMAGE, STATUS_HURT, STATUS_ITEM_USE_FINISHED,
 };
 use mako_protocol::play::serverbound::{
-    Animation, Chat, ConfirmTransaction, DigStatus as DigStatusPacket,
+    Animation, Chat, DigStatus as DigStatusPacket,
     EntityAction as EntityActionPacket, EntityActionKind, HeldItemChange, Player,
     PlayerBlockPlacement, PlayerDigging, PlayerLook, PlayerPosition, PlayerPositionAndLook,
     UseAction, UseEntity,
@@ -78,8 +78,40 @@ pub enum EntityEvent {
     Hurt,
 }
 
+#[derive(Debug, Clone)]
+pub enum WindowUpdate {
+    Joined,
+    SetSlot {
+        window_id: i8,
+        slot: i16,
+        item: Option<ItemStack>,
+    },
+    Items {
+        window_id: u8,
+        items: Vec<Option<ItemStack>>,
+    },
+    Open {
+        id: u8,
+        kind: String,
+        title: String,
+        slots: u8,
+    },
+    Close,
+    Property {
+        window_id: u8,
+        property: i16,
+        value: i16,
+    },
+    Confirm {
+        window_id: i8,
+        action: i16,
+        accepted: bool,
+    },
+}
+
 #[derive(Debug, Default)]
 pub struct Changes {
+    pub windows: Vec<WindowUpdate>,
     pub dirty: Vec<SectionPos>,
     pub player: Vec<PlayerUpdate>,
     pub food: Option<i32>,
@@ -154,6 +186,7 @@ impl NetSession {
                 self.joined = true;
                 self.entity_id = entity_id;
                 world.inventory = Inventory::default();
+                changes.windows.push(WindowUpdate::Joined);
                 world.effects.clear();
                 changes.gamemode = Some(gamemode);
                 log::info!(
@@ -239,22 +272,40 @@ impl NetSession {
                 }
             }
             ServerEvent::SetSlot {
-                window_id: 0,
+                window_id,
                 slot,
                 item,
-            } => {
-                if let Ok(slot) = usize::try_from(slot) {
-                    world.inventory.set_slot(slot, item);
-                }
+            } => changes.windows.push(WindowUpdate::SetSlot {
+                window_id,
+                slot,
+                item,
+            }),
+            ServerEvent::WindowItems { window_id, items } => {
+                changes
+                    .windows
+                    .push(WindowUpdate::Items { window_id, items });
             }
-            ServerEvent::WindowItems {
-                window_id: 0,
-                items,
-            } => {
-                for (slot, item) in items.into_iter().enumerate() {
-                    world.inventory.set_slot(slot, item);
-                }
-            }
+            ServerEvent::WindowOpened {
+                window_id,
+                window_type,
+                title,
+                slot_count,
+            } => changes.windows.push(WindowUpdate::Open {
+                id: window_id,
+                kind: window_type,
+                title,
+                slots: slot_count,
+            }),
+            ServerEvent::WindowClosed(_) => changes.windows.push(WindowUpdate::Close),
+            ServerEvent::WindowProperty {
+                window_id,
+                property,
+                value,
+            } => changes.windows.push(WindowUpdate::Property {
+                window_id,
+                property,
+                value,
+            }),
             ServerEvent::EntityEffect {
                 id,
                 effect,
@@ -345,19 +396,25 @@ impl NetSession {
                 window_id,
                 action,
                 accepted,
-            } => {
-                if window_id == 0 && !accepted {
-                    self.connection
-                        .send(ClientPacket::ConfirmTransaction(ConfirmTransaction {
-                            window_id,
-                            action,
-                            accepted: true,
-                        }))
-                        .context("cannot confirm transaction")?;
-                }
-            }
+            } => changes.windows.push(WindowUpdate::Confirm {
+                window_id,
+                action,
+                accepted,
+            }),
             ServerEvent::Disconnected(reason) => return Err(anyhow!("disconnected: {reason}")),
             _ => {}
+        }
+        Ok(())
+    }
+
+    pub fn send_packets(&mut self, packets: Vec<ClientPacket>) -> Result<()> {
+        if !self.joined {
+            return Ok(());
+        }
+        for packet in packets {
+            self.connection
+                .send(packet)
+                .context("cannot send window packet")?;
         }
         Ok(())
     }

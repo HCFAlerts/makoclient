@@ -2,14 +2,17 @@ mod animation;
 mod app;
 mod bot;
 mod chat;
+mod containers;
 mod demo;
 mod font;
 mod headless;
 mod hud;
 mod input;
+mod item_icons;
 mod menu;
 mod net;
 mod sim;
+mod tooltip;
 mod widgets;
 
 use anyhow::{Context, Result, bail};
