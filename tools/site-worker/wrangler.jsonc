@@ -1,0 +1,19 @@
+{
+  "name": "mako-site",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "../../web",
+    "not_found_handling": "none"
+  },
+  "workers_dev": false,
+  "routes": [
+    {
+      "pattern": "makoclient.com",
+      "custom_domain": true
+    },
+    {
+      "pattern": "www.makoclient.com",
+      "custom_domain": true
+    }
+  ]
+}

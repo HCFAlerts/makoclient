@@ -61,3 +61,4 @@ Add every new decision here, with the date.
 | Backend never sees Microsoft tokens (verify via `hasJoined`) | [05-security.md](05-security.md#login-to-our-backend) |
 | Backend hosted in the EU (Hetzner) | [03-architecture.md](03-architecture.md#backend) |
 | Azalea as reference for the 26.x adapter | [03-architecture.md](03-architecture.md#existing-open-source-libraries) |
+| Website on makoclient.com served by the Cloudflare Worker `mako-site` (static files from `web/`, `tools/site-worker/wrangler.jsonc`), no trackers | [README.md](README.md) |
