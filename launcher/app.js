@@ -75,7 +75,10 @@ function fillSettings() {
   $("#vsync").checked = state.preferences.vsync;
   $("#checker").checked = state.preferences.checker;
   $("#auto-update").checked = state.preferences.auto_update;
-  $("#update-channel").value = state.preferences.update_channel ?? "stable";
+  const channel = state.preferences.update_channel ?? "stable";
+  for (const radio of document.querySelectorAll("input[name=update-channel]"))
+    radio.checked = radio.value === channel;
+  syncStateLabels();
   $("#settings-feedback").textContent = "";
   $("#settings-feedback").classList.remove("error");
 }
@@ -155,7 +158,10 @@ function renderUpdate() {
   const version = update.current_version;
   $("#about-version").textContent = version;
   $("#footer-version").textContent = `Mako Client ${version}`;
-  $("#update-section").hidden = !update.enabled;
+  for (const element of document.querySelectorAll(
+    "#update-section, [data-updates]",
+  ))
+    element.hidden = !update.enabled;
   const pill = $("#update-pill");
   if (!update.enabled) {
     pill.hidden = true;
@@ -243,11 +249,11 @@ function renderPreferences() {
   const count = preferences.servers.length;
   $("#empty-servers").hidden = count > 0;
   list.hidden = count === 0;
-  $("#server-count").textContent = `${count} of 32 servers saved`;
+  $("#server-count").textContent = `${count} of 32 saved`;
   preferences.servers.forEach((server, index) => {
     const card = document.createElement("article");
     card.className = "server-card";
-    card.innerHTML = `<div class="server-avatar">${icon("server")}</div><div class="server-details"><h2></h2><p></p></div><button class="icon-button edit-server">${icon("edit")}</button><button class="icon-button remove-server">${icon("trash")}</button><button class="link accent join-server">${icon("play")}<span>Join</span></button>`;
+    card.innerHTML = `<div class="server-avatar">${icon("server")}</div><div class="server-details"><h2></h2><p></p></div><div class="server-tools"><button class="icon-button edit-server">${icon("edit")}</button><button class="icon-button danger remove-server">${icon("trash")}</button></div><button class="btn accent join-server">${icon("play")}<span>Join</span></button>`;
     card
       .querySelector(".join-server")
       .setAttribute("aria-label", `Join ${server.name}`);
@@ -470,7 +476,9 @@ $("#settings-form").addEventListener("submit", async (event) => {
     vsync: $("#vsync").checked,
     checker: $("#checker").checked,
     auto_update: $("#auto-update").checked,
-    update_channel: $("#update-channel").value,
+    update_channel:
+      document.querySelector("input[name=update-channel]:checked")?.value ??
+      "stable",
   };
   pending = true;
   $("#save-settings").disabled = true;
@@ -542,3 +550,17 @@ try {
   $("#session-status").textContent = "Launcher unavailable";
   $("#session-dot").className = "status-dot error";
 }
+
+function syncStateLabels() {
+  for (const box of document.querySelectorAll(
+    ".setting-control input[type=checkbox]",
+  )) {
+    const label = box.nextElementSibling;
+    if (label?.classList.contains("state-label"))
+      label.textContent = box.checked ? "On" : "Off";
+  }
+}
+document.addEventListener("change", (event) => {
+  if (event.target.matches?.(".setting-control input[type=checkbox]"))
+    syncStateLabels();
+});

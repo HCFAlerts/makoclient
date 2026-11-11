@@ -44,7 +44,11 @@
         <button class="update-link" id="update-pill" type="button" hidden>
           Restart to update
         </button>
-        <button class="profile" data-page="settings" aria-label="Player settings">
+        <button
+          class="profile"
+          data-page="settings"
+          aria-label="Player settings"
+        >
           <span data-icon="user"></span><span id="profile-name">MakoDev</span>
         </button>
         <div class="window-controls" id="window-controls" hidden>
@@ -84,7 +88,8 @@
           <h1>Minecraft 1.8.9</h1>
           <div class="launch-row">
             <button id="launch" class="launch-button" disabled>
-              <span data-icon="play"></span><span id="launch-label">Launch</span>
+              <span data-icon="play"></span
+              ><span id="launch-label">Launch</span>
             </button>
             <label class="destination">
               <span class="field-label">Destination</span>
@@ -134,39 +139,45 @@
       </section>
       <section
         id="page-servers"
-        class="page"
+        class="page panel-page"
         aria-labelledby="servers-heading"
         hidden
       >
-        <div class="page-heading">
-          <div>
+        <div class="panel">
+          <div class="panel-title">
             <h1 id="servers-heading">Servers</h1>
-            <p class="page-meta" id="server-count"></p>
           </div>
-          <button id="add-server" class="link accent">
-            <span data-icon="plus"></span>Add server
-          </button>
-        </div>
-        <div class="server-list" id="server-list"></div>
-        <div class="empty-state" id="empty-servers" hidden>
-          <h2>No servers yet</h2>
-          <button class="link accent" id="add-first-server">
-            <span data-icon="plus"></span>Add server
-          </button>
+          <div class="toolbar">
+            <div class="toolbar-start">
+              <span class="chip">Minecraft 1.8.9</span>
+              <span class="chip" id="server-count"></span>
+            </div>
+            <button id="add-server" class="btn accent">
+              <span data-icon="plus"></span>Add server
+            </button>
+          </div>
+          <div class="server-list" id="server-list"></div>
+          <div class="empty-state" id="empty-servers" hidden>
+            <h2>No servers yet</h2>
+            <p>Save a server to join it with one click.</p>
+            <button class="btn accent" id="add-first-server">
+              <span data-icon="plus"></span>Add server
+            </button>
+          </div>
         </div>
       </section>
       <section
         id="page-settings"
-        class="page"
+        class="page panel-page"
         aria-labelledby="settings-heading"
         hidden
       >
-        <div class="page-heading">
+        <div class="panel-title settings-title">
           <h1 id="settings-heading">Settings</h1>
           <div class="settings-actions">
             <p id="settings-feedback" role="status"></p>
             <button
-              class="link accent"
+              class="btn accent"
               id="save-settings"
               type="submit"
               form="settings-form"
@@ -176,57 +187,92 @@
           </div>
         </div>
         <form id="settings-form" class="settings-grid">
-          <section class="settings-section">
-            <h2>Player</h2>
-            <div class="setting-row setting-field">
-              <label for="player-name"
-                >Name<small>3–16 letters, numbers or underscores</small></label
-              ><input
-                id="player-name"
-                name="player-name"
-                minlength="3"
-                maxlength="16"
-                pattern="[A-Za-z0-9_]{3,16}"
-                autocomplete="off"
-                spellcheck="false"
-                title="3–16 letters, numbers or underscores"
-                required
-              />
+          <div class="setting-card">
+            <div class="setting-head">
+              <label for="player-name">Player name</label>
+              <small>Your name on offline servers</small>
             </div>
-          </section>
-          <section class="settings-section">
-            <h2>Display</h2>
-            <label class="setting-row" for="vsync"
-              ><span>Vertical sync</span><input type="checkbox" id="vsync"
-            /></label>
-            <label class="setting-row" for="checker"
-              ><span>Checker textures</span
-              ><input type="checkbox" id="checker"
-            /></label>
-          </section>
-          <section class="settings-section" id="update-section" hidden>
-            <h2>Updates</h2>
-            <label class="setting-row" for="auto-update"
-              ><span>Check for updates automatically</span
-              ><input type="checkbox" id="auto-update"
-            /></label>
-            <label class="setting-row" for="update-channel"
-              ><span>Update channel</span
-              ><select id="update-channel">
-                <option value="stable">Stable</option>
-                <option value="experimental">Experimental</option>
-              </select></label
-            >
-            <div class="setting-row">
-              <span
-                >Mako Client <span id="update-version">0.1.0</span
-                ><small id="update-status" role="status"></small
+            <input
+              id="player-name"
+              name="player-name"
+              minlength="3"
+              maxlength="16"
+              pattern="[A-Za-z0-9_]{3,16}"
+              autocomplete="off"
+              spellcheck="false"
+              title="3–16 letters, numbers or underscores"
+              required
+            />
+          </div>
+          <label class="setting-card" for="vsync">
+            <div class="setting-head">
+              <span>Vertical sync</span>
+              <small>Match the frame rate to your monitor</small>
+            </div>
+            <div class="setting-control">
+              <input type="checkbox" id="vsync" /><span
+                class="state-label"
               ></span>
-              <button class="link" id="check-updates" type="button">
+            </div>
+          </label>
+          <label class="setting-card" for="checker">
+            <div class="setting-head">
+              <span>Checker textures</span>
+              <small>Test textures instead of the Minecraft ones</small>
+            </div>
+            <div class="setting-control">
+              <input type="checkbox" id="checker" /><span
+                class="state-label"
+              ></span>
+            </div>
+          </label>
+          <label class="setting-card" for="auto-update" data-updates hidden>
+            <div class="setting-head">
+              <span>Automatic updates</span>
+              <small>Download and install new versions on start</small>
+            </div>
+            <div class="setting-control">
+              <input type="checkbox" id="auto-update" /><span
+                class="state-label"
+              ></span>
+            </div>
+          </label>
+          <fieldset class="setting-card" data-updates hidden>
+            <div class="setting-head">
+              <legend>Update channel</legend>
+              <small>Experimental gets new features first</small>
+            </div>
+            <div class="radio-row">
+              <label class="radio"
+                ><input
+                  type="radio"
+                  name="update-channel"
+                  value="stable"
+                /><span>Stable</span></label
+              >
+              <label class="radio"
+                ><input
+                  type="radio"
+                  name="update-channel"
+                  value="experimental"
+                /><span>Experimental</span></label
+              >
+            </div>
+          </fieldset>
+          <div class="setting-card" id="update-section" hidden>
+            <div class="setting-head">
+              <span>Version</span>
+              <small id="update-status" role="status"></small>
+            </div>
+            <div class="setting-control">
+              <span class="chip"
+                >Mako Client <span id="update-version">0.1.0</span></span
+              >
+              <button class="btn" id="check-updates" type="button">
                 Check for updates
               </button>
               <button
-                class="link accent"
+                class="btn accent"
                 id="restart-update"
                 type="button"
                 hidden
@@ -234,9 +280,12 @@
                 Restart to update
               </button>
             </div>
-          </section>
-          <section class="settings-section about" aria-labelledby="about-heading">
-            <h2 id="about-heading">About</h2>
+          </div>
+          <section class="setting-card about" aria-labelledby="about-heading">
+            <div class="setting-head">
+              <span id="about-heading">About</span>
+              <small>Not affiliated with Mojang or Microsoft</small>
+            </div>
             <dl>
               <div>
                 <dt>Launcher</dt>
