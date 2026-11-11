@@ -103,10 +103,10 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Chat (vanilla font, colours, fade, input line) | ✅ | visual | |
 | Chat: wrapping at 320 px, scroll (wheel 7 lines, shift 1, Page Up and Down), click events (open URL only after a confirmation screen, run and suggest command) and hover text ([screenshot](images/server-ui-chat.png)); gap: unicode font, show_item hover | 🟡 | visual | |
 | Debug screen F3 (basic left/right text) | 🟡 | visual | |
-| Titles and action bar: title, subtitle, times, clear, reset, fade in, stay, fade out, 4x and 2x scale, action bar above the hotbar with fade ([screenshot](images/server-ui-hud.png)) | ✅ | visual | |
+| Titles and action bar (measured): title, subtitle, times, clear, reset, fade in, stay, fade out, 4x and 2x scale, action bar above the hotbar with fade ([screenshot](images/server-ui-hud.png)) | ✅ | visual | |
 | Boss bar from a nearby wither or ender dragon (custom name, health, 100-frame linger after leaving view); gap: max health from the entity properties packet | 🟡 | visual | |
-| Scoreboard sidebar: objectives, scores, display slots, teams; sorted score descending then name, 15 lines, red scores, team prefix and suffix, team colour slots ([screenshot](images/server-ui-hud.png)) | ✅ | visual | |
-| Tab list: columns of 20 rows, 80 players, ping bars, default skin heads (vanilla only shows heads on encrypted connections; ours always until online mode exists), spectators faded, team and name sort, list objective values and hearts ([screenshot](images/server-ui-tab-list.png)) | ✅ | visual | |
+| Scoreboard sidebar (measured): objectives, scores, display slots, teams; sorted score descending then name, 15 lines, red scores, team prefix and suffix, team colour slots ([screenshot](images/server-ui-hud.png)) | ✅ | visual | |
+| Tab list (measured): columns of 20 rows, 80 players, ping bars, default skin heads (code ready, off like vanilla on unencrypted connections; measured), spectators faded, team and name sort, list objective values and hearts ([screenshot](images/server-ui-tab-list.png)) | ✅ | visual | |
 | Potion effect icons (inventory) | ⬜ | visual | |
 | F1 hide HUD and name tags, F2 screenshot (PNG in `screenshots/` of the install, UTC time in the name), F5 first person, third person back and front with wall clipping and the own player model ([screenshot](images/view-third-person-front.png)) | ✅ | | |
 
@@ -183,5 +183,7 @@ The real 1.8.9 client (`tools/oracle-189`) joins the same server: `tools/oracle-
 | Boss bar | Position, fill and name match to the pixel. It disappears 103 frames (1.7 s at 60 fps) after the wither is destroyed, so the linger is counted in frames. |
 | Chat | Bottom of the chat is 28 px above the screen bottom (we had 48, fixed), text starts 2 px from the left (we had 4, fixed), wrapped lines are indented by one space and wrap earlier because of it (fixed). Wrapping, line positions and rectangles match to the pixel. |
 | Font | A space advances 4 px, not 5 (fixed; this also changed chat and name tag widths). |
+
+Side by side: tab list ([vanilla](images/vanilla-tab-list.png), [ours](images/ours-tab-list.png)), title, subtitle, action bar and sidebar ([vanilla](images/vanilla-title-action-bar.png), [ours](images/ours-title-action-bar.png)), chat ([vanilla](images/vanilla-chat.png), [ours](images/ours-chat.png)). Our tab list screenshot was taken before the header and footer width fix was re-shot; sky and lighting differ because we have no sky or lighting yet.
 
 Still unverified against the real client: scroll step sizes (7 lines per wheel notch, 1 with shift, Page Up and Down), hover tooltip look, click handling, F1 and F5 behaviour, the below-name line (compared by eye only), the boss bar choice when several withers are in view, team colour sidebar slots, hearts in the list objective, bold and italic styles (we draw them plain), the heart glyph in the below-name line (needs the unicode font).

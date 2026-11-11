@@ -598,8 +598,10 @@ mod tests {
         );
         board.set_display(SLOT_LIST, "hp");
         board.set_score("Real", "hp", 7);
-        let mut tab = TabList::default();
-        tab.heads = true;
+        let mut tab = TabList {
+            heads: true,
+            ..TabList::default()
+        };
         tab.sync(&players, &board, (0, &[], &[]), 427.0, &font());
         assert_eq!(chat::plain(&tab.entries[0].name), "Shown");
         assert_eq!(tab.hearts, Some(true));
