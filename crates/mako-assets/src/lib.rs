@@ -1,6 +1,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
 mod atlas;
+mod store;
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -8,6 +9,7 @@ use std::io::{BufReader, Cursor, Read};
 use std::path::{Path, PathBuf};
 
 pub use atlas::{MAX_ATLAS_SIZE, pack_atlas};
+pub use store::AssetStore;
 
 pub const MAX_IMAGE_SIZE: u32 = 4096;
 const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
