@@ -119,6 +119,10 @@ impl Run<'_> {
             (size.width, size.height),
             &atlas,
             self.settings.vsync,
+            window
+                .current_monitor()
+                .or_else(|| window.available_monitors().next())
+                .and_then(|monitor| monitor.refresh_rate_millihertz()),
         ))?;
         let gpu_init_ms = gpu_start.elapsed().as_secs_f64() * 1e3;
 
