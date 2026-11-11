@@ -84,7 +84,7 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | --- | --- | --- | --- |
 | Slot and NBT decoding (window items, set slot; player window 0 only, enchantments kept, other NBT skipped with size and depth limits) | 🟡 | server | |
 | Hotbar selection (scroll, 1–9), held item change packet (sent before the tick's clicks, echoed after a server change) | ✅ | oracle | |
-| Item rendering in GUI (block items 3D, flat items, durability bar, count) | ⬜ | visual | |
+| Item rendering in GUI (block items 3D, flat items, durability bar, count; hotbar done, [screenshot](images/hotbar-items.png); gaps: enchantment glint, dyed leather, spawn egg and firework colours, chests, skulls and banners, pickup pop, animated compass and clock) | 🟡 | visual | |
 | Player inventory screen (E), crafting 2x2 | ⬜ | server | |
 | Containers: chest, furnace, crafting table, anvil, enchanting, brewing | ⬜ | server | |
 | Click modes: pick up, shift-click, drag, number keys, drop (Q) | ⬜ | oracle | |

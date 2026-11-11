@@ -3,6 +3,7 @@ use rustc_hash::FxHashMap;
 pub mod blocks;
 pub mod entities;
 pub mod inventory;
+pub mod item_data;
 pub mod players;
 pub mod sizes;
 

@@ -30,6 +30,7 @@ use crate::demo::{SPAWN, demo_world, section_positions};
 use crate::font::BitmapFont;
 use crate::hud::{Hud, HudInfo, MenuAction, Screen, gui_scale};
 use crate::input::Input;
+use crate::items::ItemIcons;
 use crate::menu::{Menu, MenuEvent, Page};
 use crate::net::{NetSession, PlayerUpdate, Target};
 use crate::sim::{Phase, Sim};
@@ -86,6 +87,7 @@ pub struct App {
     frame_log: Option<crate::framelog::FrameLog>,
     hud: Hud,
     font: BitmapFont,
+    item_icons: Arc<ItemIcons>,
     menu: Menu,
     in_game: bool,
     connecting: Option<Receiver<Result<NetSession>>>,
@@ -124,11 +126,21 @@ fn load_translations() -> Translations {
     }
 }
 
-pub fn load_gui_atlas() -> Option<Vec<u8>> {
-    let load =
-        || -> Result<Vec<u8>> { Ok(MinecraftDir::locate()?.version("1.8.9")?.gui_atlas()?.rgba) };
+pub fn load_gui_atlas() -> Option<(Vec<u8>, ItemIcons)> {
+    let load = || -> Result<(Vec<u8>, ItemIcons)> {
+        let mut jar = MinecraftDir::locate()?.version("1.8.9")?;
+        let atlas = jar.gui_atlas()?;
+        let models = jar.item_models(&atlas.icons);
+        log::info!(
+            "loaded {} item icons and {} item models",
+            atlas.icons.len(),
+            models.len()
+        );
+        let icons = ItemIcons::new(models, &atlas);
+        Ok((atlas.image.rgba, icons))
+    };
     match load() {
-        Ok(rgba) => Some(rgba),
+        Ok(loaded) => Some(loaded),
         Err(error) => {
             log::warn!("cannot load 1.8.9 GUI textures, HUD sprites are hidden: {error}");
             None
@@ -191,6 +203,7 @@ impl App {
             frame_log: crate::framelog::FrameLog::from_env(),
             hud: Hud::new(BitmapFont::from_atlas(&[])),
             font: BitmapFont::from_atlas(&[]),
+            item_icons: Arc::default(),
             menu: Menu::new(&options.name),
             in_game: false,
             connecting: None,
@@ -260,10 +273,11 @@ impl App {
             info.driver,
             info.driver_info
         );
-        if let Some(gui) = load_gui_atlas() {
+        if let Some((gui, icons)) = load_gui_atlas() {
             renderer.set_gui_atlas(&gui);
             self.font = BitmapFont::from_atlas(&gui);
-            self.hud = Hud::new(self.font.clone());
+            self.item_icons = Arc::new(icons);
+            self.hud = self.new_hud();
         }
         self.skins_loaded = load_skins(&renderer);
         if let Some(target) = self.options.connect.clone() {
@@ -310,9 +324,15 @@ impl App {
         }
     }
 
+    fn new_hud(&self) -> Hud {
+        let mut hud = Hud::new(self.font.clone());
+        hud.items = self.item_icons.clone();
+        hud
+    }
+
     fn enter_game(&mut self) {
         self.in_game = true;
-        self.hud = Hud::new(self.font.clone());
+        self.hud = self.new_hud();
         self.health = None;
         self.experience = None;
         self.gamemode = 0;
@@ -703,7 +723,6 @@ impl App {
             health: self.net.as_ref().and(self.health),
             experience: self.net.as_ref().and(self.experience),
             survival: self.net.is_some() && (self.gamemode == 0 || self.gamemode == 2),
-            slot: self.world.inventory.selected(),
             food: self.net.as_ref().map(|_| player.food_level),
             server: self.net.as_ref().and(self.server.clone()),
             flying: player.abilities.flying,
@@ -799,7 +818,7 @@ impl App {
         let draw_hud = true;
         if self.in_game {
             if draw_hud {
-                self.hud.draw(ui, &info, now);
+                self.hud.draw(ui, &info, &self.world.inventory, now);
             }
         } else {
             self.menu.draw(ui, &self.font, now);

@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
@@ -16,9 +17,10 @@ pub fn run(path: &Path, width: u32, height: u32) -> Result<()> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let mut renderer = pollster::block_on(Renderer::offscreen(&instance, (width, height), &atlas))?;
     let mut hud = Hud::new(BitmapFont::from_atlas(&[]));
-    if let Some(gui) = load_gui_atlas() {
+    if let Some((gui, icons)) = load_gui_atlas() {
         renderer.set_gui_atlas(&gui);
         hud = Hud::new(BitmapFont::from_atlas(&gui));
+        hud.items = Arc::new(icons);
     }
     let world = demo_world();
     for (pos, mesh) in mesh_sections(&world, &section_positions(&world)) {
@@ -37,7 +39,7 @@ pub fn run(path: &Path, width: u32, height: u32) -> Result<()> {
     };
     let ui = renderer.ui_mut();
     ui.begin(width, height, gui_scale(width, height));
-    hud.draw(ui, &info, Instant::now());
+    hud.draw(ui, &info, &world.inventory, Instant::now());
     let image = renderer.capture(&camera)?;
     let png = mako_assets::encode_png(&image)?;
     std::fs::write(path, png).with_context(|| format!("cannot write {}", path.display()))?;

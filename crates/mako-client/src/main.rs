@@ -9,6 +9,7 @@ mod framelog;
 mod headless;
 mod hud;
 mod input;
+mod items;
 mod menu;
 mod net;
 mod sim;

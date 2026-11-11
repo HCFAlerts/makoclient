@@ -1,6 +1,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
 mod atlas;
+mod items;
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -8,6 +9,7 @@ use std::io::{BufReader, Cursor, Read};
 use std::path::{Path, PathBuf};
 
 pub use atlas::{MAX_ATLAS_SIZE, pack_atlas};
+pub use items::{GuiQuad, ICON, ItemModel, ItemModels, Layer};
 
 pub const MAX_IMAGE_SIZE: u32 = 4096;
 const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
@@ -171,7 +173,18 @@ impl VersionJar {
     }
 }
 
-pub const GUI_ATLAS_SIZE: u32 = 512;
+pub const GUI_ATLAS_SIZE: u32 = 1024;
+pub const GUI_ICONS_TOP: u32 = 512;
+const GRASS_COLORMAP: &str = "assets/minecraft/textures/colormap/grass.png";
+const FOLIAGE_COLORMAP: &str = "assets/minecraft/textures/colormap/foliage.png";
+
+#[derive(Debug, Clone)]
+pub struct GuiAtlas {
+    pub image: Image,
+    pub icons: HashMap<String, [f32; 2]>,
+    pub grass: u32,
+    pub foliage: u32,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GuiSheet {
@@ -205,10 +218,49 @@ pub const GUI_BACKGROUND: GuiSheet = GuiSheet {
     y: 256,
     size: 16,
 };
-pub const GUI_SHEETS: [GuiSheet; 4] = [GUI_WIDGETS, GUI_ICONS, GUI_FONT, GUI_BACKGROUND];
+pub const GUI_INVENTORY: GuiSheet = GuiSheet {
+    path: "assets/minecraft/textures/gui/container/inventory.png",
+    x: 512,
+    y: 0,
+    size: 256,
+};
+pub const GUI_SHEETS: [GuiSheet; 5] = [
+    GUI_WIDGETS,
+    GUI_ICONS,
+    GUI_FONT,
+    GUI_BACKGROUND,
+    GUI_INVENTORY,
+];
+
+fn colormap_center(jar: &mut VersionJar, path: &str, fallback: u32) -> u32 {
+    let image = match jar.read(path).and_then(|bytes| decode_png(&bytes)) {
+        Ok(image) => image,
+        Err(e) => {
+            log::warn!("cannot read {path}: {e}");
+            return fallback;
+        }
+    };
+    let (x, y) = (127 * image.width / 256, 127 * image.height / 256);
+    let i = ((y * image.width + x) * 4) as usize;
+    match image.rgba.get(i..i + 3) {
+        Some(&[r, g, b]) => (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b),
+        _ => fallback,
+    }
+}
 
 impl VersionJar {
-    pub fn gui_atlas(&mut self) -> Result<Image> {
+    pub fn gui_atlas(&mut self) -> Result<GuiAtlas> {
+        let mut image = self.gui_sheets()?;
+        let icons = items::place_icons(self, &mut image.rgba, GUI_ATLAS_SIZE, GUI_ICONS_TOP)?;
+        Ok(GuiAtlas {
+            image,
+            icons,
+            grass: colormap_center(self, GRASS_COLORMAP, 0x79c05a),
+            foliage: colormap_center(self, FOLIAGE_COLORMAP, 0x59ae30),
+        })
+    }
+
+    fn gui_sheets(&mut self) -> Result<Image> {
         let size = GUI_ATLAS_SIZE as usize;
         let mut rgba = vec![0u8; size * size * 4];
         for sheet in GUI_SHEETS {
