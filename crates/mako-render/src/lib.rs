@@ -16,7 +16,7 @@ pub use boxes::Boxes;
 pub use camera::{Camera, MoveInput};
 pub use entities::{EntityMesh, PlayerInstance};
 pub use frustum::Frustum;
-pub use gpu::{RenderError, Renderer};
+pub use gpu::{RenderError, Renderer, Screenshot};
 pub use mesher::{Mesher, SectionMesh, mesh_sections, sections_affected_by};
 pub use player_model::{PlayerPose, name_tag_anchor};
 pub use ui::{Color, Ui, Weight, rgb, rgba};

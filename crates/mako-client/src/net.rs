@@ -8,6 +8,7 @@ use mako_protocol::play::ClientPacket;
 use mako_protocol::play::players::{
     ANIMATION_SWING_ARM, ANIMATION_TAKE_DAMAGE, STATUS_HURT, STATUS_ITEM_USE_FINISHED,
 };
+use mako_protocol::play::server_ui::TitleAction;
 use mako_protocol::play::serverbound::{
     Animation, Chat, ConfirmTransaction, DigStatus as DigStatusPacket,
     EntityAction as EntityActionPacket, EntityActionKind, HeldItemChange, Player,
@@ -78,6 +79,21 @@ pub enum EntityEvent {
     Hurt,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum UiEvent {
+    Title(TitleAction),
+    ActionBar(String),
+    TabHeaderFooter {
+        header: String,
+        footer: String,
+    },
+    BossData {
+        id: i32,
+        name: Option<String>,
+        health: Option<f32>,
+    },
+}
+
 #[derive(Debug, Default)]
 pub struct Changes {
     pub dirty: Vec<SectionPos>,
@@ -90,12 +106,14 @@ pub struct Changes {
     pub respawned: bool,
     pub finished_use: bool,
     pub entity_events: Vec<(i32, EntityEvent)>,
+    pub ui: Vec<UiEvent>,
 }
 
 pub struct NetSession {
     connection: Connection,
     joined: bool,
     entity_id: i32,
+    dimension: i32,
     stats: NetStats,
     scratch: Vec<SectionPos>,
 }
@@ -114,6 +132,7 @@ impl NetSession {
             connection,
             joined: false,
             entity_id: 0,
+            dimension: 0,
             stats: NetStats::default(),
             scratch: Vec::new(),
         })
@@ -153,6 +172,7 @@ impl NetSession {
             } => {
                 self.joined = true;
                 self.entity_id = entity_id;
+                self.dimension = i32::from(dimension);
                 world.inventory = Inventory::default();
                 world.effects.clear();
                 changes.gamemode = Some(gamemode);
@@ -218,6 +238,10 @@ impl NetSession {
                 ..
             } => {
                 log::info!("respawn in dimension {dimension}");
+                if dimension != self.dimension {
+                    world.scoreboard.clear();
+                }
+                self.dimension = dimension;
                 changes.respawned = true;
                 world.effects.clear();
                 changes.gamemode = Some(gamemode);
@@ -355,6 +379,29 @@ impl NetSession {
                         }))
                         .context("cannot confirm transaction")?;
                 }
+            }
+            ServerEvent::Objective { name, mode } => world.scoreboard.apply_objective(&name, mode),
+            ServerEvent::Score {
+                owner,
+                objective,
+                value: Some(value),
+            } => world.scoreboard.set_score(&owner, &objective, value),
+            ServerEvent::Score {
+                owner,
+                objective,
+                value: None,
+            } => world.scoreboard.remove_score(&owner, &objective),
+            ServerEvent::DisplayObjective { slot, objective } => {
+                world.scoreboard.set_display(slot, &objective);
+            }
+            ServerEvent::Team { name, action } => world.scoreboard.apply_team(&name, action),
+            ServerEvent::TabHeaderFooter { header, footer } => {
+                changes.ui.push(UiEvent::TabHeaderFooter { header, footer });
+            }
+            ServerEvent::Title(action) => changes.ui.push(UiEvent::Title(action)),
+            ServerEvent::ActionBar(json) => changes.ui.push(UiEvent::ActionBar(json)),
+            ServerEvent::BossData { id, name, health } => {
+                changes.ui.push(UiEvent::BossData { id, name, health });
             }
             ServerEvent::Disconnected(reason) => return Err(anyhow!("disconnected: {reason}")),
             _ => {}

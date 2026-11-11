@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+"""Tiny offline-mode 1.8.9 server that sends the server UIs a client must draw.
+
+It joins one client to a flat stone world and then sends a scoreboard sidebar,
+teams, a below-name objective, a tab list with header and footer, a title, an
+action bar, a wither boss bar and chat lines with click and hover events.
+
+    python3 tools/ui-fixture-server.py [port]
+
+Then run: cargo run -p mako-client -- --connect 127.0.0.1:<port>
+"""
+import json
+import socket
+import struct
+import sys
+import threading
+import time
+
+PROTOCOL = 47
+HOST = "127.0.0.1"
+PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 25577
+
+
+def varint(value):
+    value &= 0xFFFFFFFF
+    out = bytearray()
+    while True:
+        byte = value & 0x7F
+        value >>= 7
+        if value:
+            out.append(byte | 0x80)
+        else:
+            out.append(byte)
+            return bytes(out)
+
+
+def string(text):
+    raw = text.encode("utf-8")
+    return varint(len(raw)) + raw
+
+
+def frame(packet_id, body=b""):
+    inner = varint(packet_id) + body
+    return varint(len(inner)) + inner
+
+
+def read_varint(sock):
+    value = shift = 0
+    while True:
+        chunk = sock.recv(1)
+        if not chunk:
+            raise ConnectionError("closed")
+        byte = chunk[0]
+        value |= (byte & 0x7F) << shift
+        if not byte & 0x80:
+            return value
+        shift += 7
+
+
+def read_frame(sock):
+    length = read_varint(sock)
+    data = b""
+    while len(data) < length:
+        chunk = sock.recv(length - len(data))
+        if not chunk:
+            raise ConnectionError("closed")
+        data += chunk
+    return data
+
+
+def uuid_bytes(n):
+    return struct.pack(">QQ", 0, n)
+
+
+def fixed(value):
+    return struct.pack(">i", int(round(value * 32)))
+
+
+def chat(component, position=0):
+    return frame(0x02, string(json.dumps(component)) + struct.pack(">b", position))
+
+
+def join_game():
+    body = struct.pack(">iBbBB", 1, 0, 0, 0, 20) + string("flat") + b"\x00"
+    return frame(0x01, body)
+
+
+def position_look(x, y, z, yaw, pitch):
+    return frame(0x08, struct.pack(">dddffb", x, y, z, yaw, pitch, 0))
+
+
+def chunk(cx, cz):
+    blocks = bytearray(8192)
+    for y in range(0, 4):
+        block = 1 if y < 3 else 2
+        for z in range(16):
+            for x in range(16):
+                struct.pack_into("<H", blocks, ((y * 16 + z) * 16 + x) * 2, block << 4)
+    data = bytes(blocks) + b"\x00" * 2048 + b"\xff" * 2048 + b"\x01" * 256
+    body = struct.pack(">ii?H", cx, cz, True, 1) + varint(len(data)) + data
+    return frame(0x21, body)
+
+
+def player_list_add(entries):
+    body = varint(0) + varint(len(entries))
+    for uuid, name, gamemode, ping in entries:
+        body += uuid_bytes(uuid) + string(name) + varint(0)
+        body += varint(gamemode) + varint(ping) + b"\x00"
+    return frame(0x38, body)
+
+
+def spawn_player(entity_id, uuid, x, y, z, yaw):
+    body = varint(entity_id) + uuid_bytes(uuid)
+    body += fixed(x) + fixed(y) + fixed(z)
+    body += struct.pack(">bbh", int(yaw * 256 / 360), 0, 0) + b"\x7f"
+    return frame(0x0C, body)
+
+
+def spawn_wither(entity_id, x, y, z, name, health):
+    metadata = bytes([0x00, 0x20])
+    metadata += bytes([0x66]) + struct.pack(">f", health)
+    metadata += bytes([0x82]) + string(name)
+    metadata += b"\x7f"
+    body = varint(entity_id) + bytes([64])
+    body += fixed(x) + fixed(y) + fixed(z)
+    body += struct.pack(">bbbhhh", 0, 0, 0, 0, 0, 0) + metadata
+    return frame(0x0F, body)
+
+
+def objective(name, mode, display="", kind="integer"):
+    body = string(name) + struct.pack(">b", mode)
+    if mode in (0, 2):
+        body += string(display) + string(kind)
+    return frame(0x3B, body)
+
+
+def score(owner, objective_name, value):
+    return frame(0x3C, string(owner) + b"\x00" + string(objective_name) + varint(value))
+
+
+def display(slot, name):
+    return frame(0x3D, struct.pack(">b", slot) + string(name))
+
+
+def team(name, display_name, prefix, suffix, players, color=-1, visibility="always", flags=3):
+    body = string(name) + b"\x00" + string(display_name) + string(prefix) + string(suffix)
+    body += struct.pack(">b", flags) + string(visibility) + struct.pack(">b", color)
+    body += varint(len(players)) + b"".join(string(p) for p in players)
+    return frame(0x3E, body)
+
+
+def title(action, text=None, times=None):
+    body = varint(action)
+    if text is not None:
+        body += string(json.dumps(text))
+    if times is not None:
+        body += struct.pack(">iii", *times)
+    return frame(0x45, body)
+
+
+def header_footer(header, footer):
+    return frame(0x47, string(json.dumps(header)) + string(json.dumps(footer)))
+
+
+def tab_players():
+    pings = [12, 35, 60, 95, 140, 180, 240, 310, 420, 550, 650, 780, 920, 1100]
+    entries = []
+    for i in range(1, 31):
+        name = f"Player{i:02d}"
+        entries.append((100 + i, name, 0, pings[i % len(pings)]))
+    entries.append((200, "Watcher", 3, 45))
+    entries.append((201, "Alice", 0, 28))
+    entries.append((202, "Bob", 0, 210))
+    entries.append((203, "MakoDev", 1, 5))
+    return entries
+
+
+def serve(sock):
+    handshake = read_frame(sock)
+    state = handshake[-1]
+    if state != 2:
+        return
+    read_frame(sock)
+    sock.sendall(frame(0x02, string("00000000-0000-3000-8000-000000000001") + string("MakoDev")))
+    sock.sendall(join_game())
+    sock.sendall(frame(0x05, struct.pack(">q", 0)))
+    sock.sendall(position_look(0.5, 4.0, 0.5, 0.0, 0.0))
+    for cx in range(-4, 5):
+        for cz in range(-4, 5):
+            sock.sendall(chunk(cx, cz))
+
+    stop = threading.Event()
+
+    def drain():
+        try:
+            while not stop.is_set():
+                read_frame(sock)
+        except (ConnectionError, OSError):
+            stop.set()
+
+    threading.Thread(target=drain, daemon=True).start()
+
+    sock.sendall(player_list_add(tab_players()))
+    sock.sendall(spawn_player(10, 201, 3.0, 4.0, 8.0, 200))
+    sock.sendall(spawn_player(11, 202, -3.0, 4.0, 12.0, 160))
+    sock.sendall(spawn_wither(12, 0.5, 4.0, 22.5, "§dMako Boss", 210.0))
+
+    sock.sendall(objective("side", 0, "§6§lMAKO NETWORK"))
+    sock.sendall(display(1, "side"))
+    lines = [
+        ("§7play.example.net", 1),
+        ("§r", 2),
+        ("§aKills: §f12", 3),
+        ("§cDeaths: §f4", 4),
+        ("§bCoins: §f1,250", 5),
+        ("§r§r", 6),
+        ("§eRank: §aVIP", 7),
+        ("Alice", 8),
+        ("Bob", 9),
+    ]
+    for owner, value in lines:
+        sock.sendall(score(owner, "side", value))
+    sock.sendall(team("red", "Red", "§c[RED] ", "§r", ["Alice"], color=12))
+    sock.sendall(team("blue", "Blue", "§9[BLU] ", "§r", ["Bob", "MakoDev"], color=9))
+    sock.sendall(objective("hp", 0, "§c❤", "integer"))
+    sock.sendall(display(2, "hp"))
+    sock.sendall(score("Alice", "hp", 20))
+    sock.sendall(score("Bob", "hp", 13))
+    sock.sendall(objective("ping", 0, "ms"))
+    sock.sendall(display(0, "ping"))
+    for uuid, name, _, ping in tab_players():
+        sock.sendall(score(name, "ping", ping))
+
+    sock.sendall(
+        header_footer(
+            {"text": "§6§lMAKO NETWORK\n§7play.example.net"},
+            {"text": "§bEnjoying the server? §aVote for us!"},
+        )
+    )
+
+    for i in range(30):
+        sock.sendall(chat({"text": f"filler line {i}", "color": "gray"}))
+    sock.sendall(chat({"translate": "chat.type.text", "with": ["Alice", "hello everyone"]}))
+    sock.sendall(
+        chat(
+            [
+                {"text": "Click to visit our website: ", "color": "yellow"},
+                {
+                    "text": "[website]",
+                    "color": "aqua",
+                    "clickEvent": {"action": "open_url", "value": "https://example.com"},
+                    "hoverEvent": {
+                        "action": "show_text",
+                        "value": {"text": "Opens example.com\nin your browser", "color": "green"},
+                    },
+                },
+                {"text": " or ", "color": "yellow"},
+                {
+                    "text": "[/spawn]",
+                    "color": "gold",
+                    "clickEvent": {"action": "run_command", "value": "/spawn"},
+                    "hoverEvent": {"action": "show_text", "value": {"text": "Teleport to spawn"}},
+                },
+                {
+                    "text": " [reply]",
+                    "color": "green",
+                    "clickEvent": {"action": "suggest_command", "value": "/msg Alice "},
+                },
+            ]
+        )
+    )
+    sock.sendall(
+        chat(
+            {
+                "text": "This is a very long server message that must wrap onto several lines "
+                "of the chat window so the scrolling and wrapping can be checked by eye.",
+                "color": "white",
+            }
+        )
+    )
+    time.sleep(1.0)
+    sock.sendall(title(2, times=(10, 400, 20)))
+    sock.sendall(title(1, {"text": "Fight for the crown", "color": "red"}))
+    sock.sendall(title(0, {"text": "Round 1", "color": "gold"}))
+
+    tick = 0
+    while not stop.is_set():
+        sock.sendall(chat({"text": "§a+25 coins §7| §bMana 40/40"}, 2))
+        sock.sendall(frame(0x00, varint(tick)))
+        tick += 1
+        time.sleep(1.0)
+
+
+def main():
+    listener = socket.socket()
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind((HOST, PORT))
+    listener.listen(1)
+    print(f"ui fixture server on {HOST}:{PORT}", flush=True)
+    while True:
+        conn, _ = listener.accept()
+        try:
+            serve(conn)
+        except (ConnectionError, OSError):
+            pass
+        finally:
+            conn.close()
+
+
+if __name__ == "__main__":
+    main()

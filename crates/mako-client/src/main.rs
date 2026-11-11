@@ -1,19 +1,29 @@
 mod animation;
 mod app;
+mod boss;
 mod bot;
 mod chat;
+mod chat_view;
 mod demo;
 mod font;
 mod headless;
+mod heads;
 mod hud;
 mod input;
+mod links;
 mod menu;
 mod net;
+mod scoreboard_ui;
+mod screenshot;
+mod server_ui;
 mod sim;
+mod text;
+mod titles;
+mod view;
 mod widgets;
 
 use anyhow::{Context, Result, bail};
-use app::{App, Options};
+use app::{App, Capture, Options};
 use net::Target;
 use winit::event_loop::{ControlFlow, EventLoop};
 
@@ -59,12 +69,30 @@ fn main() -> Result<()> {
         });
     }
 
+    let capture = value("--capture")
+        .map(|path| -> Result<Capture> {
+            let mut capture = Capture::new(path.into());
+            if let Some(frames) = value("--capture-after") {
+                capture.after_frames = frames.parse().context("invalid --capture-after")?;
+            }
+            capture.hold_tab = has("--capture-tab");
+            capture.open_chat = has("--capture-chat");
+            capture.perspective = match value("--capture-view") {
+                Some("back") => view::Perspective::Back,
+                Some("front") => view::Perspective::Front,
+                _ => view::Perspective::First,
+            };
+            Ok(capture)
+        })
+        .transpose()?;
+
     let options = Options {
         smoke: has("--smoke"),
         checker: has("--checker"),
         vsync: !has("--no-vsync"),
         connect,
         name: name.to_string(),
+        capture,
     };
 
     let event_loop = EventLoop::new()?;

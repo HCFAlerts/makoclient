@@ -26,6 +26,13 @@ pub enum RenderError {
     InvalidAtlas,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Screenshot {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
 pub struct Renderer {
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
@@ -41,6 +48,8 @@ pub struct Renderer {
     depth_view: wgpu::TextureView,
     suspended: bool,
     adapter_info: wgpu::AdapterInfo,
+    capture_requested: bool,
+    screenshot: Option<Screenshot>,
 }
 
 impl Renderer {
@@ -81,6 +90,9 @@ impl Renderer {
         } else {
             wgpu::PresentMode::AutoNoVsync
         };
+        if capabilities.usages.contains(wgpu::TextureUsages::COPY_SRC) {
+            config.usage |= wgpu::TextureUsages::COPY_SRC;
+        }
         surface.configure(&device, &config);
 
         let world = WorldRenderer::new(&device, &queue, atlas, config.format, DEPTH_FORMAT);
@@ -105,6 +117,8 @@ impl Renderer {
             depth_view,
             suspended: size.0 == 0 || size.1 == 0,
             adapter_info,
+            capture_requested: false,
+            screenshot: None,
         })
     }
 
@@ -143,6 +157,89 @@ impl Renderer {
 
     pub fn boxes_mut(&mut self) -> &mut Boxes {
         &mut self.boxes
+    }
+
+    pub fn request_screenshot(&mut self) {
+        self.capture_requested = true;
+    }
+
+    pub fn take_screenshot(&mut self) -> Option<Screenshot> {
+        self.screenshot.take()
+    }
+
+    fn read_frame(&self, frame: &wgpu::Texture) -> Option<Screenshot> {
+        if !self.config.usage.contains(wgpu::TextureUsages::COPY_SRC) {
+            log::warn!("the surface cannot be copied, no screenshot");
+            return None;
+        }
+        let (width, height) = (self.config.width, self.config.height);
+        let row = width * 4;
+        let padded =
+            row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("screenshot"),
+            size: u64::from(padded) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            frame.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit(Some(encoder.finish()));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = sender.send(result);
+            });
+        if let Err(error) = self.device.poll(wgpu::PollType::wait_indefinitely()) {
+            log::warn!("cannot wait for the screenshot copy: {error}");
+            return None;
+        }
+        if !matches!(receiver.recv(), Ok(Ok(()))) {
+            log::warn!("cannot map the screenshot buffer");
+            return None;
+        }
+        let swap = matches!(
+            self.config.format,
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        );
+        let Ok(mapped) = buffer.slice(..).get_mapped_range() else {
+            log::warn!("cannot read the screenshot buffer");
+            return None;
+        };
+        let mut rgba = Vec::with_capacity((row * height) as usize);
+        for line in mapped.chunks(padded as usize).take(height as usize) {
+            let (pixels, _) = line[..row as usize].as_chunks::<4>();
+            for pixel in pixels {
+                if swap {
+                    rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
+                } else {
+                    rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
+                }
+            }
+        }
+        drop(mapped);
+        buffer.unmap();
+        Some(Screenshot {
+            width,
+            height,
+            rgba,
+        })
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -234,6 +331,9 @@ impl Renderer {
             self.ui_renderer.draw(&mut pass);
         }
         self.queue.submit(Some(encoder.finish()));
+        if std::mem::take(&mut self.capture_requested) {
+            self.screenshot = self.read_frame(&frame.texture);
+        }
         self.queue.present(frame);
         if suboptimal {
             self.reconfigure();

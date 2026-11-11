@@ -1,0 +1,599 @@
+use std::cmp::Ordering;
+
+use mako_render::{Ui, rgb, rgba};
+use mako_world::scoreboard::{ObjectiveKind, SLOT_LIST, SLOT_SIDEBAR, SLOT_TEAM_FIRST, Scoreboard};
+use mako_world::{PlayerInfo, PlayerList, SkinModel};
+
+use crate::chat::{self, Span};
+use crate::font::{BitmapFont, LINE};
+use crate::heads;
+use crate::hud::icon;
+use crate::text::{draw_spans, spans_width, wrap_spans};
+
+const WHITE: u32 = 0xffffff;
+const RED: u32 = 0xff5555;
+const YELLOW: u32 = 0xffff55;
+const SIDEBAR_MARGIN: f32 = 3.0;
+const TAB_MAX_ROWS: usize = 20;
+const TAB_MAX_PLAYERS: usize = 80;
+const TAB_COLUMN_GAP: f32 = 5.0;
+const TAB_HEARTS_WIDTH: f32 = 90.0;
+const SPECTATOR_ALPHA: f32 = 144.0 / 255.0;
+const GAMEMODE_SPECTATOR: i32 = 3;
+
+fn white() -> mako_render::Color {
+    rgb(WHITE)
+}
+
+pub fn formatted_name(board: &Scoreboard, owner: &str) -> Vec<Span> {
+    let mut text = String::new();
+    board.format_name(owner, &mut text);
+    chat::legacy(&text, white())
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct SidebarLine {
+    name: Vec<Span>,
+    score: String,
+    score_width: f32,
+}
+
+#[derive(Debug, Default)]
+pub struct Sidebar {
+    key: Option<(u64, Option<String>)>,
+    lines: Vec<SidebarLine>,
+    title: Vec<Span>,
+    title_width: f32,
+    width: f32,
+}
+
+pub fn sidebar_objective<'a>(board: &'a Scoreboard, local: &str) -> Option<&'a str> {
+    if let Some((_, team)) = board.team_of(local)
+        && team.color >= 0
+        && let Some((name, _)) = board.objective_in_slot(SLOT_TEAM_FIRST + team.color)
+    {
+        return Some(name);
+    }
+    board.objective_in_slot(SLOT_SIDEBAR).map(|(name, _)| name)
+}
+
+impl Sidebar {
+    pub fn sync(&mut self, board: &Scoreboard, local: &str, font: &BitmapFont) {
+        let objective = sidebar_objective(board, local);
+        let key = (board.generation(), objective.map(str::to_owned));
+        if self.key.as_ref() == Some(&key) {
+            return;
+        }
+        self.key = Some(key);
+        self.lines.clear();
+        self.title.clear();
+        let Some(objective_name) = objective else {
+            return;
+        };
+        let Some(objective) = board.objective(objective_name) else {
+            return;
+        };
+        self.title = chat::legacy(&objective.display_name, white());
+        self.title_width = spans_width(font, &self.title);
+        let separator = font.width(": ");
+        let mut scores = Vec::new();
+        board.sidebar_scores(objective_name, &mut scores);
+        self.width = self.title_width;
+        for (owner, value) in scores {
+            let name = formatted_name(board, owner);
+            let name_width = spans_width(font, &name);
+            let score = value.to_string();
+            let score_width = font.width(&score);
+            self.width = self.width.max(name_width + separator + score_width);
+            self.lines.push(SidebarLine {
+                name,
+                score,
+                score_width,
+            });
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+
+    pub fn draw(&self, ui: &mut Ui, font: &BitmapFont) {
+        if self.is_empty() {
+            return;
+        }
+        let (w, h) = ui.size();
+        let (w, h) = (w.ceil(), h.ceil());
+        let count = self.lines.len();
+        let total = count as f32 * LINE;
+        let bottom = (h / 2.0).floor() + (total / 3.0).floor();
+        let left = w - self.width - SIDEBAR_MARGIN;
+        let right = w - SIDEBAR_MARGIN + 2.0;
+        let row = rgba(0, 80.0 / 255.0);
+        let head = rgba(0, 96.0 / 255.0);
+        for (index, line) in self.lines.iter().enumerate() {
+            let y = bottom - (index + 1) as f32 * LINE;
+            ui.rect(left - 2.0, y, right - left + 2.0, LINE, row, 0.0);
+            draw_spans(font, ui, (left, y), &line.name, 1.0, false);
+            let score = [Span {
+                text: line.score.clone(),
+                color: rgb(RED),
+            }];
+            draw_spans(font, ui, (right - line.score_width, y), &score, 1.0, false);
+            if index + 1 == count {
+                ui.rect(
+                    left - 2.0,
+                    y - LINE - 1.0,
+                    right - left + 2.0,
+                    LINE,
+                    head,
+                    0.0,
+                );
+                ui.rect(left - 2.0, y - 1.0, right - left + 2.0, 1.0, row, 0.0);
+                let tx = left + (self.width / 2.0).floor() - (self.title_width / 2.0).floor();
+                draw_spans(font, ui, (tx, y - LINE), &self.title, 1.0, false);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct TabEntry {
+    name: Vec<Span>,
+    spectator: bool,
+    ping: i32,
+    score: i32,
+    model: SkinModel,
+}
+
+#[derive(Debug, Default)]
+pub struct TabList {
+    key: Option<(u64, u64, u64, i32)>,
+    entries: Vec<TabEntry>,
+    hearts: Option<bool>,
+    max_name: f32,
+    max_score: f32,
+    header: Vec<Vec<Span>>,
+    footer: Vec<Vec<Span>>,
+}
+
+fn compare(board: &Scoreboard, a: &PlayerInfo, b: &PlayerInfo) -> Ordering {
+    let spectator = |p: &PlayerInfo| p.gamemode == GAMEMODE_SPECTATOR;
+    let team = |p: &PlayerInfo| board.team_of(&p.name).map_or("", |(name, _)| name);
+    spectator(a)
+        .cmp(&spectator(b))
+        .then_with(|| team(a).cmp(team(b)))
+        .then_with(|| a.name.cmp(&b.name))
+}
+
+pub fn ping_icon(ping: i32) -> f32 {
+    match ping {
+        i32::MIN..=-1 => 5.0,
+        0..=149 => 0.0,
+        150..=299 => 1.0,
+        300..=599 => 2.0,
+        600..=999 => 3.0,
+        _ => 4.0,
+    }
+}
+
+pub fn columns(count: usize) -> (usize, usize) {
+    let mut cols = 1;
+    let mut rows = count;
+    while rows > TAB_MAX_ROWS {
+        cols += 1;
+        rows = count.div_ceil(cols);
+    }
+    (cols, rows)
+}
+
+impl TabList {
+    pub fn sync(
+        &mut self,
+        players: &PlayerList,
+        board: &Scoreboard,
+        header_footer: (u64, &[Span], &[Span]),
+        width: f32,
+        font: &BitmapFont,
+    ) {
+        let key = (
+            players.generation(),
+            board.generation(),
+            header_footer.0,
+            width as i32,
+        );
+        if self.key == Some(key) {
+            return;
+        }
+        self.key = Some(key);
+        let objective = board.objective_in_slot(SLOT_LIST);
+        self.hearts = objective.map(|(_, o)| o.kind == ObjectiveKind::Hearts);
+        let mut sorted: Vec<&PlayerInfo> = players.iter().collect();
+        sorted.sort_by(|a, b| compare(board, a, b));
+        self.entries.clear();
+        self.max_name = 0.0;
+        self.max_score = 0.0;
+        for (index, info) in sorted.iter().enumerate() {
+            let name = match &info.display_name {
+                Some(json) => chat::parse(json, &chat::Translations::default()),
+                None => formatted_name(board, &info.name),
+            };
+            let name_width = spans_width(font, &name);
+            self.max_name = self.max_name.max(name_width);
+            let score = objective
+                .and_then(|(objective, _)| board.score(&info.name, objective))
+                .unwrap_or(0);
+            if objective.is_some() {
+                let shown = font.width(&format!(" {score}"));
+                self.max_score = self.max_score.max(shown);
+            }
+            if index < TAB_MAX_PLAYERS {
+                self.entries.push(TabEntry {
+                    name,
+                    spectator: info.gamemode == GAMEMODE_SPECTATOR,
+                    ping: info.ping,
+                    score,
+                    model: info.skin_model(),
+                });
+            }
+        }
+        let limit = (width - 50.0).max(1.0);
+        self.header = wrap_spans(font, header_footer.1, limit);
+        self.footer = wrap_spans(font, header_footer.2, limit);
+        if header_footer.1.is_empty() {
+            self.header.clear();
+        }
+        if header_footer.2.is_empty() {
+            self.footer.clear();
+        }
+    }
+
+    fn banner(&self, ui: &mut Ui, font: &BitmapFont, lines: &[Vec<Span>], y: &mut f32, w: f32) {
+        if lines.is_empty() {
+            return;
+        }
+        let widest = lines
+            .iter()
+            .map(|l| spans_width(font, l))
+            .fold(0.0, f32::max);
+        let half = (widest / 2.0).floor();
+        ui.rect(
+            (w / 2.0).floor() - half - 1.0,
+            *y - 1.0,
+            half * 2.0 + 2.0,
+            lines.len() as f32 * LINE + 1.0,
+            rgba(0, 0.5),
+            0.0,
+        );
+        for line in lines {
+            let lw = spans_width(font, line);
+            draw_spans(
+                font,
+                ui,
+                ((w / 2.0).floor() - (lw / 2.0).floor(), *y),
+                line,
+                1.0,
+                true,
+            );
+            *y += LINE;
+        }
+    }
+
+    pub fn draw(&self, ui: &mut Ui, font: &BitmapFont) {
+        let (w, _) = ui.size();
+        let w = w.ceil();
+        let count = self.entries.len();
+        let (cols, rows) = columns(count);
+        let value_width = match self.hearts {
+            Some(true) => TAB_HEARTS_WIDTH,
+            Some(false) => self.max_score,
+            None => 0.0,
+        };
+        let head_width = 9.0;
+        let cell = ((cols as f32 * (head_width + self.max_name + value_width + 13.0))
+            .min(w - 50.0)
+            / cols as f32)
+            .floor();
+        let total = cell * cols as f32 + (cols - 1) as f32 * TAB_COLUMN_GAP;
+        let left = (w / 2.0).floor() - (total / 2.0).floor();
+        let mut y = 10.0;
+        self.banner(ui, font, &self.header, &mut y, w);
+        if !self.header.is_empty() {
+            y += 1.0;
+        }
+        let half = (total / 2.0).floor();
+        ui.rect(
+            (w / 2.0).floor() - half - 1.0,
+            y - 1.0,
+            half * 2.0 + 2.0,
+            rows as f32 * LINE + 1.0,
+            rgba(0, 0.5),
+            0.0,
+        );
+        for slot in 0..cols * rows {
+            let (col, row) = (slot / rows, slot % rows);
+            let x = left + col as f32 * cell + col as f32 * TAB_COLUMN_GAP;
+            let cy = y + row as f32 * LINE;
+            ui.rect(x, cy, cell, 8.0, rgba(0xffffff, 32.0 / 255.0), 0.0);
+            let Some(entry) = self.entries.get(slot) else {
+                continue;
+            };
+            heads::draw(ui, x, cy, entry.model);
+            let tx = x + head_width;
+            let alpha = if entry.spectator {
+                SPECTATOR_ALPHA
+            } else {
+                1.0
+            };
+            draw_spans(font, ui, (tx, cy), &entry.name, alpha, true);
+            if self.hearts.is_some() && !entry.spectator {
+                let x1 = tx + self.max_name + 1.0;
+                let x2 = x1 + value_width;
+                if x2 - x1 > 5.0 {
+                    self.draw_value(ui, font, entry.score, (x1, x2), cy);
+                }
+            }
+            ui.sprite(
+                x + cell - 11.0,
+                cy,
+                10.0,
+                8.0,
+                icon(0.0, 176.0 + ping_icon(entry.ping) * 8.0, 10.0, 8.0),
+                white(),
+            );
+        }
+        y += rows as f32 * LINE + 1.0;
+        self.banner(ui, font, &self.footer, &mut y, w);
+    }
+
+    fn draw_value(&self, ui: &mut Ui, font: &BitmapFont, score: i32, (x1, x2): (f32, f32), y: f32) {
+        if self.hearts == Some(true) {
+            let filled = (score.max(0) as f32 / 2.0).ceil() as i32;
+            let containers = filled.max(10);
+            let step = ((x2 - x1 - 4.0) / containers as f32).min(9.0);
+            if step > 3.0 {
+                for index in 0..containers {
+                    let hx = x1 + index as f32 * step;
+                    ui.sprite(hx, y, 9.0, 9.0, icon(16.0, 0.0, 9.0, 9.0), white());
+                    if index * 2 + 1 < score {
+                        ui.sprite(hx, y, 9.0, 9.0, icon(52.0, 0.0, 9.0, 9.0), white());
+                    } else if index * 2 + 1 == score {
+                        ui.sprite(hx, y, 9.0, 9.0, icon(61.0, 0.0, 9.0, 9.0), white());
+                    }
+                }
+            } else {
+                let text = [Span {
+                    text: format!("{}", score as f32 / 2.0),
+                    color: white(),
+                }];
+                let tw = spans_width(font, &text);
+                draw_spans(font, ui, (x2 - tw, y), &text, 1.0, true);
+            }
+        } else {
+            let text = [Span {
+                text: score.to_string(),
+                color: rgb(YELLOW),
+            }];
+            let tw = spans_width(font, &text);
+            draw_spans(font, ui, (x2 - tw, y), &text, 1.0, true);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mako_world::PlayerListUpdate;
+    use mako_world::scoreboard::{ObjectiveMode, TeamAction, TeamInfo};
+
+    use super::*;
+
+    fn font() -> BitmapFont {
+        BitmapFont::from_atlas(&[])
+    }
+
+    fn board() -> Scoreboard {
+        let mut board = Scoreboard::default();
+        board.apply_objective(
+            "side",
+            ObjectiveMode::Create {
+                display_name: "§eTitle".into(),
+                kind: ObjectiveKind::Integer,
+            },
+        );
+        board.set_display(SLOT_SIDEBAR, "side");
+        board
+    }
+
+    fn info(uuid: u128, name: &str, gamemode: i32, ping: i32) -> PlayerInfo {
+        PlayerInfo {
+            uuid,
+            name: name.into(),
+            properties: Vec::new(),
+            gamemode,
+            ping,
+            display_name: None,
+            textures: None,
+        }
+    }
+
+    #[test]
+    fn sidebar_orders_formats_and_sizes_lines() {
+        let mut board = board();
+        board.set_score("alice", "side", 3);
+        board.set_score("bob", "side", 9);
+        board.apply_team(
+            "t",
+            TeamAction::Create {
+                info: TeamInfo {
+                    prefix: "§c[T] ".into(),
+                    ..TeamInfo::default()
+                },
+                players: vec!["alice".into()],
+            },
+        );
+        let mut sidebar = Sidebar::default();
+        sidebar.sync(&board, "me", &font());
+        assert_eq!(sidebar.lines.len(), 2);
+        assert_eq!(chat::plain(&sidebar.lines[0].name), "[T] alice");
+        assert_eq!(sidebar.lines[1].score, "9");
+        assert_eq!(chat::plain(&sidebar.title), "Title");
+        let longest = font().width("[T] alice") + font().width(": 3");
+        assert!((sidebar.width - longest).abs() < 1e-3);
+        let key = sidebar.key.clone();
+        sidebar.sync(&board, "me", &font());
+        assert_eq!(sidebar.key, key);
+        let mut ui = Ui::new();
+        ui.begin(1280, 720, 3.0);
+        sidebar.draw(&mut ui, &font());
+    }
+
+    #[test]
+    fn team_colour_slot_wins_over_the_plain_sidebar() {
+        let mut board = board();
+        board.apply_objective(
+            "red",
+            ObjectiveMode::Create {
+                display_name: "Red".into(),
+                kind: ObjectiveKind::Integer,
+            },
+        );
+        board.set_display(SLOT_TEAM_FIRST + 12, "red");
+        board.apply_team(
+            "t",
+            TeamAction::Create {
+                info: TeamInfo {
+                    color: 12,
+                    ..TeamInfo::default()
+                },
+                players: vec!["me".into()],
+            },
+        );
+        assert_eq!(sidebar_objective(&board, "me"), Some("red"));
+        assert_eq!(sidebar_objective(&board, "you"), Some("side"));
+    }
+
+    #[test]
+    fn empty_scoreboards_draw_nothing() {
+        let mut sidebar = Sidebar::default();
+        sidebar.sync(&Scoreboard::default(), "me", &font());
+        assert!(sidebar.is_empty());
+        let mut ui = Ui::new();
+        ui.begin(800, 600, 2.0);
+        sidebar.draw(&mut ui, &font());
+        TabList::default().draw(&mut ui, &font());
+    }
+
+    #[test]
+    fn tab_columns_follow_the_twenty_row_rule() {
+        assert_eq!(columns(0), (1, 0));
+        assert_eq!(columns(20), (1, 20));
+        assert_eq!(columns(21), (2, 11));
+        assert_eq!(columns(40), (2, 20));
+        assert_eq!(columns(41), (3, 14));
+        assert_eq!(columns(80), (4, 20));
+    }
+
+    #[test]
+    fn ping_bars_use_vanilla_thresholds() {
+        assert_eq!(ping_icon(-1), 5.0);
+        assert_eq!(ping_icon(0), 0.0);
+        assert_eq!(ping_icon(149), 0.0);
+        assert_eq!(ping_icon(150), 1.0);
+        assert_eq!(ping_icon(299), 1.0);
+        assert_eq!(ping_icon(300), 2.0);
+        assert_eq!(ping_icon(599), 2.0);
+        assert_eq!(ping_icon(600), 3.0);
+        assert_eq!(ping_icon(999), 3.0);
+        assert_eq!(ping_icon(1000), 4.0);
+    }
+
+    #[test]
+    fn tab_sorts_spectators_last_then_team_then_name() {
+        let mut board = Scoreboard::default();
+        board.apply_team(
+            "b-team",
+            TeamAction::Create {
+                info: TeamInfo::default(),
+                players: vec!["Zed".into()],
+            },
+        );
+        board.apply_team(
+            "a-team",
+            TeamAction::Create {
+                info: TeamInfo::default(),
+                players: vec!["Yan".into()],
+            },
+        );
+        let mut players = PlayerList::default();
+        players.apply(PlayerListUpdate::Add(vec![
+            info(1, "Amy", 0, 10),
+            info(2, "Zed", 0, 10),
+            info(3, "Yan", 0, 10),
+            info(4, "Bob", 3, 10),
+            info(5, "amy", 0, 10),
+            info(6, "Cat", 1, 10),
+        ]));
+        let mut tab = TabList::default();
+        tab.sync(&players, &board, (0, &[], &[]), 427.0, &font());
+        let names: Vec<_> = tab.entries.iter().map(|e| chat::plain(&e.name)).collect();
+        assert_eq!(names, ["Amy", "Cat", "amy", "Yan", "Zed", "Bob"]);
+        assert!(tab.entries[5].spectator);
+    }
+
+    #[test]
+    fn tab_is_limited_to_eighty_but_measures_everyone() {
+        let mut players = PlayerList::default();
+        let many = (0..200u128)
+            .map(|i| info(i, &format!("p{i:03}"), 0, 20))
+            .collect();
+        players.apply(PlayerListUpdate::Add(many));
+        let mut board = Scoreboard::default();
+        board.apply_objective(
+            "ping",
+            ObjectiveMode::Create {
+                display_name: "Ping".into(),
+                kind: ObjectiveKind::Integer,
+            },
+        );
+        board.set_display(SLOT_LIST, "ping");
+        board.set_score("p199", "ping", 12345);
+        let header = chat::legacy("§6Welcome", white());
+        let mut tab = TabList::default();
+        tab.sync(&players, &board, (1, &header, &[]), 427.0, &font());
+        assert_eq!(tab.entries.len(), TAB_MAX_PLAYERS);
+        assert!((tab.max_score - font().width(" 12345")).abs() < 1e-3);
+        assert_eq!(tab.header.len(), 1);
+        assert!(tab.footer.is_empty());
+        let mut ui = Ui::new();
+        ui.begin(854, 480, 2.0);
+        tab.draw(&mut ui, &font());
+    }
+
+    #[test]
+    fn display_names_replace_team_formatting_and_hearts_draw() {
+        let mut players = PlayerList::default();
+        let mut shown = info(1, "Real", 0, 5);
+        shown.display_name = Some("{\"text\":\"Shown\",\"color\":\"red\"}".into());
+        players.apply(PlayerListUpdate::Add(vec![
+            shown,
+            info(2, "Other", 3, 2000),
+        ]));
+        let mut board = Scoreboard::default();
+        board.apply_objective(
+            "hp",
+            ObjectiveMode::Create {
+                display_name: "hp".into(),
+                kind: ObjectiveKind::Hearts,
+            },
+        );
+        board.set_display(SLOT_LIST, "hp");
+        board.set_score("Real", "hp", 7);
+        let mut tab = TabList::default();
+        tab.sync(&players, &board, (0, &[], &[]), 427.0, &font());
+        assert_eq!(chat::plain(&tab.entries[0].name), "Shown");
+        assert_eq!(tab.hearts, Some(true));
+        assert_eq!(tab.entries[0].score, 7);
+        let mut ui = Ui::new();
+        ui.begin(854, 480, 2.0);
+        tab.draw(&mut ui, &font());
+    }
+}
