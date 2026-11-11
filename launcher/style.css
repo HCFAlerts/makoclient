@@ -114,7 +114,9 @@ button:disabled {
 .profile:focus-visible,
 .brand:focus-visible {
   outline: none;
-  text-decoration: underline 2px var(--accent-bright);
+  text-decoration-line: underline;
+  text-decoration-thickness: 2px;
+  text-decoration-color: var(--accent-bright);
   text-underline-offset: 6px;
 }
 a {
