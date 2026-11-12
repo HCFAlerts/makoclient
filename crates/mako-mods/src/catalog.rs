@@ -92,7 +92,7 @@ pub const BUILTIN: &[ModInfo] = &[
         description: "Shows your clicks per second.",
         category: Category::PvpHud,
         new: false,
-        hud: Some((0.0, 0.065)),
+        hud: Some((0.0, 0.072)),
         settings: &[BACKGROUND, toggle("right", "Show right clicks", true)],
     },
     ModInfo {
@@ -122,7 +122,7 @@ pub const BUILTIN: &[ModInfo] = &[
         description: "Shows active potion effects and their time left.",
         category: Category::PvpHud,
         new: false,
-        hud: Some((0.0, 0.45)),
+        hud: Some((0.0, 0.54)),
         settings: &[toggle("icons", "Show icons", true)],
     },
     ModInfo {
@@ -131,7 +131,7 @@ pub const BUILTIN: &[ModInfo] = &[
         description: "Shows your position and facing direction.",
         category: Category::PvpHud,
         new: false,
-        hud: Some((0.0, 0.13)),
+        hud: Some((0.0, 0.167)),
         settings: &[BACKGROUND, toggle("facing", "Show facing", true)],
     },
     ModInfo {
@@ -140,7 +140,7 @@ pub const BUILTIN: &[ModInfo] = &[
         description: "Press sprint once to keep sprinting.",
         category: Category::PvpHud,
         new: false,
-        hud: Some((0.0, 0.31)),
+        hud: Some((0.0, 0.35)),
         settings: &[toggle("status", "Show status text", true)],
     },
     ModInfo {
