@@ -9,7 +9,10 @@ pub mod scoreboard;
 pub mod sizes;
 pub mod sound_type;
 
-pub use entities::{Entities, Entity, EntityKind, FixedPos, SKIN_PART_CAPE, SKIN_PARTS_ALL};
+pub use entities::{
+    EQUIPMENT_SLOTS, Entities, Entity, EntityKind, FixedPos, SKIN_PART_CAPE, SKIN_PARTS_ALL,
+    SLOT_BOOTS, SLOT_CHESTPLATE, SLOT_HELD, SLOT_HELMET, SLOT_LEGGINGS, Worn,
+};
 pub use inventory::{Effect, Effects, Enchantment, Inventory, ItemStack};
 pub use players::{
     PlayerInfo, PlayerList, PlayerListUpdate, ProfileProperty, SkinModel, SkinTextures,

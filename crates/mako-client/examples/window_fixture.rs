@@ -32,6 +32,7 @@ fn stack(item: u16, count: u8, damage: i16, ench: &[(i16, i16)]) -> Option<ItemS
             .collect(),
         tag_hash: if ench.is_empty() { 0 } else { 1 },
         raw_tag: None,
+        dye: None,
     })
 }
 

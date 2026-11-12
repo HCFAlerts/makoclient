@@ -6,6 +6,7 @@ use mako_assets::{BlockAtlas, Image};
 use crate::boxes::{BoxRenderer, Boxes};
 use crate::camera::Camera;
 use crate::entities::{EntityMesh, EntityRenderer};
+use crate::first_person::hand_projection;
 use crate::outline::OutlineRenderer;
 use crate::pacing::{InFlight, MAX_FRAMES_IN_FLIGHT, PresentPacer};
 use crate::ui::{Ui, UiRenderer};
@@ -60,6 +61,7 @@ pub struct Renderer {
     box_renderer: BoxRenderer,
     entities: EntityMesh,
     gui_entities: EntityMesh,
+    hand_entities: EntityMesh,
     entity_renderer: EntityRenderer,
     outline: OutlineRenderer,
     outline_target: Option<(Vec3, Vec3)>,
@@ -289,6 +291,7 @@ impl Renderer {
             box_renderer,
             entities: EntityMesh::default(),
             gui_entities: EntityMesh::default(),
+            hand_entities: EntityMesh::default(),
             entity_renderer,
             outline,
             outline_target: None,
@@ -352,6 +355,10 @@ impl Renderer {
         self.ui_renderer.set_gui(&self.queue, rgba)
     }
 
+    pub fn set_armour_textures(&self, textures: &[Option<Image>]) {
+        self.entity_renderer.set_armour(&self.queue, textures);
+    }
+
     pub fn set_player_skins(&self, steve: &Image, alex: &Image) -> bool {
         self.entity_renderer.set_skins(&self.queue, steve, alex)
     }
@@ -366,6 +373,10 @@ impl Renderer {
 
     pub fn gui_entities_mut(&mut self) -> &mut EntityMesh {
         &mut self.gui_entities
+    }
+
+    pub fn hand_entities_mut(&mut self) -> &mut EntityMesh {
+        &mut self.hand_entities
     }
 
     pub fn set_outline(&mut self, target: Option<(Vec3, Vec3)>) {
@@ -510,6 +521,12 @@ impl Renderer {
             &gui_projection,
             &self.gui_entities,
         );
+        self.entity_renderer.prepare_hand(
+            &self.device,
+            &self.queue,
+            &hand_projection(aspect),
+            &self.hand_entities,
+        );
         self.ui_renderer
             .prepare(&self.device, &self.queue, &mut self.ui);
 
@@ -541,6 +558,30 @@ impl Renderer {
             self.entity_renderer.draw(&mut pass);
             self.outline.draw(&mut pass);
             self.world.draw_translucent(&mut pass);
+        }
+        if self.entity_renderer.has_hand() {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("hand"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            self.entity_renderer.draw_hand(&mut pass);
         }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

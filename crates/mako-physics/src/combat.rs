@@ -144,6 +144,13 @@ struct Using {
     slot: usize,
     stamp: u64,
     count: i32,
+    max: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UseTicks {
+    pub remaining: i32,
+    pub max: i32,
 }
 
 impl Default for Clicker {
@@ -178,6 +185,13 @@ impl Clicker {
 
     pub fn is_using(&self) -> bool {
         self.using.is_some()
+    }
+
+    pub fn use_ticks(&self) -> Option<UseTicks> {
+        self.using.map(|using| UseTicks {
+            remaining: using.count,
+            max: using.max,
+        })
     }
 
     pub fn finish_use(&mut self) {
@@ -397,11 +411,12 @@ impl Clicker {
     }
 
     fn start_use(&mut self, world: &World, count: i32) {
-        self.using =
-            world
-                .inventory
-                .held_identity()
-                .map(|(slot, stamp)| Using { slot, stamp, count });
+        self.using = world.inventory.held_identity().map(|(slot, stamp)| Using {
+            slot,
+            stamp,
+            count,
+            max: count,
+        });
     }
 
     fn stop_using(&mut self, world: &mut World, creative: bool) {
@@ -1010,6 +1025,7 @@ mod sound_tests {
             enchantments: Vec::new(),
             tag_hash: 0,
             raw_tag: None,
+            dye: None,
         }
     }
 

@@ -1,7 +1,7 @@
 use mako_assets::{GuiAtlas, ICON, ItemModel, ItemModels};
-use mako_render::{Color, Ui, rgb};
-use mako_world::ItemStack;
+use mako_render::{Color, HeldItem, Ui, rgb};
 use mako_world::item_data::{durability, item_model};
+use mako_world::{ItemStack, Worn};
 
 use crate::font::BitmapFont;
 
@@ -54,21 +54,40 @@ impl ItemIcons {
         }
     }
 
+    pub fn held(&self, worn: &Worn) -> Option<HeldItem<'_>> {
+        let name = item_model(worn.item, worn.damage)?;
+        self.held_named(name, worn)
+    }
+
+    pub fn held_named(&self, name: &str, worn: &Worn) -> Option<HeldItem<'_>> {
+        let model = self.models.held(name)?;
+        let mut tints = [[1.0; 4]; 5];
+        for (layer, tint) in tints.iter_mut().enumerate() {
+            let color = self.tint_for(worn.item, worn.damage, worn.dye, layer as u8);
+            *tint = shaded(color, 1.0);
+        }
+        Some(HeldItem { model, tints })
+    }
+
     fn tint(&self, stack: &ItemStack, layer: u8) -> u32 {
-        match (stack.item, layer) {
+        self.tint_for(stack.item, stack.damage, stack.dye, layer)
+    }
+
+    fn tint_for(&self, item: u16, damage: i16, dye: Option<u32>, layer: u8) -> u32 {
+        match (item, layer) {
             (2, _) => self.grass,
-            (18, _) => match stack.damage & 3 {
+            (18, _) => match damage & 3 {
                 1 => SPRUCE_LEAVES,
                 2 => BIRCH_LEAVES,
                 _ => self.foliage,
             },
             (161, _) => self.foliage,
-            (31, _) if stack.damage != 0 => self.grass,
-            (175, _) if matches!(stack.damage, 2 | 3) => self.grass,
+            (31, _) if damage != 0 => self.grass,
+            (175, _) if matches!(damage, 2 | 3) => self.grass,
             (106, _) => BASIC_FOLIAGE,
             (111, _) => LILY_PAD,
-            (298..=301, 0) => LEATHER,
-            (373, 0) => potion_color(stack.damage),
+            (298..=301, 0) => dye.unwrap_or(LEATHER),
+            (373, 0) => potion_color(damage),
             _ => WHITE,
         }
     }
@@ -198,7 +217,7 @@ mod tests {
             .version("1.8.9")
             .unwrap();
         let atlas = jar.gui_atlas().unwrap();
-        let models = jar.item_models(&atlas.icons);
+        let models = jar.item_models(&atlas.icons, &atlas.image.rgba, atlas.image.width);
         let entity_rendered = [
             "chest",
             "trapped_chest",

@@ -11,7 +11,9 @@ use std::io::{BufReader, Cursor, Read};
 use std::path::{Path, PathBuf};
 
 pub use atlas::{MAX_ATLAS_SIZE, pack_atlas};
-pub use items::{GuiQuad, ICON, ItemModel, ItemModels, Layer};
+pub use items::{
+    GuiQuad, HeldModel, HeldQuad, ICON, ItemDisplay, ItemModel, ItemModels, Layer, TINT_NONE,
+};
 pub use skin::{
     CAPE_HEIGHT, CAPE_WIDTH, LEGACY_SKIN_HEIGHT, MAX_TEXTURE_BYTES, convert_skin, player_cape,
     player_skin,
@@ -363,6 +365,47 @@ impl VersionJar {
             Ok(image)
         };
         Ok((load(STEVE_SKIN)?, load(ALEX_SKIN)?))
+    }
+}
+
+pub const ARMOUR_MATERIALS: [&str; 5] = ["leather", "chainmail", "iron", "diamond", "gold"];
+pub const ARMOUR_WIDTH: u32 = 64;
+pub const ARMOUR_HEIGHT: u32 = 32;
+pub const ARMOUR_TEXTURES: usize = ARMOUR_MATERIALS.len() * 2 + 2;
+
+impl VersionJar {
+    pub fn armour_textures(&mut self) -> Vec<Option<Image>> {
+        let mut paths = Vec::with_capacity(ARMOUR_TEXTURES);
+        for material in ARMOUR_MATERIALS {
+            for layer in 1..=2 {
+                paths.push(format!(
+                    "assets/minecraft/textures/models/armor/{material}_layer_{layer}.png"
+                ));
+            }
+        }
+        for layer in 1..=2 {
+            paths.push(format!(
+                "assets/minecraft/textures/models/armor/leather_layer_{layer}_overlay.png"
+            ));
+        }
+        paths
+            .iter()
+            .map(|path| {
+                let image = match self.read(path).and_then(|bytes| decode_png(&bytes)) {
+                    Ok(image) => image,
+                    Err(e) => {
+                        log::warn!("cannot load armour texture {path}: {e}");
+                        return None;
+                    }
+                };
+                if image.width == ARMOUR_WIDTH && image.height == ARMOUR_HEIGHT {
+                    Some(image)
+                } else {
+                    log::warn!("armour texture {path} is not 64x32");
+                    None
+                }
+            })
+            .collect()
     }
 }
 
@@ -748,6 +791,40 @@ mod tests {
         write_jar(&tmp.0, "none", &[(STEVE_SKIN, skin(64, 64))]);
         let mut jar = MinecraftDir::at(&tmp.0).version("none").unwrap();
         assert!(matches!(jar.default_skins(), Err(Error::MissingFile(_))));
+    }
+
+    #[test]
+    fn armour_textures_load_by_material_and_skip_bad_sizes() {
+        let image = |w: u32, h: u32| {
+            encode(
+                w,
+                h,
+                png::ColorType::Rgba,
+                png::BitDepth::Eight,
+                None,
+                &vec![9; (w * h * 4) as usize],
+            )
+        };
+        let dir = "assets/minecraft/textures/models/armor/";
+        let tmp = TempDir::new();
+        write_jar(
+            &tmp.0,
+            "armour",
+            &[
+                (&format!("{dir}iron_layer_1.png"), image(64, 32)),
+                (&format!("{dir}iron_layer_2.png"), image(64, 64)),
+                (&format!("{dir}leather_layer_2_overlay.png"), image(64, 32)),
+            ],
+        );
+        let textures = MinecraftDir::at(&tmp.0)
+            .version("armour")
+            .unwrap()
+            .armour_textures();
+        assert_eq!(textures.len(), ARMOUR_TEXTURES);
+        assert!(textures[4].is_some());
+        assert!(textures[5].is_none());
+        assert!(textures[ARMOUR_TEXTURES - 1].is_some());
+        assert_eq!(textures.iter().flatten().count(), 2);
     }
 
     #[test]

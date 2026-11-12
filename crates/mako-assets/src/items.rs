@@ -37,14 +37,41 @@ pub enum ItemModel {
     Block(Vec<GuiQuad>),
 }
 
+pub const TINT_NONE: u8 = 255;
+const THICKNESS: f32 = 1.0 / 16.0;
+const SLAB_BACK: f32 = 0.5 - THICKNESS / 2.0;
+const SLAB_FRONT: f32 = 0.5 + THICKNESS / 2.0;
+const OPAQUE_ALPHA: u8 = 25;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeldQuad {
+    pub corners: [Vec3; 4],
+    pub uv: [[f32; 2]; 4],
+    pub normal: Vec3,
+    pub tint: u8,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeldModel {
+    pub quads: Vec<HeldQuad>,
+    pub block: bool,
+    pub third_person: ItemDisplay,
+    pub first_person: ItemDisplay,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ItemModels {
     models: HashMap<String, ItemModel>,
+    held: HashMap<String, HeldModel>,
 }
 
 impl ItemModels {
     pub fn get(&self, name: &str) -> Option<&ItemModel> {
         self.models.get(name)
+    }
+
+    pub fn held(&self, name: &str) -> Option<&HeldModel> {
+        self.held.get(name)
     }
 
     pub fn len(&self) -> usize {
@@ -132,7 +159,12 @@ impl VersionJar {
             .collect()
     }
 
-    pub fn item_models(&mut self, icons: &HashMap<String, [f32; 2]>) -> ItemModels {
+    pub fn item_models(
+        &mut self,
+        icons: &HashMap<String, [f32; 2]>,
+        atlas: &[u8],
+        atlas_size: u32,
+    ) -> ItemModels {
         let names: Vec<String> = self
             .entry_names()
             .iter()
@@ -141,16 +173,18 @@ impl VersionJar {
             .map(str::to_string)
             .collect();
         let mut models = HashMap::new();
+        let mut held = HashMap::new();
         for name in names {
-            match self.bake_item(&name, icons) {
-                Ok(Some(model)) => {
+            match self.bake_item(&name, icons, atlas, atlas_size) {
+                Ok(Some((model, hand))) => {
+                    held.insert(name.clone(), hand);
                     models.insert(name, model);
                 }
                 Ok(None) => {}
                 Err(e) => log::warn!("skipping item model {name}: {e}"),
             }
         }
-        ItemModels { models }
+        ItemModels { models, held }
     }
 
     fn model_json(&mut self, path: &str) -> Result<Value> {
@@ -163,7 +197,9 @@ impl VersionJar {
         &mut self,
         name: &str,
         icons: &HashMap<String, [f32; 2]>,
-    ) -> Result<Option<ItemModel>> {
+        atlas: &[u8],
+        atlas_size: u32,
+    ) -> Result<Option<(ItemModel, HeldModel)>> {
         let mut chain = vec![self.model_json(&format!("item/{name}"))?];
         let mut generated = false;
         while chain.len() < MAX_PARENTS {
@@ -185,6 +221,10 @@ impl VersionJar {
             }
         }
         let textures = merged_textures(&chain);
+        let display = |key: &str| {
+            ItemDisplay::from_json(chain.iter().find_map(|m| m.get("display")?.get(key)))
+        };
+        let (third_person, first_person) = (display("thirdperson"), display("firstperson"));
         if generated {
             let layers: Vec<Layer> = (0..5u8)
                 .map_while(|i| {
@@ -195,7 +235,20 @@ impl VersionJar {
                     })
                 })
                 .collect();
-            return Ok((!layers.is_empty()).then_some(ItemModel::Flat(layers)));
+            if layers.is_empty() {
+                return Ok(None);
+            }
+            let mut quads = Vec::new();
+            for layer in &layers {
+                extrude_icon(atlas, atlas_size, layer.icon, layer.tint, &mut quads);
+            }
+            let held = HeldModel {
+                quads,
+                block: false,
+                third_person,
+                first_person,
+            };
+            return Ok(Some((ItemModel::Flat(layers), held)));
         }
         let Some(elements) = chain
             .iter()
@@ -203,15 +256,23 @@ impl VersionJar {
         else {
             return Ok(None);
         };
-        let display = chain.iter().find_map(|m| m.get("display")?.get("gui"));
-        let transform = Display::from_json(display);
+        let transform = display("gui");
         let mut quads = Vec::new();
+        let mut held_quads = Vec::new();
         for element in elements {
             bake_element(element, &textures, icons, &transform, &mut quads);
+            bake_held_element(element, &textures, icons, &mut held_quads);
         }
         quads.sort_by(|a, b| a.1.total_cmp(&b.1));
-        Ok(Some(ItemModel::Block(
-            quads.into_iter().map(|(q, _)| q).collect(),
+        let held = HeldModel {
+            quads: held_quads,
+            block: true,
+            third_person,
+            first_person,
+        };
+        Ok(Some((
+            ItemModel::Block(quads.into_iter().map(|(q, _)| q).collect()),
+            held,
         )))
     }
 }
@@ -241,7 +302,7 @@ fn resolve<'a>(textures: &'a HashMap<String, String>, key: &str) -> Option<&'a s
     None
 }
 
-type Vec3 = [f32; 3];
+pub type Vec3 = [f32; 3];
 
 fn rotate_x(v: Vec3, degrees: f32) -> Vec3 {
     let (s, c) = degrees.to_radians().sin_cos();
@@ -271,15 +332,21 @@ fn dot(a: Vec3, b: Vec3) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Display {
-    rotation: Vec3,
-    translation: Vec3,
-    scale: Vec3,
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ItemDisplay {
+    pub rotation: Vec3,
+    pub translation: Vec3,
+    pub scale: Vec3,
 }
 
-impl Display {
-    fn from_json(value: Option<&Value>) -> Self {
+impl Default for ItemDisplay {
+    fn default() -> Self {
+        Self::from_json(None)
+    }
+}
+
+impl ItemDisplay {
+    pub fn from_json(value: Option<&Value>) -> Self {
         let triple = |key: &str, default: f32| -> Vec3 {
             let read = |i: usize| {
                 value
@@ -421,7 +488,7 @@ fn bake_element(
     element: &Value,
     textures: &HashMap<String, String>,
     icons: &HashMap<String, [f32; 2]>,
-    transform: &Display,
+    transform: &ItemDisplay,
     out: &mut Vec<(GuiQuad, f32)>,
 ) {
     let (Some(from), Some(to)) = (vec3(element.get("from")), vec3(element.get("to"))) else {
@@ -495,9 +562,298 @@ fn bake_element(
     }
 }
 
+fn bake_held_element(
+    element: &Value,
+    textures: &HashMap<String, String>,
+    icons: &HashMap<String, [f32; 2]>,
+    out: &mut Vec<HeldQuad>,
+) {
+    let (Some(from), Some(to)) = (vec3(element.get("from")), vec3(element.get("to"))) else {
+        return;
+    };
+    let Some(faces) = element.get("faces").and_then(Value::as_object) else {
+        return;
+    };
+    for (face, normal) in FACES {
+        let Some(spec) = faces.get(face) else {
+            continue;
+        };
+        let Some(icon) = spec
+            .get("texture")
+            .and_then(Value::as_str)
+            .and_then(|t| resolve(textures, t))
+            .and_then(|t| icons.get(t))
+        else {
+            continue;
+        };
+        let uv = match spec.get("uv").and_then(Value::as_array) {
+            Some(uv) if uv.len() == 4 => {
+                let get = |i: usize| uv[i].as_f64().map_or(0.0, |v| v as f32);
+                [get(0), get(1), get(2), get(3)]
+            }
+            _ => default_uv(face, from, to),
+        };
+        let turns = spec.get("rotation").and_then(Value::as_i64).unwrap_or(0) / 90;
+        let pivot = element_rotation(element, [8.0, 8.0, 8.0]);
+        let pushed = element_rotation(element, [8.0 + normal[0], 8.0 + normal[1], 8.0 + normal[2]]);
+        let normal = normalize([
+            pushed[0] - pivot[0],
+            pushed[1] - pivot[1],
+            pushed[2] - pivot[2],
+        ]);
+        let mut corners = [[0.0; 3]; 4];
+        let mut tex = [[0.0; 2]; 4];
+        for (i, &(s, t)) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+            .iter()
+            .enumerate()
+        {
+            let p = element_rotation(element, face_point(face, from, to, s, t));
+            corners[i] = p.map(|v| v / 16.0);
+            let (su, tv) = match turns.rem_euclid(4) {
+                1 => (t, 1.0 - s),
+                2 => (1.0 - s, 1.0 - t),
+                3 => (1.0 - t, s),
+                _ => (s, t),
+            };
+            let u = lerp(uv[0], uv[2], su).clamp(0.0, 16.0) / 16.0 * ICON as f32;
+            let v = lerp(uv[1], uv[3], tv).clamp(0.0, 16.0) / 16.0 * ICON as f32;
+            tex[i] = [icon[0] + u, icon[1] + v];
+        }
+        out.push(HeldQuad {
+            corners,
+            uv: tex,
+            normal,
+            tint: if spec.get("tintindex").is_some() {
+                0
+            } else {
+                TINT_NONE
+            },
+        });
+    }
+}
+
+fn extrude_icon(atlas: &[u8], size: u32, icon: [f32; 2], tint: u8, out: &mut Vec<HeldQuad>) {
+    let (ix, iy) = (icon[0] as u32, icon[1] as u32);
+    let n = ICON as i32;
+    let solid = |px: i32, py: i32| -> bool {
+        if !(0..n).contains(&px) || !(0..n).contains(&py) {
+            return false;
+        }
+        let at = (((iy + py as u32) * size + ix + px as u32) * 4 + 3) as usize;
+        atlas.get(at).is_some_and(|a| *a > OPAQUE_ALPHA)
+    };
+    let corner = |x: f32, y: f32, z: f32| -> [f32; 3] { [x, y, z] };
+    let (left, top) = (ix as f32, iy as f32);
+    let span = ICON as f32;
+    out.push(HeldQuad {
+        corners: [
+            corner(0.0, 1.0, SLAB_FRONT),
+            corner(1.0, 1.0, SLAB_FRONT),
+            corner(1.0, 0.0, SLAB_FRONT),
+            corner(0.0, 0.0, SLAB_FRONT),
+        ],
+        uv: [
+            [left, top],
+            [left + span, top],
+            [left + span, top + span],
+            [left, top + span],
+        ],
+        normal: [0.0, 0.0, 1.0],
+        tint,
+    });
+    out.push(HeldQuad {
+        corners: [
+            corner(1.0, 1.0, SLAB_BACK),
+            corner(0.0, 1.0, SLAB_BACK),
+            corner(0.0, 0.0, SLAB_BACK),
+            corner(1.0, 0.0, SLAB_BACK),
+        ],
+        uv: [
+            [left + span, top],
+            [left, top],
+            [left, top + span],
+            [left + span, top + span],
+        ],
+        normal: [0.0, 0.0, -1.0],
+        tint,
+    });
+    let (b, f) = (SLAB_BACK, SLAB_FRONT);
+    for py in 0..n {
+        for px in 0..n {
+            if !solid(px, py) {
+                continue;
+            }
+            let x0 = px as f32 / span;
+            let x1 = (px + 1) as f32 / span;
+            let y1 = 1.0 - py as f32 / span;
+            let y0 = 1.0 - (py + 1) as f32 / span;
+            let center = [left + px as f32 + 0.5, top + py as f32 + 0.5];
+            let mut edge = |open: bool, corners: [[f32; 3]; 4], normal: [f32; 3]| {
+                if open {
+                    out.push(HeldQuad {
+                        corners,
+                        uv: [center; 4],
+                        normal,
+                        tint,
+                    });
+                }
+            };
+            edge(
+                !solid(px - 1, py),
+                [
+                    corner(x0, y1, b),
+                    corner(x0, y1, f),
+                    corner(x0, y0, f),
+                    corner(x0, y0, b),
+                ],
+                [-1.0, 0.0, 0.0],
+            );
+            edge(
+                !solid(px + 1, py),
+                [
+                    corner(x1, y1, f),
+                    corner(x1, y1, b),
+                    corner(x1, y0, b),
+                    corner(x1, y0, f),
+                ],
+                [1.0, 0.0, 0.0],
+            );
+            edge(
+                !solid(px, py - 1),
+                [
+                    corner(x0, y1, b),
+                    corner(x1, y1, b),
+                    corner(x1, y1, f),
+                    corner(x0, y1, f),
+                ],
+                [0.0, 1.0, 0.0],
+            );
+            edge(
+                !solid(px, py + 1),
+                [
+                    corner(x0, y0, f),
+                    corner(x1, y0, f),
+                    corner(x1, y0, b),
+                    corner(x0, y0, b),
+                ],
+                [0.0, -1.0, 0.0],
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sub(a: Vec3, b: Vec3) -> Vec3 {
+        [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+    }
+
+    fn cross(a: Vec3, b: Vec3) -> Vec3 {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    }
+
+    fn sprite(solid: &[(u32, u32)]) -> Vec<u8> {
+        let size = 32u32;
+        let mut rgba = vec![0u8; (size * size * 4) as usize];
+        for &(x, y) in solid {
+            let at = (((8 + y) * size + 4 + x) * 4) as usize;
+            rgba[at..at + 4].copy_from_slice(&[200, 100, 50, 255]);
+        }
+        rgba
+    }
+
+    #[test]
+    fn a_single_pixel_extrudes_to_a_slab_with_four_edges() {
+        let rgba = sprite(&[(3, 5)]);
+        let mut quads = Vec::new();
+        extrude_icon(&rgba, 32, [4.0, 8.0], 2, &mut quads);
+        assert_eq!(quads.len(), 2 + 4);
+        assert!(quads.iter().all(|q| q.tint == 2));
+        for q in &quads {
+            let [tl, tr, _, bl] = q.corners;
+            let inward = cross(sub(tr, tl), sub(bl, tl));
+            let dot = inward[0] * q.normal[0] + inward[1] * q.normal[1] + inward[2] * q.normal[2];
+            assert!(dot < 0.0, "{q:?}");
+            for c in q.corners {
+                assert!(
+                    (0.0..=1.0).contains(&c[0]) && (0.0..=1.0).contains(&c[1]),
+                    "{c:?}"
+                );
+                assert!((SLAB_BACK - 1e-6..=SLAB_FRONT + 1e-6).contains(&c[2]));
+            }
+        }
+        let edge = quads.last().unwrap();
+        assert_eq!(edge.uv, [[4.0 + 3.5, 8.0 + 5.5]; 4]);
+    }
+
+    #[test]
+    fn shared_edges_between_neighbouring_pixels_are_skipped() {
+        let mut quads = Vec::new();
+        extrude_icon(&sprite(&[(1, 1), (2, 1)]), 32, [4.0, 8.0], 0, &mut quads);
+        assert_eq!(quads.len(), 2 + 6);
+        let mut empty = Vec::new();
+        extrude_icon(&sprite(&[]), 32, [4.0, 8.0], 0, &mut empty);
+        assert_eq!(empty.len(), 2);
+        let mut outside = Vec::new();
+        extrude_icon(&[], 32, [4.0, 8.0], 0, &mut outside);
+        assert_eq!(outside.len(), 2);
+    }
+
+    #[test]
+    fn pixels_on_the_icon_border_get_edges_facing_out() {
+        let mut quads = Vec::new();
+        extrude_icon(&sprite(&[(0, 0)]), 32, [4.0, 8.0], 0, &mut quads);
+        assert_eq!(quads.len(), 2 + 4);
+        assert!(
+            quads
+                .iter()
+                .any(|q| q.normal == [-1.0, 0.0, 0.0] && q.corners[0][0] == 0.0)
+        );
+    }
+
+    #[test]
+    fn held_cubes_keep_all_six_faces_inside_the_unit_block() {
+        let (textures, icons) = cube_textures();
+        let mut quads = Vec::new();
+        bake_held_element(&cube(), &textures, &icons, &mut quads);
+        assert_eq!(quads.len(), 6);
+        for q in &quads {
+            assert_eq!(q.tint, TINT_NONE);
+            let [tl, tr, _, bl] = q.corners;
+            let inward = cross(sub(tr, tl), sub(bl, tl));
+            let dot = inward[0] * q.normal[0] + inward[1] * q.normal[1] + inward[2] * q.normal[2];
+            assert!(dot < 0.0, "{q:?}");
+            for c in q.corners {
+                assert!(c.iter().all(|v| (0.0..=1.0).contains(v)), "{c:?}");
+            }
+            for uv in q.uv {
+                assert!((100.0..=116.0).contains(&uv[0]) && (200.0..=216.0).contains(&uv[1]));
+            }
+        }
+        let top = quads.iter().find(|q| q.normal == [0.0, 1.0, 0.0]).unwrap();
+        assert!(top.corners.iter().all(|c| c[1] == 1.0));
+    }
+
+    #[test]
+    fn display_defaults_are_the_identity() {
+        let d = ItemDisplay::default();
+        assert_eq!(d.rotation, [0.0; 3]);
+        assert_eq!(d.translation, [0.0; 3]);
+        assert_eq!(d.scale, [1.0; 3]);
+        let v = serde_json::json!({
+            "rotation": [0, 90, -35], "translation": [0, 1.25, -3.5], "scale": [0.85, 0.85, 0.85]
+        });
+        let parsed = ItemDisplay::from_json(Some(&v));
+        assert_eq!(parsed.rotation, [0.0, 90.0, -35.0]);
+        assert!((parsed.translation[2] + 3.5 / 16.0).abs() < 1e-6);
+        assert_eq!(parsed.scale, [0.85; 3]);
+    }
 
     fn cube_textures() -> (HashMap<String, String>, HashMap<String, [f32; 2]>) {
         let mut textures = HashMap::new();
@@ -527,7 +883,7 @@ mod tests {
             &cube(),
             &textures,
             &icons,
-            &Display::from_json(None),
+            &ItemDisplay::from_json(None),
             &mut quads,
         );
         assert_eq!(quads.len(), 3);
@@ -569,7 +925,7 @@ mod tests {
             &slab,
             &textures,
             &icons,
-            &Display::from_json(None),
+            &ItemDisplay::from_json(None),
             &mut plain,
         );
         let turned = serde_json::json!({ "rotation": [0, 90, 0] });
@@ -578,7 +934,7 @@ mod tests {
             &slab,
             &textures,
             &icons,
-            &Display::from_json(Some(&turned)),
+            &ItemDisplay::from_json(Some(&turned)),
             &mut quads,
         );
         assert_eq!(quads.len(), 3);

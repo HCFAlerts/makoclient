@@ -12,15 +12,17 @@ use mako_physics::{
     Aabb, ClickAction, ClickEnv, ClickInput, Clicker, Pick, Target as AttackTarget, entity_box,
     eye_medium, outline_box, pick,
 };
+use mako_render::first_person::HandUse;
+use mako_render::player_model::display_matrix;
 use mako_render::sections_affected_by;
 use mako_render::{
-    Boxes, Camera, Cape, CapeSwing, EntityMesh, Frustum, INVENTORY_MODEL_SCALE, MeshQueue,
+    Boxes, Camera, Cape, CapeSwing, EntityMesh, Frustum, HandArm, INVENTORY_MODEL_SCALE, MeshQueue,
     PlayerInstance, PlayerPose, Renderer, backend_candidates, checker_atlas, mesh_sections,
     name_tag_anchor, rgba,
 };
 use mako_world::{
-    Entities, Entity, EntityKind, Medium, SKIN_PART_CAPE, SKIN_PARTS_ALL, SectionPos, World,
-    mob_size,
+    EQUIPMENT_SLOTS, Entities, Entity, EntityKind, Medium, SKIN_PART_CAPE, SKIN_PARTS_ALL,
+    SLOT_HELD, SectionPos, World, Worn, item_data::ITEM_BOW, mob_size,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -37,6 +39,8 @@ use crate::containers::{ContainerUi, PlayerPreview};
 use crate::demo::{SPAWN, demo_world, section_positions};
 use crate::font::BitmapFont;
 use crate::game_options::GameOptions;
+use crate::gear;
+use crate::hand::{self, Carried, HandState};
 use crate::heads;
 use crate::hud::{Hud, HudInfo, MenuAction, Screen, scale_for};
 use crate::input::Input;
@@ -123,6 +127,7 @@ pub struct App {
     input: Input,
     grabbed: bool,
     clicker: Clicker,
+    hand: HandState,
     clicks: u32,
     attack_held: bool,
     use_clicks: u32,
@@ -219,7 +224,7 @@ pub fn load_gui_atlas() -> Option<(Vec<u8>, ItemIcons)> {
     let load = || -> Result<(Vec<u8>, ItemIcons)> {
         let mut jar = MinecraftDir::locate()?.version("1.8.9")?;
         let atlas = jar.gui_atlas()?;
-        let models = jar.item_models(&atlas.icons);
+        let models = jar.item_models(&atlas.icons, &atlas.image.rgba, atlas.image.width);
         log::info!(
             "loaded {} item icons and {} item models",
             atlas.icons.len(),
@@ -264,6 +269,14 @@ pub fn load_skins(renderer: &Renderer) -> bool {
     }
 }
 
+pub fn load_armour(renderer: &Renderer) {
+    let load = || -> Result<_> { Ok(MinecraftDir::locate()?.version("1.8.9")?.armour_textures()) };
+    match load() {
+        Ok(textures) => renderer.set_armour_textures(&textures),
+        Err(error) => log::warn!("cannot load 1.8.9 armour textures, armour is hidden: {error}"),
+    }
+}
+
 pub fn load_atlas(checker: bool) -> BlockAtlas {
     if checker {
         return checker_atlas();
@@ -302,6 +315,7 @@ impl App {
             input: Input::default(),
             grabbed: false,
             clicker: Clicker::default(),
+            hand: HandState::default(),
             clicks: 0,
             attack_held: false,
             use_clicks: 0,
@@ -436,6 +450,7 @@ impl App {
             self.hud = self.new_hud();
         }
         self.skins_loaded = load_skins(&renderer);
+        load_armour(&renderer);
         if let Some(target) = self.options.connect.clone() {
             self.menu.page = Page::Connecting {
                 target: format!("{}:{}", target.host, target.port),
@@ -1279,26 +1294,33 @@ impl App {
                             sneaking,
                         ),
                     });
-                mesh.player(&PlayerInstance {
-                    position: sample.position,
-                    body_yaw: sample.body_yaw,
-                    pose: PlayerPose {
-                        head_yaw: sample.head_yaw,
-                        head_pitch: sample.pitch,
-                        limb_swing: sample.limb_swing,
-                        limb_amount: sample.limb_amount,
-                        age: sample.age,
-                        swing: sample.swing,
-                        sneaking,
+                let held_item = entity.equipment[SLOT_HELD];
+                let held = held_item.and_then(|worn| self.item_icons.held(&worn));
+                mesh.player_held(
+                    &PlayerInstance {
+                        position: sample.position,
+                        body_yaw: sample.body_yaw,
+                        pose: PlayerPose {
+                            head_yaw: sample.head_yaw,
+                            head_pitch: sample.pitch,
+                            limb_swing: sample.limb_swing,
+                            limb_amount: sample.limb_amount,
+                            age: sample.age,
+                            swing: sample.swing,
+                            sneaking,
+                            arm: gear::arm_pose(held_item.as_ref(), entity.is_using_item()),
+                        },
+                        model: look.model,
+                        textured: self.skins_loaded,
+                        hurt: sample.hurt,
+                        skin: look.skin,
+                        cape,
+                        layers: entity.skin_parts,
+                        local: false,
+                        armour: gear::armour_from(&entity.equipment),
                     },
-                    model: look.model,
-                    textured: self.skins_loaded,
-                    hurt: sample.hurt,
-                    skin: look.skin,
-                    cape,
-                    layers: entity.skin_parts,
-                    local: false,
-                });
+                    held.as_ref(),
+                );
             }
             let Some(info) = info else {
                 continue;
@@ -1351,7 +1373,9 @@ impl App {
             && self.sim.is_active()
             && let Some(sample) = self.self_model.sample()
         {
-            mesh.player(&self.own_instance(&sample));
+            let equipment = gear::own_equipment(&self.world.inventory);
+            let held = equipment[SLOT_HELD].and_then(|worn| self.item_icons.held(&worn));
+            mesh.player_held(&self.own_instance(&sample, &equipment), held.as_ref());
         }
     }
 
@@ -1376,7 +1400,11 @@ impl App {
         self.skins.look(uuid, profile.as_ref())
     }
 
-    fn own_instance(&self, sample: &Sample) -> PlayerInstance {
+    fn own_instance(
+        &self,
+        sample: &Sample,
+        equipment: &[Option<Worn>; EQUIPMENT_SLOTS],
+    ) -> PlayerInstance {
         let player = &self.sim.player;
         let look = self.own_look();
         PlayerInstance {
@@ -1390,6 +1418,7 @@ impl App {
                 age: sample.age,
                 swing: sample.swing,
                 sneaking: player.sneaking,
+                arm: gear::arm_pose(equipment[SLOT_HELD].as_ref(), self.clicker.is_using()),
             },
             model: look.model,
             textured: self.skins_loaded,
@@ -1407,6 +1436,52 @@ impl App {
             }),
             layers: SKIN_PARTS_ALL,
             local: true,
+            armour: gear::armour_from(equipment),
+        }
+    }
+
+    fn push_hand(&mut self, mesh: &mut EntityMesh, dt: f32) {
+        mesh.clear();
+        if !self.in_game || !self.sim.is_active() {
+            self.hand.reset();
+            return;
+        }
+        let slot = self.world.inventory.selected();
+        let carried = self.world.inventory.held().map(|stack| Carried {
+            slot,
+            worn: Worn::from_stack(stack),
+        });
+        self.hand.advance(dt, carried);
+        if self.perspective.is_third() || self.hud.hidden || self.free_fly {
+            return;
+        }
+        let Some(sample) = self.self_model.sample() else {
+            return;
+        };
+        let ticks = self.clicker.use_ticks();
+        let pose = hand::pose(&self.hand, sample.swing, sample.walked, sample.bob, ticks);
+        let Some(worn) = self.hand.shown().copied() else {
+            let look = self.own_look();
+            mesh.hand_arm(
+                pose.arm(),
+                &HandArm {
+                    model: look.model,
+                    skin: look.skin,
+                    textured: self.skins_loaded,
+                    sleeve: true,
+                },
+            );
+            return;
+        };
+        let held = match pose.using {
+            HandUse::Bow { drawn } if worn.item == ITEM_BOW => {
+                self.item_icons.held_named(hand::bow_model(drawn), &worn)
+            }
+            _ => self.item_icons.held(&worn),
+        };
+        if let Some(held) = held {
+            let matrix = pose.item() * display_matrix(&held.model.first_person);
+            mesh.held_item(matrix, &held, glam::Mat3::IDENTITY, 0.0);
         }
     }
 
@@ -1417,11 +1492,14 @@ impl App {
             return;
         }
         if let Some(sample) = self.self_model.sample_at(1.0) {
-            mesh.inventory_player(
-                &self.own_instance(&sample),
+            let equipment = gear::own_equipment(&self.world.inventory);
+            let held = equipment[SLOT_HELD].and_then(|worn| self.item_icons.held(&worn));
+            mesh.inventory_player_held(
+                &self.own_instance(&sample, &equipment),
                 preview.anchor,
                 preview.mouse,
                 INVENTORY_MODEL_SCALE,
+                held.as_ref(),
             );
         }
     }
@@ -1582,10 +1660,11 @@ impl App {
         self.update_audio();
         let info = self.hud_info();
         let render_camera = self.render_camera();
-        let (mut boxes, mut figures) = match &mut self.gfx {
+        let (mut boxes, mut figures, mut hand) = match &mut self.gfx {
             Some(gfx) => (
                 std::mem::take(gfx.renderer.boxes_mut()),
                 std::mem::take(gfx.renderer.entities_mut()),
+                std::mem::take(gfx.renderer.hand_entities_mut()),
             ),
             None => return,
         };
@@ -1607,11 +1686,13 @@ impl App {
         }
         self.push_entities(&mut boxes, dt);
         self.push_players(&mut figures, &render_camera);
+        self.push_hand(&mut hand, dt);
         let outline = self.outline_target();
         let Some(gfx) = &mut self.gfx else { return };
         gfx.renderer.set_outline(outline);
         *gfx.renderer.boxes_mut() = boxes;
         *gfx.renderer.entities_mut() = figures;
+        *gfx.renderer.hand_entities_mut() = hand;
         let (width, height) = gfx.renderer.size();
         let ui = gfx.renderer.ui_mut();
         ui.begin(

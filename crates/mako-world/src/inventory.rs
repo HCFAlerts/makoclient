@@ -19,6 +19,7 @@ pub struct ItemStack {
     pub enchantments: Vec<Enchantment>,
     pub tag_hash: u64,
     pub raw_tag: Option<Box<[u8]>>,
+    pub dye: Option<u32>,
 }
 
 impl ItemStack {
@@ -30,6 +31,7 @@ impl ItemStack {
             enchantments: Vec::new(),
             tag_hash: 0,
             raw_tag: None,
+            dye: None,
         }
     }
 
@@ -193,6 +195,7 @@ mod tests {
                 .collect(),
             tag_hash: 0,
             raw_tag: None,
+            dye: None,
         }
     }
 
