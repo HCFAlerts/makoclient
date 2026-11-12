@@ -5,13 +5,15 @@ use mako_world::inventory::{HOTBAR_START, PLAYER_WINDOW_SLOTS};
 use mako_world::{Inventory, ItemStack};
 
 use crate::items::max_stack;
-use crate::window::{Layout, OUTSIDE, Window};
+use crate::window::{Kind, Layout, OUTSIDE, Window};
 
 pub const DOUBLE_CLICK_MS: u64 = 250;
 const OPEN_INVENTORY_STATUS: i32 = 2;
 const MAX_PROPERTIES: usize = 16;
 const BUTTON_LEFT: i32 = 0;
 const BUTTON_MIDDLE: i32 = 2;
+const EFFECTS_LEFT: i32 = 160;
+const EFFECTS_PANEL_WIDTH: i32 = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
@@ -46,6 +48,7 @@ pub struct Session {
     gui: Gui,
     creative: bool,
     screen: (i32, i32),
+    effects_shown: bool,
     properties: [i16; MAX_PROPERTIES],
 }
 
@@ -69,6 +72,7 @@ impl Session {
             gui: Gui::default(),
             creative: false,
             screen: (427, 240),
+            effects_shown: false,
             properties: [0; MAX_PROPERTIES],
         };
         session.place();
@@ -84,14 +88,22 @@ impl Session {
         self.place();
     }
 
+    pub fn set_effects_shown(&mut self, shown: bool) {
+        self.effects_shown = shown;
+        self.place();
+    }
+
     fn place(&mut self) {
         let (width, height) = self.screen;
+        let effects_shown = self.effects_shown;
         for window in [Some(&mut self.player), self.container.as_mut()]
             .into_iter()
             .flatten()
         {
+            let window_width = i32::from(window.layout.width);
+            let shifted = effects_shown && window.layout.kind == Kind::Player;
             window.origin = (
-                (width - i32::from(window.layout.width)) / 2,
+                player_left(width, window_width, shifted),
                 (height - i32::from(window.layout.height)) / 2,
             );
         }
@@ -526,5 +538,30 @@ impl Session {
 
     pub fn player_slots(&self) -> usize {
         PLAYER_WINDOW_SLOTS
+    }
+}
+
+pub fn player_left(screen_width: i32, window_width: i32, effects_shown: bool) -> i32 {
+    if effects_shown {
+        EFFECTS_LEFT + (screen_width - window_width - EFFECTS_PANEL_WIDTH) / 2
+    } else {
+        (screen_width - window_width) / 2
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn centred_without_effects() {
+        assert_eq!(player_left(427, 176, false), 125);
+        assert_eq!(player_left(854, 176, false), 339);
+    }
+
+    #[test]
+    fn moved_right_with_effects() {
+        assert_eq!(player_left(854, 176, true), 160 + (854 - 176 - 200) / 2);
+        assert_eq!(player_left(427, 176, true), 185);
     }
 }

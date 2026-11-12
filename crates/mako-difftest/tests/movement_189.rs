@@ -159,6 +159,7 @@ fn load_loadout(world: &mut World, scenario: &Value) -> Result {
         world.effects.apply(Effect {
             id: u8::try_from(int(&spec["id"])?)?,
             amplifier: i8::try_from(int(&spec["amplifier"])?)?,
+            duration: 0,
         });
     }
     Ok(())
@@ -709,6 +710,7 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
                 world.effects.apply(Effect {
                     id: u8::try_from(int(&spec["id"])?)?,
                     amplifier: i8::try_from(int(&spec["amplifier"])?)?,
+                    duration: 0,
                 });
             }
         }

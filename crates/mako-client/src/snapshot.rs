@@ -19,7 +19,7 @@ use crate::hud::{Hud, HudInfo, gui_scale};
 use crate::net::WindowUpdate;
 use crate::options_menu::{OptionsMenu, Page};
 use crate::sim::Sim;
-use mako_world::{Inventory, ItemStack, SKIN_PARTS_ALL, SkinModel};
+use mako_world::{Effect, Effects, Inventory, ItemStack, SKIN_PARTS_ALL, SkinModel};
 
 pub struct Scene<'a> {
     pub name: Option<&'a str>,
@@ -79,6 +79,20 @@ fn chest(player: &[Option<ItemStack>]) -> Vec<Option<ItemStack>> {
     items
 }
 
+fn snapshot_effects(scene: &Scene) -> Effects {
+    let mut effects = Effects::default();
+    if scene.name == Some("inventory-effects") {
+        for (id, amplifier, duration) in [(1, 1, 1800), (10, 0, 900), (12, 0, 32767)] {
+            effects.apply(Effect {
+                id,
+                amplifier,
+                duration,
+            });
+        }
+    }
+    effects
+}
+
 fn windows(scene: &Scene, inv: &mut Inventory, lang: &Translations) -> ContainerUi {
     let mut ui = ContainerUi::new();
     let player = kit();
@@ -99,7 +113,7 @@ fn windows(scene: &Scene, inv: &mut Inventory, lang: &Translations) -> Container
                 items: chest(&player),
             });
         }
-        Some("inventory") => {
+        Some("inventory" | "inventory-effects") => {
             ui.open_inventory();
         }
         _ => {}
@@ -243,6 +257,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     let lang = Arc::new(load_translations());
     let mut inventory = world.inventory.clone();
     let mut containers = windows(scene, &mut inventory, &lang);
+    let effects = snapshot_effects(scene);
     let icons = hud.items.clone();
     for (pos, mesh) in mesh_sections(&world, &section_positions(&world)) {
         renderer.world_mut().update_section(pos, mesh);
@@ -302,7 +317,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     let ui = renderer.ui_mut();
     ui.begin(width, height, gui_scale(width, height));
     hud.draw(ui, &info, &inventory, Instant::now());
-    let preview = containers.draw(ui, &font, &inventory, &icons, &lang);
+    let preview = containers.draw(ui, &font, &inventory, &icons, &lang, &effects);
     if let Some(menu) = menu {
         let volumes = mako_audio::Volumes::default();
         menu.draw(ui, &font, &GameOptions::default(), &volumes);

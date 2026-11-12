@@ -813,6 +813,7 @@ impl App {
         self.sim
             .advance(&mut self.world, dt, &input, |phase| match phase {
                 Phase::Before(player, world, tick_input) => {
+                    world.effects.tick();
                     sounds.begin_tick(player);
                     let pending = std::mem::take(clicks);
                     let pending_use = std::mem::take(use_clicks);
@@ -1634,6 +1635,7 @@ impl App {
                     &self.world.inventory,
                     &self.item_icons,
                     &self.lang,
+                    &self.world.effects,
                 );
             }
         } else {
