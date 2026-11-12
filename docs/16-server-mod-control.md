@@ -1,0 +1,88 @@
+# Server mod control (`mako:control`)
+
+Version 1, 2026-11-12. Servers use this plugin message channel to turn off Mako mods for their players (AGENTS.md hard rule 5). Code: `crates/mako-mods/src/control.rs` (parser and rules), `crates/mako-client/src/mods.rs` (client glue).
+
+## Rules
+
+- The client sends nothing extra to a server that never mentions `mako:control`. A vanilla or plain Spigot server sees exactly the vanilla 1.8.9 packets (plus the `MC|Brand` value `mako` that the client already sent).
+- A server opts in by listing `mako:control` in its own `REGISTER` plugin message (Bukkit and Spigot do this on join for every channel a plugin registers as incoming), or by sending any message on `mako:control`.
+- Only then the client answers, once per connection, with:
+  1. `REGISTER` with the payload `mako:control` (so `Player#sendPluginMessage` works on Bukkit), and
+  2. a `hello` message on `mako:control` (below).
+- Rules last for one connection. Disconnecting, a kick or joining another server clears them.
+- A mod a server turned off is never hidden. The mod menu shows it as "Disabled by server" with a lock and the server's reason. The player's own choice (enabled or disabled) is kept and comes back on the next server.
+
+## Message format
+
+Every message is one plugin message on the channel `mako:control`. The payload is UTF-8 JSON, with no length prefix, at most 32 KiB.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `v` | integer | Protocol version. Must be `1`. Other values are ignored. |
+| `type` | string | `disable`, `allow`, `reset` (server to client) or `hello` (client to server). |
+| `mods` | array | Mod rules (see below). Required for `disable` and `allow`. At most 256 entries. |
+
+A mod id is 1 to 64 characters from `a-z`, `0-9` and `_`, or `*` for every mod (including mods the client does not know yet). A message with any invalid part is ignored as a whole and logged.
+
+### Server to client
+
+Turn mods off, with an optional reason (at most 200 characters; colour codes and control characters are removed; the default is "Disabled by this server."):
+
+```json
+{"v":1,"type":"disable","mods":[{"id":"freelook","reason":"Freelook is not allowed in ranked games."},"coordinates"]}
+```
+
+Turn every mod off, then allow some again:
+
+```json
+{"v":1,"type":"disable","mods":[{"id":"*","reason":"Tournament mode."}]}
+{"v":1,"type":"allow","mods":["fps","cps"]}
+```
+
+`allow` removes ids from the disabled list. `allow` with `*` clears every rule, like `reset`:
+
+```json
+{"v":1,"type":"reset"}
+```
+
+### Client to server
+
+Sent once, right after the client's `REGISTER`:
+
+```json
+{"v":1,"type":"hello","client":"mako","mods":["keystrokes","cps","fps","armor_status","potion_status","coordinates","toggle_sprint","freelook"]}
+```
+
+`mods` lists the ids the client knows, not which ones the player turned on.
+
+## Built-in mod ids
+
+| Id | Mod | Changes packets? |
+| --- | --- | --- |
+| `keystrokes` | Keystrokes | No |
+| `cps` | CPS counter | No |
+| `fps` | FPS counter | No |
+| `armor_status` | Armor status | No |
+| `potion_status` | Potion status | No |
+| `coordinates` | Coordinates | No |
+| `toggle_sprint` | Toggle sprint | No. It presses the same sprint input vanilla's sprint key does, so movement and packets are those of a player holding the key (checked against the real client, see below). |
+| `freelook` | Freelook | No. It turns only the camera; the player's yaw and pitch, and so every rotation packet, stay as they were. |
+
+## Example: Bukkit or Spigot plugin
+
+```java
+getServer().getMessenger().registerIncomingPluginChannel(this, "mako:control", (channel, player, data) -> {});
+getServer().getMessenger().registerOutgoingPluginChannel(this, "mako:control");
+// later, for example in PlayerJoinEvent (after the client registered the channel):
+byte[] rule = "{\"v\":1,\"type\":\"disable\",\"mods\":[{\"id\":\"freelook\",\"reason\":\"No freelook here.\"}]}"
+        .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+player.sendPluginMessage(this, "mako:control", rule);
+```
+
+Registering the incoming channel makes Bukkit list `mako:control` in its `REGISTER` message, which lets the client answer. Send rules after the client's `REGISTER` arrived (`PlayerRegisterChannelEvent` for `mako:control`), or send the message through a packet library at any time.
+
+## Tests
+
+- `mako-mods` unit tests: parsing every message type, rejected messages, reason cleaning, rule order, and that nothing is sent before the server speaks.
+- `mako-client` `mods` tests: a disable message locks freelook and toggle sprint, ends an active freelook, and leaving the server clears the rules; plugin messages from vanilla servers get no reply.
+- `mako-difftest`: `toggle_sprint_matches_vanilla_held_sprint_key` replays every recorded scenario that holds the sprint key through toggle sprint and compares movement and packets with the real 1.8.9 client; `freelook_never_changes_movement_or_packets` replays every scenario while freelook turns the camera.

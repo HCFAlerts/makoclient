@@ -110,6 +110,8 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Scoreboard sidebar (measured): objectives, scores, display slots, teams; sorted score descending then name, 15 lines, red scores, team prefix and suffix, team colour slots ([screenshot](images/server-ui-hud.png)) | ✅ | visual | |
 | Tab list (measured): columns of 20 rows, 80 players, ping bars, default skin heads (code ready, off like vanilla on unencrypted connections; measured), spectators faded, team and name sort, list objective values and hearts ([screenshot](images/server-ui-tab-list.png)) | ✅ | visual | |
 | Potion effect icons (inventory) | ⬜ | visual | |
+| Mako HUD mods (keystrokes, CPS, FPS, armor and potion status, coordinates, toggle sprint status) drawn on top of the vanilla HUD, off by default, hidden with F1 and F3; see [15-in-game-ui.md](15-in-game-ui.md#status-2026-11-12) | ✅ | visual | |
+| Toggle sprint presses the vanilla sprint input; freelook turns only the camera ([16-server-mod-control.md](16-server-mod-control.md#tests)) | ✅ | oracle (every sprint scenario through toggle sprint, every scenario with freelook turning) | |
 | F1 hide HUD and name tags, F2 screenshot (PNG in `screenshots/` of the install, UTC time in the name), F5 first person, third person back and front with wall clipping and the own player model ([screenshot](images/view-third-person-front.png)) | ✅ | | |
 
 ## 7. Screens and menus
@@ -152,6 +154,7 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | All remaining play packets (≈70 left in 1.8.9) | 🟡 | server | |
 | Resource pack prompt from server | ⬜ | server | |
 | Plugin channels (`MC|Brand`, BungeeCord) | 🟡 | server | |
+| Mako server control channel `mako:control` (silent until the server registers or uses it; [16-server-mod-control.md](16-server-mod-control.md)) | ✅ | unit tests | |
 | Respawn, dimension change (nether, end) | 🟡 | server | |
 
 ## 10. Client basics
