@@ -235,3 +235,53 @@ The founder: the launcher must be ready for switching game versions and for mods
 - **Native test.** `tools/test-launcher.py` no longer uses `.quick-server` or a fixture server. It starts from an old preferences file with servers, checks the tabs, the version picker and the Mods page, rejects invalid names, versions and mods over IPC, launches through Launch, rejects a duplicate launch, opens the client log, kills the game to check the unexpected-exit state, launches and stops again, and checks persistence after a restart. The login and movement check against a protocol-47 fixture is gone, because the launcher no longer connects the game to a server.
 
 Validation: browser preview (`node tools/serve.mjs launcher <port>`) in headless Chrome at 1180x780, 1746x696, 2560x1392 and 860x640 on Play, Mods and Settings: no horizontal scroll, no console errors, no external requests; 7 mod cards with all controls disabled; the 1.21.11 option disabled. The screenshot at the top of this page shows Play at 1180x780.
+## Microsoft sign-in and the owner gate: 2026-11-12
+
+### What the player sees
+
+- Top right, next to the player name: **Sign in with Microsoft**. It shows "Enter `ABCD-1234` at microsoft.com/link" (device code flow, no browser window or redirect). The player opens the link in any browser, enters the code and confirms. Cancel stops it.
+- Signed in: the player name becomes the Minecraft name, with the skin head (face plus hat layer, made in Rust as an 8×8 PNG `data:` URL), and **Sign out**.
+- On start the launcher refreshes a saved sign-in silently.
+- Clear messages: no Xbox profile, Xbox not in the region, adult verification, child account outside a family, Xbox ban, Xbox privacy blocks online play, no Minecraft licence, no Minecraft profile yet, **"Mojang has not approved this app yet, so Minecraft sign-in does not work yet."** (HTTP 403 on `login_with_xbox`), too many attempts, offline, sign-in expired.
+
+### Owner gate
+
+- Launch asks the Minecraft services every time: if the Minecraft token has less than an hour left, the whole chain is refreshed from the refresh token; otherwise entitlements and profile are checked again. Only an account that owns Java Edition (`game_minecraft` or `product_minecraft`) and has a profile can start the game. This applies to the main menu, the demo, offline-mode and online-mode servers.
+- No network means no start. There is no offline fallback.
+- A build without a valid client ID cannot start the game: "This build of the launcher has no Microsoft sign-in, so it cannot start the game."
+- The release game (`mako-client` built without `debug_assertions` and without the `dev` feature) refuses to start without `--session-from-stdin`. Debug builds of the game still start without it, so `cargo run -p mako-client` for headless bots, difftests and the local test servers keeps working. The benchmark and Tracy builds use `--features dev`.
+
+### Client ID
+
+- Built in: `da60a994-91b6-429f-b875-ae0dbd7a5baa` (Azure app "Mako", personal Microsoft accounts only, public client flows on, no secret). Client IDs are public.
+- Build time: `MAKO_MSA_CLIENT_ID` replaces it; set to an empty value to build without sign-in.
+- Run time: the environment variable `MAKO_MSA_CLIENT_ID` overrides the built-in value (empty or unset = built-in value).
+
+### Dev build
+
+For testing while Mojang has not approved the app. Cargo feature `dev` on `mako-launcher` and `mako-client`; normal and release builds do not have it, so the gate always applies there.
+
+- Starts the game without sign-in, with the offline player name, like before.
+- Shows a **DEV** mark in the top bar. Sign-in still works there.
+- Updater off.
+- Own product name **Mako Client Dev** and identifier `eu.makomc.launcher.dev`: its own install folder, Start Menu entry, data folder, settings and single-instance lock, so it installs next to the normal app.
+- Windows installer: `tools\package-launcher-windows.ps1 -Dev -Installer` writes `.local\launcher-windows\MakoClient-Dev-<version>-windows-x64-setup.exe` (and the portable `MakoClient-Dev-<version>-windows-x64.zip`). `-Dev` refuses `-Release`, and `tools\publish-updates.ps1` refuses any release folder that contains a Dev file.
+- Local runs: `cargo run -p mako-launcher --features dev`. `python tools/test-launcher.py` needs a Dev launcher (`cargo build -p mako-client -p mako-launcher --features mako-launcher/dev`) because it plays offline against its fixture.
+
+### Tested (mock servers only, no real Microsoft calls)
+
+- `mako-protocol`: server hash with the public examples (`Notch`, `jeb_`, `simon`), CFB8 against the NIST SP 800-38A vector and across split reads and writes, RSA with a generated 1024-bit key, malformed and oversized Encryption Requests, a full encrypted online login against a fake server, a failed session join, a bad key and a repeated request.
+- `mako-auth`: device code (pending, slow down, declined, expired, cancelled, broken replies), refresh and `invalid_grant`, Xbox and XSTS bodies, every XErr code, `login_with_xbox` 403 and 429, no licence, no profile, invalid profiles, skin URL checks, session join and its errors, the stdin handoff (round trip, size limit, invalid input), offline.
+- `mako-launcher`: client ID default and overrides, the keychain splitting with the 2560-byte limit, sign-in → only the refresh token stored → session for launch, restore on start, sign out, cancel, no licence, no client ID, the Dev versus normal gate decision, the skin head, and the stdin handoff to a real child process with the token absent from the arguments.
+- Not tested yet: the real Windows Credential Manager and Secret Service, the UI in the native window, a real Microsoft account, a real online-mode server.
+
+### Can only be tested after Mojang approves the app
+
+1. Sign in with a personal Microsoft account that owns Java Edition: code, browser confirmation, name and head appear.
+2. Restart the launcher: the sign-in comes back without a code (keychain).
+3. Launch: the game starts with the Minecraft name.
+4. Join an online-mode 1.8.9 server (for example a vanilla server with `online-mode=true`): the login passes, the server shows the right UUID and skin.
+5. Sign out, then Launch: the launcher refuses.
+6. An account without Java Edition: "does not own Minecraft: Java Edition".
+
+Before approval, steps up to XSTS can be checked: Sign in should end with the "Mojang has not approved this app yet" message.

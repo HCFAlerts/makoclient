@@ -33,8 +33,8 @@ One Cargo workspace. One job per crate.
 | Crate | Job |
 | --- | --- |
 | `mako-protocol` | Packet encode/decode. One module per version (`v47` = 1.8.9). |
-| `mako-net` | Server connection: TCP (tokio), AES/CFB8 encryption, zlib compression, login. |
-| `mako-auth` | Login: Microsoft → Xbox Live → XSTS → Minecraft token. Tokens in the OS keychain. |
+| `mako-net` | Server connection: TCP (tokio), AES/CFB8 encryption, zlib compression, login. (Today in `mako-protocol`: `client` and `crypto`.) |
+| `mako-auth` | Login: Microsoft device code → Xbox Live → XSTS → Minecraft token → ownership → profile, and the Mojang session join. Blocking `reqwest` with the platform TLS. The keychain store lives in the launcher (`keychain.rs`). |
 | `mako-world` | World state: chunks, blocks, entities, later inventory. Version-independent. (Planned name was `mako-core`.) |
 | `mako-physics` | Movement and collision. Rules per version. Java float math. |
 | `mako-version-1_8` | 1.8.9 adapter: packets → core events + 1.8.9 behaviour. |
@@ -150,11 +150,13 @@ Physics must produce the same numbers as Java, or anticheats flag the player.
 
 ## Login
 
-1. Launcher: Microsoft sign-in (device code or browser) with our own Azure client ID.
-2. Xbox Live → XSTS token (contains the age group `agg`).
-3. Minecraft token + check that the account owns the game.
+1. Launcher: Microsoft sign-in with the device code flow and our own Azure client ID (`consumers` tenant, scope `XboxLive.signin offline_access`).
+2. Xbox Live → XSTS token (relying party `rp://api.minecraftservices.com/`).
+3. Minecraft token (`login_with_xbox`) + check that the account owns the game (`entitlements/mcstore`) + profile.
 4. Refresh token in the OS keychain. Minecraft token only in memory.
-5. Our backend **never** receives Microsoft tokens. See [05-security.md](05-security.md#login-to-our-backend).
+5. The launcher starts the game only for an owner (the owner gate) and passes name, UUID and Minecraft token on the game's stdin (`--session-from-stdin`), never on the command line.
+6. Online-mode servers: the game answers the Encryption Request (RSA PKCS#1 v1.5 with the server key, Minecraft's signed SHA-1 server hash), joins through `sessionserver.mojang.com/session/minecraft/join` and switches both directions to AES-128/CFB8.
+7. Our backend **never** receives Microsoft tokens. See [05-security.md](05-security.md#login-to-our-backend).
 
 ## Backend
 

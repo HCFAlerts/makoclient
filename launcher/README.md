@@ -34,7 +34,7 @@ For a browser-only visual preview: `node tools/serve.mjs launcher 4322`. Launch 
 
 Preferences are stored in Tauri's per-user application config directory under `eu.makomc.launcher/preferences.json`. Client output is written to `client.log` in Tauri's application log directory. Invalid preferences fall back to defaults with a visible warning; the original file is retained until the user saves changes.
 
-Microsoft sign-in, version downloads, mods and cosmetics are not implemented in the launcher. Game versions (`crates/mako-launcher/src/versions.rs`) and mods (`crates/mako-launcher/src/mods.rs`) are lists in Rust; the UI renders them, so a new version or mod is a new list entry.
+Microsoft sign-in (device code) is built in, and Launch needs a signed-in account that owns Java Edition; a Dev build (`--features dev`) skips that for testing. See [docs/launcher.md](../docs/launcher.md#microsoft-sign-in-and-the-owner-gate-2026-11-12). Version downloads, mods and cosmetics are not implemented in the launcher. Game versions (`crates/mako-launcher/src/versions.rs`) and mods (`crates/mako-launcher/src/mods.rs`) are lists in Rust; the UI renders them, so a new version or mod is a new list entry.
 
 Artwork and icons are our own. Poppins is self-hosted with its OFL notice in `assets/fonts/`.
 

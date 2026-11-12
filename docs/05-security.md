@@ -26,6 +26,15 @@ What attackers in the Minecraft scene really go after:
 - Never in logs, crash reports or URLs.
 - Logout deletes tokens from the keychain.
 
+### How the launcher handles them (2026-11-12)
+
+- Only the Microsoft refresh token is stored: keychain service `eu.makomc.launcher`, item `microsoft-refresh-token`. Windows Credential Manager takes at most 2560 bytes per item, so a longer token is split into `microsoft-refresh-token.1`, `.2` … (2048 bytes each, at most 8). Each refresh rotates it; the new one replaces the old pieces. Sign out deletes all pieces. A refused refresh (`invalid_grant`) deletes them too.
+- Microsoft access token, Xbox tokens, XSTS token and the Minecraft access token live only in memory (`mako_auth::Secret`: wiped on drop, `Debug` prints `<redacted>`). Error messages are fixed texts and never contain response bodies.
+- The webview never sees a token. It gets the name, UUID, the device code and an 8×8 head image (a `data:` URL made in Rust, so the CSP stays closed).
+- Passing to the game: the launcher starts `mako-client --session-from-stdin` with a pipe as stdin, writes one JSON line `{"name", "uuid", "access_token"}` and closes the pipe. Command lines and environment variables can be read by other processes of the user (on Linux `/proc/<pid>/cmdline` by every user), a pipe only by the two processes. The game reads at most 32 KiB, validates name, UUID and token, and keeps the token in memory.
+- The game sends the token only to `sessionserver.mojang.com` (session join for online-mode servers). The launcher sends tokens only to `login.microsoftonline.com`, `user.auth.xboxlive.com`, `xsts.auth.xboxlive.com` and `api.minecraftservices.com`. All over HTTPS with the platform TLS, no redirects followed, replies limited to 256 KiB.
+- Tests use local mock servers only.
+
 ## Login to our backend
 
 Our backend **never** receives a Microsoft or Minecraft token.
