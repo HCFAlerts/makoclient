@@ -188,9 +188,8 @@ impl Effects {
 
     pub fn tick(&mut self) {
         for effect in &mut self.list {
-            effect.duration -= 1;
+            effect.duration = (effect.duration - 1).max(0);
         }
-        self.list.retain(|e| e.duration > 0);
     }
 }
 
@@ -280,7 +279,7 @@ mod tests {
     }
 
     #[test]
-    fn effects_count_down_and_expire() {
+    fn effects_count_down_but_stay_until_the_server_removes_them() {
         let mut fx = Effects::default();
         fx.apply(Effect {
             id: 1,
@@ -293,9 +292,11 @@ mod tests {
             duration: 1,
         });
         fx.tick();
-        assert_eq!(fx.iter().map(|e| e.duration).collect::<Vec<_>>(), [1]);
-        assert!(!fx.is_empty());
+        assert_eq!(fx.iter().map(|e| e.duration).collect::<Vec<_>>(), [1, 0]);
         fx.tick();
+        assert_eq!(fx.iter().map(|e| e.duration).collect::<Vec<_>>(), [0, 0]);
+        fx.remove(1);
+        fx.remove(10);
         assert!(fx.is_empty());
     }
 }
