@@ -347,11 +347,21 @@ impl EntityMesh {
     }
 
     pub fn held_item(&mut self, m: Mat4, held: &HeldItem<'_>, light: Mat3, hurt: f32) {
+        self.held_quads(m, held, Some(light), hurt);
+    }
+
+    pub fn hand_item(&mut self, m: Mat4, held: &HeldItem<'_>) {
+        self.held_quads(m, held, None, 0.0);
+    }
+
+    fn held_quads(&mut self, m: Mat4, held: &HeldItem<'_>, light: Option<Mat3>, hurt: f32) {
         for q in &held.model.quads {
-            let normal = m
-                .transform_vector3(Vec3::from(q.normal))
-                .normalize_or_zero();
-            let shade = entity_shade(light * normal);
+            let shade = light.map_or(1.0, |light| {
+                let normal = m
+                    .transform_vector3(Vec3::from(q.normal))
+                    .normalize_or_zero();
+                entity_shade(light * normal)
+            });
             let tint = if q.tint == TINT_NONE {
                 [1.0; 4]
             } else {

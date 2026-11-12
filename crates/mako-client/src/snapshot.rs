@@ -224,11 +224,9 @@ fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: 
         return;
     };
     if let Some(held) = icons.held(&worn) {
-        mesh.held_item(
+        mesh.hand_item(
             pose.item() * display_matrix(&held.model.first_person),
             &held,
-            glam::Mat3::IDENTITY,
-            0.0,
         );
     }
 }

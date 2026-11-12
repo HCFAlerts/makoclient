@@ -1481,7 +1481,7 @@ impl App {
         };
         if let Some(held) = held {
             let matrix = pose.item() * display_matrix(&held.model.first_person);
-            mesh.held_item(matrix, &held, glam::Mat3::IDENTITY, 0.0);
+            mesh.hand_item(matrix, &held);
         }
     }
 
