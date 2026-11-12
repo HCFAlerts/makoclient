@@ -3108,6 +3108,7 @@ dependencies = [
  "mako-audio",
  "mako-auth",
  "mako-inventory",
+ "mako-mods",
  "mako-physics",
  "mako-protocol",
  "mako-render",
@@ -3128,6 +3129,7 @@ name = "mako-difftest"
 version = "0.1.0"
 dependencies = [
  "mako-inventory",
+ "mako-mods",
  "mako-physics",
  "mako-protocol",
  "mako-world",
@@ -3161,6 +3163,14 @@ dependencies = [
  "tokio",
  "url",
  "zeroize",
+]
+
+[[package]]
+name = "mako-mods"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

@@ -1,0 +1,450 @@
+use std::io::{Read, Write};
+use std::path::Path;
+
+use serde_json::{Map, Value};
+
+use crate::catalog::{BUILTIN, ModInfo, SettingKind};
+
+pub const MAX_CONFIG_BYTES: u64 = 256 * 1024;
+const VERSION: u64 = 1;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("cannot read the mod settings: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("the mod settings file is larger than {MAX_CONFIG_BYTES} bytes")]
+    TooLarge,
+    #[error("the mod settings file is not valid JSON: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("the mod settings file is not a JSON object")]
+    NotObject,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SettingValue {
+    Bool(bool),
+    Number(f32),
+    Choice(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placement {
+    pub x: f32,
+    pub y: f32,
+    pub scale: f32,
+}
+
+impl Placement {
+    pub const MIN_SCALE: f32 = 0.5;
+    pub const MAX_SCALE: f32 = 2.0;
+
+    pub fn clamped(self) -> Self {
+        let unit = |v: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        };
+        let scale = if self.scale.is_finite() {
+            self.scale.clamp(Self::MIN_SCALE, Self::MAX_SCALE)
+        } else {
+            1.0
+        };
+        Self {
+            x: unit(self.x),
+            y: unit(self.y),
+            scale,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct State {
+    enabled: bool,
+    values: Vec<SettingValue>,
+    placement: Option<Placement>,
+}
+
+impl State {
+    fn new(info: &ModInfo) -> Self {
+        Self {
+            enabled: false,
+            values: info
+                .settings
+                .iter()
+                .map(|s| default_value(s.kind))
+                .collect(),
+            placement: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModConfig {
+    states: Vec<State>,
+}
+
+impl Default for ModConfig {
+    fn default() -> Self {
+        Self {
+            states: BUILTIN.iter().map(State::new).collect(),
+        }
+    }
+}
+
+fn default_value(kind: SettingKind) -> SettingValue {
+    match kind {
+        SettingKind::Toggle { default } => SettingValue::Bool(default),
+        SettingKind::Range { default, .. } => SettingValue::Number(default),
+        SettingKind::Choice { default, .. } => SettingValue::Choice(default),
+    }
+}
+
+fn snap(min: f32, max: f32, step: f32, value: f32) -> f32 {
+    let steps = ((value - min) / step).round();
+    (min + steps * step).clamp(min, max)
+}
+
+fn validate(kind: SettingKind, value: SettingValue) -> Option<SettingValue> {
+    match (kind, value) {
+        (SettingKind::Toggle { .. }, SettingValue::Bool(_)) => Some(value),
+        (SettingKind::Range { min, max, step, .. }, SettingValue::Number(v)) if v.is_finite() => {
+            Some(SettingValue::Number(snap(min, max, step, v)))
+        }
+        (SettingKind::Choice { options, .. }, SettingValue::Choice(i)) if i < options.len() => {
+            Some(value)
+        }
+        _ => None,
+    }
+}
+
+fn from_json_value(kind: SettingKind, value: &Value) -> Option<SettingValue> {
+    let raw = match kind {
+        SettingKind::Toggle { .. } => SettingValue::Bool(value.as_bool()?),
+        SettingKind::Range { .. } => SettingValue::Number(value.as_f64()? as f32),
+        SettingKind::Choice { options, .. } => {
+            let name = value.as_str()?;
+            SettingValue::Choice(options.iter().position(|o| *o == name)?)
+        }
+    };
+    validate(kind, raw)
+}
+
+fn to_json_value(kind: SettingKind, value: SettingValue) -> Value {
+    match (kind, value) {
+        (_, SettingValue::Bool(b)) => Value::Bool(b),
+        (_, SettingValue::Number(n)) => {
+            serde_json::Number::from_f64(f64::from(n)).map_or(Value::Null, Value::Number)
+        }
+        (SettingKind::Choice { options, .. }, SettingValue::Choice(i)) => options
+            .get(i)
+            .map_or(Value::Null, |o| Value::String((*o).to_string())),
+        (_, SettingValue::Choice(i)) => Value::from(i),
+    }
+}
+
+fn number(entry: &Map<String, Value>, key: &str) -> Option<f32> {
+    entry
+        .get(key)?
+        .as_f64()
+        .map(|v| v as f32)
+        .filter(|v| v.is_finite())
+}
+
+impl ModConfig {
+    fn index(id: &str) -> Option<usize> {
+        BUILTIN.iter().position(|m| m.id == id)
+    }
+
+    pub fn from_json(text: &str) -> Result<Self, ConfigError> {
+        let root: Value = serde_json::from_str(text)?;
+        let root = root.as_object().ok_or(ConfigError::NotObject)?;
+        let mut config = Self::default();
+        let Some(mods) = root.get("mods").and_then(Value::as_object) else {
+            return Ok(config);
+        };
+        for (info, state) in BUILTIN.iter().zip(&mut config.states) {
+            let Some(entry) = mods.get(info.id).and_then(Value::as_object) else {
+                continue;
+            };
+            state.enabled = entry
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if let Some(values) = entry.get("settings").and_then(Value::as_object) {
+                for (def, slot) in info.settings.iter().zip(&mut state.values) {
+                    if let Some(value) = values
+                        .get(def.key)
+                        .and_then(|v| from_json_value(def.kind, v))
+                    {
+                        *slot = value;
+                    }
+                }
+            }
+            if info.hud.is_some()
+                && let Some(hud) = entry.get("hud").and_then(Value::as_object)
+                && let (Some(x), Some(y)) = (number(hud, "x"), number(hud, "y"))
+            {
+                let scale = number(hud, "scale").unwrap_or(1.0);
+                state.placement = Some(Placement { x, y, scale }.clamped());
+            }
+        }
+        Ok(config)
+    }
+
+    pub fn to_json(&self) -> String {
+        let mut mods = Map::new();
+        for (info, state) in BUILTIN.iter().zip(&self.states) {
+            let mut entry = Map::new();
+            entry.insert("enabled".into(), Value::Bool(state.enabled));
+            let settings: Map<String, Value> = info
+                .settings
+                .iter()
+                .zip(&state.values)
+                .map(|(def, value)| (def.key.to_string(), to_json_value(def.kind, *value)))
+                .collect();
+            entry.insert("settings".into(), Value::Object(settings));
+            if let Some(p) = state.placement {
+                let mut hud = Map::new();
+                for (key, value) in [("x", p.x), ("y", p.y), ("scale", p.scale)] {
+                    if let Some(n) = serde_json::Number::from_f64(f64::from(value)) {
+                        hud.insert(key.into(), Value::Number(n));
+                    }
+                }
+                entry.insert("hud".into(), Value::Object(hud));
+            }
+            mods.insert(info.id.to_string(), Value::Object(entry));
+        }
+        let mut root = Map::new();
+        root.insert("version".into(), Value::from(VERSION));
+        root.insert("mods".into(), Value::Object(mods));
+        serde_json::to_string_pretty(&Value::Object(root)).unwrap_or_default()
+    }
+
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        let file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let mut text = String::new();
+        file.take(MAX_CONFIG_BYTES + 1).read_to_string(&mut text)?;
+        if text.len() as u64 > MAX_CONFIG_BYTES {
+            return Err(ConfigError::TooLarge);
+        }
+        Self::from_json(&text)
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let temp = path.with_extension("json.tmp");
+        let mut file = std::fs::File::create(&temp)?;
+        file.write_all(self.to_json().as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(temp, path)
+    }
+
+    pub fn enabled(&self, id: &str) -> bool {
+        Self::index(id).is_some_and(|i| self.states[i].enabled)
+    }
+
+    pub fn set_enabled(&mut self, id: &str, enabled: bool) {
+        if let Some(i) = Self::index(id) {
+            self.states[i].enabled = enabled;
+        }
+    }
+
+    pub fn value(&self, id: &str, key: &str) -> Option<SettingValue> {
+        let i = Self::index(id)?;
+        let (slot, _) = BUILTIN[i].setting(key)?;
+        self.states[i].values.get(slot).copied()
+    }
+
+    pub fn flag(&self, id: &str, key: &str) -> bool {
+        matches!(self.value(id, key), Some(SettingValue::Bool(true)))
+    }
+
+    pub fn choice(&self, id: &str, key: &str) -> usize {
+        match self.value(id, key) {
+            Some(SettingValue::Choice(i)) => i,
+            _ => 0,
+        }
+    }
+
+    pub fn set_value(&mut self, id: &str, key: &str, value: SettingValue) -> bool {
+        let Some(i) = Self::index(id) else {
+            return false;
+        };
+        let Some((slot, def)) = BUILTIN[i].setting(key) else {
+            return false;
+        };
+        let Some(value) = validate(def.kind, value) else {
+            return false;
+        };
+        self.states[i].values[slot] = value;
+        true
+    }
+
+    pub fn placement(&self, id: &str) -> Option<Placement> {
+        let i = Self::index(id)?;
+        let (x, y) = BUILTIN[i].hud?;
+        Some(
+            self.states[i]
+                .placement
+                .unwrap_or(Placement { x, y, scale: 1.0 }),
+        )
+    }
+
+    pub fn set_placement(&mut self, id: &str, placement: Option<Placement>) {
+        if let Some(i) = Self::index(id)
+            && BUILTIN[i].hud.is_some()
+        {
+            self.states[i].placement = placement.map(Placement::clamped);
+        }
+    }
+
+    pub fn reset(&mut self, id: &str) {
+        if let Some(i) = Self::index(id) {
+            let enabled = self.states[i].enabled;
+            self.states[i] = State::new(&BUILTIN[i]);
+            self.states[i].enabled = enabled;
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_all_off_with_catalog_settings() {
+        let config = ModConfig::default();
+        for info in BUILTIN {
+            assert!(!config.enabled(info.id));
+        }
+        assert!(config.flag(crate::KEYSTROKES, "mouse"));
+        assert!(!config.flag(crate::KEYSTROKES, "mouse_cps"));
+        assert_eq!(config.choice(crate::FREELOOK, "key"), 0);
+        assert_eq!(
+            config.placement(crate::FPS),
+            Some(Placement {
+                x: 0.0,
+                y: 0.0,
+                scale: 1.0
+            })
+        );
+        assert_eq!(config.placement(crate::FREELOOK), None);
+    }
+
+    #[test]
+    fn round_trips_through_json() {
+        let mut config = ModConfig::default();
+        config.set_enabled(crate::FPS, true);
+        config.set_enabled(crate::FREELOOK, true);
+        assert!(config.set_value(crate::FREELOOK, "mode", SettingValue::Choice(1)));
+        assert!(config.set_value(crate::FPS, "background", SettingValue::Bool(false)));
+        config.set_placement(
+            crate::FPS,
+            Some(Placement {
+                x: 0.5,
+                y: 0.25,
+                scale: 1.5,
+            }),
+        );
+        let text = config.to_json();
+        assert!(text.contains("\"mode\": \"Toggle\""));
+        assert_eq!(ModConfig::from_json(&text).unwrap(), config);
+    }
+
+    #[test]
+    fn broken_values_fall_back_to_defaults() {
+        let text = r#"{
+            "version": 1,
+            "mods": {
+                "fps": {"enabled": "yes", "settings": {"background": 3}, "hud": {"x": 9, "y": -2, "scale": 40}},
+                "freelook": {"enabled": true, "settings": {"key": "F13", "mode": "Toggle"}, "hud": {"x": 0.1, "y": 0.1}},
+                "reach": {"enabled": true},
+                "cps": [1, 2, 3]
+            }
+        }"#;
+        let config = ModConfig::from_json(text).unwrap();
+        assert!(!config.enabled(crate::FPS));
+        assert!(config.flag(crate::FPS, "background"));
+        assert_eq!(
+            config.placement(crate::FPS),
+            Some(Placement {
+                x: 1.0,
+                y: 0.0,
+                scale: Placement::MAX_SCALE
+            })
+        );
+        assert!(config.enabled(crate::FREELOOK));
+        assert_eq!(config.choice(crate::FREELOOK, "key"), 0);
+        assert_eq!(config.choice(crate::FREELOOK, "mode"), 1);
+        assert_eq!(config.placement(crate::FREELOOK), None);
+        assert!(!config.enabled("reach"));
+        assert!(ModConfig::from_json("[1]").is_err());
+        assert!(ModConfig::from_json("{oops").is_err());
+        assert_eq!(ModConfig::from_json("{}").unwrap(), ModConfig::default());
+    }
+
+    #[test]
+    fn rejects_values_of_the_wrong_kind() {
+        let mut config = ModConfig::default();
+        assert!(!config.set_value(crate::FPS, "background", SettingValue::Number(1.0)));
+        assert!(!config.set_value(crate::FREELOOK, "key", SettingValue::Choice(99)));
+        assert!(!config.set_value(crate::FPS, "missing", SettingValue::Bool(true)));
+        assert!(!config.set_value("reach", "x", SettingValue::Bool(true)));
+        config.set_placement(
+            crate::FREELOOK,
+            Some(Placement {
+                x: 0.5,
+                y: 0.5,
+                scale: 1.0,
+            }),
+        );
+        assert_eq!(config.placement(crate::FREELOOK), None);
+    }
+
+    #[test]
+    fn saves_atomically_and_refuses_huge_files() {
+        let dir = std::env::temp_dir().join(format!("mako-mods-config-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("mods").join("player.json");
+        assert_eq!(ModConfig::load(&path).unwrap(), ModConfig::default());
+        let mut config = ModConfig::default();
+        config.set_enabled(crate::CPS, true);
+        config.save(&path).unwrap();
+        assert_eq!(ModConfig::load(&path).unwrap(), config);
+        assert!(!path.with_extension("json.tmp").exists());
+        std::fs::write(&path, vec![b' '; MAX_CONFIG_BYTES as usize + 10]).unwrap();
+        assert!(matches!(ModConfig::load(&path), Err(ConfigError::TooLarge)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn reset_keeps_the_enabled_state() {
+        let mut config = ModConfig::default();
+        config.set_enabled(crate::CPS, true);
+        config.set_value(crate::CPS, "right", SettingValue::Bool(false));
+        config.set_placement(
+            crate::CPS,
+            Some(Placement {
+                x: 0.3,
+                y: 0.3,
+                scale: 1.0,
+            }),
+        );
+        config.reset(crate::CPS);
+        assert!(config.enabled(crate::CPS));
+        assert!(config.flag(crate::CPS, "right"));
+        assert_eq!(config.placement(crate::CPS).map(|p| p.x), Some(0.0));
+    }
+}
