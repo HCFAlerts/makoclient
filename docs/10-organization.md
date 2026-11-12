@@ -5,8 +5,32 @@
 | Who | Does |
 | --- | --- |
 | Founder | Product, decisions, code with AI, testing on Windows and Linux, TikTok |
+| Eda (`edaontop`) | Code with AI, then media |
 | Friend | Graphics, cosmetics (Blockbench), videos, testing on Mac |
 | AI agents | Write code, docs and tests. A human checks everything. |
+
+## Who owns what (from 2026-11-13)
+
+Each area has one owner. The owner decides and merges in that area. The other person may help, but asks the owner first.
+
+| Area | Owner | Main places |
+| --- | --- | --- |
+| Minecraft versions: 1.8.9, then 1.21.11, 26.3 and later. Protocol, physics, world, rendering, vanilla menus and HUD, difftests | Founder | `mako-protocol`, `mako-physics`, `mako-world`, `mako-render`, `mako-difftest`, `tools/oracle-*` |
+| Launcher: UI, sign-in, versions, updates, releases | Founder | `mako-launcher`, `launcher/`, `tools/package-*`, `tools/publish-*` |
+| Built-in client features that are not UI: performance, settings, the server control channel | Founder | `mako-client` (core) |
+| In-game UI and custom features: mod menu, HUD mods, HUD editor, themes, cosmetics UI | Eda | `mako-mods`, `mako-client` mod and HUD files, [15-in-game-ui.md](15-in-game-ui.md) |
+| Peakstone: marketplace, mod API, signing | Eda | `Jan1k1/peakstone`, [14-peakstone.md](14-peakstone.md), [peakstone-api.md](peakstone-api.md) |
+| Media: videos, TikTok, YouTube, website art | Eda (after the UI work), founder helps | `web/`, social accounts |
+
+### How we work together
+
+- **Branches.** Each person works on their own branches: `<name>/<topic>` (for example `eda/hud-editor`). Nobody pushes unfinished work to `main`; it goes to `wip/<topic>`.
+- **Pull requests.** A change in the other person's area goes through a PR, and the owner reviews it. A change only in your own area may go straight to `main` after fmt, clippy and tests pass.
+- **Shared files.** `app.rs`, `main.rs`, `Cargo.toml`, `Cargo.lock` and `AGENTS.md` are touched by both. Keep changes there small, pull before you start, and merge `main` often to avoid big conflicts.
+- **Contracts between areas.** The mod API, the `mako:control` channel ([16-server-mod-control.md](16-server-mod-control.md)) and the Peakstone contract ([peakstone-api.md](peakstone-api.md)) are shared. A change to them needs a PR that both people approve.
+- **Releases.** Only the founder publishes launcher and client releases. Dev build first; official release after the founder tests it.
+- **Daily sync.** A short message in Discord: what I did, what I do next, what blocks me.
+- **AI limits.** Each person runs their own agents on their own area, so two agents never edit the same files.
 
 ## Tools
 
