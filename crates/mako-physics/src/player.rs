@@ -347,6 +347,14 @@ impl<R: Ruleset> Player<R> {
         self.walking_update()
     }
 
+    pub fn touching_water(&self, world: &World) -> bool {
+        let probe = self
+            .bb
+            .expand(0.0, -0.4000000059604645, 0.0)
+            .contract(0.001, 0.001, 0.001);
+        liquid::water_acceleration(world, &probe).0
+    }
+
     fn handle_water_movement(&mut self, world: &World) {
         let probe = self
             .bb

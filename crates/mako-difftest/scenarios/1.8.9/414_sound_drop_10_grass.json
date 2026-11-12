@@ -1,0 +1,1 @@
+{"start": {"x": 0.5, "y": 14.0, "z": 0.5, "yaw": 0.0, "pitch": 0.0}, "blocks": [{"from": [-6, 3, -6], "to": [6, 3, 60], "id": 2, "meta": 0}, {"from": [-2, 13, -2], "to": [2, 13, 1], "id": 1, "meta": 0}], "steps": [{"ticks": 3, "keys": ""}, {"ticks": 27, "keys": "W"}], "name": "sound_drop_10_grass", "sounds": true}

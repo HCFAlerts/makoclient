@@ -13,8 +13,11 @@ mod input;
 mod items;
 mod menu;
 mod net;
+mod options;
+mod settings;
 mod sim;
 mod snapshot;
+mod sound;
 mod tooltip;
 mod widgets;
 

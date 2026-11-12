@@ -163,6 +163,17 @@ pub enum ServerEvent {
         id: i32,
         flags: u8,
     },
+    Sound {
+        name: String,
+        position: [f64; 3],
+        volume: f32,
+        pitch: f32,
+    },
+    WorldEffect {
+        id: i32,
+        position: [i32; 3],
+        data: i32,
+    },
     EntityAnimation {
         id: i32,
         animation: u8,
@@ -178,6 +189,7 @@ pub enum ServerEvent {
         total: i32,
     },
     Explosion {
+        center: [f32; 3],
         blocks: Vec<(i32, i32, i32)>,
         player_motion: [f32; 3],
     },
@@ -743,6 +755,7 @@ impl ReadLoop {
                 head_yaw: p.head_yaw,
             })?,
             ClientboundPacket::Explosion(p) => self.emit(ServerEvent::Explosion {
+                center: [p.x, p.y, p.z],
                 blocks: p.affected_blocks().collect(),
                 player_motion: p.player_motion,
             })?,
@@ -768,6 +781,21 @@ impl ReadLoop {
                     })?;
                 }
             }
+            ClientboundPacket::SoundEffect(p) => {
+                let position = p.position();
+                let pitch = p.pitch_factor();
+                self.emit(ServerEvent::Sound {
+                    name: p.name,
+                    position,
+                    volume: p.volume,
+                    pitch,
+                })?;
+            }
+            ClientboundPacket::WorldEffect(p) => self.emit(ServerEvent::WorldEffect {
+                id: p.id,
+                position: [p.position.x, p.position.y, p.position.z],
+                data: p.data,
+            })?,
             ClientboundPacket::Unknown(_) => {
                 self.shared.skipped.fetch_add(1, Ordering::Relaxed);
             }
@@ -1269,12 +1297,14 @@ mod tests {
             }
         ));
         let ServerEvent::Explosion {
+            center,
             blocks,
             player_motion,
         } = expect_event(&conn)
         else {
             panic!("expected Explosion");
         };
+        assert_eq!(center, [0.5, 64.5, 0.5]);
         assert_eq!(blocks, vec![(0, 63, 0)]);
         assert_eq!(player_motion, [0.25, 0.0, 0.0]);
         let ServerEvent::EntitiesDestroyed(ids) = expect_event(&conn) else {
@@ -1639,6 +1669,58 @@ mod tests {
             conn.try_recv(),
             Err(TryRecvError::Disconnected | TryRecvError::Empty)
         ));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn sound_packets_become_events() {
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login_with_compression();
+            s.send(&cb::JoinGame {
+                entity_id: 1,
+                gamemode: 0,
+                dimension: 0,
+                difficulty: 0,
+                max_players: 10,
+                level_type: "default".into(),
+                reduced_debug_info: false,
+            });
+            s.send(&crate::play::sound::SoundEffect {
+                name: "random.click".into(),
+                x: 80,
+                y: 512,
+                z: -8,
+                volume: 0.5,
+                pitch: 63,
+            });
+            s.send(&crate::play::sound::WorldEffect {
+                id: 2001,
+                position: crate::codec::Position { x: 1, y: 70, z: -2 },
+                data: 4,
+                relative_volume_disabled: false,
+            });
+            s.finish();
+        });
+        let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        assert!(matches!(expect_event(&conn), ServerEvent::Joined { .. }));
+        let ServerEvent::Sound {
+            name,
+            position,
+            volume,
+            pitch,
+        } = expect_event(&conn)
+        else {
+            panic!("expected Sound");
+        };
+        assert_eq!(name, "random.click");
+        assert_eq!(position, [10.0, 64.0, -1.0]);
+        assert_eq!((volume, pitch), (0.5, 1.0));
+        let ServerEvent::WorldEffect { id, position, data } = expect_event(&conn) else {
+            panic!("expected WorldEffect");
+        };
+        assert_eq!((id, position, data), (2001, [1, 70, -2], 4));
         server.join().unwrap();
     }
 }

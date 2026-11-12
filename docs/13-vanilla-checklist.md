@@ -39,7 +39,7 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Block hitting: left click, swing and block digging do nothing while a use is active; a dig in progress blocks right click | ✅ | oracle | |
 | Block placement on a block face: packet with position, face and cursor bytes, placement check (replaceable cell, player and entity overlap) before the packet, client-side set and count, creative, last item; plain cube blocks only | 🟡 | oracle | |
 | Placement gaps: orientation-dependent blocks (stairs, slabs, logs, torches, ladders, doors, chests, pistons, furnaces, signs, beds), sneak rules, blocks with a right-click action, buckets and seeds, entity overlap for non-living entities, adventure mode, build height limit message | ⬜ | oracle | |
-| Item use gaps: blocks with a GUI or action (right click on chest, door, button), Unbreaking on bows, other items with a use (buckets, maps, books, boats, flint and steel), eating effects and sounds, interaction results of mobs (villagers, horses) | ⬜ | oracle | |
+| Item use gaps: blocks with a GUI or action (right click on chest, door, button), Unbreaking on bows, other items with a use (buckets, maps, books, boats, flint and steel), eating effects, interaction results of mobs (villagers, horses) | ⬜ | oracle | |
 | Hurt animation, red flash (other players done), damage tilt of the own camera | 🟡 | visual | |
 | Projectiles: arrows, snowballs, eggs, rods, pearls | ⬜ | server | |
 | Critical hits and particles | ⬜ | visual | |
@@ -125,19 +125,22 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Connecting / disconnected / kicked screens (back to the server list instead of closing) | ✅ | | |
 | Death screen and respawn button | ⬜ | server | |
 | Options: video (render distance, FOV, GUI scale, fullscreen, vsync, max FPS) | ⬜ | | |
-| Options: controls (key binds), mouse sensitivity, sound volumes | ⬜ | | |
+| Options: controls (key binds), mouse sensitivity | ⬜ | | |
+| Options: sound volumes per category (Music & Sounds screen from the title and pause menus) | ✅ | | |
 | Resource packs screen | ⬜ | | |
-| Settings saved to disk | ⬜ | | |
+| Settings saved to disk (`settings.json`: sound volumes, unknown keys kept) | 🟡 | | |
 
 ## 8. Sound
 
 | Item | Status | Parity | Who |
 | --- | --- | --- | --- |
-| Sound engine (cpal or similar, permissive licence) | ⬜ | | |
-| Sounds from the player's asset index (`indexes/1.8.json`) | ⬜ | | |
-| Steps, hits, hurt, block break/place, UI click | ⬜ | | |
-| Positional audio, server sound effect packets | ⬜ | server | |
-| Music | ⬜ | | |
+| Sound engine (`mako-audio`: cpal, lewton, own mixer with 32 voices, pitch 0.5 to 2.0, nine volume categories, silent without a device) | ✅ | unit tests | |
+| Sounds from the player's asset index (`indexes/1.8.json`, `sounds.json` events, variants, weights, volume and pitch per variant, decoded once and cached) | ✅ | unit tests + real install | |
+| Own player: steps by block sound type and distance walked (silent while sneaking on the ground, snow layer override, ladders, fences), landing after a fall over 3 blocks (hurt sound and soft step), swim and splash, dig hit every 4 ticks, break, eating and drinking every 4 ticks near the end, player hurt and death, explosion, UI click | 🟡 | oracle (26 scenarios `4xx_sound_*`, client-played sounds only, all match) | |
+| Block place sound: the real client plays none itself (oracle), the server's Sound Effect packet carries it; only the offline demo plays it locally | ✅ | oracle + server | |
+| Positional audio (linear falloff to zero at 16 blocks, longer for volume above 1, equal power pan from camera yaw) and server Sound Effect packet (name, position times 8, volume, pitch over 63) | ✅ | server | |
+| World Effect packet: block break (2001) only; gaps: door, dispenser, record and other effect ids, block action sounds, mob hurt and ambient sounds, bow draw/release timing, tool break, lightning/thunder, rain, portal and other ambient loops | 🟡 | server | |
+| Music: streamed from the asset index with vanilla waiting times; menu, survival and creative tracks; gaps: nether and end tracks, boss and credits, jukebox records | 🟡 | | |
 
 ## 9. Network and protocol
 

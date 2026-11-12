@@ -25,9 +25,12 @@ import net.minecraft.block.AnvilBlock;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.CraftingTableBlock;
 import net.minecraft.enchantment.Enchantment;
+import eu.makoclient.oracle.mixin.EntityAccessor;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.screen.ingame.HandledScreen;
+import net.minecraft.client.sound.SoundCategory;
+import net.minecraft.client.sound.SoundInstance;
 import net.minecraft.client.option.GameOptions;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.entity.Entity;
@@ -117,6 +120,8 @@ public final class Oracle {
 	private Boolean shiftNow;
 	private Boolean controlNow;
 	private Screen lastScreen;
+	private List<Map<String, Object>> sounds = new ArrayList<>();
+	private boolean inSoundPacket;
 
 	public static Oracle get() {
 		return INSTANCE;
@@ -170,6 +175,7 @@ public final class Oracle {
 					mc.focused = true;
 					boxes = targetBoxes();
 				}
+				sounds = new ArrayList<>();
 				capturing = true;
 				break;
 			default:
@@ -213,6 +219,15 @@ public final class Oracle {
 					if (scenario.windows()) {
 						initial.put("ui", uiState(mc));
 					}
+					if (scenario.sounds) {
+						EntityAccessor entity = (EntityAccessor) mc.player;
+						Map<String, Object> sound = new LinkedHashMap<>();
+						sound.put("step_distance", Integer.toHexString(Float.floatToRawIntBits(entity.makoStepDistance())));
+						sound.put("next_step", entity.makoNextStep());
+						sound.put("in_water", entity.makoTouchingWater());
+						sound.put("fall_distance", Integer.toHexString(Float.floatToRawIntBits(mc.player.fallDistance)));
+						initial.put("sound_state", sound);
+					}
 					trace.add(initial);
 					lastHeld = mc.player.inventory.getInvStack(mc.player.inventory.selectedSlot);
 					tick = 0;
@@ -230,6 +245,9 @@ public final class Oracle {
 				capturing = false;
 				Map<String, Object> state = snapshot(mc.player, tick);
 				state.put("packets", packets);
+				if (scenario.sounds) {
+					state.put("sounds", sounds);
+				}
 				if (scenario.probe.length > 0) {
 					List<Integer> probed = new ArrayList<>();
 					for (int[] at : scenario.probe) {
@@ -418,6 +436,7 @@ public final class Oracle {
 		}
 		GameOptions options = mc.options;
 		options.pauseOnLostFocus = false;
+		options.setSoundVolume(SoundCategory.MASTER, 0.0F);
 		File saves = new File(mc.runDirectory, "saves/" + WORLD);
 		deleteTree(saves);
 		LevelInfo info = new LevelInfo(0L, LevelInfo.GameMode.SURVIVAL, false, false, LevelGeneratorType.FLAT)
@@ -883,6 +902,27 @@ public final class Oracle {
 		r.put("property", packet.getPropertyId());
 		r.put("value", packet.getValue());
 		received.add(r);
+	}
+
+	public void soundPacket(boolean start) {
+		if (receiving()) {
+			inSoundPacket = start;
+		}
+	}
+
+	public void soundPlayed(SoundInstance sound) {
+		if (!receiving() || scenario == null || !scenario.sounds) {
+			return;
+		}
+		Map<String, Object> s = new LinkedHashMap<>();
+		s.put("name", sound.getIdentifier().getPath());
+		s.put("volume", Integer.toHexString(Float.floatToRawIntBits(sound.getVolume())));
+		s.put("pitch", Integer.toHexString(Float.floatToRawIntBits(sound.getPitch())));
+		s.put("x", Integer.toHexString(Float.floatToRawIntBits(sound.getX())));
+		s.put("y", Integer.toHexString(Float.floatToRawIntBits(sound.getY())));
+		s.put("z", Integer.toHexString(Float.floatToRawIntBits(sound.getZ())));
+		s.put("from_server", inSoundPacket);
+		sounds.add(s);
 	}
 
 	public void receivedStatus(EntityStatusS2CPacket packet) {

@@ -1,0 +1,250 @@
+use std::collections::HashMap;
+
+use serde::Deserialize;
+
+use crate::category::Category;
+
+const MAX_EVENTS: usize = 1 << 14;
+const MAX_VARIANTS: usize = 1 << 10;
+const MAX_REDIRECTS: u8 = 4;
+
+#[derive(Debug, thiserror::Error)]
+pub enum CatalogError {
+    #[error("sounds.json: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("sounds.json has too many events")]
+    TooManyEvents,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawSound {
+    Name(String),
+    Full(RawFull),
+}
+
+#[derive(Deserialize)]
+struct RawFull {
+    name: String,
+    volume: Option<f32>,
+    pitch: Option<f32>,
+    weight: Option<u32>,
+    stream: Option<bool>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawEvent {
+    category: Option<String>,
+    sounds: Vec<RawSound>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Variant {
+    pub name: String,
+    pub volume: f32,
+    pub pitch: f32,
+    pub weight: u32,
+    pub stream: bool,
+    pub redirect: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Event {
+    pub category: Category,
+    pub variants: Vec<Variant>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Picked {
+    pub category: Category,
+    pub file: String,
+    pub volume: f32,
+    pub pitch: f32,
+    pub stream: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct Catalog {
+    events: HashMap<String, Event>,
+}
+
+fn finite_or(value: Option<f32>, default: f32) -> f32 {
+    value
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .unwrap_or(default)
+}
+
+impl Catalog {
+    pub fn parse(json: &[u8]) -> Result<Self, CatalogError> {
+        let raw: HashMap<String, RawEvent> = serde_json::from_slice(json)?;
+        if raw.len() > MAX_EVENTS {
+            return Err(CatalogError::TooManyEvents);
+        }
+        let mut events = HashMap::with_capacity(raw.len());
+        for (name, event) in raw {
+            let Some(category) = event.category.as_deref().and_then(Category::from_name) else {
+                continue;
+            };
+            let variants: Vec<Variant> = event
+                .sounds
+                .into_iter()
+                .take(MAX_VARIANTS)
+                .map(|sound| match sound {
+                    RawSound::Name(name) => Variant {
+                        name,
+                        volume: 1.0,
+                        pitch: 1.0,
+                        weight: 1,
+                        stream: false,
+                        redirect: false,
+                    },
+                    RawSound::Full(full) => Variant {
+                        name: full.name,
+                        volume: finite_or(full.volume, 1.0),
+                        pitch: finite_or(full.pitch, 1.0),
+                        weight: full.weight.unwrap_or(1).max(1),
+                        stream: full.stream.unwrap_or(false),
+                        redirect: full.kind.as_deref() == Some("event"),
+                    },
+                })
+                .collect();
+            if !variants.is_empty() {
+                events.insert(name, Event { category, variants });
+            }
+        }
+        Ok(Self { events })
+    }
+
+    pub fn len(&self) -> usize {
+        self.events.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+
+    pub fn event(&self, name: &str) -> Option<&Event> {
+        self.events.get(name)
+    }
+
+    pub fn pick(&self, name: &str, roll: f32) -> Option<Picked> {
+        self.pick_inner(name, roll, MAX_REDIRECTS)
+    }
+
+    fn pick_inner(&self, name: &str, roll: f32, redirects: u8) -> Option<Picked> {
+        let event = self.events.get(name)?;
+        let total: u64 = event.variants.iter().map(|v| u64::from(v.weight)).sum();
+        let roll = if roll.is_finite() {
+            roll.clamp(0.0, 0.999_999)
+        } else {
+            0.0
+        };
+        let mut target = (roll * total as f32) as u64;
+        let mut chosen = &event.variants[0];
+        for variant in &event.variants {
+            let weight = u64::from(variant.weight);
+            if target < weight {
+                chosen = variant;
+                break;
+            }
+            target -= weight;
+        }
+        if chosen.redirect {
+            if redirects == 0 {
+                return None;
+            }
+            let mut inner = self.pick_inner(&chosen.name, roll, redirects - 1)?;
+            inner.volume *= chosen.volume;
+            inner.pitch *= chosen.pitch;
+            return Some(inner);
+        }
+        Some(Picked {
+            category: event.category,
+            file: chosen.name.clone(),
+            volume: chosen.volume,
+            pitch: chosen.pitch,
+            stream: chosen.stream,
+        })
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    const FIXTURE: &str = r#"{
+        "test.step": {"category": "neutral", "sounds": ["step/a", "step/b", "step/c"]},
+        "test.weighted": {"category": "block", "sounds": [
+            {"name": "w/light", "weight": 1},
+            {"name": "w/heavy", "weight": 3, "volume": 0.5, "pitch": 2.0}
+        ]},
+        "test.music": {"category": "music", "sounds": [{"name": "m/one", "stream": true}]},
+        "test.alias": {"category": "player", "sounds": [{"name": "test.step", "type": "event", "volume": 0.5}]},
+        "test.loop": {"category": "player", "sounds": [{"name": "test.loop", "type": "event"}]},
+        "test.bad": {"category": "unknown", "sounds": ["x"]},
+        "test.empty": {"category": "block", "sounds": []}
+    }"#;
+
+    fn catalog() -> Catalog {
+        Catalog::parse(FIXTURE.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn skips_unknown_categories_and_empty_events() {
+        let catalog = catalog();
+        assert_eq!(catalog.len(), 5);
+        assert!(catalog.event("test.bad").is_none());
+        assert!(catalog.event("test.empty").is_none());
+    }
+
+    #[test]
+    fn picks_plain_variants_evenly() {
+        let catalog = catalog();
+        let files: Vec<String> = [0.0, 0.4, 0.9]
+            .iter()
+            .map(|&r| catalog.pick("test.step", r).unwrap().file)
+            .collect();
+        assert_eq!(files, ["step/a", "step/b", "step/c"]);
+        assert_eq!(
+            catalog.pick("test.step", 0.0).unwrap().category,
+            Category::Neutral
+        );
+    }
+
+    #[test]
+    fn honours_weight_volume_and_pitch() {
+        let catalog = catalog();
+        assert_eq!(catalog.pick("test.weighted", 0.1).unwrap().file, "w/light");
+        let heavy = catalog.pick("test.weighted", 0.5).unwrap();
+        assert_eq!(heavy.file, "w/heavy");
+        assert_eq!((heavy.volume, heavy.pitch), (0.5, 2.0));
+        assert!(catalog.pick("test.music", 0.3).unwrap().stream);
+    }
+
+    #[test]
+    fn follows_event_redirects_and_stops_loops() {
+        let catalog = catalog();
+        let picked = catalog.pick("test.alias", 0.0).unwrap();
+        assert_eq!(picked.file, "step/a");
+        assert_eq!(picked.volume, 0.5);
+        assert!(catalog.pick("test.loop", 0.0).is_none());
+        assert!(catalog.pick("missing", 0.0).is_none());
+    }
+
+    #[test]
+    fn survives_odd_rolls() {
+        let catalog = catalog();
+        assert!(catalog.pick("test.step", f32::NAN).is_some());
+        assert!(catalog.pick("test.step", 7.0).is_some());
+        assert!(catalog.pick("test.step", -1.0).is_some());
+    }
+
+    #[test]
+    fn rejects_garbage() {
+        assert!(Catalog::parse(b"[]").is_err());
+        assert!(Catalog::parse(b"{\"a\": 3}").is_err());
+    }
+}

@@ -1,0 +1,1 @@
+{"start": {"x": 0.5, "y": 4.0, "z": 0.5, "yaw": 0.0, "pitch": 0.0}, "blocks": [{"from": [-6, 2, -6], "to": [6, 2, 60], "id": 1, "meta": 0}, {"from": [-6, 3, -6], "to": [6, 3, 60], "id": 12, "meta": 0}], "steps": [{"ticks": 40, "keys": "W"}, {"ticks": 15, "keys": ""}], "name": "sound_walk_sand", "sounds": true}

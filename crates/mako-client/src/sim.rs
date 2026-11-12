@@ -11,7 +11,7 @@ const MAX_CATCH_UP: f64 = 0.5;
 
 pub enum Phase<'a> {
     Before(&'a mut Player, &'a mut World, &'a mut Input),
-    After(&'a TickOutput),
+    After(&'a TickOutput, &'a Player, &'a World),
 }
 
 pub struct Sim {
@@ -117,7 +117,7 @@ impl Sim {
                 let mut tick_input = *input;
                 each(Phase::Before(&mut self.player, world, &mut tick_input))?;
                 let output = self.player.tick(world, &tick_input);
-                each(Phase::After(&output))?;
+                each(Phase::After(&output, &self.player, world))?;
             }
         }
         Ok(())
@@ -170,14 +170,14 @@ mod tests {
         let mut ticks = 0;
         let input = Input::default();
         sim.advance(&mut world, 0.12, &input, |phase| {
-            ticks += u32::from(matches!(phase, Phase::After(_)));
+            ticks += u32::from(matches!(phase, Phase::After(..)));
             Ok(())
         })
         .unwrap();
         assert_eq!(ticks, 2);
         assert!((sim.alpha() - 0.4).abs() < 1e-6);
         sim.advance(&mut world, 10.0, &input, |phase| {
-            ticks += u32::from(matches!(phase, Phase::After(_)));
+            ticks += u32::from(matches!(phase, Phase::After(..)));
             Ok(())
         })
         .unwrap();

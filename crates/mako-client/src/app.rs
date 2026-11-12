@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use glam::Vec3;
 use mako_assets::{BlockAtlas, MinecraftDir};
+use mako_audio::{MusicContext, Volumes};
 use mako_inventory::Key;
 use mako_physics::{
     Aabb, ClickAction, ClickEnv, ClickInput, Clicker, Target as AttackTarget, entity_box, pick,
@@ -33,9 +34,12 @@ use crate::font::BitmapFont;
 use crate::hud::{Hud, HudInfo, MenuAction, Screen, gui_scale};
 use crate::input::Input;
 use crate::items::ItemIcons;
-use crate::menu::{Menu, MenuEvent, Page};
+use crate::menu::{Menu, MenuEvent, Page, config_dir};
 use crate::net::{NetSession, PlayerUpdate, Target};
+use crate::options::{OptionsEvent, SoundOptions};
+use crate::settings::Settings;
 use crate::sim::{Phase, Sim};
+use crate::sound::Sounds;
 
 const TITLE: &str = "Mako Client";
 const SMOKE_FRAMES: u32 = 120;
@@ -109,6 +113,14 @@ pub struct App {
     fps_frames: u32,
     frames: u32,
     error: Option<anyhow::Error>,
+    settings: Settings,
+    sounds: Sounds,
+    sound_options: SoundOptions,
+    music_context: Option<MusicContext>,
+}
+
+fn settings_path() -> Option<std::path::PathBuf> {
+    config_dir().map(|dir| dir.join("settings.json"))
 }
 
 fn load_real_atlas() -> Result<BlockAtlas> {
@@ -179,6 +191,10 @@ pub fn load_atlas(checker: bool) -> BlockAtlas {
 impl App {
     pub fn new(options: Options) -> Self {
         let now = Instant::now();
+        let settings = Settings::load(settings_path().as_deref());
+        let volumes = Arc::new(Volumes::default());
+        settings.apply_sound(&volumes);
+        let sounds = Sounds::new(volumes, !options.smoke);
         Self {
             options: options.clone(),
             gfx: None,
@@ -227,6 +243,10 @@ impl App {
             fps_frames: 0,
             frames: 0,
             error: None,
+            settings,
+            sounds,
+            sound_options: SoundOptions::default(),
+            music_context: None,
         }
     }
 
@@ -374,6 +394,7 @@ impl App {
         self.free_fly = false;
         self.entity_view.clear();
         self.animator.clear();
+        self.sounds.reset();
         if let Some(gfx) = &mut self.gfx {
             gfx.renderer.world_mut().clear();
             gfx.renderer.boxes_mut().clear();
@@ -400,6 +421,7 @@ impl App {
             MenuEvent::Demo => self.enter_demo(),
             MenuEvent::Quit => event_loop.exit(),
             MenuEvent::CancelConnect => self.connecting = None,
+            MenuEvent::Options => self.sound_options.open(),
         }
     }
 
@@ -441,6 +463,10 @@ impl App {
             self.health = Some(health);
         }
         let now = Instant::now();
+        let own = self.own_position();
+        for sound in &changes.sounds {
+            self.sounds.net(sound, own);
+        }
         for json in &changes.chat {
             self.hud.push_chat(chat::parse(json, &self.lang), now);
         }
@@ -583,9 +609,12 @@ impl App {
         let held = self.attack_held;
         let creative = self.gamemode == 1;
         let spectator = self.gamemode == 3;
+        let sounds = &mut self.sounds;
+        let online = net.is_some();
         self.sim
             .advance(&mut self.world, dt, &input, |phase| match phase {
                 Phase::Before(player, world, tick_input) => {
+                    sounds.begin_tick(player);
                     let pending = std::mem::take(clicks);
                     let pending_use = std::mem::take(use_clicks);
                     if let Some(slot) = clicker.sync_slot(world.inventory.selected())
@@ -624,6 +653,10 @@ impl App {
                     };
                     clicker.tick(world, &picked, click_input, &env, actions);
                     tick_input.using_item = clicker.is_using();
+                    let own = [player.x, player.y, player.z];
+                    for sound in clicker.drain_sounds() {
+                        sounds.clicker(sound, own, online);
+                    }
                     for action in actions.drain(..) {
                         match action {
                             ClickAction::Swing => {
@@ -683,10 +716,13 @@ impl App {
                     }
                     Ok(())
                 }
-                Phase::After(output) => match net {
-                    Some(net) => net.send_tick(output),
-                    None => Ok(()),
-                },
+                Phase::After(output, player, world) => {
+                    sounds.end_tick(player, world);
+                    match net {
+                        Some(net) => net.send_tick(output),
+                        None => Ok(()),
+                    }
+                }
             })?;
         if !self.broken.is_empty() {
             self.broken.sort_unstable_by_key(|p| (p.x, p.z, p.y));
@@ -702,6 +738,86 @@ impl App {
         Ok(())
     }
 
+    fn own_position(&self) -> [f64; 3] {
+        if self.sim.is_active() {
+            [self.sim.player.x, self.sim.player.y, self.sim.player.z]
+        } else {
+            self.camera.position.to_array().map(f64::from)
+        }
+    }
+
+    fn update_audio(&mut self) {
+        let yaw = (std::f32::consts::PI - self.camera.yaw).to_degrees();
+        self.sounds.set_listener(self.camera.position, yaw);
+        let context = if !self.in_game {
+            Some(MusicContext::Menu)
+        } else if self.gamemode == 1 {
+            Some(MusicContext::Creative)
+        } else {
+            Some(MusicContext::Game)
+        };
+        if context != self.music_context {
+            self.music_context = context;
+            self.sounds.set_music(context);
+        }
+    }
+
+    fn save_settings(&mut self) {
+        self.settings.capture_sound(self.sounds.volumes());
+        if let Err(error) = self.settings.save(settings_path().as_deref()) {
+            log::warn!("cannot save settings: {error}");
+        }
+    }
+
+    fn options_event(&mut self, event: &WindowEvent) -> bool {
+        let Some(gfx) = &mut self.gfx else {
+            return false;
+        };
+        let (width, height) = gfx.renderer.size();
+        let scale = gui_scale(width, height);
+        let size = gfx.renderer.ui_mut().size();
+        let outcome = match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                let (x, y) = (position.x as f32 / scale, position.y as f32 / scale);
+                self.hud.set_cursor(x, y);
+                self.menu.set_cursor(x, y);
+                self.sound_options
+                    .set_cursor(x, y, size, self.sounds.volumes());
+                OptionsEvent::None
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
+                let outcome = self.sound_options.press(size, self.sounds.volumes());
+                if outcome != OptionsEvent::None {
+                    self.sounds.ui_click();
+                }
+                outcome
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => self.sound_options.release(),
+            WindowEvent::KeyboardInput { event, .. } => {
+                if event.state == ElementState::Pressed
+                    && event.physical_key == PhysicalKey::Code(KeyCode::Escape)
+                {
+                    self.sound_options.close()
+                } else {
+                    OptionsEvent::None
+                }
+            }
+            _ => return false,
+        };
+        if outcome != OptionsEvent::None {
+            self.save_settings();
+        }
+        true
+    }
+
     fn open_screen(&mut self, screen: Screen) {
         let playing = screen == Screen::Playing;
         self.hud.screen = screen;
@@ -711,6 +827,7 @@ impl App {
     fn menu_action(&mut self, action: MenuAction, event_loop: &ActiveEventLoop) {
         match action {
             MenuAction::Resume => self.open_screen(Screen::Playing),
+            MenuAction::Options => self.sound_options.open(),
             MenuAction::Quit => {
                 let _ = event_loop;
                 self.leave_game(Page::Servers { selected: None });
@@ -909,6 +1026,7 @@ impl App {
             self.camera.translate(self.input.movement(), dt, speed);
         }
 
+        self.update_audio();
         let info = self.hud_info();
         let (mut boxes, mut figures) = match &mut self.gfx {
             Some(gfx) => (
@@ -944,6 +1062,8 @@ impl App {
         } else {
             self.menu.draw(ui, &self.font, now);
         }
+        self.sound_options
+            .draw(ui, &self.font, self.sounds.volumes(), self.in_game);
         self.mesh_queue.pump(
             &self.world,
             gfx.renderer.world_mut(),
@@ -995,6 +1115,9 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if self.sound_options.is_open() && self.options_event(&event) {
+            return;
+        }
         if self.in_game && self.containers.is_open() && self.container_event(&event) {
             return;
         }
@@ -1028,6 +1151,9 @@ impl ApplicationHandler for App {
             } if !self.in_game => {
                 if let Some(gfx) = &mut self.gfx {
                     let size = gfx.renderer.ui_mut().size();
+                    if self.menu.button_hovered(size) {
+                        self.sounds.ui_click();
+                    }
                     if let Some(event) = self.menu.click(size, &self.lang) {
                         self.menu_event(event, event_loop);
                     }
@@ -1041,6 +1167,9 @@ impl ApplicationHandler for App {
                 Screen::Paused => {
                     if let Some(gfx) = &mut self.gfx {
                         let size = gfx.renderer.ui_mut().size();
+                        if self.hud.button_hovered(size) {
+                            self.sounds.ui_click();
+                        }
                         if let Some(action) = self.hud.click(size) {
                             self.menu_action(action, event_loop);
                         }

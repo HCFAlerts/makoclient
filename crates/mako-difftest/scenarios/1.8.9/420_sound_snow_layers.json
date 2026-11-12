@@ -1,0 +1,1 @@
+{"name": "sound_snow_layers", "start": {"x": 0.5, "y": 4.0, "z": 0.5, "yaw": 0.0, "pitch": 0.0}, "blocks": [{"from": [-6, 3, -6], "to": [6, 3, 60], "id": 1, "meta": 0}, {"from": [-2, 4, 3], "to": [2, 4, 10], "id": 78, "meta": 3}], "steps": [{"ticks": 40, "keys": "W"}, {"ticks": 10, "keys": "WJ"}], "sounds": true}

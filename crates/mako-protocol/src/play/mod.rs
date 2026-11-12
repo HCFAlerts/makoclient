@@ -1,6 +1,7 @@
 pub mod clientbound;
 pub mod players;
 pub mod serverbound;
+pub mod sound;
 pub mod window;
 
 use crate::error::Result;
@@ -49,6 +50,8 @@ pub enum ClientboundPacket {
     OpenWindow(window::OpenWindow),
     CloseWindow(window::CloseWindow),
     WindowProperty(window::WindowProperty),
+    SoundEffect(sound::SoundEffect),
+    WorldEffect(sound::WorldEffect),
     Unknown(i32),
 }
 
@@ -118,6 +121,8 @@ impl ClientboundPacket {
             window::WindowProperty::ID => {
                 Self::WindowProperty(window::WindowProperty::decode(payload)?)
             }
+            sound::SoundEffect::ID => Self::SoundEffect(sound::SoundEffect::decode(payload)?),
+            sound::WorldEffect::ID => Self::WorldEffect(sound::WorldEffect::decode(payload)?),
             other => Self::Unknown(other),
         })
     }

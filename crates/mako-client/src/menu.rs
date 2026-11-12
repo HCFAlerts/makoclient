@@ -131,6 +131,7 @@ pub enum MenuEvent {
     Demo,
     Quit,
     CancelConnect,
+    Options,
 }
 
 pub struct Menu {
@@ -216,6 +217,12 @@ impl Menu {
         self.cursor = (x, y);
     }
 
+    pub fn button_hovered(&self, size: (f32, f32)) -> bool {
+        self.items(size)
+            .iter()
+            .any(|i| i.enabled && i.rect.contains(self.cursor))
+    }
+
     pub fn refresh(&mut self, lang: &std::sync::Arc<Translations>) {
         self.generation += 1;
         self.pings = vec![Ping::Pending; self.servers.len()];
@@ -280,7 +287,7 @@ impl Menu {
                         top + 72.0 + 12.0,
                         98.0,
                         "Options...",
-                        false,
+                        true,
                         Action::Options,
                     ),
                     item(
@@ -413,7 +420,7 @@ impl Menu {
             (Action::Multiplayer, _) => self.open_servers(lang),
             (Action::Demo, _) => return Some(MenuEvent::Demo),
             (Action::Quit, _) => return Some(MenuEvent::Quit),
-            (Action::Options, _) => {}
+            (Action::Options, _) => return Some(MenuEvent::Options),
             (Action::Join, Page::Servers { selected: Some(i) }) => {
                 if let Some(entry) = self.servers.get(i)
                     && let Some(target) = self.target(&entry.address)
@@ -966,5 +973,19 @@ mod tests {
             m.draw(&mut ui, &font, Instant::now());
         }
         assert!(wrap(&font, "a b c", 1000.0).len() == 1);
+    }
+
+    #[test]
+    fn options_button_opens_options_and_buttons_report_hover() {
+        let mut m = menu();
+        let size = (427.0, 240.0);
+        assert!(!m.button_hovered(size));
+        assert_eq!(
+            click_label(&mut m, size, "Options..."),
+            Some(MenuEvent::Options)
+        );
+        assert!(m.button_hovered(size));
+        m.set_cursor(0.0, 0.0);
+        assert!(!m.button_hovered(size));
     }
 }

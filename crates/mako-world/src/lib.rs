@@ -6,6 +6,7 @@ pub mod inventory;
 pub mod item_data;
 pub mod players;
 pub mod sizes;
+pub mod sound_type;
 
 pub use entities::{Entities, Entity, EntityKind, FixedPos};
 pub use inventory::{Effect, Effects, Enchantment, Inventory, ItemStack};

@@ -8,6 +8,10 @@ Source and license: https://github.com/tauri-apps/tauri
 
 Rust dependency versions and transitive dependencies are recorded in `Cargo.lock`; `cargo deny` checks their licenses and advisories. No source code from Minecraft or other client projects is incorporated in the launcher.
 
+## Audio libraries
+
+`mako-audio` uses cpal (Apache-2.0) for audio output and lewton (MIT OR Apache-2.0) for Ogg Vorbis decoding, plus crossbeam-queue (MIT OR Apache-2.0). No sound files are shipped; all sounds are read at runtime from the player's own Minecraft install.
+
 ## Poppins
 
 The self-hosted Poppins font files are distributed under the SIL Open Font License 1.1. The full notice is retained alongside the fonts in `launcher/assets/fonts/OFL.txt` and `web/assets/fonts/OFL.txt`.
