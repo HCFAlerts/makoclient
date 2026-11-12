@@ -57,9 +57,24 @@ impl Input {
     }
 }
 
+pub fn vanilla_mouse_delta((x, y): (f64, f64)) -> (f64, f64) {
+    (x, -y)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mouse_down_looks_down_like_vanilla() {
+        let mut player: mako_physics::Player = mako_physics::Player::new(0.0, 64.0, 0.0, 0.0, 0.0);
+        let (dx, dy) = vanilla_mouse_delta((0.0, 10.0));
+        player.turn(dx, dy);
+        assert!(player.pitch > 0.0);
+        let (dx, dy) = vanilla_mouse_delta((0.0, -20.0));
+        player.turn(dx, dy);
+        assert!(player.pitch < 0.0);
+    }
 
     #[test]
     fn opposite_keys_cancel() {

@@ -1547,7 +1547,7 @@ impl ApplicationHandler for App {
                             KeyCode::Slash if self.net.is_some() => {
                                 self.open_screen(Screen::Chat("/".to_string()));
                             }
-                            KeyCode::KeyE if self.net.is_some() => self.open_container(),
+                            KeyCode::KeyE => self.open_container(),
                             KeyCode::F1 => self.hud.hidden = !self.hud.hidden,
                             KeyCode::F3 => self.hud.debug = !self.hud.debug,
                             KeyCode::F5 => self.perspective = self.perspective.next(),
@@ -1607,7 +1607,8 @@ impl ApplicationHandler for App {
             && self.in_game
         {
             if self.physics_active() {
-                self.sim.player.turn(delta.0, delta.1);
+                let (dx, dy) = crate::input::vanilla_mouse_delta(delta);
+                self.sim.player.turn(dx, dy);
                 self.sim.sync_angles(&mut self.camera);
             } else {
                 self.camera.rotate(delta.0 as f32, delta.1 as f32);
