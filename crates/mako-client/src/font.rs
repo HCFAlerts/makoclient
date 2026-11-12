@@ -2,7 +2,7 @@ use mako_assets::{GUI_ATLAS_SIZE, GUI_FONT};
 use mako_render::{Color, Ui};
 
 const CELL: u32 = 8;
-const SPACE_WIDTH: u8 = 4;
+const SPACE_WIDTH: u8 = 3;
 pub const LINE: f32 = 9.0;
 
 #[derive(Debug, Clone)]
@@ -66,7 +66,11 @@ impl BitmapFont {
         })
     }
 
-    fn glyphs(&self, ui: &mut Ui, x: f32, y: f32, text: &str, color: Color) -> f32 {
+    pub fn char_advance(&self, c: char) -> f32 {
+        self.advance(Self::code(c))
+    }
+
+    fn glyphs(&self, ui: &mut Ui, x: f32, y: f32, text: &str, color: Color, scale: f32) -> f32 {
         let mut pen = x;
         for c in text.chars() {
             let code = Self::code(c);
@@ -77,20 +81,34 @@ impl BitmapFont {
                     CELL as f32,
                     CELL as f32,
                 ];
-                ui.sprite(pen, y, CELL as f32, CELL as f32, src, color);
+                ui.sprite(pen, y, CELL as f32 * scale, CELL as f32 * scale, src, color);
             }
-            pen += self.advance(code);
+            pen += self.advance(code) * scale;
         }
         pen - x
     }
 
     pub fn draw(&self, ui: &mut Ui, x: f32, y: f32, text: &str, color: Color) -> f32 {
-        self.glyphs(ui, x + 1.0, y + 1.0, text, shadow(color));
-        self.glyphs(ui, x, y, text, color)
+        self.draw_scaled(ui, (x, y), text, color, 1.0, true)
+    }
+
+    pub fn draw_scaled(
+        &self,
+        ui: &mut Ui,
+        (x, y): (f32, f32),
+        text: &str,
+        color: Color,
+        scale: f32,
+        with_shadow: bool,
+    ) -> f32 {
+        if with_shadow {
+            self.glyphs(ui, x + scale, y + scale, text, shadow(color), scale);
+        }
+        self.glyphs(ui, x, y, text, color, scale)
     }
 
     pub fn draw_flat(&self, ui: &mut Ui, x: f32, y: f32, text: &str, color: Color) -> f32 {
-        self.glyphs(ui, x, y, text, color)
+        self.glyphs(ui, x, y, text, color, 1.0)
     }
 
     pub fn draw_centered(&self, ui: &mut Ui, cx: f32, y: f32, text: &str, color: Color) {
@@ -118,8 +136,8 @@ mod tests {
     fn widths_come_from_glyph_pixels() {
         let font = BitmapFont::from_atlas(&atlas_with_glyph(b'i', 1));
         assert_eq!(font.width("i"), 2.0);
-        assert_eq!(font.width(" "), 5.0);
-        assert_eq!(font.width("ii i"), 2.0 + 2.0 + 5.0 + 2.0);
+        assert_eq!(font.width(" "), 4.0);
+        assert_eq!(font.width("ii i"), 2.0 + 2.0 + 4.0 + 2.0);
         assert_eq!(font.width("é"), font.width("?"));
     }
 
@@ -127,7 +145,7 @@ mod tests {
     fn glyph_positions_follow_advances() {
         let font = BitmapFont::from_atlas(&atlas_with_glyph(b'i', 1));
         let placed: Vec<_> = font.glyph_positions("i é").collect();
-        assert_eq!(placed, vec![(b'i', 0.0), (b' ', 2.0), (b'?', 7.0)]);
+        assert_eq!(placed, vec![(b'i', 0.0), (b' ', 2.0), (b'?', 6.0)]);
     }
 
     #[test]

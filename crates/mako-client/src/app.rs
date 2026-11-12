@@ -13,10 +13,10 @@ use mako_physics::{
 };
 use mako_render::sections_affected_by;
 use mako_render::{
-    Boxes, Camera, EntityMesh, MeshQueue, PlayerInstance, PlayerPose, Renderer, checker_atlas,
-    mesh_sections, name_tag_anchor, rgba,
+    Boxes, Camera, EntityMesh, Frustum, MeshQueue, PlayerInstance, PlayerPose, Renderer,
+    checker_atlas, mesh_sections, name_tag_anchor, rgba,
 };
-use mako_world::{Entities, EntityKind, SectionPos, SkinModel, World};
+use mako_world::{Entities, Entity, EntityKind, SectionPos, SkinModel, World, mob_size};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{
@@ -27,19 +27,25 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
 use crate::animation::Animator;
-use crate::chat::{self, Translations};
+use crate::chat::{self, Click, Translations};
 use crate::containers::ContainerUi;
 use crate::demo::{SPAWN, demo_world, section_positions};
 use crate::font::BitmapFont;
+use crate::heads;
 use crate::hud::{Hud, HudInfo, MenuAction, Screen, gui_scale};
 use crate::input::Input;
 use crate::items::ItemIcons;
+use crate::links;
 use crate::menu::{Menu, MenuEvent, Page, config_dir};
 use crate::net::{NetSession, PlayerUpdate, Target};
 use crate::options::{OptionsEvent, SoundOptions};
+use crate::screenshot;
+use crate::server_ui::{invisible_to_viewer, name_tag_visible};
 use crate::settings::Settings;
 use crate::sim::{Phase, Sim};
 use crate::sound::Sounds;
+use crate::text::{colored_glyphs, spans_width};
+use crate::view::{Perspective, SelfModel, blocks_camera, render_camera};
 
 const TITLE: &str = "Mako Client";
 const SMOKE_FRAMES: u32 = 120;
@@ -52,6 +58,30 @@ const PLAYER_HEIGHT: f32 = 1.8;
 const PLAYER_BORDER: f32 = 0.1;
 const NAME_TAG_RANGE: f32 = 64.0;
 const SNEAKING_NAME_TAG_RANGE: f32 = 32.0;
+const BELOW_NAME_RANGE: f32 = 10.0;
+const BELOW_NAME_LIFT: f32 = 9.0 * 1.15 * mako_render::entities::NAME_TAG_SCALE;
+const DEFAULT_CAPTURE_FRAMES: u32 = 300;
+
+#[derive(Debug, Clone)]
+pub struct Capture {
+    pub path: std::path::PathBuf,
+    pub after_frames: u32,
+    pub hold_tab: bool,
+    pub open_chat: bool,
+    pub perspective: Perspective,
+}
+
+impl Capture {
+    pub fn new(path: std::path::PathBuf) -> Self {
+        Self {
+            path,
+            after_frames: DEFAULT_CAPTURE_FRAMES,
+            hold_tab: false,
+            open_chat: false,
+            perspective: Perspective::First,
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -60,6 +90,7 @@ pub struct Options {
     pub vsync: bool,
     pub connect: Option<Target>,
     pub name: String,
+    pub capture: Option<Capture>,
 }
 
 struct Gfx {
@@ -107,6 +138,12 @@ pub struct App {
     health: Option<f32>,
     experience: Option<(f32, i32)>,
     gamemode: u8,
+    shift: bool,
+    perspective: Perspective,
+    self_model: SelfModel,
+    player_name: String,
+    game_frames: u32,
+    capture_requested: bool,
     fps: u32,
     last_frame: Instant,
     fps_since: Instant,
@@ -162,6 +199,22 @@ pub fn load_gui_atlas() -> Option<(Vec<u8>, ItemIcons)> {
             None
         }
     }
+}
+
+fn paste_heads(gui: &mut [u8]) {
+    let load = || -> Result<_> { Ok(MinecraftDir::locate()?.version("1.8.9")?.default_skins()?) };
+    match load() {
+        Ok((steve, alex)) => {
+            if !heads::paste(gui, &steve, &alex) {
+                log::warn!("cannot place player heads in the GUI atlas");
+            }
+        }
+        Err(error) => log::warn!("cannot load default skins for the player list: {error}"),
+    }
+}
+
+fn screenshots_dir() -> Result<std::path::PathBuf> {
+    Ok(MinecraftDir::locate()?.root().join("screenshots"))
 }
 
 fn load_skins(renderer: &Renderer) -> bool {
@@ -237,6 +290,12 @@ impl App {
             health: None,
             experience: None,
             gamemode: 0,
+            shift: false,
+            perspective: Perspective::First,
+            self_model: SelfModel::default(),
+            player_name: options.name.clone(),
+            game_frames: 0,
+            capture_requested: false,
             fps: 0,
             last_frame: now,
             fps_since: now,
@@ -300,7 +359,8 @@ impl App {
             info.driver,
             info.driver_info
         );
-        if let Some((gui, icons)) = load_gui_atlas() {
+        if let Some((mut gui, icons)) = load_gui_atlas() {
+            paste_heads(&mut gui);
             renderer.set_gui_atlas(&gui);
             self.font = BitmapFont::from_atlas(&gui);
             self.item_icons = Arc::new(icons);
@@ -319,6 +379,7 @@ impl App {
     fn start_connect(&mut self, target: Target) {
         let (sender, receiver) = channel();
         self.server = Some(format!("{}:{}", target.host, target.port));
+        self.player_name = target.name.clone();
         std::thread::spawn(move || {
             let _ = sender.send(NetSession::connect(&target));
         });
@@ -360,6 +421,15 @@ impl App {
     fn enter_game(&mut self) {
         self.in_game = true;
         self.hud = self.new_hud();
+        self.hud.set_lang(self.lang.clone());
+        self.hud.server_ui.set_local_name(&self.player_name);
+        self.perspective = Perspective::First;
+        self.game_frames = 0;
+        self.capture_requested = false;
+        if let Some(capture) = &self.options.capture {
+            self.hud.server_ui.set_tab_down(capture.hold_tab);
+            self.perspective = capture.perspective;
+        }
         self.health = None;
         self.experience = None;
         self.gamemode = 0;
@@ -395,6 +465,7 @@ impl App {
         self.entity_view.clear();
         self.animator.clear();
         self.sounds.reset();
+        self.self_model.clear();
         if let Some(gfx) = &mut self.gfx {
             gfx.renderer.world_mut().clear();
             gfx.renderer.boxes_mut().clear();
@@ -468,7 +539,11 @@ impl App {
             self.sounds.net(sound, own);
         }
         for json in &changes.chat {
-            self.hud.push_chat(chat::parse(json, &self.lang), now);
+            self.hud
+                .push_chat_styled(&chat::parse_styled(json, &self.lang), now);
+        }
+        for event in changes.ui {
+            self.hud.server_ui.handle(event, &self.lang);
         }
         for update in &changes.player {
             self.sim.apply(update);
@@ -605,6 +680,7 @@ impl App {
         let use_held = self.use_held;
         let actions = &mut self.click_actions;
         let pick_boxes = &mut self.pick_boxes;
+        let self_model = &mut self.self_model;
         let broken = &mut self.broken;
         let held = self.attack_held;
         let creative = self.gamemode == 1;
@@ -660,6 +736,7 @@ impl App {
                     for action in actions.drain(..) {
                         match action {
                             ClickAction::Swing => {
+                                self_model.swing();
                                 if let Some(net) = net {
                                     net.send_swing()?;
                                 }
@@ -820,18 +897,75 @@ impl App {
 
     fn open_screen(&mut self, screen: Screen) {
         let playing = screen == Screen::Playing;
+        if !matches!(screen, Screen::Chat(_)) {
+            self.hud.reset_chat_scroll();
+        }
+        if !playing {
+            self.hud.server_ui.set_tab_down(false);
+        }
         self.hud.screen = screen;
         self.set_grab(playing);
     }
 
     fn menu_action(&mut self, action: MenuAction, event_loop: &ActiveEventLoop) {
         match action {
-            MenuAction::Resume => self.open_screen(Screen::Playing),
+            MenuAction::Resume | MenuAction::CancelLink => self.open_screen(Screen::Playing),
             MenuAction::Options => self.sound_options.open(),
+            MenuAction::OpenLink => {
+                if let Screen::ConfirmLink(url) = self.hud.screen.clone()
+                    && let Err(error) = links::open(&url)
+                {
+                    log::warn!("cannot open {url}: {error}");
+                }
+                self.open_screen(Screen::Playing);
+            }
             MenuAction::Quit => {
                 let _ = event_loop;
                 self.leave_game(Page::Servers { selected: None });
             }
+        }
+    }
+
+    fn chat_clicked(&mut self, click: &Click) {
+        match click {
+            Click::OpenUrl(url) if links::is_allowed(url) => {
+                self.open_screen(Screen::ConfirmLink(url.clone()));
+            }
+            Click::OpenUrl(url) => log::warn!("refusing to open {url}"),
+            Click::RunCommand(command) => self.send_chat(command),
+            Click::SuggestCommand(text) => {
+                self.hud.screen =
+                    Screen::Chat(text.chars().take(crate::hud::MAX_CHAT_CHARS).collect());
+            }
+        }
+    }
+
+    fn render_camera(&self) -> Camera {
+        render_camera(&self.camera, self.perspective, |x, y, z| {
+            blocks_camera(self.world.block(x, y, z).id())
+        })
+    }
+
+    fn boss_in_view(&self, camera: &Camera) -> impl Fn(&Entity) -> bool + use<> {
+        let aspect = self.gfx.as_ref().map_or(16.0 / 9.0, |gfx| {
+            let (w, h) = gfx.renderer.size();
+            w as f32 / h.max(1) as f32
+        });
+        let frustum = Frustum::from_view_proj(&camera.view_proj(aspect));
+        move |entity: &Entity| {
+            let EntityKind::Mob { kind } = entity.kind else {
+                return false;
+            };
+            let Some(size) = mob_size(kind) else {
+                return true;
+            };
+            let (x, y, z) = entity.pos.to_blocks();
+            let half = size.width / 2.0;
+            let base = Vec3::new(x as f32, y as f32, z as f32);
+            frustum.intersects_aabb(
+                base - Vec3::new(half, 0.0, half),
+                base + Vec3::new(half, size.height, half),
+            )
         }
     }
 
@@ -875,65 +1009,121 @@ impl App {
         }
     }
 
-    fn push_players(&self, mesh: &mut EntityMesh) {
+    fn push_players(&self, mesh: &mut EntityMesh, camera: &Camera) {
         mesh.clear();
         let t = self.animator.partial();
         let viewer = if self.sim.is_active() {
             let p = &self.sim.player;
             Vec3::new(p.x as f32, p.y as f32, p.z as f32)
         } else {
-            self.camera.position
+            camera.position
         };
-        let forward = self.camera.forward();
+        let forward = camera.forward();
         let right = forward.cross(Vec3::Y).normalize_or_zero();
         let up = right.cross(forward).normalize_or_zero();
+        let board = &self.world.scoreboard;
+        let local = self.hud.server_ui.local_name();
+        let tags = &self.hud.server_ui.tags;
         for (id, entity) in self.world.entities.iter() {
             let EntityKind::Player { uuid } = entity.kind else {
                 continue;
             };
-            if entity.is_invisible() {
-                continue;
-            }
+            let info = self.world.players.get(uuid);
+            let hidden_model = match info {
+                Some(info) => invisible_to_viewer(board, local, &info.name, entity.is_invisible()),
+                None => entity.is_invisible(),
+            };
             let Some(motion) = self.animator.get(*id) else {
                 continue;
             };
             let sample = motion.sample(t);
             let sneaking = entity.is_sneaking();
-            let info = self.world.players.get(uuid);
-            mesh.player(&PlayerInstance {
-                position: sample.position,
-                body_yaw: sample.body_yaw,
-                pose: PlayerPose {
-                    head_yaw: sample.head_yaw,
-                    head_pitch: sample.pitch,
-                    limb_swing: sample.limb_swing,
-                    limb_amount: sample.limb_amount,
-                    age: sample.age,
-                    swing: sample.swing,
-                    sneaking,
-                },
-                model: info.map_or(SkinModel::default_for(uuid), |i| i.skin_model()),
-                textured: self.skins_loaded,
-                hurt: sample.hurt,
-            });
+            if !hidden_model {
+                mesh.player(&PlayerInstance {
+                    position: sample.position,
+                    body_yaw: sample.body_yaw,
+                    pose: PlayerPose {
+                        head_yaw: sample.head_yaw,
+                        head_pitch: sample.pitch,
+                        limb_swing: sample.limb_swing,
+                        limb_amount: sample.limb_amount,
+                        age: sample.age,
+                        swing: sample.swing,
+                        sneaking,
+                    },
+                    model: info.map_or(SkinModel::default_for(uuid), |i| i.skin_model()),
+                    textured: self.skins_loaded,
+                    hurt: sample.hurt,
+                });
+            }
             let Some(info) = info else {
                 continue;
             };
+            if self.hud.hidden || !name_tag_visible(board, local, &info.name, hidden_model) {
+                continue;
+            }
             let range = if sneaking {
                 SNEAKING_NAME_TAG_RANGE
             } else {
                 NAME_TAG_RANGE
             };
-            if sample.position.distance_squared(viewer) < range * range {
-                mesh.label(
-                    name_tag_anchor(sample.position, sneaking),
+            let distance = sample.position.distance_squared(viewer);
+            let Some(tag) = tags.get(uuid) else {
+                continue;
+            };
+            if distance >= range * range {
+                continue;
+            }
+            let anchor = name_tag_anchor(sample.position, sneaking);
+            let below = tag
+                .below
+                .as_ref()
+                .filter(|_| !sneaking && distance < BELOW_NAME_RANGE * BELOW_NAME_RANGE);
+            let name_anchor = if below.is_some() {
+                anchor + up * BELOW_NAME_LIFT
+            } else {
+                anchor
+            };
+            mesh.label_colored(
+                name_anchor,
+                right,
+                up,
+                spans_width(&self.font, &tag.name),
+                colored_glyphs(&self.font, &tag.name),
+                sneaking,
+            );
+            if let Some(below) = below {
+                mesh.label_colored(
+                    anchor,
                     right,
                     up,
-                    self.font.width(&info.name),
-                    self.font.glyph_positions(&info.name),
-                    sneaking,
+                    spans_width(&self.font, below),
+                    colored_glyphs(&self.font, below),
+                    false,
                 );
             }
+        }
+        if self.perspective.is_third()
+            && self.sim.is_active()
+            && let Some(sample) = self.self_model.sample()
+        {
+            let player = &self.sim.player;
+            mesh.player(&PlayerInstance {
+                position: self.sim.eye_position() - Vec3::Y * player.eye_height(),
+                body_yaw: sample.body_yaw,
+                pose: PlayerPose {
+                    head_yaw: sample.head_yaw,
+                    head_pitch: player.pitch,
+                    limb_swing: sample.limb_swing,
+                    limb_amount: sample.limb_amount,
+                    age: sample.age,
+                    swing: sample.swing,
+                    sneaking: player.sneaking,
+                },
+                model: SkinModel::Classic,
+                textured: self.skins_loaded,
+                hurt: false,
+            });
         }
     }
 
@@ -988,6 +1178,69 @@ impl App {
         }
     }
 
+    fn request_screenshot(&mut self) {
+        if let Some(gfx) = &mut self.gfx {
+            gfx.renderer.request_screenshot();
+        }
+    }
+
+    fn finish_screenshot(&mut self, event_loop: &ActiveEventLoop) {
+        if self.in_game {
+            self.game_frames += 1;
+            if let Some(capture) = &self.options.capture {
+                if capture.open_chat && self.game_frames == 2 {
+                    self.hud.screen = Screen::Chat(String::new());
+                }
+                if !self.capture_requested && self.game_frames >= capture.after_frames {
+                    self.capture_requested = true;
+                    self.request_screenshot();
+                    return;
+                }
+            }
+        }
+        let Some(shot) = self.gfx.as_mut().and_then(|g| g.renderer.take_screenshot()) else {
+            return;
+        };
+        if let Some(capture) = self
+            .options
+            .capture
+            .clone()
+            .filter(|_| self.capture_requested)
+        {
+            if let Err(error) = screenshot::write_png(&capture.path, &shot) {
+                self.error = Some(error);
+            } else {
+                println!("captured {}", capture.path.display());
+            }
+            event_loop.exit();
+            return;
+        }
+        let saved = screenshots_dir()
+            .and_then(|dir| screenshot::save(&dir, &shot, std::time::SystemTime::now()));
+        let now = Instant::now();
+        match saved {
+            Ok(path) => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let pattern = self
+                    .lang
+                    .get("screenshot.success")
+                    .unwrap_or("Saved screenshot as %s");
+                let text = pattern.replacen("%s", &name, 1);
+                let spans = chat::legacy(&text, mako_render::rgb(0xffffff));
+                self.hud.push_chat(spans, now);
+                log::info!("saved screenshot {}", path.display());
+            }
+            Err(error) => {
+                let text = format!("\u{a7}cFailed to save screenshot: {error:#}");
+                self.hud
+                    .push_chat(chat::legacy(&text, mako_render::rgb(0xffffff)), now);
+            }
+        }
+    }
+
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
         profiling::finish_frame!();
         profiling::scope!("frame");
@@ -1028,6 +1281,7 @@ impl App {
 
         self.update_audio();
         let info = self.hud_info();
+        let render_camera = self.render_camera();
         let (mut boxes, mut figures) = match &mut self.gfx {
             Some(gfx) => (
                 std::mem::take(gfx.renderer.boxes_mut()),
@@ -1036,8 +1290,23 @@ impl App {
             None => return,
         };
         self.animator.advance(dt, &self.world.entities);
+        if self.perspective.is_third() && self.sim.is_active() {
+            self.self_model.update(dt, &self.sim.player);
+        } else {
+            self.self_model.clear();
+        }
+        if self.in_game {
+            let visible = self.boss_in_view(&render_camera);
+            let gui_width = self.gfx.as_ref().map_or(427.0, |gfx| {
+                let (w, h) = gfx.renderer.size();
+                w as f32 / gui_scale(w, h)
+            });
+            self.hud
+                .server_ui
+                .sync(&self.world, &self.font, &self.lang, dt, gui_width, visible);
+        }
         self.push_entities(&mut boxes, dt);
-        self.push_players(&mut figures);
+        self.push_players(&mut figures, &render_camera);
         let Some(gfx) = &mut self.gfx else { return };
         *gfx.renderer.boxes_mut() = boxes;
         *gfx.renderer.entities_mut() = figures;
@@ -1070,7 +1339,7 @@ impl App {
             self.camera.position,
             MESH_BUDGET,
         );
-        if !gfx.renderer.render(&self.camera) {
+        if !gfx.renderer.render(&render_camera) {
             return;
         }
         self.frames += 1;
@@ -1090,6 +1359,7 @@ impl App {
             self.fps_since = now;
             self.fps_frames = 0;
         }
+        self.finish_screenshot(event_loop);
         if self.options.smoke && self.frames >= SMOKE_FRAMES {
             event_loop.exit();
         }
@@ -1115,6 +1385,15 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if self.in_game
+            && let WindowEvent::KeyboardInput { event: key, .. } = &event
+            && key.state == ElementState::Pressed
+            && !key.repeat
+            && key.physical_key == PhysicalKey::Code(KeyCode::F2)
+        {
+            self.request_screenshot();
+            return;
+        }
         if self.sound_options.is_open() && self.options_event(&event) {
             return;
         }
@@ -1128,6 +1407,7 @@ impl ApplicationHandler for App {
                     gfx.renderer.resize(size.width, size.height);
                 }
             }
+            WindowEvent::ModifiersChanged(modifiers) => self.shift = modifiers.state().shift_key(),
             WindowEvent::Focused(false) => {
                 if self.in_game && self.hud.screen == Screen::Playing {
                     self.open_screen(Screen::Paused);
@@ -1164,7 +1444,7 @@ impl ApplicationHandler for App {
                 button: MouseButton::Left,
                 ..
             } => match &self.hud.screen {
-                Screen::Paused => {
+                Screen::Paused | Screen::ConfirmLink(_) => {
                     if let Some(gfx) = &mut self.gfx {
                         let size = gfx.renderer.ui_mut().size();
                         if self.hud.button_hovered(size) {
@@ -1175,12 +1455,19 @@ impl ApplicationHandler for App {
                         }
                     }
                 }
+                Screen::Chat(_) => {
+                    if let Some(gfx) = &mut self.gfx {
+                        let height = gfx.renderer.ui_mut().size().1;
+                        if let Some(click) = self.hud.chat_click(height) {
+                            self.chat_clicked(&click);
+                        }
+                    }
+                }
                 Screen::Playing if !self.grabbed => self.set_grab(true),
                 Screen::Playing => {
                     self.clicks += 1;
                     self.attack_held = true;
                 }
-                _ => {}
             },
             WindowEvent::MouseInput {
                 state: ElementState::Released,
@@ -1227,6 +1514,8 @@ impl ApplicationHandler for App {
                                 self.open_screen(Screen::Playing);
                             }
                             KeyCode::Backspace => self.hud.backspace(),
+                            KeyCode::PageUp => self.hud.page_chat(true),
+                            KeyCode::PageDown => self.hud.page_chat(false),
                             _ => {
                                 if let Some(typed) = &event.text {
                                     self.hud.type_text(typed);
@@ -1234,12 +1523,16 @@ impl ApplicationHandler for App {
                             }
                         }
                     }
-                    Screen::Paused => {
+                    Screen::Paused | Screen::ConfirmLink(_) => {
                         if pressed && code == KeyCode::Escape && !event.repeat {
                             self.open_screen(Screen::Playing);
                         }
                     }
                     Screen::Playing => {
+                        if code == KeyCode::Tab {
+                            self.hud.server_ui.set_tab_down(pressed);
+                            return;
+                        }
                         if !pressed || event.repeat {
                             self.input.set(code, pressed);
                             return;
@@ -1253,7 +1546,9 @@ impl ApplicationHandler for App {
                                 self.open_screen(Screen::Chat("/".to_string()));
                             }
                             KeyCode::KeyE if self.net.is_some() => self.open_container(),
+                            KeyCode::F1 => self.hud.hidden = !self.hud.hidden,
                             KeyCode::F3 => self.hud.debug = !self.hud.debug,
+                            KeyCode::F5 => self.perspective = self.perspective.next(),
                             KeyCode::Digit1 => self.select_slot(0),
                             KeyCode::Digit2 => self.select_slot(1),
                             KeyCode::Digit3 => self.select_slot(2),
@@ -1271,6 +1566,18 @@ impl ApplicationHandler for App {
                             _ => self.input.set(code, pressed),
                         }
                     }
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. }
+                if self.in_game && matches!(self.hud.screen, Screen::Chat(_)) =>
+            {
+                let lines = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
+                };
+                if lines.abs() >= 0.5 {
+                    let notches = if lines > 0.0 { 1 } else { -1 };
+                    self.hud.scroll_chat(notches, self.shift);
                 }
             }
             WindowEvent::MouseWheel { delta, .. }

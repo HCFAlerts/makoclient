@@ -18,8 +18,7 @@ const GLYPH_CELL: f32 = 8.0;
 pub const NAME_TAG_SCALE: f32 = 1.6 / 60.0;
 const SNEAK_LABEL_SHIFT: f32 = 9.375;
 const LABEL_BACKGROUND: Color = [0.0, 0.0, 0.0, 0.25];
-const LABEL_FAINT: Color = [1.0, 1.0, 1.0, 32.0 / 255.0];
-const LABEL_TEXT: Color = [1.0, 1.0, 1.0, 1.0];
+const LABEL_FAINT_ALPHA: f32 = 32.0 / 255.0;
 const HURT_TINT: f32 = 0.3;
 const PLAIN_COLOR: Color = [0.03, 0.45, 1.0, 1.0];
 
@@ -163,6 +162,25 @@ impl EntityMesh {
         glyphs: impl Iterator<Item = (u8, f32)> + Clone,
         sneaking: bool,
     ) {
+        self.label_colored(
+            anchor,
+            right,
+            up,
+            width,
+            glyphs.map(|(code, x)| (code, x, [1.0; 4])),
+            sneaking,
+        );
+    }
+
+    pub fn label_colored(
+        &mut self,
+        anchor: Vec3,
+        right: Vec3,
+        up: Vec3,
+        width: f32,
+        glyphs: impl Iterator<Item = (u8, f32, Color)> + Clone,
+        sneaking: bool,
+    ) {
         let s = NAME_TAG_SCALE;
         let anchor = if sneaking {
             anchor - up * (SNEAK_LABEL_SHIFT * s)
@@ -190,9 +208,9 @@ impl EntityMesh {
         } else {
             Layer::SeeThrough
         };
-        self.text(faint, &rect, -half, glyphs.clone(), LABEL_FAINT);
+        self.text(faint, &rect, -half, glyphs.clone(), LABEL_FAINT_ALPHA);
         if !sneaking {
-            self.text(Layer::Label, &rect, -half, glyphs, LABEL_TEXT);
+            self.text(Layer::Label, &rect, -half, glyphs, 1.0);
         }
     }
 
@@ -201,10 +219,10 @@ impl EntityMesh {
         layer: Layer,
         rect: &impl Fn(f32, f32, f32, f32) -> [Vec3; 4],
         left: f32,
-        glyphs: impl Iterator<Item = (u8, f32)>,
-        color: Color,
+        glyphs: impl Iterator<Item = (u8, f32, Color)>,
+        alpha: f32,
     ) {
-        for (code, x) in glyphs {
+        for (code, x, tint) in glyphs {
             if code == b' ' || code >= 128 {
                 continue;
             }
@@ -221,7 +239,7 @@ impl EntityMesh {
                 layer,
                 rect(x, 0.0, x + GLYPH_CELL, GLYPH_CELL),
                 uv,
-                color,
+                [tint[0], tint[1], tint[2], tint[3] * alpha],
                 [1.0, 0.0],
             );
         }
@@ -654,8 +672,22 @@ mod tests {
         assert_eq!(mesh.batches[Layer::DepthOnly as usize].indices.len(), 6);
         assert_eq!(mesh.batches[Layer::Label as usize].indices.len(), 2 * 6);
         let text = mesh.batches[Layer::Label as usize].vertices[0];
-        assert_eq!(text.color, LABEL_FAINT);
+        assert_eq!(text.color, [1.0, 1.0, 1.0, LABEL_FAINT_ALPHA]);
         assert!((text.pos[1] + SNEAK_LABEL_SHIFT * s).abs() < 1e-6);
+    }
+
+    #[test]
+    fn coloured_labels_tint_both_passes() {
+        let mut mesh = EntityMesh::default();
+        let glyphs = vec![(b'a', 0.0, [1.0, 0.0, 0.0, 1.0])];
+        mesh.label_colored(Vec3::ZERO, Vec3::X, Vec3::Y, 8.0, glyphs.into_iter(), false);
+        let faint = mesh.batches[Layer::SeeThrough as usize]
+            .vertices
+            .last()
+            .unwrap();
+        assert_eq!(faint.color, [1.0, 0.0, 0.0, LABEL_FAINT_ALPHA]);
+        let solid = mesh.batches[Layer::Label as usize].vertices.last().unwrap();
+        assert_eq!(solid.color, [1.0, 0.0, 0.0, 1.0]);
     }
 
     #[test]

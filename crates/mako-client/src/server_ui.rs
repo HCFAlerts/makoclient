@@ -1,0 +1,278 @@
+use mako_render::{Ui, rgb};
+use mako_world::scoreboard::{SLOT_BELOW_NAME, Scoreboard};
+use mako_world::{Entity, World};
+use rustc_hash::FxHashMap;
+
+use crate::boss::BossBar;
+use crate::chat::{self, Span, Translations};
+use crate::font::BitmapFont;
+use crate::net::UiEvent;
+use crate::scoreboard_ui::{Sidebar, TabList, formatted_name};
+use crate::titles::{ActionBar, TitleState};
+
+const WHITE: u32 = 0xffffff;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TagSpans {
+    pub name: Vec<Span>,
+    pub below: Option<Vec<Span>>,
+}
+
+#[derive(Debug, Default)]
+pub struct NameTags {
+    key: Option<(u64, u64)>,
+    by_uuid: FxHashMap<u128, TagSpans>,
+}
+
+impl NameTags {
+    pub fn sync(&mut self, world: &World) {
+        let key = (world.players.generation(), world.scoreboard.generation());
+        if self.key == Some(key) {
+            return;
+        }
+        self.key = Some(key);
+        self.by_uuid.clear();
+        let board = &world.scoreboard;
+        let below = board.objective_in_slot(SLOT_BELOW_NAME);
+        for info in world.players.iter() {
+            let name = formatted_name(board, &info.name);
+            let below = below.map(|(objective, definition)| {
+                let score = board.score(&info.name, objective).unwrap_or(0);
+                chat::legacy(&format!("{score} {}", definition.display_name), rgb(WHITE))
+            });
+            self.by_uuid.insert(info.uuid, TagSpans { name, below });
+        }
+    }
+
+    pub fn get(&self, uuid: u128) -> Option<&TagSpans> {
+        self.by_uuid.get(&uuid)
+    }
+}
+
+pub fn name_tag_visible(board: &Scoreboard, local: &str, target: &str, invisible: bool) -> bool {
+    use mako_world::scoreboard::NameTagVisibility;
+    let theirs = board.team_of(target);
+    if let Some((their_name, team)) = theirs {
+        let mine = board.team_of(local).map(|(name, _)| name);
+        let same = mine == Some(their_name);
+        match team.visibility {
+            NameTagVisibility::Always => return true,
+            NameTagVisibility::Never => return false,
+            NameTagVisibility::HideForOtherTeams => return mine.is_none() || same,
+            NameTagVisibility::HideForOwnTeam => return mine.is_none() || !same,
+        }
+    }
+    !invisible
+}
+
+pub fn invisible_to_viewer(board: &Scoreboard, local: &str, target: &str, invisible: bool) -> bool {
+    if !invisible {
+        return false;
+    }
+    match (board.team_of(target), board.team_of(local)) {
+        (Some((theirs, team)), Some((mine, _))) => {
+            theirs != mine || !team.sees_friendly_invisibles()
+        }
+        _ => true,
+    }
+}
+
+#[derive(Default)]
+pub struct ServerUi {
+    pub titles: TitleState,
+    pub action_bar: ActionBar,
+    pub boss: BossBar,
+    pub tags: NameTags,
+    sidebar: Sidebar,
+    tab: TabList,
+    tab_down: bool,
+    header: Vec<Span>,
+    footer: Vec<Span>,
+    header_generation: u64,
+    local_name: String,
+}
+
+impl ServerUi {
+    pub fn local_name(&self) -> &str {
+        &self.local_name
+    }
+
+    pub fn set_local_name(&mut self, name: &str) {
+        self.local_name.clear();
+        self.local_name.push_str(name);
+    }
+
+    pub fn set_tab_down(&mut self, down: bool) {
+        self.tab_down = down;
+    }
+
+    pub fn handle(&mut self, event: UiEvent, lang: &Translations) {
+        match event {
+            UiEvent::Title(action) => self.titles.apply(&action, lang),
+            UiEvent::ActionBar(json) => self.action_bar.set(&json, lang),
+            UiEvent::TabHeaderFooter { header, footer } => {
+                self.header = chat::parse(&header, lang);
+                self.footer = chat::parse(&footer, lang);
+                self.header_generation += 1;
+            }
+            UiEvent::BossData { id, name, health } => self.boss.apply(id, name, health),
+        }
+    }
+
+    pub fn sync(
+        &mut self,
+        world: &World,
+        font: &BitmapFont,
+        lang: &Translations,
+        dt: f32,
+        width: f32,
+        boss_visible: impl Fn(&Entity) -> bool,
+    ) {
+        self.titles.advance(dt);
+        self.action_bar.advance(dt);
+        self.boss.update(&world.entities, lang, boss_visible);
+        self.sidebar.sync(&world.scoreboard, &self.local_name, font);
+        self.tags.sync(world);
+        if self.tab_down {
+            self.tab.sync(
+                &world.players,
+                &world.scoreboard,
+                (self.header_generation, &self.header, &self.footer),
+                width,
+                font,
+            );
+        }
+    }
+
+    pub fn draw(&self, ui: &mut Ui, font: &BitmapFont) {
+        self.sidebar.draw(ui, font);
+        self.boss.draw(ui, font);
+        self.action_bar.draw(ui, font);
+        self.titles.draw(ui, font);
+        if self.tab_down {
+            self.tab.draw(ui, font);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mako_protocol::play::server_ui::TitleAction;
+    use mako_world::scoreboard::{ObjectiveKind, ObjectiveMode, TeamAction, TeamInfo};
+    use mako_world::{PlayerInfo, PlayerListUpdate};
+
+    use super::*;
+
+    fn world_with_teams() -> World {
+        let mut world = World::new();
+        let team = |visibility: &str, players: &[&str]| TeamAction::Create {
+            info: TeamInfo {
+                name_tag_visibility: visibility.into(),
+                flags: 2,
+                ..TeamInfo::default()
+            },
+            players: players.iter().map(|p| (*p).into()).collect(),
+        };
+        let board = &mut world.scoreboard;
+        board.apply_team("mine", team("hideForOtherTeams", &["Me", "Ally"]));
+        board.apply_team("enemy", team("hideForOtherTeams", &["Foe"]));
+        board.apply_team("quiet", team("never", &["Shy"]));
+        board.apply_team("loud", team("always", &["Loud"]));
+        board.apply_team("inner", team("hideForOwnTeam", &["Mate"]));
+        world
+    }
+
+    #[test]
+    fn team_rules_decide_name_tag_visibility() {
+        let world = world_with_teams();
+        let board = &world.scoreboard;
+        assert!(name_tag_visible(board, "Me", "Ally", false));
+        assert!(!name_tag_visible(board, "Me", "Foe", false));
+        assert!(!name_tag_visible(board, "Me", "Shy", false));
+        assert!(name_tag_visible(board, "Me", "Loud", true));
+        assert!(name_tag_visible(board, "Nobody", "Foe", false));
+        assert!(name_tag_visible(board, "Me", "Stranger", false));
+        assert!(!name_tag_visible(board, "Me", "Stranger", true));
+        assert!(name_tag_visible(board, "Nobody", "Mate", false));
+    }
+
+    #[test]
+    fn friendly_invisibles_are_only_seen_by_the_same_team() {
+        let world = world_with_teams();
+        let board = &world.scoreboard;
+        assert!(!invisible_to_viewer(board, "Me", "Ally", true));
+        assert!(invisible_to_viewer(board, "Me", "Foe", true));
+        assert!(invisible_to_viewer(board, "Nobody", "Ally", true));
+        assert!(!invisible_to_viewer(board, "Me", "Ally", false));
+    }
+
+    #[test]
+    fn tag_cache_rebuilds_when_scores_or_players_change() {
+        let mut world = world_with_teams();
+        world.players.apply(PlayerListUpdate::Add(vec![PlayerInfo {
+            uuid: 9,
+            name: "Ally".into(),
+            properties: Vec::new(),
+            gamemode: 0,
+            ping: 0,
+            display_name: None,
+            textures: None,
+        }]));
+        let mut tags = NameTags::default();
+        tags.sync(&world);
+        assert!(tags.get(9).unwrap().below.is_none());
+        world.scoreboard.apply_objective(
+            "hp",
+            ObjectiveMode::Create {
+                display_name: "§cHP".into(),
+                kind: ObjectiveKind::Integer,
+            },
+        );
+        world.scoreboard.set_display(SLOT_BELOW_NAME, "hp");
+        world.scoreboard.set_score("Ally", "hp", 17);
+        tags.sync(&world);
+        let below = tags.get(9).unwrap().below.as_ref().unwrap();
+        assert_eq!(chat::plain(below), "17 HP");
+        assert!(tags.get(10).is_none());
+    }
+
+    #[test]
+    fn events_reach_the_right_component() {
+        let lang = Translations::default();
+        let mut ui = ServerUi::default();
+        ui.set_local_name("Me");
+        ui.handle(
+            UiEvent::Title(TitleAction::Title("{\"text\":\"T\"}".into())),
+            &lang,
+        );
+        ui.handle(UiEvent::ActionBar("{\"text\":\"A\"}".into()), &lang);
+        ui.handle(
+            UiEvent::TabHeaderFooter {
+                header: "{\"text\":\"H\"}".into(),
+                footer: "{\"text\":\"F\"}".into(),
+            },
+            &lang,
+        );
+        ui.handle(
+            UiEvent::BossData {
+                id: 1,
+                name: None,
+                health: Some(3.0),
+            },
+            &lang,
+        );
+        assert!(ui.titles.is_showing() && ui.action_bar.is_showing());
+        assert_eq!(chat::plain(&ui.header), "H");
+        assert_eq!(chat::plain(&ui.footer), "F");
+        let world = World::new();
+        let font = BitmapFont::from_atlas(&[]);
+        ui.set_tab_down(true);
+        ui.sync(&world, &font, &lang, 0.016, 427.0, |_| true);
+        let mut canvas = Ui::new();
+        canvas.begin(854, 480, 2.0);
+        ui.draw(&mut canvas, &font);
+        assert_eq!(ui.local_name(), "Me");
+        ui.set_local_name("You");
+        assert_eq!(ui.local_name(), "You");
+    }
+}

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use mako_render::{Color, rgb};
 use serde_json::Value;
@@ -46,6 +47,10 @@ impl Translations {
             .map(|(k, v)| (k.trim().to_string(), v.to_string()))
             .collect();
         Self { map }
+    }
+
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.map.get(key).map(String::as_str)
     }
 
     fn format(&self, key: &str, args: &[String]) -> String {
@@ -98,19 +103,100 @@ impl Translations {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Click {
+    OpenUrl(String),
+    RunCommand(String),
+    SuggestCommand(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Styled {
+    pub span: Span,
+    pub click: Option<Arc<Click>>,
+    pub hover: Option<Arc<Vec<Span>>>,
+}
+
+#[derive(Clone)]
+struct Style {
+    color: Color,
+    click: Option<Arc<Click>>,
+    hover: Option<Arc<Vec<Span>>>,
+}
+
 pub fn parse(json: &str, lang: &Translations) -> Vec<Span> {
+    parse_styled(json, lang)
+        .into_iter()
+        .map(|styled| styled.span)
+        .collect()
+}
+
+pub fn parse_styled(json: &str, lang: &Translations) -> Vec<Styled> {
     let value = serde_json::from_str::<Value>(json).unwrap_or(Value::String(json.to_string()));
     let mut spans = Vec::new();
-    walk(&value, rgb(WHITE), lang, 0, &mut spans);
-    spans.retain(|s| !s.text.is_empty());
+    let base = Style {
+        color: rgb(WHITE),
+        click: None,
+        hover: None,
+    };
+    walk(&value, &base, lang, 0, &mut spans);
+    spans.retain(|s| !s.span.text.is_empty());
     spans
+}
+
+pub fn legacy(text: &str, base: Color) -> Vec<Span> {
+    let style = Style {
+        color: base,
+        click: None,
+        hover: None,
+    };
+    let mut out = Vec::new();
+    push_legacy(text, &style, &mut out);
+    out.into_iter().map(|styled| styled.span).collect()
 }
 
 pub fn plain(spans: &[Span]) -> String {
     spans.iter().map(|s| s.text.as_str()).collect()
 }
 
-fn walk(value: &Value, inherited: Color, lang: &Translations, depth: usize, out: &mut Vec<Span>) {
+fn click_event(map: &serde_json::Map<String, Value>) -> Option<Arc<Click>> {
+    let event = map.get("clickEvent")?.as_object()?;
+    let value = event.get("value")?.as_str()?.to_owned();
+    match event.get("action")?.as_str()? {
+        "open_url" => Some(Arc::new(Click::OpenUrl(value))),
+        "run_command" => Some(Arc::new(Click::RunCommand(value))),
+        "suggest_command" => Some(Arc::new(Click::SuggestCommand(value))),
+        _ => None,
+    }
+}
+
+fn hover_event(
+    map: &serde_json::Map<String, Value>,
+    lang: &Translations,
+    depth: usize,
+) -> Option<Arc<Vec<Span>>> {
+    let event = map.get("hoverEvent")?.as_object()?;
+    if event.get("action")?.as_str()? != "show_text" {
+        return None;
+    }
+    let mut inner = Vec::new();
+    let base = Style {
+        color: rgb(WHITE),
+        click: None,
+        hover: None,
+    };
+    walk(event.get("value")?, &base, lang, depth + 1, &mut inner);
+    let spans: Vec<Span> = inner.into_iter().map(|styled| styled.span).collect();
+    (!spans.is_empty()).then(|| Arc::new(spans))
+}
+
+fn walk(
+    value: &Value,
+    inherited: &Style,
+    lang: &Translations,
+    depth: usize,
+    out: &mut Vec<Styled>,
+) {
     if depth > MAX_DEPTH || out.len() >= MAX_SPANS {
         return;
     }
@@ -122,13 +208,17 @@ fn walk(value: &Value, inherited: Color, lang: &Translations, depth: usize, out:
             }
         }
         Value::Object(map) => {
-            let color = map
-                .get("color")
-                .and_then(Value::as_str)
-                .and_then(named)
-                .unwrap_or(inherited);
+            let style = Style {
+                color: map
+                    .get("color")
+                    .and_then(Value::as_str)
+                    .and_then(named)
+                    .unwrap_or(inherited.color),
+                click: click_event(map).or_else(|| inherited.click.clone()),
+                hover: hover_event(map, lang, depth).or_else(|| inherited.hover.clone()),
+            };
             if let Some(text) = map.get("text").and_then(Value::as_str) {
-                push_legacy(text, color, out);
+                push_legacy(text, &style, out);
             } else if let Some(key) = map.get("translate").and_then(Value::as_str) {
                 let args: Vec<String> = map
                     .get("with")
@@ -137,17 +227,17 @@ fn walk(value: &Value, inherited: Color, lang: &Translations, depth: usize, out:
                         with.iter()
                             .map(|arg| {
                                 let mut inner = Vec::new();
-                                walk(arg, color, lang, depth + 1, &mut inner);
-                                plain(&inner)
+                                walk(arg, &style, lang, depth + 1, &mut inner);
+                                inner.iter().map(|s| s.span.text.as_str()).collect()
                             })
                             .collect()
                     })
                     .unwrap_or_default();
-                push_legacy(&lang.format(key, &args), color, out);
+                push_legacy(&lang.format(key, &args), &style, out);
             }
             if let Some(extra) = map.get("extra").and_then(Value::as_array) {
                 for item in extra {
-                    walk(item, color, lang, depth + 1, out);
+                    walk(item, &style, lang, depth + 1, out);
                 }
             }
         }
@@ -164,8 +254,8 @@ fn named(name: &str) -> Option<Color> {
         .map(|(_, _, c)| rgb(*c))
 }
 
-fn push_legacy(text: &str, base: Color, out: &mut Vec<Span>) {
-    let mut color = base;
+fn push_legacy(text: &str, base: &Style, out: &mut Vec<Styled>) {
+    let mut color = base.color;
     let mut current = String::new();
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
@@ -176,26 +266,36 @@ fn push_legacy(text: &str, base: Color, out: &mut Vec<Span>) {
         let Some(code) = chars.next() else { break };
         let code = code.to_ascii_lowercase();
         if let Some((_, _, hex)) = NAMED.iter().find(|(_, k, _)| *k == code) {
-            flush(&mut current, color, out);
+            flush(&mut current, color, base, out);
             color = rgb(*hex);
         } else if code == 'r' {
-            flush(&mut current, color, out);
-            color = base;
+            flush(&mut current, color, base, out);
+            color = base.color;
         }
     }
-    flush(&mut current, color, out);
+    flush(&mut current, color, base, out);
 }
 
-fn flush(current: &mut String, color: Color, out: &mut Vec<Span>) {
+fn flush(current: &mut String, color: Color, style: &Style, out: &mut Vec<Styled>) {
     if current.is_empty() || out.len() >= MAX_SPANS {
         current.clear();
         return;
     }
     match out.last_mut() {
-        Some(last) if last.color == color => last.text.push_str(current),
-        _ => out.push(Span {
-            text: std::mem::take(current),
-            color,
+        Some(last)
+            if last.span.color == color
+                && last.click == style.click
+                && last.hover == style.hover =>
+        {
+            last.span.text.push_str(current);
+        }
+        _ => out.push(Styled {
+            span: Span {
+                text: std::mem::take(current),
+                color,
+            },
+            click: style.click.clone(),
+            hover: style.hover.clone(),
         }),
     }
     current.clear();
@@ -260,5 +360,57 @@ mod tests {
         assert!(parse(&deep, &lang()).len() <= MAX_SPANS);
         let not_json = parse("plain § text", &lang());
         assert_eq!(plain(&not_json), "plain text");
+    }
+
+    #[test]
+    fn events_are_kept_and_inherited() {
+        let spans = parse_styled(
+            r#"{"text":"Click ","clickEvent":{"action":"open_url","value":"https://example.com"},"hoverEvent":{"action":"show_text","value":{"text":"Open","color":"green"}},"extra":[{"text":"me"},{"text":"cmd","clickEvent":{"action":"run_command","value":"/home"}},"plain"]}"#,
+            &lang(),
+        );
+        assert_eq!(spans.len(), 3);
+        assert_eq!(spans[0].span.text, "Click me");
+        assert_eq!(
+            spans[0].click.as_deref(),
+            Some(&Click::OpenUrl("https://example.com".into()))
+        );
+        assert_eq!(plain(spans[0].hover.as_deref().unwrap()), "Open");
+        assert_eq!(
+            spans[1].click.as_deref(),
+            Some(&Click::RunCommand("/home".into()))
+        );
+        assert_eq!(spans[2].span.text, "plain");
+        assert_eq!(
+            spans[2].click.as_deref(),
+            Some(&Click::OpenUrl("https://example.com".into()))
+        );
+        let suggest = parse_styled(
+            r#"{"text":"s","clickEvent":{"action":"suggest_command","value":"/msg "}}"#,
+            &lang(),
+        );
+        assert_eq!(
+            suggest[0].click.as_deref(),
+            Some(&Click::SuggestCommand("/msg ".into()))
+        );
+        let other = parse_styled(
+            r#"{"text":"s","clickEvent":{"action":"change_page","value":"2"},"hoverEvent":{"action":"show_item","value":"x"}}"#,
+            &lang(),
+        );
+        assert!(other[0].click.is_none() && other[0].hover.is_none());
+    }
+
+    #[test]
+    fn legacy_text_keeps_colors() {
+        let spans = legacy("§c[R] §fAnn", rgb(WHITE));
+        assert_eq!(plain(&spans), "[R] Ann");
+        assert_eq!(spans[0].color, rgb(0xff5555));
+        assert_eq!(spans[1].color, rgb(WHITE));
+        assert!(legacy("", rgb(WHITE)).is_empty());
+    }
+
+    #[test]
+    fn translation_keys_can_be_read() {
+        assert_eq!(lang().get("swap"), Some("%2$s then %1$s"));
+        assert_eq!(lang().get("nope"), None);
     }
 }

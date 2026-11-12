@@ -54,6 +54,8 @@ pub enum Error {
     InvalidUseAction(i32),
     #[error("invalid player list action {0}")]
     InvalidPlayerListAction(i32),
+    #[error("invalid {what} {value}")]
+    InvalidAction { what: &'static str, value: i32 },
     #[error("nbt nesting is too deep")]
     NbtTooDeep,
     #[error("invalid nbt: {0}")]

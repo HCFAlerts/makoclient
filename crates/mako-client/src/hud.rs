@@ -1,34 +1,32 @@
-use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use mako_assets::{GUI_ICONS, GUI_WIDGETS};
-use mako_render::{Color, Ui, rgb, rgba};
+use mako_render::{Ui, rgb, rgba};
 use mako_world::Inventory;
 use mako_world::inventory::HOTBAR_START;
 
-use crate::chat::Span;
+use crate::chat::{Click, Span, Styled, Translations};
+use crate::chat_view::ChatView;
 use crate::font::{BitmapFont, LINE};
 use crate::items::ItemIcons;
+use crate::server_ui::ServerUi;
 use crate::widgets::{self, BUTTON_H, Rect};
 
 const WHITE: u32 = 0xffffff;
 const XP_GREEN: u32 = 0x80ff20;
 
-const CHAT_KEEP: usize = 100;
-const CHAT_VISIBLE: usize = 10;
-const CHAT_OPEN_VISIBLE: usize = 20;
-const CHAT_SHOW: Duration = Duration::from_secs(10);
-const CHAT_WIDTH: f32 = 320.0;
 pub const MAX_CHAT_CHARS: usize = 100;
 
 const BUTTON_W: f32 = 200.0;
+const LINK_BUTTON_W: f32 = 98.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Screen {
     Playing,
     Paused,
     Chat(String),
+    ConfirmLink(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +34,8 @@ pub enum MenuAction {
     Resume,
     Options,
     Quit,
+    OpenLink,
+    CancelLink,
 }
 
 struct Button {
@@ -78,30 +78,24 @@ pub struct HudInfo {
     pub flying: bool,
 }
 
-struct ChatLine {
-    spans: Vec<Span>,
-    at: Instant,
-}
-
 pub struct Hud {
     pub screen: Screen,
     pub debug: bool,
+    pub hidden: bool,
+    pub server_ui: ServerUi,
     font: BitmapFont,
-    chat: VecDeque<ChatLine>,
+    chat: ChatView,
+    lang: Arc<Translations>,
     cursor: (f32, f32),
     pub items: Arc<ItemIcons>,
 }
 
-fn icon(u: f32, v: f32, w: f32, h: f32) -> [f32; 4] {
+pub fn icon(u: f32, v: f32, w: f32, h: f32) -> [f32; 4] {
     [GUI_ICONS.x as f32 + u, GUI_ICONS.y as f32 + v, w, h]
 }
 
 fn widget(u: f32, v: f32, w: f32, h: f32) -> [f32; 4] {
     [GUI_WIDGETS.x as f32 + u, GUI_WIDGETS.y as f32 + v, w, h]
-}
-
-fn with_alpha(color: Color, alpha: f32) -> Color {
-    [color[0], color[1], color[2], color[3] * alpha]
 }
 
 pub fn gui_scale(width: u32, height: u32) -> f32 {
@@ -117,11 +111,34 @@ impl Hud {
         Self {
             screen: Screen::Playing,
             debug: false,
+            hidden: false,
+            server_ui: ServerUi::default(),
             font,
-            chat: VecDeque::new(),
+            chat: ChatView::default(),
+            lang: Arc::new(Translations::default()),
             cursor: (-1.0, -1.0),
             items: Arc::default(),
         }
+    }
+
+    pub fn set_lang(&mut self, lang: Arc<Translations>) {
+        self.lang = lang;
+    }
+
+    pub fn scroll_chat(&mut self, notches: i32, shift: bool) {
+        self.chat.wheel(notches, shift);
+    }
+
+    pub fn page_chat(&mut self, up: bool) {
+        self.chat.page(up);
+    }
+
+    pub fn reset_chat_scroll(&mut self) {
+        self.chat.reset_scroll();
+    }
+
+    pub fn chat_click(&self, height: f32) -> Option<Arc<Click>> {
+        self.chat.click_at(&self.font, self.cursor, height)
     }
 
     pub fn set_cursor(&mut self, x: f32, y: f32) {
@@ -129,13 +146,19 @@ impl Hud {
     }
 
     pub fn push_chat(&mut self, spans: Vec<Span>, now: Instant) {
-        if spans.is_empty() {
-            return;
-        }
-        self.chat.push_back(ChatLine { spans, at: now });
-        while self.chat.len() > CHAT_KEEP {
-            self.chat.pop_front();
-        }
+        let pieces: Vec<Styled> = spans
+            .into_iter()
+            .map(|span| Styled {
+                span,
+                click: None,
+                hover: None,
+            })
+            .collect();
+        self.push_chat_styled(&pieces, now);
+    }
+
+    pub fn push_chat_styled(&mut self, pieces: &[Styled], now: Instant) {
+        self.chat.push(&self.font, pieces, now);
     }
 
     pub fn type_text(&mut self, text: &str) {
@@ -164,13 +187,31 @@ impl Hud {
     }
 
     pub fn button_hovered(&self, size: (f32, f32)) -> bool {
-        self.screen == Screen::Paused
-            && BUTTONS
-                .iter()
-                .any(|b| Self::button_rect(size, b).contains(self.cursor))
+        self.click(size).is_some()
+    }
+
+    fn link_buttons(size: (f32, f32)) -> [(Rect, MenuAction); 2] {
+        let y = size.1 / 2.0 + 24.0;
+        let left = size.0 / 2.0 - LINK_BUTTON_W - 4.0;
+        [
+            (
+                Rect::new(left, y, LINK_BUTTON_W, BUTTON_H),
+                MenuAction::OpenLink,
+            ),
+            (
+                Rect::new(size.0 / 2.0 + 4.0, y, LINK_BUTTON_W, BUTTON_H),
+                MenuAction::CancelLink,
+            ),
+        ]
     }
 
     pub fn click(&self, size: (f32, f32)) -> Option<MenuAction> {
+        if matches!(self.screen, Screen::ConfirmLink(_)) {
+            return Self::link_buttons(size)
+                .into_iter()
+                .find(|(rect, _)| rect.contains(self.cursor))
+                .map(|(_, action)| action);
+        }
         if self.screen != Screen::Paused {
             return None;
         }
@@ -182,6 +223,9 @@ impl Hud {
 
     pub fn draw(&self, ui: &mut Ui, info: &HudInfo, inventory: &Inventory, now: Instant) {
         let size = ui.size();
+        if self.hidden && self.screen == Screen::Playing {
+            return;
+        }
         if self.screen != Screen::Paused && !self.debug {
             Self::crosshair(ui, size);
         }
@@ -193,8 +237,15 @@ impl Hud {
             self.debug_screen(ui, size, info);
         }
         self.draw_chat(ui, size, now);
+        self.server_ui.draw(ui, &self.font);
+        if let Screen::Chat(_) = self.screen {
+            self.chat.draw_hover(ui, &self.font, self.cursor, true);
+        }
         if self.screen == Screen::Paused {
             self.pause_menu(ui, size);
+        }
+        if let Screen::ConfirmLink(url) = &self.screen {
+            self.confirm_link(ui, size, url);
         }
     }
 
@@ -351,36 +402,7 @@ impl Hud {
 
     fn draw_chat(&self, ui: &mut Ui, (w, h): (f32, f32), now: Instant) {
         let open = matches!(self.screen, Screen::Chat(_));
-        let limit = if open {
-            CHAT_OPEN_VISIBLE
-        } else {
-            CHAT_VISIBLE
-        };
-        let bottom = h - 48.0;
-        let lines = self.chat.iter().rev().take(limit).filter_map(|line| {
-            if open {
-                return Some((line, 1.0f32));
-            }
-            let age = now.saturating_duration_since(line.at);
-            if age >= CHAT_SHOW {
-                return None;
-            }
-            let t = (CHAT_SHOW - age).as_secs_f32().clamp(0.0, 1.0);
-            Some((line, t * t))
-        });
-        for (i, (line, alpha)) in lines.enumerate() {
-            let y = bottom - (i + 1) as f32 * LINE;
-            ui.rect(2.0, y, CHAT_WIDTH + 4.0, LINE, rgba(0, 0.5 * alpha), 0.0);
-            let mut pen = 4.0;
-            for span in &line.spans {
-                pen += self
-                    .font
-                    .draw(ui, pen, y + 1.0, &span.text, with_alpha(span.color, alpha));
-                if pen > CHAT_WIDTH {
-                    break;
-                }
-            }
-        }
+        self.chat.draw(ui, &self.font, open, now);
         if let Screen::Chat(text) = &self.screen {
             ui.rect(2.0, h - 14.0, w - 4.0, 12.0, rgba(0, 0.5), 0.0);
             let shown = self.fit_tail(text, w - 12.0);
@@ -400,6 +422,51 @@ impl Hud {
             }
         }
         &text[start..]
+    }
+
+    fn confirm_link(&self, ui: &mut Ui, size: (f32, f32), url: &str) {
+        widgets::dim(ui);
+        let text = |key: &str, fallback: &str| self.lang.get(key).unwrap_or(fallback).to_string();
+        let y = size.1 / 2.0 - 40.0;
+        let lines = [
+            (
+                text(
+                    "chat.link.confirm",
+                    "Are you sure you want to open the following website?",
+                ),
+                y,
+                WHITE,
+            ),
+            (url.to_string(), y + 16.0, 0xaaaaaa),
+            (
+                text(
+                    "chat.link.warning",
+                    "Never open links from people you don't trust!",
+                ),
+                y + 32.0,
+                0xff5555,
+            ),
+        ];
+        for (line, ly, color) in lines {
+            let shown = self.fit_head(&line, size.0 - 20.0);
+            self.font
+                .draw_centered(ui, size.0 / 2.0, ly, shown, rgb(color));
+        }
+        let labels = [text("gui.yes", "Yes"), text("gui.no", "No")];
+        for ((rect, _), label) in Self::link_buttons(size).into_iter().zip(&labels) {
+            widgets::button(ui, &self.font, rect, label, true, self.cursor);
+        }
+    }
+
+    fn fit_head<'a>(&self, text: &'a str, max: f32) -> &'a str {
+        let mut end = text.len();
+        while end > 0 && self.font.width(&text[..end]) > max {
+            end -= 1;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+        }
+        &text[..end]
     }
 
     fn pause_menu(&self, ui: &mut Ui, size: (f32, f32)) {
@@ -496,8 +563,7 @@ mod tests {
             );
         }
         hud.push_chat(Vec::new(), now);
-        assert_eq!(hud.chat.len(), CHAT_KEEP);
-        assert_eq!(hud.chat.back().unwrap().spans[0].text, "249");
+        assert_eq!(hud.chat.len(), crate::chat_view::CHAT_KEEP);
     }
 
     #[test]
@@ -542,6 +608,7 @@ mod tests {
                 Screen::Playing,
                 Screen::Paused,
                 Screen::Chat("/help".into()),
+                Screen::ConfirmLink("https://example.com".into()),
             ] {
                 hud.screen = screen;
                 ui.begin(1280, 720, gui_scale(1280, 720));

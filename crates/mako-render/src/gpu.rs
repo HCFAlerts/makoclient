@@ -38,6 +38,13 @@ struct Pacing {
     unpresented: wgpu::TextureView,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Screenshot {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
 pub struct Renderer {
     surface: Option<wgpu::Surface<'static>>,
     device: wgpu::Device,
@@ -54,6 +61,8 @@ pub struct Renderer {
     suspended: bool,
     adapter_info: wgpu::AdapterInfo,
     pacing: Option<Pacing>,
+    capture_requested: bool,
+    screenshot: Option<Screenshot>,
 }
 
 fn choose_present_mode(available: &[wgpu::PresentMode], vsync: bool) -> wgpu::PresentMode {
@@ -123,6 +132,9 @@ impl Renderer {
             config.present_mode,
             capabilities.present_modes
         );
+        if capabilities.usages.contains(wgpu::TextureUsages::COPY_SRC) {
+            config.usage |= wgpu::TextureUsages::COPY_SRC;
+        }
         surface.configure(&device, &config);
         let pacing = (!vsync && config.present_mode == wgpu::PresentMode::Mailbox).then(|| {
             let pacer = PresentPacer::new(refresh_millihertz);
@@ -213,6 +225,8 @@ impl Renderer {
             suspended: size.0 == 0 || size.1 == 0,
             adapter_info,
             pacing,
+            capture_requested: false,
+            screenshot: None,
         }
     }
 
@@ -255,6 +269,87 @@ impl Renderer {
 
     pub fn boxes_mut(&mut self) -> &mut Boxes {
         &mut self.boxes
+    }
+
+    pub fn request_screenshot(&mut self) {
+        self.capture_requested = true;
+    }
+
+    pub fn take_screenshot(&mut self) -> Option<Screenshot> {
+        self.screenshot.take()
+    }
+
+    fn read_frame(&self, frame: &wgpu::Texture) -> Option<Screenshot> {
+        if !self.config.usage.contains(wgpu::TextureUsages::COPY_SRC) {
+            log::warn!("the surface cannot be copied, no screenshot");
+            return None;
+        }
+        let (width, height) = (self.config.width, self.config.height);
+        let Some(pixel_bytes) = capture_pixel_bytes(self.config.format) else {
+            log::warn!(
+                "surface format {:?} is not supported for screenshots",
+                self.config.format
+            );
+            return None;
+        };
+        let row = width * pixel_bytes as u32;
+        let padded =
+            row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("screenshot"),
+            size: u64::from(padded) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            frame.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit(Some(encoder.finish()));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = sender.send(result);
+            });
+        if let Err(error) = self.device.poll(wgpu::PollType::wait_indefinitely()) {
+            log::warn!("cannot wait for the screenshot copy: {error}");
+            return None;
+        }
+        if !matches!(receiver.recv(), Ok(Ok(()))) {
+            log::warn!("cannot map the screenshot buffer");
+            return None;
+        }
+        let Ok(mapped) = buffer.slice(..).get_mapped_range() else {
+            log::warn!("cannot read the screenshot buffer");
+            return None;
+        };
+        let mut rgba = Vec::with_capacity((row * height) as usize);
+        for line in mapped.chunks(padded as usize).take(height as usize) {
+            for pixel in line[..row as usize].chunks_exact(pixel_bytes) {
+                rgba.extend_from_slice(&capture_pixel(self.config.format, pixel));
+            }
+        }
+        drop(mapped);
+        buffer.unmap();
+        Some(Screenshot {
+            width,
+            height,
+            rgba,
+        })
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -372,6 +467,9 @@ impl Renderer {
         let encoder = self.draw_frame(camera, &view);
         let submission = self.queue.submit(Some(encoder.finish()));
         if let Some(frame) = frame {
+            if std::mem::take(&mut self.capture_requested) {
+                self.screenshot = self.read_frame(&frame.texture);
+            }
             self.queue.present(frame);
             if let Some(pacing) = &mut self.pacing {
                 pacing.pacer.presented(now);
@@ -490,6 +588,46 @@ fn create_unpresented_view(
         .create_view(&Default::default())
 }
 
+fn capture_pixel_bytes(format: wgpu::TextureFormat) -> Option<usize> {
+    match format {
+        wgpu::TextureFormat::Rgba8Unorm
+        | wgpu::TextureFormat::Rgba8UnormSrgb
+        | wgpu::TextureFormat::Bgra8Unorm
+        | wgpu::TextureFormat::Bgra8UnormSrgb => Some(4),
+        wgpu::TextureFormat::Rgba16Float => Some(8),
+        _ => None,
+    }
+}
+
+fn half_to_f32(bits: u16) -> f32 {
+    let sign = if bits >> 15 == 1 { -1.0 } else { 1.0 };
+    let exponent = i32::from((bits >> 10) & 0x1f);
+    let fraction = f32::from(bits & 0x3ff);
+    let magnitude = match exponent {
+        0 => fraction * 2f32.powi(-24),
+        31 if fraction == 0.0 => f32::INFINITY,
+        31 => f32::NAN,
+        _ => (1.0 + fraction / 1024.0) * 2f32.powi(exponent - 15),
+    };
+    sign * magnitude
+}
+
+fn capture_pixel(format: wgpu::TextureFormat, bytes: &[u8]) -> [u8; 4] {
+    match format {
+        wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => {
+            [bytes[2], bytes[1], bytes[0], 255]
+        }
+        wgpu::TextureFormat::Rgba16Float => {
+            let channel = |i: usize| {
+                let value = half_to_f32(u16::from_le_bytes([bytes[i * 2], bytes[i * 2 + 1]]));
+                (value.clamp(0.0, 1.0) * 255.0).round() as u8
+            };
+            [channel(0), channel(1), channel(2), 255]
+        }
+        _ => [bytes[0], bytes[1], bytes[2], 255],
+    }
+}
+
 fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
     device
         .create_texture(&wgpu::TextureDescriptor {
@@ -537,5 +675,31 @@ mod tests {
     fn an_empty_list_falls_back_to_fifo() {
         assert_eq!(choose_present_mode(&[], false), Fifo);
         assert_eq!(choose_present_mode(&[], true), Fifo);
+    }
+
+    #[test]
+    fn half_floats_decode() {
+        assert_eq!(half_to_f32(0x0000), 0.0);
+        assert_eq!(half_to_f32(0x3c00), 1.0);
+        assert_eq!(half_to_f32(0x3800), 0.5);
+        assert_eq!(half_to_f32(0xbc00), -1.0);
+        assert!(half_to_f32(0x7c00).is_infinite());
+        assert!(half_to_f32(0x7e00).is_nan());
+        assert!((half_to_f32(0x0001) - 5.96e-8).abs() < 1e-9);
+    }
+
+    #[test]
+    fn pixels_convert_per_format() {
+        let bgra = wgpu::TextureFormat::Bgra8Unorm;
+        assert_eq!(capture_pixel(bgra, &[1, 2, 3, 4]), [3, 2, 1, 255]);
+        let rgba = wgpu::TextureFormat::Rgba8Unorm;
+        assert_eq!(capture_pixel(rgba, &[1, 2, 3, 4]), [1, 2, 3, 255]);
+        let float = wgpu::TextureFormat::Rgba16Float;
+        let bytes = [0x00, 0x3c, 0x00, 0x38, 0x00, 0x00, 0x00, 0x3c];
+        assert_eq!(capture_pixel(float, &bytes), [255, 128, 0, 255]);
+        let overflow = [0x00, 0x7c, 0x00, 0xbc, 0x00, 0x7e, 0, 0];
+        assert_eq!(capture_pixel(float, &overflow), [255, 0, 0, 255]);
+        assert_eq!(capture_pixel_bytes(float), Some(8));
+        assert_eq!(capture_pixel_bytes(wgpu::TextureFormat::R8Unorm), None);
     }
 }

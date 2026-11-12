@@ -1,0 +1,251 @@
+use std::ops::Range;
+
+use mako_render::{Color, Ui};
+
+use crate::chat::{Span, Styled};
+use crate::font::BitmapFont;
+
+const MAX_WRAPPED_CHARS: usize = 8192;
+
+pub fn with_alpha(color: Color, alpha: f32) -> Color {
+    [color[0], color[1], color[2], color[3] * alpha]
+}
+
+pub fn spans_width(font: &BitmapFont, spans: &[Span]) -> f32 {
+    spans.iter().map(|s| font.width(&s.text)).sum()
+}
+
+pub fn draw_spans(
+    font: &BitmapFont,
+    ui: &mut Ui,
+    (x, y): (f32, f32),
+    spans: &[Span],
+    alpha: f32,
+    shadow: bool,
+) -> f32 {
+    draw_spans_scaled(font, ui, (x, y), spans, alpha, 1.0, shadow)
+}
+
+pub fn draw_spans_scaled(
+    font: &BitmapFont,
+    ui: &mut Ui,
+    (x, y): (f32, f32),
+    spans: &[Span],
+    alpha: f32,
+    scale: f32,
+    shadow: bool,
+) -> f32 {
+    let mut pen = x;
+    for span in spans {
+        pen += font.draw_scaled(
+            ui,
+            (pen, y),
+            &span.text,
+            with_alpha(span.color, alpha),
+            scale,
+            shadow,
+        );
+    }
+    pen - x
+}
+
+pub fn colored_glyphs<'a>(
+    font: &'a BitmapFont,
+    spans: &'a [Span],
+) -> impl Iterator<Item = (u8, f32, Color)> + Clone + 'a {
+    spans
+        .iter()
+        .scan(0.0f32, move |offset, span| {
+            let start = *offset;
+            *offset += font.width(&span.text);
+            Some((start, span))
+        })
+        .flat_map(move |(start, span)| {
+            font.glyph_positions(&span.text)
+                .map(move |(code, x)| (code, start + x, span.color))
+        })
+}
+
+fn wrap_ranges(font: &BitmapFont, chars: &[char], max: f32, indent: f32) -> Vec<Range<usize>> {
+    let mut lines = Vec::new();
+    let (mut start, mut i, mut width) = (0, 0, 0.0f32);
+    let mut last_space = None;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\n' {
+            lines.push(start..i);
+            start = i + 1;
+            i = start;
+            width = indent;
+            last_space = None;
+            continue;
+        }
+        let advance = font.char_advance(c);
+        if width + advance > max && i > start {
+            match last_space.take().filter(|_| c != ' ') {
+                Some(space) => {
+                    lines.push(start..space);
+                    start = space + 1;
+                }
+                None => {
+                    lines.push(start..i);
+                    start = if c == ' ' { i + 1 } else { i };
+                }
+            }
+            i = start;
+            width = indent;
+            continue;
+        }
+        if c == ' ' {
+            last_space = Some(i);
+        }
+        width += advance;
+        i += 1;
+    }
+    if start < chars.len() || lines.is_empty() {
+        lines.push(start..chars.len());
+    }
+    lines
+}
+
+pub fn wrap_styled(
+    font: &BitmapFont,
+    pieces: &[Styled],
+    max: f32,
+    indent: f32,
+) -> Vec<Vec<Styled>> {
+    let mut chars = Vec::new();
+    let mut owner = Vec::new();
+    'fill: for (index, piece) in pieces.iter().enumerate() {
+        for c in piece.span.text.chars() {
+            if chars.len() >= MAX_WRAPPED_CHARS {
+                break 'fill;
+            }
+            chars.push(c);
+            owner.push(index);
+        }
+    }
+    wrap_ranges(font, &chars, max, indent)
+        .into_iter()
+        .enumerate()
+        .map(|(number, range)| {
+            let mut line: Vec<Styled> = Vec::new();
+            if number > 0 && indent > 0.0 {
+                line.push(Styled {
+                    span: Span {
+                        text: " ".into(),
+                        color: mako_render::rgb(0xffffff),
+                    },
+                    click: None,
+                    hover: None,
+                });
+            }
+            for k in range {
+                let piece = &pieces[owner[k]];
+                match line.last_mut() {
+                    Some(last)
+                        if last.span.color == piece.span.color
+                            && last.click == piece.click
+                            && last.hover == piece.hover =>
+                    {
+                        last.span.text.push(chars[k]);
+                    }
+                    _ => line.push(Styled {
+                        span: Span {
+                            text: chars[k].to_string(),
+                            color: piece.span.color,
+                        },
+                        click: piece.click.clone(),
+                        hover: piece.hover.clone(),
+                    }),
+                }
+            }
+            line
+        })
+        .collect()
+}
+
+pub fn wrap_spans(font: &BitmapFont, spans: &[Span], max: f32) -> Vec<Vec<Span>> {
+    let pieces: Vec<Styled> = spans
+        .iter()
+        .map(|span| Styled {
+            span: span.clone(),
+            click: None,
+            hover: None,
+        })
+        .collect();
+    wrap_styled(font, &pieces, max, 0.0)
+        .into_iter()
+        .map(|line| line.into_iter().map(|piece| piece.span).collect())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use mako_render::rgb;
+
+    use super::*;
+    use crate::chat::Click;
+    use std::sync::Arc;
+
+    fn font() -> BitmapFont {
+        BitmapFont::from_atlas(&[])
+    }
+
+    fn span(text: &str, hex: u32) -> Span {
+        Span {
+            text: text.into(),
+            color: rgb(hex),
+        }
+    }
+
+    fn texts(lines: &[Vec<Span>]) -> Vec<String> {
+        lines.iter().map(|l| crate::chat::plain(l)).collect()
+    }
+
+    #[test]
+    fn wraps_at_the_last_space_and_consumes_it() {
+        let lines = wrap_spans(&font(), &[span("aa bb cc", 0xffffff)], 46.0);
+        assert_eq!(texts(&lines), ["aa bb", "cc"]);
+        let lines = wrap_spans(&font(), &[span("aaaa bbbb", 0xffffff)], 45.0);
+        assert_eq!(texts(&lines), ["aaaa", "bbbb"]);
+    }
+
+    #[test]
+    fn long_words_break_hard_and_newlines_split() {
+        let lines = wrap_spans(&font(), &[span("abcdefghij", 0xffffff)], 36.0);
+        assert_eq!(texts(&lines), ["abcd", "efgh", "ij"]);
+        let lines = wrap_spans(&font(), &[span("a\nb\n\nc", 0xffffff)], 100.0);
+        assert_eq!(texts(&lines), ["a", "b", "", "c"]);
+        assert_eq!(texts(&wrap_spans(&font(), &[], 10.0)), [""]);
+    }
+
+    #[test]
+    fn colors_survive_wrapping() {
+        let lines = wrap_spans(
+            &font(),
+            &[span("red ", 0xff5555), span("green", 0x55ff55)],
+            100.0,
+        );
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].len(), 2);
+        assert_eq!(lines[0][1].color, rgb(0x55ff55));
+    }
+
+    #[test]
+    fn events_survive_wrapping_and_hostile_length_is_capped() {
+        let click = Some(Arc::new(Click::RunCommand("/x".into())));
+        let pieces = vec![Styled {
+            span: span(&"w ".repeat(20_000), 0xffffff),
+            click: click.clone(),
+            hover: None,
+        }];
+        let lines = wrap_styled(&font(), &pieces, 320.0, 0.0);
+        assert!(lines.iter().all(|l| l.iter().all(|p| p.click == click)));
+        let chars: usize = lines
+            .iter()
+            .map(|l| l.iter().map(|p| p.span.text.chars().count()).sum::<usize>())
+            .sum();
+        assert!(chars <= MAX_WRAPPED_CHARS);
+    }
+}

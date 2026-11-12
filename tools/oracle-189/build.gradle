@@ -21,7 +21,23 @@ tasks.withType(JavaCompile).configureEach {
 loom {
 	runs {
 		client {
-			if (project.hasProperty("benchPort")) {
+			if (project.hasProperty("shotPort")) {
+				if (project.hasProperty("shotDir")) {
+					vmArg "-Dmako.shot.dir=${project.shotDir}"
+				}
+				if (project.hasProperty("probeOut")) {
+					vmArg "-Dmako.probe.out=${project.probeOut}"
+					vmArg "-Dmako.probe.x0=${project.findProperty('probeX0') ?: '0'}"
+					vmArg "-Dmako.probe.x1=${project.findProperty('probeX1') ?: '1'}"
+					vmArg "-Dmako.probe.y=${project.findProperty('probeY') ?: '0'}"
+					vmArg "-Dmako.probe.ms=${project.findProperty('probeMs') ?: '12000'}"
+				}
+				vmArg "-Dmako.shot.start=${project.findProperty('shotStart') ?: '3000'}"
+				vmArg "-Dmako.shot.every=${project.findProperty('shotEvery') ?: '100'}"
+				vmArg "-Dmako.shot.count=${project.findProperty('shotCount') ?: '1'}"
+				vmArg "-Dmako.shot.tab=${project.findProperty('shotTab') ?: 'false'}"
+				programArgs "--server", "127.0.0.1", "--port", "${project.shotPort}", "--width", "1280", "--height", "720"
+			} else if (project.hasProperty("benchPort")) {
 				vmArg "-Dmako.bench.info=${project.findProperty('benchInfo') ?: file('run/bench-info.txt').absolutePath}"
 				vmArg "-Dmako.bench.out=${project.findProperty('benchOut') ?: file('run/bench-frames.txt').absolutePath}"
 				vmArg "-Dmako.bench.warmup=${project.findProperty('benchWarmup') ?: '20'}"
