@@ -58,6 +58,7 @@ use crate::view::{Perspective, SelfModel, blocks_camera, render_camera};
 
 const TITLE: &str = "Mako Client";
 const SMOKE_FRAMES: u32 = 120;
+const MAX_HEALTH: f32 = 20.0;
 const FLY_SPEED: f32 = 8.0;
 const FAST_MULTIPLIER: f32 = 3.0;
 const ENTITY_SMOOTHING: f32 = 18.0;
@@ -149,6 +150,7 @@ pub struct App {
     skins_loaded: bool,
     skins: Skins,
     health: Option<f32>,
+    score: i32,
     experience: Option<(f32, i32)>,
     gamemode: u8,
     shift: bool,
@@ -327,6 +329,7 @@ impl App {
             skins_loaded: false,
             skins: Skins::new(cache_dir()),
             health: None,
+            score: 0,
             experience: None,
             gamemode: 0,
             shift: false,
@@ -535,6 +538,7 @@ impl App {
             self.perspective = capture.perspective;
         }
         self.health = None;
+        self.score = 0;
         self.experience = None;
         self.gamemode = 0;
         self.containers.reset();
@@ -620,6 +624,17 @@ impl App {
         }
         if changes.respawned {
             self.sim.deactivate();
+            self.health = Some(MAX_HEALTH);
+            self.score = 0;
+            if matches!(self.hud.screen, Screen::Dead { .. }) {
+                self.open_screen(Screen::Playing);
+            }
+        }
+        if let Some(hardcore) = changes.hardcore {
+            self.hud.hardcore = hardcore;
+        }
+        if let Some(score) = changes.score {
+            self.score = score;
         }
         if changes.finished_use {
             self.clicker.finish_use();
@@ -665,7 +680,14 @@ impl App {
         }
         self.mesh_queue.push(&changes.dirty);
         self.sync_container_grab();
+        if self.hud.screen == Screen::Playing && !self.containers.is_open() && self.is_dead() {
+            self.open_screen(Screen::dead(now));
+        }
         Ok(())
+    }
+
+    fn is_dead(&self) -> bool {
+        self.net.is_some() && self.health.is_some_and(|health| health <= 0.0)
     }
 
     fn sync_container_grab(&mut self) {
@@ -1083,6 +1105,11 @@ impl App {
     }
 
     fn open_screen(&mut self, screen: Screen) {
+        let screen = if screen == Screen::Playing && self.is_dead() {
+            Screen::dead(Instant::now())
+        } else {
+            screen
+        };
         let playing = screen == Screen::Playing;
         if !matches!(screen, Screen::Chat(_)) {
             self.hud.reset_chat_scroll();
@@ -1110,6 +1137,16 @@ impl App {
                 let _ = event_loop;
                 self.leave_game(Page::Servers { selected: None });
             }
+            MenuAction::Respawn => {
+                if let Some(net) = &mut self.net
+                    && let Err(error) = net.send_respawn()
+                {
+                    log::warn!("{error:#}");
+                }
+                self.open_screen(Screen::Playing);
+            }
+            MenuAction::ConfirmDeathQuit => self.open_screen(Screen::ConfirmDeathQuit),
+            MenuAction::QuitToTitle => self.leave_game(Page::Title),
         }
     }
 
@@ -1409,6 +1446,7 @@ impl App {
             food: self.net.as_ref().map(|_| player.food_level),
             server: self.net.as_ref().and(self.server.clone()),
             flying: player.abilities.flying,
+            score: self.score,
         }
     }
 
@@ -1713,7 +1751,10 @@ impl ApplicationHandler for App {
                 button: MouseButton::Left,
                 ..
             } => match &self.hud.screen {
-                Screen::Paused | Screen::ConfirmLink(_) => {
+                Screen::Paused
+                | Screen::ConfirmLink(_)
+                | Screen::Dead { .. }
+                | Screen::ConfirmDeathQuit => {
                     if let Some(gfx) = &mut self.gfx {
                         let size = gfx.renderer.ui_mut().size();
                         if self.hud.button_hovered(size) {
@@ -1784,11 +1825,12 @@ impl ApplicationHandler for App {
                             }
                         }
                     }
-                    Screen::Paused | Screen::ConfirmLink(_) => {
+                    Screen::Paused | Screen::ConfirmLink(_) | Screen::ConfirmDeathQuit => {
                         if pressed && code == KeyCode::Escape && !event.repeat {
                             self.open_screen(Screen::Playing);
                         }
                     }
+                    Screen::Dead { .. } => {}
                     Screen::Playing => {
                         let first = pressed && !event.repeat;
                         match code {

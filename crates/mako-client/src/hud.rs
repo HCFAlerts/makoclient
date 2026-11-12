@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use mako_assets::{GUI_ICONS, GUI_WIDGETS};
 use mako_render::{Ui, rgb, rgba};
@@ -27,6 +27,16 @@ pub enum Screen {
     Paused,
     Chat(String),
     ConfirmLink(String),
+    Dead { buttons_at: Instant },
+    ConfirmDeathQuit,
+}
+
+impl Screen {
+    pub fn dead(now: Instant) -> Self {
+        Self::Dead {
+            buttons_at: now + DEATH_BUTTON_DELAY,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,7 +46,16 @@ pub enum MenuAction {
     Quit,
     OpenLink,
     CancelLink,
+    Respawn,
+    ConfirmDeathQuit,
+    QuitToTitle,
 }
+
+const DEATH_BUTTON_DELAY: Duration = Duration::from_secs(1);
+const DEATH_TOP: u32 = 0x60500000;
+const DEATH_BOTTOM: u32 = 0xa0803030;
+const SCORE_YELLOW: u32 = 0xffff55;
+const YES_NO_W: f32 = 150.0;
 
 struct Button {
     label: &'static str,
@@ -62,6 +81,50 @@ const BUTTONS: [Button; 3] = [
     },
 ];
 
+struct DeathButton {
+    key: &'static str,
+    fallback: &'static str,
+    action: MenuAction,
+    row: f32,
+}
+
+const DEATH_BUTTONS: [DeathButton; 2] = [
+    DeathButton {
+        key: "deathScreen.respawn",
+        fallback: "Respawn",
+        action: MenuAction::Respawn,
+        row: 72.0,
+    },
+    DeathButton {
+        key: "deathScreen.titleScreen",
+        fallback: "Title screen",
+        action: MenuAction::ConfirmDeathQuit,
+        row: 96.0,
+    },
+];
+
+const HARDCORE_DEATH_BUTTONS: [DeathButton; 1] = [DeathButton {
+    key: "deathScreen.leaveServer",
+    fallback: "Leave server",
+    action: MenuAction::QuitToTitle,
+    row: 96.0,
+}];
+
+const DEATH_QUIT_BUTTONS: [DeathButton; 2] = [
+    DeathButton {
+        key: "deathScreen.titleScreen",
+        fallback: "Title screen",
+        action: MenuAction::QuitToTitle,
+        row: 0.0,
+    },
+    DeathButton {
+        key: "deathScreen.respawn",
+        fallback: "Respawn",
+        action: MenuAction::Respawn,
+        row: 0.0,
+    },
+];
+
 #[derive(Debug, Clone, Default)]
 pub struct HudInfo {
     pub fps: u32,
@@ -76,6 +139,7 @@ pub struct HudInfo {
     pub survival: bool,
     pub server: Option<String>,
     pub flying: bool,
+    pub score: i32,
 }
 
 pub struct Hud {
@@ -83,6 +147,7 @@ pub struct Hud {
     pub debug: bool,
     pub hidden: bool,
     pub covered: bool,
+    pub hardcore: bool,
     pub server_ui: ServerUi,
     font: BitmapFont,
     chat: ChatView,
@@ -124,6 +189,7 @@ impl Hud {
             debug: false,
             hidden: false,
             covered: false,
+            hardcore: false,
             server_ui: ServerUi::default(),
             font,
             chat: ChatView::default(),
@@ -218,19 +284,97 @@ impl Hud {
     }
 
     pub fn click(&self, size: (f32, f32)) -> Option<MenuAction> {
-        if matches!(self.screen, Screen::ConfirmLink(_)) {
-            return Self::link_buttons(size)
+        self.click_at(size, Instant::now())
+    }
+
+    fn click_at(&self, size: (f32, f32), now: Instant) -> Option<MenuAction> {
+        match &self.screen {
+            Screen::ConfirmLink(_) => Self::link_buttons(size)
                 .into_iter()
                 .find(|(rect, _)| rect.contains(self.cursor))
-                .map(|(_, action)| action);
+                .map(|(_, action)| action),
+            Screen::Paused => BUTTONS
+                .iter()
+                .find(|b| Self::button_rect(size, b).contains(self.cursor))
+                .and_then(|b| b.action),
+            Screen::Dead { buttons_at } if now >= *buttons_at => self
+                .death_buttons()
+                .iter()
+                .find(|b| Self::death_rect(size, b).contains(self.cursor))
+                .map(|b| b.action),
+            Screen::ConfirmDeathQuit => Self::death_quit_buttons(size)
+                .into_iter()
+                .find(|(rect, _)| rect.contains(self.cursor))
+                .map(|(_, button)| button.action),
+            _ => None,
         }
-        if self.screen != Screen::Paused {
-            return None;
+    }
+
+    fn death_buttons(&self) -> &'static [DeathButton] {
+        if self.hardcore {
+            &HARDCORE_DEATH_BUTTONS
+        } else {
+            &DEATH_BUTTONS
         }
-        BUTTONS
-            .iter()
-            .find(|b| Self::button_rect(size, b).contains(self.cursor))
-            .and_then(|b| b.action)
+    }
+
+    fn death_rect((w, h): (f32, f32), button: &DeathButton) -> Rect {
+        Rect::new(
+            (w / 2.0).floor() - BUTTON_W / 2.0,
+            (h / 4.0).floor() + button.row,
+            BUTTON_W,
+            BUTTON_H,
+        )
+    }
+
+    fn death_quit_buttons((w, h): (f32, f32)) -> [(Rect, &'static DeathButton); 2] {
+        let x = (w / 2.0).floor() - 155.0;
+        let y = (h / 6.0).floor() + 96.0;
+        [
+            (Rect::new(x, y, YES_NO_W, BUTTON_H), &DEATH_QUIT_BUTTONS[0]),
+            (
+                Rect::new(x + 160.0, y, YES_NO_W, BUTTON_H),
+                &DEATH_QUIT_BUTTONS[1],
+            ),
+        ]
+    }
+
+    fn text(&self, key: &str, fallback: &'static str) -> String {
+        self.lang.get(key).unwrap_or(fallback).to_string()
+    }
+
+    fn death_screen(&self, ui: &mut Ui, (w, h): (f32, f32), score: i32, enabled: bool) {
+        widgets::gradient(ui, DEATH_TOP, DEATH_BOTTOM);
+        let title = if self.hardcore {
+            self.text("deathScreen.title.hardcore", "Game over!")
+        } else {
+            self.text("deathScreen.title", "You died!")
+        };
+        let title_x = 2.0 * ((w / 4.0).floor() - (self.font.width(&title) / 2.0).floor());
+        self.font
+            .draw_scaled(ui, (title_x, 60.0), &title, rgb(WHITE), 2.0, true);
+        let label = format!("{}: ", self.text("deathScreen.score", "Score"));
+        let value = score.to_string();
+        let total = self.font.width(&label) + self.font.width(&value);
+        let x = (w / 2.0).floor() - (total / 2.0).floor();
+        let lw = self.font.draw(ui, x, 100.0, &label, rgb(WHITE));
+        self.font.draw(ui, x + lw, 100.0, &value, rgb(SCORE_YELLOW));
+        for button in self.death_buttons() {
+            let label = self.text(button.key, button.fallback);
+            let rect = Self::death_rect((w, h), button);
+            widgets::button(ui, &self.font, rect, &label, enabled, self.cursor);
+        }
+    }
+
+    fn death_quit(&self, ui: &mut Ui, size: (f32, f32)) {
+        widgets::dim(ui);
+        let message = self.text("deathScreen.quit.confirm", "Are you sure you want to quit?");
+        self.font
+            .draw_centered(ui, (size.0 / 2.0).floor(), 70.0, &message, rgb(WHITE));
+        for (rect, button) in Self::death_quit_buttons(size) {
+            let label = self.text(button.key, button.fallback);
+            widgets::button(ui, &self.font, rect, &label, true, self.cursor);
+        }
     }
 
     pub fn draw(&self, ui: &mut Ui, info: &HudInfo, inventory: &Inventory, now: Instant) {
@@ -256,8 +400,13 @@ impl Hud {
         if self.screen == Screen::Paused && !self.covered {
             self.pause_menu(ui, size);
         }
-        if let Screen::ConfirmLink(url) = &self.screen {
-            self.confirm_link(ui, size, url);
+        match &self.screen {
+            Screen::ConfirmLink(url) => self.confirm_link(ui, size, url),
+            Screen::Dead { buttons_at } => {
+                self.death_screen(ui, size, info.score, now >= *buttons_at);
+            }
+            Screen::ConfirmDeathQuit => self.death_quit(ui, size),
+            _ => {}
         }
     }
 
@@ -556,6 +705,45 @@ mod tests {
     }
 
     #[test]
+    fn death_buttons_wait_one_second_then_respawn_or_ask_to_quit() {
+        let mut hud = hud();
+        let size = (427.0, 240.0);
+        let now = Instant::now();
+        hud.screen = Screen::dead(now);
+        let respawn = Hud::death_rect(size, &DEATH_BUTTONS[0]);
+        assert_eq!((respawn.x, respawn.y), (113.0, 132.0));
+        hud.set_cursor(respawn.x + 5.0, respawn.y + 5.0);
+        assert_eq!(hud.click_at(size, now), None);
+        let later = now + DEATH_BUTTON_DELAY;
+        assert_eq!(hud.click_at(size, later), Some(MenuAction::Respawn));
+        let title = Hud::death_rect(size, &DEATH_BUTTONS[1]);
+        assert_eq!(title.y, 156.0);
+        hud.set_cursor(title.x + 5.0, title.y + 5.0);
+        assert_eq!(
+            hud.click_at(size, later),
+            Some(MenuAction::ConfirmDeathQuit)
+        );
+        hud.hardcore = true;
+        assert_eq!(hud.click_at(size, later), Some(MenuAction::QuitToTitle));
+        hud.set_cursor(respawn.x + 5.0, respawn.y + 5.0);
+        assert_eq!(hud.click_at(size, later), None);
+    }
+
+    #[test]
+    fn death_quit_confirm_goes_to_title_or_respawns() {
+        let mut hud = hud();
+        let size = (427.0, 240.0);
+        hud.screen = Screen::ConfirmDeathQuit;
+        let [(yes, _), (no, _)] = Hud::death_quit_buttons(size);
+        assert_eq!((yes.x, yes.y, yes.w), (58.0, 136.0, 150.0));
+        assert_eq!(no.x, 218.0);
+        hud.set_cursor(yes.x + 1.0, yes.y + 1.0);
+        assert_eq!(hud.click(size), Some(MenuAction::QuitToTitle));
+        hud.set_cursor(no.x + 1.0, no.y + 1.0);
+        assert_eq!(hud.click(size), Some(MenuAction::Respawn));
+    }
+
+    #[test]
     fn chat_typing_is_limited_and_filtered() {
         let mut hud = hud();
         hud.type_text("ignored");
@@ -631,6 +819,9 @@ mod tests {
                 Screen::Paused,
                 Screen::Chat("/help".into()),
                 Screen::ConfirmLink("https://example.com".into()),
+                Screen::dead(now),
+                Screen::Dead { buttons_at: now },
+                Screen::ConfirmDeathQuit,
             ] {
                 hud.screen = screen;
                 ui.begin(1280, 720, gui_scale(1280, 720));

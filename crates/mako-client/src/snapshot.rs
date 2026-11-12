@@ -240,7 +240,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         hud.items = Arc::new(icons);
     }
     let world = demo_world();
-    let lang = load_translations();
+    let lang = Arc::new(load_translations());
     let mut inventory = world.inventory.clone();
     let mut containers = windows(scene, &mut inventory, &lang);
     let icons = hud.items.clone();
@@ -276,6 +276,23 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     if menu.is_some() {
         hud.screen = crate::hud::Screen::Paused;
         hud.covered = true;
+    }
+    let mut info = info;
+    if let Some(name @ ("death" | "death-hardcore" | "death-quit")) = scene.name {
+        hud.set_lang(lang.clone());
+        hud.hardcore = name == "death-hardcore";
+        hud.screen = if name == "death-quit" {
+            crate::hud::Screen::ConfirmDeathQuit
+        } else {
+            crate::hud::Screen::Dead {
+                buttons_at: Instant::now(),
+            }
+        };
+        info.health = Some(0.0);
+        info.score = 42;
+        if let Some((x, y)) = scene.cursor {
+            hud.set_cursor(x, y);
+        }
     }
     let textured = load_skins(&renderer);
     if matches!(scene.name, Some("players" | "players-slim")) {
