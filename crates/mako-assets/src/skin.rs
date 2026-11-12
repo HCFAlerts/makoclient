@@ -42,7 +42,9 @@ fn check_bytes(bytes: &[u8]) -> Result<()> {
 
 fn check_layout(image: &Image) -> Result<()> {
     if image.rgba.len() != image.width as usize * image.height as usize * 4 {
-        return Err(Error::UnsupportedImage("pixel data does not match the size".into()));
+        return Err(Error::UnsupportedImage(
+            "pixel data does not match the size".into(),
+        ));
     }
     Ok(())
 }
@@ -108,7 +110,9 @@ fn alphas(image: &mut Image, x0: u32, y0: u32, x1: u32, y1: u32) -> impl Iterato
     let width = image.width;
     image
         .rgba
-        .chunks_exact_mut(4)
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
         .enumerate()
         .filter(move |(i, _)| {
             let (x, y) = (*i as u32 % width, *i as u32 / width);

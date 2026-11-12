@@ -1,0 +1,420 @@
+use std::cell::RefCell;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::{Arc, Mutex};
+
+use mako_assets::{Image, MAX_TEXTURE_BYTES, player_cape, player_skin};
+use mako_auth::{Auth, Endpoints, texture_hash};
+use mako_protocol::play::players::parse_textures;
+use mako_render::{Renderer, SKIN_SLOTS};
+use mako_world::{SkinModel, SkinTextures};
+use rustc_hash::FxHashMap;
+
+const WORKERS: usize = 3;
+const MAX_KNOWN: usize = 4096;
+const UPLOADS_PER_FRAME: usize = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Skin,
+    Cape,
+}
+
+type Key = (Kind, String);
+
+struct Job {
+    key: Key,
+    url: String,
+}
+
+struct Done {
+    key: Key,
+    image: Option<Image>,
+}
+
+#[derive(Debug)]
+enum State {
+    Loading,
+    Missing,
+    Decoded(Image),
+    Ready(u16),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Look {
+    pub model: SkinModel,
+    pub skin: Option<u16>,
+    pub cape: Option<u16>,
+}
+
+struct Inner {
+    jobs: Option<Sender<Job>>,
+    done: Receiver<Done>,
+    done_sender: Sender<Done>,
+    states: FxHashMap<Key, State>,
+    decoded: Vec<Key>,
+    slots: Vec<Option<(Key, u64)>>,
+    frame: u64,
+    profile: Option<Receiver<Option<SkinTextures>>>,
+    own: Option<SkinTextures>,
+    profile_requested: bool,
+}
+
+pub struct Skins {
+    cache: Option<PathBuf>,
+    inner: RefCell<Inner>,
+}
+
+pub fn cache_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("MAKO_CACHE_DIR").filter(|d| !d.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    if cfg!(windows) {
+        return std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("mako-client"));
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    if cfg!(target_os = "macos") {
+        return home.map(|h| h.join("Library/Caches/mako-client"));
+    }
+    std::env::var_os("XDG_CACHE_HOME")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home.map(|h| h.join(".cache")))
+        .map(|d| d.join("mako-client"))
+}
+
+fn decode(kind: Kind, bytes: &[u8]) -> Option<Image> {
+    let image = match kind {
+        Kind::Skin => player_skin(bytes),
+        Kind::Cape => player_cape(bytes),
+    };
+    image.ok()
+}
+
+fn read_cached(path: &Path) -> Option<Vec<u8>> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_TEXTURE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() <= MAX_TEXTURE_BYTES).then_some(bytes)
+}
+
+fn write_cached(path: &Path, bytes: &[u8]) {
+    let Some(dir) = path.parent() else { return };
+    let temp = path.with_extension("part");
+    let written = std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::write(&temp, bytes))
+        .and_then(|()| std::fs::rename(&temp, path));
+    if let Err(error) = written {
+        log::debug!("cannot cache a skin texture: {error}");
+        let _ = std::fs::remove_file(&temp);
+    }
+}
+
+fn load(auth: Option<&Auth>, cache: Option<&Path>, job: &Job) -> Option<Image> {
+    let (kind, hash) = (&job.key.0, &job.key.1);
+    let path = cache.map(|dir| dir.join("skins").join(format!("{hash}.png")));
+    if let Some(path) = &path
+        && let Some(bytes) = read_cached(path)
+    {
+        if let Some(image) = decode(*kind, &bytes) {
+            return Some(image);
+        }
+        let _ = std::fs::remove_file(path);
+    }
+    let bytes = match auth?.fetch_skin(&job.url) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            log::debug!("cannot download a {kind:?} texture: {error}");
+            return None;
+        }
+    };
+    let image = decode(*kind, &bytes)?;
+    if let Some(path) = &path {
+        write_cached(path, &bytes);
+    }
+    Some(image)
+}
+
+fn spawn_workers(cache: Option<PathBuf>, done: &Sender<Done>) -> Option<Sender<Job>> {
+    let (jobs, queue) = channel::<Job>();
+    let queue = Arc::new(Mutex::new(queue));
+    let mut started = false;
+    for i in 0..WORKERS {
+        let queue = Arc::clone(&queue);
+        let done = done.clone();
+        let cache = cache.clone();
+        let spawned = std::thread::Builder::new()
+            .name(format!("mako-skins-{i}"))
+            .spawn(move || {
+                let auth = Auth::new(Endpoints::default()).ok();
+                loop {
+                    let job = match queue.lock() {
+                        Ok(queue) => queue.recv(),
+                        Err(_) => return,
+                    };
+                    let Ok(job) = job else { return };
+                    let image = load(auth.as_ref(), cache.as_deref(), &job);
+                    if done
+                        .send(Done {
+                            key: job.key,
+                            image,
+                        })
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            });
+        started |= spawned.is_ok();
+    }
+    started.then_some(jobs)
+}
+
+impl Skins {
+    pub fn new(cache: Option<PathBuf>) -> Self {
+        let (done_sender, done) = channel();
+        Self {
+            cache,
+            inner: RefCell::new(Inner {
+                jobs: None,
+                done,
+                done_sender,
+                states: FxHashMap::default(),
+                decoded: Vec::new(),
+                slots: vec![None; usize::from(SKIN_SLOTS)],
+                frame: 0,
+                profile: None,
+                own: None,
+                profile_requested: false,
+            }),
+        }
+    }
+
+    pub fn texture(&self, kind: Kind, url: &str) -> Option<u16> {
+        let hash = texture_hash(url)?.to_ascii_lowercase();
+        let inner = &mut *self.inner.borrow_mut();
+        let frame = inner.frame;
+        let key = (kind, hash);
+        match inner.states.get(&key) {
+            Some(State::Ready(slot)) => {
+                let slot = *slot;
+                if let Some(Some((_, used))) = inner.slots.get_mut(usize::from(slot)) {
+                    *used = frame;
+                }
+                Some(slot)
+            }
+            Some(_) => None,
+            None => {
+                if inner.states.len() >= MAX_KNOWN {
+                    inner
+                        .states
+                        .retain(|_, s| !matches!(s, State::Missing | State::Decoded(_)));
+                }
+                if inner.jobs.is_none() {
+                    inner.jobs = spawn_workers(self.cache.clone(), &inner.done_sender);
+                }
+                let job = Job {
+                    key: key.clone(),
+                    url: url.to_string(),
+                };
+                let sent = inner.jobs.as_ref().is_some_and(|j| j.send(job).is_ok());
+                let state = if sent { State::Loading } else { State::Missing };
+                inner.states.insert(key, state);
+                None
+            }
+        }
+    }
+
+    pub fn look(&self, uuid: u128, textures: Option<&SkinTextures>) -> Look {
+        let skin = textures
+            .and_then(|t| t.skin_url.as_deref())
+            .and_then(|url| self.texture(Kind::Skin, url));
+        let cape = textures
+            .and_then(|t| t.cape_url.as_deref())
+            .and_then(|url| self.texture(Kind::Cape, url));
+        let model = match (skin, textures) {
+            (Some(_), Some(t)) => t.model,
+            _ => SkinModel::default_for(uuid),
+        };
+        Look { model, skin, cape }
+    }
+
+    pub fn own_profile(&self, session_uuid: &str) -> Option<SkinTextures> {
+        let inner = &mut *self.inner.borrow_mut();
+        if let Some(receiver) = &inner.profile {
+            match receiver.try_recv() {
+                Ok(textures) => {
+                    inner.own = textures;
+                    inner.profile = None;
+                }
+                Err(TryRecvError::Disconnected) => inner.profile = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if !inner.profile_requested {
+            inner.profile_requested = true;
+            let (sender, receiver) = channel();
+            let uuid = session_uuid.to_string();
+            let spawned = std::thread::Builder::new()
+                .name("mako-profile".into())
+                .spawn(move || {
+                    let textures = Auth::new(Endpoints::default())
+                        .and_then(|auth| auth.profile_textures(&uuid))
+                        .map_err(|error| log::debug!("cannot read the own profile: {error}"))
+                        .ok()
+                        .flatten()
+                        .and_then(|value| parse_textures(&value));
+                    let _ = sender.send(textures);
+                });
+            if spawned.is_ok() {
+                inner.profile = Some(receiver);
+            }
+        }
+        inner.own.clone()
+    }
+
+    pub fn pump(&self, renderer: &Renderer) {
+        let inner = &mut *self.inner.borrow_mut();
+        inner.frame += 1;
+        while let Ok(Done { key, image }) = inner.done.try_recv() {
+            match image {
+                Some(image) => {
+                    inner.decoded.push(key.clone());
+                    inner.states.insert(key, State::Decoded(image));
+                }
+                None => {
+                    inner.states.insert(key, State::Missing);
+                }
+            }
+        }
+        for _ in 0..UPLOADS_PER_FRAME {
+            let Some(key) = inner.decoded.pop() else {
+                break;
+            };
+            if !matches!(inner.states.get(&key), Some(State::Decoded(_))) {
+                continue;
+            }
+            let Some(slot) = inner.free_slot() else {
+                inner.decoded.push(key);
+                break;
+            };
+            let Some(State::Decoded(image)) = inner.states.remove(&key) else {
+                continue;
+            };
+            if renderer.set_skin_slot(slot, &image) {
+                let frame = inner.frame;
+                inner.slots[usize::from(slot)] = Some((key.clone(), frame));
+                inner.states.insert(key, State::Ready(slot));
+            } else {
+                inner.states.insert(key, State::Missing);
+            }
+        }
+    }
+}
+
+impl Inner {
+    fn free_slot(&mut self) -> Option<u16> {
+        if let Some(free) = self.slots.iter().position(Option::is_none) {
+            return u16::try_from(free).ok();
+        }
+        let frame = self.frame;
+        let (oldest, _) = self
+            .slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| s.as_ref().map(|(_, used)| (i, *used)))
+            .filter(|&(_, used)| used + 1 < frame)
+            .min_by_key(|&(_, used)| used)?;
+        if let Some((key, _)) = self.slots[oldest].take() {
+            self.states.remove(&key);
+        }
+        u16::try_from(oldest).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn textures(skin: Option<&str>, model: SkinModel, cape: Option<&str>) -> SkinTextures {
+        SkinTextures {
+            skin_url: skin.map(str::to_owned),
+            model,
+            cape_url: cape.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn players_without_a_loaded_skin_use_the_default_by_uuid() {
+        let skins = Skins::new(None);
+        let slim_uuid = 1;
+        assert_eq!(SkinModel::default_for(slim_uuid), SkinModel::Slim);
+        let look = skins.look(slim_uuid, None);
+        assert_eq!(
+            look,
+            Look {
+                model: SkinModel::Slim,
+                skin: None,
+                cape: None
+            }
+        );
+        let foreign = textures(Some("https://evil.example/x.png"), SkinModel::Classic, None);
+        assert_eq!(skins.look(slim_uuid, Some(&foreign)).model, SkinModel::Slim);
+        assert!(skins.inner.borrow().states.is_empty());
+    }
+
+    #[test]
+    fn a_loaded_skin_takes_the_model_from_the_textures() {
+        let skins = Skins::new(None);
+        let url = "http://textures.minecraft.net/texture/ABC1";
+        let key = (Kind::Skin, "abc1".to_string());
+        skins.inner.borrow_mut().states.insert(key, State::Ready(7));
+        let slim = textures(Some(url), SkinModel::Slim, None);
+        let look = skins.look(0, Some(&slim));
+        assert_eq!(look.skin, Some(7));
+        assert_eq!(look.model, SkinModel::Slim);
+    }
+
+    #[test]
+    fn the_least_recently_used_slot_is_reused_when_full() {
+        let skins = Skins::new(None);
+        let mut inner = skins.inner.borrow_mut();
+        inner.frame = 10;
+        for (i, slot) in inner.slots.iter_mut().enumerate() {
+            *slot = Some(((Kind::Skin, format!("{i:x}")), 9));
+        }
+        inner.slots[5] = Some(((Kind::Skin, "old".into()), 2));
+        inner
+            .states
+            .insert((Kind::Skin, "old".into()), State::Ready(5));
+        assert_eq!(inner.free_slot(), Some(5));
+        assert!(!inner.states.contains_key(&(Kind::Skin, "old".into())));
+        inner.slots[5] = Some(((Kind::Skin, "new".into()), 10));
+        assert_eq!(inner.free_slot(), None, "skins drawn this frame stay");
+    }
+
+    #[test]
+    fn cached_textures_are_read_back_and_bad_files_are_dropped() {
+        let dir = std::env::temp_dir().join(format!("mako-skin-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let job = Job {
+            key: (Kind::Cape, "c0ffee".into()),
+            url: "http://textures.minecraft.net/texture/c0ffee".into(),
+        };
+        let cape = Image {
+            width: 64,
+            height: 32,
+            rgba: vec![200; 64 * 32 * 4],
+        };
+        let path = dir.join("skins").join("c0ffee.png");
+        write_cached(&path, &mako_assets::encode_png(&cape).unwrap());
+        assert_eq!(load(None, Some(&dir), &job), Some(cape));
+        std::fs::write(&path, b"broken").unwrap();
+        assert_eq!(load(None, Some(&dir), &job), None);
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

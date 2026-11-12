@@ -322,7 +322,14 @@ const METADATA_END: u8 = 0x7f;
 const METADATA_SLOT: u8 = 5;
 const MAX_METADATA_ENTRIES: usize = 32;
 
-pub fn metadata_flags(mut data: &[u8]) -> Result<Option<u8>> {
+pub const METADATA_FLAGS: u8 = 0;
+pub const METADATA_SKIN_PARTS: u8 = 10;
+
+pub fn metadata_flags(data: &[u8]) -> Result<Option<u8>> {
+    metadata_byte(data, METADATA_FLAGS)
+}
+
+pub fn metadata_byte(mut data: &[u8], wanted: u8) -> Result<Option<u8>> {
     let r = &mut data;
     for _ in 0..MAX_METADATA_ENTRIES {
         let key = read_u8(r)?;
@@ -330,7 +337,7 @@ pub fn metadata_flags(mut data: &[u8]) -> Result<Option<u8>> {
             return Ok(None);
         }
         let (kind, index) = (key >> 5, key & 0x1f);
-        if index == 0 && kind == 0 {
+        if index == wanted && kind == 0 {
             return Ok(Some(read_u8(r)?));
         }
         let skip = match kind {
@@ -583,6 +590,13 @@ mod tests {
         data.extend_from_slice(&[0; 12]);
         data.extend_from_slice(&[0x00, 0x03, 0x7f]);
         assert_eq!(metadata_flags(&data).unwrap(), Some(3));
+        assert_eq!(metadata_byte(&data, METADATA_SKIN_PARTS).unwrap(), None);
+        let parts = [0x00, 0x02, 0x0a, 0x7e, 0x7f];
+        assert_eq!(
+            metadata_byte(&parts, METADATA_SKIN_PARTS).unwrap(),
+            Some(0x7e)
+        );
+        assert_eq!(metadata_byte(&[0x2a, 0, 1, 0x7f], 10).unwrap(), None);
         assert_eq!(metadata_flags(&[0xaa, 0x00, 0x7f]).unwrap(), None);
         assert!(metadata_flags(&[0x21, 0x01]).is_err());
         assert!(metadata_flags(&[0x84, 0x05, b'a']).is_err());

@@ -10,6 +10,7 @@ use std::time::Duration;
 use mako_world::scoreboard::{ObjectiveMode, TeamAction};
 use mako_world::{
     BlockState, Column, ColumnPos, Entity, EntityKind, FixedPos, ItemStack, PlayerListUpdate,
+    SKIN_PARTS_ALL,
 };
 
 use crate::chunk::has_sky_light;
@@ -21,7 +22,7 @@ use crate::packet::{
     EncryptionRequest, EncryptionResponse, Handshake, LoginDisconnect, LoginStart, LoginSuccess,
     NextState, PROTOCOL_VERSION, Packet, SetCompression as LoginSetCompression, packet_id,
 };
-use crate::play::players::metadata_flags;
+use crate::play::players::{METADATA_SKIN_PARTS, metadata_byte, metadata_flags};
 use crate::play::server_ui::{TitleAction, boss_metadata};
 use crate::play::serverbound::{self, ClientSettings, PlayerPositionAndLook};
 use crate::play::{ClientPacket, ClientboundPacket, Pose};
@@ -35,7 +36,7 @@ const MAX_LOGIN_PACKETS: usize = 16;
 const BRAND_CHANNEL: &str = "MC|Brand";
 const BRAND: &str = "mako";
 const VIEW_DISTANCE: i8 = 8;
-const SKIN_PARTS_ALL: u8 = 0x7f;
+
 const MOB_ENDER_DRAGON: u8 = 63;
 const MOB_WITHER: u8 = 64;
 const MAX_BOSSES: usize = 64;
@@ -169,6 +170,10 @@ pub enum ServerEvent {
     EntityFlags {
         id: i32,
         flags: u8,
+    },
+    EntitySkinParts {
+        id: i32,
+        parts: u8,
     },
     Sound {
         name: String,
@@ -776,6 +781,10 @@ impl ReadLoop {
                 let mut entity =
                     Entity::new(EntityKind::Player { uuid: p.uuid }, p.pos, p.yaw, p.pitch);
                 entity.flags = metadata_flags(&p.metadata).ok().flatten().unwrap_or(0);
+                entity.skin_parts = metadata_byte(&p.metadata, METADATA_SKIN_PARTS)
+                    .ok()
+                    .flatten()
+                    .unwrap_or(0);
                 self.emit(ServerEvent::EntitySpawned {
                     id: p.entity_id,
                     entity,
@@ -893,6 +902,12 @@ impl ReadLoop {
                     self.emit(ServerEvent::EntityFlags {
                         id: p.entity_id,
                         flags,
+                    })?;
+                }
+                if let Ok(Some(parts)) = metadata_byte(&p.metadata, METADATA_SKIN_PARTS) {
+                    self.emit(ServerEvent::EntitySkinParts {
+                        id: p.entity_id,
+                        parts,
                     })?;
                 }
             }

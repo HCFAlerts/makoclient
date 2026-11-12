@@ -76,6 +76,7 @@ pub struct Ui {
     dirty: Option<Dirty>,
     vertices: Vec<UiVertex>,
     indices: Vec<u32>,
+    model_split: Option<u32>,
     scale: f32,
     width: f32,
     height: f32,
@@ -99,6 +100,7 @@ impl Ui {
             dirty: None,
             vertices: Vec::new(),
             indices: Vec::new(),
+            model_split: None,
             scale: 1.0,
             width: 1.0,
             height: 1.0,
@@ -108,6 +110,7 @@ impl Ui {
     pub fn begin(&mut self, width_px: u32, height_px: u32, scale: f32) {
         self.vertices.clear();
         self.indices.clear();
+        self.model_split = None;
         self.scale = if scale.is_finite() && scale > 0.0 {
             scale
         } else {
@@ -119,6 +122,10 @@ impl Ui {
 
     pub fn size(&self) -> (f32, f32) {
         (self.width / self.scale, self.height / self.scale)
+    }
+
+    pub fn split_for_models(&mut self) {
+        self.model_split = Some(self.indices.len() as u32);
     }
 
     pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: Color, radius: f32) {
@@ -395,6 +402,7 @@ pub struct UiRenderer {
     vertex_capacity: usize,
     index_capacity: usize,
     index_count: u32,
+    split: u32,
 }
 
 impl UiRenderer {
@@ -567,6 +575,7 @@ impl UiRenderer {
             vertex_capacity,
             index_capacity,
             index_count: 0,
+            split: 0,
         }
     }
 
@@ -664,17 +673,32 @@ impl UiRenderer {
             queue.write_buffer(&self.index_buffer, 0, bytemuck::cast_slice(&ui.indices));
         }
         self.index_count = ui.indices.len() as u32;
+        self.split = ui
+            .model_split
+            .map_or(self.index_count, |s| s.min(self.index_count));
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        if self.index_count == 0 {
+        self.draw_range(pass, 0..self.index_count);
+    }
+
+    pub fn draw_before_models(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.draw_range(pass, 0..self.split);
+    }
+
+    pub fn draw_after_models(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.draw_range(pass, self.split..self.index_count);
+    }
+
+    fn draw_range(&self, pass: &mut wgpu::RenderPass<'_>, range: std::ops::Range<u32>) {
+        if range.is_empty() {
             return;
         }
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
         pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..self.index_count, 0, 0..1);
+        pass.draw_indexed(range, 0, 0..1);
     }
 }
 

@@ -21,6 +21,14 @@ const SHEET_BOTTOM: f32 = 126.0;
 const CHEST_BOTTOM_HEIGHT: f32 = 96.0;
 const TOOLTIP_BACKGROUND: u32 = 0xf0100010;
 const TOOLTIP_BORDER: u32 = 0x505000ff;
+const PLAYER_ANCHOR: (f32, f32) = (51.0, 75.0);
+const PLAYER_EYE_LIFT: f32 = 50.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlayerPreview {
+    pub anchor: (f32, f32),
+    pub mouse: (f32, f32),
+}
 
 pub struct ContainerUi {
     session: Session,
@@ -172,10 +180,11 @@ impl ContainerUi {
         inv: &Inventory,
         icons: &ItemIcons,
         lang: &Translations,
-    ) {
+    ) -> Option<PlayerPreview> {
         if !self.session.is_open() {
-            return;
+            return None;
         }
+        let mut preview = None;
         let (w, h) = ui.size();
         self.session.set_screen_size(w as i32, h as i32);
         ui.rect(0.0, 0.0, w, h, rgba(0x101010, 0.75), 0.0);
@@ -205,6 +214,15 @@ impl ContainerUi {
             Kind::Player => {
                 let title = tooltip::strip_codes(&translate(lang, "container.crafting"));
                 font.draw_flat(ui, ox + 86.0, oy + 16.0, &title, rgb(TEXT));
+                ui.split_for_models();
+                let anchor = (ox + PLAYER_ANCHOR.0, oy + PLAYER_ANCHOR.1);
+                preview = Some(PlayerPreview {
+                    anchor,
+                    mouse: (
+                        anchor.0 - self.mouse.0 as f32,
+                        anchor.1 - PLAYER_EYE_LIFT - self.mouse.1 as f32,
+                    ),
+                });
             }
             _ => {
                 font.draw_flat(ui, ox + 8.0, oy + 6.0, &self.title, rgb(TEXT));
@@ -228,6 +246,7 @@ impl ContainerUi {
         } else if let Some(stack) = hover.and_then(|i| window.stack(inv, i)) {
             Self::tooltip(ui, font, lang, stack, mx, my, (w, h));
         }
+        preview
     }
 
     fn tooltip(

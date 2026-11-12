@@ -97,6 +97,14 @@ pub struct NetStats {
     pub explosions: usize,
 }
 
+pub fn parse_uuid(text: &str) -> Option<u128> {
+    let hex: String = text.chars().filter(|&c| c != '-').collect();
+    if hex.len() != 32 {
+        return None;
+    }
+    u128::from_str_radix(&hex, 16).ok()
+}
+
 const STATUS_DEATH: i8 = 3;
 const EFFECT_BLOCK_BREAK: i32 = 2001;
 
@@ -245,6 +253,10 @@ impl NetSession {
 
     pub fn stats(&self) -> NetStats {
         self.stats
+    }
+
+    pub fn uuid(&self) -> Option<u128> {
+        parse_uuid(self.connection.uuid())
     }
 
     pub fn poll(&mut self, world: &mut World) -> Result<Changes> {
@@ -448,6 +460,7 @@ impl NetSession {
             } => world.entities.teleport(id, pos, yaw, pitch, on_ground),
             ServerEvent::EntityHeadLook { id, head_yaw } => world.entities.head_look(id, head_yaw),
             ServerEvent::EntityFlags { id, flags } => world.entities.set_flags(id, flags),
+            ServerEvent::EntitySkinParts { id, parts } => world.entities.set_skin_parts(id, parts),
             ServerEvent::EntityAnimation { id, animation } => match animation {
                 ANIMATION_SWING_ARM => changes.entity_events.push((id, EntityEvent::Swing)),
                 ANIMATION_TAKE_DAMAGE => changes.entity_events.push((id, EntityEvent::Hurt)),

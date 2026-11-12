@@ -341,6 +341,90 @@ pub fn name_tag_anchor(position: Vec3, sneaking: bool) -> Vec3 {
     render_feet(position, sneaking) + Vec3::new(0.0, PLAYER_HEIGHT + NAME_TAG_LIFT, 0.0)
 }
 
+pub const CAPE_BOX: SkinBox = skin_box(
+    PartKind::Body,
+    [0.0, 0.0],
+    [-5.0, 0.0, -1.0],
+    [10.0, 16.0, 1.0],
+    0.0,
+);
+const CAPE_BACK_OFFSET: f32 = 0.125;
+const CAPE_SNEAK_PIVOT: f32 = 2.0;
+const CAPE_REST_LIFT: f32 = 6.0;
+const CAPE_SNEAK_LIFT: f32 = 25.0;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CapeSwing {
+    pub lift: f32,
+    pub side: f32,
+}
+
+impl CapeSwing {
+    pub fn new(chase: [f64; 3], body_yaw: f32, walked: f32, bob: f32, sneaking: bool) -> Self {
+        let yaw = body_yaw.to_radians();
+        let (sin, cos) = (f64::from(yaw.sin()), f64::from(-yaw.cos()));
+        let [dx, dy, dz] = chase;
+        let mut rise = (dy as f32 * 10.0).clamp(-6.0, 32.0);
+        let back = ((dx * sin + dz * cos) as f32 * 100.0).max(0.0);
+        let side = (dx * cos - dz * sin) as f32 * 100.0;
+        rise += (walked * 6.0).sin() * 32.0 * bob;
+        if sneaking {
+            rise += CAPE_SNEAK_LIFT;
+        }
+        Self {
+            lift: CAPE_REST_LIFT + back / 2.0 + rise,
+            side: side / 2.0,
+        }
+    }
+}
+
+pub fn cape_matrix(root: Mat4, swing: CapeSwing, sneaking: bool) -> Mat4 {
+    let pivot = if sneaking { CAPE_SNEAK_PIVOT } else { 0.0 };
+    root * Mat4::from_translation(Vec3::new(0.0, 0.0, CAPE_BACK_OFFSET))
+        * Mat4::from_rotation_x(swing.lift.to_radians())
+        * Mat4::from_rotation_z(swing.side.to_radians())
+        * Mat4::from_rotation_y((-swing.side).to_radians())
+        * Mat4::from_rotation_y(PI)
+        * Mat4::from_translation(Vec3::new(0.0, pivot * PIXEL, 0.0))
+}
+
+pub const INVENTORY_MODEL_SCALE: f32 = 30.0;
+const INVENTORY_DEPTH: f32 = 50.0;
+const INVENTORY_LIGHT_TURN: f32 = 135.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InventoryLook {
+    pub body_yaw: f32,
+    pub head_yaw: f32,
+    pub head_pitch: f32,
+    pub tilt: f32,
+}
+
+impl InventoryLook {
+    pub fn new(mouse_dx: f32, mouse_dy: f32) -> Self {
+        let turn = (mouse_dx / 40.0).atan();
+        let nod = (mouse_dy / 40.0).atan();
+        Self {
+            body_yaw: turn * 20.0,
+            head_yaw: turn * 40.0 - turn * 20.0,
+            head_pitch: -nod * 20.0,
+            tilt: -nod * 20.0,
+        }
+    }
+}
+
+pub fn inventory_matrix(x: f32, y: f32, scale: f32, look: InventoryLook) -> Mat4 {
+    Mat4::from_translation(Vec3::new(x, y, INVENTORY_DEPTH))
+        * Mat4::from_scale(Vec3::new(-scale, scale, scale))
+        * Mat4::from_rotation_z(PI)
+        * Mat4::from_rotation_x(look.tilt.to_radians())
+}
+
+pub fn inventory_light() -> glam::Mat3 {
+    glam::Mat3::from_rotation_y((-INVENTORY_LIGHT_TURN).to_radians())
+        * glam::Mat3::from_diagonal(Vec3::new(1.0, -1.0, 1.0))
+}
+
 const LIGHT_AMBIENT: f32 = 0.4;
 const LIGHT_DIFFUSE: f32 = 0.6;
 
@@ -519,6 +603,56 @@ mod tests {
             end.joint(PartKind::RightArm).pivot,
             Vec3::new(-5.0, 2.0, 0.0)
         ));
+    }
+
+    #[test]
+    fn a_resting_cape_hangs_down_behind_the_back() {
+        let root = root_matrix(Vec3::ZERO, 0.0, false);
+        let swing = CapeSwing::new([0.0; 3], 0.0, 0.0, 0.0, false);
+        assert_eq!(
+            swing,
+            CapeSwing {
+                lift: 6.0,
+                side: 0.0
+            }
+        );
+        let m = cape_matrix(root, swing, false);
+        let top = m.transform_point3(Vec3::ZERO);
+        let bottom = m.transform_point3(Vec3::new(0.0, 16.0, 0.0) * PIXEL);
+        assert!(top.z < 0.0 && bottom.z < top.z, "{top} {bottom}");
+        assert!(bottom.y < top.y - 0.8, "{top} {bottom}");
+    }
+
+    #[test]
+    fn capes_lift_when_running_and_sneaking() {
+        let north = CapeSwing::new([0.0, 0.0, 0.5], 180.0, 0.0, 0.0, false);
+        assert!((north.lift - (6.0 + 25.0)).abs() < 1e-3, "{north:?}");
+        assert!(north.side.abs() < 1e-3);
+        let backwards = CapeSwing::new([0.0, 0.0, -0.5], 180.0, 0.0, 0.0, false);
+        assert_eq!(backwards.lift, 6.0);
+        let falling = CapeSwing::new([0.0, -10.0, 0.0], 0.0, 0.0, 0.0, false);
+        assert_eq!(falling.lift, 0.0);
+        let sneaking = CapeSwing::new([0.0; 3], 0.0, 0.0, 0.0, true);
+        assert_eq!(sneaking.lift, 31.0);
+        let strafing = CapeSwing::new([0.1, 0.0, 0.0], 0.0, 0.0, 0.0, false);
+        assert!((strafing.side.abs() - 5.0).abs() < 1e-3, "{strafing:?}");
+        let bobbing = CapeSwing::new([0.0; 3], 0.0, 0.25, 0.1, false);
+        assert!((bobbing.lift - (6.0 + 1.5f32.sin() * 3.2)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_inventory_model_turns_toward_the_mouse() {
+        let centered = InventoryLook::new(0.0, 0.0);
+        assert_eq!(centered.body_yaw, 0.0);
+        assert_eq!(centered.tilt, 0.0);
+        let left = InventoryLook::new(40.0, -40.0);
+        let quarter = std::f32::consts::FRAC_PI_4;
+        assert!((left.body_yaw - quarter * 20.0).abs() < 1e-5);
+        assert!((left.head_yaw - quarter * 20.0).abs() < 1e-5);
+        assert!((left.head_pitch - quarter * 20.0).abs() < 1e-5);
+        let top = inventory_light() * Vec3::NEG_Y;
+        assert!(close(top, Vec3::Y));
+        assert_eq!(entity_shade(top), 1.0);
     }
 
     #[test]

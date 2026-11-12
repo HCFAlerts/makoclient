@@ -35,6 +35,7 @@ pub struct Endpoints {
     pub xsts: String,
     pub minecraft: String,
     pub session_join: String,
+    pub session_profile: String,
     pub textures: String,
 }
 
@@ -46,6 +47,7 @@ impl Default for Endpoints {
             xsts: "https://xsts.auth.xboxlive.com/xsts/authorize".into(),
             minecraft: "https://api.minecraftservices.com".into(),
             session_join: "https://sessionserver.mojang.com/session/minecraft/join".into(),
+            session_profile: "https://sessionserver.mojang.com/session/minecraft/profile/".into(),
             textures: "https://textures.minecraft.net/texture/".into(),
         }
     }
@@ -59,6 +61,7 @@ impl Endpoints {
             xsts: format!("{base}/xsts/authorize"),
             minecraft: base.to_string(),
             session_join: format!("{base}/session/minecraft/join"),
+            session_profile: format!("{base}/session/minecraft/profile/"),
             textures: format!("{base}/texture/"),
         }
     }

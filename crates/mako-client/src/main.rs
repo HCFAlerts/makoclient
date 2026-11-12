@@ -27,6 +27,7 @@ mod screenshot;
 mod server_ui;
 mod settings;
 mod sim;
+mod skins;
 mod snapshot;
 mod sound;
 mod text;

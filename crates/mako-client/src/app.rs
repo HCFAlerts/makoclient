@@ -13,10 +13,12 @@ use mako_physics::{
 };
 use mako_render::sections_affected_by;
 use mako_render::{
-    Boxes, Camera, EntityMesh, Frustum, MeshQueue, PlayerInstance, PlayerPose, Renderer,
-    checker_atlas, mesh_sections, name_tag_anchor, rgba,
+    Boxes, Camera, Cape, CapeSwing, EntityMesh, Frustum, INVENTORY_MODEL_SCALE, MeshQueue,
+    PlayerInstance, PlayerPose, Renderer, checker_atlas, mesh_sections, name_tag_anchor, rgba,
 };
-use mako_world::{Entities, Entity, EntityKind, SectionPos, SkinModel, World, mob_size};
+use mako_world::{
+    Entities, Entity, EntityKind, SKIN_PART_CAPE, SKIN_PARTS_ALL, SectionPos, World, mob_size,
+};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{
@@ -26,9 +28,9 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
-use crate::animation::Animator;
+use crate::animation::{Animator, Sample};
 use crate::chat::{self, Click, Translations};
-use crate::containers::ContainerUi;
+use crate::containers::{ContainerUi, PlayerPreview};
 use crate::demo::{SPAWN, demo_world, section_positions};
 use crate::font::BitmapFont;
 use crate::game_options::GameOptions;
@@ -40,12 +42,13 @@ use crate::keybinds::{Action, Bind};
 use crate::limiter::FrameLimiter;
 use crate::links;
 use crate::menu::{Menu, MenuEvent, Page, config_dir};
-use crate::net::{NetSession, PlayerUpdate, Target};
+use crate::net::{NetSession, PlayerUpdate, Target, parse_uuid};
 use crate::options_menu::OptionsMenu;
 use crate::screenshot;
 use crate::server_ui::{invisible_to_viewer, name_tag_visible};
 use crate::settings::Settings;
 use crate::sim::{Phase, Sim};
+use crate::skins::{Look, Skins, cache_dir};
 use crate::sound::Sounds;
 use crate::text::{colored_glyphs, spans_width};
 use crate::view::{Perspective, SelfModel, blocks_camera, render_camera};
@@ -139,6 +142,7 @@ pub struct App {
     entity_view: HashMap<i32, Vec3>,
     animator: Animator,
     skins_loaded: bool,
+    skins: Skins,
     health: Option<f32>,
     experience: Option<(f32, i32)>,
     gamemode: u8,
@@ -315,6 +319,7 @@ impl App {
             entity_view: HashMap::new(),
             animator: Animator::default(),
             skins_loaded: false,
+            skins: Skins::new(cache_dir()),
             health: None,
             experience: None,
             gamemode: 0,
@@ -1175,6 +1180,22 @@ impl App {
             let sample = motion.sample(t);
             let sneaking = entity.is_sneaking();
             if !hidden_model {
+                let look = self
+                    .skins
+                    .look(uuid, info.and_then(|i| i.textures.as_ref()));
+                let cape = look
+                    .cape
+                    .filter(|_| info.is_some() && entity.skin_parts & SKIN_PART_CAPE != 0)
+                    .map(|slot| Cape {
+                        slot,
+                        swing: CapeSwing::new(
+                            sample.chase,
+                            sample.body_yaw,
+                            sample.walked,
+                            sample.bob,
+                            sneaking,
+                        ),
+                    });
                 mesh.player(&PlayerInstance {
                     position: sample.position,
                     body_yaw: sample.body_yaw,
@@ -1187,9 +1208,13 @@ impl App {
                         swing: sample.swing,
                         sneaking,
                     },
-                    model: info.map_or(SkinModel::default_for(uuid), |i| i.skin_model()),
+                    model: look.model,
                     textured: self.skins_loaded,
                     hurt: sample.hurt,
+                    skin: look.skin,
+                    cape,
+                    layers: entity.skin_parts,
+                    local: false,
                 });
             }
             let Some(info) = info else {
@@ -1243,23 +1268,78 @@ impl App {
             && self.sim.is_active()
             && let Some(sample) = self.self_model.sample()
         {
-            let player = &self.sim.player;
-            mesh.player(&PlayerInstance {
-                position: self.sim.eye_position() - Vec3::Y * player.eye_height(),
-                body_yaw: sample.body_yaw,
-                pose: PlayerPose {
-                    head_yaw: sample.head_yaw,
-                    head_pitch: player.pitch,
-                    limb_swing: sample.limb_swing,
-                    limb_amount: sample.limb_amount,
-                    age: sample.age,
-                    swing: sample.swing,
-                    sneaking: player.sneaking,
-                },
-                model: SkinModel::Classic,
-                textured: self.skins_loaded,
-                hurt: false,
-            });
+            mesh.player(&self.own_instance(&sample));
+        }
+    }
+
+    fn own_look(&self) -> Look {
+        let session = self.options.session.as_ref();
+        let own = self.net.as_ref().and_then(NetSession::uuid);
+        let Some(uuid) = own.or_else(|| session.and_then(|s| parse_uuid(&s.uuid))) else {
+            return self.skins.look(0, None);
+        };
+        let listed = self
+            .world
+            .players
+            .get(uuid)
+            .and_then(|info| info.textures.clone())
+            .filter(|t| t.skin_url.is_some() || t.cape_url.is_some());
+        let textures = listed.or_else(|| {
+            let session = session?;
+            (parse_uuid(&session.uuid) == Some(uuid))
+                .then(|| self.skins.own_profile(&session.uuid))
+                .flatten()
+        });
+        self.skins.look(uuid, textures.as_ref())
+    }
+
+    fn own_instance(&self, sample: &Sample) -> PlayerInstance {
+        let player = &self.sim.player;
+        let look = self.own_look();
+        PlayerInstance {
+            position: self.sim.eye_position() - Vec3::Y * player.eye_height(),
+            body_yaw: sample.body_yaw,
+            pose: PlayerPose {
+                head_yaw: sample.head_yaw,
+                head_pitch: player.pitch,
+                limb_swing: sample.limb_swing,
+                limb_amount: sample.limb_amount,
+                age: sample.age,
+                swing: sample.swing,
+                sneaking: player.sneaking,
+            },
+            model: look.model,
+            textured: self.skins_loaded,
+            hurt: false,
+            skin: look.skin,
+            cape: look.cape.map(|slot| Cape {
+                slot,
+                swing: CapeSwing::new(
+                    sample.chase,
+                    sample.body_yaw,
+                    sample.walked,
+                    sample.bob,
+                    player.sneaking,
+                ),
+            }),
+            layers: SKIN_PARTS_ALL,
+            local: true,
+        }
+    }
+
+    fn push_inventory_player(&self, mesh: &mut EntityMesh, preview: Option<PlayerPreview>) {
+        mesh.clear();
+        let Some(preview) = preview else { return };
+        if !self.sim.is_active() {
+            return;
+        }
+        if let Some(sample) = self.self_model.sample_at(1.0) {
+            mesh.inventory_player(
+                &self.own_instance(&sample),
+                preview.anchor,
+                preview.mouse,
+                INVENTORY_MODEL_SCALE,
+            );
         }
     }
 
@@ -1426,7 +1506,7 @@ impl App {
             None => return,
         };
         self.animator.advance(dt, &self.world.entities);
-        if self.perspective.is_third() && self.sim.is_active() {
+        if self.sim.is_active() {
             self.self_model.update(dt, &self.sim.player);
         } else {
             self.self_model.clear();
@@ -1457,11 +1537,12 @@ impl App {
         let draw_hud = self.frame_log.is_none();
         #[cfg(not(feature = "frame-log"))]
         let draw_hud = true;
+        let mut preview = None;
         if self.in_game {
             if draw_hud {
                 self.hud.covered = self.options_menu.is_open();
                 self.hud.draw(ui, &info, &self.world.inventory, now);
-                self.containers.draw(
+                preview = self.containers.draw(
                     ui,
                     &self.font,
                     &self.world.inventory,
@@ -1474,6 +1555,11 @@ impl App {
         }
         self.options_menu
             .draw(ui, &self.font, &self.game_options, self.sounds.volumes());
+        let mut gui_models = std::mem::take(gfx.renderer.gui_entities_mut());
+        self.push_inventory_player(&mut gui_models, preview);
+        let Some(gfx) = &mut self.gfx else { return };
+        *gfx.renderer.gui_entities_mut() = gui_models;
+        self.skins.pump(&gfx.renderer);
         self.mesh_queue.pump(
             &self.world,
             gfx.renderer.world_mut(),

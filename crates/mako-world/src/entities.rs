@@ -3,6 +3,8 @@ use rustc_hash::FxHashMap;
 pub const MAX_ENTITIES: usize = 1 << 16;
 pub const FLAG_SNEAKING: u8 = 0x02;
 pub const FLAG_INVISIBLE: u8 = 0x20;
+pub const SKIN_PART_CAPE: u8 = 0x01;
+pub const SKIN_PARTS_ALL: u8 = 0x7f;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntityKind {
@@ -37,6 +39,7 @@ pub struct Entity {
     pub head_yaw: i8,
     pub on_ground: bool,
     pub flags: u8,
+    pub skin_parts: u8,
 }
 
 impl Entity {
@@ -49,6 +52,7 @@ impl Entity {
             head_yaw: yaw,
             on_ground: false,
             flags: 0,
+            skin_parts: 0,
         }
     }
 
@@ -150,6 +154,12 @@ impl Entities {
     pub fn set_flags(&mut self, id: i32, flags: u8) {
         if let Some(e) = self.by_id.get_mut(&id) {
             e.flags = flags;
+        }
+    }
+
+    pub fn set_skin_parts(&mut self, id: i32, parts: u8) {
+        if let Some(e) = self.by_id.get_mut(&id) {
+            e.skin_parts = parts;
         }
     }
 }

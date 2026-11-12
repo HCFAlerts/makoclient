@@ -1,5 +1,6 @@
 use std::time::Instant;
 
+use glam::Mat4;
 use mako_assets::{BlockAtlas, Image};
 
 use crate::boxes::{BoxRenderer, Boxes};
@@ -10,6 +11,7 @@ use crate::ui::{Ui, UiRenderer};
 use crate::world_renderer::WorldRenderer;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const GUI_DEPTH_RANGE: f32 = 1000.0;
 const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const SKY: wgpu::Color = wgpu::Color {
     r: 0x78 as f64 / 255.0,
@@ -56,6 +58,7 @@ pub struct Renderer {
     boxes: Boxes,
     box_renderer: BoxRenderer,
     entities: EntityMesh,
+    gui_entities: EntityMesh,
     entity_renderer: EntityRenderer,
     depth_view: wgpu::TextureView,
     suspended: bool,
@@ -236,6 +239,7 @@ impl Renderer {
             boxes: Boxes::default(),
             box_renderer,
             entities: EntityMesh::default(),
+            gui_entities: EntityMesh::default(),
             entity_renderer,
             depth_view,
             suspended: size.0 == 0 || size.1 == 0,
@@ -301,8 +305,16 @@ impl Renderer {
         self.entity_renderer.set_skins(&self.queue, steve, alex)
     }
 
+    pub fn set_skin_slot(&self, slot: u16, image: &Image) -> bool {
+        self.entity_renderer.set_slot(&self.queue, slot, image)
+    }
+
     pub fn entities_mut(&mut self) -> &mut EntityMesh {
         &mut self.entities
+    }
+
+    pub fn gui_entities_mut(&mut self) -> &mut EntityMesh {
+        &mut self.gui_entities
     }
 
     pub fn boxes_mut(&mut self) -> &mut Boxes {
@@ -422,6 +434,21 @@ impl Renderer {
             .prepare(&self.device, &self.queue, &view_proj, &self.boxes);
         self.entity_renderer
             .prepare(&self.device, &self.queue, &view_proj, &self.entities);
+        let (gui_width, gui_height) = self.ui.size();
+        let gui_projection = Mat4::orthographic_rh(
+            0.0,
+            gui_width,
+            gui_height,
+            0.0,
+            -GUI_DEPTH_RANGE,
+            GUI_DEPTH_RANGE,
+        );
+        self.entity_renderer.prepare_gui(
+            &self.device,
+            &self.queue,
+            &gui_projection,
+            &self.gui_entities,
+        );
         self.ui_renderer
             .prepare(&self.device, &self.queue, &mut self.ui);
 
@@ -466,7 +493,51 @@ impl Renderer {
                 })],
                 ..Default::default()
             });
-            self.ui_renderer.draw(&mut pass);
+            if self.entity_renderer.has_gui() {
+                self.ui_renderer.draw_before_models(&mut pass);
+            } else {
+                self.ui_renderer.draw(&mut pass);
+            }
+        }
+        if self.entity_renderer.has_gui() {
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("gui models"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &self.depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Discard,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                self.entity_renderer.draw_gui(&mut pass);
+            }
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ui over models"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            self.ui_renderer.draw_after_models(&mut pass);
         }
         encoder
     }

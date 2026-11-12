@@ -1,6 +1,7 @@
 use glam::Vec3;
 use mako_physics::Player;
 use mako_render::Camera;
+use mako_world::entities::FLAG_SNEAKING;
 use mako_world::{Entities, Entity, EntityKind, FixedPos};
 
 use crate::animation::{Animator, Sample};
@@ -128,6 +129,9 @@ impl SelfModel {
         }
         self.entities
             .head_look(SELF_ID, angle_byte(player.head_yaw));
+        self.entities
+            .set_flags(SELF_ID, if player.sneaking { FLAG_SNEAKING } else { 0 });
+        self.animator.set_local(SELF_ID);
         self.animator.track(&self.entities);
         self.animator.advance(dt, &self.entities);
     }
@@ -137,9 +141,11 @@ impl SelfModel {
     }
 
     pub fn sample(&self) -> Option<Sample> {
-        self.animator
-            .get(SELF_ID)
-            .map(|motion| motion.sample(self.animator.partial()))
+        self.sample_at(self.animator.partial())
+    }
+
+    pub fn sample_at(&self, t: f32) -> Option<Sample> {
+        self.animator.get(SELF_ID).map(|motion| motion.sample(t))
     }
 }
 
