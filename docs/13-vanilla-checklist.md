@@ -116,19 +116,20 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 
 | Item | Status | Parity | Who |
 | --- | --- | --- | --- |
-| Pause menu (Esc): Back to Game, Disconnect; Options disabled | 🟡 | | |
-| Title screen (Multiplayer, Demo World, Options greyed out, Quit) | ✅ | | |
+| Pause menu (Esc): Back to Game, Options..., Disconnect; gaps: Achievements, Statistics, Open to LAN | 🟡 | | |
+| Title screen (Multiplayer, Demo World, Options..., Quit Game) | ✅ | | |
 | Title screen panorama background | ⬜ | visual | |
 | Multiplayer server list: ping, MOTD colours, players, latency bars, version warning, add/edit/delete, refresh, double-click join, saved to `servers.json` | ✅ | server | |
 | Server icons (favicon), drag to reorder, LAN discovery | ⬜ | visual | |
 | Direct connect | ✅ | | |
 | Connecting / disconnected / kicked screens (back to the server list instead of closing) | ✅ | | |
 | Death screen and respawn button | ⬜ | server | |
-| Options: video (render distance, FOV, GUI scale, fullscreen, vsync, max FPS) | ⬜ | | |
-| Options: controls (key binds), mouse sensitivity | ⬜ | | |
-| Options: sound volumes per category (Music & Sounds screen from the title and pause menus) | ✅ | | |
+| Options screen (title and pause menu): FOV slider (30 to 110, Normal at 70, Quake Pro at 110), Music & Sounds, Video Settings, Controls, Done; Skin Customization, Super Secret Settings, Broadcast, Language, Chat, Resource Packs and Snooper shown disabled; Difficulty shown disabled in game with the value from Join Game. Done goes back one screen, Esc closes all and resumes | 🟡 | visual | |
+| Options: Video Settings as a scrolling list in the vanilla order. Wired: render distance 2 to 32 like the real 64-bit client (chunks drawn around the camera and the view distance in Client Settings), Max Framerate 10 to 260 (frame limiter, Unlimited at 260), Use VSync (present mode at runtime), GUI Scale Auto/Small/Normal/Large, Fullscreen (borderless). Stored only: Brightness (no world lighting yet). Shown disabled: Graphics, Smooth Lighting, 3D Anaglyph, View Bobbing, Clouds, Particles, Mipmap Levels, Alternate Blocks, Use VBOs, Entity Shadows | 🟡 | visual | |
+| Options: Controls: Invert Mouse, Sensitivity (vanilla mapping, *yawn* to HYPERSPEED!!!, 100% default), Touchscreen shown disabled; key bind list sorted like vanilla (category, then name), click a bind and press a key or mouse button, Esc unbinds, conflicts in red, Reset per bind and Reset Keys; Right Shift cannot be bound (reserved for the Mako menu). Wired: movement, sprint, sneak, jump, attack, use, inventory, drop and hotbar keys in containers, chat, command, player list, perspective, screenshot, fullscreen, hotbar. Stored only: pick block, drop outside containers, cinematic camera, stream keys, spectator outlines | 🟡 | visual | |
+| Options: sound volumes per category (Music & Sound Options screen, opened from Options; the shared slider now has the vanilla 8 px knob and text colours) | ✅ | | |
 | Resource packs screen | ⬜ | | |
-| Settings saved to disk (`settings.json`: sound volumes, unknown keys kept) | 🟡 | | |
+| Settings saved to disk: `settings.json` (sound volumes) and `options.txt` (video, controls, key binds; vanilla-style keys, unknown lines kept, broken values fall back to defaults); see [03-architecture.md](03-architecture.md#options-and-key-binds) | ✅ | unit tests | |
 
 ## 8. Sound
 
@@ -157,9 +158,9 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 
 | Item | Status | Parity | Who |
 | --- | --- | --- | --- |
-| Fullscreen, window resize, GUI scale | 🟡 | | |
-| Mouse: raw input, sensitivity like vanilla | 🟡 | oracle | |
-| FPS limit, vsync | 🟡 | | |
+| Fullscreen (borderless, Video Settings and F11), window resize, GUI scale setting; gap: vanilla uses exclusive fullscreen | 🟡 | | |
+| Mouse: raw input, sensitivity setting and invert mouse with the vanilla formula; gap: cinematic camera | 🟡 | oracle | |
+| FPS limit (Max Framerate) and VSync from the options; gap: vanilla caps menus without a world to 30 FPS | 🟡 | | |
 | Screenshots (F2 in game saves a PNG; offscreen `--screenshot` of the demo scene) | ✅ | | |
 | Crash handler and log file | ⬜ | | |
 | Release build profile benchmarked against vanilla and Lunar | 🟡 | bench (vanilla 1.8.9 done, Lunar not yet) | |
@@ -192,3 +193,18 @@ The real 1.8.9 client (`tools/oracle-189`) joins the same server: `tools/oracle-
 Side by side: tab list ([vanilla](images/vanilla-tab-list.png), [ours](images/ours-tab-list.png)), title, subtitle, action bar and sidebar ([vanilla](images/vanilla-title-action-bar.png), [ours](images/ours-title-action-bar.png)), chat ([vanilla](images/vanilla-chat.png), [ours](images/ours-chat.png)). Our tab list screenshot was taken before the header and footer width fix was re-shot; sky and lighting differ because we have no sky or lighting yet.
 
 Still unverified against the real client: scroll step sizes (7 lines per wheel notch, 1 with shift, Page Up and Down), hover tooltip look, click handling, F1 and F5 behaviour, the below-name line (compared by eye only), the boss bar choice when several withers are in view, team colour sidebar slots, hearts in the list objective, bold and italic styles (we draw them plain), the heart glyph in the below-name line (needs the unicode font).
+
+### Options screens measured against the real client (2026-11-12)
+
+The real 1.8.9 client joined `mako-bench serve` and opened each screen through `tools/oracle-189` (`-PshotScreen=options|video|controls`; `-PshotScroll=N` scrolls the list by N pixels after each shot). Ours: `mako-client --screenshot out.png --scene options|options-title|options-sound|options-video|options-controls [--cursor X,Y]`. Both at 1280x720, GUI scale 3.
+
+| Item | Result |
+| --- | --- |
+| Options | Every button position, size and label and the FOV slider knob match to the pixel. Differences on purpose: unsupported buttons are greyed out (vanilla: enabled), Difficulty shows the server value. |
+| Video Settings | Order, row height 25, list top and bottom, bands, shadows and scrollbar match. The real 64-bit client allows render distance 2 to 32, not 2 to 16 (fixed). Mipmap Levels is a slider (fixed). Unsupported options are greyed out. |
+| Controls | Option buttons, list rows, label column, category headers, Reset buttons, scrollbar and bottom buttons match, and so does the whole list order. Drop Item belongs to Gameplay, not Inventory (fixed). Push To Talk and Show Stream Commercials default to NONE, Start/Stop Stream to F6, Pause/Unpause to F7 (fixed). |
+| Buttons | Vanilla centres text on `x + width / 2` in whole pixels and draws an odd-width button as two halves of `width / 2`, so a 75 px button is 74 px wide (fixed for all buttons). |
+
+Side by side: Options ([vanilla](images/vanilla-options.png), [ours](images/ours-options.png)), Video Settings ([vanilla](images/vanilla-video-settings.png), [ours](images/ours-video-settings.png)), Controls ([vanilla](images/vanilla-controls.png), [ours](images/ours-controls.png)). The world behind the Options screen differs (another scene, no lighting in ours).
+
+Still unverified: the title-screen version of the screens (the oracle shots need a world), the Music & Sound Options screen, key bind capture timing.
