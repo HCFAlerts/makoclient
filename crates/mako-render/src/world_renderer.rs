@@ -86,7 +86,19 @@ pub struct WorldRenderer {
     visible: Vec<Visible>,
     occlusion: Occlusion,
     occlusion_enabled: bool,
+    render_distance: Option<u32>,
     stats: WorldStats,
+}
+
+pub fn within_render_distance(pos: SectionPos, eye: Vec3, chunks: Option<u32>) -> bool {
+    let Some(chunks) = chunks else {
+        return true;
+    };
+    let eye_x = (eye.x / SECTION_EXTENT).floor() as i64;
+    let eye_z = (eye.z / SECTION_EXTENT).floor() as i64;
+    let dx = (i64::from(pos.x) - eye_x).unsigned_abs();
+    let dz = (i64::from(pos.z) - eye_z).unsigned_abs();
+    dx.max(dz) <= u64::from(chunks)
 }
 
 fn tile_table(atlas: &BlockAtlas) -> [[f32; 4]; MAX_TILES] {
@@ -355,6 +367,7 @@ impl WorldRenderer {
             visible: Vec::new(),
             occlusion: Occlusion::default(),
             occlusion_enabled: true,
+            render_distance: None,
             stats: WorldStats::default(),
         }
     }
@@ -425,6 +438,14 @@ impl WorldRenderer {
 
     pub fn set_occlusion_culling(&mut self, enabled: bool) {
         self.occlusion_enabled = enabled;
+    }
+
+    pub fn set_render_distance(&mut self, chunks: Option<u32>) {
+        self.render_distance = chunks;
+    }
+
+    pub fn render_distance(&self) -> Option<u32> {
+        self.render_distance
     }
 
     pub fn occlusion_culling(&self) -> bool {
@@ -502,6 +523,9 @@ impl WorldRenderer {
             let Some(s) = section else { continue };
             sections += 1;
             resident += u64::from(s.len);
+            if !within_render_distance(s.pos, eye, self.render_distance) {
+                continue;
+            }
             if !frustum.intersects_aabb(s.min, s.min + Vec3::splat(SECTION_EXTENT)) {
                 continue;
             }
@@ -684,5 +708,43 @@ mod tests {
         r.update_section(pos(1), empty(Connectivity::CLOSED));
         assert_eq!(r.section_count(), 0);
         assert!(!reaches(&mut r, 0, 2));
+    }
+
+    fn quad() -> SectionMesh {
+        SectionMesh {
+            vertices: vec![PackedVertex { w0: 0, w1: 0 }; 4],
+            counts: [4, 0, 0],
+            face_counts: [[4, 0, 0, 0, 0, 0, 0], [0; 7], [0; 7]],
+            connectivity: Connectivity::OPEN,
+        }
+    }
+
+    #[test]
+    fn render_distance_is_a_square_of_chunks_around_the_eye() {
+        let at = |x, z| SectionPos { x, y: 3, z };
+        let eye = Vec3::new(-0.5, 70.0, 40.0);
+        assert!(within_render_distance(at(-1, 2), eye, Some(0)));
+        assert!(!within_render_distance(at(0, 2), eye, Some(0)));
+        assert!(within_render_distance(at(-3, 4), eye, Some(2)));
+        assert!(!within_render_distance(at(-4, 2), eye, Some(2)));
+        assert!(!within_render_distance(at(-1, 5), eye, Some(2)));
+        assert!(within_render_distance(at(i32::MAX, i32::MIN), eye, None));
+    }
+
+    #[test]
+    fn sections_beyond_the_render_distance_are_not_drawn() {
+        let mut r = renderer();
+        for x in 0..6 {
+            r.update_section(pos(x), quad());
+        }
+        r.set_occlusion_culling(false);
+        let view = Mat4::perspective_rh(1.2, 1.0, 0.05, 1000.0)
+            * Mat4::look_to_rh(Vec3::new(-8.0, 8.0, 8.0), Vec3::X, Vec3::Y);
+        r.prepare(&view, Vec3::new(-8.0, 8.0, 8.0));
+        assert_eq!(r.stats().visible_sections, 6);
+        r.set_render_distance(Some(2));
+        assert_eq!(r.render_distance(), Some(2));
+        r.prepare(&view, Vec3::new(-8.0, 8.0, 8.0));
+        assert_eq!(r.stats().visible_sections, 2);
     }
 }

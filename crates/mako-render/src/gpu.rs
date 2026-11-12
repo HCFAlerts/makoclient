@@ -63,6 +63,9 @@ pub struct Renderer {
     pacing: Option<Pacing>,
     capture_requested: bool,
     screenshot: Option<Screenshot>,
+    present_modes: Vec<wgpu::PresentMode>,
+    refresh_millihertz: Option<u32>,
+    vsync: bool,
 }
 
 fn choose_present_mode(available: &[wgpu::PresentMode], vsync: bool) -> wgpu::PresentMode {
@@ -80,6 +83,26 @@ fn choose_present_mode(available: &[wgpu::PresentMode], vsync: bool) -> wgpu::Pr
         .copied()
         .find(|mode| available.contains(mode))
         .unwrap_or(wgpu::PresentMode::Fifo)
+}
+
+fn create_pacing(
+    device: &wgpu::Device,
+    config: &wgpu::SurfaceConfiguration,
+    vsync: bool,
+    refresh_millihertz: Option<u32>,
+) -> Option<Pacing> {
+    (!vsync && config.present_mode == wgpu::PresentMode::Mailbox).then(|| {
+        let pacer = PresentPacer::new(refresh_millihertz);
+        log::info!(
+            "no tearing mode: presenting at most every {:?}, the frames in between are drawn but not shown",
+            pacer.interval()
+        );
+        Pacing {
+            pacer,
+            in_flight: InFlight::new(MAX_FRAMES_IN_FLIGHT),
+            unpresented: create_unpresented_view(device, config),
+        }
+    })
 }
 
 fn check_atlas(atlas: &BlockAtlas) -> Result<(), RenderError> {
@@ -136,24 +159,17 @@ impl Renderer {
             config.usage |= wgpu::TextureUsages::COPY_SRC;
         }
         surface.configure(&device, &config);
-        let pacing = (!vsync && config.present_mode == wgpu::PresentMode::Mailbox).then(|| {
-            let pacer = PresentPacer::new(refresh_millihertz);
-            log::info!(
-                "no tearing mode: presenting at most every {:?}, the frames in between are drawn but not shown",
-                pacer.interval()
-            );
-            Pacing {
-                pacer,
-                in_flight: InFlight::new(MAX_FRAMES_IN_FLIGHT),
-                unpresented: create_unpresented_view(&device, &config),
-            }
-        });
+        let pacing = create_pacing(&device, &config, vsync, refresh_millihertz);
         let gpu = Gpu {
             device,
             queue,
             adapter_info,
         };
-        Ok(Self::build(Some(surface), gpu, config, atlas, size, pacing))
+        let mut renderer = Self::build(Some(surface), gpu, config, atlas, size, pacing);
+        renderer.present_modes = capabilities.present_modes;
+        renderer.refresh_millihertz = refresh_millihertz;
+        renderer.vsync = vsync;
+        Ok(renderer)
     }
 
     pub async fn offscreen(
@@ -227,7 +243,29 @@ impl Renderer {
             pacing,
             capture_requested: false,
             screenshot: None,
+            present_modes: Vec::new(),
+            refresh_millihertz: None,
+            vsync: true,
         }
+    }
+
+    pub fn vsync(&self) -> bool {
+        self.vsync
+    }
+
+    pub fn set_vsync(&mut self, vsync: bool) {
+        if self.surface.is_none() || self.vsync == vsync {
+            return;
+        }
+        self.vsync = vsync;
+        self.config.present_mode = choose_present_mode(&self.present_modes, vsync);
+        log::info!("present mode {:?}", self.config.present_mode);
+        self.pacing = create_pacing(&self.device, &self.config, vsync, self.refresh_millihertz);
+        self.reconfigure();
+    }
+
+    pub fn set_render_distance(&mut self, chunks: Option<u32>) {
+        self.world.set_render_distance(chunks);
     }
 
     pub fn adapter_info(&self) -> &wgpu::AdapterInfo {
