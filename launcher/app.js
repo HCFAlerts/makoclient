@@ -233,7 +233,7 @@ function renderUpdate() {
   status.textContent = updateText(update);
   status.classList.toggle("error", update.phase === "failed");
   const busy = update.phase === "checking" || update.phase === "downloading";
-  $("#check-updates").disabled = busy || update.phase === "ready";
+  $("#check-updates").disabled = pending || busy || update.phase === "ready";
   const ready = update.phase === "ready";
   const running = state.session.running;
   $("#restart-update").hidden = !ready;
@@ -261,13 +261,17 @@ function renderUpdate() {
 }
 
 async function checkUpdates() {
-  if (preview) return;
+  if (preview || pending) return;
+  const version = stateVersion;
   manualCheck = true;
   try {
-    state = await invoke("check_for_updates");
+    const fresh = await invoke("check_for_updates");
+    if (pending || version !== stateVersion) return;
+    state = fresh;
     stateVersion += 1;
     renderPreferences();
   } catch (error) {
+    if (pending || version !== stateVersion) return;
     manualCheck = false;
     notice(errorText(error), true);
   }

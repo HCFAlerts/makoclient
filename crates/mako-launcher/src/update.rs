@@ -222,13 +222,12 @@ impl Updates {
         self.set_phase(Phase::Failed { message });
     }
 
-    pub fn reset(&self) {
-        self.with_inner(|inner| {
-            if !matches!(inner.phase, Phase::Checking | Phase::Downloading { .. }) {
-                inner.phase = Phase::Idle;
-                inner.staged = None;
-            }
-        });
+    pub fn for_channel_change(&self) -> Self {
+        Self::new(
+            self.settings.clone(),
+            self.can_install,
+            self.current_version.clone(),
+        )
     }
 
     pub fn is_ready(&self) -> bool {
@@ -544,15 +543,19 @@ mod tests {
     }
 
     #[test]
-    fn reset_drops_a_finished_check_but_not_one_in_flight() {
-        let updates = enabled();
-        updates.fail("x".into());
-        updates.reset();
-        assert_eq!(updates.view().phase, Phase::Idle);
-        assert!(updates.begin_check());
-        updates.reset();
-        assert_eq!(updates.view().phase, Phase::Checking);
-        assert!(!updates.is_ready());
+    fn switching_channels_starts_a_fresh_check_while_the_old_one_downloads() {
+        let experimental = enabled();
+        assert!(experimental.begin_check());
+        experimental.progress("0.2.0", 10, Some(100));
+
+        let stable = experimental.for_channel_change();
+        assert_eq!(stable.view().phase, Phase::Idle);
+        assert!(stable.begin_check());
+
+        experimental.progress("0.2.0", 20, Some(100));
+        experimental.fail("Could not reach the update server.".into());
+        assert_eq!(stable.view().phase, Phase::Checking);
+        assert!(stable.install(false).is_err());
     }
 
     #[test]

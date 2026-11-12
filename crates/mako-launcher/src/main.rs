@@ -9,7 +9,7 @@ mod update;
 mod versions;
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
 
 use account::Accounts;
@@ -94,6 +94,9 @@ fn save_preferences(
     preferences.keep_dev_only(account::DEV_BUILD);
     with_launcher(state, |launcher| {
         preferences::save(&launcher.config_path, &preferences)?;
+        if launcher.preferences.update_channel != preferences.update_channel {
+            launcher.updates = Arc::new(launcher.updates.for_channel_change());
+        }
         launcher.preferences = preferences;
         launcher.warning = None;
         launcher.snapshot()
@@ -226,44 +229,51 @@ fn update_settings(app: &tauri::App) -> Option<update::Settings> {
     }
 }
 
-fn spawn_update_scheduler(app: tauri::AppHandle, updates: Arc<Updates>) {
+fn spawn_update_scheduler(app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         let started = Instant::now();
         let mut last_check: Option<Instant> = None;
         let mut last_failed = false;
-        let mut last_channel = None;
+        let mut last_updates = Weak::new();
         let mut startup = true;
         loop {
-            let (auto, channel) = app
-                .state::<Mutex<Launcher>>()
-                .lock()
-                .map(|launcher| {
+            let Some((auto, channel, updates)) =
+                app.state::<Mutex<Launcher>>().lock().ok().map(|launcher| {
                     (
                         launcher.preferences.auto_update,
                         launcher.preferences.update_channel,
+                        launcher.updates.clone(),
                     )
                 })
-                .unwrap_or((false, update::Channel::Stable));
-            if last_channel.is_some_and(|previous| previous != channel) {
-                updates.reset();
+            else {
+                break;
+            };
+            let active_updates = Arc::downgrade(&updates);
+            if !Weak::ptr_eq(&last_updates, &active_updates) {
                 last_check = None;
                 last_failed = false;
+                last_updates = active_updates;
             }
-            last_channel = Some(channel);
             if update::auto_check_due(auto, last_check.map(|at| at.elapsed()), last_failed) {
                 last_check = Some(Instant::now());
                 update::run_check(&app, &updates, channel).await;
+                let state = app.state::<Mutex<Launcher>>();
+                let Ok(mut launcher) = state.lock() else {
+                    break;
+                };
+                if !Arc::ptr_eq(&updates, &launcher.updates) {
+                    continue;
+                }
                 last_failed = updates.failed();
                 if startup && started.elapsed() > update::STARTUP_INSTALL_WINDOW {
                     startup = false;
                 }
-                if startup && updates.is_ready() {
-                    let state = app.state::<Mutex<Launcher>>();
-                    if let Ok(mut launcher) = state.lock()
-                        && let Err(error) = install_staged(&app, &mut launcher)
-                    {
-                        eprintln!("Automatic update postponed: {error:#}");
-                    }
+                if startup
+                    && launcher.preferences.auto_update
+                    && updates.is_ready()
+                    && let Err(error) = install_staged(&app, &mut launcher)
+                {
+                    eprintln!("Automatic update postponed: {error:#}");
                 }
                 if !last_failed {
                     startup = false;
@@ -320,9 +330,7 @@ fn main() -> Result<()> {
                 ),
                 app.package_info().version.to_string(),
             ));
-            if updates.enabled() {
-                spawn_update_scheduler(app.handle().clone(), updates.clone());
-            }
+            let updates_enabled = updates.enabled();
             let accounts = Arc::new(Accounts::new(
                 account::client_id(
                     option_env!("MAKO_MSA_CLIENT_ID"),
@@ -343,6 +351,9 @@ fn main() -> Result<()> {
                 updates,
                 accounts: accounts.clone(),
             }));
+            if updates_enabled {
+                spawn_update_scheduler(app.handle().clone());
+            }
             accounts.restore();
             Ok(())
         })
