@@ -57,7 +57,7 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Weather (rain, snow, lightning) | ⬜ | visual | |
 | Block breaking (progress, crack overlay, dig packets) | 🟡 | oracle | |
 | Block placing (use packet, face, cursor position) | ⬜ | oracle | |
-| Block outline under crosshair | ⬜ | visual | |
+| Block outline under crosshair: 2 px black lines at 40 % opacity on the target box grown by 0.002, depth-tested, drawn before translucent blocks; picked every frame from the interpolated eye; hidden with F1, in free fly, adventure and spectator mode, with the eye in water and when an entity is targeted ([screenshot](images/world-outline.png)); gap: blocks without a selection or collision box (rails, buttons, crops) are not targeted yet | ✅ | visual | |
 | Signs, banners, skulls, chests, beacons (tile entities) | ⬜ | visual | |
 | Particles (break, walk, crit, potion, smoke) | ⬜ | visual | |
 | Animated textures (water, lava, fire, portal) | ⬜ | visual | |

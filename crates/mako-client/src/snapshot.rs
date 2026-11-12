@@ -9,7 +9,7 @@ use mako_render::{
     mesh_sections,
 };
 
-use crate::app::{load_atlas, load_gui_atlas, load_skins, load_translations};
+use crate::app::{block_outline, load_atlas, load_gui_atlas, load_skins, load_translations};
 use crate::chat::Translations;
 use crate::containers::ContainerUi;
 use crate::demo::{SPAWN, demo_world, section_positions};
@@ -131,6 +131,7 @@ fn options_scene(scene: &Scene) -> Option<OptionsMenu> {
     Some(menu)
 }
 
+const OUTLINE_LOOK: (f32, f32) = (-20.0, 35.0);
 const SKIN_SLOT: u16 = 0;
 const CAPE_SLOT: u16 = 1;
 
@@ -249,6 +250,20 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     let mut sim = Sim::new();
     sim.spawn(SPAWN.0, SPAWN.1, SPAWN.2, SPAWN.3, SPAWN.4);
     let mut camera = Camera::new(Vec3::ZERO, 0.0, 0.0);
+    if scene.name == Some("outline") {
+        sim.player.yaw = OUTLINE_LOOK.0;
+        sim.player.pitch = OUTLINE_LOOK.1;
+        let mut scratch = Vec::new();
+        let player = &sim.player;
+        let target = block_outline(
+            &world,
+            player.eye_position(),
+            (player.yaw, player.pitch),
+            false,
+            &mut scratch,
+        );
+        renderer.set_outline(target);
+    }
     sim.sync_camera(&mut camera);
     let info = HudInfo {
         health: Some(20.0),

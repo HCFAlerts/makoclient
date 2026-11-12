@@ -8,6 +8,7 @@ pub mod gpu;
 pub mod mesh_queue;
 pub mod mesher;
 pub mod occlusion;
+pub mod outline;
 pub mod pacing;
 pub mod player_model;
 pub mod ui;

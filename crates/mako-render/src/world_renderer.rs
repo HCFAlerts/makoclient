@@ -570,14 +570,23 @@ impl WorldRenderer {
         };
     }
 
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        profiling::scope!("world draw");
+    pub fn draw_solid(&self, pass: &mut wgpu::RenderPass<'_>) {
+        profiling::scope!("world draw solid");
+        self.draw_kinds(pass, 0..2);
+    }
+
+    pub fn draw_translucent(&self, pass: &mut wgpu::RenderPass<'_>) {
+        profiling::scope!("world draw translucent");
+        self.draw_kinds(pass, 2..3);
+    }
+
+    fn draw_kinds(&self, pass: &mut wgpu::RenderPass<'_>, kinds: std::ops::Range<usize>) {
         if self.visible.is_empty() {
             return;
         }
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-        for kind in 0..3 {
+        for kind in kinds {
             pass.set_pipeline(&self.pipelines[kind]);
             let mut page = u32::MAX;
             let mut draw = |v: &Visible| {

@@ -9,7 +9,8 @@ use mako_assets::{BlockAtlas, MinecraftDir};
 use mako_audio::{MusicContext, Volumes};
 use mako_inventory::Key;
 use mako_physics::{
-    Aabb, ClickAction, ClickEnv, ClickInput, Clicker, Target as AttackTarget, entity_box, pick,
+    Aabb, ClickAction, ClickEnv, ClickInput, Clicker, Pick, Target as AttackTarget, entity_box,
+    eye_medium, outline_box, pick,
 };
 use mako_render::sections_affected_by;
 use mako_render::{
@@ -18,7 +19,8 @@ use mako_render::{
     name_tag_anchor, rgba,
 };
 use mako_world::{
-    Entities, Entity, EntityKind, SKIN_PART_CAPE, SKIN_PARTS_ALL, SectionPos, World, mob_size,
+    Entities, Entity, EntityKind, Medium, SKIN_PART_CAPE, SKIN_PARTS_ALL, SectionPos, World,
+    mob_size,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -127,6 +129,7 @@ pub struct App {
     blockers: Vec<Aabb>,
     click_actions: Vec<ClickAction>,
     pick_boxes: Vec<Aabb>,
+    outline_boxes: Vec<Aabb>,
     broken: Vec<SectionPos>,
     mesh_queue: MeshQueue,
     #[cfg(feature = "frame-log")]
@@ -304,6 +307,7 @@ impl App {
             blockers: Vec::new(),
             click_actions: Vec::new(),
             pick_boxes: Vec::new(),
+            outline_boxes: Vec::new(),
             broken: Vec::new(),
             mesh_queue: MeshQueue::default(),
             #[cfg(feature = "frame-log")]
@@ -910,6 +914,22 @@ impl App {
         }
         self.sim.sync_camera(&mut self.camera);
         Ok(())
+    }
+
+    fn outline_target(&mut self) -> Option<(Vec3, Vec3)> {
+        if !self.in_game || !self.physics_active() || self.gamemode >= 2 || self.hud.hidden {
+            return None;
+        }
+        let player = &self.sim.player;
+        let (x, y, z) = player.interpolated_position(self.sim.alpha());
+        let eye = [x, y + f64::from(player.eye_height()), z];
+        block_outline(
+            &self.world,
+            eye,
+            (player.yaw, player.pitch),
+            self.gamemode == 1,
+            &mut self.outline_boxes,
+        )
     }
 
     fn own_position(&self) -> [f64; 3] {
@@ -1549,7 +1569,9 @@ impl App {
         }
         self.push_entities(&mut boxes, dt);
         self.push_players(&mut figures, &render_camera);
+        let outline = self.outline_target();
         let Some(gfx) = &mut self.gfx else { return };
+        gfx.renderer.set_outline(outline);
         *gfx.renderer.boxes_mut() = boxes;
         *gfx.renderer.entities_mut() = figures;
         let (width, height) = gfx.renderer.size();
@@ -1885,6 +1907,35 @@ fn refresh_millihertz(window: &Window) -> Option<u32> {
         .current_monitor()
         .or_else(|| window.available_monitors().next())
         .and_then(|monitor| monitor.refresh_rate_millihertz())
+}
+
+pub fn block_outline(
+    world: &World,
+    eye: [f64; 3],
+    (yaw, pitch): (f32, f32),
+    creative: bool,
+    scratch: &mut Vec<Aabb>,
+) -> Option<(Vec3, Vec3)> {
+    if eye_medium(world, eye) == Medium::Water {
+        return None;
+    }
+    let picked = pick(
+        world,
+        eye,
+        yaw,
+        pitch,
+        creative,
+        attack_targets(&world.entities),
+        scratch,
+    );
+    let Pick::Block { block, .. } = picked else {
+        return None;
+    };
+    let b = outline_box(world, block, scratch)?;
+    Some((
+        Vec3::new(b.min_x as f32, b.min_y as f32, b.min_z as f32),
+        Vec3::new(b.max_x as f32, b.max_y as f32, b.max_z as f32),
+    ))
 }
 
 fn attack_targets(entities: &Entities) -> impl Iterator<Item = AttackTarget> + '_ {
