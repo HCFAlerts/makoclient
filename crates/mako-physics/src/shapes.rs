@@ -715,6 +715,10 @@ pub fn selection_boxes(
                 put([0.0, 0.0, 0.0, 1.0, 0.5, 1.0]);
             }
         }
+        Kind::SnowLayer => {
+            let height = f64::from((meta & 7) + 1) * 0.125;
+            put([0.0, 0.0, 0.0, 1.0, height, 1.0]);
+        }
         Kind::Fence => {
             let n = fence_connects(world, x, y, z - 1, id);
             let s = fence_connects(world, x, y, z + 1, id);

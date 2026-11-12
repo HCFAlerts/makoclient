@@ -28,11 +28,11 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 
 | Item | Status | Parity | Who |
 | --- | --- | --- | --- |
-| Pick target under crosshair (3.0 survival entity reach, up to 6.0 in creative, eye ray, hitbox border, selection outlines of plants, torches, slabs, fences, gates, walls, panes) | 🟡 | oracle | |
+| Pick target under crosshair (3.0 survival entity reach, up to 6.0 in creative, eye ray, hitbox border, selection outlines of plants, torches, slabs, snow layers, fences, gates, walls, panes) | 🟡 | oracle | |
 | Attack packet + arm swing packet in vanilla order | ✅ | oracle | |
 | Click cooldown (10-tick miss delay, reset on release) | ✅ | oracle | |
 | Mobs and objects as targets: fixed-size kinds (see docs/04); gap: sizes that depend on entity metadata (baby zombies and animals, skeleton type, slime and magma cube size, guardian, armor stand, horse), item frames, paintings, leash knots, falling blocks, ender dragon parts | 🟡 | oracle | |
-| Pick gaps: 3-tick position smoothing of other players, outlines of stairs, doors, trapdoors, rails, ladders, vines, buttons, levers, signs, snow layers, double plants (cannot be placed by the oracle one half at a time), mushrooms, crops and the remaining outline-only blocks, riding | ⬜ | oracle | |
+| Pick gaps: 3-tick position smoothing of other players, outlines of stairs, doors, trapdoors, rails, ladders, vines, buttons, levers, signs, double plants (cannot be placed by the oracle one half at a time), mushrooms, crops and the remaining outline-only blocks, riding | ⬜ | oracle | |
 | Block digging on left click (bare hand or tool, on the ground or airborne, in water or not, survival and creative; tool class and tier speeds, harvest rule, Efficiency, Haste, Mining Fatigue, Aqua Affinity, tool change, tag change and server held slot change while digging; gaps: adventure mode, blocks missing from the hardness table do not dig) | 🟡 | oracle | |
 | Right click use of the held item in the air: use packet with the held stack bytes, release packet, 4-tick repeat delay, press and release rules, slot change and server stack replacement ending a use, entity interact packets before the use | ✅ | oracle | |
 | Sword block, eat (apple, golden apple, steak), drink (potion, milk), bow draw and release with arrow and durability, throw (snowball, egg, ender pearl, splash potion), fishing rod cast and reel, creative differences | ✅ | oracle | |
