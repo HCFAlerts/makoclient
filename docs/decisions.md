@@ -65,6 +65,7 @@ Add every new decision here, with the date.
 | 2026-11-12 | Show upgrade progress across launcher pages, wait until the restart notice appears before an automatic install, and confirm the installed version on reopen | Keep the update visible through the Windows installer handoff |
 | 2026-11-12 | Keep updater status in the Settings check row and use a short notice over other pages for restart and installation. Bundle Peakstone's official mark. Use browser sign-in with PKCE by default and keep the device link as an alternative | Prevent updates from moving the layout and let players sign in without entering a code |
 | 2026-11-12 | Update the Dev build first and wait for the founder's confirmation before publishing any official launcher or client release | Give the founder a local build to review before it reaches the update channels |
+| 2026-11-12 | Peakstone's Mako side is built in the existing `Jan1k1/peakstone` repo (keep its Next.js marketplace, add a `mako_mod` content type, Rust for the package tool, CDN snapshots and immutable files); the contract is `docs/peakstone-api.md` | Reuses working payments, reviews and moderation; scale comes from the CDN, not from a rewrite |
 
 ## Proposals (not decided yet)
 

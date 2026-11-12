@@ -40,3 +40,4 @@ Each part brings players to the other two: players find mods on Peakstone, play 
 ## Status
 
 - The launcher's Mods tab shows the Peakstone mark bundled as a local asset and says mods are coming soon. It makes no requests to peakstone.app.
+- 2026-11-12: Eda builds the Mako side of Peakstone in the existing `Jan1k1/peakstone` repo (Next.js marketplace for server plugins, extended with a `mako_mod` content type). The contract between Peakstone and the launcher is [peakstone-api.md](peakstone-api.md).
