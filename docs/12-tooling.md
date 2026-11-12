@@ -15,7 +15,7 @@ We use modern Rust: stable 1.96+, edition 2024, Cargo resolver 3. Rule: measure 
 | `cargo-nextest` (CI) | Faster test runs |
 | `cargo-machete` (CI) | Fails on unused dependencies |
 | `mimalloc` | Global allocator in `mako-client` (benchmark it once `mako-bench` exists) |
-| `profiling` + Tracy | `cargo run -p mako-client --features tracy --profile profiling`, then connect the Tracy app. Off by default, zero cost. |
+| `profiling` + Tracy | `cargo run -p mako-client --features tracy,dev --profile profiling`, then connect the Tracy app. Off by default, zero cost. |
 | `divan` | `cargo bench -p mako-protocol` (VarInt, frame encode/decode) |
 | Release profile | `lto = "fat"`, `codegen-units = 1`, `panic = "abort"` |
 | `profiling` profile | Release speed + line tables for `samply` and Tracy |

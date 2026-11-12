@@ -33,11 +33,14 @@ mod widgets;
 
 use anyhow::{Context, Result, bail};
 use app::{App, Capture, Options};
+use mako_auth::GameSession;
 use net::Target;
 use winit::event_loop::{ControlFlow, EventLoop};
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+const OFFLINE_ALLOWED: bool = cfg!(any(debug_assertions, feature = "dev"));
 
 fn main() -> Result<()> {
     env_logger::Builder::from_env(
@@ -53,10 +56,26 @@ fn main() -> Result<()> {
             .and_then(|i| args.get(i + 1))
             .map(String::as_str)
     };
-    let name = value("--name").unwrap_or("MakoDev");
+    let session = if has("--session-from-stdin") {
+        Some(
+            GameSession::read_from(std::io::stdin().lock())
+                .context("cannot read the session from the launcher")?,
+        )
+    } else {
+        None
+    };
+    if session.is_none() && !OFFLINE_ALLOWED {
+        bail!(
+            "Start Mako Client from the launcher and sign in with a Microsoft account that owns Minecraft: Java Edition."
+        );
+    }
+    let name = session
+        .as_ref()
+        .map_or(value("--name").unwrap_or("MakoDev"), |s| s.name.as_str());
     let connect = value("--connect")
         .map(|address| Target::parse(address, name))
-        .transpose()?;
+        .transpose()?
+        .map(|target| target.with_session(session.clone()));
 
     if let Some(path) = value("--screenshot") {
         let size = value("--size").unwrap_or("1280x720");
@@ -119,6 +138,7 @@ fn main() -> Result<()> {
         connect,
         name: name.to_string(),
         capture,
+        session,
     };
 
     let event_loop = EventLoop::new()?;

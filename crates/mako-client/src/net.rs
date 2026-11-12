@@ -1,8 +1,9 @@
 use std::sync::mpsc::TryRecvError;
 
 use anyhow::{Context, Result, anyhow};
+use mako_auth::{Auth, Endpoints, GameSession};
 use mako_physics::{DigStatus, EntityAction, MovePacket, TickOutput};
-use mako_protocol::client::{Connection, ServerEvent, connect_offline};
+use mako_protocol::client::{Connection, ServerEvent, connect_offline, connect_online};
 use mako_protocol::codec::Position;
 use mako_protocol::play::ClientPacket;
 use mako_protocol::play::players::{
@@ -29,6 +30,7 @@ pub struct Target {
     pub host: String,
     pub port: u16,
     pub name: String,
+    pub session: Option<GameSession>,
 }
 
 impl Target {
@@ -41,8 +43,34 @@ impl Target {
             host: host.to_string(),
             port,
             name: name.to_string(),
+            session: None,
         })
     }
+
+    pub fn with_session(mut self, session: Option<GameSession>) -> Self {
+        if let Some(session) = &session {
+            self.name.clone_from(&session.name);
+        }
+        self.session = session;
+        self
+    }
+}
+
+fn open(target: &Target) -> Result<Connection> {
+    let Some(session) = &target.session else {
+        return Ok(connect_offline(&target.host, target.port, &target.name)?);
+    };
+    let auth = Auth::new(Endpoints::default())?;
+    let join = |server_hash: &str| {
+        auth.join_server(session, server_hash)
+            .map_err(|error| error.to_string())
+    };
+    Ok(connect_online(
+        &target.host,
+        target.port,
+        &session.name,
+        &join,
+    )?)
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -176,8 +204,8 @@ pub struct NetSession {
 
 impl NetSession {
     pub fn connect(target: &Target) -> Result<Self> {
-        let connection = connect_offline(&target.host, target.port, &target.name)
-            .with_context(|| format!("cannot join {}:{}", target.host, target.port))?;
+        let connection =
+            open(target).with_context(|| format!("cannot join {}:{}", target.host, target.port))?;
         log::info!(
             "logged in to {}:{} as {}",
             target.host,
@@ -751,6 +779,25 @@ mod tests {
         let t = Target::parse("mc.example.net", "Tester").unwrap();
         assert_eq!(t.port, 25565);
         assert!(Target::parse("host:notaport", "x").is_err());
+    }
+
+    #[test]
+    fn the_signed_in_profile_name_replaces_the_offline_name() {
+        let session = GameSession {
+            name: "Notch".into(),
+            uuid: "069a79f444e94726a5befca90e38aaf5".into(),
+            access_token: mako_auth::Secret::new("SECRET-VALUE".into()),
+        };
+        let t = Target::parse("localhost", "MakoDev")
+            .unwrap()
+            .with_session(Some(session.clone()));
+        assert_eq!(t.name, "Notch");
+        assert_eq!(t.session, Some(session));
+        assert!(!format!("{t:?}").contains("SECRET-VALUE"));
+        let t = Target::parse("localhost", "MakoDev")
+            .unwrap()
+            .with_session(None);
+        assert_eq!((t.name.as_str(), t.session), ("MakoDev", None));
     }
 
     #[test]

@@ -14,7 +14,7 @@
 #     --no-wait                do not wait for a quiet machine (the run is still logged as busy)
 #     --check-quiet            only print whether the machine is quiet right now
 #
-# Build first: cargo build --release -p mako-bench && cargo build --release -p mako-client --features frame-log
+# Build first: cargo build --release -p mako-bench && cargo build --release -p mako-client --features frame-log,dev
 # Summary table: python3 tools/bench-vanilla-stats.py summary <out>/results.jsonl
 # The 1.8.9 client jar for our textures is read from the Loom cache (override with MAKO_BENCH_JAR).
 # Raw frame logs and results stay in .local/ (never committed). Needs: cargo, a desktop

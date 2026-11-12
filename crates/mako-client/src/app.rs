@@ -91,6 +91,7 @@ pub struct Options {
     pub connect: Option<Target>,
     pub name: String,
     pub capture: Option<Capture>,
+    pub session: Option<mako_auth::GameSession>,
 }
 
 struct Gfx {
@@ -377,6 +378,7 @@ impl App {
     }
 
     fn start_connect(&mut self, target: Target) {
+        let target = target.with_session(self.options.session.clone());
         let (sender, receiver) = channel();
         self.server = Some(format!("{}:{}", target.host, target.port));
         self.player_name = target.name.clone();

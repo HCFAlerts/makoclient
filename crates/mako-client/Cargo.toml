@@ -13,6 +13,7 @@ glam.workspace = true
 log.workspace = true
 mako-assets.workspace = true
 mako-audio.workspace = true
+mako-auth.workspace = true
 mako-inventory.workspace = true
 mako-physics.workspace = true
 mako-protocol.workspace = true
@@ -29,6 +30,7 @@ wgpu.workspace = true
 winit.workspace = true
 
 [features]
+dev = []
 frame-log = []
 tracy = ["profiling/profile-with-tracy"]
 
