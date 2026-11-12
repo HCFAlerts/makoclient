@@ -258,7 +258,11 @@ function renderUpdate() {
     element.hidden = !update.enabled;
   if (!update.enabled) return;
   const phase =
-    pending === "install" ? "installing" : pending === "check" ? "checking" : update.phase;
+    pending === "install"
+      ? "installing"
+      : pending === "check"
+        ? "checking"
+        : update.phase;
   $("#update-version").textContent = version;
   const status = $("#update-status");
   const detail = updateText({ ...update, phase });
@@ -279,7 +283,8 @@ function renderUpdate() {
   if (document.body.dataset.page !== "settings") {
     if (ready && auto && !running && pending !== "launch")
       message = `Update ${update.version} ready. Restarting shortly…`;
-    if (phase === "installing") message = "Installing update. Mako Client will reopen.";
+    if (phase === "installing")
+      message = "Installing update. Mako Client will reopen.";
   }
   if (message !== updateNotice) {
     updateNotice = message;
@@ -435,7 +440,8 @@ $("#version-list").addEventListener("click", async (event) => {
     return;
   }
   versionMenu.close();
-  if (actionBusy() || item.dataset.value === state.preferences.game_version) return;
+  if (actionBusy() || item.dataset.value === state.preferences.game_version)
+    return;
   const preferences = {
     ...structuredClone(state.preferences),
     game_version: item.dataset.value,
@@ -455,7 +461,13 @@ $("#version-list").addEventListener("click", async (event) => {
 });
 
 let lastAccountError = null;
-const accountMenu = popover($("#account-button"), $("#account-menu"));
+const accountDrawer = $("#account-drawer");
+
+function setHead(image, empty, url) {
+  image.hidden = !url;
+  if (url && image.getAttribute("src") !== url) image.src = url;
+  empty.hidden = !image.hidden;
+}
 
 function renderAccount() {
   const account = state.account ?? {
@@ -468,25 +480,51 @@ function renderAccount() {
   const browser = account.phase === "browser";
   const busy =
     pending === "sign_in" || ["starting", "checking"].includes(account.phase);
+  const devOnly = account.dev_build && !account.available;
   $("#dev-mark").hidden = !account.dev_build;
   $("#checker-setting").hidden = !account.dev_build;
   $("#player-name-setting").hidden = !account.dev_build;
-  $("#account").hidden = !account.available;
+
+  const button = $("#account-button");
+  button.hidden = !account.available && !account.dev_build;
+  const label = signedIn
+    ? account.name
+    : devOnly
+      ? state.preferences.player_name
+      : waiting || browser || busy
+        ? "Signing in…"
+        : "Sign in";
+  $("#account-name").textContent = label;
+  button.setAttribute(
+    "aria-label",
+    signedIn
+      ? `Account: ${account.name}`
+      : devOnly
+        ? "Player settings"
+        : "Account",
+  );
+  button.setAttribute("aria-haspopup", devOnly ? "false" : "dialog");
+  const head = signedIn ? account.head : null;
+  setHead($("#account-head"), $("#account-head-empty"), head);
+  setHead($("#account-row-head"), $("#account-row-head-empty"), head);
+
+  $("#account-row").hidden = !signedIn;
+  $("#account-row-name").textContent = signedIn ? account.name : "";
+  $("#account").hidden = signedIn || !account.available;
+  $("#account-empty").hidden = waiting;
   const signIn = $("#account-sign-in");
-  signIn.hidden = signedIn || waiting;
+  signIn.hidden = waiting;
   signIn.disabled = busy || browser;
   $("#account-sign-in-label").textContent = browser
-    ? "Finish in browser"
+    ? "Finish in your browser"
     : busy
       ? "Signing in…"
       : "Sign in with Microsoft";
-  $("#account-sign-in-link").hidden = signedIn || waiting || busy;
+  $("#account-sign-in-link").hidden = waiting || busy || browser;
   $("#account-cancel").hidden = !waiting && !browser;
   $("#account-cancel").disabled = pending === "cancel_sign_in";
   $("#account-cancel").textContent =
     pending === "cancel_sign_in" ? "Canceling…" : "Cancel";
-  if (!signedIn) accountMenu.close(false);
-  $("#account-profile").hidden = !signedIn;
   const code = $("#account-code");
   code.hidden = !waiting;
   if (waiting) {
@@ -498,22 +536,31 @@ function renderAccount() {
       ` at ${account.verification_uri.replace(/^https:\/\/(www\.)?/, "")}`,
     );
   }
-  const head = $("#account-head");
-  head.hidden = !(signedIn && account.head);
-  if (signedIn && account.head && head.getAttribute("src") !== account.head)
-    head.src = account.head;
-  $("#account-head-empty").hidden = !head.hidden;
-  $("#account-name").textContent = signedIn ? account.name : "";
-  $("#account-button").setAttribute(
-    "aria-label",
-    signedIn ? `Account: ${account.name}` : "Account",
-  );
-  $("#dev-profile").hidden = !account.dev_build || signedIn;
-  $("#profile-name").textContent = state.preferences.player_name;
   const error = account.phase === "failed" ? account.message : account.warning;
   if (error && error !== lastAccountError) notice(error, true);
   lastAccountError = error ?? null;
 }
+
+function openAccountDrawer() {
+  const account = state.account ?? {};
+  if (account.dev_build && !account.available) {
+    page("settings");
+    return;
+  }
+  if (!accountDrawer.open) accountDrawer.showModal();
+  $("#account-button").setAttribute("aria-expanded", "true");
+}
+
+accountDrawer.addEventListener("close", () =>
+  $("#account-button").setAttribute("aria-expanded", "false"),
+);
+accountDrawer.addEventListener("click", (event) => {
+  if (event.target === accountDrawer) accountDrawer.close();
+});
+$("#account-button").addEventListener("click", openAccountDrawer);
+$("#close-account-drawer").addEventListener("click", () =>
+  accountDrawer.close(),
+);
 
 function previewHead() {
   const colors = {
@@ -562,7 +609,10 @@ function previewAccount(command) {
 async function accountAction(command, viaLink = false) {
   if (actionBusy()) return;
   if (preview) {
-    state.account = { ...state.account, ...previewAccount(viaLink ? "waiting" : command) };
+    state.account = {
+      ...state.account,
+      ...previewAccount(viaLink ? "waiting" : command),
+    };
     renderAccount();
     return;
   }
@@ -570,7 +620,10 @@ async function accountAction(command, viaLink = false) {
   renderAccount();
   updateSession();
   try {
-    state = await invoke(command, command === "sign_in" ? { viaLink } : undefined);
+    state = await invoke(
+      command,
+      command === "sign_in" ? { viaLink } : undefined,
+    );
     stateVersion += 1;
     if (command === "cancel_sign_in") notify("Sign-in canceled.");
     if (command === "sign_out") notify("Signed out.");
@@ -584,14 +637,15 @@ async function accountAction(command, viaLink = false) {
 }
 
 $("#account-sign-in").addEventListener("click", () => accountAction("sign_in"));
-$("#account-sign-in-link").addEventListener("click", () => accountAction("sign_in", true));
+$("#account-sign-in-link").addEventListener("click", () =>
+  accountAction("sign_in", true),
+);
 $("#account-cancel").addEventListener("click", () =>
   accountAction("cancel_sign_in"),
 );
-$("#account-sign-out").addEventListener("click", () => {
-  accountMenu.close(false);
-  accountAction("sign_out");
-});
+$("#account-sign-out").addEventListener("click", () =>
+  accountAction("sign_out"),
+);
 
 function renderPreferences() {
   renderAccount();
@@ -719,7 +773,10 @@ function saveSetting(key, value, label) {
         fillSettings(false);
         if (settingsError) settingsFeedback(settingsError, "error");
         else
-          settingsFeedback(preview ? "Saved for this preview." : "Saved.", "saved");
+          settingsFeedback(
+            preview ? "Saved for this preview." : "Saved.",
+            "saved",
+          );
         updateSession();
       }
     }
@@ -836,7 +893,8 @@ try {
   renderPreferences();
   fillSettings();
   renderUpdate();
-  if (state.updated_to) notify(`Updated to Mako Client ${state.updated_to}.`, 8000);
+  if (state.updated_to)
+    notify(`Updated to Mako Client ${state.updated_to}.`, 8000);
   document.body.dataset.ready = "true";
   setInterval(() => {
     if (!document.hidden) refresh();

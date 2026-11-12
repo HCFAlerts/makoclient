@@ -1,6 +1,8 @@
 const paths = {
   play: '<path d="m8 5 11 7-11 7Z"/>',
   chevron: '<path d="m7 10 5 5 5-5"/>',
+  server:
+    '<rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 7.5h.01M7 16.5h.01"/>',
   arrow: '<path d="M4 12h15m-5-5 5 5-5 5"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   minimize: '<path d="M5 12h14"/>',

@@ -301,3 +301,9 @@ The founder's feedback on the 0.1.6 launcher: a plain "Sign in with Microsoft" l
 - **Native test.** `tools/test-launcher.py` reads the version picker from `#game-version[data-value]` and `#version-list [aria-disabled]`, and waits for `#launch-status[data-tone=error]` instead of the removed status dot.
 
 Validation: browser preview in headless Chrome at 1180x780, 1920x1040 and 2560x1392 (signed out, signed in, waiting with Dev, running, failed): no horizontal scroll and no console errors. The keyboard path through the version list was checked in a browser. `cargo test -p mako-launcher -p mako-auth` and `cargo clippy -p mako-launcher -p mako-auth --all-targets -- -D warnings` pass. The native `tools/test-launcher.py` run was not repeated. The screenshot at the top of this page shows Play signed in at 1180x780.
+
+## Account panel: 2026-11-12
+
+The account control moved into a panel. The top bar shows one button: the skin head and Minecraft name when signed in, or a blank head and "Sign in" when not (Dev builds without sign-in show the player name and open Settings). The button opens the Account panel, a small dialog: signed in, it lists the account with its head and "Sign out"; signed out, it shows "Sign in with Microsoft" with the Microsoft logo and "Use a code instead" (device code). While a device code is pending, the code and "Cancel" appear in the panel. One account at a time; a list of several accounts is a later step and needs the launcher to keep more than one refresh token.
+
+The "What's new" cards on Play became a short strip: "Server browser and saved servers" and a Peakstone entry that opens the Mods page.

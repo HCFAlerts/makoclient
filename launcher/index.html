@@ -57,67 +57,22 @@
           hidden
           >DEV</span
         >
-        <div class="account" id="account" hidden>
-          <span class="account-code" id="account-code" hidden></span>
-          <button class="ms-button" id="account-sign-in" type="button">
-            <svg class="ms-logo" viewBox="0 0 21 21" aria-hidden="true">
-              <rect x="1" y="1" width="9" height="9" fill="#f25022" />
-              <rect x="11" y="1" width="9" height="9" fill="#7fba00" />
-              <rect x="1" y="11" width="9" height="9" fill="#00a4ef" />
-              <rect x="11" y="11" width="9" height="9" fill="#ffb900" />
-            </svg>
-            <span id="account-sign-in-label">Sign in with Microsoft</span>
-          </button>
-          <button class="account-action" id="account-sign-in-link" type="button" title="Sign in with a device code" hidden>
-            Via link
-          </button>
-          <button
-            class="account-action"
-            id="account-cancel"
-            type="button"
-            hidden
-          >
-            Cancel
-          </button>
-          <div class="menu-anchor" id="account-profile" hidden>
-            <button
-              class="profile"
-              id="account-button"
-              type="button"
-              aria-haspopup="menu"
-              aria-expanded="false"
-              aria-controls="account-menu"
-            >
-              <img class="account-head" id="account-head" alt="" /><span
-                class="account-head empty"
-                id="account-head-empty"
-                aria-hidden="true"
-              ></span
-              ><span class="profile-name" id="account-name"></span
-              ><span data-icon="chevron"></span>
-            </button>
-            <div class="menu account-menu" id="account-menu" role="menu" hidden>
-              <button
-                class="menu-item"
-                id="account-sign-out"
-                type="button"
-                role="menuitem"
-                tabindex="-1"
-              >
-                Sign out
-              </button>
-            </div>
-          </div>
-        </div>
         <button
-          class="profile"
-          id="dev-profile"
-          data-page="settings"
-          aria-label="Player settings"
+          class="profile account-button"
+          id="account-button"
+          type="button"
+          aria-haspopup="dialog"
+          aria-controls="account-drawer"
+          aria-expanded="false"
           hidden
         >
-          <span data-icon="user"></span
-          ><span class="profile-name" id="profile-name">MakoDev</span>
+          <img class="account-head" id="account-head" alt="" hidden /><span
+            class="account-head empty"
+            id="account-head-empty"
+            aria-hidden="true"
+          ></span>
+          <span class="profile-name" id="account-name">Sign in</span
+          ><span data-icon="chevron"></span>
         </button>
         <div class="window-controls" id="window-controls" hidden>
           <button
@@ -190,7 +145,8 @@
             <div class="launch-status" id="launch-status" hidden>
               <span id="session-status" aria-live="polite"></span>
               <button id="stop" class="status-action" type="button" hidden>
-                <span data-icon="stop"></span><span id="stop-label">Stop game</span>
+                <span data-icon="stop"></span
+                ><span id="stop-label">Stop game</span>
               </button>
               <button id="view-log" class="status-action" type="button" hidden>
                 <span data-icon="log"></span>Client log
@@ -207,43 +163,24 @@
               Changelog <span data-icon="arrow"></span>
             </button>
           </div>
-          <div class="news-grid">
-            <article class="news-card">
-              <div
-                class="news-art"
-                data-art="breach"
-                data-focus="146,52"
-                aria-hidden="true"
-              ></div>
-              <div class="news-body">
-                <h3>Server browser</h3>
-                <p>Find and join servers from the title screen.</p>
-              </div>
-            </article>
-            <article class="news-card">
-              <div
-                class="news-art"
-                data-art="isle"
-                data-focus="128,58"
-                aria-hidden="true"
-              ></div>
-              <div class="news-body">
-                <h3>Saved servers</h3>
-                <p>Save up to 32 servers in the game or connect by address.</p>
-              </div>
-            </article>
-            <article class="news-card">
-              <div
-                class="news-art"
-                data-art="dusk"
-                data-focus="84,82"
-                aria-hidden="true"
-              ></div>
-              <div class="news-body">
-                <h3>Automatic updates</h3>
-                <p>New versions install when the game is closed.</p>
-              </div>
-            </article>
+          <div class="release-strip">
+            <div class="release-entry">
+              <span data-icon="server"></span
+              ><span>Server browser and saved servers</span>
+            </div>
+            <button
+              class="release-entry mods-entry"
+              type="button"
+              data-page="mods"
+            >
+              <img
+                src="assets/peakstone.svg"
+                alt=""
+                width="24"
+                height="24"
+              /><span>Peakstone <small>Mods</small></span
+              ><span data-icon="arrow"></span>
+            </button>
           </div>
         </section>
       </section>
@@ -255,7 +192,12 @@
       >
         <div class="mods-intro">
           <div class="peakstone">
-            <img src="assets/peakstone.svg" alt="Peakstone" width="44" height="44" />
+            <img
+              src="assets/peakstone.svg"
+              alt="Peakstone"
+              width="44"
+              height="44"
+            />
             <span aria-hidden="true">Peakstone</span>
           </div>
           <h1 id="mods-heading">Mods are coming soon</h1>
@@ -394,6 +336,71 @@
       <span id="footer-version">Mako Client 0.1.0</span
       ><span>Not affiliated with Mojang or Microsoft.</span>
     </footer>
+
+    <dialog
+      id="account-drawer"
+      class="account-drawer"
+      aria-labelledby="account-drawer-title"
+    >
+      <div class="account-drawer-heading">
+        <h2 id="account-drawer-title">Account</h2>
+        <button
+          class="icon-button"
+          id="close-account-drawer"
+          type="button"
+          aria-label="Close"
+        >
+          <span data-icon="close"></span>
+        </button>
+      </div>
+      <div class="account-row" id="account-row" hidden>
+        <img class="account-head large" id="account-row-head" alt="" /><span
+          class="account-head large empty"
+          id="account-row-head-empty"
+          aria-hidden="true"
+        ></span>
+        <div class="account-row-text">
+          <strong id="account-row-name"></strong
+          ><small>Microsoft account</small>
+        </div>
+        <button class="account-action" id="account-sign-out" type="button">
+          Sign out
+        </button>
+      </div>
+      <div class="account" id="account">
+        <p class="account-empty" id="account-empty">
+          Sign in with the Microsoft account that owns Minecraft: Java Edition.
+        </p>
+        <p class="account-code" id="account-code" role="status" hidden></p>
+        <div class="account-buttons">
+          <button class="ms-button" id="account-sign-in" type="button">
+            <svg class="ms-logo" viewBox="0 0 21 21" aria-hidden="true">
+              <rect x="1" y="1" width="9" height="9" fill="#f25022" />
+              <rect x="11" y="1" width="9" height="9" fill="#7fba00" />
+              <rect x="1" y="11" width="9" height="9" fill="#00a4ef" />
+              <rect x="11" y="11" width="9" height="9" fill="#ffb900" /></svg
+            ><span id="account-sign-in-label">Sign in with Microsoft</span>
+          </button>
+          <button
+            class="account-action"
+            id="account-sign-in-link"
+            type="button"
+            title="Sign in with a device code on another device"
+            hidden
+          >
+            Use a code instead
+          </button>
+          <button
+            class="account-action"
+            id="account-cancel"
+            type="button"
+            hidden
+          >
+            Cancel
+          </button>
+        </div>
+      </div>
+    </dialog>
 
     <dialog id="build-dialog" aria-labelledby="build-title">
       <div class="dialog-art" data-art="breach" data-focus="128,58">
