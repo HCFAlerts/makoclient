@@ -246,7 +246,7 @@ fn screenshots_dir() -> Result<std::path::PathBuf> {
     Ok(MinecraftDir::locate()?.root().join("screenshots"))
 }
 
-fn load_skins(renderer: &Renderer) -> bool {
+pub fn load_skins(renderer: &Renderer) -> bool {
     let load = || -> Result<_> { Ok(MinecraftDir::locate()?.version("1.8.9")?.default_skins()?) };
     match load() {
         Ok((steve, alex)) => renderer.set_player_skins(&steve, &alex),

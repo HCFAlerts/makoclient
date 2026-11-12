@@ -4,9 +4,12 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 use glam::Vec3;
-use mako_render::{Camera, Renderer, mesh_sections};
+use mako_render::{
+    Camera, Cape, CapeSwing, INVENTORY_MODEL_SCALE, PlayerInstance, PlayerPose, Renderer,
+    mesh_sections,
+};
 
-use crate::app::{load_atlas, load_gui_atlas, load_translations};
+use crate::app::{load_atlas, load_gui_atlas, load_skins, load_translations};
 use crate::chat::Translations;
 use crate::containers::ContainerUi;
 use crate::demo::{SPAWN, demo_world, section_positions};
@@ -16,11 +19,13 @@ use crate::hud::{Hud, HudInfo, gui_scale};
 use crate::net::WindowUpdate;
 use crate::options_menu::{OptionsMenu, Page};
 use crate::sim::Sim;
-use mako_world::{Inventory, ItemStack};
+use mako_world::{Inventory, ItemStack, SKIN_PARTS_ALL, SkinModel};
 
 pub struct Scene<'a> {
     pub name: Option<&'a str>,
     pub cursor: Option<(f32, f32)>,
+    pub skin: Option<&'a Path>,
+    pub cape: Option<&'a Path>,
 }
 
 fn stack(item: u16, count: u8, damage: i16, ench: &[(i16, i16)]) -> Option<ItemStack> {
@@ -126,6 +131,100 @@ fn options_scene(scene: &Scene) -> Option<OptionsMenu> {
     Some(menu)
 }
 
+const SKIN_SLOT: u16 = 0;
+const CAPE_SLOT: u16 = 1;
+
+fn load_custom(renderer: &Renderer, scene: &Scene) -> Result<(Option<u16>, Option<u16>)> {
+    let mut slots = (None, None);
+    if let Some(path) = scene.skin {
+        let bytes =
+            std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+        let image = mako_assets::player_skin(&bytes)?;
+        slots.0 = renderer
+            .set_skin_slot(SKIN_SLOT, &image)
+            .then_some(SKIN_SLOT);
+    }
+    if let Some(path) = scene.cape {
+        let bytes =
+            std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+        let image = mako_assets::player_cape(&bytes)?;
+        slots.1 = renderer
+            .set_skin_slot(CAPE_SLOT, &image)
+            .then_some(CAPE_SLOT);
+    }
+    Ok(slots)
+}
+
+fn snapshot_player(
+    position: Vec3,
+    body_yaw: f32,
+    model: SkinModel,
+    (skin, cape): (Option<u16>, Option<u16>),
+    textured: bool,
+) -> PlayerInstance {
+    PlayerInstance {
+        position,
+        body_yaw,
+        pose: PlayerPose {
+            limb_swing: 1.0,
+            limb_amount: 0.4,
+            ..PlayerPose::default()
+        },
+        model,
+        textured,
+        hurt: false,
+        skin,
+        cape: cape.map(|slot| Cape {
+            slot,
+            swing: CapeSwing::new([0.0, 0.0, 0.0], body_yaw, 0.0, 0.0, false),
+        }),
+        layers: SKIN_PARTS_ALL,
+        local: false,
+    }
+}
+
+fn push_players(renderer: &mut Renderer, scene: &Scene, textured: bool) -> Result<()> {
+    let custom = load_custom(renderer, scene)?;
+    let custom_model = if scene.name == Some("players-slim") {
+        SkinModel::Slim
+    } else {
+        SkinModel::Classic
+    };
+    let (x, y, z) = (SPAWN.0 as f32, SPAWN.1 as f32, SPAWN.2 as f32);
+    let mesh = renderer.entities_mut();
+    mesh.clear();
+    let at = |dx: f32| Vec3::new(x + dx, y, z + 4.0);
+    mesh.player(&snapshot_player(
+        at(2.0),
+        180.0,
+        SkinModel::Classic,
+        (None, None),
+        textured,
+    ));
+    mesh.player(&snapshot_player(
+        at(0.7),
+        180.0,
+        SkinModel::Slim,
+        (None, None),
+        textured,
+    ));
+    mesh.player(&snapshot_player(
+        at(-0.7),
+        150.0,
+        custom_model,
+        custom,
+        textured,
+    ));
+    mesh.player(&snapshot_player(
+        at(-2.0),
+        20.0,
+        custom_model,
+        custom,
+        textured,
+    ));
+    Ok(())
+}
+
 pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     let atlas = load_atlas(false);
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
@@ -162,13 +261,29 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         hud.screen = crate::hud::Screen::Paused;
         hud.covered = true;
     }
+    let textured = load_skins(&renderer);
+    if matches!(scene.name, Some("players" | "players-slim")) {
+        push_players(&mut renderer, scene, textured)?;
+    }
+    let custom = load_custom(&renderer, scene)?;
     let ui = renderer.ui_mut();
     ui.begin(width, height, gui_scale(width, height));
     hud.draw(ui, &info, &inventory, Instant::now());
-    containers.draw(ui, &font, &inventory, &icons, &lang);
+    let preview = containers.draw(ui, &font, &inventory, &icons, &lang);
     if let Some(menu) = menu {
         let volumes = mako_audio::Volumes::default();
         menu.draw(ui, &font, &GameOptions::default(), &volumes);
+    }
+    if let Some(preview) = preview {
+        let mut own = snapshot_player(Vec3::ZERO, 0.0, SkinModel::Classic, custom, textured);
+        own.pose = PlayerPose::default();
+        own.local = true;
+        renderer.gui_entities_mut().inventory_player(
+            &own,
+            preview.anchor,
+            preview.mouse,
+            INVENTORY_MODEL_SCALE,
+        );
     }
     let image = renderer.capture(&camera)?;
     let png = mako_assets::encode_png(&image)?;

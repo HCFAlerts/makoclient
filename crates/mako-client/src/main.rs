@@ -95,6 +95,8 @@ fn main() -> Result<()> {
                 let (x, y) = v.split_once(',')?;
                 Some((x.parse().ok()?, y.parse().ok()?))
             }),
+            skin: value("--skin").map(std::path::Path::new),
+            cape: value("--cape").map(std::path::Path::new),
         };
         return snapshot::run(std::path::Path::new(path), width, height, &scene);
     }

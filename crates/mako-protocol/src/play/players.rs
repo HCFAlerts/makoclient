@@ -463,6 +463,34 @@ mod tests {
     }
 
     #[test]
+    fn session_server_textures_keep_http_urls_and_default_to_classic() {
+        let value = textures_value(
+            r#"{
+  "timestamp" : 1794495157339,
+  "profileId" : "853c80ef3c3749fdaa49938b674adae6",
+  "profileName" : "jeb_",
+  "textures" : {
+    "SKIN" : { "url" : "http://textures.minecraft.net/texture/7fd9ba42" },
+    "CAPE" : { "url" : "http://textures.minecraft.net/texture/9e507afc" }
+  }
+}"#,
+        );
+        let textures = parse_textures(&format!("{value}\n")).unwrap();
+        assert_eq!(textures.model, SkinModel::Classic);
+        assert_eq!(
+            textures.skin_url.as_deref(),
+            Some("http://textures.minecraft.net/texture/7fd9ba42")
+        );
+        assert_eq!(
+            textures.cape_url.as_deref(),
+            Some("http://textures.minecraft.net/texture/9e507afc")
+        );
+        let wide =
+            textures_value(r#"{"textures":{"SKIN":{"url":"u","metadata":{"model":"default"}}}}"#);
+        assert_eq!(parse_textures(&wide).unwrap().model, SkinModel::Classic);
+    }
+
+    #[test]
     fn bad_textures_do_not_reject_the_packet() {
         let info = player(
             5,
