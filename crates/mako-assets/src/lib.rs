@@ -2,6 +2,7 @@
 
 mod atlas;
 mod items;
+mod skin;
 mod store;
 
 use std::collections::HashMap;
@@ -11,6 +12,10 @@ use std::path::{Path, PathBuf};
 
 pub use atlas::{MAX_ATLAS_SIZE, pack_atlas};
 pub use items::{GuiQuad, ICON, ItemModel, ItemModels, Layer};
+pub use skin::{
+    CAPE_HEIGHT, CAPE_WIDTH, LEGACY_SKIN_HEIGHT, MAX_TEXTURE_BYTES, convert_skin, player_cape,
+    player_skin,
+};
 pub use store::AssetStore;
 
 pub const MAX_IMAGE_SIZE: u32 = 4096;
