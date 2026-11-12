@@ -57,6 +57,11 @@ impl Camera {
         self.position += (flat + Vec3::Y * input.up.clamp(-1.0, 1.0)) * speed * dt;
     }
 
+    pub fn sky_view_proj(&self, aspect: f32, near: f32, far: f32) -> Mat4 {
+        let view = Mat4::from_rotation_x(-self.pitch) * Mat4::from_rotation_y(-self.yaw);
+        Mat4::perspective_rh(self.fov_y, aspect.max(0.01), near, far) * view
+    }
+
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
         let view = Mat4::from_rotation_x(-self.pitch)
             * Mat4::from_rotation_y(-self.yaw)
