@@ -150,6 +150,7 @@ impl Inventory {
 pub struct Effect {
     pub id: u8,
     pub amplifier: i8,
+    pub duration: i32,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -175,6 +176,21 @@ impl Effects {
 
     pub fn clear(&mut self) {
         self.list.clear();
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Effect> {
+        self.list.iter()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    pub fn tick(&mut self) {
+        for effect in &mut self.list {
+            effect.duration -= 1;
+        }
+        self.list.retain(|e| e.duration > 0);
     }
 }
 
@@ -251,13 +267,35 @@ mod tests {
         fx.apply(Effect {
             id: 3,
             amplifier: 0,
+            duration: 100,
         });
         fx.apply(Effect {
             id: 3,
             amplifier: 2,
+            duration: 100,
         });
         assert_eq!(fx.get(3).map(|e| e.amplifier), Some(2));
         fx.remove(3);
         assert!(fx.get(3).is_none());
+    }
+
+    #[test]
+    fn effects_count_down_and_expire() {
+        let mut fx = Effects::default();
+        fx.apply(Effect {
+            id: 1,
+            amplifier: 0,
+            duration: 2,
+        });
+        fx.apply(Effect {
+            id: 10,
+            amplifier: 1,
+            duration: 1,
+        });
+        fx.tick();
+        assert_eq!(fx.iter().map(|e| e.duration).collect::<Vec<_>>(), [1]);
+        assert!(!fx.is_empty());
+        fx.tick();
+        assert!(fx.is_empty());
     }
 }

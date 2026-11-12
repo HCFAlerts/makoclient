@@ -426,12 +426,13 @@ impl NetSession {
                 id,
                 effect,
                 amplifier,
-                ..
+                duration,
             } => {
                 if self.joined && id == self.entity_id {
                     world.effects.apply(Effect {
                         id: effect,
                         amplifier,
+                        duration,
                     });
                 }
             }

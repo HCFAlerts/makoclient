@@ -109,7 +109,7 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Boss bar from a nearby wither or ender dragon (custom name, health, 100-frame linger after leaving view); gap: max health from the entity properties packet | 🟡 | visual | |
 | Scoreboard sidebar (measured): objectives, scores, display slots, teams; sorted score descending then name, 15 lines, red scores, team prefix and suffix, team colour slots ([screenshot](images/server-ui-hud.png)) | ✅ | visual | |
 | Tab list (measured): columns of 20 rows, 80 players, ping bars, default skin heads (code ready, off like vanilla on unencrypted connections; measured), spectators faded, team and name sort, list objective values and hearts ([screenshot](images/server-ui-tab-list.png)) | ✅ | visual | |
-| Potion effect icons (inventory) | ⬜ | visual | |
+| Potion effect icons (inventory): effect list left of the player inventory (moved GUI when effects are active, names with levels, durations counting down, `**:**` for infinite) ([screenshot](images/inventory-effects.png)) | ✅ | visual | |
 | F1 hide HUD and name tags, F2 screenshot (PNG in `screenshots/` of the install, UTC time in the name), F5 first person, third person back and front with wall clipping and the own player model ([screenshot](images/view-third-person-front.png)) | ✅ | | |
 
 ## 7. Screens and menus
