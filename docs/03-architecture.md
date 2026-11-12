@@ -34,7 +34,7 @@ One Cargo workspace. One job per crate.
 | --- | --- |
 | `mako-protocol` | Packet encode/decode. One module per version (`v47` = 1.8.9). |
 | `mako-net` | Server connection: TCP (tokio), AES/CFB8 encryption, zlib compression, login. (Today in `mako-protocol`: `client` and `crypto`.) |
-| `mako-auth` | Login: Microsoft device code → Xbox Live → XSTS → Minecraft token → ownership → profile, and the Mojang session join. Blocking `reqwest` with the platform TLS. The keychain store lives in the launcher (`keychain.rs`). |
+| `mako-auth` | Login: Microsoft browser sign-in with PKCE or device code → Xbox Live → XSTS → Minecraft token → ownership → profile, and the Mojang session join. Blocking `reqwest` with the platform TLS. The keychain store lives in the launcher (`keychain.rs`). |
 | `mako-world` | World state: chunks, blocks, entities, later inventory. Version-independent. (Planned name was `mako-core`.) |
 | `mako-physics` | Movement and collision. Rules per version. Java float math. |
 | `mako-version-1_8` | 1.8.9 adapter: packets → core events + 1.8.9 behaviour. |
@@ -158,7 +158,7 @@ Physics must produce the same numbers as Java, or anticheats flag the player.
 
 ## Login
 
-1. Launcher: Microsoft sign-in with the device code flow and our own Azure client ID (`consumers` tenant, scope `XboxLive.signin offline_access`).
+1. Launcher: Microsoft authorization code with PKCE and a loopback callback, or the device code flow via link. Both use our Azure client ID (`consumers` tenant, scope `XboxLive.signin offline_access`).
 2. Xbox Live → XSTS token (relying party `rp://api.minecraftservices.com/`).
 3. Minecraft token (`login_with_xbox`) + check that the account owns the game (`entitlements/mcstore`) + profile.
 4. Refresh token in the OS keychain. Minecraft token only in memory.

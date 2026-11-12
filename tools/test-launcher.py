@@ -179,7 +179,7 @@ def run(args):
                 assert initial['preferences']['player_name'] == 'OldProfile' and 'servers' not in initial['preferences']
                 assert initial['preferences']['game_version'] == '1.8.9' and initial['preferences']['enabled_mods'] == []
                 assert initial['update']['enabled'] is False and initial['preferences']['auto_update'] is True
-                assert driver.execute("return document.querySelector('#update-section').hidden && document.querySelector('#update-pill').hidden")
+                assert driver.execute("return document.querySelector('#update-section').hidden && !document.querySelector('#update-banner')")
                 assert not driver.execute("return document.querySelector('#launch').disabled")
                 assert not driver.execute("return document.documentElement.scrollWidth > innerWidth")
                 assert driver.execute("return [...document.querySelectorAll('nav .nav-item')].map(b => b.dataset.page).join() === 'play,mods,settings'")
@@ -191,7 +191,7 @@ def run(args):
                 driver.click('#build-done')
                 driver.click('nav [data-page="mods"]')
                 driver.wait("!document.querySelector('#page-mods').hidden")
-                assert driver.execute("return document.querySelector('#mods-heading').textContent.includes('Mods are coming soon via peakstone.app')")
+                assert driver.execute("return document.querySelector('#mods-heading').textContent === 'Mods are coming soon' && document.querySelector('#page-mods img[alt=Peakstone]').naturalWidth > 0")
                 assert driver.execute("return !document.querySelector('#page-mods').querySelector('button, input, select')")
                 driver.screenshot(args.screenshots / 'mods.png')
                 driver.click('.settings-nav')

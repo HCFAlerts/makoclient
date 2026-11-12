@@ -63,6 +63,8 @@ Add every new decision here, with the date.
 | 2026-11-12 | Keep releasing normal builds while Mojang reviews the Azure app (a short-lived hold was lifted the same day) | 0.1.5 already requires Microsoft sign-in, so newer releases change nothing about sign-in; holding only kept the new UI from players |
 | 2026-11-12 | Launcher settings save on change. Automatic updates install signed releases after the game closes, with a restart notice. Turning Automatic updates off leaves installation manual | Apply preferences as the player changes them and avoid asking for an update click while keeping the game session intact |
 | 2026-11-12 | Show upgrade progress across launcher pages, wait until the restart notice appears before an automatic install, and confirm the installed version on reopen | Keep the update visible through the Windows installer handoff |
+| 2026-11-12 | Keep updater status in the Settings check row and use a short notice over other pages for restart and installation. Bundle Peakstone's official mark. Use browser sign-in with PKCE by default and keep the device link as an alternative | Prevent updates from moving the layout and let players sign in without entering a code |
+| 2026-11-12 | Update the Dev build first and wait for the founder's confirmation before publishing any official launcher or client release | Give the founder a local build to review before it reaches the update channels |
 
 ## Proposals (not decided yet)
 

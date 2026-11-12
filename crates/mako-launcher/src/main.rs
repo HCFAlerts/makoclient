@@ -146,9 +146,12 @@ async fn launch_client(state: State<'_, Mutex<Launcher>>) -> CommandResult {
 }
 
 #[tauri::command]
-fn sign_in(state: State<'_, Mutex<Launcher>>) -> CommandResult {
+fn sign_in(state: State<'_, Mutex<Launcher>>, via_link: Option<bool>) -> CommandResult {
     with_launcher(state, |launcher| {
-        launcher.accounts.sign_in().map_err(anyhow::Error::msg)?;
+        launcher
+            .accounts
+            .sign_in(via_link.unwrap_or(false))
+            .map_err(anyhow::Error::msg)?;
         launcher.snapshot()
     })
 }

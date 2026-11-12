@@ -1,3 +1,4 @@
+mod browser;
 mod error;
 mod microsoft;
 mod minecraft;
@@ -15,6 +16,7 @@ use reqwest::StatusCode;
 use reqwest::blocking::{Client, RequestBuilder};
 use serde::de::DeserializeOwned;
 
+pub use browser::BrowserSignIn;
 pub use error::{AuthError, XboxProblem};
 pub use microsoft::{DeviceCode, MicrosoftTokens, Poll, SCOPE};
 pub use minecraft::{Account, Profile};

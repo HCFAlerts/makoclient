@@ -1,7 +1,11 @@
 use mako_auth::Secret;
 use zeroize::Zeroizing;
 
-const SERVICE: &str = "eu.makomc.launcher";
+const SERVICE: &str = if cfg!(feature = "dev") {
+    "eu.makomc.launcher.dev"
+} else {
+    "eu.makomc.launcher"
+};
 const ITEM: &str = "microsoft-refresh-token";
 const PIECE_BYTES: usize = 2048;
 const MAX_PIECES: usize = 8;

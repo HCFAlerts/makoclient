@@ -39,4 +39,4 @@ Each part brings players to the other two: players find mods on Peakstone, play 
 
 ## Status
 
-- The launcher has a Mods tab that says mods are coming soon via peakstone.app. It makes no requests to peakstone.app yet.
+- The launcher's Mods tab shows the Peakstone mark bundled as a local asset and says mods are coming soon. It makes no requests to peakstone.app.

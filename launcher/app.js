@@ -15,7 +15,7 @@ let logAvailable = false;
 let stateVersion = 0;
 let pollFailed = false;
 let polling = false;
-let manualCheck = false;
+let updateNotice = null;
 
 const defaults = {
   player_name: "MakoDev",
@@ -53,7 +53,6 @@ const ART = {
   breach: [240, 135],
   isle: [240, 135],
   dusk: [240, 135],
-  storm: [240, 135],
 };
 function fitArt(element) {
   const size = ART[element.dataset.art];
@@ -132,6 +131,7 @@ function page(name) {
     else button.removeAttribute("aria-current");
   });
   document.body.dataset.page = name;
+  renderUpdate();
   $("main").scrollTo(0, 0);
 }
 
@@ -219,58 +219,29 @@ function percent(update) {
 function updateText(update) {
   switch (update.phase) {
     case "checking":
-      return "Checking for updates…";
+      return "Checking…";
     case "up_to_date":
-      return "You have the latest version.";
+      return "Up to date";
     case "available":
-      return `Version ${update.version} is available. Download it from the Mako Client website.`;
+      return `${update.version} available`;
     case "downloading": {
       const done = percent(update);
-      if (done === 100) return "Verifying the update…";
-      return `Downloading version ${update.version}${done === null ? "…" : ` (${done}%)`}`;
+      if (done === 100) return "Verifying…";
+      return done === null ? "Downloading…" : `Downloading ${done}%`;
     }
     case "ready":
       if (state.preferences.auto_update)
         return state.session.running || pending === "launch"
-          ? `Version ${update.version} will install when the game closes.`
-          : `Version ${update.version} is ready. Restarting shortly…`;
-      return `Version ${update.version} is ready. Restart to update.`;
+          ? "After game closes"
+          : "Restarting shortly…";
+      return `${update.version} ready`;
     case "installing":
-      return "Mako Client will reopen when the installation finishes.";
+      return "Installing…";
     case "failed":
       return update.message;
     default:
       return "";
   }
-}
-
-function renderUpdateBanner(update, phase) {
-  const banner = $("#update-banner");
-  const heading = $("#update-banner-title");
-  const status = $("#update-banner-status");
-  const progress = $("#update-progress");
-  let title = "Launcher updates";
-  let detail = updateText(update);
-  const downloading = phase === "downloading";
-  if (downloading) {
-    title = `Downloading Mako Client ${update.version}`;
-    const done = percent(update);
-    if (done !== null && done < 100) detail = `${done}% downloaded`;
-  } else if (phase === "installing") {
-    title = `Installing Mako Client ${update.version}`;
-    detail = "Mako Client will reopen when the installation finishes.";
-  } else if (phase === "checking") detail = "Checking for updates…";
-  else if (phase === "ready") title = "Launcher update ready";
-  else if (phase === "failed") title = "Launcher update failed";
-  banner.hidden = !update.enabled || ["idle", "up_to_date"].includes(phase);
-  banner.dataset.phase = phase;
-  if (banner.hidden) return;
-  if (heading.textContent !== title) heading.textContent = title;
-  if (status.textContent !== detail) status.textContent = detail;
-  progress.hidden = !downloading && phase !== "installing";
-  const done = downloading ? percent(update) : null;
-  if (done === null || done === 100) progress.removeAttribute("value");
-  else progress.value = done;
 }
 
 function renderUpdate() {
@@ -285,73 +256,45 @@ function renderUpdate() {
     "#update-section, [data-updates]",
   ))
     element.hidden = !update.enabled;
+  if (!update.enabled) return;
   const phase =
     pending === "install" ? "installing" : pending === "check" ? "checking" : update.phase;
-  renderUpdateBanner(update, phase);
-  const pill = $("#update-pill");
-  if (!update.enabled) {
-    pill.hidden = true;
-    return;
-  }
   $("#update-version").textContent = version;
   const status = $("#update-status");
-  status.textContent =
-    pending === "install"
-      ? "Restarting to update…"
-      : pending === "check"
-        ? "Checking for updates…"
-        : updateText(update);
-  status.classList.toggle("error", update.phase === "failed");
-  const busy = update.phase === "checking" || update.phase === "downloading";
-  $("#check-updates").disabled =
-    actionBusy() || busy || update.phase === "ready";
-  const ready = update.phase === "ready";
+  const detail = updateText({ ...update, phase });
+  if (status.textContent !== detail) status.textContent = detail;
+  status.title = detail;
+  status.classList.toggle("error", phase === "failed");
+  const ready = phase === "ready";
   const running = state.session.running;
   const auto = state.preferences.auto_update;
-  $("#restart-update").hidden = !ready || auto;
+  const manualRestart = ready && !auto;
+  $("#check-updates").hidden = manualRestart;
+  $("#check-updates").disabled =
+    actionBusy() || ready || phase === "checking" || phase === "downloading";
+  $("#restart-update").hidden = !manualRestart;
   $("#restart-update").disabled = actionBusy() || running;
   $("#restart-update").title = running ? "Close the game first." : "";
-  let text = "";
-  if (phase === "installing") text = "Installing update…";
-  else if (ready && auto)
-    text = running || pending === "launch" ? "Update after game" : "Restarting shortly…";
-  else if (ready) text = "Restart to update";
-  else if (pending === "check" || update.phase === "checking") text = "Checking…";
-  else if (update.phase === "downloading") {
-    const done = percent(update);
-    text =
-      done === 100 ? "Verifying update…" : `Updating${done === null ? "…" : ` ${done}%`}`;
-  } else if (update.phase === "available")
-    text = `Version ${update.version} available`;
-  pill.hidden = !text;
-  pill.textContent = text;
-  pill.dataset.tone = ready ? "ready" : "";
-  pill.disabled =
-    phase === "installing" || (ready && !auto && (running || actionBusy()));
-  pill.title = ready && running && !auto ? "Close the game first." : "";
-  if (
-    manualCheck &&
-    pending !== "check" &&
-    !["checking", "downloading"].includes(update.phase)
-  ) {
-    manualCheck = false;
-    if (update.phase === "up_to_date") notify("Mako Client is up to date.");
-    else if (update.phase === "ready" && !auto)
-      notify(`Version ${update.version} is ready.`);
-    else if (update.phase === "failed") notify(update.message);
+  let message = null;
+  if (document.body.dataset.page !== "settings") {
+    if (ready && auto && !running && pending !== "launch")
+      message = `Update ${update.version} ready. Restarting shortly…`;
+    if (phase === "installing") message = "Installing update. Mako Client will reopen.";
+  }
+  if (message !== updateNotice) {
+    updateNotice = message;
+    if (message) notify(message, 8000);
   }
 }
 
 async function checkUpdates() {
   if (preview || actionBusy()) return;
   pending = "check";
-  manualCheck = true;
   updateSession();
   try {
     state = await invoke("check_for_updates");
     stateVersion += 1;
   } catch (error) {
-    manualCheck = false;
     notice(errorText(error), true);
   } finally {
     pending = null;
@@ -376,11 +319,6 @@ async function installUpdate() {
 
 $("#check-updates").addEventListener("click", checkUpdates);
 $("#restart-update").addEventListener("click", installUpdate);
-$("#update-pill").addEventListener("click", () => {
-  if (state.update.phase === "ready" && !state.preferences.auto_update)
-    installUpdate();
-  else page("settings");
-});
 
 function currentVersion() {
   return state.catalogue.versions.find(
@@ -527,6 +465,7 @@ function renderAccount() {
   };
   const signedIn = account.phase === "signed_in";
   const waiting = account.phase === "waiting";
+  const browser = account.phase === "browser";
   const busy =
     pending === "sign_in" || ["starting", "checking"].includes(account.phase);
   $("#dev-mark").hidden = !account.dev_build;
@@ -535,11 +474,14 @@ function renderAccount() {
   $("#account").hidden = !account.available;
   const signIn = $("#account-sign-in");
   signIn.hidden = signedIn || waiting;
-  signIn.disabled = busy;
-  $("#account-sign-in-label").textContent = busy
-    ? "Signing in…"
-    : "Sign in with Microsoft";
-  $("#account-cancel").hidden = !waiting;
+  signIn.disabled = busy || browser;
+  $("#account-sign-in-label").textContent = browser
+    ? "Finish in browser"
+    : busy
+      ? "Signing in…"
+      : "Sign in with Microsoft";
+  $("#account-sign-in-link").hidden = signedIn || waiting || busy;
+  $("#account-cancel").hidden = !waiting && !browser;
   $("#account-cancel").disabled = pending === "cancel_sign_in";
   $("#account-cancel").textContent =
     pending === "cancel_sign_in" ? "Canceling…" : "Cancel";
@@ -617,10 +559,10 @@ function previewAccount(command) {
   return { phase: "signed_out" };
 }
 
-async function accountAction(command) {
+async function accountAction(command, viaLink = false) {
   if (actionBusy()) return;
   if (preview) {
-    state.account = { ...state.account, ...previewAccount(command) };
+    state.account = { ...state.account, ...previewAccount(viaLink ? "waiting" : command) };
     renderAccount();
     return;
   }
@@ -628,7 +570,7 @@ async function accountAction(command) {
   renderAccount();
   updateSession();
   try {
-    state = await invoke(command);
+    state = await invoke(command, command === "sign_in" ? { viaLink } : undefined);
     stateVersion += 1;
     if (command === "cancel_sign_in") notify("Sign-in canceled.");
     if (command === "sign_out") notify("Signed out.");
@@ -642,6 +584,7 @@ async function accountAction(command) {
 }
 
 $("#account-sign-in").addEventListener("click", () => accountAction("sign_in"));
+$("#account-sign-in-link").addEventListener("click", () => accountAction("sign_in", true));
 $("#account-cancel").addEventListener("click", () =>
   accountAction("cancel_sign_in"),
 );
@@ -831,6 +774,7 @@ async function refresh() {
   const presentedUpdate =
     !document.hidden &&
     !$("dialog[open]") &&
+    !state.session.running &&
     state.preferences.auto_update &&
     state.update.phase === "ready"
       ? state.update.version

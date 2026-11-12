@@ -35,6 +35,8 @@ The founder works on two machines (Windows PC and Linux laptop) and switches eve
 3. `git push`. Nothing stays only on one machine.
 4. Unfinished work at the end of a session: commit it to a branch `wip/<topic>` and push it. Never leave uncommitted work behind.
 
+For launcher and client releases, update the Dev build first. Publish an official release only after the founder confirms that Dev build.
+
 ## Authorship
 
 - Commits are authored by the founder only, using the git identity already configured on the machine. Never change `user.name` or `user.email`.

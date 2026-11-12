@@ -26,7 +26,7 @@ For a browser-only visual preview: `node tools/serve.mjs launcher 4322`. Launch 
 ## This build
 
 - Play: pick a game version and open the game main menu. Only Minecraft 1.8.9 is available; Minecraft 1.21.11 is listed as "Coming soon" and cannot be picked. Servers are joined from the game's own server list.
-- Mods: an empty page that says "Mods are coming soon via peakstone.app". Nothing can be turned on yet.
+- Mods: a coming-soon page with the official Peakstone mark bundled locally.
 - Settings: toggles and update channels save on change. The Dev player name saves on Enter or when the field loses focus. Vertical sync applies the next time the game launches. The checker-texture switch exists only in the Dev build; normal builds ignore a saved `checker` value and never pass `--checker`.
 - Session: prevent duplicate client launches, detect exit status, stop a running client and launch again.
 - Client log: inspect or refresh the latest 16 KB of client output inside the launcher.
@@ -34,7 +34,7 @@ For a browser-only visual preview: `node tools/serve.mjs launcher 4322`. Launch 
 
 Preferences are stored in Tauri's per-user application config directory under `eu.makomc.launcher/preferences.json`. Client output is written to `client.log` in Tauri's application log directory. Invalid preferences fall back to defaults with a visible warning; the original file is retained until the user saves changes.
 
-Microsoft sign-in (device code) is built in, and Launch needs a signed-in account that owns Java Edition; a Dev build (`--features dev`) skips that for testing. See [docs/launcher.md](../docs/launcher.md#microsoft-sign-in-and-the-owner-gate-2026-11-12). Version downloads, mods and cosmetics are not implemented in the launcher. Game versions (`crates/mako-launcher/src/versions.rs`) and mods (`crates/mako-launcher/src/mods.rs`) are lists in Rust; the version picker renders the version list, so a new version is a new list entry.
+Microsoft sign-in opens the default browser. The **Via link** button offers device-code sign-in. Launch needs a signed-in account that owns Java Edition, and the Dev build (`--features dev`) skips that requirement for testing. See [docs/launcher.md](../docs/launcher.md#microsoft-sign-in-and-the-owner-gate-2026-11-12). Version downloads, mods and cosmetics are not implemented in the launcher. Game versions (`crates/mako-launcher/src/versions.rs`) and mods (`crates/mako-launcher/src/mods.rs`) are lists in Rust; the version picker renders the version list, so a new version is a new list entry.
 
 Artwork and icons are our own. Tektur (brand font) and Poppins (body) are self-hosted with their OFL notices in `assets/fonts/`.
 

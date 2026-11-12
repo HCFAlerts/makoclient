@@ -131,7 +131,6 @@ button:active:not(:disabled),
 }
 .link:focus-visible,
 .status-action:focus-visible,
-.update-link:focus-visible,
 .account-action:focus-visible,
 .profile:focus-visible,
 .brand:focus-visible,
@@ -174,9 +173,6 @@ svg {
 }
 [data-art="dusk"] {
   background-image: url("assets/dusk.png");
-}
-[data-art="storm"] {
-  background-image: url("assets/storm.png");
 }
 
 .topbar {
@@ -240,7 +236,6 @@ nav {
   min-width: 0;
   padding-left: 2.5rem;
 }
-.update-link,
 .account-action,
 .profile {
   display: inline-flex;
@@ -249,23 +244,6 @@ nav {
   font-weight: 600;
   line-height: 2.5rem;
   white-space: nowrap;
-}
-.update-link {
-  gap: 0.5rem;
-  color: var(--accent-bright);
-}
-.update-link::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  background: var(--accent-bright);
-  box-shadow: 0 0 10px var(--accent);
-}
-.update-link[data-tone="ready"]::before {
-  animation: pulse 1.6s ease-in-out infinite;
-}
-.update-link:hover:not(:disabled) {
-  color: #8ec0ff;
 }
 .dev-mark {
   color: #ffb84d;
@@ -432,42 +410,6 @@ nav {
   color: var(--bad);
 }
 
-.update-banner {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 1rem;
-  flex: none;
-  margin: 0 var(--inline) 1rem;
-  padding: 0.75rem 1rem;
-  border: 1px solid var(--edge);
-  border-left: 3px solid var(--accent-bright);
-  border-radius: var(--radius);
-  background: var(--surface-2);
-  font-size: 0.875rem;
-}
-.update-banner-icon {
-  color: var(--accent-bright);
-}
-.update-banner-icon svg {
-  display: block;
-  width: 1.375rem;
-  height: 1.375rem;
-}
-.update-banner p {
-  color: var(--soft);
-}
-.update-banner[data-phase="failed"] {
-  border-left-color: var(--bad);
-}
-.update-banner[data-phase="failed"] .update-banner-icon {
-  color: var(--bad);
-}
-#update-progress {
-  width: clamp(6rem, 16vw, 14rem);
-  color-scheme: dark;
-  accent-color: var(--accent-bright);
-}
 main {
   flex: 1;
   min-height: 0;
@@ -882,13 +824,6 @@ main {
   max-width: 36rem;
   text-align: center;
 }
-.mods-art {
-  width: 15rem;
-  height: 8.4375rem;
-  margin-bottom: 1.25rem;
-  border-radius: var(--radius-lg);
-  box-shadow: inset 0 0 0 1px var(--edge);
-}
 .mods-intro h1 {
   font-family: var(--brand-font);
   font-size: 1.5rem;
@@ -896,7 +831,16 @@ main {
   line-height: 1.25;
 }
 .peakstone {
-  color: var(--accent-bright);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.625rem;
+  margin-bottom: 0.75rem;
+  font-family: var(--brand-font);
+  font-size: 1.75rem;
+  font-weight: 700;
+}
+.peakstone img {
+  image-rendering: pixelated;
 }
 .mods-intro p {
   color: var(--muted);
@@ -1082,16 +1026,17 @@ input[type="checkbox"]:disabled {
   cursor: default;
   opacity: 0.45;
 }
-.chip {
-  display: inline-flex;
+.update-check-row {
+  display: grid;
+  grid-template-columns: 10.75rem minmax(0, 1fr);
   align-items: center;
-  gap: 0.35em;
-  min-height: 2.75rem;
-  padding: 0 1rem;
-  background: var(--surface-3);
-  border-radius: 8px;
-  font-size: 0.9375rem;
-  font-weight: 600;
+  gap: 0.75rem;
+}
+#update-status {
+  color: var(--soft);
+  font-size: 0.8125rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 .btn {
@@ -1311,10 +1256,6 @@ dialog::backdrop {
   transform: translateX(-50%);
   animation: toast-in 0.25s var(--ease);
 }
-.update-banner:not([hidden]) ~ .toast {
-  top: auto;
-  bottom: 3rem;
-}
 .toast svg {
   color: var(--good);
 }
@@ -1349,12 +1290,6 @@ dialog::backdrop {
     transform: translate(-50%, -8px);
   }
 }
-@keyframes pulse {
-  50% {
-    opacity: 0.4;
-  }
-}
-
 @media (max-width: 1080px) {
   .wordmark {
     display: none;

@@ -1,5 +1,6 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -42,6 +43,7 @@ pub const DEV_BUILD: bool = cfg!(feature = "dev");
 pub enum Phase {
     SignedOut,
     Starting,
+    Browser,
     Waiting {
         user_code: String,
         verification_uri: String,
@@ -134,6 +136,48 @@ fn head_data_url(skin: &[u8]) -> Option<String> {
         "data:image/png;base64,{}",
         base64::engine::general_purpose::STANDARD.encode(png)
     ))
+}
+
+fn open_microsoft(url: &str) -> Result<(), AuthError> {
+    let url = url::Url::parse(url).map_err(|_| AuthError::BrowserUnavailable)?;
+    let microsoft = matches!(
+        (url.host_str(), url.path()),
+        (
+            Some("login.microsoftonline.com"),
+            "/consumers/oauth2/v2.0/authorize"
+        ) | (
+            Some("www.microsoft.com" | "microsoft.com"),
+            "/link" | "/devicelogin"
+        ) | (Some("aka.ms"), "/devicelogin")
+    );
+    if !microsoft
+        || url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+    {
+        return Err(AuthError::BrowserUnavailable);
+    }
+    let mut command = if cfg!(windows) {
+        let mut command = Command::new("rundll32");
+        command.arg("url.dll,FileProtocolHandler");
+        command
+    } else if cfg!(target_os = "macos") {
+        Command::new("open")
+    } else {
+        Command::new("xdg-open")
+    };
+    let mut child = command
+        .arg(url.as_str())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| AuthError::BrowserUnavailable)?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
 }
 
 impl Accounts {
@@ -272,7 +316,15 @@ impl Accounts {
         });
     }
 
-    pub fn sign_in(self: &Arc<Self>) -> Result<(), String> {
+    pub fn sign_in(self: &Arc<Self>, via_link: bool) -> Result<(), String> {
+        self.sign_in_with(via_link, open_microsoft)
+    }
+
+    fn sign_in_with(
+        self: &Arc<Self>,
+        via_link: bool,
+        open: impl FnOnce(&str) -> Result<(), AuthError> + Send + 'static,
+    ) -> Result<(), String> {
         let client_id = self.client_id.clone().ok_or(NO_SIGN_IN)?;
         let (attempt, cancel) = self
             .next_attempt(Phase::Starting)
@@ -281,18 +333,28 @@ impl Accounts {
         std::thread::spawn(move || {
             let run = || -> Result<Account, AuthError> {
                 let auth = accounts.auth()?;
-                let code = auth.start_device_code(&client_id)?;
-                if !accounts.set_phase(
-                    attempt,
-                    Phase::Waiting {
-                        user_code: code.user_code.clone(),
-                        verification_uri: code.verification_uri.clone(),
-                    },
-                ) {
-                    return Err(AuthError::Cancelled);
-                }
-                let tokens = auth
-                    .wait_for_device_code(&client_id, &code, &|| cancel.load(Ordering::SeqCst))?;
+                let cancelled = || cancel.load(Ordering::SeqCst);
+                let tokens = if via_link {
+                    let code = auth.start_device_code(&client_id)?;
+                    if !accounts.set_phase(
+                        attempt,
+                        Phase::Waiting {
+                            user_code: code.user_code.clone(),
+                            verification_uri: code.verification_uri.clone(),
+                        },
+                    ) {
+                        return Err(AuthError::Cancelled);
+                    }
+                    let _ = open(&code.verification_uri);
+                    auth.wait_for_device_code(&client_id, &code, &cancelled)?
+                } else {
+                    let sign_in = auth.start_browser_sign_in(&client_id)?;
+                    if !accounts.set_phase(attempt, Phase::Browser) {
+                        return Err(AuthError::Cancelled);
+                    }
+                    open(sign_in.authorization_url().as_str())?;
+                    auth.finish_browser_sign_in(&client_id, sign_in, &cancelled)?
+                };
                 accounts.set_phase(attempt, Phase::Checking);
                 auth.complete_sign_in(tokens)
             };
@@ -306,7 +368,10 @@ impl Accounts {
 
     pub fn cancel_sign_in(&self) {
         self.with(|inner| {
-            if matches!(inner.phase, Phase::Starting | Phase::Waiting { .. }) {
+            if matches!(
+                inner.phase,
+                Phase::Starting | Phase::Browser | Phase::Waiting { .. }
+            ) {
                 inner.cancel.store(true, Ordering::SeqCst);
                 inner.attempt += 1;
                 inner.phase = Phase::SignedOut;
@@ -353,7 +418,7 @@ impl Accounts {
             .with(|inner| {
                 matches!(
                     inner.phase,
-                    Phase::Starting | Phase::Waiting { .. } | Phase::Checking
+                    Phase::Starting | Phase::Browser | Phase::Waiting { .. } | Phase::Checking
                 )
             })
             .unwrap_or(true);
@@ -640,7 +705,7 @@ mod tests {
         let items = MemoryItems::default();
         let accounts = accounts(&mock, &items, Some(DEFAULT_CLIENT_ID));
         assert!(accounts.session_for_launch().is_err());
-        accounts.sign_in().unwrap();
+        accounts.sign_in_with(true, |_| Ok(())).unwrap();
         let phase = wait_for(&accounts, |p| {
             matches!(p, Phase::SignedIn { .. } | Phase::Failed { .. })
         });
@@ -678,7 +743,7 @@ mod tests {
         let mock = mock(false);
         let items = MemoryItems::default();
         let accounts = accounts(&mock, &items, Some(DEFAULT_CLIENT_ID));
-        accounts.sign_in().unwrap();
+        accounts.sign_in_with(true, |_| Ok(())).unwrap();
         let phase = wait_for(&accounts, |p| {
             matches!(p, Phase::SignedIn { .. } | Phase::Failed { .. })
         });
@@ -693,7 +758,7 @@ mod tests {
 
         let none = self::accounts(&mock, &items, None);
         assert!(!none.view().available);
-        assert_eq!(none.sign_in(), Err(NO_SIGN_IN.to_string()));
+        assert_eq!(none.sign_in(false), Err(NO_SIGN_IN.to_string()));
         assert_eq!(none.session_for_launch(), Err(NO_SIGN_IN.to_string()));
     }
 
@@ -702,7 +767,7 @@ mod tests {
         let mock = mock(true);
         let items = MemoryItems::default();
         let accounts = accounts(&mock, &items, Some(DEFAULT_CLIENT_ID));
-        accounts.sign_in().unwrap();
+        accounts.sign_in_with(true, |_| Ok(())).unwrap();
         accounts.cancel_sign_in();
         assert_eq!(accounts.view().phase, Phase::SignedOut);
         std::thread::sleep(Duration::from_millis(300));

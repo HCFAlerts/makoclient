@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
-use crate::{Auth, AuthError, Secret, valid_token};
+use crate::{Auth, AuthError, BrowserSignIn, Secret, valid_token};
 
 pub const SCOPE: &str = "XboxLive.signin offline_access";
 const SERVICE: &str = "Microsoft sign-in";
@@ -58,6 +58,31 @@ fn readable(text: &str, max: usize) -> bool {
 }
 
 impl Auth {
+    pub fn finish_browser_sign_in(
+        &self,
+        client_id: &str,
+        sign_in: BrowserSignIn,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<MicrosoftTokens, AuthError> {
+        let code = sign_in.wait(cancelled)?;
+        if cancelled() {
+            return Err(AuthError::Cancelled);
+        }
+        let url = format!("{}/token", self.endpoints().microsoft);
+        let reply = self.send(self.http().post(url).form(&[
+            ("grant_type", "authorization_code"),
+            ("client_id", client_id),
+            ("code", code.expose()),
+            ("redirect_uri", sign_in.redirect_uri()),
+            ("code_verifier", sign_in.verifier()),
+            ("scope", SCOPE),
+        ]))?;
+        if reply.status.is_success() {
+            return tokens(&reply.json(SERVICE)?);
+        }
+        Err(AuthError::BrowserUnavailable)
+    }
+
     pub fn start_device_code(&self, client_id: &str) -> Result<DeviceCode, AuthError> {
         let url = format!("{}/devicecode", self.endpoints().microsoft);
         let reply = self.send(

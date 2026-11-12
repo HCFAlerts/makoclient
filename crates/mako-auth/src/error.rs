@@ -54,6 +54,10 @@ pub enum AuthError {
     Declined,
     #[error("The sign-in code expired. Start again.")]
     CodeExpired,
+    #[error("Could not start browser sign-in. Try signing in via link.")]
+    BrowserUnavailable,
+    #[error("Browser sign-in did not finish. Try again or sign in via link.")]
+    BrowserExpired,
     #[error("Your Microsoft sign-in expired. Sign in again.")]
     SignInExpired,
     #[error("{}", .0.message())]

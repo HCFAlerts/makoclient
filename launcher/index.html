@@ -50,9 +50,6 @@
         </button>
       </nav>
       <div class="topbar-end" data-tauri-drag-region>
-        <button class="update-link" id="update-pill" type="button" hidden>
-          Restart to update
-        </button>
         <span
           class="dev-mark"
           id="dev-mark"
@@ -70,6 +67,9 @@
               <rect x="11" y="11" width="9" height="9" fill="#ffb900" />
             </svg>
             <span id="account-sign-in-label">Sign in with Microsoft</span>
+          </button>
+          <button class="account-action" id="account-sign-in-link" type="button" title="Sign in with a device code" hidden>
+            Via link
           </button>
           <button
             class="account-action"
@@ -147,15 +147,6 @@
         </div>
       </div>
     </header>
-
-    <aside id="update-banner" class="update-banner" aria-label="Launcher update" hidden>
-      <span class="update-banner-icon" data-icon="refresh" aria-hidden="true"></span>
-      <div role="status">
-        <strong id="update-banner-title"></strong>
-        <p id="update-banner-status"></p>
-      </div>
-      <progress id="update-progress" max="100" aria-label="Launcher update progress" hidden></progress>
-    </aside>
 
     <main>
       <p id="notice" class="notice" role="status" hidden></p>
@@ -263,16 +254,11 @@
         hidden
       >
         <div class="mods-intro">
-          <div
-            class="mods-art"
-            data-art="storm"
-            data-focus="120,62"
-            aria-hidden="true"
-          ></div>
-          <h1 id="mods-heading">
-            Mods are coming soon via
-            <span class="peakstone">peakstone.app</span>
-          </h1>
+          <div class="peakstone">
+            <img src="assets/peakstone.svg" alt="Peakstone" width="44" height="44" />
+            <span aria-hidden="true">Peakstone</span>
+          </div>
+          <h1 id="mods-heading">Mods are coming soon</h1>
           <p>
             Servers can turn off any mod, and no mod gives an unfair advantage.
           </p>
@@ -364,12 +350,9 @@
           <div class="setting-card" id="update-section" hidden>
             <div class="setting-head">
               <span>Version</span>
-              <small id="update-status" role="status"></small>
+              <small>Mako Client <span id="update-version">0.1.0</span></small>
             </div>
-            <div class="setting-control">
-              <span class="chip"
-                >Mako Client <span id="update-version">0.1.0</span></span
-              >
+            <div class="update-check-row">
               <button class="btn" id="check-updates" type="button">
                 Check for updates
               </button>
@@ -381,6 +364,7 @@
               >
                 Restart to update
               </button>
+              <small id="update-status" role="status"></small>
             </div>
           </div>
           <section class="setting-card about" aria-labelledby="about-heading">
