@@ -1,8 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod mods;
 mod preferences;
 mod process;
 mod update;
+mod versions;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -10,7 +12,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 use preferences::Preferences;
-use process::{ClientProcess, Session, Target};
+use process::{ClientProcess, Session};
 use serde::Serialize;
 use tauri::{Manager, State};
 use update::Updates;
@@ -26,8 +28,22 @@ struct Launcher {
 }
 
 #[derive(Serialize)]
+struct Catalogue {
+    versions: &'static [versions::GameVersion],
+    mods: &'static [mods::Mod],
+    categories: &'static [mods::CategoryInfo],
+}
+
+const CATALOGUE: Catalogue = Catalogue {
+    versions: versions::VERSIONS,
+    mods: mods::MODS,
+    categories: mods::CATEGORIES,
+};
+
+#[derive(Serialize)]
 struct Snapshot {
     preferences: Preferences,
+    catalogue: &'static Catalogue,
     client_available: bool,
     session: Session,
     warning: Option<String>,
@@ -38,6 +54,7 @@ impl Launcher {
     fn snapshot(&mut self) -> Result<Snapshot> {
         Ok(Snapshot {
             preferences: self.preferences.clone(),
+            catalogue: &CATALOGUE,
             client_available: self.client_path.is_file(),
             session: self.process.status()?,
             warning: self.warning.clone(),
@@ -74,9 +91,9 @@ fn save_preferences(state: State<'_, Mutex<Launcher>>, preferences: Preferences)
 }
 
 #[tauri::command]
-fn launch_client(state: State<'_, Mutex<Launcher>>, target: Target) -> CommandResult {
+fn launch_client(state: State<'_, Mutex<Launcher>>) -> CommandResult {
     with_launcher(state, |launcher| {
-        let args = process::arguments(&launcher.preferences, target)?;
+        let args = process::arguments(&launcher.preferences)?;
         launcher
             .process
             .launch(&launcher.client_path, &launcher.log_path, &args)?;

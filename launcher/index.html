@@ -38,7 +38,7 @@
         <button class="nav-item active" data-page="play" aria-current="page">
           Play
         </button>
-        <button class="nav-item" data-page="servers">Servers</button>
+        <button class="nav-item" data-page="mods">Mods</button>
         <button class="nav-item settings-nav" data-page="settings">
           Settings
         </button>
@@ -87,17 +87,17 @@
       <p id="notice" class="notice" role="status" hidden></p>
       <section id="page-play" class="page" aria-label="Play">
         <div class="hero">
-          <h1>Minecraft 1.8.9</h1>
+          <h1 id="version-title">Minecraft 1.8.9</h1>
           <div class="launch-row">
             <button id="launch" class="launch-button" disabled>
               <span data-icon="play"></span
               ><span id="launch-label">Launch</span>
             </button>
-            <label class="destination">
-              <span class="field-label">Destination</span>
+            <label class="version-picker">
+              <span class="field-label">Version</span>
               <span class="select-line">
-                <select id="destination" aria-label="Launch destination">
-                  <option value="demo">Main menu</option>
+                <select id="game-version" aria-label="Minecraft version">
+                  <option value="1.8.9">Minecraft 1.8.9</option>
                 </select>
                 <span data-icon="chevron"></span>
               </span>
@@ -113,15 +113,6 @@
           </div>
         </div>
         <div class="dock">
-          <section class="quick-servers" aria-labelledby="quick-heading">
-            <div class="section-heading">
-              <h2 id="quick-heading">Servers</h2>
-              <button class="link" data-page="servers">
-                Manage <span data-icon="arrow"></span>
-              </button>
-            </div>
-            <div id="quick-server-list"></div>
-          </section>
           <section class="whats-new" aria-labelledby="update-heading">
             <div class="section-heading">
               <h2 id="update-heading">
@@ -153,7 +144,7 @@
                 ></div>
                 <div class="news-body">
                   <h3>Saved servers</h3>
-                  <p>Save up to 32 servers or connect by address.</p>
+                  <p>Save up to 32 servers in the game or connect by address.</p>
                 </div>
               </article>
               <article class="news-card">
@@ -173,42 +164,47 @@
         </div>
       </section>
       <section
-        id="page-servers"
+        id="page-mods"
         class="page panel-page"
-        aria-labelledby="servers-heading"
+        aria-labelledby="mods-heading"
         hidden
       >
         <div class="panel">
-          <div class="page-hero" data-art="ocean" data-focus="350,146">
+          <div class="page-hero" data-art="storm" data-focus="152,58">
             <div class="panel-title">
-              <h1 id="servers-heading">Servers</h1>
+              <h1 id="mods-heading">Mods</h1>
             </div>
+          </div>
+          <div class="mods-intro">
+            <h2>
+              Mods are coming soon via <span class="peakstone">peakstone.app</span>
+            </h2>
+            <p>
+              No mod can be turned on yet. These built-in PvP mods are planned.
+              Servers can turn off any mod, and no mod gives an unfair advantage.
+            </p>
           </div>
           <div class="toolbar">
-            <div class="toolbar-start">
-              <span class="chip">Minecraft 1.8.9</span>
-              <span class="chip" id="server-count"></span>
-            </div>
-            <button id="add-server" class="btn accent">
-              <span data-icon="plus"></span>Add server
-            </button>
-          </div>
-          <div class="server-list" id="server-list"></div>
-          <div class="empty-state" id="empty-servers" hidden>
             <div
-              class="empty-art"
-              data-art="storm"
-              data-focus="140,70"
-              aria-hidden="true"
+              class="mod-filters"
+              id="mod-filters"
+              role="group"
+              aria-label="Mod categories"
             ></div>
-            <div class="empty-copy">
-              <h2>No servers yet</h2>
-              <p>Save a server to join it with one click.</p>
-              <button class="btn accent" id="add-first-server">
-                <span data-icon="plus"></span>Add server
-              </button>
-            </div>
+            <label class="mod-search">
+              <span data-icon="search"></span
+              ><input
+                type="search"
+                id="mod-search"
+                placeholder="Search mods"
+                aria-label="Search mods"
+                autocomplete="off"
+                spellcheck="false"
+                disabled
+              />
+            </label>
           </div>
+          <div class="mod-grid" id="mod-list"></div>
         </div>
       </section>
       <section
@@ -358,60 +354,6 @@
       ><span>Not affiliated with Mojang or Microsoft.</span>
     </footer>
 
-    <dialog id="server-dialog" aria-labelledby="server-dialog-title">
-      <form id="server-form">
-        <div class="dialog-heading">
-          <h2 id="server-dialog-title">Add a server</h2>
-          <button
-            type="button"
-            class="icon-button"
-            id="close-server-dialog"
-            aria-label="Close dialog"
-          >
-            <span data-icon="close"></span>
-          </button>
-        </div>
-        <label for="server-name">Server name</label
-        ><input
-          id="server-name"
-          maxlength="40"
-          placeholder="My server"
-          required
-          autocomplete="off"
-          autofocus
-        /><label for="server-address">Server address</label
-        ><input
-          id="server-address"
-          maxlength="259"
-          placeholder="localhost:25570"
-          required
-          autocomplete="off"
-          spellcheck="false"
-        />
-        <p class="field-help">
-          Offline-mode 1.8.9 servers only. Default port: 25565.
-        </p>
-        <p id="server-error" class="form-error" role="alert"></p>
-        <div class="dialog-actions">
-          <button type="button" class="link" id="cancel-server">Cancel</button
-          ><button type="submit" class="link accent" id="save-server">
-            <span data-icon="check"></span>Save server
-          </button>
-        </div>
-      </form>
-    </dialog>
-    <dialog id="delete-dialog" aria-labelledby="delete-title">
-      <div class="dialog-heading">
-        <h2 id="delete-title">Remove server?</h2>
-      </div>
-      <p id="delete-description" class="dialog-description"></p>
-      <div class="dialog-actions">
-        <button class="link" id="cancel-delete">Keep server</button
-        ><button class="link danger" id="confirm-delete">
-          <span data-icon="trash"></span>Remove server
-        </button>
-      </div>
-    </dialog>
     <dialog id="build-dialog" aria-labelledby="build-title">
       <div class="dialog-art" data-art="breach" data-focus="128,58">
         <img class="art-mark" src="assets/mark.svg" alt="" />

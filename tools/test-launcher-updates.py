@@ -128,7 +128,7 @@ def window_of(pids):
 
 def press_restart(appimage):
     """Runs only on the isolated gamescope display. Focus our own window and press Tab five times then Return: the update pill in the top bar.
-    Brand, Play, Servers, Settings, pill. Without a ready update the fifth stop is the player chip."""
+    Brand, Play, Mods, Settings, pill. Without a ready update the fifth stop is the player chip."""
     window = None
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline and window is None:
