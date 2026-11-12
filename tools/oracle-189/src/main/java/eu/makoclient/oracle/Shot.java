@@ -9,6 +9,10 @@ import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL30;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.screen.SettingsScreen;
+import net.minecraft.client.gui.screen.VideoOptionsScreen;
+import net.minecraft.client.gui.screen.options.ControlsOptionsScreen;
+import net.minecraft.client.gui.widget.ListWidget;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.util.ScreenshotUtils;
 import org.lwjgl.opengl.Display;
@@ -19,6 +23,9 @@ public final class Shot {
 	private static final long EVERY_MS = Long.getLong("mako.shot.every", 100L);
 	private static final int COUNT = Integer.getInteger("mako.shot.count", 1);
 	private static final boolean TAB = Boolean.getBoolean("mako.shot.tab");
+	private static final String SCREEN = System.getProperty("mako.shot.screen", "");
+	private static boolean screenOpened;
+	private static final int SCROLL = Integer.getInteger("mako.shot.scroll", 0);
 
 	private static final String PROBE_OUT = System.getProperty("mako.probe.out");
 	private static final int PROBE_X0 = Integer.getInteger("mako.probe.x0", 0);
@@ -74,6 +81,40 @@ public final class Shot {
 		PROBE_LOG.append('\n');
 	}
 
+	private static void openScreen(MinecraftClient mc) {
+		switch (SCREEN) {
+			case "options":
+				mc.setScreen(new SettingsScreen(null, mc.options));
+				break;
+			case "video":
+				mc.setScreen(new VideoOptionsScreen(null, mc.options));
+				break;
+			case "controls":
+				mc.setScreen(new ControlsOptionsScreen(null, mc.options));
+				break;
+			default:
+				throw new IllegalArgumentException("unknown screen " + SCREEN);
+		}
+	}
+
+	private static void scrollList(MinecraftClient mc) {
+		Object screen = mc.currentScreen;
+		if (screen == null) {
+			return;
+		}
+		for (java.lang.reflect.Field f : screen.getClass().getDeclaredFields()) {
+			if (ListWidget.class.isAssignableFrom(f.getType())) {
+				try {
+					f.setAccessible(true);
+					((ListWidget) f.get(screen)).scroll(SCROLL);
+				} catch (IllegalAccessException e) {
+					throw new IllegalStateException(e);
+				}
+				return;
+			}
+		}
+	}
+
 	public static void beforeFrame(MinecraftClient mc) {
 		if ((DIR == null && PROBE_OUT == null) || mc.world == null || mc.player == null || (DIR != null && PROBE_OUT == null && taken >= COUNT)) {
 			return;
@@ -86,11 +127,18 @@ public final class Shot {
 		if (TAB) {
 			KeyBinding.setKeyPressed(mc.options.playerListKey.getCode(), true);
 		}
+		if (!SCREEN.isEmpty() && !screenOpened && now - joinedAt >= START_MS / 2) {
+			screenOpened = true;
+			openScreen(mc);
+		}
 		if (DIR == null || taken >= COUNT || now - joinedAt < START_MS + taken * EVERY_MS) {
 			return;
 		}
 		ScreenshotUtils.saveScreenshot(new File(DIR), "shot-" + now + ".png", Display.getWidth(), Display.getHeight(), mc.getFramebuffer());
 		taken++;
+		if (SCROLL != 0) {
+			scrollList(mc);
+		}
 		if (taken >= COUNT && PROBE_OUT == null) {
 			System.exit(0);
 		}
