@@ -58,7 +58,9 @@ impl Camera {
     }
 
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
-        let view = Mat4::look_to_rh(self.position, self.forward(), Vec3::Y);
+        let view = Mat4::from_rotation_x(-self.pitch)
+            * Mat4::from_rotation_y(-self.yaw)
+            * Mat4::from_translation(-self.position);
         let proj = Mat4::perspective_rh(self.fov_y, aspect.max(0.01), 0.05, 1000.0);
         proj * view
     }
@@ -144,6 +146,38 @@ mod tests {
         let ndc = clip.truncate() / clip.w;
         assert!(ndc.x.abs() < 1e-5 && ndc.y.abs() < 1e-5);
         assert!((0.0..1.0).contains(&ndc.z));
+    }
+
+    fn ndc(camera: &Camera, point: Vec3) -> Vec3 {
+        let clip = camera.view_proj(1.0) * point.extend(1.0);
+        clip.truncate() / clip.w
+    }
+
+    #[test]
+    fn view_matches_look_direction_at_normal_angles() {
+        let camera = Camera::new(Vec3::new(3.0, 70.0, -2.0), 1.0, 0.5);
+        let expected = Mat4::perspective_rh(camera.fov_y, 1.0, 0.05, 1000.0)
+            * Mat4::look_to_rh(camera.position, camera.forward(), Vec3::Y);
+        let actual = camera.view_proj(1.0);
+        for (a, b) in actual.to_cols_array().iter().zip(expected.to_cols_array()) {
+            assert!((a - b).abs() < 1e-4, "{actual} != {expected}");
+        }
+    }
+
+    #[test]
+    fn looking_straight_down_does_not_flip() {
+        for yaw in [0.0, 1.3, -2.4] {
+            let mut camera = Camera::new(Vec3::ZERO, yaw, 0.0);
+            let ahead = Vec3::new(-yaw.sin(), -5.0, -yaw.cos());
+            for pitch in [-1.5, -1.57, -std::f32::consts::FRAC_PI_2] {
+                camera.pitch = pitch;
+                let below = ndc(&camera, Vec3::new(0.0, -5.0, 0.0));
+                assert!(below.is_finite());
+                let point = ndc(&camera, ahead);
+                assert!(point.is_finite() && point.y > 0.0, "pitch {pitch}: {point}");
+                assert!(point.x.abs() < 1e-3, "pitch {pitch}: {point}");
+            }
+        }
     }
 
     #[test]
