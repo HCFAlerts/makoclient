@@ -25,8 +25,8 @@ For a browser-only visual preview: `node tools/serve.mjs launcher 4322`. Launch 
 
 ## This build
 
-- Play: open the game main menu or join a saved offline-mode Minecraft 1.8.9 server.
-- Servers: add, edit and remove up to 32 saved test servers.
+- Play: pick a game version and open the game main menu. Only Minecraft 1.8.9 is available; Minecraft 1.21.11 is listed as "Coming soon" and cannot be picked. Servers are joined from the game's own server list.
+- Mods: the planned built-in PvP mods as "Coming soon" cards. Mods will come through peakstone.app; nothing can be turned on yet.
 - Settings: persist a local player name, vertical sync and checker-texture preference.
 - Session: prevent duplicate client launches, detect exit status, stop a running client and launch again.
 - Client log: inspect or refresh the latest 16 KB of client output inside the launcher.
@@ -34,7 +34,7 @@ For a browser-only visual preview: `node tools/serve.mjs launcher 4322`. Launch 
 
 Preferences are stored in Tauri's per-user application config directory under `eu.makomc.launcher/preferences.json`. Client output is written to `client.log` in Tauri's application log directory. Invalid preferences fall back to defaults with a visible warning; the original file is retained until the user saves changes.
 
-Microsoft sign-in, online-mode servers, version downloads, mods and cosmetics are not implemented. The version control shows only the implemented Minecraft 1.8.9 target.
+Microsoft sign-in, version downloads, mods and cosmetics are not implemented in the launcher. Game versions (`crates/mako-launcher/src/versions.rs`) and mods (`crates/mako-launcher/src/mods.rs`) are lists in Rust; the UI renders them, so a new version or mod is a new list entry.
 
 Artwork and icons are our own. Poppins is self-hosted with its OFL notice in `assets/fonts/`.
 
@@ -51,9 +51,9 @@ python tools/test-launcher.py --backend x11
 python tools/test-launcher.py --backend wayland --screenshots .local/launcher-qa-wayland
 ```
 
-The test uses temporary application data and a local protocol-47 fixture server. It drives the real webview, checks settings/server persistence across restart, observes the client join and send movement packets, verifies the in-game disconnect/log flow and unexpected process exits, rejects duplicate launches, and starts/stops the main menu. It never modifies your launcher settings or contacts a public server. Screenshots are saved in `.local/`.
+The test uses temporary application data. It drives the real webview, loads an old preferences file that still has saved servers, checks the version picker and the Mods page, rejects invalid settings, versions and mods, checks persistence across restart, launches the game through Launch, rejects duplicate launches, opens the client log, verifies unexpected process exits and stops the game. It never modifies your launcher settings or contacts a server. Screenshots are saved in `.local/`.
 
-All art is our own pixel art, drawn by `tools/render-launcher-art.mjs` with Node's `zlib` only. `assets/ocean.png` (the Play banner and the Servers and Settings header strips) is a 480x270 night ocean scaled up 8x. `assets/breach.png` (a mako shark breaking the water), `assets/isle.png` (a floating island with a lighthouse and a waterfall), `assets/dusk.png` (a blue-hour sea with a setting sun) and `assets/storm.png` (lightning over a rough sea) are 240x135 scenes scaled up 4x for the news cards, server tiles, the empty state and the changelog. Regenerate them all with `node tools/render-launcher-art.mjs` (optional argument: output folder); the output is the same on every run. `app.js` sizes each picture to a whole number of device pixels per art pixel and frames it on the focus point in its `data-focus` attribute (art pixels), so it stays crisp at any size; keep the sizes in its `ART` table in sync with the generator. Icons are original inline SVG geometry. The design rules are in `docs/11-ui-design.md`; the visual references in `docs/feather-ui-reference.md`.
+All art is our own pixel art, drawn by `tools/render-launcher-art.mjs` with Node's `zlib` only. `assets/ocean.png` (the Play banner and the Settings header strip) is a 480x270 night ocean scaled up 8x. `assets/breach.png` (a mako shark breaking the water), `assets/isle.png` (a floating island with a lighthouse and a waterfall), `assets/dusk.png` (a blue-hour sea with a setting sun) and `assets/storm.png` (lightning over a rough sea) are 240x135 scenes scaled up 4x for the news cards, the Mods header strip and the changelog. Regenerate them all with `node tools/render-launcher-art.mjs` (optional argument: output folder); the output is the same on every run. `app.js` sizes each picture to a whole number of device pixels per art pixel and frames it on the focus point in its `data-focus` attribute (art pixels), so it stays crisp at any size; keep the sizes in its `ART` table in sync with the generator. Icons are original inline SVG geometry. The design rules are in `docs/11-ui-design.md`; the visual references in `docs/feather-ui-reference.md`.
 
 The window has no system title bar. The top bar is the drag region (double-click toggles maximize) and carries our own minimize, maximize and close buttons; `capabilities/main.json` allows only these window actions next to the launcher commands. The window stays resizable from its edges.
 

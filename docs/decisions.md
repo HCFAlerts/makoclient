@@ -58,6 +58,7 @@ Add every new decision here, with the date.
 | 2026-11-11 | ARM64 is a supported target on Linux and Windows; Raspberry Pi 4/5 is the proof machine for the performance headline. macOS stays later | Founder asked for ARM support; Linux and Windows already ship, so ARM belongs there first; Apple Silicon stays with the later macOS work |
 
 | 2026-11-11 | Launcher gets four more generated pixel-art scenes (shark breach, floating island, dusk, storm) for news cards, server tiles, the empty state and the changelog; smaller title and tabs, larger brand; Feather-like dark cards with soft corners | Founder found the look "mid" and asked for more art, a smaller version title and nav, and a bigger logo. All art comes from our own generator |
+| 2026-11-12 | Launcher drops its Servers page and the launch destination: Launch always opens the game main menu. Game versions and mods are data-driven lists in Rust (`GameVersion`, `Mod` with a source field); 1.21.11 is listed as coming soon, the Mods tab shows the planned built-in PvP mods as coming soon, and mods will come through peakstone.app | Founder: servers and destination were useless, the game has its own server browser; the launcher must be ready for version switching and mods. Every mod must stay fair and disableable by servers (hard rule 5) |
 
 ## Proposals (not decided yet)
 
