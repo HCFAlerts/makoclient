@@ -331,6 +331,7 @@ fn main() -> Result<()> {
                 account::DEV_BUILD,
                 mako_auth::Endpoints::default(),
                 keychain::TokenStore::new(Box::new(keychain::SystemKeychain)),
+                app.path().app_cache_dir().ok().map(|dir| dir.join("skins")),
             ));
             app.manage(Mutex::new(Launcher {
                 preferences,

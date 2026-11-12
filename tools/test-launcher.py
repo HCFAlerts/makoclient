@@ -183,7 +183,7 @@ def run(args):
                 assert not driver.execute("return document.querySelector('#launch').disabled")
                 assert not driver.execute("return document.documentElement.scrollWidth > innerWidth")
                 assert driver.execute("return [...document.querySelectorAll('nav .nav-item')].map(b => b.dataset.page).join() === 'play,mods,settings'")
-                assert driver.execute("return document.querySelector('#game-version').value === '1.8.9' && document.querySelector('#game-version option[value=\"1.21.11\"]').disabled")
+                assert driver.execute("return document.querySelector('#game-version').dataset.value === '1.8.9' && document.querySelector('#version-list [data-value=\"1.21.11\"]').getAttribute('aria-disabled') === 'true'")
                 driver.screenshot(args.screenshots / 'play.png')
                 driver.click('#whats-new')
                 driver.wait("document.querySelector('#build-dialog').open")
@@ -218,7 +218,7 @@ def run(args):
                 driver.screenshot(args.screenshots / 'client-log.png')
                 driver.click('#close-log')
                 terminate_client(executable, 'LauncherTest')
-                driver.wait("document.querySelector('#session-dot').classList.contains('error')")
+                driver.wait("document.querySelector('#launch-status').dataset.tone === 'error'")
                 assert driver.ipc('get_state')['ok']['session']['failed']
                 driver.screenshot(args.screenshots / 'unexpected-exit.png')
                 driver.click('#launch')

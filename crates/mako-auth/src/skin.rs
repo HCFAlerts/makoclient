@@ -6,7 +6,7 @@ const TEXTURE_HOSTS: [&str; 2] = [
     "https://textures.minecraft.net/texture/",
 ];
 
-pub(crate) fn texture_hash(url: &str) -> Option<&str> {
+pub fn texture_hash(url: &str) -> Option<&str> {
     let hash = TEXTURE_HOSTS
         .iter()
         .find_map(|prefix| url.strip_prefix(prefix))?;

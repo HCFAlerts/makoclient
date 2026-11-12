@@ -62,36 +62,62 @@
         >
         <div class="account" id="account" hidden>
           <span class="account-code" id="account-code" hidden></span>
-          <button class="account-action" id="account-sign-in" type="button">
-            Sign in with Microsoft
+          <button class="ms-button" id="account-sign-in" type="button">
+            <svg class="ms-logo" viewBox="0 0 21 21" aria-hidden="true">
+              <rect x="1" y="1" width="9" height="9" fill="#f25022" />
+              <rect x="11" y="1" width="9" height="9" fill="#7fba00" />
+              <rect x="1" y="11" width="9" height="9" fill="#00a4ef" />
+              <rect x="11" y="11" width="9" height="9" fill="#ffb900" />
+            </svg>
+            <span id="account-sign-in-label">Sign in with Microsoft</span>
           </button>
           <button
-            class="account-action quiet"
+            class="account-action"
             id="account-cancel"
             type="button"
             hidden
           >
             Cancel
           </button>
-          <button
-            class="account-action quiet"
-            id="account-sign-out"
-            type="button"
-            hidden
-          >
-            Sign out
-          </button>
+          <div class="menu-anchor" id="account-profile" hidden>
+            <button
+              class="profile"
+              id="account-button"
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded="false"
+              aria-controls="account-menu"
+            >
+              <img class="account-head" id="account-head" alt="" /><span
+                class="account-head empty"
+                id="account-head-empty"
+                aria-hidden="true"
+              ></span
+              ><span class="profile-name" id="account-name"></span
+              ><span data-icon="chevron"></span>
+            </button>
+            <div class="menu account-menu" id="account-menu" role="menu" hidden>
+              <button
+                class="menu-item"
+                id="account-sign-out"
+                type="button"
+                role="menuitem"
+                tabindex="-1"
+              >
+                Sign out
+              </button>
+            </div>
+          </div>
         </div>
         <button
           class="profile"
+          id="dev-profile"
           data-page="settings"
           aria-label="Player settings"
+          hidden
         >
-          <span data-icon="user" id="profile-icon"></span
-          ><img class="account-head" id="account-head" alt="" hidden /><span
-            id="profile-name"
-            >MakoDev</span
-          >
+          <span data-icon="user"></span
+          ><span class="profile-name" id="profile-name">MakoDev</span>
         </button>
         <div class="window-controls" id="window-controls" hidden>
           <button
@@ -133,24 +159,41 @@
                 <span data-icon="play"></span
                 ><span id="launch-label">Launch</span>
               </button>
-              <label class="version-picker">
-                <span class="field-label">Version</span>
-                <span class="select-line">
-                  <select id="game-version" aria-label="Minecraft version">
-                    <option value="1.8.9">Minecraft 1.8.9</option>
-                  </select>
+              <div class="menu-anchor version-picker">
+                <button
+                  id="game-version"
+                  class="version-button"
+                  type="button"
+                  aria-haspopup="listbox"
+                  aria-expanded="false"
+                  aria-controls="version-list"
+                  aria-labelledby="version-label version-name"
+                >
+                  <span data-icon="cube"></span>
+                  <span class="version-text">
+                    <span class="version-label" id="version-label"
+                      >Version</span
+                    >
+                    <span class="version-name" id="version-name">1.8.9</span>
+                  </span>
                   <span data-icon="chevron"></span>
-                </span>
-              </label>
+                </button>
+                <ul
+                  class="menu version-list"
+                  id="version-list"
+                  role="listbox"
+                  aria-label="Minecraft version"
+                  hidden
+                ></ul>
+              </div>
             </div>
             <div class="launch-status" id="launch-status" hidden>
-              <span id="session-dot" class="status-dot"></span
-              ><span id="session-status" aria-live="polite"></span>
-              <button id="stop" class="status-action danger" hidden>
-                Stop
+              <span id="session-status" aria-live="polite"></span>
+              <button id="stop" class="status-action" type="button" hidden>
+                <span data-icon="stop"></span>Stop game
               </button>
-              <button id="view-log" class="status-action" hidden>
-                Client log
+              <button id="view-log" class="status-action" type="button" hidden>
+                <span data-icon="log"></span>Client log
               </button>
             </div>
           </div>
@@ -247,7 +290,7 @@
           </div>
         </div>
         <form id="settings-form" class="settings-grid">
-          <div class="setting-card">
+          <div class="setting-card" id="player-name-setting" hidden>
             <div class="setting-head">
               <label for="player-name">Player name</label>
               <small>Your name on offline servers</small>

@@ -1,3 +1,5 @@
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -10,6 +12,7 @@ use crate::keychain::TokenStore;
 
 pub const DEFAULT_CLIENT_ID: &str = "da60a994-91b6-429f-b875-ae0dbd7a5baa";
 const REFRESH_MARGIN: Duration = Duration::from_secs(60 * 60);
+const MAX_SKIN_BYTES: u64 = 256 * 1024;
 const NO_SIGN_IN: &str =
     "This build of the launcher has no Microsoft sign-in, so it cannot start the game.";
 const SIGN_IN_TO_PLAY: &str =
@@ -76,7 +79,29 @@ pub struct Accounts {
     dev_build: bool,
     endpoints: Endpoints,
     store: TokenStore,
+    skin_cache: Option<PathBuf>,
     inner: Mutex<Inner>,
+}
+
+fn read_cached_skin(path: &Path) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX_SKIN_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= MAX_SKIN_BYTES).then_some(bytes)
+}
+
+fn cache_skin(path: &Path, skin: &[u8]) {
+    if skin.len() as u64 > MAX_SKIN_BYTES {
+        return;
+    }
+    if let Some(parent) = path.parent()
+        && std::fs::create_dir_all(parent).is_ok()
+    {
+        let _ = std::fs::write(path, skin);
+    }
 }
 
 fn head_data_url(skin: &[u8]) -> Option<String> {
@@ -117,12 +142,14 @@ impl Accounts {
         dev_build: bool,
         endpoints: Endpoints,
         store: TokenStore,
+        skin_cache: Option<PathBuf>,
     ) -> Self {
         Self {
             client_id,
             dev_build,
             endpoints,
             store,
+            skin_cache,
             inner: Mutex::new(Inner {
                 phase: Phase::SignedOut,
                 account: None,
@@ -160,6 +187,27 @@ impl Accounts {
         Auth::new(self.endpoints.clone())
     }
 
+    fn head(&self, skin_url: &str) -> Option<String> {
+        let hash = mako_auth::texture_hash(skin_url)?;
+        let cached = self
+            .skin_cache
+            .as_ref()
+            .map(|dir| dir.join(format!("{hash}.png")));
+        if let Some(head) = cached
+            .as_deref()
+            .and_then(read_cached_skin)
+            .and_then(|skin| head_data_url(&skin))
+        {
+            return Some(head);
+        }
+        let skin = self.auth().ok()?.fetch_skin(skin_url).ok()?;
+        let head = head_data_url(&skin)?;
+        if let Some(path) = cached {
+            cache_skin(&path, &skin);
+        }
+        Some(head)
+    }
+
     fn next_attempt(&self, phase: Phase) -> Option<(u64, Arc<AtomicBool>)> {
         self.with(|inner| {
             inner.cancel.store(true, Ordering::SeqCst);
@@ -191,8 +239,7 @@ impl Accounts {
             .profile
             .skin_url
             .as_deref()
-            .and_then(|url| self.auth().ok()?.fetch_skin(url).ok())
-            .and_then(|skin| head_data_url(&skin));
+            .and_then(|url| self.head(url));
         self.with(|inner| {
             if inner.attempt != attempt {
                 return;
@@ -393,7 +440,7 @@ mod tests {
     fn only_dev_builds_start_the_game_without_an_owner() {
         assert_eq!(DEV_BUILD, cfg!(feature = "dev"));
         let store = || TokenStore::new(Box::new(MemoryItems::default()));
-        let normal = Accounts::new(None, false, Endpoints::default(), store());
+        let normal = Accounts::new(None, false, Endpoints::default(), store(), None);
         assert_eq!(normal.launch_session(), Err(NO_SIGN_IN.to_string()));
         assert!(!normal.view().dev_build);
         let signed_out = Accounts::new(
@@ -401,12 +448,13 @@ mod tests {
             false,
             Endpoints::default(),
             store(),
+            None,
         );
         assert_eq!(
             signed_out.launch_session(),
             Err(SIGN_IN_TO_PLAY.to_string())
         );
-        let dev = Accounts::new(None, true, Endpoints::default(), store());
+        let dev = Accounts::new(None, true, Endpoints::default(), store(), None);
         assert_eq!(dev.launch_session(), Ok(None));
         assert!(dev.view().dev_build);
     }
@@ -443,6 +491,60 @@ mod tests {
         assert_eq!(&head.rgba[4..8], &[200, 100, 50, 255]);
         assert!(head_data_url(&png(32, 32, |_, _| [0; 4])).is_none());
         assert!(head_data_url(b"not a png").is_none());
+    }
+
+    fn skin(face: [u8; 4]) -> Vec<u8> {
+        png(64, 64, |x, y| match (x, y) {
+            (8..16, 8..16) => face,
+            _ => [0, 0, 0, 0],
+        })
+    }
+
+    fn head_color(head: &str) -> [u8; 4] {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(head.strip_prefix("data:image/png;base64,").unwrap())
+            .unwrap();
+        let image = mako_assets::decode_png(&bytes).unwrap();
+        image.rgba[..4].try_into().unwrap()
+    }
+
+    #[test]
+    fn skins_are_cached_by_texture_hash_and_reused_without_a_download() {
+        let mock = mock(true);
+        let cache = std::env::temp_dir().join(format!("mako-skin-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cache);
+        let accounts = Accounts::new(
+            None,
+            false,
+            Endpoints::local(&mock.base),
+            TokenStore::new(Box::new(MemoryItems::default())),
+            Some(cache.clone()),
+        );
+        let fetched = accounts
+            .head("https://textures.minecraft.net/texture/abc123")
+            .unwrap();
+        assert_eq!(head_color(&fetched), [9, 8, 7, 255]);
+        assert_eq!(
+            std::fs::read(cache.join("abc123.png")).unwrap(),
+            skin([9, 8, 7, 255])
+        );
+        std::fs::write(cache.join("cafe.png"), skin([1, 1, 1, 255])).unwrap();
+        let cached = accounts
+            .head("https://textures.minecraft.net/texture/cafe")
+            .unwrap();
+        assert_eq!(head_color(&cached), [1, 1, 1, 255]);
+        assert!(
+            accounts
+                .head("https://textures.minecraft.net/texture/beef")
+                .is_none()
+        );
+        assert!(!cache.join("beef.png").exists());
+        assert!(
+            accounts
+                .head("https://evil.example/texture/abc123")
+                .is_none()
+        );
+        let _ = std::fs::remove_dir_all(&cache);
     }
 
     struct Mock {
@@ -495,12 +597,17 @@ mod tests {
                         json!({"id": "069a79f444e94726a5befca90e38aaf5", "name": "Notch", "skins": []})
                     }
                 };
-                let body = reply.to_string();
+                let body = if path == "/texture/abc123" {
+                    skin([9, 8, 7, 255])
+                } else {
+                    reply.to_string().into_bytes()
+                };
                 let _ = write!(
                     stream,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
                 );
+                let _ = stream.write_all(&body);
             }
         });
         Mock { base }
@@ -512,6 +619,7 @@ mod tests {
             false,
             Endpoints::local(&mock.base),
             TokenStore::new(Box::new(items.clone())),
+            None,
         ))
     }
 

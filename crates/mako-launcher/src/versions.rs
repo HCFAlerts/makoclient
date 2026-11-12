@@ -4,6 +4,7 @@ use serde::Serialize;
 pub struct GameVersion {
     pub id: &'static str,
     pub name: &'static str,
+    pub summary: &'static str,
     pub protocol: i32,
     pub available: bool,
 }
@@ -14,12 +15,14 @@ pub const VERSIONS: &[GameVersion] = &[
     GameVersion {
         id: "1.8.9",
         name: "Minecraft 1.8.9",
+        summary: "PvP",
         protocol: 47,
         available: true,
     },
     GameVersion {
         id: "1.21.11",
         name: "Minecraft 1.21.11",
+        summary: "Latest release",
         protocol: 774,
         available: false,
     },
