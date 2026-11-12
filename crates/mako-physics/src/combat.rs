@@ -1,4 +1,4 @@
-use mako_world::{BlockState, ItemStack, World};
+use mako_world::{BlockState, ItemStack, Medium, World};
 
 use crate::placing::{Placement, is_block_item, place};
 use crate::using::{
@@ -684,6 +684,51 @@ struct BlockTrace {
     passed: Option<Point>,
 }
 
+fn target_boxes(world: &World, cell: [i32; 3], state: BlockState, boxes: &mut Vec<Aabb>) {
+    boxes.clear();
+    if !selection_boxes(world, cell[0], cell[1], cell[2], state, boxes) {
+        let [x, y, z] = cell.map(f64::from);
+        let mask = Aabb::new(x - 1.0, y - 1.0, z - 1.0, x + 2.0, y + 2.0, z + 2.0);
+        collision_boxes(world, cell[0], cell[1], cell[2], state, &mask, boxes);
+    }
+}
+
+pub fn outline_box(world: &World, block: [i32; 3], scratch: &mut Vec<Aabb>) -> Option<Aabb> {
+    let state = world.block(block[0], block[1], block[2]);
+    if state.id() == 0 {
+        return None;
+    }
+    target_boxes(world, block, state, scratch);
+    scratch.iter().copied().reduce(|a, b| Aabb {
+        min_x: a.min_x.min(b.min_x),
+        min_y: a.min_y.min(b.min_y),
+        min_z: a.min_z.min(b.min_z),
+        max_x: a.max_x.max(b.max_x),
+        max_y: a.max_y.max(b.max_y),
+        max_z: a.max_z.max(b.max_z),
+    })
+}
+
+pub fn eye_medium(world: &World, eye: Point) -> Medium {
+    let [x, y, z] = eye.map(floor_double);
+    let state = world.block(x, y, z);
+    let id = state.id();
+    let medium = if is_water(id) {
+        Medium::Water
+    } else if is_lava(id) {
+        Medium::Lava
+    } else {
+        return Medium::Air;
+    };
+    let level = if state.meta() >= 8 { 0 } else { state.meta() };
+    let height = f32::from(level + 1) / 9.0f32 - 0.11111111f32;
+    if eye[1] < f64::from((y + 1) as f32 - height) {
+        medium
+    } else {
+        Medium::Air
+    }
+}
+
 fn hit_block(
     world: &World,
     cell: [i32; 3],
@@ -697,18 +742,7 @@ fn hit_block(
         return Err(());
     }
     let origin = [f64::from(cell[0]), f64::from(cell[1]), f64::from(cell[2])];
-    boxes.clear();
-    if !selection_boxes(world, cell[0], cell[1], cell[2], state, boxes) {
-        let mask = Aabb::new(
-            origin[0] - 1.0,
-            origin[1] - 1.0,
-            origin[2] - 1.0,
-            origin[0] + 2.0,
-            origin[1] + 2.0,
-            origin[2] + 2.0,
-        );
-        collision_boxes(world, cell[0], cell[1], cell[2], state, &mask, boxes);
-    }
+    target_boxes(world, cell, state, boxes);
     let local = |p: Point| [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]];
     let (a, b) = (local(from), local(to));
     let mut best: Option<(Point, u8, f64)> = None;
@@ -1024,5 +1058,48 @@ mod sound_tests {
             assert_eq!(heard.len(), 7, "{heard:?}");
             assert!(heard.windows(2).all(|w| w[1].0 - w[0].0 == 4));
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod outline_tests {
+    use mako_world::{Column, ColumnPos};
+
+    use super::*;
+
+    fn world() -> World {
+        let mut world = World::new();
+        world.insert_column(ColumnPos { x: 0, z: 0 }, Column::empty());
+        world
+    }
+
+    #[test]
+    fn outline_is_the_union_of_the_target_boxes() {
+        let mut world = world();
+        let mut scratch = Vec::new();
+        assert!(outline_box(&world, [1, 60, 1], &mut scratch).is_none());
+        world.set_block(1, 60, 1, BlockState::new(44, 8));
+        let slab = outline_box(&world, [1, 60, 1], &mut scratch).unwrap();
+        assert_eq!(slab, Aabb::new(1.0, 60.5, 1.0, 2.0, 61.0, 2.0));
+        world.set_block(1, 60, 1, BlockState::new(53, 0));
+        let stairs = outline_box(&world, [1, 60, 1], &mut scratch).unwrap();
+        assert_eq!(stairs, Aabb::new(1.0, 60.0, 1.0, 2.0, 61.0, 2.0));
+        world.set_block(1, 60, 1, BlockState::new(50, 5));
+        let torch = outline_box(&world, [1, 60, 1], &mut scratch).unwrap();
+        assert!(torch.max_y < 61.0 && torch.min_x > 1.0);
+    }
+
+    #[test]
+    fn eye_medium_follows_the_liquid_surface() {
+        let mut world = world();
+        assert_eq!(eye_medium(&world, [1.5, 60.5, 1.5]), Medium::Air);
+        world.set_block(1, 60, 1, BlockState::new(9, 0));
+        assert_eq!(eye_medium(&world, [1.5, 60.5, 1.5]), Medium::Water);
+        world.set_block(1, 60, 1, BlockState::new(9, 7));
+        assert_eq!(eye_medium(&world, [1.5, 60.1, 1.5]), Medium::Water);
+        assert_eq!(eye_medium(&world, [1.5, 60.5, 1.5]), Medium::Air);
+        world.set_block(1, 60, 1, BlockState::new(11, 0));
+        assert_eq!(eye_medium(&world, [1.5, 60.5, 1.5]), Medium::Lava);
     }
 }

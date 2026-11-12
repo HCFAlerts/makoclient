@@ -22,7 +22,9 @@ use crate::packet::{
     EncryptionRequest, EncryptionResponse, Handshake, LoginDisconnect, LoginStart, LoginSuccess,
     NextState, PROTOCOL_VERSION, Packet, SetCompression as LoginSetCompression, packet_id,
 };
-use crate::play::players::{METADATA_SKIN_PARTS, metadata_byte, metadata_flags};
+use crate::play::players::{
+    METADATA_SCORE, METADATA_SKIN_PARTS, metadata_byte, metadata_flags, metadata_int,
+};
 use crate::play::server_ui::{TitleAction, boss_metadata};
 use crate::play::serverbound::{self, ClientSettings, PlayerPositionAndLook};
 use crate::play::{ClientPacket, ClientboundPacket, Pose};
@@ -174,6 +176,10 @@ pub enum ServerEvent {
     EntitySkinParts {
         id: i32,
         parts: u8,
+    },
+    EntityScore {
+        id: i32,
+        score: i32,
     },
     Sound {
         name: String,
@@ -908,6 +914,12 @@ impl ReadLoop {
                     self.emit(ServerEvent::EntitySkinParts {
                         id: p.entity_id,
                         parts,
+                    })?;
+                }
+                if let Ok(Some(score)) = metadata_int(&p.metadata, METADATA_SCORE) {
+                    self.emit(ServerEvent::EntityScore {
+                        id: p.entity_id,
+                        score,
                     })?;
                 }
             }

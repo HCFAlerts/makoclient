@@ -9,7 +9,8 @@ use mako_assets::{BlockAtlas, MinecraftDir};
 use mako_audio::{MusicContext, Volumes};
 use mako_inventory::Key;
 use mako_physics::{
-    Aabb, ClickAction, ClickEnv, ClickInput, Clicker, Target as AttackTarget, entity_box, pick,
+    Aabb, ClickAction, ClickEnv, ClickInput, Clicker, Pick, Target as AttackTarget, entity_box,
+    eye_medium, outline_box, pick,
 };
 use mako_render::sections_affected_by;
 use mako_render::{
@@ -18,7 +19,8 @@ use mako_render::{
     name_tag_anchor, rgba,
 };
 use mako_world::{
-    Entities, Entity, EntityKind, SKIN_PART_CAPE, SKIN_PARTS_ALL, SectionPos, World, mob_size,
+    Entities, Entity, EntityKind, Medium, SKIN_PART_CAPE, SKIN_PARTS_ALL, SectionPos, World,
+    mob_size,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -56,6 +58,7 @@ use crate::view::{Perspective, SelfModel, blocks_camera, render_camera};
 
 const TITLE: &str = "Mako Client";
 const SMOKE_FRAMES: u32 = 120;
+const MAX_HEALTH: f32 = 20.0;
 const FLY_SPEED: f32 = 8.0;
 const FAST_MULTIPLIER: f32 = 3.0;
 const ENTITY_SMOOTHING: f32 = 18.0;
@@ -127,6 +130,7 @@ pub struct App {
     blockers: Vec<Aabb>,
     click_actions: Vec<ClickAction>,
     pick_boxes: Vec<Aabb>,
+    outline_boxes: Vec<Aabb>,
     broken: Vec<SectionPos>,
     mesh_queue: MeshQueue,
     #[cfg(feature = "frame-log")]
@@ -146,6 +150,7 @@ pub struct App {
     skins_loaded: bool,
     skins: Skins,
     health: Option<f32>,
+    score: i32,
     experience: Option<(f32, i32)>,
     gamemode: u8,
     shift: bool,
@@ -304,6 +309,7 @@ impl App {
             blockers: Vec::new(),
             click_actions: Vec::new(),
             pick_boxes: Vec::new(),
+            outline_boxes: Vec::new(),
             broken: Vec::new(),
             mesh_queue: MeshQueue::default(),
             #[cfg(feature = "frame-log")]
@@ -323,6 +329,7 @@ impl App {
             skins_loaded: false,
             skins: Skins::new(cache_dir()),
             health: None,
+            score: 0,
             experience: None,
             gamemode: 0,
             shift: false,
@@ -531,6 +538,7 @@ impl App {
             self.perspective = capture.perspective;
         }
         self.health = None;
+        self.score = 0;
         self.experience = None;
         self.gamemode = 0;
         self.containers.reset();
@@ -616,6 +624,17 @@ impl App {
         }
         if changes.respawned {
             self.sim.deactivate();
+            self.health = Some(MAX_HEALTH);
+            self.score = 0;
+            if matches!(self.hud.screen, Screen::Dead { .. }) {
+                self.open_screen(Screen::Playing);
+            }
+        }
+        if let Some(hardcore) = changes.hardcore {
+            self.hud.hardcore = hardcore;
+        }
+        if let Some(score) = changes.score {
+            self.score = score;
         }
         if changes.finished_use {
             self.clicker.finish_use();
@@ -661,7 +680,14 @@ impl App {
         }
         self.mesh_queue.push(&changes.dirty);
         self.sync_container_grab();
+        if self.hud.screen == Screen::Playing && !self.containers.is_open() && self.is_dead() {
+            self.open_screen(Screen::dead(now));
+        }
         Ok(())
+    }
+
+    fn is_dead(&self) -> bool {
+        self.net.is_some() && self.health.is_some_and(|health| health <= 0.0)
     }
 
     fn sync_container_grab(&mut self) {
@@ -912,6 +938,22 @@ impl App {
         Ok(())
     }
 
+    fn outline_target(&mut self) -> Option<(Vec3, Vec3)> {
+        if !self.in_game || !self.physics_active() || self.gamemode >= 2 || self.hud.hidden {
+            return None;
+        }
+        let player = &self.sim.player;
+        let (x, y, z) = player.interpolated_position(self.sim.alpha());
+        let eye = [x, y + f64::from(player.eye_height()), z];
+        block_outline(
+            &self.world,
+            eye,
+            (player.yaw, player.pitch),
+            self.gamemode == 1,
+            &mut self.outline_boxes,
+        )
+    }
+
     fn own_position(&self) -> [f64; 3] {
         if self.sim.is_active() {
             [self.sim.player.x, self.sim.player.y, self.sim.player.z]
@@ -1063,6 +1105,11 @@ impl App {
     }
 
     fn open_screen(&mut self, screen: Screen) {
+        let screen = if screen == Screen::Playing && self.is_dead() {
+            Screen::dead(Instant::now())
+        } else {
+            screen
+        };
         let playing = screen == Screen::Playing;
         if !matches!(screen, Screen::Chat(_)) {
             self.hud.reset_chat_scroll();
@@ -1090,6 +1137,16 @@ impl App {
                 let _ = event_loop;
                 self.leave_game(Page::Servers { selected: None });
             }
+            MenuAction::Respawn => {
+                if let Some(net) = &mut self.net
+                    && let Err(error) = net.send_respawn()
+                {
+                    log::warn!("{error:#}");
+                }
+                self.open_screen(Screen::Playing);
+            }
+            MenuAction::ConfirmDeathQuit => self.open_screen(Screen::ConfirmDeathQuit),
+            MenuAction::QuitToTitle => self.leave_game(Page::Title),
         }
     }
 
@@ -1389,6 +1446,7 @@ impl App {
             food: self.net.as_ref().map(|_| player.food_level),
             server: self.net.as_ref().and(self.server.clone()),
             flying: player.abilities.flying,
+            score: self.score,
         }
     }
 
@@ -1549,7 +1607,9 @@ impl App {
         }
         self.push_entities(&mut boxes, dt);
         self.push_players(&mut figures, &render_camera);
+        let outline = self.outline_target();
         let Some(gfx) = &mut self.gfx else { return };
+        gfx.renderer.set_outline(outline);
         *gfx.renderer.boxes_mut() = boxes;
         *gfx.renderer.entities_mut() = figures;
         let (width, height) = gfx.renderer.size();
@@ -1691,7 +1751,10 @@ impl ApplicationHandler for App {
                 button: MouseButton::Left,
                 ..
             } => match &self.hud.screen {
-                Screen::Paused | Screen::ConfirmLink(_) => {
+                Screen::Paused
+                | Screen::ConfirmLink(_)
+                | Screen::Dead { .. }
+                | Screen::ConfirmDeathQuit => {
                     if let Some(gfx) = &mut self.gfx {
                         let size = gfx.renderer.ui_mut().size();
                         if self.hud.button_hovered(size) {
@@ -1762,11 +1825,12 @@ impl ApplicationHandler for App {
                             }
                         }
                     }
-                    Screen::Paused | Screen::ConfirmLink(_) => {
+                    Screen::Paused | Screen::ConfirmLink(_) | Screen::ConfirmDeathQuit => {
                         if pressed && code == KeyCode::Escape && !event.repeat {
                             self.open_screen(Screen::Playing);
                         }
                     }
+                    Screen::Dead { .. } => {}
                     Screen::Playing => {
                         let first = pressed && !event.repeat;
                         match code {
@@ -1885,6 +1949,35 @@ fn refresh_millihertz(window: &Window) -> Option<u32> {
         .current_monitor()
         .or_else(|| window.available_monitors().next())
         .and_then(|monitor| monitor.refresh_rate_millihertz())
+}
+
+pub fn block_outline(
+    world: &World,
+    eye: [f64; 3],
+    (yaw, pitch): (f32, f32),
+    creative: bool,
+    scratch: &mut Vec<Aabb>,
+) -> Option<(Vec3, Vec3)> {
+    if eye_medium(world, eye) == Medium::Water {
+        return None;
+    }
+    let picked = pick(
+        world,
+        eye,
+        yaw,
+        pitch,
+        creative,
+        attack_targets(&world.entities),
+        scratch,
+    );
+    let Pick::Block { block, .. } = picked else {
+        return None;
+    };
+    let b = outline_box(world, block, scratch)?;
+    Some((
+        Vec3::new(b.min_x as f32, b.min_y as f32, b.min_z as f32),
+        Vec3::new(b.max_x as f32, b.max_y as f32, b.max_z as f32),
+    ))
 }
 
 fn attack_targets(entities: &Entities) -> impl Iterator<Item = AttackTarget> + '_ {

@@ -1,8 +1,6 @@
-use mako_world::{ItemStack, World};
+use mako_world::{ItemStack, Medium, World};
 
-use crate::combat::Point;
-use crate::math::floor_double;
-use crate::shapes::is_water;
+use crate::combat::{Point, eye_medium};
 
 const PICKAXE: u8 = 1;
 const AXE: u8 = 2;
@@ -229,16 +227,7 @@ pub fn is_diggable(id: u16) -> bool {
 }
 
 fn eye_in_water(world: &World, eye: Point) -> bool {
-    let x = floor_double(eye[0]);
-    let z = floor_double(eye[2]);
-    let y = floor_double(eye[1]);
-    let state = world.block(x, y, z);
-    if !is_water(state.id()) {
-        return false;
-    }
-    let level = if state.meta() >= 8 { 0 } else { state.meta() };
-    let height = f32::from(level + 1) / 9.0f32 - 0.11111111f32;
-    eye[1] < f64::from((y + 1) as f32 - height)
+    eye_medium(world, eye) == Medium::Water
 }
 
 const EFFECT_HASTE: u8 = 3;

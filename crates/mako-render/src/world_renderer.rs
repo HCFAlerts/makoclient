@@ -701,8 +701,17 @@ impl WorldRenderer {
         self.draw_groups.iter().map(|g| g.len() as u32).sum()
     }
 
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        profiling::scope!("world draw");
+    pub fn draw_solid(&self, pass: &mut wgpu::RenderPass<'_>) {
+        profiling::scope!("world draw solid");
+        self.draw_kinds(pass, 0..2);
+    }
+
+    pub fn draw_translucent(&self, pass: &mut wgpu::RenderPass<'_>) {
+        profiling::scope!("world draw translucent");
+        self.draw_kinds(pass, 2..3);
+    }
+
+    fn draw_kinds(&self, pass: &mut wgpu::RenderPass<'_>, kinds: std::ops::Range<usize>) {
         if self.visible.is_empty() {
             return;
         }
@@ -712,7 +721,7 @@ impl WorldRenderer {
             let Some(indirect) = &self.indirect_buffer else {
                 return;
             };
-            for kind in 0..3 {
+            for kind in kinds {
                 pass.set_pipeline(&self.pipelines[kind]);
                 for group in &self.draw_groups[kind] {
                     if group.count == 0 {
@@ -724,7 +733,7 @@ impl WorldRenderer {
             }
             return;
         }
-        for kind in 0..3 {
+        for kind in kinds {
             pass.set_pipeline(&self.pipelines[kind]);
             let mut page = u32::MAX;
             let mut draw = |v: &Visible| {
