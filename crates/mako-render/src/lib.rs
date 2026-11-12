@@ -2,6 +2,7 @@ pub mod arena;
 pub mod atlas;
 pub mod boxes;
 pub mod camera;
+pub mod crack;
 pub mod daylight;
 pub mod entities;
 pub mod frustum;

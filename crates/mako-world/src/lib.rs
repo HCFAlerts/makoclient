@@ -1,6 +1,7 @@
 use rustc_hash::FxHashMap;
 
 pub mod blocks;
+pub mod breaks;
 pub mod entities;
 pub mod inventory;
 pub mod item_data;
@@ -9,6 +10,7 @@ pub mod scoreboard;
 pub mod sizes;
 pub mod sound_type;
 
+pub use breaks::BlockBreaks;
 pub use entities::{Entities, Entity, EntityKind, FixedPos, SKIN_PART_CAPE, SKIN_PARTS_ALL};
 pub use inventory::{Effect, Effects, Enchantment, Inventory, ItemStack};
 pub use players::{
@@ -135,6 +137,7 @@ pub struct World {
     pub inventory: Inventory,
     pub effects: Effects,
     pub scoreboard: Scoreboard,
+    pub breaks: BlockBreaks,
 }
 
 impl World {

@@ -10,7 +10,8 @@ use mako_render::{
 };
 
 use crate::app::{
-    block_outline, load_atlas, load_gui_atlas, load_skins, load_sky_textures, load_translations,
+    block_outline, collect_cracks, load_atlas, load_gui_atlas, load_skins, load_sky_textures,
+    load_translations,
 };
 use crate::chat::Translations;
 use crate::containers::ContainerUi;
@@ -21,7 +22,9 @@ use crate::hud::{Hud, HudInfo, gui_scale};
 use crate::net::WindowUpdate;
 use crate::options_menu::{OptionsMenu, Page};
 use crate::sim::Sim;
-use mako_world::{Effect, Effects, Inventory, ItemStack, SKIN_PARTS_ALL, SkinModel};
+use mako_world::{
+    BlockState, Effect, Effects, Inventory, ItemStack, SKIN_PARTS_ALL, SkinModel, World,
+};
 
 pub struct Scene<'a> {
     pub name: Option<&'a str>,
@@ -159,6 +162,27 @@ fn sky_scene(name: Option<&str>) -> Option<(f64, f32, f32)> {
 }
 
 const OUTLINE_LOOK: (f32, f32) = (-20.0, 35.0);
+const CRACK_SPAWN: (f64, f64, f64, f32, f32) = (17.5, 61.0, 16.0, 180.0, 12.0);
+const CRACK_ROW_Z: i32 = 12;
+const CRACK_FIRST_X: i32 = 15;
+const CRACK_BOTTOM_Y: i32 = 61;
+
+fn crack_blocks(world: &mut World) {
+    let stone = BlockState::new(1, 0);
+    let planks = BlockState::new(5, 0);
+    for stage in 0..10 {
+        let x = CRACK_FIRST_X + stage % 5;
+        let y = CRACK_BOTTOM_Y + stage / 5;
+        let state = if stage < 5 { stone } else { planks };
+        world.set_block(x, y, CRACK_ROW_Z, state);
+        world.breaks.set(
+            stage + 1,
+            [x, y, CRACK_ROW_Z],
+            i8::try_from(stage).unwrap_or(0),
+        );
+    }
+}
+
 const SKIN_SLOT: u16 = 0;
 const CAPE_SLOT: u16 = 1;
 
@@ -266,7 +290,11 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         hud = Hud::new(font.clone());
         hud.items = Arc::new(icons);
     }
-    let world = demo_world();
+    let mut world = demo_world();
+    let breaking = scene.name == Some("break-crack");
+    if breaking {
+        crack_blocks(&mut world);
+    }
     let lang = Arc::new(load_translations());
     let mut inventory = world.inventory.clone();
     let mut containers = windows(scene, &mut inventory, &lang);
@@ -276,7 +304,8 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         renderer.world_mut().update_section(pos, mesh);
     }
     let mut sim = Sim::new();
-    sim.spawn(SPAWN.0, SPAWN.1, SPAWN.2, SPAWN.3, SPAWN.4);
+    let spawn = if breaking { CRACK_SPAWN } else { SPAWN };
+    sim.spawn(spawn.0, spawn.1, spawn.2, spawn.3, spawn.4);
     let mut camera = Camera::new(Vec3::ZERO, 0.0, 0.0);
     if scene.name == Some("outline") {
         sim.player.yaw = OUTLINE_LOOK.0;
@@ -291,6 +320,11 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             &mut scratch,
         );
         renderer.set_outline(target);
+    }
+    if breaking {
+        let mut cracks = Vec::new();
+        collect_cracks(&world, None, &mut cracks, &mut Vec::new());
+        renderer.set_cracks(&cracks);
     }
     sim.sync_camera(&mut camera);
     let sky = sky_scene(scene.name);

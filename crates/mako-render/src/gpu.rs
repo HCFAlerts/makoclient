@@ -5,6 +5,7 @@ use mako_assets::{BlockAtlas, Image};
 
 use crate::boxes::{BoxRenderer, Boxes};
 use crate::camera::Camera;
+use crate::crack::{Crack, CrackRenderer};
 use crate::daylight::{Environment, SkyState};
 use crate::entities::{EntityMesh, EntityRenderer};
 use crate::outline::OutlineRenderer;
@@ -63,6 +64,8 @@ pub struct Renderer {
     outline_target: Option<(Vec3, Vec3)>,
     sky: SkyRenderer,
     sky_state: SkyState,
+    cracks: Option<CrackRenderer>,
+    crack_list: Vec<Crack>,
     depth_view: wgpu::TextureView,
     suspended: bool,
     adapter_info: wgpu::AdapterInfo,
@@ -276,6 +279,7 @@ impl Renderer {
         let entity_renderer = EntityRenderer::new(&device, config.format, DEPTH_FORMAT);
         let outline = OutlineRenderer::new(&device, config.format, DEPTH_FORMAT);
         let sky = SkyRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
+        let cracks = CrackRenderer::new(&device, &queue, atlas, config.format, DEPTH_FORMAT);
         let depth_view = create_depth_view(&device, config.width, config.height);
         log::info!("renderer ready, format {:?}", config.format);
         Self {
@@ -295,6 +299,8 @@ impl Renderer {
             outline_target: None,
             sky,
             sky_state: SkyState::default(),
+            cracks,
+            crack_list: Vec::new(),
             depth_view,
             suspended: size.0 == 0 || size.1 == 0,
             adapter_info,
@@ -381,6 +387,11 @@ impl Renderer {
 
     pub fn set_outline(&mut self, target: Option<(Vec3, Vec3)>) {
         self.outline_target = target;
+    }
+
+    pub fn set_cracks(&mut self, cracks: &[Crack]) {
+        self.crack_list.clear();
+        self.crack_list.extend_from_slice(cracks);
     }
 
     pub fn boxes_mut(&mut self) -> &mut Boxes {
@@ -510,6 +521,9 @@ impl Renderer {
             .prepare(&self.device, &self.queue, &view_proj, &self.boxes);
         self.entity_renderer
             .prepare(&self.device, &self.queue, &view_proj, &self.entities);
+        if let Some(cracks) = &mut self.cracks {
+            cracks.prepare(&self.queue, &view_proj, &self.crack_list);
+        }
         self.outline.prepare(
             &self.queue,
             &view_proj,
@@ -566,6 +580,9 @@ impl Renderer {
             self.world.draw_solid(&mut pass);
             self.box_renderer.draw(&mut pass);
             self.entity_renderer.draw(&mut pass);
+            if let Some(cracks) = &self.cracks {
+                cracks.draw(&mut pass);
+            }
             self.outline.draw(&mut pass);
             self.world.draw_translucent(&mut pass);
         }

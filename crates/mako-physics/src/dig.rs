@@ -222,6 +222,11 @@ pub fn same_held_item(a: Option<&ItemStack>, b: Option<&ItemStack>) -> bool {
     }
 }
 
+pub fn crack_stage(progress: f32) -> Option<u8> {
+    let stage = (progress * 10.0) as i32 - 1;
+    u8::try_from(stage).ok().filter(|stage| *stage <= 9)
+}
+
 pub fn is_diggable(id: u16) -> bool {
     PROPS.get(usize::from(id)).is_some_and(|p| p.known)
 }
@@ -313,4 +318,27 @@ pub fn damage_per_tick(world: &World, id: u16, on_ground: bool, eye: Point) -> O
         NO_TOOL_DIVISOR
     };
     Some(speed / props.hardness / divisor)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crack_stage_follows_progress_in_tenths_minus_one() {
+        assert_eq!(crack_stage(0.0), None);
+        assert_eq!(crack_stage(0.05), None);
+        assert_eq!(crack_stage(0.099), None);
+        assert_eq!(crack_stage(0.1), Some(0));
+        assert_eq!(crack_stage(0.199), Some(0));
+        assert_eq!(crack_stage(0.2), Some(1));
+        assert_eq!(crack_stage(0.55), Some(4));
+        assert_eq!(crack_stage(0.9), Some(8));
+        assert_eq!(crack_stage(0.999), Some(8));
+        assert_eq!(crack_stage(1.0), Some(9));
+        assert_eq!(crack_stage(1.09), Some(9));
+        assert_eq!(crack_stage(1.1), None);
+        assert_eq!(crack_stage(-0.5), None);
+        assert_eq!(crack_stage(f32::NAN), None);
+    }
 }
