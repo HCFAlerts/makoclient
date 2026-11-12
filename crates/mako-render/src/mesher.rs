@@ -102,6 +102,95 @@ const fn pad_index(x: usize, y: usize, z: usize) -> usize {
     (y + 1) * PAD_LAYER + (z + 1) * PAD + (x + 1)
 }
 
+#[derive(Clone)]
+pub struct SectionSnapshot {
+    pub pos: SectionPos,
+    padded: Box<[BlockState; PAD_VOLUME]>,
+}
+
+pub fn snapshot_section(world: &World, pos: SectionPos) -> Option<SectionSnapshot> {
+    let section = world.section(pos).filter(|s| !s.is_empty())?;
+    let mut padded = Box::new([BlockState::AIR; PAD_VOLUME]);
+    load_padded(&mut padded, world, pos, section);
+    Some(SectionSnapshot { pos, padded })
+}
+
+fn load_padded(
+    padded: &mut [BlockState; PAD_VOLUME],
+    world: &World,
+    pos: SectionPos,
+    section: &Section,
+) {
+    let at = |dx, dy, dz| {
+        world.section(SectionPos {
+            x: pos.x + dx,
+            y: pos.y + dy,
+            z: pos.z + dz,
+        })
+    };
+    let blocks = section.blocks();
+    for y in 0..SECTION_SIZE {
+        for z in 0..SECTION_SIZE {
+            let src = Section::index(0, y, z);
+            let dst = pad_index(0, y, z);
+            padded[dst..dst + SECTION_SIZE].copy_from_slice(&blocks[src..src + SECTION_SIZE]);
+        }
+    }
+
+    let west = at(-1, 0, 0);
+    let east = at(1, 0, 0);
+    for y in 0..SECTION_SIZE {
+        for z in 0..SECTION_SIZE {
+            padded[pad_index(0, y, z) - 1] =
+                west.map_or(BlockState::AIR, |s| s.get(SECTION_SIZE - 1, y, z));
+            padded[pad_index(SECTION_SIZE - 1, y, z) + 1] =
+                east.map_or(BlockState::AIR, |s| s.get(0, y, z));
+        }
+    }
+
+    let north = at(0, 0, -1);
+    let south = at(0, 0, 1);
+    for y in 0..SECTION_SIZE {
+        let n = pad_index(0, y, 0) - PAD;
+        let s = pad_index(0, y, SECTION_SIZE - 1) + PAD;
+        match north {
+            Some(sec) => {
+                let src = Section::index(0, y, SECTION_SIZE - 1);
+                padded[n..n + SECTION_SIZE].copy_from_slice(&sec.blocks()[src..src + SECTION_SIZE]);
+            }
+            None => padded[n..n + SECTION_SIZE].fill(BlockState::AIR),
+        }
+        match south {
+            Some(sec) => {
+                let src = Section::index(0, y, 0);
+                padded[s..s + SECTION_SIZE].copy_from_slice(&sec.blocks()[src..src + SECTION_SIZE]);
+            }
+            None => padded[s..s + SECTION_SIZE].fill(BlockState::AIR),
+        }
+    }
+
+    let below = at(0, -1, 0);
+    let above = at(0, 1, 0);
+    for z in 0..SECTION_SIZE {
+        let b = pad_index(0, 0, z) - PAD_LAYER;
+        let a = pad_index(0, SECTION_SIZE - 1, z) + PAD_LAYER;
+        match below {
+            Some(sec) => {
+                let src = Section::index(0, SECTION_SIZE - 1, z);
+                padded[b..b + SECTION_SIZE].copy_from_slice(&sec.blocks()[src..src + SECTION_SIZE]);
+            }
+            None => padded[b..b + SECTION_SIZE].fill(BlockState::AIR),
+        }
+        match above {
+            Some(sec) => {
+                let src = Section::index(0, 0, z);
+                padded[a..a + SECTION_SIZE].copy_from_slice(&sec.blocks()[src..src + SECTION_SIZE]);
+            }
+            None => padded[a..a + SECTION_SIZE].fill(BlockState::AIR),
+        }
+    }
+}
+
 pub struct Mesher {
     padded: Box<[BlockState; PAD_VOLUME]>,
     lists: [[Vec<PackedVertex>; FACE_SLOTS]; 3],
@@ -128,10 +217,14 @@ impl Mesher {
     }
 
     pub fn mesh_section(&mut self, world: &World, pos: SectionPos) -> SectionMesh {
-        let Some(section) = world.section(pos).filter(|s| !s.is_empty()) else {
-            return SectionMesh::default();
-        };
-        self.load(world, pos, section);
+        match snapshot_section(world, pos) {
+            Some(snap) => self.mesh_snapshot(&snap),
+            None => SectionMesh::default(),
+        }
+    }
+
+    pub fn mesh_snapshot(&mut self, snap: &SectionSnapshot) -> SectionMesh {
+        self.padded.copy_from_slice(&*snap.padded);
         for list in self.lists.iter_mut().flatten() {
             list.clear();
         }
@@ -161,82 +254,6 @@ impl Mesher {
             0 => Connectivity::CLOSED,
             4096 => Connectivity::OPEN,
             _ => Connectivity::from_open_rows(&rows, &mut self.flood_stack),
-        }
-    }
-
-    fn load(&mut self, world: &World, pos: SectionPos, section: &Section) {
-        let at = |dx, dy, dz| {
-            world.section(SectionPos {
-                x: pos.x + dx,
-                y: pos.y + dy,
-                z: pos.z + dz,
-            })
-        };
-        let blocks = section.blocks();
-        let padded = &mut *self.padded;
-        for y in 0..SECTION_SIZE {
-            for z in 0..SECTION_SIZE {
-                let src = Section::index(0, y, z);
-                let dst = pad_index(0, y, z);
-                padded[dst..dst + SECTION_SIZE].copy_from_slice(&blocks[src..src + SECTION_SIZE]);
-            }
-        }
-
-        let west = at(-1, 0, 0);
-        let east = at(1, 0, 0);
-        for y in 0..SECTION_SIZE {
-            for z in 0..SECTION_SIZE {
-                padded[pad_index(0, y, z) - 1] =
-                    west.map_or(BlockState::AIR, |s| s.get(SECTION_SIZE - 1, y, z));
-                padded[pad_index(SECTION_SIZE - 1, y, z) + 1] =
-                    east.map_or(BlockState::AIR, |s| s.get(0, y, z));
-            }
-        }
-
-        let north = at(0, 0, -1);
-        let south = at(0, 0, 1);
-        for y in 0..SECTION_SIZE {
-            let n = pad_index(0, y, 0) - PAD;
-            let s = pad_index(0, y, SECTION_SIZE - 1) + PAD;
-            match north {
-                Some(sec) => {
-                    let src = Section::index(0, y, SECTION_SIZE - 1);
-                    padded[n..n + SECTION_SIZE]
-                        .copy_from_slice(&sec.blocks()[src..src + SECTION_SIZE]);
-                }
-                None => padded[n..n + SECTION_SIZE].fill(BlockState::AIR),
-            }
-            match south {
-                Some(sec) => {
-                    let src = Section::index(0, y, 0);
-                    padded[s..s + SECTION_SIZE]
-                        .copy_from_slice(&sec.blocks()[src..src + SECTION_SIZE]);
-                }
-                None => padded[s..s + SECTION_SIZE].fill(BlockState::AIR),
-            }
-        }
-
-        let below = at(0, -1, 0);
-        let above = at(0, 1, 0);
-        for z in 0..SECTION_SIZE {
-            let b = pad_index(0, 0, z) - PAD_LAYER;
-            let a = pad_index(0, SECTION_SIZE - 1, z) + PAD_LAYER;
-            match below {
-                Some(sec) => {
-                    let src = Section::index(0, SECTION_SIZE - 1, z);
-                    padded[b..b + SECTION_SIZE]
-                        .copy_from_slice(&sec.blocks()[src..src + SECTION_SIZE]);
-                }
-                None => padded[b..b + SECTION_SIZE].fill(BlockState::AIR),
-            }
-            match above {
-                Some(sec) => {
-                    let src = Section::index(0, 0, z);
-                    padded[a..a + SECTION_SIZE]
-                        .copy_from_slice(&sec.blocks()[src..src + SECTION_SIZE]);
-                }
-                None => padded[a..a + SECTION_SIZE].fill(BlockState::AIR),
-            }
         }
     }
 
