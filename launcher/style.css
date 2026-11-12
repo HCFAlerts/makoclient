@@ -1314,3 +1314,55 @@ dialog::backdrop {
     transition: none !important;
   }
 }
+.account {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  min-width: 0;
+}
+.account-action {
+  color: var(--accent-bright);
+  font-size: 0.92rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.account-action:hover:not(:disabled) {
+  color: #8ec0ff;
+}
+.account-action.quiet {
+  color: var(--muted);
+}
+.account-action.quiet:hover:not(:disabled) {
+  color: var(--text);
+}
+.account-action:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+.account-action:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 6px;
+  border-radius: 4px;
+}
+.account-code {
+  color: var(--soft);
+  font-size: 0.92rem;
+  white-space: nowrap;
+  user-select: text;
+}
+.account-code strong {
+  color: var(--text);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+.account-head {
+  width: 1.35rem;
+  height: 1.35rem;
+  image-rendering: pixelated;
+}
+.dev-mark {
+  color: #ffb84d;
+  font-size: 0.82rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+}

@@ -47,12 +47,29 @@
         <button class="update-link" id="update-pill" type="button" hidden>
           Restart to update
         </button>
+        <span class="dev-mark" id="dev-mark" title="Developer build: no sign-in needed, no updates" hidden>DEV</span>
+        <div class="account" id="account" hidden>
+          <span class="account-code" id="account-code" hidden></span>
+          <button class="account-action" id="account-sign-in" type="button">
+            Sign in with Microsoft
+          </button>
+          <button class="account-action quiet" id="account-cancel" type="button" hidden>
+            Cancel
+          </button>
+          <button class="account-action quiet" id="account-sign-out" type="button" hidden>
+            Sign out
+          </button>
+        </div>
         <button
           class="profile"
           data-page="settings"
           aria-label="Player settings"
         >
-          <span data-icon="user"></span><span id="profile-name">MakoDev</span>
+          <span data-icon="user" id="profile-icon"></span
+          ><img class="account-head" id="account-head" alt="" hidden /><span
+            id="profile-name"
+            >MakoDev</span
+          >
         </button>
         <div class="window-controls" id="window-controls" hidden>
           <button
@@ -373,9 +390,11 @@
         <li>Direct connect and saved servers for Minecraft 1.8.9.</li>
         <li>Player name and display settings saved between sessions.</li>
         <li>Automatic updates with Stable and Experimental channels.</li>
+        <li>Microsoft sign-in with the device code at microsoft.com/link.</li>
       </ul>
       <p class="field-help">
-        Offline-mode servers only. Microsoft sign-in is not available.
+        Playing needs a Microsoft account that owns Minecraft: Java Edition.
+        Online-mode servers work once Mojang approves the app.
       </p>
       <div class="dialog-actions">
         <button class="link accent" id="build-done" autofocus>

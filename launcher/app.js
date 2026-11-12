@@ -382,8 +382,57 @@ function renderMods() {
   );
 }
 
+let lastAccountError = null;
+
+function renderAccount() {
+  const account = state.account ?? { available: false, dev_build: false, phase: "signed_out" };
+  const signedIn = account.phase === "signed_in";
+  const waiting = account.phase === "waiting";
+  const busy = ["starting", "checking"].includes(account.phase);
+  $("#dev-mark").hidden = !account.dev_build;
+  $("#account").hidden = !account.available;
+  const signIn = $("#account-sign-in");
+  signIn.hidden = signedIn || waiting;
+  signIn.disabled = busy;
+  signIn.textContent = busy ? "Signing in…" : "Sign in with Microsoft";
+  $("#account-cancel").hidden = !waiting;
+  $("#account-sign-out").hidden = !signedIn;
+  const code = $("#account-code");
+  code.hidden = !waiting;
+  if (waiting) {
+    code.replaceChildren(
+      "Enter ",
+      Object.assign(document.createElement("strong"), { textContent: account.user_code }),
+      ` at ${account.verification_uri.replace(/^https:\/\/(www\.)?/, "")}`,
+    );
+  }
+  const head = $("#account-head");
+  head.hidden = !(signedIn && account.head);
+  if (signedIn && account.head) head.src = account.head;
+  $("#profile-icon").hidden = !head.hidden;
+  $("#profile-name").textContent = signedIn ? account.name : state.preferences.player_name;
+  const error = account.phase === "failed" ? account.message : account.warning;
+  if (error && error !== lastAccountError) notice(error, true);
+  lastAccountError = error ?? null;
+}
+
+async function accountAction(command) {
+  if (preview || pending) return;
+  try {
+    state = await invoke(command);
+    stateVersion += 1;
+  } catch (error) {
+    notice(errorText(error), true);
+  }
+  renderAccount();
+}
+
+$("#account-sign-in").addEventListener("click", () => accountAction("sign_in"));
+$("#account-cancel").addEventListener("click", () => accountAction("cancel_sign_in"));
+$("#account-sign-out").addEventListener("click", () => accountAction("sign_out"));
+
 function renderPreferences() {
-  $("#profile-name").textContent = state.preferences.player_name;
+  renderAccount();
   renderVersions();
   updateSession();
 }
@@ -529,6 +578,8 @@ async function refresh() {
     state.session = fresh.session;
     state.client_available = fresh.client_available;
     state.update = fresh.update;
+    state.account = fresh.account;
+    renderAccount();
     if (pollFailed) {
       pollFailed = false;
       notice(state.warning, Boolean(state.warning));
@@ -555,6 +606,7 @@ try {
           current_version: "0.1.0",
           phase: "idle",
         },
+        account: { available: true, dev_build: false, warning: null, phase: "signed_out" },
       }
     : await invoke("get_state");
   if (state.warning) notice(state.warning, true);
