@@ -174,7 +174,7 @@ impl VersionJar {
 }
 
 pub const GUI_ATLAS_SIZE: u32 = 1024;
-pub const GUI_ICONS_TOP: u32 = 512;
+pub const GUI_ICONS_TOP: u32 = 768;
 const GRASS_COLORMAP: &str = "assets/minecraft/textures/colormap/grass.png";
 const FOLIAGE_COLORMAP: &str = "assets/minecraft/textures/colormap/foliage.png";
 
@@ -224,12 +224,66 @@ pub const GUI_INVENTORY: GuiSheet = GuiSheet {
     y: 0,
     size: 256,
 };
-pub const GUI_SHEETS: [GuiSheet; 5] = [
+const fn container_sheet(path: &'static str, x: u32, y: u32) -> GuiSheet {
+    GuiSheet {
+        path,
+        x,
+        y,
+        size: 256,
+    }
+}
+
+pub const GUI_CHEST: GuiSheet = container_sheet(
+    "assets/minecraft/textures/gui/container/generic_54.png",
+    768,
+    0,
+);
+pub const GUI_FURNACE: GuiSheet = container_sheet(
+    "assets/minecraft/textures/gui/container/furnace.png",
+    256,
+    256,
+);
+pub const GUI_DISPENSER: GuiSheet = container_sheet(
+    "assets/minecraft/textures/gui/container/dispenser.png",
+    512,
+    256,
+);
+pub const GUI_CRAFTING: GuiSheet = container_sheet(
+    "assets/minecraft/textures/gui/container/crafting_table.png",
+    768,
+    256,
+);
+pub const GUI_ANVIL: GuiSheet =
+    container_sheet("assets/minecraft/textures/gui/container/anvil.png", 0, 512);
+pub const GUI_ENCHANTING: GuiSheet = container_sheet(
+    "assets/minecraft/textures/gui/container/enchanting_table.png",
+    256,
+    512,
+);
+pub const GUI_BREWING: GuiSheet = container_sheet(
+    "assets/minecraft/textures/gui/container/brewing_stand.png",
+    512,
+    512,
+);
+pub const GUI_HOPPER: GuiSheet = container_sheet(
+    "assets/minecraft/textures/gui/container/hopper.png",
+    768,
+    512,
+);
+pub const GUI_SHEETS: [GuiSheet; 13] = [
     GUI_WIDGETS,
     GUI_ICONS,
     GUI_FONT,
     GUI_BACKGROUND,
     GUI_INVENTORY,
+    GUI_CHEST,
+    GUI_FURNACE,
+    GUI_DISPENSER,
+    GUI_CRAFTING,
+    GUI_ANVIL,
+    GUI_ENCHANTING,
+    GUI_BREWING,
+    GUI_HOPPER,
 ];
 
 fn colormap_center(jar: &mut VersionJar, path: &str, fallback: u32) -> u32 {

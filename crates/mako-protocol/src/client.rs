@@ -108,6 +108,18 @@ pub enum ServerEvent {
         action: i16,
         accepted: bool,
     },
+    WindowOpened {
+        window_id: u8,
+        window_type: String,
+        title: String,
+        slot_count: u8,
+    },
+    WindowClosed(u8),
+    WindowProperty {
+        window_id: u8,
+        property: i16,
+        value: i16,
+    },
     GameState {
         reason: u8,
         value: f32,
@@ -592,6 +604,20 @@ impl ReadLoop {
                     accepted: p.accepted,
                 })?;
             }
+            ClientboundPacket::OpenWindow(p) => self.emit(ServerEvent::WindowOpened {
+                window_id: p.window_id,
+                window_type: p.window_type,
+                title: p.title,
+                slot_count: p.slot_count,
+            })?,
+            ClientboundPacket::CloseWindow(p) => {
+                self.emit(ServerEvent::WindowClosed(p.window_id))?
+            }
+            ClientboundPacket::WindowProperty(p) => self.emit(ServerEvent::WindowProperty {
+                window_id: p.window_id,
+                property: p.property,
+                value: p.value,
+            })?,
             ClientboundPacket::ChunkData(p) => {
                 let pos = p.pos();
                 if p.is_unload() {

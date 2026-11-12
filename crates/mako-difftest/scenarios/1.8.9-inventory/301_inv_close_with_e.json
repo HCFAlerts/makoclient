@@ -1,0 +1,1 @@
+{"name": "301_inv_close_with_e", "start": {"x": 0.5, "y": 4.0, "z": 0.5, "yaw": 0.0, "pitch": 0.0}, "blocks": [{"from": [-6, 3, -6], "to": [6, 3, 12], "id": 1, "meta": 0}], "inventory": [], "events": [{"tick": 2, "ui": {"open": "inventory"}}, {"tick": 8, "ui": {"key": 18, "ch": "e", "hover": -1}}], "steps": [{"ticks": 16, "keys": ""}]}

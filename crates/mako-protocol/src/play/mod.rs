@@ -1,6 +1,7 @@
 pub mod clientbound;
 pub mod players;
 pub mod serverbound;
+pub mod window;
 
 use crate::error::Result;
 use crate::packet::Packet;
@@ -45,6 +46,9 @@ pub enum ClientboundPacket {
     Animation(players::Animation),
     EntityStatus(players::EntityStatus),
     EntityMetadata(players::EntityMetadata),
+    OpenWindow(window::OpenWindow),
+    CloseWindow(window::CloseWindow),
+    WindowProperty(window::WindowProperty),
     Unknown(i32),
 }
 
@@ -109,6 +113,11 @@ impl ClientboundPacket {
             players::EntityMetadata::ID => {
                 Self::EntityMetadata(players::EntityMetadata::decode(payload)?)
             }
+            window::OpenWindow::ID => Self::OpenWindow(window::OpenWindow::decode(payload)?),
+            window::CloseWindow::ID => Self::CloseWindow(window::CloseWindow::decode(payload)?),
+            window::WindowProperty::ID => {
+                Self::WindowProperty(window::WindowProperty::decode(payload)?)
+            }
             other => Self::Unknown(other),
         })
     }
@@ -132,6 +141,8 @@ pub enum ClientPacket {
     ClientSettings(serverbound::ClientSettings),
     ClientStatus(serverbound::ClientStatus),
     PluginMessage(serverbound::PluginMessage),
+    ClickWindow(window::ClickWindow),
+    CloseWindow(window::CloseWindowRequest),
 }
 
 impl ClientPacket {
@@ -153,6 +164,8 @@ impl ClientPacket {
             Self::ClientSettings(p) => p.encode(),
             Self::ClientStatus(p) => p.encode(),
             Self::PluginMessage(p) => p.encode(),
+            Self::ClickWindow(p) => p.encode(),
+            Self::CloseWindow(p) => p.encode(),
         }
     }
 }

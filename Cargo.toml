@@ -11,6 +11,7 @@ publish = false
 
 [workspace.dependencies]
 mako-assets = { path = "crates/mako-assets" }
+mako-inventory = { path = "crates/mako-inventory" }
 mako-physics = { path = "crates/mako-physics" }
 mako-protocol = { path = "crates/mako-protocol" }
 mako-render = { path = "crates/mako-render" }

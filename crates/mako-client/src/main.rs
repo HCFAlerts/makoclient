@@ -2,6 +2,7 @@ mod animation;
 mod app;
 mod bot;
 mod chat;
+mod containers;
 mod demo;
 mod font;
 #[cfg(feature = "frame-log")]
@@ -14,6 +15,7 @@ mod menu;
 mod net;
 mod sim;
 mod snapshot;
+mod tooltip;
 mod widgets;
 
 use anyhow::{Context, Result, bail};
@@ -50,7 +52,14 @@ fn main() -> Result<()> {
             .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
             .filter(|&(w, h): &(u32, u32)| (1..=8192).contains(&w) && (1..=8192).contains(&h))
             .context("--size must look like 1280x720")?;
-        return snapshot::run(std::path::Path::new(path), width, height);
+        let scene = snapshot::Scene {
+            name: value("--scene"),
+            cursor: value("--cursor").and_then(|v| {
+                let (x, y) = v.split_once(',')?;
+                Some((x.parse().ok()?, y.parse().ok()?))
+            }),
+        };
+        return snapshot::run(std::path::Path::new(path), width, height, &scene);
     }
 
     if has("--headless") {

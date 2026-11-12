@@ -2917,6 +2917,7 @@ dependencies = [
  "glam",
  "log",
  "mako-assets",
+ "mako-inventory",
  "mako-physics",
  "mako-protocol",
  "mako-render",
@@ -2934,10 +2935,19 @@ dependencies = [
 name = "mako-difftest"
 version = "0.1.0"
 dependencies = [
+ "mako-inventory",
  "mako-physics",
  "mako-protocol",
  "mako-world",
  "serde_json",
+]
+
+[[package]]
+name = "mako-inventory"
+version = "0.1.0"
+dependencies = [
+ "mako-protocol",
+ "mako-world",
 ]
 
 [[package]]

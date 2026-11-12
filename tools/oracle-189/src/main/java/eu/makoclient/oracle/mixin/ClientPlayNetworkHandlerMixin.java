@@ -3,8 +3,13 @@ package eu.makoclient.oracle.mixin;
 import eu.makoclient.oracle.Oracle;
 import net.minecraft.client.network.ClientPlayNetworkHandler;
 import net.minecraft.network.Packet;
+import net.minecraft.network.packet.s2c.play.CloseScreenS2CPacket;
+import net.minecraft.network.packet.s2c.play.ConfirmGuiActionS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityStatusS2CPacket;
 import net.minecraft.network.packet.s2c.play.HealthUpdateS2CPacket;
+import net.minecraft.network.packet.s2c.play.InventoryS2CPacket;
+import net.minecraft.network.packet.s2c.play.OpenScreenS2CPacket;
+import net.minecraft.network.packet.s2c.play.ScreenHandlerPropertyUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.ScreenHandlerSlotUpdateS2CPacket;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -31,5 +36,30 @@ public abstract class ClientPlayNetworkHandlerMixin {
 	@Inject(method = "onHealthUpdate", at = @At("HEAD"))
 	private void makoOracleHealth(HealthUpdateS2CPacket packet, CallbackInfo ci) {
 		Oracle.get().receivedHealth(packet);
+	}
+
+	@Inject(method = "onInventory", at = @At("HEAD"))
+	private void makoOracleItems(InventoryS2CPacket packet, CallbackInfo ci) {
+		Oracle.get().receivedItems(packet);
+	}
+
+	@Inject(method = "onOpenScreen", at = @At("HEAD"))
+	private void makoOracleOpen(OpenScreenS2CPacket packet, CallbackInfo ci) {
+		Oracle.get().receivedOpen(packet);
+	}
+
+	@Inject(method = "onCloseScreen", at = @At("HEAD"))
+	private void makoOracleClose(CloseScreenS2CPacket packet, CallbackInfo ci) {
+		Oracle.get().receivedClose(packet);
+	}
+
+	@Inject(method = "onGuiActionConfirm", at = @At("HEAD"))
+	private void makoOracleConfirm(ConfirmGuiActionS2CPacket packet, CallbackInfo ci) {
+		Oracle.get().receivedConfirm(packet);
+	}
+
+	@Inject(method = "onScreenHandlerPropertyUpdate", at = @At("HEAD"))
+	private void makoOracleProperty(ScreenHandlerPropertyUpdateS2CPacket packet, CallbackInfo ci) {
+		Oracle.get().receivedProperty(packet);
 	}
 }

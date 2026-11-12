@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use glam::Vec3;
 use mako_assets::{BlockAtlas, MinecraftDir};
+use mako_inventory::Key;
 use mako_physics::{
     Aabb, ClickAction, ClickEnv, ClickInput, Clicker, Target as AttackTarget, entity_box, pick,
 };
@@ -26,6 +27,7 @@ use winit::window::{CursorGrabMode, Window, WindowId};
 
 use crate::animation::Animator;
 use crate::chat::{self, Translations};
+use crate::containers::ContainerUi;
 use crate::demo::{SPAWN, demo_world, section_positions};
 use crate::font::BitmapFont;
 use crate::hud::{Hud, HudInfo, MenuAction, Screen, gui_scale};
@@ -87,6 +89,8 @@ pub struct App {
     frame_log: Option<crate::framelog::FrameLog>,
     hud: Hud,
     font: BitmapFont,
+    containers: ContainerUi,
+    container_shown: bool,
     item_icons: Arc<ItemIcons>,
     menu: Menu,
     in_game: bool,
@@ -111,7 +115,7 @@ fn load_real_atlas() -> Result<BlockAtlas> {
     Ok(MinecraftDir::locate()?.version("1.8.9")?.block_atlas()?)
 }
 
-fn load_translations() -> Translations {
+pub fn load_translations() -> Translations {
     let read = || -> Result<Vec<u8>> {
         Ok(MinecraftDir::locate()?
             .version("1.8.9")?
@@ -203,6 +207,8 @@ impl App {
             frame_log: crate::framelog::FrameLog::from_env(),
             hud: Hud::new(BitmapFont::from_atlas(&[])),
             font: BitmapFont::from_atlas(&[]),
+            containers: ContainerUi::new(),
+            container_shown: false,
             item_icons: Arc::default(),
             menu: Menu::new(&options.name),
             in_game: false,
@@ -337,6 +343,8 @@ impl App {
         self.health = None;
         self.experience = None;
         self.gamemode = 0;
+        self.containers.reset();
+        self.container_shown = false;
         self.open_screen(Screen::Playing);
     }
 
@@ -357,6 +365,8 @@ impl App {
 
     fn reset_world(&mut self) {
         self.net = None;
+        self.containers.reset();
+        self.container_shown = false;
         self.world = World::new();
         self.mesh_queue.clear();
         self.sim = Sim::new();
@@ -397,7 +407,15 @@ impl App {
         let Some(net) = &mut self.net else {
             return Ok(());
         };
-        let changes = net.poll(&mut self.world)?;
+        let mut changes = net.poll(&mut self.world)?;
+        let replies = self.containers.apply(
+            &mut self.world.inventory,
+            std::mem::take(&mut changes.windows),
+            &self.lang,
+        );
+        if let Err(error) = net.send_packets(replies) {
+            log::warn!("{error:#}");
+        }
         self.animator.track(&self.world.entities);
         for &(id, event) in &changes.entity_events {
             self.animator.event(id, event);
@@ -410,6 +428,7 @@ impl App {
         }
         if let Some(gamemode) = changes.gamemode {
             self.gamemode = gamemode & 7;
+            self.containers.set_creative(self.gamemode == 1);
             self.sim.set_gamemode(gamemode);
         }
         if let Some(experience) = changes.experience {
@@ -436,7 +455,101 @@ impl App {
             self.sim.sync_camera(&mut self.camera);
         }
         self.mesh_queue.push(&changes.dirty);
+        self.sync_container_grab();
         Ok(())
+    }
+
+    fn sync_container_grab(&mut self) {
+        let open = self.containers.is_open();
+        if open == self.container_shown {
+            return;
+        }
+        self.container_shown = open;
+        if open {
+            self.set_grab(false);
+        } else if self.hud.screen == Screen::Playing && self.in_game {
+            self.set_grab(true);
+        }
+    }
+
+    fn send_window_packets(&mut self, packets: Vec<mako_protocol::play::ClientPacket>) {
+        if let Some(net) = &mut self.net
+            && let Err(error) = net.send_packets(packets)
+        {
+            log::warn!("{error:#}");
+        }
+        self.sync_container_grab();
+    }
+
+    fn container_event(&mut self, event: &WindowEvent) -> bool {
+        match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some(gfx) = &self.gfx {
+                    let (width, height) = gfx.renderer.size();
+                    let scale = f64::from(gui_scale(width, height));
+                    self.containers
+                        .mouse_moved((position.x / scale) as f32, (position.y / scale) as f32);
+                    self.containers.drag(&self.world.inventory);
+                }
+                false
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let code = match button {
+                    MouseButton::Left => 0,
+                    MouseButton::Right => 1,
+                    MouseButton::Middle => 2,
+                    _ => return true,
+                };
+                let packets = self.containers.mouse_button(
+                    &mut self.world.inventory,
+                    code,
+                    *state == ElementState::Pressed,
+                );
+                self.send_window_packets(packets);
+                true
+            }
+            WindowEvent::MouseWheel { .. } => true,
+            WindowEvent::KeyboardInput { event, .. } => {
+                let PhysicalKey::Code(code) = event.physical_key else {
+                    return true;
+                };
+                let pressed = event.state == ElementState::Pressed;
+                match code {
+                    KeyCode::ShiftLeft | KeyCode::ShiftRight => self.containers.set_shift(pressed),
+                    KeyCode::ControlLeft | KeyCode::ControlRight => {
+                        self.containers.set_ctrl(pressed);
+                    }
+                    _ => {}
+                }
+                if !pressed || event.repeat {
+                    return true;
+                }
+                let key = match code {
+                    KeyCode::Escape => Key::Escape,
+                    KeyCode::KeyE => Key::Inventory,
+                    KeyCode::KeyQ => Key::Drop,
+                    KeyCode::Digit1 => Key::Hotbar(0),
+                    KeyCode::Digit2 => Key::Hotbar(1),
+                    KeyCode::Digit3 => Key::Hotbar(2),
+                    KeyCode::Digit4 => Key::Hotbar(3),
+                    KeyCode::Digit5 => Key::Hotbar(4),
+                    KeyCode::Digit6 => Key::Hotbar(5),
+                    KeyCode::Digit7 => Key::Hotbar(6),
+                    KeyCode::Digit8 => Key::Hotbar(7),
+                    KeyCode::Digit9 => Key::Hotbar(8),
+                    _ => Key::Other,
+                };
+                let packets = self.containers.key(&mut self.world.inventory, key);
+                self.send_window_packets(packets);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn open_container(&mut self) {
+        let packets = self.containers.open_inventory();
+        self.send_window_packets(packets);
     }
 
     fn physics_active(&self) -> bool {
@@ -820,6 +933,13 @@ impl App {
         if self.in_game {
             if draw_hud {
                 self.hud.draw(ui, &info, &self.world.inventory, now);
+                self.containers.draw(
+                    ui,
+                    &self.font,
+                    &self.world.inventory,
+                    &self.item_icons,
+                    &self.lang,
+                );
             }
         } else {
             self.menu.draw(ui, &self.font, now);
@@ -875,6 +995,9 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if self.in_game && self.containers.is_open() && self.container_event(&event) {
+            return;
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
@@ -1000,6 +1123,7 @@ impl ApplicationHandler for App {
                             KeyCode::Slash if self.net.is_some() => {
                                 self.open_screen(Screen::Chat("/".to_string()));
                             }
+                            KeyCode::KeyE if self.net.is_some() => self.open_container(),
                             KeyCode::F3 => self.hud.debug = !self.hud.debug,
                             KeyCode::Digit1 => self.select_slot(0),
                             KeyCode::Digit2 => self.select_slot(1),

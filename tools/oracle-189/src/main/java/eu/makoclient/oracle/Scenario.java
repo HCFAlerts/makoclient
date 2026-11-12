@@ -14,6 +14,7 @@ final class Scenario {
 	int[][] probe = new int[0][];
 	List<Stack> hotbar = new ArrayList<>();
 	List<Stack> armor = new ArrayList<>();
+	List<Stack> inventory = new ArrayList<>();
 	List<Effect> effects = new ArrayList<>();
 	List<Event> events = new ArrayList<>();
 	List<Box> blocks = new ArrayList<>();
@@ -35,6 +36,8 @@ final class Scenario {
 		int damage;
 		int[][] ench = new int[0][];
 		String name;
+		boolean silent;
+		boolean container;
 	}
 
 	static final class Effect {
@@ -50,6 +53,31 @@ final class Scenario {
 		Integer heldSlot;
 		@SerializedName("client_effect")
 		Effect clientEffect;
+		Ui ui;
+		Window open;
+		Stack set;
+		@SerializedName("server_close")
+		boolean serverClose;
+	}
+
+	static final class Window {
+		String kind = "chest";
+		int rows = 3;
+		String title = "Container";
+		List<Stack> items = new ArrayList<>();
+	}
+
+	static final class Ui {
+		String open;
+		String close;
+		String mouse;
+		Integer slot;
+		int button;
+		boolean shift;
+		boolean ctrl;
+		Integer key;
+		String ch;
+		Integer hover;
 	}
 
 	static final class Box {
@@ -99,6 +127,11 @@ final class Scenario {
 				throw new IllegalStateException(file + ": armor slot needs 0..3");
 			}
 		}
+		for (Stack stack : inventory) {
+			if (stack.slot < 1 || stack.slot > 44) {
+				throw new IllegalStateException(file + ": inventory slot needs 1..44");
+			}
+		}
 		for (Event event : events) {
 			if (event.tick < 0 || event.tick >= totalTicks()) {
 				throw new IllegalStateException(file + ": event tick is outside the scenario");
@@ -136,6 +169,18 @@ final class Scenario {
 		}
 		for (Step step : steps) {
 			if (step.keys.matches(".*[LCUV].*")) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	boolean windows() {
+		if (!inventory.isEmpty()) {
+			return true;
+		}
+		for (Event event : events) {
+			if (event.ui != null || event.open != null || event.set != null || event.serverClose) {
 				return true;
 			}
 		}
