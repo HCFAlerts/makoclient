@@ -17,9 +17,41 @@ use crate::visibility::{ALL_FACES, facing_mask, for_each_run};
 pub const MAX_TILES: usize = 1024;
 pub const MAX_SECTION_SLOTS: usize = 1 << 16;
 pub const PAGE_VERTICES: u32 = 1 << 22;
+pub const PAGE_VERTICES_INTEGRATED: u32 = 1 << 18;
 pub const MAX_QUADS_PER_SECTION: u32 = 4096 * 6;
 const VERTEX_SIZE: u64 = std::mem::size_of::<PackedVertex>() as u64;
 const SECTION_EXTENT: f32 = 16.0;
+const INDIRECT_STRIDE: u64 = std::mem::size_of::<DrawIndexedIndirect>() as u64;
+
+pub fn vertex_page_len(device_type: wgpu::DeviceType, max_buffer_size: u64) -> u32 {
+    let want = match device_type {
+        wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::Cpu => PAGE_VERTICES_INTEGRATED,
+        _ => PAGE_VERTICES,
+    };
+    let max_verts = (max_buffer_size / VERTEX_SIZE).min(u64::from(u32::MAX)) as u32;
+    let min_verts = MAX_QUADS_PER_SECTION * 4;
+    if max_verts < min_verts {
+        max_verts.max(1)
+    } else {
+        want.clamp(min_verts, max_verts)
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct DrawIndexedIndirect {
+    index_count: u32,
+    instance_count: u32,
+    first_index: u32,
+    base_vertex: i32,
+    first_instance: u32,
+}
+
+struct DrawGroup {
+    page: u32,
+    offset: u64,
+    count: u32,
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -87,6 +119,12 @@ pub struct WorldRenderer {
     occlusion: Occlusion,
     occlusion_enabled: bool,
     render_distance: Option<u32>,
+    page_vertices: u32,
+    multi_draw: bool,
+    indirect_buffer: Option<wgpu::Buffer>,
+    indirect_capacity: u64,
+    indirect: Vec<DrawIndexedIndirect>,
+    draw_groups: [Vec<DrawGroup>; 3],
     stats: WorldStats,
 }
 
@@ -160,7 +198,20 @@ impl WorldRenderer {
         atlas: &BlockAtlas,
         color_format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,
+        device_type: wgpu::DeviceType,
+        multi_draw: bool,
     ) -> Self {
+        let page_vertices = vertex_page_len(device_type, device.limits().max_buffer_size);
+        if multi_draw {
+            log::info!("chunk draws use one GPU command per pass and vertex page");
+        } else {
+            log::info!("chunk draws use the simple per-section path");
+        }
+        log::info!(
+            "chunk vertex pages are {} vertices ({} MiB)",
+            page_vertices,
+            u64::from(page_vertices) * VERTEX_SIZE / (1024 * 1024)
+        );
         let image = &atlas.image;
         let extent = wgpu::Extent3d {
             width: image.width,
@@ -368,6 +419,12 @@ impl WorldRenderer {
             occlusion: Occlusion::default(),
             occlusion_enabled: true,
             render_distance: None,
+            page_vertices,
+            multi_draw,
+            indirect_buffer: None,
+            indirect_capacity: 0,
+            indirect: Vec::new(),
+            draw_groups: [Vec::new(), Vec::new(), Vec::new()],
             stats: WorldStats::default(),
         }
     }
@@ -486,16 +543,16 @@ impl WorldRenderer {
                 return Some((i, offset));
             }
         }
-        if len > PAGE_VERTICES {
+        if len > self.page_vertices {
             return None;
         }
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("section vertices"),
-            size: u64::from(PAGE_VERTICES) * VERTEX_SIZE,
+            size: u64::from(self.page_vertices) * VERTEX_SIZE,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let mut free = FreeList::new(PAGE_VERTICES);
+        let mut free = FreeList::new(self.page_vertices);
         let offset = free.alloc(len)?;
         self.pages.push(Page { buffer, free });
         Some((self.pages.len() - 1, offset))
@@ -556,11 +613,14 @@ impl WorldRenderer {
                 }
             }
         }
+        if self.multi_draw {
+            draw_calls = self.build_indirect();
+        }
         self.stats = WorldStats {
             sections,
             resident_vertices: resident,
             pages: self.pages.len() as u32,
-            gpu_bytes: self.pages.len() as u64 * u64::from(PAGE_VERTICES) * VERTEX_SIZE,
+            gpu_bytes: self.pages.len() as u64 * u64::from(self.page_vertices) * VERTEX_SIZE,
             visible_sections: self.visible.len() as u32,
             culled_sections: sections - self.visible.len() as u32 - occluded,
             occluded_sections: occluded,
@@ -570,6 +630,77 @@ impl WorldRenderer {
         };
     }
 
+    fn push_section_draws(&mut self, kind: usize, v: &Visible) {
+        let Some(s) = &self.slots[v.slot as usize] else {
+            return;
+        };
+        if s.counts[kind] == 0 {
+            return;
+        }
+        if self.draw_groups[kind]
+            .last()
+            .is_none_or(|g| g.page != s.page)
+        {
+            self.draw_groups[kind].push(DrawGroup {
+                page: s.page,
+                offset: self.indirect.len() as u64 * INDIRECT_STRIDE,
+                count: 0,
+            });
+        }
+        let pass_start: u32 = s.counts[..kind].iter().sum();
+        let mask = if kind == 1 { ALL_FACES } else { v.faces };
+        for_each_run(&s.face_counts[kind], mask, |start, len| {
+            self.indirect.push(DrawIndexedIndirect {
+                index_count: len / 4 * 6,
+                instance_count: 1,
+                first_index: 0,
+                base_vertex: (s.offset + pass_start + start) as i32,
+                first_instance: v.slot,
+            });
+            if let Some(group) = self.draw_groups[kind].last_mut() {
+                group.count += 1;
+            }
+        });
+    }
+
+    fn build_indirect(&mut self) -> u32 {
+        self.indirect.clear();
+        for groups in &mut self.draw_groups {
+            groups.clear();
+        }
+        for kind in 0..3 {
+            if kind == 2 {
+                for i in (0..self.visible.len()).rev() {
+                    let v = self.visible[i];
+                    self.push_section_draws(kind, &v);
+                }
+            } else {
+                for i in 0..self.visible.len() {
+                    let v = self.visible[i];
+                    self.push_section_draws(kind, &v);
+                }
+            }
+        }
+        let bytes = bytemuck::cast_slice(&self.indirect);
+        let size = bytes.len() as u64;
+        if size > 0 {
+            if self.indirect_capacity < size {
+                let capacity = size.next_power_of_two().max(INDIRECT_STRIDE * 64);
+                self.indirect_buffer = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("chunk draws"),
+                    size: capacity,
+                    usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }));
+                self.indirect_capacity = capacity;
+            }
+            if let Some(buffer) = &self.indirect_buffer {
+                self.queue.write_buffer(buffer, 0, bytes);
+            }
+        }
+        self.draw_groups.iter().map(|g| g.len() as u32).sum()
+    }
+
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
         profiling::scope!("world draw");
         if self.visible.is_empty() {
@@ -577,6 +708,22 @@ impl WorldRenderer {
         }
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        if self.multi_draw {
+            let Some(indirect) = &self.indirect_buffer else {
+                return;
+            };
+            for kind in 0..3 {
+                pass.set_pipeline(&self.pipelines[kind]);
+                for group in &self.draw_groups[kind] {
+                    if group.count == 0 {
+                        continue;
+                    }
+                    pass.set_vertex_buffer(0, self.pages[group.page as usize].buffer.slice(..));
+                    pass.multi_draw_indexed_indirect(indirect, group.offset, group.count);
+                }
+            }
+            return;
+        }
         for kind in 0..3 {
             pass.set_pipeline(&self.pipelines[kind]);
             let mut page = u32::MAX;
@@ -652,6 +799,8 @@ mod tests {
             &crate::checker_atlas(),
             wgpu::TextureFormat::Bgra8UnormSrgb,
             wgpu::TextureFormat::Depth32Float,
+            adapter.get_info().device_type,
+            false,
         )
     }
 
@@ -729,6 +878,21 @@ mod tests {
         assert!(!within_render_distance(at(-4, 2), eye, Some(2)));
         assert!(!within_render_distance(at(-1, 5), eye, Some(2)));
         assert!(within_render_distance(at(i32::MAX, i32::MIN), eye, None));
+    }
+
+    #[test]
+    fn integrated_gpus_get_smaller_vertex_pages() {
+        let cap = 1u64 << 30;
+        let integrated = vertex_page_len(wgpu::DeviceType::IntegratedGpu, cap);
+        let discrete = vertex_page_len(wgpu::DeviceType::DiscreteGpu, cap);
+        assert!(integrated < discrete);
+        assert_eq!(integrated, PAGE_VERTICES_INTEGRATED);
+        assert_eq!(discrete, PAGE_VERTICES);
+        let tight = VERTEX_SIZE * 10_000;
+        assert_eq!(
+            vertex_page_len(wgpu::DeviceType::DiscreteGpu, tight),
+            10_000
+        );
     }
 
     #[test]

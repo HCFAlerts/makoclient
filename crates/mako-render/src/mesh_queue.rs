@@ -1,20 +1,44 @@
 use std::collections::HashSet;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use glam::Vec3;
 use mako_world::{SectionPos, World};
 
-use crate::mesher::mesh_sections;
+use crate::mesher::{Mesher, SectionMesh, SectionSnapshot, snapshot_section};
 use crate::world_renderer::WorldRenderer;
 
-const BATCH: usize = 8;
 const WINDOW: usize = 96;
+const IN_FLIGHT_PER_WORKER: usize = 2;
+
+enum Job {
+    Mesh { epoch: u64, snap: SectionSnapshot },
+    Stop,
+}
+
+struct Outcome {
+    epoch: u64,
+    pos: SectionPos,
+    mesh: SectionMesh,
+}
+
+pub fn mesh_worker_count() -> usize {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    cores.saturating_sub(1).clamp(1, 8)
+}
 
 #[derive(Default)]
 pub struct MeshQueue {
     pending: HashSet<SectionPos>,
+    in_flight: HashSet<SectionPos>,
     scratch: Vec<(f32, SectionPos)>,
     taken: Vec<SectionPos>,
+    epoch: u64,
+    jobs: Option<Sender<Job>>,
+    done: Option<Receiver<Outcome>>,
+    workers: Vec<JoinHandle<()>>,
 }
 
 fn distance_squared(eye: Vec3, pos: SectionPos) -> f32 {
@@ -32,15 +56,17 @@ impl MeshQueue {
     }
 
     pub fn len(&self) -> usize {
-        self.pending.len()
+        self.pending.len() + self.in_flight.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.pending.is_empty()
+        self.pending.is_empty() && self.in_flight.is_empty()
     }
 
     pub fn clear(&mut self) {
         self.pending.clear();
+        self.in_flight.clear();
+        self.epoch = self.epoch.wrapping_add(1);
     }
 
     pub fn take_nearest(&mut self, eye: Vec3, count: usize, out: &mut Vec<SectionPos>) {
@@ -61,6 +87,112 @@ impl MeshQueue {
         }
     }
 
+    fn ensure_workers(&mut self) {
+        if self.jobs.is_some() {
+            return;
+        }
+        let n = mesh_worker_count();
+        let (job_tx, job_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let job_rx = Arc::new(Mutex::new(job_rx));
+        let mut workers = Vec::with_capacity(n);
+        for i in 0..n {
+            let job_rx = Arc::clone(&job_rx);
+            let done_tx = done_tx.clone();
+            match std::thread::Builder::new()
+                .name(format!("mako-mesh-{i}"))
+                .spawn(move || {
+                    let mut mesher = Mesher::new();
+                    loop {
+                        let job = {
+                            let lock = job_rx
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            lock.recv()
+                        };
+                        match job {
+                            Ok(Job::Mesh { epoch, snap }) => {
+                                let pos = snap.pos;
+                                let mesh = mesher.mesh_snapshot(&snap);
+                                if done_tx.send(Outcome { epoch, pos, mesh }).is_err() {
+                                    break;
+                                }
+                            }
+                            Ok(Job::Stop) | Err(_) => break,
+                        }
+                    }
+                }) {
+                Ok(handle) => workers.push(handle),
+                Err(err) => log::warn!("could not start a mesh worker: {err}"),
+            }
+        }
+        if workers.is_empty() {
+            return;
+        }
+        self.jobs = Some(job_tx);
+        self.done = Some(done_rx);
+        self.workers = workers;
+    }
+
+    fn apply_ready(
+        &mut self,
+        renderer: &mut WorldRenderer,
+        budget: Duration,
+        start: Instant,
+    ) -> usize {
+        let Some(done) = &self.done else {
+            return 0;
+        };
+        let mut applied = 0;
+        while start.elapsed() < budget {
+            let outcome = match done.try_recv() {
+                Ok(outcome) => outcome,
+                Err(_) => break,
+            };
+            self.in_flight.remove(&outcome.pos);
+            if outcome.epoch != self.epoch {
+                continue;
+            }
+            if self.pending.contains(&outcome.pos) {
+                continue;
+            }
+            renderer.update_section(outcome.pos, outcome.mesh);
+            applied += 1;
+        }
+        applied
+    }
+
+    fn submit_ready(&mut self, world: &World, renderer: &mut WorldRenderer, eye: Vec3) {
+        let Some(jobs) = self.jobs.clone() else {
+            return;
+        };
+        let cap = mesh_worker_count() * IN_FLIGHT_PER_WORKER;
+        if self.in_flight.len() >= cap {
+            return;
+        }
+        let mut taken = std::mem::take(&mut self.taken);
+        taken.clear();
+        let want = cap.saturating_sub(self.in_flight.len()).min(WINDOW);
+        self.take_nearest(eye, want, &mut taken);
+        let epoch = self.epoch;
+        for pos in taken.drain(..) {
+            if self.in_flight.contains(&pos) {
+                self.pending.insert(pos);
+                continue;
+            }
+            let Some(snap) = snapshot_section(world, pos) else {
+                renderer.update_section(pos, SectionMesh::default());
+                continue;
+            };
+            if jobs.send(Job::Mesh { epoch, snap }).is_err() {
+                self.pending.insert(pos);
+                break;
+            }
+            self.in_flight.insert(pos);
+        }
+        self.taken = taken;
+    }
+
     pub fn pump(
         &mut self,
         world: &World,
@@ -68,34 +200,35 @@ impl MeshQueue {
         eye: Vec3,
         budget: Duration,
     ) -> usize {
-        if self.pending.is_empty() {
+        if self.pending.is_empty() && self.in_flight.is_empty() {
             return 0;
         }
         profiling::scope!("mesh queue");
+        self.ensure_workers();
         let start = Instant::now();
-        let mut taken = std::mem::take(&mut self.taken);
-        taken.clear();
-        self.take_nearest(eye, WINDOW, &mut taken);
-        taken.sort_by(|a, b| distance_squared(eye, *a).total_cmp(&distance_squared(eye, *b)));
-        let mut done = 0;
-        for batch in taken.chunks(BATCH) {
-            for (pos, mesh) in mesh_sections(world, batch) {
-                renderer.update_section(pos, mesh);
-            }
-            done += batch.len();
-            if start.elapsed() >= budget {
-                break;
+        let applied = self.apply_ready(renderer, budget, start);
+        self.submit_ready(world, renderer, eye);
+        applied
+    }
+}
+
+impl Drop for MeshQueue {
+    fn drop(&mut self) {
+        if let Some(jobs) = self.jobs.take() {
+            for _ in &self.workers {
+                let _ = jobs.send(Job::Stop);
             }
         }
-        self.pending.extend(taken[done..].iter().copied());
-        self.taken = taken;
-        done
+        for worker in self.workers.drain(..) {
+            let _ = worker.join();
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mako_world::{BlockState, Column, ColumnPos, Section, SectionPos, World};
 
     fn pos(x: i32) -> SectionPos {
         SectionPos { x, y: 0, z: 0 }
@@ -124,5 +257,37 @@ mod tests {
         let mut out = Vec::new();
         queue.take_nearest(Vec3::new(800.0, 8.0, 8.0), 1, &mut out);
         assert_eq!(out, vec![pos(50)]);
+    }
+
+    #[test]
+    fn worker_count_leaves_a_core_for_drawing() {
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let workers = mesh_worker_count();
+        assert!(workers >= 1);
+        assert!(workers <= 8);
+        if cores >= 2 {
+            assert!(workers < cores);
+        }
+    }
+
+    fn stone_world() -> World {
+        let mut world = World::new();
+        let mut section = Section::empty();
+        section.set(0, 0, 0, BlockState::new(1, 0));
+        let mut column = Column::empty();
+        column.sections[0] = Some(section);
+        world.insert_column(ColumnPos { x: 0, z: 0 }, column);
+        world
+    }
+
+    #[test]
+    fn snapshot_mesh_matches_a_direct_mesh() {
+        let world = stone_world();
+        let pos = SectionPos { x: 0, y: 0, z: 0 };
+        let snap = snapshot_section(&world, pos).unwrap();
+        let from_snap = Mesher::new().mesh_snapshot(&snap);
+        let direct = Mesher::new().mesh_section(&world, pos);
+        assert_eq!(from_snap, direct);
+        assert!(!from_snap.is_empty());
     }
 }

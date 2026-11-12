@@ -120,6 +120,27 @@ fn create_pacing(
     })
 }
 
+fn multi_draw_supported(adapter: &wgpu::Adapter) -> bool {
+    adapter
+        .get_downlevel_capabilities()
+        .flags
+        .contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION)
+        && adapter
+            .features()
+            .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
+}
+
+async fn open_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
+    let optional = wgpu::Features::INDIRECT_FIRST_INSTANCE & adapter.features();
+    Ok(adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            label: Some("mako"),
+            required_features: optional,
+            ..Default::default()
+        })
+        .await?)
+}
+
 fn check_atlas(atlas: &BlockAtlas) -> Result<(), RenderError> {
     let image = &atlas.image;
     let expected = (image.width as usize)
@@ -135,6 +156,7 @@ struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     adapter_info: wgpu::AdapterInfo,
+    multi_draw: bool,
 }
 
 impl Renderer {
@@ -155,7 +177,7 @@ impl Renderer {
             })
             .await?;
         let adapter_info = adapter.get_info();
-        let (device, queue) = adapter.request_device(&Default::default()).await?;
+        let (device, queue) = open_device(&adapter).await?;
 
         let mut config = surface
             .get_default_config(&adapter, size.0.max(1), size.1.max(1))
@@ -179,6 +201,7 @@ impl Renderer {
             device,
             queue,
             adapter_info,
+            multi_draw: multi_draw_supported(&adapter),
         };
         let mut renderer = Self::build(Some(surface), gpu, config, atlas, size, pacing);
         renderer.present_modes = capabilities.present_modes;
@@ -201,7 +224,7 @@ impl Renderer {
             })
             .await?;
         let adapter_info = adapter.get_info();
-        let (device, queue) = adapter.request_device(&Default::default()).await?;
+        let (device, queue) = open_device(&adapter).await?;
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             format: OFFSCREEN_FORMAT,
@@ -217,6 +240,7 @@ impl Renderer {
             device,
             queue,
             adapter_info,
+            multi_draw: multi_draw_supported(&adapter),
         };
         Ok(Self::build(None, gpu, config, atlas, size, None))
     }
@@ -233,8 +257,17 @@ impl Renderer {
             device,
             queue,
             adapter_info,
+            multi_draw,
         } = gpu;
-        let world = WorldRenderer::new(&device, &queue, atlas, config.format, DEPTH_FORMAT);
+        let world = WorldRenderer::new(
+            &device,
+            &queue,
+            atlas,
+            config.format,
+            DEPTH_FORMAT,
+            adapter_info.device_type,
+            multi_draw,
+        );
         let ui_renderer = UiRenderer::new(&device, config.format);
         let box_renderer = BoxRenderer::new(&device, config.format, DEPTH_FORMAT);
         let entity_renderer = EntityRenderer::new(&device, config.format, DEPTH_FORMAT);
