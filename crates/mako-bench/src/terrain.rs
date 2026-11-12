@@ -209,6 +209,7 @@ pub fn generate(radius: i32, scene: Scene) -> World {
             world.insert_column(ColumnPos { x: cx, z: cz }, column);
         }
     }
+    world.compute_light();
     world
 }
 

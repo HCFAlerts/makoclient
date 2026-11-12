@@ -1,5 +1,6 @@
 struct Frame {
     view_proj: mat4x4<f32>,
+    light: vec4<f32>,
 };
 
 struct Statics {
@@ -14,7 +15,7 @@ struct Statics {
 @group(0) @binding(4) var<storage, read> origins: array<vec4<f32>>;
 
 struct VertexInput {
-    @location(0) packed: vec2<u32>,
+    @location(0) packed: vec3<u32>,
     @builtin(instance_index) section: u32,
 };
 
@@ -22,7 +23,7 @@ struct VertexOutput {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv0: vec2<f32>,
     @location(1) uv1: vec2<f32>,
-    @location(2) shade: f32,
+    @location(2) shade: vec3<f32>,
     @location(3) @interpolate(flat) tint: vec3<f32>,
     @location(4) @interpolate(flat) overlay: f32,
 };
@@ -56,10 +57,30 @@ fn face_shade(face: u32) -> f32 {
     }
 }
 
+fn level_brightness(level: f32) -> f32 {
+    let b = clamp(level, 0.0, 15.0) / 15.0;
+    let ambient = frame.light.z;
+    return (b / (4.0 - 3.0 * b)) * (1.0 - ambient) + ambient;
+}
+
+fn lightmap(sky: f32, block: f32) -> vec3<f32> {
+    let sun = frame.light.x;
+    let s = level_brightness(sky) * (sun * 0.95 + 0.05);
+    let b = level_brightness(block) * 1.6;
+    let s_rg = s * (sun * 0.65 + 0.35);
+    let warm = vec3<f32>(b, b * ((b * 0.6 + 0.4) * 0.6 + 0.4), b * (b * b * 0.6 + 0.4));
+    var c = clamp((vec3<f32>(s_rg, s_rg, s) + warm) * 0.96 + 0.03, vec3<f32>(0.0), vec3<f32>(1.0));
+    let inv = vec3<f32>(1.0) - c;
+    let boosted = vec3<f32>(1.0) - inv * inv * inv * inv;
+    c = mix(c, boosted, frame.light.y);
+    return clamp(c * 0.96 + 0.03, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 @vertex
 fn vs_main(in: VertexInput) -> VertexOutput {
     let w0 = in.packed.x;
     let w1 = in.packed.y;
+    let w2 = in.packed.z;
     let local = vec3<f32>(
         f32(w0 & 0x1FFu),
         f32((w0 >> 9u) & 0x1FFu),
@@ -79,13 +100,16 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     out.clip = frame.view_proj * vec4<f32>(origins[in.section].xyz + local, 1.0);
     out.uv0 = mix(r0.xy, r0.zw, cuv);
     out.uv1 = mix(r1.xy, r1.zw, cuv);
-    out.shade = face_shade(face);
+    let sky = f32(w2 & 0xFFu) * (1.0 / 16.0);
+    let block = f32((w2 >> 8u) & 0xFFu) * (1.0 / 16.0);
+    let occlusion = 1.0 - 0.2 * f32((w2 >> 16u) & 7u);
+    out.shade = lightmap(sky, block) * (occlusion * face_shade(face));
     out.tint = statics.tints[tint_index].rgb;
     out.overlay = select(0.0, 1.0, overlay_tile != 0u);
     return out;
 }
 
-fn surface(uv0: vec2<f32>, uv1: vec2<f32>, tint: vec3<f32>, overlay: f32, shade: f32) -> vec4<f32> {
+fn surface(uv0: vec2<f32>, uv1: vec2<f32>, tint: vec3<f32>, overlay: f32, shade: vec3<f32>) -> vec4<f32> {
     let base = textureSampleLevel(atlas, atlas_sampler, uv0, 0.0);
     let over = textureSampleLevel(atlas, atlas_sampler, uv1, 0.0);
     let base_rgb = base.rgb * mix(tint, vec3<f32>(1.0), overlay);

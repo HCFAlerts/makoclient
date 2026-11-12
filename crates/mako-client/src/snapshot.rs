@@ -12,7 +12,7 @@ use mako_render::{
 use crate::app::{block_outline, load_atlas, load_gui_atlas, load_skins, load_translations};
 use crate::chat::Translations;
 use crate::containers::ContainerUi;
-use crate::demo::{SPAWN, demo_world, section_positions};
+use crate::demo::{LIGHTING_SPAWN, SPAWN, demo_world, lighting_world, section_positions};
 use crate::font::BitmapFont;
 use crate::game_options::GameOptions;
 use crate::hud::{Hud, HudInfo, gui_scale};
@@ -239,7 +239,12 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         hud = Hud::new(font.clone());
         hud.items = Arc::new(icons);
     }
-    let world = demo_world();
+    let lit_scene = matches!(scene.name, Some("lighting" | "lighting-night"));
+    let world = if lit_scene {
+        lighting_world()
+    } else {
+        demo_world()
+    };
     let lang = Arc::new(load_translations());
     let mut inventory = world.inventory.clone();
     let mut containers = windows(scene, &mut inventory, &lang);
@@ -248,7 +253,11 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         renderer.world_mut().update_section(pos, mesh);
     }
     let mut sim = Sim::new();
-    sim.spawn(SPAWN.0, SPAWN.1, SPAWN.2, SPAWN.3, SPAWN.4);
+    let spawn = if lit_scene { LIGHTING_SPAWN } else { SPAWN };
+    sim.spawn(spawn.0, spawn.1, spawn.2, spawn.3, spawn.4);
+    if scene.name == Some("lighting-night") {
+        renderer.set_sun_brightness(0.2);
+    }
     let mut camera = Camera::new(Vec3::ZERO, 0.0, 0.0);
     if scene.name == Some("outline") {
         sim.player.yaw = OUTLINE_LOOK.0;

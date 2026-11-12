@@ -1,4 +1,4 @@
-use mako_world::{BlockState, Column, SECTION_VOLUME, SECTIONS_PER_COLUMN, Section};
+use mako_world::{BlockState, Column, LightData, SECTION_VOLUME, SECTIONS_PER_COLUMN, Section};
 
 use crate::error::{Error, Result};
 
@@ -36,15 +36,29 @@ pub fn decode_column_from(
     *cursor = rest;
 
     let sections = mask.count_ones() as usize;
-    let (blocks, _) = data.split_at(sections * BLOCK_BYTES);
+    let (blocks, rest) = data.split_at(sections * BLOCK_BYTES);
+    let (block_light, rest) = rest.split_at(sections * LIGHT_BYTES);
+    let sky_bytes = if sky_light { sections * LIGHT_BYTES } else { 0 };
+    let (sky_light_data, _) = rest.split_at(sky_bytes);
     let mut block_arrays = blocks.as_chunks::<BLOCK_BYTES>().0.iter();
+    let mut block_light = block_light.as_chunks::<LIGHT_BYTES>().0.iter();
+    let mut sky_light_arrays = sky_light_data.as_chunks::<LIGHT_BYTES>().0.iter();
     let mut column = Column::empty();
     for (index, slot) in column.sections.iter_mut().enumerate() {
         if mask >> index & 1 == 1 {
             let bytes = block_arrays
                 .next()
                 .ok_or(Error::InvalidChunk("missing section"))?;
-            *slot = Some(section_from_bytes(bytes)?);
+            let mut section = section_from_bytes(bytes)?;
+            let block = block_light
+                .next()
+                .ok_or(Error::InvalidChunk("missing block light"))?;
+            let sky = match sky_light_arrays.next() {
+                Some(sky) => LightData::from_bytes(sky),
+                None => LightData::Uniform(0),
+            };
+            section.set_light(LightData::from_bytes(block), sky);
+            *slot = Some(section);
         }
     }
 
@@ -82,19 +96,21 @@ fn section_from_bytes(bytes: &[u8; BLOCK_BYTES]) -> Result<Section> {
 pub fn encode_column(column: &Column, ground_up: bool, sky_light: bool) -> (u16, Vec<u8>) {
     let mut mask = 0u16;
     let mut out = Vec::new();
-    let mut present = 0usize;
     for (index, section) in column.sections.iter().enumerate() {
         if let Some(section) = section {
             mask |= 1 << index;
-            present += 1;
             for state in section.blocks().iter() {
                 out.extend_from_slice(&state.0.to_le_bytes());
             }
         }
     }
-    out.resize(out.len() + present * LIGHT_BYTES, 0);
+    for section in column.sections.iter().flatten() {
+        section.block_light().write_to(&mut out);
+    }
     if sky_light {
-        out.resize(out.len() + present * LIGHT_BYTES, 0xff);
+        for section in column.sections.iter().flatten() {
+            section.sky_light().write_to(&mut out);
+        }
     }
     if ground_up {
         match &column.biomes {
@@ -121,6 +137,19 @@ mod tests {
                     }
                 }
             }
+            let mut block = LightData::Uniform(0);
+            let mut sky = LightData::Uniform(15);
+            if index == 3 {
+                for cell in 0..SECTION_VOLUME {
+                    block.set(cell, (cell % 16) as u8);
+                    sky.set(cell, ((cell / 7) % 16) as u8);
+                }
+            }
+            if index == 4 {
+                sky = LightData::Uniform(0);
+                block.set(100, 12);
+            }
+            section.set_light(block, sky);
             column.sections[index] = Some(section);
         }
         let mut biomes = Box::new([0u8; 256]);
@@ -131,11 +160,17 @@ mod tests {
         column
     }
 
-    fn assert_same(a: &Column, b: &Column) {
+    fn assert_same(a: &Column, b: &Column, sky_light: bool) {
         for i in 0..SECTIONS_PER_COLUMN {
             match (&a.sections[i], &b.sections[i]) {
                 (None, None) => {}
-                (Some(x), Some(y)) => assert_eq!(x.blocks()[..], y.blocks()[..]),
+                (Some(x), Some(y)) => {
+                    assert_eq!(x.blocks()[..], y.blocks()[..]);
+                    assert_eq!(x.block_light(), y.block_light());
+                    if sky_light {
+                        assert_eq!(x.sky_light(), y.sky_light());
+                    }
+                }
                 _ => panic!("section {i} presence differs"),
             }
         }
@@ -149,7 +184,7 @@ mod tests {
         assert_eq!(mask, 0b1000_0000_0001_1001);
         assert_eq!(data.len(), column_data_len(mask, true, true));
         let decoded = decode_column(&data, mask, true, true).unwrap();
-        assert_same(&column, &decoded);
+        assert_same(&column, &decoded, true);
 
         let s0 = decoded.sections[0].as_ref().unwrap();
         assert_eq!(s0.get(0, 0, 0), BlockState::new(0, 0));
@@ -174,7 +209,7 @@ mod tests {
         assert_eq!(data.len(), column_data_len(mask, true, false));
         assert!(data.len() < column_data_len(mask, true, true));
         let decoded = decode_column(&data, mask, true, false).unwrap();
-        assert_same(&column, &decoded);
+        assert_same(&column, &decoded, false);
     }
 
     #[test]
@@ -237,7 +272,7 @@ mod tests {
         let first = decode_column_from(&mut cursor, mask_a, true, true).unwrap();
         let second = decode_column_from(&mut cursor, mask_b, true, true).unwrap();
         assert!(cursor.is_empty());
-        assert_same(&a, &first);
+        assert_same(&a, &first, true);
         assert!(second.sections.iter().all(Option::is_none));
         assert!(second.biomes.is_some());
     }

@@ -452,6 +452,7 @@ impl App {
         gfx.renderer.set_vsync(self.options.vsync && options.vsync);
         gfx.renderer
             .set_render_distance(Some(u32::from(options.render_distance)));
+        gfx.renderer.set_brightness(options.gamma);
         if !self.options.smoke && gfx.window.fullscreen().is_some() != options.fullscreen {
             gfx.window
                 .set_fullscreen(options.fullscreen.then_some(Fullscreen::Borderless(None)));
@@ -621,6 +622,12 @@ impl App {
         self.animator.track(&self.world.entities);
         for &(id, event) in &changes.entity_events {
             self.animator.event(id, event);
+        }
+        if let Some(dimension) = changes.dimension
+            && let Some(gfx) = self.gfx.as_mut()
+        {
+            gfx.renderer
+                .set_ambient_light(if dimension == -1 { 0.1 } else { 0.0 });
         }
         if changes.respawned {
             self.sim.deactivate();

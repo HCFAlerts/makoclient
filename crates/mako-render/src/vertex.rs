@@ -11,6 +11,10 @@ pub const TILE_MASK: u32 = (1 << TILE_BITS) - 1;
 pub const OVERLAY_SHIFT: u32 = 12;
 pub const TINT_SHIFT: u32 = 24;
 pub const TINT_MASK: u32 = 0xF;
+pub const LIGHT_MASK: u32 = 0xFF;
+pub const BLOCK_LIGHT_SHIFT: u32 = 8;
+pub const AO_SHIFT: u32 = 16;
+pub const AO_MASK: u32 = 7;
 pub const FACE_CROSS: u32 = 6;
 pub const POS_SCALE: u32 = 16;
 
@@ -19,6 +23,7 @@ pub const POS_SCALE: u32 = 16;
 pub struct PackedVertex {
     pub w0: u32,
     pub w1: u32,
+    pub w2: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +36,9 @@ pub struct VertexFields {
     pub tile: u32,
     pub overlay: u32,
     pub tint: u32,
+    pub sky: u32,
+    pub block: u32,
+    pub ao: u32,
 }
 
 impl PackedVertex {
@@ -44,6 +52,9 @@ impl PackedVertex {
             w1: (f.tile & TILE_MASK)
                 | ((f.overlay & TILE_MASK) << OVERLAY_SHIFT)
                 | ((f.tint & TINT_MASK) << TINT_SHIFT),
+            w2: (f.sky & LIGHT_MASK)
+                | ((f.block & LIGHT_MASK) << BLOCK_LIGHT_SHIFT)
+                | ((f.ao & AO_MASK) << AO_SHIFT),
         }
     }
 
@@ -57,6 +68,9 @@ impl PackedVertex {
             tile: self.w1 & TILE_MASK,
             overlay: (self.w1 >> OVERLAY_SHIFT) & TILE_MASK,
             tint: (self.w1 >> TINT_SHIFT) & TINT_MASK,
+            sky: self.w2 & LIGHT_MASK,
+            block: (self.w2 >> BLOCK_LIGHT_SHIFT) & LIGHT_MASK,
+            ao: (self.w2 >> AO_SHIFT) & AO_MASK,
         }
     }
 
@@ -91,8 +105,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn vertex_is_eight_bytes() {
-        assert_eq!(std::mem::size_of::<PackedVertex>(), 8);
+    fn vertex_is_twelve_bytes() {
+        assert_eq!(std::mem::size_of::<PackedVertex>(), 12);
     }
 
     #[test]
@@ -109,6 +123,9 @@ mod tests {
                         tile: 1023 + face,
                         overlay: 4095 - corner,
                         tint: 15 - corner,
+                        sky: 240 - corner * 4,
+                        block: 17 + face,
+                        ao: corner + face % 2,
                     };
                     assert_eq!(PackedVertex::pack(f).unpack(), f);
                 }
@@ -127,9 +144,13 @@ mod tests {
             tile: 7,
             overlay: 9,
             tint: 2,
+            sky: 200,
+            block: 33,
+            ao: 3,
         });
         assert_eq!(v.w0, 1 | (2 << 9) | (3 << 18) | (3 << 27) | (5 << 29));
         assert_eq!(v.w1, 7 | (9 << 12) | (2 << 24));
+        assert_eq!(v.w2, 200 | (33 << 8) | (3 << 16));
         assert_eq!(v.local_position(), [1.0 / 16.0, 2.0 / 16.0, 3.0 / 16.0]);
     }
 
@@ -145,6 +166,9 @@ mod tests {
             "w1 & 0xFFFu",
             "(w1 >> 12u) & 0xFFFu",
             "(w1 >> 24u) & 0xFu",
+            "w2 & 0xFFu",
+            "(w2 >> 8u) & 0xFFu",
+            "(w2 >> 16u) & 7u",
             "1.0 / 16.0",
         ] {
             assert!(src.contains(needle), "{needle}");

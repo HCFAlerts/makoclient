@@ -57,6 +57,7 @@ struct DrawGroup {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct FrameUniform {
     view_proj: [[f32; 4]; 4],
+    light: [f32; 4],
 }
 
 #[repr(C)]
@@ -119,6 +120,9 @@ pub struct WorldRenderer {
     occlusion: Occlusion,
     occlusion_enabled: bool,
     render_distance: Option<u32>,
+    sun_brightness: f32,
+    gamma: f32,
+    ambient_light: f32,
     page_vertices: u32,
     multi_draw: bool,
     indirect_buffer: Option<wgpu::Buffer>,
@@ -361,7 +365,7 @@ impl WorldRenderer {
                     buffers: &[Some(wgpu::VertexBufferLayout {
                         array_stride: VERTEX_SIZE,
                         step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Uint32x2],
+                        attributes: &wgpu::vertex_attr_array![0 => Uint32x3],
                     })],
                 },
                 primitive: wgpu::PrimitiveState {
@@ -419,6 +423,9 @@ impl WorldRenderer {
             occlusion: Occlusion::default(),
             occlusion_enabled: true,
             render_distance: None,
+            sun_brightness: 1.0,
+            gamma: 0.0,
+            ambient_light: 0.0,
             page_vertices,
             multi_draw,
             indirect_buffer: None,
@@ -501,6 +508,18 @@ impl WorldRenderer {
         self.render_distance = chunks;
     }
 
+    pub fn set_sun_brightness(&mut self, brightness: f32) {
+        self.sun_brightness = brightness.clamp(0.0, 1.0);
+    }
+
+    pub fn set_gamma(&mut self, gamma: f32) {
+        self.gamma = gamma.clamp(0.0, 1.0);
+    }
+
+    pub fn set_ambient_light(&mut self, ambient: f32) {
+        self.ambient_light = ambient.clamp(0.0, 1.0);
+    }
+
     pub fn render_distance(&self) -> Option<u32> {
         self.render_distance
     }
@@ -562,6 +581,7 @@ impl WorldRenderer {
         profiling::scope!("world prepare");
         let uniform = FrameUniform {
             view_proj: view_proj.to_cols_array_2d(),
+            light: [self.sun_brightness, self.gamma, self.ambient_light, 0.0],
         };
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&uniform));
@@ -856,7 +876,14 @@ mod tests {
         r.update_section(
             pos(1),
             SectionMesh {
-                vertices: vec![PackedVertex { w0: 0, w1: 0 }; 4],
+                vertices: vec![
+                    PackedVertex {
+                        w0: 0,
+                        w1: 0,
+                        w2: 0
+                    };
+                    4
+                ],
                 counts: [4, 0, 0],
                 face_counts: [[4, 0, 0, 0, 0, 0, 0], [0; 7], [0; 7]],
                 connectivity: Connectivity::OPEN,
@@ -870,7 +897,14 @@ mod tests {
 
     fn quad() -> SectionMesh {
         SectionMesh {
-            vertices: vec![PackedVertex { w0: 0, w1: 0 }; 4],
+            vertices: vec![
+                PackedVertex {
+                    w0: 0,
+                    w1: 0,
+                    w2: 0
+                };
+                4
+            ],
             counts: [4, 0, 0],
             face_counts: [[4, 0, 0, 0, 0, 0, 0], [0; 7], [0; 7]],
             connectivity: Connectivity::OPEN,

@@ -47,6 +47,7 @@ fn world_with(sections: impl Fn(i32, i32) -> Section, radius: i32) -> World {
             world.insert_column(ColumnPos { x: cx, z: cz }, column);
         }
     }
+    world.compute_light();
     world
 }
 

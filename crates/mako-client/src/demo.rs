@@ -178,6 +178,69 @@ pub fn demo_world() -> World {
         };
     }
     fill_hotbar(&mut world.inventory);
+    world.compute_light();
+    world
+}
+
+pub const LIGHTING_SPAWN: (f64, f64, f64, f32, f32) = (14.5, 53.0, 8.5, 90.0, 4.0);
+
+const TORCH: BlockState = BlockState::new(50, 5);
+const GLOWSTONE: BlockState = BlockState::new(89, 0);
+const COBBLE: BlockState = BlockState::new(4, 0);
+const TRENCH_X: std::ops::Range<i32> = -6..8;
+const TRENCH_Z: std::ops::Range<i32> = 5..12;
+const ROOM_X: std::ops::Range<i32> = 8..24;
+const ROOF_X: std::ops::Range<i32> = 3..8;
+const ROOM_Z: std::ops::Range<i32> = 4..13;
+
+pub fn lighting_world() -> World {
+    let mut world = World::new();
+    for cx in -RADIUS..=RADIUS {
+        for cz in -RADIUS..=RADIUS {
+            let mut column = Column::empty();
+            for lx in 0..SECTION_SIZE as i32 {
+                for lz in 0..SECTION_SIZE as i32 {
+                    for y in 0..=GROUND {
+                        let state = match y {
+                            0 => BEDROCK,
+                            GROUND => GRASS,
+                            y if y > GROUND - 4 => DIRT,
+                            _ => STONE,
+                        };
+                        column.sections[(y >> 4) as usize]
+                            .get_or_insert_with(Section::empty)
+                            .set(lx as usize, (y & 15) as usize, lz as usize, state);
+                    }
+                }
+            }
+            world.insert_column(ColumnPos { x: cx, z: cz }, column);
+        }
+    }
+    for x in TRENCH_X {
+        let floor = GROUND - (x - TRENCH_X.start) * 8 / (TRENCH_X.end - TRENCH_X.start);
+        for z in TRENCH_Z {
+            for y in floor..=GROUND {
+                world.set_block(x, y, z, BlockState::AIR);
+            }
+        }
+    }
+    for x in ROOM_X {
+        for z in ROOM_Z {
+            for y in GROUND - 8..GROUND - 3 {
+                world.set_block(x, y, z, BlockState::AIR);
+            }
+        }
+    }
+    for x in ROOF_X {
+        for z in TRENCH_Z.start - 1..=TRENCH_Z.end {
+            world.set_block(x, GROUND + 1, z, COBBLE);
+        }
+    }
+    world.set_block(11, GROUND - 7, 5, TORCH);
+    world.set_block(11, GROUND - 8, 10, GLOWSTONE);
+    world.set_block(12, GROUND - 5, ROOM_Z.end, GLOWSTONE);
+    world.set_block(9, GROUND - 6, ROOM_Z.start - 1, GLOWSTONE);
+    world.compute_light();
     world
 }
 

@@ -323,6 +323,18 @@ impl Renderer {
         self.world.set_render_distance(chunks);
     }
 
+    pub fn set_sun_brightness(&mut self, brightness: f32) {
+        self.world.set_sun_brightness(brightness);
+    }
+
+    pub fn set_brightness(&mut self, gamma: f32) {
+        self.world.set_gamma(gamma);
+    }
+
+    pub fn set_ambient_light(&mut self, ambient: f32) {
+        self.world.set_ambient_light(ambient);
+    }
+
     pub fn adapter_info(&self) -> &wgpu::AdapterInfo {
         &self.adapter_info
     }

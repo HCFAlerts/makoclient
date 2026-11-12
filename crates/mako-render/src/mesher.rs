@@ -1,4 +1,5 @@
 use mako_world::blocks::{RenderKind, RenderTables, StateRender, render_tables};
+use mako_world::light::{MAX_LIGHT, light_tables};
 use mako_world::{BlockState, SECTION_SIZE, Section, SectionPos, World};
 use rayon::prelude::*;
 
@@ -34,17 +35,149 @@ const CROSS_QUADS: [[[u32; 3]; 4]; 2] = [
     [[15, 1, 1], [15, 0, 1], [1, 0, 15], [1, 1, 15]],
 ];
 
+const FACE_TANGENTS: [[isize; 2]; 6] = [
+    [1, PAD as isize],
+    [1, PAD as isize],
+    [1, PAD_LAYER as isize],
+    [1, PAD_LAYER as isize],
+    [PAD_LAYER as isize, PAD as isize],
+    [PAD_LAYER as isize, PAD as isize],
+];
+
+const FACE_CORNER_SLOTS: [[[usize; 2]; 4]; 6] = face_corner_slots();
+
+const fn face_corner_slots() -> [[[usize; 2]; 4]; 6] {
+    let mut out = [[[0usize; 2]; 4]; 6];
+    let mut face = 0;
+    while face < 6 {
+        let (t1, t2) = match face {
+            0 | 1 => (0, 2),
+            2 | 3 => (0, 1),
+            _ => (1, 2),
+        };
+        let mut c = 0;
+        while c < 4 {
+            let corner = FACE_CORNERS[face][c];
+            out[face][c] = [
+                if corner[t1] == 1 { 2 } else { 0 },
+                if corner[t2] == 1 { 2 } else { 0 },
+            ];
+            c += 1;
+        }
+        face += 1;
+    }
+    out
+}
+
+const FLAG_OCCLUDES: u32 = 1;
+const FLAG_NEIGHBOUR_LIGHT: u32 = 2;
+const GROUP_SHIFT: u32 = 2;
+
 fn neighbour_flags() -> &'static [u32] {
     static FLAGS: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
     FLAGS.get_or_init(|| {
         let tables = render_tables();
+        let light = light_tables();
         (0..=u16::MAX)
             .map(|id| {
-                let info = tables.state(BlockState(id));
-                u32::from(info.occludes) | u32::from(info.group) << 1
+                let state = BlockState(id);
+                let info = tables.state(state);
+                let neighbour_light = !info.occludes && light.opacity(state) >= MAX_LIGHT;
+                (u32::from(info.occludes) * FLAG_OCCLUDES)
+                    | (u32::from(neighbour_light) * FLAG_NEIGHBOUR_LIGHT)
+                    | (u32::from(info.group) << GROUP_SHIFT)
             })
             .collect()
     })
+}
+
+#[derive(Clone, Copy)]
+struct VertexLight {
+    sky: u32,
+    block: u32,
+    ao: u32,
+}
+
+impl VertexLight {
+    const fn flat(level: u8) -> Self {
+        Self {
+            sky: (level >> 4) as u32 * 16,
+            block: (level & 15) as u32 * 16,
+            ao: 0,
+        }
+    }
+}
+
+fn max_light(a: u8, b: u8) -> u8 {
+    ((a >> 4).max(b >> 4) << 4) | (a & 15).max(b & 15)
+}
+
+struct Cells<'a> {
+    padded: &'a [BlockState; PAD_VOLUME],
+    light: &'a [u8; PAD_VOLUME],
+    flags: &'a [u32],
+}
+
+impl Cells<'_> {
+    fn cell(&self, i: usize) -> (u8, bool) {
+        let flags = self.flags[usize::from(self.padded[i].0)];
+        let own = self.light[i];
+        if flags & FLAG_NEIGHBOUR_LIGHT == 0 {
+            return (own, flags & FLAG_OCCLUDES != 0);
+        }
+        let light = FACE_OFFSETS.iter().fold(own, |best, offset| {
+            self.light
+                .get(i.wrapping_add_signed(*offset))
+                .map_or(best, |l| max_light(best, *l))
+        });
+        (light, flags & FLAG_OCCLUDES != 0)
+    }
+
+    fn cell_light(&self, i: usize) -> u8 {
+        self.cell(i).0
+    }
+
+    fn face_lights(&self, n: usize, face: usize) -> [VertexLight; 4] {
+        let [t1, t2] = FACE_TANGENTS[face];
+        let mut light = [[0u8; 3]; 3];
+        let mut solid = [[false; 3]; 3];
+        let mut any_solid = false;
+        for (a, (light_row, solid_row)) in light.iter_mut().zip(&mut solid).enumerate() {
+            for b in 0..3 {
+                let i = n.wrapping_add_signed((a as isize - 1) * t1 + (b as isize - 1) * t2);
+                (light_row[b], solid_row[b]) = self.cell(i);
+                any_solid |= solid_row[b];
+            }
+        }
+        let center = light[1][1];
+        if !any_solid && light.iter().flatten().all(|&l| l == center) {
+            return [VertexLight::flat(center); 4];
+        }
+        FACE_CORNER_SLOTS[face].map(|[a, b]| {
+            let solid1 = solid[a][1];
+            let solid2 = solid[1][b];
+            let (corner_light, corner_solid) = if solid1 && solid2 {
+                (light[a][1], solid1)
+            } else {
+                (light[a][b], solid[a][b])
+            };
+            let mut sky = u32::from(center >> 4);
+            let mut block = u32::from(center & 15);
+            for l in [light[a][1], light[1][b], corner_light] {
+                let l = if l == 0 { center } else { l };
+                sky += u32::from(l >> 4);
+                block += u32::from(l & 15);
+            }
+            VertexLight {
+                sky: sky * 4,
+                block: block * 4,
+                ao: u32::from(solid[1][1])
+                    + u32::from(solid1)
+                    + u32::from(solid2)
+                    + u32::from(corner_solid),
+            }
+        })
+    }
 }
 
 pub const FACE_SLOTS: usize = 7;
@@ -106,93 +239,90 @@ const fn pad_index(x: usize, y: usize, z: usize) -> usize {
 pub struct SectionSnapshot {
     pub pos: SectionPos,
     padded: Box<[BlockState; PAD_VOLUME]>,
+    light: Box<[u8; PAD_VOLUME]>,
 }
 
 pub fn snapshot_section(world: &World, pos: SectionPos) -> Option<SectionSnapshot> {
     let section = world.section(pos).filter(|s| !s.is_empty())?;
     let mut padded = Box::new([BlockState::AIR; PAD_VOLUME]);
-    load_padded(&mut padded, world, pos, section);
-    Some(SectionSnapshot { pos, padded })
+    let mut light = Box::new([0u8; PAD_VOLUME]);
+    load_padded(&mut padded, &mut light, world, pos, section);
+    Some(SectionSnapshot { pos, padded, light })
 }
 
 fn load_padded(
     padded: &mut [BlockState; PAD_VOLUME],
+    light: &mut [u8; PAD_VOLUME],
     world: &World,
     pos: SectionPos,
     section: &Section,
 ) {
-    let at = |dx, dy, dz| {
-        world.section(SectionPos {
-            x: pos.x + dx,
-            y: pos.y + dy,
-            z: pos.z + dz,
-        })
-    };
+    let mut around: [Option<&Section>; 27] = [None; 27];
+    for dy in -1..=1i32 {
+        for dz in -1..=1i32 {
+            for dx in -1..=1i32 {
+                let slot = ((dy + 1) * 9 + (dz + 1) * 3 + (dx + 1)) as usize;
+                around[slot] = if (dx, dy, dz) == (0, 0, 0) {
+                    Some(section)
+                } else {
+                    world.section(SectionPos {
+                        x: pos.x + dx,
+                        y: pos.y + dy,
+                        z: pos.z + dz,
+                    })
+                };
+            }
+        }
+    }
+
     let blocks = section.blocks();
     for y in 0..SECTION_SIZE {
         for z in 0..SECTION_SIZE {
             let src = Section::index(0, y, z);
             let dst = pad_index(0, y, z);
             padded[dst..dst + SECTION_SIZE].copy_from_slice(&blocks[src..src + SECTION_SIZE]);
+            let sky = section.sky_light().row(src);
+            let block = section.block_light().row(src);
+            for x in 0..SECTION_SIZE {
+                light[dst + x] = sky[x] << 4 | block[x];
+            }
         }
     }
 
-    let west = at(-1, 0, 0);
-    let east = at(1, 0, 0);
-    for y in 0..SECTION_SIZE {
-        for z in 0..SECTION_SIZE {
-            padded[pad_index(0, y, z) - 1] =
-                west.map_or(BlockState::AIR, |s| s.get(SECTION_SIZE - 1, y, z));
-            padded[pad_index(SECTION_SIZE - 1, y, z) + 1] =
-                east.map_or(BlockState::AIR, |s| s.get(0, y, z));
-        }
-    }
-
-    let north = at(0, 0, -1);
-    let south = at(0, 0, 1);
-    for y in 0..SECTION_SIZE {
-        let n = pad_index(0, y, 0) - PAD;
-        let s = pad_index(0, y, SECTION_SIZE - 1) + PAD;
-        match north {
-            Some(sec) => {
-                let src = Section::index(0, y, SECTION_SIZE - 1);
-                padded[n..n + SECTION_SIZE].copy_from_slice(&sec.blocks()[src..src + SECTION_SIZE]);
+    let outside = world.default_sky_light() << 4;
+    let side = |a: usize| match a {
+        0 => (0usize, SECTION_SIZE - 1),
+        a if a > SECTION_SIZE => (2, 0),
+        a => (1, a - 1),
+    };
+    for py in 0..PAD {
+        for pz in 0..PAD {
+            let border_row = py == 0 || py == PAD - 1 || pz == 0 || pz == PAD - 1;
+            let step = if border_row { 1 } else { PAD - 1 };
+            let (sy, ly) = side(py);
+            let (sz, lz) = side(pz);
+            for px in (0..PAD).step_by(step) {
+                let (sx, lx) = side(px);
+                let i = py * PAD_LAYER + pz * PAD + px;
+                match around[sy * 9 + sz * 3 + sx] {
+                    Some(sec) => {
+                        let cell = Section::index(lx, ly, lz);
+                        padded[i] = sec.blocks()[cell];
+                        light[i] = sec.sky_light().get(cell) << 4 | sec.block_light().get(cell);
+                    }
+                    None => {
+                        padded[i] = BlockState::AIR;
+                        light[i] = outside;
+                    }
+                }
             }
-            None => padded[n..n + SECTION_SIZE].fill(BlockState::AIR),
-        }
-        match south {
-            Some(sec) => {
-                let src = Section::index(0, y, 0);
-                padded[s..s + SECTION_SIZE].copy_from_slice(&sec.blocks()[src..src + SECTION_SIZE]);
-            }
-            None => padded[s..s + SECTION_SIZE].fill(BlockState::AIR),
-        }
-    }
-
-    let below = at(0, -1, 0);
-    let above = at(0, 1, 0);
-    for z in 0..SECTION_SIZE {
-        let b = pad_index(0, 0, z) - PAD_LAYER;
-        let a = pad_index(0, SECTION_SIZE - 1, z) + PAD_LAYER;
-        match below {
-            Some(sec) => {
-                let src = Section::index(0, SECTION_SIZE - 1, z);
-                padded[b..b + SECTION_SIZE].copy_from_slice(&sec.blocks()[src..src + SECTION_SIZE]);
-            }
-            None => padded[b..b + SECTION_SIZE].fill(BlockState::AIR),
-        }
-        match above {
-            Some(sec) => {
-                let src = Section::index(0, 0, z);
-                padded[a..a + SECTION_SIZE].copy_from_slice(&sec.blocks()[src..src + SECTION_SIZE]);
-            }
-            None => padded[a..a + SECTION_SIZE].fill(BlockState::AIR),
         }
     }
 }
 
 pub struct Mesher {
     padded: Box<[BlockState; PAD_VOLUME]>,
+    light: Box<[u8; PAD_VOLUME]>,
     lists: [[Vec<PackedVertex>; FACE_SLOTS]; 3],
     tables: &'static RenderTables,
     flags: &'static [u32],
@@ -209,6 +339,7 @@ impl Mesher {
     pub fn new() -> Self {
         Self {
             padded: Box::new([BlockState::AIR; PAD_VOLUME]),
+            light: Box::new([0; PAD_VOLUME]),
             lists: Default::default(),
             tables: render_tables(),
             flags: neighbour_flags(),
@@ -225,6 +356,7 @@ impl Mesher {
 
     pub fn mesh_snapshot(&mut self, snap: &SectionSnapshot) -> SectionMesh {
         self.padded.copy_from_slice(&*snap.padded);
+        self.light.copy_from_slice(&*snap.light);
         for list in self.lists.iter_mut().flatten() {
             list.clear();
         }
@@ -242,7 +374,7 @@ impl Mesher {
                 let base = pad_index(0, y, z);
                 let mut row = 0u16;
                 for (x, state) in self.padded[base..base + SECTION_SIZE].iter().enumerate() {
-                    if state.0 < 16 || flags[usize::from(state.0)] & 1 == 0 {
+                    if state.0 < 16 || flags[usize::from(state.0)] & FLAG_OCCLUDES == 0 {
                         row |= 1 << x;
                     }
                 }
@@ -260,7 +392,12 @@ impl Mesher {
     fn build(&mut self) {
         let tables = self.tables;
         let flags = self.flags;
-        let padded = &*self.padded;
+        let cells = Cells {
+            padded: &self.padded,
+            light: &self.light,
+            flags,
+        };
+        let padded = cells.padded;
         let lists = &mut self.lists;
         for y in 0..SECTION_SIZE {
             for z in 0..SECTION_SIZE {
@@ -287,6 +424,7 @@ impl Mesher {
                             i,
                             info,
                             origin,
+                            VertexLight::flat(cells.cell_light(i)),
                             &mut lists[FACE_CROSS as usize],
                         );
                         continue;
@@ -298,15 +436,18 @@ impl Mesher {
                             FULL
                         };
                     for (face, offset) in FACE_OFFSETS.iter().enumerate() {
-                        let n = padded[i.wrapping_add_signed(*offset)];
-                        if n.0 >= 16 {
-                            let nf = flags[usize::from(n.0)];
-                            if nf & 1 != 0 || (info.group != 0 && u32::from(info.group) == nf >> 1)
+                        let n = i.wrapping_add_signed(*offset);
+                        let neighbour = padded[n];
+                        if neighbour.0 >= 16 {
+                            let nf = flags[usize::from(neighbour.0)];
+                            if nf & FLAG_OCCLUDES != 0
+                                || (info.group != 0 && u32::from(info.group) == nf >> GROUP_SHIFT)
                             {
                                 continue;
                             }
                         }
-                        emit_face(&mut lists[face], info, face, origin, top);
+                        let lights = cells.face_lights(n, face);
+                        emit_face(&mut lists[face], info, face, origin, top, &lights);
                     }
                 }
             }
@@ -349,11 +490,13 @@ fn emit_face(
     face: usize,
     origin: [u32; 3],
     top: u32,
+    lights: &[VertexLight; 4],
 ) {
     let tile = u32::from(info.tex[face]);
     let overlay = u32::from(info.overlay[face]);
     let tint = u32::from(info.tint[face]);
     for (corner, c) in FACE_CORNERS[face].iter().enumerate() {
+        let light = lights[corner];
         list.push(PackedVertex::pack(VertexFields {
             x: (origin[0] + c[0]) * FULL,
             y: origin[1] * FULL + c[1] * top,
@@ -363,6 +506,9 @@ fn emit_face(
             tile,
             overlay,
             tint,
+            sky: light.sky,
+            block: light.block,
+            ao: light.ao,
         }));
     }
 }
@@ -373,6 +519,7 @@ fn emit_cross(
     i: usize,
     info: &StateRender,
     origin: [u32; 3],
+    light: VertexLight,
     list: &mut Vec<PackedVertex>,
 ) {
     let (tile, tint) = if info.top_half {
@@ -391,6 +538,9 @@ fn emit_cross(
                 tile: u32::from(tile),
                 overlay: 0,
                 tint: u32::from(tint),
+                sky: light.sky,
+                block: light.block,
+                ao: light.ao,
             }));
         }
     }
@@ -406,29 +556,7 @@ pub fn mesh_sections(world: &World, positions: &[SectionPos]) -> Vec<(SectionPos
 }
 
 pub fn sections_affected_by(x: i32, y: i32, z: i32, out: &mut Vec<SectionPos>) {
-    let (sx, sy, sz) = (x >> 4, y >> 4, z >> 4);
-    let (lx, ly, lz) = (x & 15, y & 15, z & 15);
-    let axis = |l: i32| match l {
-        0 => [-1, 0],
-        15 => [0, 1],
-        _ => [0, 0],
-    };
-    let (ax, ay, az) = (axis(lx), axis(ly), axis(lz));
-    let start = out.len();
-    for dx in ax {
-        for dy in ay {
-            for dz in az {
-                let pos = SectionPos {
-                    x: sx + dx,
-                    y: sy + dy,
-                    z: sz + dz,
-                };
-                if !out[start..].contains(&pos) {
-                    out.push(pos);
-                }
-            }
-        }
-    }
+    mako_world::light::affected_sections(x, y, z, out);
 }
 
 #[cfg(test)]
@@ -792,5 +920,149 @@ mod tests {
         out.clear();
         sections_affected_by(-16, 0, 0, &mut out);
         assert_eq!(out.len(), 8);
+    }
+
+    const GLOWSTONE: BlockState = BlockState::new(89, 0);
+
+    fn face_fields(m: &SectionMesh, face: u32) -> Vec<VertexFields> {
+        fields(m).into_iter().filter(|f| f.face == face).collect()
+    }
+
+    #[test]
+    fn open_sky_gives_full_sky_light_and_no_occlusion_on_top() {
+        let mut w = world();
+        w.set_block(3, 3, 3, STONE);
+        w.compute_light();
+        let top = face_fields(&mesh(&w, 0, 0, 0), 0);
+        assert_eq!(top.len(), 4);
+        for f in top {
+            assert_eq!((f.sky, f.block, f.ao), (240, 0, 0));
+        }
+    }
+
+    #[test]
+    fn inner_corners_are_darkened_by_ambient_occlusion() {
+        let mut w = world();
+        w.set_block(3, 3, 3, STONE);
+        w.set_block(4, 4, 3, STONE);
+        w.compute_light();
+        let top: Vec<_> = face_fields(&mesh(&w, 0, 0, 0), 0)
+            .into_iter()
+            .filter(|f| f.y == 4 * 16)
+            .collect();
+        assert_eq!(top.len(), 4);
+        for f in top {
+            if f.x == 4 * 16 {
+                assert!(f.ao >= 1, "{f:?}");
+            } else {
+                assert_eq!(f.ao, 0, "{f:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn block_light_reaches_the_faces_that_look_at_it() {
+        let mut w = world();
+        w.set_block(3, 3, 3, STONE);
+        w.set_block(6, 3, 3, GLOWSTONE);
+        w.compute_light();
+        let m = mesh(&w, 0, 0, 0);
+        let east = face_fields(&m, 4);
+        let west = face_fields(&m, 5);
+        let east_min = east
+            .iter()
+            .filter(|f| f.x == 4 * 16)
+            .map(|f| f.block)
+            .min()
+            .unwrap();
+        let west_max = west
+            .iter()
+            .filter(|f| f.x == 3 * 16)
+            .map(|f| f.block)
+            .max()
+            .unwrap();
+        assert!(east_min >= 11 * 16, "{east_min}");
+        assert!(west_max < east_min, "{west_max} {east_min}");
+    }
+
+    #[test]
+    fn closed_caves_without_light_are_black() {
+        let mut w = world();
+        for x in 0..8 {
+            for y in 0..8 {
+                for z in 0..8 {
+                    let inside = (3..5).contains(&x) && (3..5).contains(&y) && (3..5).contains(&z);
+                    if !inside {
+                        w.set_block(x, y, z, STONE);
+                    }
+                }
+            }
+        }
+        w.compute_light();
+        let m = mesh(&w, 0, 0, 0);
+        let inner: Vec<_> = fields(&m)
+            .into_iter()
+            .filter(|f| {
+                [f.x, f.y, f.z]
+                    .iter()
+                    .all(|c| (3 * 16..=5 * 16).contains(c))
+            })
+            .collect();
+        assert_eq!(inner.len(), 6 * 4 * 4);
+        for f in inner {
+            assert_eq!((f.sky, f.block), (0, 0), "{f:?}");
+        }
+        assert!(fields(&m).iter().any(|f| f.sky == 240));
+    }
+
+    #[test]
+    fn light_of_the_neighbour_section_is_used_at_borders() {
+        let mut w = world();
+        w.set_block(15, 3, 3, STONE);
+        w.set_block(17, 3, 3, GLOWSTONE);
+        w.compute_light();
+        let east = face_fields(&mesh(&w, 0, 0, 0), 4);
+        assert_eq!(east.len(), 4);
+        assert!(east.iter().all(|f| f.block >= 12 * 16), "{east:?}");
+    }
+
+    #[test]
+    fn relighting_a_block_change_is_seen_by_the_next_mesh() {
+        let mut w = world();
+        w.set_block(3, 3, 3, STONE);
+        w.compute_light();
+        let before = face_fields(&mesh(&w, 0, 0, 0), 0);
+        assert!(before.iter().all(|f| f.sky == 240));
+        let mut dirty = Vec::new();
+        for (x, z) in [
+            (2, 2),
+            (3, 2),
+            (4, 2),
+            (2, 3),
+            (3, 3),
+            (4, 3),
+            (2, 4),
+            (3, 4),
+            (4, 4),
+        ] {
+            w.set_block_lit(x, 6, z, STONE, &mut dirty);
+        }
+        assert!(dirty.contains(&SectionPos { x: 0, y: 0, z: 0 }));
+        let after: Vec<_> = face_fields(&mesh(&w, 0, 0, 0), 0)
+            .into_iter()
+            .filter(|f| f.y == 4 * 16)
+            .collect();
+        assert!(after.iter().all(|f| f.sky < 240 && f.sky > 0), "{after:?}");
+    }
+
+    #[test]
+    fn plants_use_the_light_of_their_own_cell() {
+        let mut w = world();
+        w.set_block(2, 2, 2, STONE);
+        w.set_block(2, 3, 2, POPPY);
+        w.compute_light();
+        for f in fields(&mesh(&w, 0, 0, 0)).iter().filter(|f| f.face == 6) {
+            assert_eq!((f.sky, f.ao), (240, 0));
+        }
     }
 }

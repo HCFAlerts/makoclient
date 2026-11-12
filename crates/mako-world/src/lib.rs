@@ -4,6 +4,7 @@ pub mod blocks;
 pub mod entities;
 pub mod inventory;
 pub mod item_data;
+pub mod light;
 pub mod players;
 pub mod scoreboard;
 pub mod sizes;
@@ -11,6 +12,7 @@ pub mod sound_type;
 
 pub use entities::{Entities, Entity, EntityKind, FixedPos, SKIN_PART_CAPE, SKIN_PARTS_ALL};
 pub use inventory::{Effect, Effects, Enchantment, Inventory, ItemStack};
+pub use light::LightData;
 pub use players::{
     PlayerInfo, PlayerList, PlayerListUpdate, ProfileProperty, SkinModel, SkinTextures,
 };
@@ -62,19 +64,45 @@ pub struct SectionPos {
 pub struct Section {
     blocks: Box<[BlockState; SECTION_VOLUME]>,
     non_air: u16,
+    block_light: LightData,
+    sky_light: LightData,
 }
 
 impl Section {
     pub fn empty() -> Self {
+        Self::empty_lit(0)
+    }
+
+    pub fn empty_lit(sky_light: u8) -> Self {
         Self {
             blocks: Box::new([BlockState::AIR; SECTION_VOLUME]),
             non_air: 0,
+            block_light: LightData::Uniform(0),
+            sky_light: LightData::Uniform(sky_light),
         }
     }
 
     pub fn from_states(blocks: Box<[BlockState; SECTION_VOLUME]>) -> Self {
         let non_air = blocks.iter().filter(|b| !b.is_air()).count() as u16;
-        Self { blocks, non_air }
+        Self {
+            blocks,
+            non_air,
+            block_light: LightData::Uniform(0),
+            sky_light: LightData::Uniform(0),
+        }
+    }
+
+    pub fn block_light(&self) -> &LightData {
+        &self.block_light
+    }
+
+    pub fn sky_light(&self) -> &LightData {
+        &self.sky_light
+    }
+
+    pub fn set_light(&mut self, block_light: LightData, sky_light: LightData) {
+        self.block_light = block_light;
+        self.sky_light = sky_light;
     }
 
     pub const fn index(x: usize, y: usize, z: usize) -> usize {
@@ -135,6 +163,7 @@ pub struct World {
     pub inventory: Inventory,
     pub effects: Effects,
     pub scoreboard: Scoreboard,
+    skyless: bool,
 }
 
 impl World {
@@ -186,11 +215,13 @@ impl World {
         if !(0..WORLD_HEIGHT).contains(&y) {
             return None;
         }
+        let sky = self.default_sky_light();
         let column = self.columns.get_mut(&ColumnPos {
             x: x >> 4,
             z: z >> 4,
         })?;
-        let section = column.sections[(y >> 4) as usize].get_or_insert_with(Section::empty);
+        let section =
+            column.sections[(y >> 4) as usize].get_or_insert_with(|| Section::empty_lit(sky));
         section.set(
             (x & 15) as usize,
             (y & 15) as usize,

@@ -3,6 +3,7 @@ use std::sync::mpsc::TryRecvError;
 use anyhow::{Context, Result, anyhow};
 use mako_auth::{Auth, Endpoints, GameSession};
 use mako_physics::{DigStatus, EntityAction, MovePacket, TickOutput};
+use mako_protocol::chunk::has_sky_light;
 use mako_protocol::client::{
     ClientConfig, Connection, ServerEvent, connect_offline_with, connect_online_with,
 };
@@ -18,7 +19,6 @@ use mako_protocol::play::serverbound::{
     PlayerBlockPlacement, PlayerDigging, PlayerLook, PlayerPosition, PlayerPositionAndLook,
     UseAction, UseEntity,
 };
-use mako_render::sections_affected_by;
 use mako_world::inventory::HOTBAR_SIZE;
 use mako_world::{
     BlockState, Column, ColumnPos, Effect, Inventory, SECTIONS_PER_COLUMN, SectionPos, World,
@@ -193,6 +193,7 @@ pub struct Changes {
     pub score: Option<i32>,
     pub difficulty: Option<u8>,
     pub respawned: bool,
+    pub dimension: Option<i32>,
     pub finished_use: bool,
     pub entity_events: Vec<(i32, EntityEvent)>,
     pub sounds: Vec<NetSound>,
@@ -226,7 +227,6 @@ pub struct NetSession {
     entity_id: i32,
     dimension: i32,
     stats: NetStats,
-    scratch: Vec<SectionPos>,
 }
 
 impl NetSession {
@@ -245,7 +245,6 @@ impl NetSession {
             entity_id: 0,
             dimension: 0,
             stats: NetStats::default(),
-            scratch: Vec::new(),
         })
     }
 
@@ -296,6 +295,8 @@ impl NetSession {
                 self.joined = true;
                 self.entity_id = entity_id;
                 self.dimension = i32::from(dimension);
+                world.set_has_sky_light(has_sky_light(self.dimension));
+                changes.dimension = Some(self.dimension);
                 world.inventory = Inventory::default();
                 changes.windows.push(WindowUpdate::Joined);
                 world.effects.clear();
@@ -346,10 +347,7 @@ impl NetSession {
                 self.stats.chunks_unloaded += 1;
             }
             ServerEvent::BlockChanged { x, y, z, state } => {
-                if world.set_block(x, y, z, state).is_some() {
-                    self.scratch.clear();
-                    sections_affected_by(x, y, z, &mut self.scratch);
-                    changes.dirty.extend_from_slice(&self.scratch);
+                if world.set_block_lit(x, y, z, state, &mut changes.dirty) {
                     self.stats.block_changes += 1;
                 }
             }
@@ -367,6 +365,8 @@ impl NetSession {
                     world.scoreboard.clear();
                 }
                 self.dimension = dimension;
+                world.set_has_sky_light(has_sky_light(dimension));
+                changes.dimension = Some(dimension);
                 changes.respawned = true;
                 world.effects.clear();
                 changes.gamemode = Some(gamemode);
@@ -543,11 +543,7 @@ impl NetSession {
                     at: center.map(f64::from),
                 });
                 for (x, y, z) in blocks {
-                    if world.set_block(x, y, z, BlockState::AIR).is_some() {
-                        self.scratch.clear();
-                        sections_affected_by(x, y, z, &mut self.scratch);
-                        changes.dirty.extend_from_slice(&self.scratch);
-                    }
+                    world.set_block_lit(x, y, z, BlockState::AIR, &mut changes.dirty);
                 }
                 changes
                     .player
