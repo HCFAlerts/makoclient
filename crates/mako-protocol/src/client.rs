@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::io::{BufReader, Write};
 use std::net::{Shutdown, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI8, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -241,6 +241,31 @@ struct Shared {
     pose: Mutex<Pose>,
     skipped: AtomicU64,
     closing: AtomicBool,
+    joined: AtomicBool,
+    view_distance: AtomicI8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClientConfig {
+    pub view_distance: i8,
+}
+
+impl Default for ClientConfig {
+    fn default() -> Self {
+        Self {
+            view_distance: VIEW_DISTANCE,
+        }
+    }
+}
+
+fn client_settings(view_distance: i8) -> ClientSettings {
+    ClientSettings {
+        locale: "en_US".into(),
+        view_distance,
+        chat_mode: 0,
+        chat_colors: true,
+        skin_parts: SKIN_PARTS_ALL,
+    }
 }
 
 impl Shared {
@@ -307,6 +332,14 @@ impl Connection {
             .map_err(|_| Error::ConnectionClosed)
     }
 
+    pub fn set_view_distance(&self, chunks: i8) -> Result<()> {
+        self.shared.view_distance.store(chunks, Ordering::SeqCst);
+        if !self.shared.joined.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        self.send(ClientPacket::ClientSettings(client_settings(chunks)))
+    }
+
     pub fn skipped_packets(&self) -> u64 {
         self.shared.skipped.load(Ordering::Relaxed)
     }
@@ -344,7 +377,7 @@ type Reader = CipherReader<BufReader<TcpStream>>;
 type Writer = CipherWriter<TcpStream>;
 
 pub fn connect_offline(host: &str, port: u16, username: &str) -> Result<Connection> {
-    connect(host, port, username, None)
+    connect(host, port, username, None, ClientConfig::default())
 }
 
 pub fn connect_online(
@@ -353,7 +386,26 @@ pub fn connect_online(
     username: &str,
     join: SessionJoin<'_>,
 ) -> Result<Connection> {
-    connect(host, port, username, Some(join))
+    connect(host, port, username, Some(join), ClientConfig::default())
+}
+
+pub fn connect_offline_with(
+    host: &str,
+    port: u16,
+    username: &str,
+    config: ClientConfig,
+) -> Result<Connection> {
+    connect(host, port, username, None, config)
+}
+
+pub fn connect_online_with(
+    host: &str,
+    port: u16,
+    username: &str,
+    join: SessionJoin<'_>,
+    config: ClientConfig,
+) -> Result<Connection> {
+    connect(host, port, username, Some(join), config)
 }
 
 fn encrypt_login(
@@ -388,6 +440,7 @@ fn connect(
     port: u16,
     username: &str,
     join: Option<SessionJoin<'_>>,
+    config: ClientConfig,
 ) -> Result<Connection> {
     let stream = status::connect(host, port, CONNECT_TIMEOUT)?;
     stream.set_nodelay(true)?;
@@ -451,6 +504,8 @@ fn connect(
         pose: Mutex::new(Pose::default()),
         skipped: AtomicU64::new(0),
         closing: AtomicBool::new(false),
+        joined: AtomicBool::new(false),
+        view_distance: AtomicI8::new(config.view_distance),
     });
     let (event_tx, event_rx) = mpsc::channel();
     let (out_tx, out_rx) = mpsc::channel();
@@ -559,13 +614,9 @@ impl ReadLoop {
             ClientboundPacket::JoinGame(p) => {
                 self.dimension = i32::from(p.dimension);
                 self.queue(&brand_message()?)?;
-                self.queue(&ClientSettings {
-                    locale: "en_US".into(),
-                    view_distance: VIEW_DISTANCE,
-                    chat_mode: 0,
-                    chat_colors: true,
-                    skin_parts: SKIN_PARTS_ALL,
-                })?;
+                self.shared.joined.store(true, Ordering::SeqCst);
+                let view_distance = self.shared.view_distance.load(Ordering::SeqCst);
+                self.queue(&client_settings(view_distance))?;
                 self.emit(ServerEvent::Joined {
                     entity_id: p.entity_id,
                     gamemode: p.gamemode,
@@ -998,6 +1049,41 @@ mod tests {
 
     fn expect_event(conn: &Connection) -> ServerEvent {
         conn.recv_timeout(WAIT).unwrap()
+    }
+
+    #[test]
+    fn view_distance_is_sent_on_join_and_after_a_change() {
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login_with_compression();
+            s.send(&cb::JoinGame {
+                entity_id: 1,
+                gamemode: 0,
+                dimension: 0,
+                difficulty: 1,
+                max_players: 20,
+                level_type: "default".into(),
+                reduced_debug_info: false,
+            });
+            let _brand = s.read();
+            let first = ClientSettings::decode(&s.read()).unwrap();
+            let second = ClientSettings::decode(&s.read()).unwrap();
+            s.finish();
+            (first, second)
+        });
+        let conn = connect_offline_with(
+            "127.0.0.1",
+            port,
+            "Tester",
+            ClientConfig { view_distance: 5 },
+        )
+        .unwrap();
+        assert!(matches!(expect_event(&conn), ServerEvent::Joined { .. }));
+        conn.set_view_distance(14).unwrap();
+        let (first, second) = server.join().unwrap();
+        assert_eq!(first, client_settings(5));
+        assert_eq!(second, client_settings(14));
     }
 
     #[test]
