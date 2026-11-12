@@ -23,8 +23,18 @@ import tempfile
 import threading
 import time
 import urllib.parse
+import platform as py_platform
 
 ROOT = Path(__file__).resolve().parent.parent
+
+def linux_platform():
+    machine = py_platform.machine()
+    if machine in ('aarch64', 'arm64'):
+        return 'linux-aarch64'
+    if machine == 'x86_64':
+        return 'linux-x86_64'
+    raise SystemExit(f'Unsupported Linux architecture: {machine}')
+
 
 VERSION_A, VERSION_B = '0.1.0', '0.1.1'
 ISOLATED = 'MAKO_UPDATE_TEST_ISOLATED'
@@ -83,7 +93,7 @@ def build(version, env, tmp):
     run([str(ROOT / 'tools' / 'package-launcher-linux.sh'), '--config-extra', str(extra), '--skip-manifest'],
         env=env, cwd=ROOT)
     out = ROOT / '.local' / 'release' / version
-    name = f'MakoClient-{version}-linux-x86_64.AppImage'
+    name = f'MakoClient-{version}-{linux_platform()}.AppImage'
     return out / name, out / name, out / f'{name}.sig'
 
 
@@ -91,7 +101,7 @@ def write_manifest(directory, version, url, signature):
     platform = {'signature': signature, 'url': url}
     (directory / 'latest.json').write_text(json.dumps({
         'version': version, 'notes': 'test', 'pub_date': '2026-11-10T00:00:00Z',
-        'platforms': {'linux-x86_64': platform, 'linux-x86_64-appimage': platform},
+        'platforms': {linux_platform(): platform, f'{linux_platform()}-appimage': platform},
     }))
 
 

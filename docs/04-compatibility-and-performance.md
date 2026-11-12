@@ -96,7 +96,7 @@ Method based on Horizon (`tools/perf_bench.py`).
   - RAM,
   - **input lag** (click to photon): NVIDIA Reflex or a high-speed camera.
 - Compare with: vanilla, vanilla + Sodium (1.21.11 and 26.x), Lunar, Dawn and Horizon. Beating plain vanilla alone proves nothing.
-- Machines: founder's PC (Windows), laptop (Linux), a weak PC with integrated graphics. Later the friend's Mac.
+- Machines: founder's PC (Windows), laptop (Linux), a weak PC with integrated graphics, and a Raspberry Pi 4/5 for the ARM64 claim. Later the friend's Mac, and a Windows ARM machine when we have one.
 - Linux: both X11 and Wayland.
 - The benchmark runs in CI. If the client gets slower, CI fails.
 - We publish the results. Anyone must be able to reproduce them.
