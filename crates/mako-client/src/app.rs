@@ -263,6 +263,7 @@ impl App {
             (size.width, size.height),
             &atlas,
             self.options.vsync,
+            refresh_millihertz(&window),
         ))?;
         let info = renderer.adapter_info();
         log::info!(
@@ -1059,6 +1060,13 @@ impl ApplicationHandler for App {
             gfx.window.request_redraw();
         }
     }
+}
+
+fn refresh_millihertz(window: &Window) -> Option<u32> {
+    window
+        .current_monitor()
+        .or_else(|| window.available_monitors().next())
+        .and_then(|monitor| monitor.refresh_rate_millihertz())
 }
 
 fn attack_targets(entities: &Entities) -> impl Iterator<Item = AttackTarget> + '_ {

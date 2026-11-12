@@ -1,8 +1,11 @@
+use std::time::Instant;
+
 use mako_assets::{BlockAtlas, Image};
 
 use crate::boxes::{BoxRenderer, Boxes};
 use crate::camera::Camera;
 use crate::entities::{EntityMesh, EntityRenderer};
+use crate::pacing::{InFlight, MAX_FRAMES_IN_FLIGHT, PresentPacer};
 use crate::ui::{Ui, UiRenderer};
 use crate::world_renderer::WorldRenderer;
 
@@ -29,6 +32,12 @@ pub enum RenderError {
     Readback,
 }
 
+struct Pacing {
+    pacer: PresentPacer,
+    in_flight: InFlight<wgpu::SubmissionIndex>,
+    unpresented: wgpu::TextureView,
+}
+
 pub struct Renderer {
     surface: Option<wgpu::Surface<'static>>,
     device: wgpu::Device,
@@ -44,6 +53,24 @@ pub struct Renderer {
     depth_view: wgpu::TextureView,
     suspended: bool,
     adapter_info: wgpu::AdapterInfo,
+    pacing: Option<Pacing>,
+}
+
+fn choose_present_mode(available: &[wgpu::PresentMode], vsync: bool) -> wgpu::PresentMode {
+    let wanted: &[wgpu::PresentMode] = if vsync {
+        &[wgpu::PresentMode::FifoRelaxed, wgpu::PresentMode::Fifo]
+    } else {
+        &[
+            wgpu::PresentMode::Immediate,
+            wgpu::PresentMode::Mailbox,
+            wgpu::PresentMode::Fifo,
+        ]
+    };
+    wanted
+        .iter()
+        .copied()
+        .find(|mode| available.contains(mode))
+        .unwrap_or(wgpu::PresentMode::Fifo)
 }
 
 fn check_atlas(atlas: &BlockAtlas) -> Result<(), RenderError> {
@@ -70,6 +97,7 @@ impl Renderer {
         size: (u32, u32),
         atlas: &BlockAtlas,
         vsync: bool,
+        refresh_millihertz: Option<u32>,
     ) -> Result<Self, RenderError> {
         check_atlas(atlas)?;
         let adapter = instance
@@ -89,18 +117,31 @@ impl Renderer {
         if let Some(format) = capabilities.formats.iter().find(|f| !f.is_srgb()) {
             config.format = *format;
         }
-        config.present_mode = if vsync {
-            wgpu::PresentMode::AutoVsync
-        } else {
-            wgpu::PresentMode::AutoNoVsync
-        };
+        config.present_mode = choose_present_mode(&capabilities.present_modes, vsync);
+        log::info!(
+            "present mode {:?} (the surface offers {:?})",
+            config.present_mode,
+            capabilities.present_modes
+        );
         surface.configure(&device, &config);
+        let pacing = (!vsync && config.present_mode == wgpu::PresentMode::Mailbox).then(|| {
+            let pacer = PresentPacer::new(refresh_millihertz);
+            log::info!(
+                "no tearing mode: presenting at most every {:?}, the frames in between are drawn but not shown",
+                pacer.interval()
+            );
+            Pacing {
+                pacer,
+                in_flight: InFlight::new(MAX_FRAMES_IN_FLIGHT),
+                unpresented: create_unpresented_view(&device, &config),
+            }
+        });
         let gpu = Gpu {
             device,
             queue,
             adapter_info,
         };
-        Ok(Self::build(Some(surface), gpu, config, atlas, size))
+        Ok(Self::build(Some(surface), gpu, config, atlas, size, pacing))
     }
 
     pub async fn offscreen(
@@ -134,7 +175,7 @@ impl Renderer {
             queue,
             adapter_info,
         };
-        Ok(Self::build(None, gpu, config, atlas, size))
+        Ok(Self::build(None, gpu, config, atlas, size, None))
     }
 
     fn build(
@@ -143,6 +184,7 @@ impl Renderer {
         config: wgpu::SurfaceConfiguration,
         atlas: &BlockAtlas,
         size: (u32, u32),
+        pacing: Option<Pacing>,
     ) -> Self {
         let Gpu {
             device,
@@ -170,6 +212,7 @@ impl Renderer {
             depth_view,
             suspended: size.0 == 0 || size.1 == 0,
             adapter_info,
+            pacing,
         }
     }
 
@@ -233,6 +276,9 @@ impl Renderer {
             surface.configure(&self.device, &self.config);
         }
         self.depth_view = create_depth_view(&self.device, self.config.width, self.config.height);
+        if let Some(pacing) = &mut self.pacing {
+            pacing.unpresented = create_unpresented_view(&self.device, &self.config);
+        }
     }
 
     fn draw_frame(&mut self, camera: &Camera, view: &wgpu::TextureView) -> wgpu::CommandEncoder {
@@ -300,19 +346,45 @@ impl Renderer {
         let Some(surface) = &self.surface else {
             return false;
         };
-        let (frame, suboptimal) = match surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame) => (frame, false),
-            wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (frame, true),
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.reconfigure();
-                return false;
+        let now = Instant::now();
+        let skip_present = self
+            .pacing
+            .as_ref()
+            .is_some_and(|pacing| !pacing.pacer.due(now));
+        let (frame, suboptimal) = if skip_present {
+            (None, false)
+        } else {
+            match surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(frame) => (Some(frame), false),
+                wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (Some(frame), true),
+                wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                    self.reconfigure();
+                    return false;
+                }
+                _ => return false,
             }
-            _ => return false,
         };
-        let view = frame.texture.create_view(&Default::default());
+        let view = match (&frame, &self.pacing) {
+            (Some(frame), _) => frame.texture.create_view(&Default::default()),
+            (None, Some(pacing)) => pacing.unpresented.clone(),
+            (None, None) => return false,
+        };
         let encoder = self.draw_frame(camera, &view);
-        self.queue.submit(Some(encoder.finish()));
-        self.queue.present(frame);
+        let submission = self.queue.submit(Some(encoder.finish()));
+        if let Some(frame) = frame {
+            self.queue.present(frame);
+            if let Some(pacing) = &mut self.pacing {
+                pacing.pacer.presented(now);
+            }
+        }
+        if let Some(pacing) = &mut self.pacing
+            && let Some(oldest) = pacing.in_flight.push(submission)
+        {
+            let _ = self.device.poll(wgpu::PollType::Wait {
+                submission_index: Some(oldest),
+                timeout: None,
+            });
+        }
         if suboptimal {
             self.reconfigure();
         }
@@ -396,6 +468,28 @@ impl Renderer {
     }
 }
 
+fn create_unpresented_view(
+    device: &wgpu::Device,
+    config: &wgpu::SurfaceConfiguration,
+) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("unpresented frames"),
+            size: wgpu::Extent3d {
+                width: config.width,
+                height: config.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: config.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
+}
+
 fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
     device
         .create_texture(&wgpu::TextureDescriptor {
@@ -413,4 +507,35 @@ fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Te
             view_formats: &[],
         })
         .create_view(&Default::default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wgpu::PresentMode::{Fifo, FifoRelaxed, Immediate, Mailbox};
+
+    #[test]
+    fn no_vsync_prefers_immediate_then_mailbox_then_fifo() {
+        assert_eq!(
+            choose_present_mode(&[Immediate, Mailbox, Fifo, FifoRelaxed], false),
+            Immediate
+        );
+        assert_eq!(choose_present_mode(&[Mailbox, Fifo], false), Mailbox);
+        assert_eq!(choose_present_mode(&[Fifo], false), Fifo);
+    }
+
+    #[test]
+    fn vsync_prefers_fifo_relaxed_then_fifo() {
+        assert_eq!(
+            choose_present_mode(&[Immediate, Mailbox, Fifo, FifoRelaxed], true),
+            FifoRelaxed
+        );
+        assert_eq!(choose_present_mode(&[Mailbox, Fifo], true), Fifo);
+    }
+
+    #[test]
+    fn an_empty_list_falls_back_to_fifo() {
+        assert_eq!(choose_present_mode(&[], false), Fifo);
+        assert_eq!(choose_present_mode(&[], true), Fifo);
+    }
 }
