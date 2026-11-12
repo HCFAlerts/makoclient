@@ -353,6 +353,15 @@ impl NetSession {
                     self.stats.block_changes += 1;
                 }
             }
+            ServerEvent::BlockBreakStage {
+                id,
+                position,
+                stage,
+            } => {
+                if !(self.joined && id == self.entity_id) {
+                    world.breaks.set(id, position, stage);
+                }
+            }
             ServerEvent::Chat(json) => {
                 log::info!("chat: {json}");
                 changes.chat.push(json);
@@ -371,6 +380,7 @@ impl NetSession {
                 world.effects.clear();
                 changes.gamemode = Some(gamemode);
                 world.entities.clear();
+                world.breaks.clear();
                 let loaded: Vec<ColumnPos> = world.columns().map(|(pos, _)| *pos).collect();
                 for pos in loaded {
                     world.remove_column(pos);

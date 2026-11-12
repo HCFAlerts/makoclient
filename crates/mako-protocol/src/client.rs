@@ -72,6 +72,11 @@ pub enum ServerEvent {
         z: i32,
         state: BlockState,
     },
+    BlockBreakStage {
+        id: i32,
+        position: [i32; 3],
+        stage: i8,
+    },
     Chat(String),
     Health {
         health: f32,
@@ -767,6 +772,11 @@ impl ReadLoop {
                 y: p.position.y,
                 z: p.position.z,
                 state: p.state,
+            })?,
+            ClientboundPacket::BlockBreakAnimation(p) => self.emit(ServerEvent::BlockBreakStage {
+                id: p.entity_id,
+                position: [p.position.x, p.position.y, p.position.z],
+                stage: p.stage,
             })?,
             ClientboundPacket::ChangeGameState(p) => self.emit(ServerEvent::GameState {
                 reason: p.reason,
@@ -2041,6 +2051,11 @@ mod tests {
                 data: 4,
                 relative_volume_disabled: false,
             });
+            s.send(&crate::play::clientbound::BlockBreakAnimation {
+                entity_id: 9,
+                position: crate::codec::Position { x: 3, y: 64, z: -4 },
+                stage: 6,
+            });
             s.finish();
         });
         let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
@@ -2061,6 +2076,15 @@ mod tests {
             panic!("expected WorldEffect");
         };
         assert_eq!((id, position, data), (2001, [1, 70, -2], 4));
+        let ServerEvent::BlockBreakStage {
+            id,
+            position,
+            stage,
+        } = expect_event(&conn)
+        else {
+            panic!("expected BlockBreakStage");
+        };
+        assert_eq!((id, position, stage), (9, [3, 64, -4], 6));
         server.join().unwrap();
     }
 }

@@ -27,6 +27,7 @@ pub enum ClientboundPacket {
     ChunkData(clientbound::ChunkData),
     MultiBlockChange(clientbound::MultiBlockChange),
     BlockChange(clientbound::BlockChange),
+    BlockBreakAnimation(clientbound::BlockBreakAnimation),
     MapChunkBulk(clientbound::MapChunkBulk),
     ChangeGameState(clientbound::ChangeGameState),
     PluginMessage(clientbound::PluginMessage),
@@ -92,6 +93,9 @@ impl ClientboundPacket {
                 Self::MultiBlockChange(c::MultiBlockChange::decode(payload)?)
             }
             c::BlockChange::ID => Self::BlockChange(c::BlockChange::decode(payload)?),
+            c::BlockBreakAnimation::ID => {
+                Self::BlockBreakAnimation(c::BlockBreakAnimation::decode(payload)?)
+            }
             c::MapChunkBulk::ID => Self::MapChunkBulk(c::MapChunkBulk::decode(payload)?),
             c::ChangeGameState::ID => Self::ChangeGameState(c::ChangeGameState::decode(payload)?),
             c::PluginMessage::ID => Self::PluginMessage(c::PluginMessage::decode(payload)?),
@@ -332,6 +336,16 @@ mod tests {
             position: Position { x: 5, y: 70, z: -5 },
             state: BlockState::new(35, 14),
         });
+        round_trip(c::BlockBreakAnimation {
+            entity_id: 70_000,
+            position: Position { x: -5, y: 70, z: 5 },
+            stage: 9,
+        });
+        round_trip(c::BlockBreakAnimation {
+            entity_id: 1,
+            position: Position { x: 0, y: 0, z: 0 },
+            stage: -1,
+        });
         round_trip(c::MultiBlockChange {
             chunk_x: -2,
             chunk_z: 3,
@@ -513,6 +527,26 @@ mod tests {
             .unwrap(),
             vec![0x23, 0, 0, 0, 0, 0, 0, 0, 0, 16]
         );
+        assert_eq!(
+            c::BlockBreakAnimation {
+                entity_id: 300,
+                position: Position { x: 0, y: 0, z: 0 },
+                stage: 4,
+            }
+            .encode()
+            .unwrap(),
+            vec![0x25, 0xAC, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 4]
+        );
+        assert_eq!(
+            c::BlockBreakAnimation::decode(&[0x25, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF])
+                .unwrap()
+                .stage,
+            -1
+        );
+        assert!(matches!(
+            c::BlockBreakAnimation::decode(&[0x25, 5, 0, 0, 0]),
+            Err(Error::UnexpectedEof)
+        ));
         assert_eq!(
             s::HeldItemChange { slot: 2 }.encode().unwrap(),
             vec![0x09, 0, 2]
