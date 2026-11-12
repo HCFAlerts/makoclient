@@ -3,11 +3,9 @@
 
 Builds AppImage A (0.1.0) and B (0.1.1) with tools/package-launcher-linux.sh, runs A and
 checks that bad updates are rejected and a good one replaces A with B.
-Needs cargo-tauri, xdotool and gamescope. The script re-runs itself inside `gamescope --backend headless` and a private D-Bus session
-(the single-instance check would otherwise hand over to a launcher the founder has open)
-and sends keys only to that isolated display, never to the desktop session.
-The test window is focused and "Restart to update" is reached with the keyboard, because the
-WebDriver route does not work with the AppImage. Nothing leaves 127.0.0.1.
+Needs cargo-tauri and gamescope. The script re-runs itself inside `gamescope --backend headless`
+and a private D-Bus session so the fixture uses its own launcher instance.
+The valid update must install automatically. Requests stay on 127.0.0.1.
 """
 import argparse
 import hashlib
@@ -118,30 +116,6 @@ def processes_of(appimage):
     return found
 
 
-def window_of(pids):
-    for pid in pids:
-        found = subprocess.run(['xdotool', 'search', '--pid', str(pid)], capture_output=True, text=True).stdout.split()
-        if found:
-            return found[-1]
-    return None
-
-
-def press_restart(appimage):
-    """Runs only on the isolated gamescope display. Focus our own window and press Tab five times then Return: the update pill in the top bar.
-    Brand, Play, Mods, Settings, pill. Without a ready update the fifth stop is the player chip."""
-    window = None
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline and window is None:
-        window = window_of(processes_of(appimage))
-        time.sleep(0.5)
-    assert window, 'No launcher window found'
-    subprocess.run(['xdotool', 'windowfocus', '--sync', window], check=True)
-    time.sleep(1)
-    focused = subprocess.run(['xdotool', 'getwindowfocus'], capture_output=True, text=True).stdout.strip()
-    assert focused == window, 'Could not focus the test window; refusing to send keys'
-    subprocess.run(['xdotool', 'key', '--delay', '150', 'Tab', 'Tab', 'Tab', 'Tab', 'Tab', 'Return'], check=True)
-
-
 def stop(appimage):
     for pid in processes_of(appimage):
         try:
@@ -174,11 +148,9 @@ def scenario(name, appimage, served, env, original, downloads):
         assert any('current_version=' + VERSION_A in path for path, _ in served.requests)
         if downloads:
             wait_for(lambda: seen(served, 'b.AppImage'), 30, f'{name}: payload download')
-        time.sleep(6)
+        time.sleep(8)
         assert (not downloads) or seen(served, 'b.AppImage')
         assert downloads or not seen(served, 'b.AppImage'), f'{name}: payload was fetched'
-        press_restart(appimage)
-        time.sleep(8)
         assert processes_of(appimage), f'{name}: launcher is gone'
         assert sha256(appimage) == original, f'{name}: installed file changed'
         assert not seen(served, 'current_version=' + VERSION_B), f'{name}: version B started'
@@ -190,8 +162,8 @@ def scenario(name, appimage, served, env, original, downloads):
 
 def main():
     argparse.ArgumentParser(description=__doc__).parse_args()
-    if not shutil.which('xdotool') or not shutil.which('gamescope'):
-        raise SystemExit('Needs xdotool and gamescope.')
+    if not shutil.which('gamescope'):
+        raise SystemExit('Needs gamescope.')
     if os.environ.get(ISOLATED) != '1':
         env = {**os.environ, ISOLATED: '1', OUTER_DISPLAY: os.environ.get('DISPLAY', ''),
                OUTER_BUS: os.environ.get('DBUS_SESSION_BUS_ADDRESS', '')}
@@ -199,7 +171,7 @@ def main():
                                  'dbus-run-session', '--', sys.executable, str(Path(__file__).resolve())], env)
     bus = os.environ.get('DBUS_SESSION_BUS_ADDRESS')
     if bus == os.environ.get(OUTER_BUS) or not os.environ.get('DISPLAY') or os.environ['DISPLAY'] == os.environ.get(OUTER_DISPLAY):
-        raise SystemExit('Refusing to run: no isolated display and session bus. Keys are never sent to the desktop session.')
+        raise SystemExit('Refusing to run without an isolated display and session bus.')
     tmp = Path(tempfile.mkdtemp(prefix='mako-update-test-'))
     served = None
     appimage = None
@@ -255,12 +227,9 @@ def main():
         served.requests.clear()
         process = subprocess.Popen([str(appimage)], env=run_env, stdout=open(appimage.parent / 'app.log', 'ab'), stderr=subprocess.STDOUT)
         wait_for(lambda: seen(served, 'b.AppImage'), 40, 'valid update download')
-        time.sleep(6)
-        assert sha256(appimage) == original, 'Download must not touch the installed file'
-        press_restart(appimage)
         wait_for(lambda: seen(served, 'current_version=' + VERSION_B), 60, 'version B contacting the server')
         wait_for(lambda: sha256(appimage) == sha256(b_image), 10, 'AppImage replaced by B')
-        print('valid update: downloaded, verified, installed on restart; B started')
+        print('valid update: downloaded, verified and installed automatically; B started')
         stop(appimage)
         process.wait(timeout=10)
 

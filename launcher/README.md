@@ -27,7 +27,7 @@ For a browser-only visual preview: `node tools/serve.mjs launcher 4322`. Launch 
 
 - Play: pick a game version and open the game main menu. Only Minecraft 1.8.9 is available; Minecraft 1.21.11 is listed as "Coming soon" and cannot be picked. Servers are joined from the game's own server list.
 - Mods: an empty page that says "Mods are coming soon via peakstone.app". Nothing can be turned on yet.
-- Settings: persist a local player name and vertical sync. The checker-texture switch exists only in the Dev build; normal builds ignore a saved `checker` value and never pass `--checker`.
+- Settings: toggles and update channels save on change. The Dev player name saves on Enter or when the field loses focus. Vertical sync applies the next time the game launches. The checker-texture switch exists only in the Dev build; normal builds ignore a saved `checker` value and never pass `--checker`.
 - Session: prevent duplicate client launches, detect exit status, stop a running client and launch again.
 - Client log: inspect or refresh the latest 16 KB of client output inside the launcher.
 - Closing the launcher leaves the client running. Stopping a client from the launcher terminates that process.
@@ -40,7 +40,7 @@ Artwork and icons are our own. Tektur (brand font) and Poppins (body) are self-h
 
 ## Updates
 
-Signed self-updates (Windows NSIS install, Linux AppImage) are built in but off unless `MAKO_UPDATE_ENDPOINT` and `MAKO_UPDATE_PUBKEY` are set at build time. Other installs only show that a newer version exists. Release steps, keys, rollback and the local end-to-end test (`python tools/test-launcher-updates.py`) are in [docs/launcher.md](../docs/launcher.md#updates-2026-11-10).
+Signed self-updates (Windows NSIS install, Linux AppImage) are built in but off unless `MAKO_UPDATE_ENDPOINT` and `MAKO_UPDATE_PUBKEY` are set at build time. With Automatic updates on, the launcher downloads signed updates and restarts to install them when the game is closed. With it off, use Check for updates and Restart to update. Other installs show when a newer version exists. Release steps, keys, rollback and the local end-to-end test (`python tools/test-launcher-updates.py`) are in [docs/launcher.md](../docs/launcher.md#updates-2026-11-10).
 
 ## Native UI verification
 

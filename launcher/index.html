@@ -190,7 +190,7 @@
             <div class="launch-status" id="launch-status" hidden>
               <span id="session-status" aria-live="polite"></span>
               <button id="stop" class="status-action" type="button" hidden>
-                <span data-icon="stop"></span>Stop game
+                <span data-icon="stop"></span><span id="stop-label">Stop game</span>
               </button>
               <button id="view-log" class="status-action" type="button" hidden>
                 <span data-icon="log"></span>Client log
@@ -241,7 +241,7 @@
               ></div>
               <div class="news-body">
                 <h3>Automatic updates</h3>
-                <p>New versions install on start, Stable or Experimental.</p>
+                <p>New versions install when the game is closed.</p>
               </div>
             </article>
           </div>
@@ -277,17 +277,7 @@
       >
         <div class="page-head">
           <h1 id="settings-heading">Settings</h1>
-          <div class="settings-actions">
-            <p id="settings-feedback" role="status"></p>
-            <button
-              class="btn accent"
-              id="save-settings"
-              type="submit"
-              form="settings-form"
-            >
-              <span data-icon="check"></span>Save changes
-            </button>
-          </div>
+          <p id="settings-feedback" role="status"></p>
         </div>
         <form id="settings-form" class="settings-grid">
           <div class="setting-card" id="player-name-setting" hidden>
@@ -332,7 +322,7 @@
           <label class="setting-card" for="auto-update" data-updates hidden>
             <div class="setting-head">
               <span>Automatic updates</span>
-              <small>Download and install new versions on start</small>
+              <small>Install new versions when the game is closed</small>
             </div>
             <div class="setting-control">
               <input type="checkbox" id="auto-update" /><span

@@ -27,6 +27,7 @@ struct Launcher {
     log_path: PathBuf,
     warning: Option<String>,
     process: ClientProcess,
+    launch_in_progress: bool,
     updates: Arc<Updates>,
     accounts: Arc<Accounts>,
 }
@@ -106,15 +107,19 @@ fn save_preferences(
 #[tauri::command]
 async fn launch_client(state: State<'_, Mutex<Launcher>>) -> CommandResult {
     let accounts = with_launcher(state.clone(), |launcher| {
-        if launcher.process.status()?.running {
-            anyhow::bail!("The client is already running.");
+        if launcher.launch_in_progress || launcher.process.status()?.running {
+            anyhow::bail!("The client is already starting or running.");
         }
+        launcher.launch_in_progress = true;
         Ok(launcher.accounts.clone())
     })?;
     let session = tauri::async_runtime::spawn_blocking(move || accounts.launch_session())
         .await
-        .map_err(|_| "Could not check the sign-in.".to_string())??;
+        .map_err(|_| "Could not check the sign-in.".to_string())
+        .and_then(|session| session);
     with_launcher(state, |launcher| {
+        launcher.launch_in_progress = false;
+        let session = session.map_err(anyhow::Error::msg)?;
         let args = process::arguments(&launcher.preferences, session.as_ref())?;
         launcher.process.launch(
             &launcher.client_path,
@@ -172,23 +177,29 @@ fn read_client_log(state: State<'_, Mutex<Launcher>>) -> std::result::Result<Str
     })
 }
 
+fn start_update_check(app: &tauri::AppHandle, launcher: &Launcher) -> bool {
+    let updates = launcher.updates.clone();
+    if !updates.begin_check() {
+        return false;
+    }
+    let channel = launcher.preferences.update_channel;
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        update::run_check(&app, &updates, channel).await;
+    });
+    true
+}
+
 #[tauri::command]
 fn check_for_updates(app: tauri::AppHandle, state: State<'_, Mutex<Launcher>>) -> CommandResult {
-    let mut launcher = state
-        .lock()
-        .map_err(|_| "Launcher state is unavailable.".to_string())?;
-    let updates = launcher.updates.clone();
-    let channel = launcher.preferences.update_channel;
-    if updates.begin_check() {
-        tauri::async_runtime::spawn(async move {
-            update::run_check_started(&app, &updates, channel).await;
-        });
-    }
-    launcher.snapshot().map_err(|error| format!("{error:#}"))
+    with_launcher(state, |launcher| {
+        start_update_check(&app, launcher);
+        launcher.snapshot()
+    })
 }
 
 fn install_staged(app: &tauri::AppHandle, launcher: &mut Launcher) -> Result<()> {
-    let running = launcher.process.status()?.running;
+    let running = launcher.launch_in_progress || launcher.process.status()?.running;
     launcher
         .updates
         .install(running)
@@ -231,52 +242,41 @@ fn update_settings(app: &tauri::App) -> Option<update::Settings> {
 
 fn spawn_update_scheduler(app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
-        let started = Instant::now();
         let mut last_check: Option<Instant> = None;
-        let mut last_failed = false;
         let mut last_updates = Weak::new();
-        let mut startup = true;
+        let mut ready_since = None;
         loop {
-            let Some((auto, channel, updates)) =
-                app.state::<Mutex<Launcher>>().lock().ok().map(|launcher| {
-                    (
-                        launcher.preferences.auto_update,
-                        launcher.preferences.update_channel,
-                        launcher.updates.clone(),
-                    )
-                })
-            else {
-                break;
-            };
-            let active_updates = Arc::downgrade(&updates);
-            if !Weak::ptr_eq(&last_updates, &active_updates) {
-                last_check = None;
-                last_failed = false;
-                last_updates = active_updates;
-            }
-            if update::auto_check_due(auto, last_check.map(|at| at.elapsed()), last_failed) {
-                last_check = Some(Instant::now());
-                update::run_check(&app, &updates, channel).await;
+            {
                 let state = app.state::<Mutex<Launcher>>();
                 let Ok(mut launcher) = state.lock() else {
                     break;
                 };
-                if !Arc::ptr_eq(&updates, &launcher.updates) {
-                    continue;
+                let active_updates = Arc::downgrade(&launcher.updates);
+                if !Weak::ptr_eq(&last_updates, &active_updates) {
+                    last_check = None;
+                    ready_since = None;
+                    last_updates = active_updates;
                 }
-                last_failed = updates.failed();
-                if startup && started.elapsed() > update::STARTUP_INSTALL_WINDOW {
-                    startup = false;
-                }
-                if startup
-                    && launcher.preferences.auto_update
-                    && updates.is_ready()
+                let auto = launcher.preferences.auto_update;
+                let ready = launcher.updates.is_ready();
+                let game_busy = launcher.launch_in_progress
+                    || (auto && ready && launcher.process.status().map_or(true, |s| s.running));
+                let now = Instant::now();
+                if update::auto_install_due(auto, ready, game_busy, now, &mut ready_since)
                     && let Err(error) = install_staged(&app, &mut launcher)
                 {
-                    eprintln!("Automatic update postponed: {error:#}");
+                    last_check = Some(now);
+                    eprintln!("Automatic update failed: {error:#}");
                 }
-                if !last_failed {
-                    startup = false;
+                if !auto {
+                    last_check = None;
+                } else if update::auto_check_due(
+                    auto,
+                    last_check.map(|at| now.duration_since(at)),
+                    launcher.updates.failed(),
+                ) && start_update_check(&app, &launcher)
+                {
+                    last_check = Some(now);
                 }
             }
             tokio::time::sleep(update::SCHEDULER_TICK).await;
@@ -348,6 +348,7 @@ fn main() -> Result<()> {
                 log_path: log_directory.join("client.log"),
                 warning,
                 process: ClientProcess::default(),
+                launch_in_progress: false,
                 updates,
                 accounts: accounts.clone(),
             }));

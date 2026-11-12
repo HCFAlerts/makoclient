@@ -6,7 +6,10 @@ const preview = !invoke;
 const previewOptions = new URLSearchParams(location.search);
 const appWindow = window.__TAURI__?.window?.getCurrentWindow?.();
 let state;
-let pending = false;
+let pending = null;
+let settingsWrites = Promise.resolve();
+let savingSettings = 0;
+let settingsError = null;
 let toastTimer;
 let logAvailable = false;
 let stateVersion = 0;
@@ -128,13 +131,12 @@ function page(name) {
     else button.removeAttribute("aria-current");
   });
   document.body.dataset.page = name;
-  if (name === "settings") fillSettings();
   $("main").scrollTo(0, 0);
 }
 
-function fillSettings() {
+function fillSettings(includeName = true) {
   if (!state) return;
-  $("#player-name").value = state.preferences.player_name;
+  if (includeName) $("#player-name").value = state.preferences.player_name;
   $("#vsync").checked = state.preferences.vsync;
   $("#checker").checked = state.preferences.checker;
   $("#auto-update").checked = state.preferences.auto_update;
@@ -142,8 +144,16 @@ function fillSettings() {
   for (const radio of document.querySelectorAll("input[name=update-channel]"))
     radio.checked = radio.value === channel;
   syncStateLabels();
-  $("#settings-feedback").textContent = "";
-  $("#settings-feedback").classList.remove("error");
+}
+
+function settingsFeedback(message, tone = "") {
+  const feedback = $("#settings-feedback");
+  feedback.textContent = message;
+  feedback.dataset.tone = tone;
+}
+
+function actionBusy() {
+  return pending !== null || savingSettings > 0;
 }
 
 function sessionMessage(session) {
@@ -159,19 +169,23 @@ function sessionMessage(session) {
 function updateSession() {
   if (!state) return;
   const session = state.session;
-  $("#launch").disabled = pending || !state.client_available || session.running;
+  const launching = pending === "launch";
+  const stopping = pending === "stop";
+  const busy = actionBusy();
+  $("#launch").disabled = busy || !state.client_available || session.running;
   $("#launch-label").textContent = session.running
     ? "Running"
-    : pending
+    : launching
       ? "Starting…"
       : "Launch";
   $("#launch").dataset.state = session.running
     ? "running"
-    : pending
+    : launching
       ? "starting"
       : "idle";
   $("#stop").hidden = !session.running;
-  $("#stop").disabled = pending;
+  $("#stop").disabled = busy;
+  $("#stop-label").textContent = stopping ? "Stopping…" : "Stop game";
   if (session.running || session.failed || session.exit_code !== null)
     logAvailable = true;
   $("#view-log").hidden = !logAvailable;
@@ -181,7 +195,11 @@ function updateSession() {
   renderUpdate();
   $("#session-status").textContent = message;
   $("#session-status").hidden = !message;
-  $("#game-version").disabled = pending;
+  $("#game-version").disabled = busy;
+  for (const input of $("#settings-form").querySelectorAll("input")) {
+    const devOnly = input.id === "player-name" || input.id === "checker";
+    input.disabled = pending !== null || (devOnly && !state.account?.dev_build);
+  }
 }
 
 function percent(update) {
@@ -203,6 +221,10 @@ function updateText(update) {
       return `Downloading version ${update.version}${done === null ? "…" : ` (${done}%)`}`;
     }
     case "ready":
+      if (state.preferences.auto_update)
+        return state.session.running || pending === "launch"
+          ? `Version ${update.version} will install when the game closes.`
+          : `Version ${update.version} is ready. Restarting shortly…`;
       return `Version ${update.version} is ready. Restart to update.`;
     case "failed":
       return update.message;
@@ -230,17 +252,28 @@ function renderUpdate() {
   }
   $("#update-version").textContent = version;
   const status = $("#update-status");
-  status.textContent = updateText(update);
+  status.textContent =
+    pending === "install"
+      ? "Restarting to update…"
+      : pending === "check"
+        ? "Checking for updates…"
+        : updateText(update);
   status.classList.toggle("error", update.phase === "failed");
   const busy = update.phase === "checking" || update.phase === "downloading";
-  $("#check-updates").disabled = pending || busy || update.phase === "ready";
+  $("#check-updates").disabled =
+    actionBusy() || busy || update.phase === "ready";
   const ready = update.phase === "ready";
   const running = state.session.running;
-  $("#restart-update").hidden = !ready;
-  $("#restart-update").disabled = pending || running;
+  const auto = state.preferences.auto_update;
+  $("#restart-update").hidden = !ready || auto;
+  $("#restart-update").disabled = actionBusy() || running;
   $("#restart-update").title = running ? "Close the game first." : "";
   let text = "";
-  if (ready) text = "Restart to update";
+  if (pending === "install") text = "Restarting…";
+  else if (ready && auto)
+    text = running || pending === "launch" ? "Update after game" : "Restarting shortly…";
+  else if (ready) text = "Restart to update";
+  else if (pending === "check" || update.phase === "checking") text = "Checking…";
   else if (update.phase === "downloading") {
     const done = percent(update);
     text = `Updating${done === null ? "…" : ` ${done}%`}`;
@@ -249,44 +282,48 @@ function renderUpdate() {
   pill.hidden = !text;
   pill.textContent = text;
   pill.dataset.tone = ready ? "ready" : "";
-  pill.disabled = ready && running;
-  pill.title = ready && running ? "Close the game first." : "";
-  if (manualCheck && !["checking", "downloading"].includes(update.phase)) {
+  pill.disabled = ready && !auto && (running || actionBusy());
+  pill.title = ready && running && !auto ? "Close the game first." : "";
+  if (
+    manualCheck &&
+    pending !== "check" &&
+    !["checking", "downloading"].includes(update.phase)
+  ) {
     manualCheck = false;
     if (update.phase === "up_to_date") notify("Mako Client is up to date.");
-    else if (update.phase === "ready")
+    else if (update.phase === "ready" && !auto)
       notify(`Version ${update.version} is ready.`);
     else if (update.phase === "failed") notify(update.message);
   }
 }
 
 async function checkUpdates() {
-  if (preview || pending) return;
-  const version = stateVersion;
+  if (preview || actionBusy()) return;
+  pending = "check";
   manualCheck = true;
+  updateSession();
   try {
-    const fresh = await invoke("check_for_updates");
-    if (pending || version !== stateVersion) return;
-    state = fresh;
+    state = await invoke("check_for_updates");
     stateVersion += 1;
-    renderPreferences();
   } catch (error) {
-    if (pending || version !== stateVersion) return;
     manualCheck = false;
     notice(errorText(error), true);
+  } finally {
+    pending = null;
+    updateSession();
   }
 }
 
 async function installUpdate() {
-  if (preview || pending) return;
-  pending = true;
-  renderUpdate();
+  if (preview || actionBusy()) return;
+  pending = "install";
+  updateSession();
   try {
     await invoke("install_update");
   } catch (error) {
     notice(errorText(error), true);
   } finally {
-    pending = false;
+    pending = null;
     updateSession();
   }
 }
@@ -294,7 +331,8 @@ async function installUpdate() {
 $("#check-updates").addEventListener("click", checkUpdates);
 $("#restart-update").addEventListener("click", installUpdate);
 $("#update-pill").addEventListener("click", () => {
-  if (state.update.phase === "ready") installUpdate();
+  if (state.update.phase === "ready" && !state.preferences.auto_update)
+    installUpdate();
   else page("settings");
 });
 
@@ -407,22 +445,27 @@ function renderVersions() {
 
 $("#version-list").addEventListener("click", async (event) => {
   const item = event.target.closest("[role=option]");
-  if (!item || item.getAttribute("aria-disabled") === "true") return;
+  if (!item) return;
+  if (item.getAttribute("aria-disabled") === "true") {
+    notify(`${item.querySelector(".option-name").textContent} is coming soon.`);
+    return;
+  }
   versionMenu.close();
-  if (pending || item.dataset.value === state.preferences.game_version) return;
+  if (actionBusy() || item.dataset.value === state.preferences.game_version) return;
   const preferences = {
     ...structuredClone(state.preferences),
     game_version: item.dataset.value,
   };
-  pending = true;
+  pending = "version";
   updateSession();
   try {
     await save(preferences);
+    notify(`${currentVersion().name} selected.`);
   } catch (error) {
     notice(errorText(error), true);
     renderVersions();
   } finally {
-    pending = false;
+    pending = null;
     updateSession();
   }
 });
@@ -438,11 +481,11 @@ function renderAccount() {
   };
   const signedIn = account.phase === "signed_in";
   const waiting = account.phase === "waiting";
-  const busy = ["starting", "checking"].includes(account.phase);
+  const busy =
+    pending === "sign_in" || ["starting", "checking"].includes(account.phase);
   $("#dev-mark").hidden = !account.dev_build;
   $("#checker-setting").hidden = !account.dev_build;
   $("#player-name-setting").hidden = !account.dev_build;
-  $("#player-name").disabled = !account.dev_build;
   $("#account").hidden = !account.available;
   const signIn = $("#account-sign-in");
   signIn.hidden = signedIn || waiting;
@@ -451,6 +494,9 @@ function renderAccount() {
     ? "Signing in…"
     : "Sign in with Microsoft";
   $("#account-cancel").hidden = !waiting;
+  $("#account-cancel").disabled = pending === "cancel_sign_in";
+  $("#account-cancel").textContent =
+    pending === "cancel_sign_in" ? "Canceling…" : "Cancel";
   if (!signedIn) accountMenu.close(false);
   $("#account-profile").hidden = !signedIn;
   const code = $("#account-code");
@@ -526,19 +572,27 @@ function previewAccount(command) {
 }
 
 async function accountAction(command) {
-  if (pending) return;
+  if (actionBusy()) return;
   if (preview) {
     state.account = { ...state.account, ...previewAccount(command) };
     renderAccount();
     return;
   }
+  pending = command;
+  renderAccount();
+  updateSession();
   try {
     state = await invoke(command);
     stateVersion += 1;
+    if (command === "cancel_sign_in") notify("Sign-in canceled.");
+    if (command === "sign_out") notify("Signed out.");
   } catch (error) {
     notice(errorText(error), true);
+  } finally {
+    pending = null;
+    renderAccount();
+    updateSession();
   }
-  renderAccount();
 }
 
 $("#account-sign-in").addEventListener("click", () => accountAction("sign_in"));
@@ -567,13 +621,13 @@ async function save(preferences) {
 }
 
 async function launch() {
-  if (pending || state.session.running) return;
+  if (actionBusy() || state.session.running) return;
   if (preview) {
     state.session = { running: true, exit_code: null, failed: false };
     updateSession();
     return;
   }
-  pending = true;
+  pending = "launch";
   updateSession();
   try {
     state = await invoke("launch_client");
@@ -582,7 +636,7 @@ async function launch() {
   } catch (error) {
     notice(String(error), true);
   } finally {
-    pending = false;
+    pending = null;
     updateSession();
   }
 }
@@ -631,21 +685,22 @@ if (appWindow) {
 }
 $("#launch").addEventListener("click", launch);
 $("#stop").addEventListener("click", async () => {
-  if (pending) return;
+  if (actionBusy()) return;
   if (preview) {
     state.session = { running: false, exit_code: 0, failed: false };
     updateSession();
     return;
   }
-  pending = true;
+  pending = "stop";
   updateSession();
   try {
     state = await invoke("stop_client");
     stateVersion += 1;
+    notify("Game stopped.");
   } catch (error) {
     notice(errorText(error), true);
   } finally {
-    pending = false;
+    pending = null;
     updateSession();
   }
 });
@@ -653,45 +708,82 @@ $("#whats-new").addEventListener("click", () => $("#build-dialog").showModal());
 $("#close-build").addEventListener("click", () => $("#build-dialog").close());
 $("#build-done").addEventListener("click", () => $("#build-dialog").close());
 
-$("#settings-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  if (pending) return;
-  const preferences = {
-    ...structuredClone(state.preferences),
-    player_name: $("#player-name").disabled
-      ? state.preferences.player_name
-      : $("#player-name").value.trim(),
-    vsync: $("#vsync").checked,
-    checker: $("#checker").checked,
-    auto_update: $("#auto-update").checked,
-    update_channel:
-      document.querySelector("input[name=update-channel]:checked")?.value ??
-      "stable",
-  };
-  pending = true;
-  $("#save-settings").disabled = true;
-  try {
-    await save(preferences);
-    $("#settings-feedback").textContent = preview
-      ? "Preview only — settings reset when reloaded."
-      : "Saved.";
-    $("#settings-feedback").classList.remove("error");
-  } catch (error) {
-    $("#settings-feedback").textContent = errorText(error);
-    $("#settings-feedback").classList.add("error");
-  } finally {
-    pending = false;
-    $("#save-settings").disabled = false;
-    updateSession();
+function saveSetting(key, value, label) {
+  if (!state || pending !== null) return;
+  if (!savingSettings) {
+    if (state.preferences[key] === value) return;
+    settingsError = null;
   }
+  savingSettings += 1;
+  settingsFeedback("Saving…");
+  updateSession();
+  settingsWrites = settingsWrites.then(async () => {
+    try {
+      if (state.preferences[key] !== value) {
+        await save({ ...state.preferences, [key]: value });
+      }
+    } catch (error) {
+      settingsError = `Could not save ${label}. ${errorText(error)}`;
+    } finally {
+      savingSettings -= 1;
+      if (!savingSettings) {
+        fillSettings(false);
+        if (settingsError) settingsFeedback(settingsError, "error");
+        else
+          settingsFeedback(preview ? "Saved for this preview." : "Saved.", "saved");
+        updateSession();
+      }
+    }
+  });
+}
+
+const settings = {
+  vsync: ["vsync", "vertical sync"],
+  checker: ["checker", "checker textures"],
+  "auto-update": ["auto_update", "automatic updates"],
+};
+for (const [id, [key, label]] of Object.entries(settings)) {
+  const control = document.getElementById(id);
+  control.addEventListener("change", () => {
+    syncStateLabels();
+    saveSetting(key, control.checked, label);
+  });
+}
+for (const radio of document.querySelectorAll("input[name=update-channel]")) {
+  radio.addEventListener("change", () => {
+    if (radio.checked)
+      saveSetting("update_channel", radio.value, "the update channel");
+  });
+}
+
+const playerName = $("#player-name");
+function savePlayerName() {
+  if (playerName.disabled) return;
+  playerName.value = playerName.value.trim();
+  if (!playerName.validity.valid) {
+    playerName.setAttribute("aria-invalid", "true");
+    settingsFeedback(
+      "Use 3–16 letters, numbers or underscores for the player name.",
+      "error",
+    );
+    return;
+  }
+  if (playerName.hasAttribute("aria-invalid")) settingsFeedback("");
+  playerName.removeAttribute("aria-invalid");
+  saveSetting("player_name", playerName.value, "the player name");
+}
+playerName.addEventListener("change", savePlayerName);
+$("#settings-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  savePlayerName();
 });
 
 async function refresh() {
-  if (preview || pending) return;
+  if (preview || actionBusy()) return;
   const version = stateVersion;
   try {
     const fresh = await invoke("get_state");
-    if (pending || version !== stateVersion) return;
+    if (actionBusy() || version !== stateVersion) return;
     state.session = fresh.session;
     state.client_available = fresh.client_available;
     state.update = fresh.update;
@@ -703,6 +795,7 @@ async function refresh() {
     }
     updateSession();
   } catch (error) {
+    if (actionBusy() || version !== stateVersion) return;
     pollFailed = true;
     notice(errorText(error), true);
     $("#launch").disabled = true;
@@ -767,7 +860,3 @@ function syncStateLabels() {
       label.textContent = box.checked ? "On" : "Off";
   }
 }
-document.addEventListener("change", (event) => {
-  if (event.target.matches?.(".setting-control input[type=checkbox]"))
-    syncStateLabels();
-});

@@ -1,5 +1,5 @@
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::utils::config::BundleType;
@@ -10,8 +10,8 @@ use url::Url;
 
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 pub const RETRY_INTERVAL: Duration = Duration::from_secs(2 * 60);
-pub const STARTUP_INSTALL_WINDOW: Duration = Duration::from_secs(10 * 60);
-pub const SCHEDULER_TICK: Duration = Duration::from_secs(30);
+pub const SCHEDULER_TICK: Duration = Duration::from_secs(2);
+const AUTO_INSTALL_DELAY: Duration = Duration::from_secs(4);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const CHANNEL_TOKEN: &str = "{channel}";
 
@@ -113,6 +113,20 @@ pub fn auto_check_due(
         CHECK_INTERVAL
     };
     auto_update && since_last_check.is_none_or(|elapsed| elapsed >= interval)
+}
+
+pub fn auto_install_due(
+    auto_update: bool,
+    ready: bool,
+    game_busy: bool,
+    now: Instant,
+    ready_since: &mut Option<Instant>,
+) -> bool {
+    if !auto_update || !ready || game_busy {
+        *ready_since = None;
+        return false;
+    }
+    now.duration_since(*ready_since.get_or_insert(now)) >= AUTO_INSTALL_DELAY
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -309,16 +323,6 @@ fn friendly(error: &UpdaterError) -> String {
 }
 
 pub async fn run_check<R: Runtime>(app: &AppHandle<R>, updates: &Updates, channel: Channel) {
-    if updates.begin_check() {
-        run_check_started(app, updates, channel).await;
-    }
-}
-
-pub async fn run_check_started<R: Runtime>(
-    app: &AppHandle<R>,
-    updates: &Updates,
-    channel: Channel,
-) {
     if let Err(message) = check_and_download(app, updates, channel).await {
         updates.fail(message);
     }
@@ -455,6 +459,33 @@ mod tests {
         assert!(auto_check_due(true, Some(RETRY_INTERVAL), true));
         assert!(!auto_check_due(false, Some(RETRY_INTERVAL), true));
         assert!(!auto_check_due(true, Some(RETRY_INTERVAL), false));
+    }
+
+    #[test]
+    fn automatic_install_waits_for_the_game_and_honors_opt_out() {
+        let mut ready_since = None;
+        let now = Instant::now();
+        assert!(!auto_install_due(true, false, false, now, &mut ready_since));
+        assert!(!auto_install_due(true, true, true, now, &mut ready_since));
+
+        let closed = now + CHECK_INTERVAL;
+        assert!(!auto_install_due(
+            true,
+            true,
+            false,
+            closed,
+            &mut ready_since
+        ));
+        let due = closed + AUTO_INSTALL_DELAY;
+        assert!(!auto_install_due(false, true, false, due, &mut ready_since));
+        assert!(!auto_install_due(true, true, false, due, &mut ready_since));
+        assert!(auto_install_due(
+            true,
+            true,
+            false,
+            due + AUTO_INSTALL_DELAY,
+            &mut ready_since
+        ));
     }
 
     #[test]

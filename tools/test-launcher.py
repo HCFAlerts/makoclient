@@ -199,8 +199,8 @@ def run(args):
                 assert driver.execute("return document.querySelector('#checker-setting').hidden") == (not initial['account']['dev_build'])
                 driver.fill('#player-name', 'LauncherTest')
                 driver.click('#vsync')
-                driver.click('#save-settings')
                 driver.wait("document.querySelector('#settings-feedback').textContent.startsWith('Saved.')")
+                assert driver.execute("return !document.querySelector('#save-settings')")
                 driver.screenshot(args.screenshots / 'settings.png')
                 preferences = driver.ipc('get_state')['ok']['preferences']
                 assert preferences['player_name'] == 'LauncherTest' and not preferences['vsync'] and not preferences['checker'] and preferences['auto_update']
