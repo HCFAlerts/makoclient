@@ -6,8 +6,6 @@ const preview = !invoke;
 const appWindow = window.__TAURI__?.window?.getCurrentWindow?.();
 let state;
 let pending = false;
-let editingIndex = null;
-let deletingIndex = null;
 let toastTimer;
 let logAvailable = false;
 let stateVersion = 0;
@@ -20,7 +18,46 @@ const defaults = {
   checker: false,
   auto_update: true,
   update_channel: "stable",
-  servers: [{ name: "Local test server", address: "localhost:25570" }],
+  game_version: "1.8.9",
+  enabled_mods: [],
+};
+
+const previewCatalogue = {
+  versions: [
+    { id: "1.8.9", name: "Minecraft 1.8.9", protocol: 47, available: true },
+    { id: "1.21.11", name: "Minecraft 1.21.11", protocol: 774, available: false },
+  ],
+  categories: [
+    { id: "pvp_hud", name: "PvP HUD" },
+    { id: "performance", name: "Performance" },
+    { id: "visual", name: "Visual" },
+  ],
+  mods: [
+    ["keystrokes", "Keystrokes", "Shows your movement keys and mouse buttons."],
+    ["cps", "CPS", "Shows your clicks per second."],
+    ["fps", "FPS", "Shows your frames per second."],
+    ["armor_status", "Armor status", "Shows your armor and its durability."],
+    ["potion_status", "Potion status", "Shows active potion effects and their time left."],
+    ["coordinates", "Coordinates", "Shows your position and facing direction."],
+    ["toggle_sprint", "Toggle sprint", "Press once to keep sprinting."],
+  ].map(([id, name, description]) => ({
+    id,
+    name,
+    description,
+    category: "pvp_hud",
+    source: "builtin",
+    available: false,
+  })),
+};
+
+const MOD_ICONS = {
+  keystrokes: "keyboard",
+  cps: "mouse",
+  fps: "gauge",
+  armor_status: "shield",
+  potion_status: "flask",
+  coordinates: "compass",
+  toggle_sprint: "sprint",
 };
 
 decorate();
@@ -44,13 +81,6 @@ const ART = {
   dusk: [240, 135],
   storm: [240, 135],
 };
-const SCENES = [
-  ["breach", "176,44"],
-  ["isle", "140,40"],
-  ["dusk", "66,84"],
-  ["storm", "152,58"],
-];
-
 function fitArt(element) {
   const size = ART[element.dataset.art];
   if (!size) return;
@@ -89,12 +119,6 @@ function watchArt(root = document) {
   });
 }
 
-function sceneFor(element, index) {
-  const [art, focus] = SCENES[index % SCENES.length];
-  element.dataset.art = art;
-  element.dataset.focus = focus;
-}
-
 fitScene();
 watchArt();
 window.addEventListener("resize", () => {
@@ -118,7 +142,7 @@ function notice(message, error = false) {
 }
 
 function page(name) {
-  if (!["play", "servers", "settings"].includes(name)) return;
+  if (!["play", "mods", "settings"].includes(name)) return;
   document.querySelectorAll(".page").forEach((section) => {
     section.hidden = section.id !== `page-${name}`;
   });
@@ -150,7 +174,6 @@ function fillSettings() {
 function updateSession() {
   if (!state) return;
   const session = state.session;
-  $("#add-server").disabled = pending || state.preferences.servers.length >= 32;
   $("#launch").disabled =
     preview || pending || !state.client_available || session.running;
   $("#launch-label").textContent = session.running
@@ -183,10 +206,7 @@ function updateSession() {
   $("#launch-status").hidden = !message && !logAvailable;
   renderUpdate();
   $("#session-status").textContent = message;
-  document.querySelectorAll(".join-server").forEach((button) => {
-    button.disabled =
-      preview || pending || session.running || !state.client_available;
-  });
+  $("#game-version").disabled = pending;
 }
 
 function percent(update) {
@@ -299,94 +319,74 @@ $("#update-pill").addEventListener("click", () => {
   else page("settings");
 });
 
+function currentVersion() {
+  return state.catalogue.versions.find(
+    (version) => version.id === state.preferences.game_version,
+  );
+}
+
+function renderVersions() {
+  const select = $("#game-version");
+  select.replaceChildren(
+    ...state.catalogue.versions.map((version) => {
+      const option = new Option(
+        version.available ? version.name : `${version.name} · Coming soon`,
+        version.id,
+      );
+      option.disabled = !version.available;
+      return option;
+    }),
+  );
+  select.value = state.preferences.game_version;
+  $("#version-title").textContent =
+    currentVersion()?.name ?? state.preferences.game_version;
+}
+
+function renderMods() {
+  const { categories, mods } = state.catalogue;
+  const filters = $("#mod-filters");
+  filters.replaceChildren(
+    ...[{ id: "all", name: "All" }, ...categories].map((category) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = `mod-filter${category.id === "all" ? " active" : ""}`;
+      button.textContent = category.name;
+      button.setAttribute("aria-pressed", String(category.id === "all"));
+      button.disabled = true;
+      return button;
+    }),
+  );
+  const names = Object.fromEntries(categories.map((item) => [item.id, item.name]));
+  const list = $("#mod-list");
+  list.replaceChildren(
+    ...mods.map((mod) => {
+      const card = document.createElement("article");
+      card.className = "mod-card";
+      card.innerHTML = `<div class="mod-head"><span class="mod-icon" aria-hidden="true">${icon(MOD_ICONS[mod.id])}</span><div class="mod-title"><h3></h3><small></small></div></div><p></p><div class="mod-foot"><span class="mod-state"></span><button type="button" class="icon-button" disabled>${icon("settings")}</button><input type="checkbox" class="mod-toggle" disabled /></div>`;
+      card.querySelector("h3").textContent = mod.name;
+      card.querySelector("small").textContent = names[mod.category] ?? "";
+      card.querySelector("p").textContent = mod.description;
+      card.querySelector(".mod-state").textContent = mod.available
+        ? "Available"
+        : "Coming soon";
+      card
+        .querySelector(".icon-button")
+        .setAttribute("aria-label", `${mod.name} settings`);
+      const toggle = card.querySelector(".mod-toggle");
+      toggle.setAttribute("aria-label", `Turn on ${mod.name}`);
+      toggle.checked = state.preferences.enabled_mods.some(
+        (key) => key.source === mod.source && key.id === mod.id,
+      );
+      return card;
+    }),
+  );
+}
+
 function renderPreferences() {
-  const preferences = state.preferences;
-  $("#profile-name").textContent = preferences.player_name;
-  const destination = $("#destination");
-  const selected = destination.value;
-  destination.replaceChildren(new Option("Main menu", "demo"));
-  preferences.servers.forEach((server, index) => {
-    destination.add(new Option(server.name, String(index)));
-  });
-  if ([...destination.options].some((option) => option.value === selected))
-    destination.value = selected;
-  const list = $("#server-list");
-  list.replaceChildren();
-  const count = preferences.servers.length;
-  $("#empty-servers").hidden = count > 0;
-  list.hidden = count === 0;
-  $("#server-count").textContent = `${count} of 32 saved`;
-  preferences.servers.forEach((server, index) => {
-    const card = document.createElement("article");
-    card.className = "server-card";
-    card.innerHTML = `<div class="server-avatar" aria-hidden="true"></div><div class="server-details"><h2></h2><p></p></div><div class="server-tools"><button class="icon-button edit-server">${icon("edit")}</button><button class="icon-button danger remove-server">${icon("trash")}</button></div><button class="btn accent join-server">${icon("play")}<span>Join</span></button>`;
-    card
-      .querySelector(".join-server")
-      .setAttribute("aria-label", `Join ${server.name}`);
-    sceneFor(card.querySelector(".server-avatar"), index);
-    card.querySelector("h2").textContent = server.name;
-    card.querySelector("p").textContent = server.address;
-    const edit = card.querySelector(".edit-server");
-    edit.setAttribute("aria-label", `Edit ${server.name}`);
-    edit.title = "Edit server";
-    edit.addEventListener("click", () => openServer(index));
-    const remove = card.querySelector(".remove-server");
-    remove.setAttribute("aria-label", `Remove ${server.name}`);
-    remove.title = "Remove server";
-    remove.addEventListener("click", () => {
-      deletingIndex = index;
-      $("#delete-description").textContent =
-        `Remove “${server.name}” from this device? You can add it again at any time.`;
-      $("#delete-dialog").showModal();
-    });
-    card
-      .querySelector(".join-server")
-      .addEventListener("click", () => launch({ mode: "server", index }));
-    list.append(card);
-  });
-  watchArt(list);
-  const shortcuts = $("#quick-server-list");
-  shortcuts.replaceChildren();
-  if (preferences.servers.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "quick-server quick-empty";
-    empty.innerHTML = `<span class="quick-art" aria-hidden="true"></span><div class="quick-info"><strong>No servers yet</strong><small>Save one to join it in one click</small></div><button class="link accent">Add <span data-icon="arrow">${icon("arrow")}</span></button>`;
-    sceneFor(empty.querySelector(".quick-art"), 3);
-    empty.querySelector("button").addEventListener("click", () => {
-      page("servers");
-      openServer();
-    });
-    shortcuts.append(empty);
-  }
-  preferences.servers.slice(0, 3).forEach((server, index) => {
-    const shortcut = document.createElement("div");
-    shortcut.className = "quick-server";
-    shortcut.innerHTML = `<span class="quick-art" aria-hidden="true"></span><div class="quick-info"><strong></strong><small></small></div><button class="link accent quick-join join-server">Join <span data-icon="arrow">${icon("arrow")}</span></button>`;
-    sceneFor(shortcut.querySelector(".quick-art"), index);
-    shortcut.querySelector("strong").textContent = server.name;
-    shortcut.querySelector("small").textContent = server.address;
-    const join = shortcut.querySelector("button");
-    join.setAttribute("aria-label", `Join ${server.name}`);
-    join.addEventListener("click", () => launch({ mode: "server", index }));
-    shortcuts.append(shortcut);
-  });
-  watchArt(shortcuts);
+  $("#profile-name").textContent = state.preferences.player_name;
+  renderVersions();
   updateSession();
 }
-
-function openServer(index = null) {
-  if (pending || !state) return;
-  editingIndex = index;
-  const server = index !== null ? state.preferences.servers[index] : null;
-  $("#server-dialog-title").textContent = server
-    ? "Edit server"
-    : "Add a server";
-  $("#server-name").value = server?.name ?? "";
-  $("#server-address").value = server?.address ?? "";
-  $("#server-error").textContent = "";
-  $("#server-dialog").showModal();
-}
-
 async function save(preferences) {
   if (preview) {
     state.preferences = structuredClone(preferences);
@@ -398,12 +398,12 @@ async function save(preferences) {
   if (!state.warning && !preview) notice(null);
 }
 
-async function launch(target) {
+async function launch() {
   if (preview || pending || state.session.running) return;
   pending = true;
   updateSession();
   try {
-    state = await invoke("launch_client", { target });
+    state = await invoke("launch_client");
     stateVersion += 1;
     notice(null);
   } catch (error) {
@@ -452,13 +452,24 @@ if (appWindow) {
   );
   $("#window-close").addEventListener("click", () => appWindow.close());
 }
-$("#launch").addEventListener("click", () => {
-  const value = $("#destination").value;
-  launch(
-    value === "demo"
-      ? { mode: "demo" }
-      : { mode: "server", index: Number(value) },
-  );
+$("#launch").addEventListener("click", launch);
+$("#game-version").addEventListener("change", async (event) => {
+  if (pending) return;
+  const preferences = {
+    ...structuredClone(state.preferences),
+    game_version: event.target.value,
+  };
+  pending = true;
+  updateSession();
+  try {
+    await save(preferences);
+  } catch (error) {
+    notice(errorText(error), true);
+    renderVersions();
+  } finally {
+    pending = false;
+    updateSession();
+  }
 });
 $("#stop").addEventListener("click", async () => {
   if (pending) return;
@@ -474,73 +485,9 @@ $("#stop").addEventListener("click", async () => {
     updateSession();
   }
 });
-$("#add-server").addEventListener("click", () => openServer());
-$("#add-first-server").addEventListener("click", () => openServer());
-$("#close-server-dialog").addEventListener("click", () =>
-  $("#server-dialog").close(),
-);
-$("#cancel-server").addEventListener("click", () =>
-  $("#server-dialog").close(),
-);
-$("#cancel-delete").addEventListener("click", () =>
-  $("#delete-dialog").close(),
-);
 $("#whats-new").addEventListener("click", () => $("#build-dialog").showModal());
 $("#close-build").addEventListener("click", () => $("#build-dialog").close());
 $("#build-done").addEventListener("click", () => $("#build-dialog").close());
-
-$("#server-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  if (pending) return;
-  const preferences = structuredClone(state.preferences);
-  const server = {
-    name: $("#server-name").value.trim(),
-    address: $("#server-address").value.trim(),
-  };
-  if (editingIndex === null) preferences.servers.push(server);
-  else preferences.servers[editingIndex] = server;
-  pending = true;
-  $("#save-server").disabled = true;
-  try {
-    await save(preferences);
-    $("#server-dialog").close();
-    notify(editingIndex === null ? "Server added." : "Server updated.");
-  } catch (error) {
-    $("#server-error").textContent = errorText(error);
-  } finally {
-    pending = false;
-    $("#save-server").disabled = false;
-    updateSession();
-  }
-});
-
-$("#confirm-delete").addEventListener("click", async () => {
-  if (pending || deletingIndex === null) return;
-  const preferences = structuredClone(state.preferences);
-  preferences.servers.splice(deletingIndex, 1);
-  const selected = $("#destination").value;
-  pending = true;
-  $("#confirm-delete").disabled = true;
-  try {
-    await save(preferences);
-    if (selected !== "demo") {
-      const index = Number(selected);
-      $("#destination").value =
-        index === deletingIndex
-          ? "demo"
-          : String(index > deletingIndex ? index - 1 : index);
-    }
-    $("#delete-dialog").close();
-    notify("Server removed.");
-  } catch (error) {
-    $("#delete-dialog").close();
-    notice(errorText(error), true);
-  } finally {
-    pending = false;
-    $("#confirm-delete").disabled = false;
-    updateSession();
-  }
-});
 
 $("#settings-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -598,6 +545,7 @@ try {
   state = preview
     ? {
         preferences: structuredClone(defaults),
+        catalogue: previewCatalogue,
         client_available: false,
         session: { running: false, exit_code: null, failed: false },
         warning: null,
@@ -610,6 +558,7 @@ try {
       }
     : await invoke("get_state");
   if (state.warning) notice(state.warning, true);
+  renderMods();
   renderPreferences();
   fillSettings();
   renderUpdate();

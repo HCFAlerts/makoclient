@@ -2,16 +2,10 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
 use anyhow::{Context, Result, bail};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::preferences::Preferences;
-
-#[derive(Clone, Copy, Deserialize)]
-#[serde(tag = "mode", rename_all = "snake_case")]
-pub enum Target {
-    Demo,
-    Server { index: usize },
-}
+use crate::versions;
 
 #[derive(Clone, Default, Serialize)]
 pub struct Session {
@@ -26,16 +20,16 @@ pub struct ClientProcess {
     session: Session,
 }
 
-pub fn arguments(preferences: &Preferences, target: Target) -> Result<Vec<String>> {
+pub fn arguments(preferences: &Preferences) -> Result<Vec<String>> {
     preferences.validate()?;
-    let mut args = vec!["--name".into(), preferences.player_name.clone()];
-    if let Target::Server { index } = target {
-        let server = preferences
-            .servers
-            .get(index)
-            .context("Select a saved server.")?;
-        args.extend(["--connect".into(), server.address.clone()]);
-    }
+    let version = versions::playable(&preferences.game_version)
+        .context("Choose an available Minecraft version.")?;
+    let mut args = vec![
+        "--name".into(),
+        preferences.player_name.clone(),
+        "--game-version".into(),
+        version.id.into(),
+    ];
     if !preferences.vsync {
         args.push("--no-vsync".into());
     }
@@ -168,27 +162,26 @@ mod tests {
 
     #[test]
     fn builds_only_valid_client_arguments() -> Result<()> {
-        let preferences = Preferences {
+        let mut preferences = Preferences {
             vsync: false,
             checker: true,
             ..Preferences::default()
         };
         assert_eq!(
-            arguments(&preferences, Target::Demo)?,
-            ["--name", "MakoDev", "--no-vsync", "--checker"]
-        );
-        assert_eq!(
-            arguments(&preferences, Target::Server { index: 0 })?,
+            arguments(&preferences)?,
             [
                 "--name",
                 "MakoDev",
-                "--connect",
-                "localhost:25570",
+                "--game-version",
+                "1.8.9",
                 "--no-vsync",
                 "--checker"
             ]
         );
-        assert!(arguments(&preferences, Target::Server { index: 1 }).is_err());
+        preferences.game_version = "1.21.11".into();
+        assert!(arguments(&preferences).is_err());
+        preferences.game_version = "--headless".into();
+        assert!(arguments(&preferences).is_err());
         Ok(())
     }
 }
