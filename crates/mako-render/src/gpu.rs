@@ -1,11 +1,12 @@
 use std::time::Instant;
 
-use glam::Mat4;
+use glam::{Mat4, Vec3};
 use mako_assets::{BlockAtlas, Image};
 
 use crate::boxes::{BoxRenderer, Boxes};
 use crate::camera::Camera;
 use crate::entities::{EntityMesh, EntityRenderer};
+use crate::outline::OutlineRenderer;
 use crate::pacing::{InFlight, MAX_FRAMES_IN_FLIGHT, PresentPacer};
 use crate::ui::{Ui, UiRenderer};
 use crate::world_renderer::WorldRenderer;
@@ -60,6 +61,8 @@ pub struct Renderer {
     entities: EntityMesh,
     gui_entities: EntityMesh,
     entity_renderer: EntityRenderer,
+    outline: OutlineRenderer,
+    outline_target: Option<(Vec3, Vec3)>,
     depth_view: wgpu::TextureView,
     suspended: bool,
     adapter_info: wgpu::AdapterInfo,
@@ -120,6 +123,27 @@ fn create_pacing(
     })
 }
 
+fn multi_draw_supported(adapter: &wgpu::Adapter) -> bool {
+    adapter
+        .get_downlevel_capabilities()
+        .flags
+        .contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION)
+        && adapter
+            .features()
+            .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
+}
+
+async fn open_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
+    let optional = wgpu::Features::INDIRECT_FIRST_INSTANCE & adapter.features();
+    Ok(adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            label: Some("mako"),
+            required_features: optional,
+            ..Default::default()
+        })
+        .await?)
+}
+
 fn check_atlas(atlas: &BlockAtlas) -> Result<(), RenderError> {
     let image = &atlas.image;
     let expected = (image.width as usize)
@@ -135,6 +159,7 @@ struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     adapter_info: wgpu::AdapterInfo,
+    multi_draw: bool,
 }
 
 impl Renderer {
@@ -155,7 +180,7 @@ impl Renderer {
             })
             .await?;
         let adapter_info = adapter.get_info();
-        let (device, queue) = adapter.request_device(&Default::default()).await?;
+        let (device, queue) = open_device(&adapter).await?;
 
         let mut config = surface
             .get_default_config(&adapter, size.0.max(1), size.1.max(1))
@@ -179,6 +204,7 @@ impl Renderer {
             device,
             queue,
             adapter_info,
+            multi_draw: multi_draw_supported(&adapter),
         };
         let mut renderer = Self::build(Some(surface), gpu, config, atlas, size, pacing);
         renderer.present_modes = capabilities.present_modes;
@@ -201,7 +227,7 @@ impl Renderer {
             })
             .await?;
         let adapter_info = adapter.get_info();
-        let (device, queue) = adapter.request_device(&Default::default()).await?;
+        let (device, queue) = open_device(&adapter).await?;
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             format: OFFSCREEN_FORMAT,
@@ -217,6 +243,7 @@ impl Renderer {
             device,
             queue,
             adapter_info,
+            multi_draw: multi_draw_supported(&adapter),
         };
         Ok(Self::build(None, gpu, config, atlas, size, None))
     }
@@ -233,11 +260,21 @@ impl Renderer {
             device,
             queue,
             adapter_info,
+            multi_draw,
         } = gpu;
-        let world = WorldRenderer::new(&device, &queue, atlas, config.format, DEPTH_FORMAT);
+        let world = WorldRenderer::new(
+            &device,
+            &queue,
+            atlas,
+            config.format,
+            DEPTH_FORMAT,
+            adapter_info.device_type,
+            multi_draw,
+        );
         let ui_renderer = UiRenderer::new(&device, config.format);
         let box_renderer = BoxRenderer::new(&device, config.format, DEPTH_FORMAT);
         let entity_renderer = EntityRenderer::new(&device, config.format, DEPTH_FORMAT);
+        let outline = OutlineRenderer::new(&device, config.format, DEPTH_FORMAT);
         let depth_view = create_depth_view(&device, config.width, config.height);
         log::info!("renderer ready, format {:?}", config.format);
         Self {
@@ -253,6 +290,8 @@ impl Renderer {
             entities: EntityMesh::default(),
             gui_entities: EntityMesh::default(),
             entity_renderer,
+            outline,
+            outline_target: None,
             depth_view,
             suspended: size.0 == 0 || size.1 == 0,
             adapter_info,
@@ -327,6 +366,10 @@ impl Renderer {
 
     pub fn gui_entities_mut(&mut self) -> &mut EntityMesh {
         &mut self.gui_entities
+    }
+
+    pub fn set_outline(&mut self, target: Option<(Vec3, Vec3)>) {
+        self.outline_target = target;
     }
 
     pub fn boxes_mut(&mut self) -> &mut Boxes {
@@ -446,6 +489,12 @@ impl Renderer {
             .prepare(&self.device, &self.queue, &view_proj, &self.boxes);
         self.entity_renderer
             .prepare(&self.device, &self.queue, &view_proj, &self.entities);
+        self.outline.prepare(
+            &self.queue,
+            &view_proj,
+            (self.config.width, self.config.height),
+            self.outline_target,
+        );
         let (gui_width, gui_height) = self.ui.size();
         let gui_projection = Mat4::orthographic_rh(
             0.0,
@@ -487,9 +536,11 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
-            self.world.draw(&mut pass);
+            self.world.draw_solid(&mut pass);
             self.box_renderer.draw(&mut pass);
             self.entity_renderer.draw(&mut pass);
+            self.outline.draw(&mut pass);
+            self.world.draw_translucent(&mut pass);
         }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

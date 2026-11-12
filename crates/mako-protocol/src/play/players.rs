@@ -324,12 +324,29 @@ const MAX_METADATA_ENTRIES: usize = 32;
 
 pub const METADATA_FLAGS: u8 = 0;
 pub const METADATA_SKIN_PARTS: u8 = 10;
+pub const METADATA_SCORE: u8 = 18;
+
+const KIND_BYTE: u8 = 0;
+const KIND_INT: u8 = 2;
 
 pub fn metadata_flags(data: &[u8]) -> Result<Option<u8>> {
     metadata_byte(data, METADATA_FLAGS)
 }
 
-pub fn metadata_byte(mut data: &[u8], wanted: u8) -> Result<Option<u8>> {
+pub fn metadata_byte(data: &[u8], wanted: u8) -> Result<Option<u8>> {
+    metadata_value(data, wanted, KIND_BYTE, |r| read_u8(r))
+}
+
+pub fn metadata_int(data: &[u8], wanted: u8) -> Result<Option<i32>> {
+    metadata_value(data, wanted, KIND_INT, |r| read_i32(r))
+}
+
+fn metadata_value<T>(
+    mut data: &[u8],
+    wanted: u8,
+    wanted_kind: u8,
+    read: impl Fn(&mut &[u8]) -> Result<T>,
+) -> Result<Option<T>> {
     let r = &mut data;
     for _ in 0..MAX_METADATA_ENTRIES {
         let key = read_u8(r)?;
@@ -337,8 +354,8 @@ pub fn metadata_byte(mut data: &[u8], wanted: u8) -> Result<Option<u8>> {
             return Ok(None);
         }
         let (kind, index) = (key >> 5, key & 0x1f);
-        if index == wanted && kind == 0 {
-            return Ok(Some(read_u8(r)?));
+        if index == wanted && kind == wanted_kind {
+            return Ok(Some(read(r)?));
         }
         let skip = match kind {
             0 => 1,
@@ -625,6 +642,12 @@ mod tests {
             Some(0x7e)
         );
         assert_eq!(metadata_byte(&[0x2a, 0, 1, 0x7f], 10).unwrap(), None);
+        let mut score = vec![0x00, 0x02, 0x52];
+        score.extend_from_slice(&42i32.to_be_bytes());
+        score.push(0x7f);
+        assert_eq!(metadata_int(&score, METADATA_SCORE).unwrap(), Some(42));
+        assert_eq!(metadata_int(&parts, METADATA_SCORE).unwrap(), None);
+        assert!(metadata_int(&[0x52, 0, 0], METADATA_SCORE).is_err());
         assert_eq!(metadata_flags(&[0xaa, 0x00, 0x7f]).unwrap(), None);
         assert!(metadata_flags(&[0x21, 0x01]).is_err());
         assert!(metadata_flags(&[0x84, 0x05, b'a']).is_err());

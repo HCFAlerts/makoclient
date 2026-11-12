@@ -119,6 +119,14 @@ impl Column {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Medium {
+    #[default]
+    Air,
+    Water,
+    Lava,
+}
+
 #[derive(Debug, Default)]
 pub struct World {
     columns: FxHashMap<ColumnPos, Column>,

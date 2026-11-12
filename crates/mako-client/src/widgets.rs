@@ -243,6 +243,23 @@ impl List {
     }
 }
 
+pub fn gradient(ui: &mut Ui, top: u32, bottom: u32) {
+    let (w, h) = ui.size();
+    let rows = h.ceil().max(1.0) as u32;
+    let channel = |argb: u32, shift: u32| ((argb >> shift) & 0xff) as f32;
+    for row in 0..rows {
+        let t = (row as f32 + 0.5) / rows as f32;
+        let mix = |shift: u32| {
+            let (a, b) = (channel(top, shift), channel(bottom, shift));
+            a + (b - a) * t
+        };
+        let color = ((mix(16).round() as u32) << 16)
+            | ((mix(8).round() as u32) << 8)
+            | mix(0).round() as u32;
+        ui.rect(0.0, row as f32, w, 1.0, rgba(color, mix(24) / 255.0), 0.0);
+    }
+}
+
 pub fn dim(ui: &mut Ui) {
     let (w, h) = ui.size();
     ui.rect(0.0, 0.0, w, h / 2.0, rgba(0x101010, 0.75), 0.0);

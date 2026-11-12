@@ -13,9 +13,10 @@ use mako_protocol::play::players::{
 };
 use mako_protocol::play::server_ui::TitleAction;
 use mako_protocol::play::serverbound::{
-    Animation, Chat, DigStatus as DigStatusPacket, EntityAction as EntityActionPacket,
-    EntityActionKind, HeldItemChange, Player, PlayerBlockPlacement, PlayerDigging, PlayerLook,
-    PlayerPosition, PlayerPositionAndLook, UseAction, UseEntity,
+    Animation, Chat, ClientStatus, DigStatus as DigStatusPacket,
+    EntityAction as EntityActionPacket, EntityActionKind, HeldItemChange, Player,
+    PlayerBlockPlacement, PlayerDigging, PlayerLook, PlayerPosition, PlayerPositionAndLook,
+    UseAction, UseEntity,
 };
 use mako_render::sections_affected_by;
 use mako_world::inventory::HOTBAR_SIZE;
@@ -26,6 +27,7 @@ use mako_world::{EntityKind, ItemStack};
 
 const MAX_EVENTS_PER_POLL: usize = 4096;
 const MAX_CHAT_CHARS: usize = mako_protocol::play::serverbound::MAX_CHAT_CHARS;
+const HARDCORE_FLAG: u8 = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
@@ -187,6 +189,8 @@ pub struct Changes {
     pub chat: Vec<String>,
     pub experience: Option<(f32, i32)>,
     pub gamemode: Option<u8>,
+    pub hardcore: Option<bool>,
+    pub score: Option<i32>,
     pub difficulty: Option<u8>,
     pub respawned: bool,
     pub finished_use: bool,
@@ -298,6 +302,7 @@ impl NetSession {
                 changes.windows.push(WindowUpdate::Joined);
                 world.effects.clear();
                 changes.gamemode = Some(gamemode);
+                changes.hardcore = Some(gamemode & HARDCORE_FLAG != 0);
                 log::info!(
                     "joined: entity {entity_id}, gamemode {gamemode}, dimension {dimension}"
                 );
@@ -470,6 +475,10 @@ impl NetSession {
             ServerEvent::EntityHeadLook { id, head_yaw } => world.entities.head_look(id, head_yaw),
             ServerEvent::EntityFlags { id, flags } => world.entities.set_flags(id, flags),
             ServerEvent::EntitySkinParts { id, parts } => world.entities.set_skin_parts(id, parts),
+            ServerEvent::EntityScore { id, score } if id == self.entity_id => {
+                changes.score = Some(score);
+            }
+            ServerEvent::EntityScore { .. } => {}
             ServerEvent::EntityAnimation { id, animation } => match animation {
                 ANIMATION_SWING_ARM => changes.entity_events.push((id, EntityEvent::Swing)),
                 ANIMATION_TAKE_DAMAGE => changes.entity_events.push((id, EntityEvent::Hurt)),
@@ -613,6 +622,14 @@ impl NetSession {
                 slot: i16::from(slot),
             }))
             .context("cannot send held item change")
+    }
+
+    pub fn send_respawn(&mut self) -> Result<()> {
+        self.connection
+            .send(ClientPacket::ClientStatus(ClientStatus {
+                action: ClientStatus::PERFORM_RESPAWN,
+            }))
+            .context("cannot send respawn")
     }
 
     pub fn send_chat(&mut self, message: &str) -> Result<()> {

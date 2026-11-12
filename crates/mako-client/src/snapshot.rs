@@ -9,7 +9,7 @@ use mako_render::{
     mesh_sections,
 };
 
-use crate::app::{load_atlas, load_gui_atlas, load_skins, load_translations};
+use crate::app::{block_outline, load_atlas, load_gui_atlas, load_skins, load_translations};
 use crate::chat::Translations;
 use crate::containers::ContainerUi;
 use crate::demo::{SPAWN, demo_world, section_positions};
@@ -185,6 +185,7 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     Some((mods, menu))
 }
 
+const OUTLINE_LOOK: (f32, f32) = (-20.0, 35.0);
 const SKIN_SLOT: u16 = 0;
 const CAPE_SLOT: u16 = 1;
 
@@ -293,7 +294,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         hud.items = Arc::new(icons);
     }
     let world = demo_world();
-    let lang = load_translations();
+    let lang = Arc::new(load_translations());
     let mut inventory = world.inventory.clone();
     let mut containers = windows(scene, &mut inventory, &lang);
     let icons = hud.items.clone();
@@ -303,6 +304,20 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     let mut sim = Sim::new();
     sim.spawn(SPAWN.0, SPAWN.1, SPAWN.2, SPAWN.3, SPAWN.4);
     let mut camera = Camera::new(Vec3::ZERO, 0.0, 0.0);
+    if scene.name == Some("outline") {
+        sim.player.yaw = OUTLINE_LOOK.0;
+        sim.player.pitch = OUTLINE_LOOK.1;
+        let mut scratch = Vec::new();
+        let player = &sim.player;
+        let target = block_outline(
+            &world,
+            player.eye_position(),
+            (player.yaw, player.pitch),
+            false,
+            &mut scratch,
+        );
+        renderer.set_outline(target);
+    }
     sim.sync_camera(&mut camera);
     let info = HudInfo {
         health: Some(20.0),
@@ -315,6 +330,23 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     if menu.is_some() {
         hud.screen = crate::hud::Screen::Paused;
         hud.covered = true;
+    }
+    let mut info = info;
+    if let Some(name @ ("death" | "death-hardcore" | "death-quit")) = scene.name {
+        hud.set_lang(lang.clone());
+        hud.hardcore = name == "death-hardcore";
+        hud.screen = if name == "death-quit" {
+            crate::hud::Screen::ConfirmDeathQuit
+        } else {
+            crate::hud::Screen::Dead {
+                buttons_at: Instant::now(),
+            }
+        };
+        info.health = Some(0.0);
+        info.score = 42;
+        if let Some((x, y)) = scene.cursor {
+            hud.set_cursor(x, y);
+        }
     }
     let textured = load_skins(&renderer);
     if matches!(scene.name, Some("players" | "players-slim")) {
