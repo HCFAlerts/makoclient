@@ -23,7 +23,7 @@ use mako_world::inventory::HOTBAR_SIZE;
 use mako_world::{
     BlockState, Column, ColumnPos, Effect, Inventory, SECTIONS_PER_COLUMN, SectionPos, World,
 };
-use mako_world::{EntityKind, ItemStack};
+use mako_world::{EntityKind, ItemStack, Worn};
 
 const MAX_EVENTS_PER_POLL: usize = 4096;
 const MAX_CHAT_CHARS: usize = mako_protocol::play::serverbound::MAX_CHAT_CHARS;
@@ -492,6 +492,11 @@ impl NetSession {
             ServerEvent::EntityHeadLook { id, head_yaw } => world.entities.head_look(id, head_yaw),
             ServerEvent::EntityFlags { id, flags } => world.entities.set_flags(id, flags),
             ServerEvent::EntitySkinParts { id, parts } => world.entities.set_skin_parts(id, parts),
+            ServerEvent::EntityEquipment { id, slot, item } => {
+                world
+                    .entities
+                    .set_equipment(id, slot, item.as_ref().map(Worn::from_stack));
+            }
             ServerEvent::EntityScore { id, score } if id == self.entity_id => {
                 changes.score = Some(score);
             }

@@ -74,6 +74,26 @@ pub fn max_damage(id: u16) -> u16 {
     }
 }
 
+pub const ITEM_BOW: u16 = 261;
+const FIRST_ARMOUR: u16 = 298;
+const ARMOUR_ITEMS: u16 = 20;
+
+pub fn armour_material(item: u16, equipment_slot: usize) -> Option<u8> {
+    let piece = match equipment_slot {
+        4 => 0,
+        3 => 1,
+        2 => 2,
+        1 => 3,
+        _ => return None,
+    };
+    let index = item.checked_sub(FIRST_ARMOUR)?;
+    (index < ARMOUR_ITEMS && index % 4 == piece).then_some((index / 4) as u8)
+}
+
+pub fn is_sword(id: u16) -> bool {
+    matches!(id, 267 | 268 | 272 | 276 | 283)
+}
+
 pub fn durability(id: u16, damage: i16) -> Option<f64> {
     let max = max_damage(id);
     (max > 0 && damage > 0).then(|| f64::from(damage) / f64::from(max))
@@ -710,6 +730,22 @@ mod tests {
         assert_eq!(item_model(426, 0), None);
         assert_eq!(item_model(9, 0), None);
         assert_eq!(item_model(5000, 0), None);
+    }
+
+    #[test]
+    fn armour_items_map_to_material_and_slot() {
+        assert_eq!(armour_material(298, 4), Some(0));
+        assert_eq!(armour_material(301, 1), Some(0));
+        assert_eq!(armour_material(306, 4), Some(2));
+        assert_eq!(armour_material(311, 3), Some(3));
+        assert_eq!(armour_material(316, 2), Some(4));
+        assert_eq!(armour_material(317, 1), Some(4));
+        assert_eq!(armour_material(311, 4), None);
+        assert_eq!(armour_material(298, 0), None);
+        assert_eq!(armour_material(297, 4), None);
+        assert_eq!(armour_material(318, 4), None);
+        assert_eq!(armour_material(0, 4), None);
+        assert!(is_sword(276) && is_sword(267) && !is_sword(257) && !is_sword(ITEM_BOW));
     }
 
     #[test]

@@ -223,6 +223,7 @@ mod tests {
             enchantments: Vec::new(),
             tag_hash: 0,
             raw_tag: None,
+            dye: None,
         }
     }
 

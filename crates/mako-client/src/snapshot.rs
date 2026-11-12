@@ -4,26 +4,31 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 use glam::Vec3;
+use mako_render::first_person::HandPose;
+use mako_render::player_model::display_matrix;
 use mako_render::{
-    Camera, Cape, CapeSwing, Dimension, INVENTORY_MODEL_SCALE, PlayerInstance, PlayerPose,
-    Renderer, SkyState, mesh_sections,
+    ARMOUR_SLOTS, Camera, Cape, CapeSwing, Dimension, HandArm, INVENTORY_MODEL_SCALE,
+    PlayerInstance, PlayerPose, Renderer, SkyState, mesh_sections,
 };
 
 use crate::app::{
-    block_outline, collect_cracks, load_atlas, load_gui_atlas, load_skins, load_sky_textures,
-    load_translations,
+    block_outline, collect_cracks, load_armour, load_atlas, load_gui_atlas, load_skins,
+    load_sky_textures, load_translations,
 };
 use crate::chat::Translations;
 use crate::containers::ContainerUi;
 use crate::demo::{SPAWN, demo_world, section_positions};
 use crate::font::BitmapFont;
 use crate::game_options::GameOptions;
+use crate::gear;
 use crate::hud::{Hud, HudInfo, gui_scale};
+use crate::items::ItemIcons;
 use crate::net::WindowUpdate;
 use crate::options_menu::{OptionsMenu, Page};
 use crate::sim::Sim;
 use mako_world::{
-    BlockState, Effect, Effects, Inventory, ItemStack, SKIN_PARTS_ALL, SkinModel, World,
+    BlockState, EQUIPMENT_SLOTS, Effect, Effects, Inventory, ItemStack, SKIN_PARTS_ALL, SLOT_HELD,
+    SkinModel, World, Worn,
 };
 
 pub struct Scene<'a> {
@@ -232,6 +237,120 @@ fn snapshot_player(
         }),
         layers: SKIN_PARTS_ALL,
         local: false,
+        armour: [None; ARMOUR_SLOTS],
+    }
+}
+
+struct Fighter {
+    dx: f32,
+    yaw: f32,
+    armour: Option<(u8, Option<u32>)>,
+    held: Option<Worn>,
+    using: bool,
+    model: SkinModel,
+}
+
+fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: bool) {
+    let pose = HandPose::default();
+    let mesh = renderer.hand_entities_mut();
+    mesh.clear();
+    let worn = match name {
+        "hand-sword" => Some(Worn::plain(276)),
+        "hand-block" => Some(Worn::plain(1)),
+        _ => None,
+    };
+    let Some(worn) = worn else {
+        mesh.hand_arm(
+            pose.arm(),
+            &HandArm {
+                model: SkinModel::Classic,
+                skin: None,
+                textured,
+                sleeve: true,
+            },
+        );
+        return;
+    };
+    if let Some(held) = icons.held(&worn) {
+        mesh.hand_item(
+            pose.item() * display_matrix(&held.model.first_person),
+            &held,
+        );
+    }
+}
+
+fn armour_scene(renderer: &mut Renderer, icons: &ItemIcons, textured: bool) {
+    let (x, y, z) = (SPAWN.0 as f32, SPAWN.1 as f32, SPAWN.2 as f32);
+    let mut stone = Worn::plain(1);
+    stone.damage = 0;
+    let mut enchanted = Worn::plain(276);
+    enchanted.enchanted = true;
+    let fighters = [
+        Fighter {
+            dx: -1.9,
+            yaw: 140.0,
+            armour: Some((3, None)),
+            held: Some(enchanted),
+            using: false,
+            model: SkinModel::Classic,
+        },
+        Fighter {
+            dx: -0.95,
+            yaw: 210.0,
+            armour: Some((2, None)),
+            held: Some(stone),
+            using: false,
+            model: SkinModel::Slim,
+        },
+        Fighter {
+            dx: 0.0,
+            yaw: 165.0,
+            armour: Some((0, Some(0xb02e26))),
+            held: Some(Worn::plain(261)),
+            using: true,
+            model: SkinModel::Classic,
+        },
+        Fighter {
+            dx: 0.95,
+            yaw: 195.0,
+            armour: Some((4, None)),
+            held: Some(Worn::plain(267)),
+            using: true,
+            model: SkinModel::Classic,
+        },
+        Fighter {
+            dx: 1.9,
+            yaw: 145.0,
+            armour: Some((1, None)),
+            held: Some(Worn::plain(322)),
+            using: false,
+            model: SkinModel::Slim,
+        },
+    ];
+    let mesh = renderer.entities_mut();
+    mesh.clear();
+    for fighter in fighters {
+        let mut equipment = [None; EQUIPMENT_SLOTS];
+        equipment[SLOT_HELD] = fighter.held;
+        if let Some((material, dye)) = fighter.armour {
+            let first = 298 + u16::from(material) * 4;
+            for (slot, place) in equipment.iter_mut().enumerate().skip(1) {
+                let mut worn = Worn::plain(first + (4 - slot) as u16);
+                worn.dye = dye;
+                *place = Some(worn);
+            }
+        }
+        let mut player = snapshot_player(
+            Vec3::new(x + fighter.dx, y, z + 3.2),
+            fighter.yaw,
+            fighter.model,
+            (None, None),
+            textured,
+        );
+        player.pose.arm = gear::arm_pose(fighter.held.as_ref(), fighter.using);
+        player.armour = gear::armour_from(&equipment);
+        let held = fighter.held.and_then(|worn| icons.held(&worn));
+        mesh.player_held(&player, held.as_ref());
     }
 }
 
@@ -377,8 +496,15 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     load_sky_textures(&mut renderer);
     let textured = load_skins(&renderer);
+    load_armour(&renderer);
     if matches!(scene.name, Some("players" | "players-slim")) {
         push_players(&mut renderer, scene, textured)?;
+    }
+    if scene.name == Some("players-armour") {
+        armour_scene(&mut renderer, &icons, textured);
+    }
+    if let Some(name @ ("hand-empty" | "hand-sword" | "hand-block")) = scene.name {
+        hand_scene(&mut renderer, &icons, name, textured);
     }
     let custom = load_custom(&renderer, scene)?;
     let ui = renderer.ui_mut();
@@ -393,13 +519,20 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     if let Some(preview) = preview {
         let mut own = snapshot_player(Vec3::ZERO, 0.0, SkinModel::Classic, custom, textured);
-        own.pose = PlayerPose::default();
+        let equipment = gear::own_equipment(&inventory);
+        own.pose = PlayerPose {
+            arm: gear::arm_pose(equipment[SLOT_HELD].as_ref(), false),
+            ..PlayerPose::default()
+        };
         own.local = true;
-        renderer.gui_entities_mut().inventory_player(
+        own.armour = gear::armour_from(&equipment);
+        let held = equipment[SLOT_HELD].and_then(|worn| icons.held(&worn));
+        renderer.gui_entities_mut().inventory_player_held(
             &own,
             preview.anchor,
             preview.mouse,
             INVENTORY_MODEL_SCALE,
+            held.as_ref(),
         );
     }
     let image = renderer.capture(&camera)?;

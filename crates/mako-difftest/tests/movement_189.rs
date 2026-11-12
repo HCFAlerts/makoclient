@@ -119,6 +119,7 @@ fn stack(spec: &Value) -> Result<ItemStack> {
         enchantments,
         tag_hash,
         raw_tag: None,
+        dye: None,
     })
 }
 
@@ -692,6 +693,7 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
                             enchantments: Vec::new(),
                             tag_hash: 0,
                             raw_tag: None,
+                            dye: None,
                         })
                     });
                     world

@@ -1,8 +1,17 @@
 use rustc_hash::FxHashMap;
 
+use crate::inventory::ItemStack;
+
 pub const MAX_ENTITIES: usize = 1 << 16;
 pub const FLAG_SNEAKING: u8 = 0x02;
+pub const FLAG_USING_ITEM: u8 = 0x10;
 pub const FLAG_INVISIBLE: u8 = 0x20;
+pub const EQUIPMENT_SLOTS: usize = 5;
+pub const SLOT_HELD: usize = 0;
+pub const SLOT_BOOTS: usize = 1;
+pub const SLOT_LEGGINGS: usize = 2;
+pub const SLOT_CHESTPLATE: usize = 3;
+pub const SLOT_HELMET: usize = 4;
 pub const SKIN_PART_CAPE: u8 = 0x01;
 pub const SKIN_PARTS_ALL: u8 = 0x7f;
 
@@ -31,6 +40,34 @@ impl FixedPos {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Worn {
+    pub item: u16,
+    pub damage: i16,
+    pub dye: Option<u32>,
+    pub enchanted: bool,
+}
+
+impl Worn {
+    pub fn from_stack(stack: &ItemStack) -> Self {
+        Self {
+            item: stack.item,
+            damage: stack.damage,
+            dye: stack.dye,
+            enchanted: !stack.enchantments.is_empty(),
+        }
+    }
+
+    pub fn plain(item: u16) -> Self {
+        Self {
+            item,
+            damage: 0,
+            dye: None,
+            enchanted: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Entity {
     pub kind: EntityKind,
     pub pos: FixedPos,
@@ -40,6 +77,7 @@ pub struct Entity {
     pub on_ground: bool,
     pub flags: u8,
     pub skin_parts: u8,
+    pub equipment: [Option<Worn>; EQUIPMENT_SLOTS],
 }
 
 impl Entity {
@@ -53,7 +91,12 @@ impl Entity {
             on_ground: false,
             flags: 0,
             skin_parts: 0,
+            equipment: [None; EQUIPMENT_SLOTS],
         }
+    }
+
+    pub fn is_using_item(&self) -> bool {
+        self.flags & FLAG_USING_ITEM != 0
     }
 
     pub fn yaw_degrees(&self) -> f32 {
@@ -162,6 +205,23 @@ impl Entities {
             e.skin_parts = parts;
         }
     }
+
+    pub fn set_equipment(&mut self, id: i32, slot: i16, worn: Option<Worn>) -> bool {
+        let Ok(slot) = usize::try_from(slot) else {
+            return false;
+        };
+        match self
+            .by_id
+            .get_mut(&id)
+            .and_then(|e| e.equipment.get_mut(slot))
+        {
+            Some(place) => {
+                *place = worn;
+                true
+            }
+            None => false,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -229,6 +289,35 @@ mod tests {
         assert_eq!(entities.len(), 1);
         assert!(entities.remove(7).is_some());
         assert!(entities.is_empty());
+    }
+
+    #[test]
+    fn equipment_is_stored_per_slot_and_rejects_bad_slots() {
+        let mut entities = Entities::default();
+        entities.spawn(3, zombie_at(0, 0, 0));
+        let mut stack = ItemStack::new(298, 1, 0);
+        stack.dye = Some(0x112233);
+        assert!(entities.set_equipment(3, SLOT_HELMET as i16, Some(Worn::from_stack(&stack))));
+        assert!(entities.set_equipment(3, SLOT_HELD as i16, Some(Worn::plain(276))));
+        let e = entities.get(3).unwrap();
+        assert_eq!(e.equipment[SLOT_HELMET].unwrap().dye, Some(0x112233));
+        assert_eq!(e.equipment[SLOT_HELD].unwrap().item, 276);
+        assert!(e.equipment[SLOT_BOOTS].is_none());
+        assert!(entities.set_equipment(3, SLOT_HELD as i16, None));
+        assert!(entities.get(3).unwrap().equipment[SLOT_HELD].is_none());
+        assert!(!entities.set_equipment(3, 5, None));
+        assert!(!entities.set_equipment(3, -1, None));
+        assert!(!entities.set_equipment(9, 0, None));
+    }
+
+    #[test]
+    fn the_using_item_flag_is_bit_four() {
+        let mut entities = Entities::default();
+        entities.spawn(1, zombie_at(0, 0, 0));
+        entities.set_flags(1, FLAG_USING_ITEM);
+        assert!(entities.get(1).unwrap().is_using_item());
+        entities.set_flags(1, FLAG_SNEAKING);
+        assert!(!entities.get(1).unwrap().is_using_item());
     }
 
     #[test]

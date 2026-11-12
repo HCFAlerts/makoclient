@@ -10,7 +10,7 @@ use std::time::Duration;
 use mako_world::scoreboard::{ObjectiveMode, TeamAction};
 use mako_world::{
     BlockState, Column, ColumnPos, Entity, EntityKind, FixedPos, ItemStack, PlayerListUpdate,
-    SKIN_PARTS_ALL,
+    SKIN_PARTS_ALL, SLOT_HELD, Worn,
 };
 
 use crate::chunk::has_sky_light;
@@ -190,6 +190,11 @@ pub enum ServerEvent {
     EntityAbsorption {
         id: i32,
         absorption: f32,
+    },
+    EntityEquipment {
+        id: i32,
+        slot: i16,
+        item: Option<ItemStack>,
     },
     EntityScore {
         id: i32,
@@ -812,6 +817,11 @@ impl ReadLoop {
                     .ok()
                     .flatten()
                     .unwrap_or(0);
+                if let Ok(item) = u16::try_from(p.current_item)
+                    && item > 0
+                {
+                    entity.equipment[SLOT_HELD] = Some(Worn::plain(item));
+                }
                 self.emit(ServerEvent::EntitySpawned {
                     id: p.entity_id,
                     entity,
@@ -890,6 +900,11 @@ impl ReadLoop {
                 yaw: p.yaw,
                 pitch: p.pitch,
                 on_ground: p.on_ground,
+            })?,
+            ClientboundPacket::EntityEquipment(p) => self.emit(ServerEvent::EntityEquipment {
+                id: p.entity_id,
+                slot: p.slot,
+                item: p.item,
             })?,
             ClientboundPacket::EntityHeadLook(p) => self.emit(ServerEvent::EntityHeadLook {
                 id: p.entity_id,
@@ -1455,6 +1470,11 @@ mod tests {
                 entity_id: 2,
                 status: 2,
             });
+            s.send(&cb::EntityEquipment {
+                entity_id: 2,
+                slot: 4,
+                item: Some(ItemStack::new(310, 1, 0)),
+            });
             s.send(&cb::EntityLookAndRelativeMove {
                 entity_id: 2,
                 delta: [1, 0, -1],
@@ -1508,6 +1528,15 @@ mod tests {
             expect_event(&conn),
             ServerEvent::EntityStatus { id: 2, status: 2 }
         ));
+        let ServerEvent::EntityEquipment {
+            id: 2,
+            slot: 4,
+            item: Some(helmet),
+        } = expect_event(&conn)
+        else {
+            panic!("expected EntityEquipment");
+        };
+        assert_eq!(helmet.item, 310);
         assert!(matches!(
             expect_event(&conn),
             ServerEvent::EntityMoved {
