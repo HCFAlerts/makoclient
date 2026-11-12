@@ -23,7 +23,8 @@ use crate::packet::{
     NextState, PROTOCOL_VERSION, Packet, SetCompression as LoginSetCompression, packet_id,
 };
 use crate::play::players::{
-    METADATA_SCORE, METADATA_SKIN_PARTS, metadata_byte, metadata_flags, metadata_int,
+    METADATA_ABSORPTION, METADATA_AIR, METADATA_SCORE, METADATA_SKIN_PARTS, metadata_byte,
+    metadata_flags, metadata_float, metadata_int, metadata_short,
 };
 use crate::play::server_ui::{TitleAction, boss_metadata};
 use crate::play::serverbound::{self, ClientSettings, PlayerPositionAndLook};
@@ -176,6 +177,14 @@ pub enum ServerEvent {
     EntitySkinParts {
         id: i32,
         parts: u8,
+    },
+    EntityAir {
+        id: i32,
+        air: i16,
+    },
+    EntityAbsorption {
+        id: i32,
+        absorption: f32,
     },
     EntityScore {
         id: i32,
@@ -914,6 +923,18 @@ impl ReadLoop {
                     self.emit(ServerEvent::EntitySkinParts {
                         id: p.entity_id,
                         parts,
+                    })?;
+                }
+                if let Ok(Some(air)) = metadata_short(&p.metadata, METADATA_AIR) {
+                    self.emit(ServerEvent::EntityAir {
+                        id: p.entity_id,
+                        air,
+                    })?;
+                }
+                if let Ok(Some(absorption)) = metadata_float(&p.metadata, METADATA_ABSORPTION) {
+                    self.emit(ServerEvent::EntityAbsorption {
+                        id: p.entity_id,
+                        absorption,
                     })?;
                 }
                 if let Ok(Some(score)) = metadata_int(&p.metadata, METADATA_SCORE) {

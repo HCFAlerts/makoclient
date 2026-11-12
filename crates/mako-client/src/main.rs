@@ -34,6 +34,7 @@ mod text;
 mod titles;
 mod tooltip;
 mod view;
+mod vitals;
 mod widgets;
 
 use anyhow::{Context, Result, bail};

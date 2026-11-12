@@ -4,9 +4,9 @@ use base64::Engine;
 use mako_world::{PlayerInfo, PlayerListUpdate, ProfileProperty, SkinModel, SkinTextures};
 
 use crate::codec::{
-    MAX_STRING_CHARS, read_bool, read_i8, read_i32, read_remaining, read_string, read_u8,
-    read_uuid, read_var_int, write_bool, write_i8, write_i32, write_string, write_u8, write_uuid,
-    write_var_int,
+    MAX_STRING_CHARS, read_bool, read_f32, read_i8, read_i16, read_i32, read_remaining,
+    read_string, read_u8, read_uuid, read_var_int, write_bool, write_i8, write_i32, write_string,
+    write_u8, write_uuid, write_var_int,
 };
 use crate::error::{Error, Result};
 use crate::packet::Packet;
@@ -323,11 +323,15 @@ const METADATA_SLOT: u8 = 5;
 const MAX_METADATA_ENTRIES: usize = 32;
 
 pub const METADATA_FLAGS: u8 = 0;
+pub const METADATA_AIR: u8 = 1;
 pub const METADATA_SKIN_PARTS: u8 = 10;
+pub const METADATA_ABSORPTION: u8 = 17;
 pub const METADATA_SCORE: u8 = 18;
 
 const KIND_BYTE: u8 = 0;
+const KIND_SHORT: u8 = 1;
 const KIND_INT: u8 = 2;
+const KIND_FLOAT: u8 = 3;
 
 pub fn metadata_flags(data: &[u8]) -> Result<Option<u8>> {
     metadata_byte(data, METADATA_FLAGS)
@@ -335,6 +339,14 @@ pub fn metadata_flags(data: &[u8]) -> Result<Option<u8>> {
 
 pub fn metadata_byte(data: &[u8], wanted: u8) -> Result<Option<u8>> {
     metadata_value(data, wanted, KIND_BYTE, |r| read_u8(r))
+}
+
+pub fn metadata_short(data: &[u8], wanted: u8) -> Result<Option<i16>> {
+    metadata_value(data, wanted, KIND_SHORT, |r| read_i16(r))
+}
+
+pub fn metadata_float(data: &[u8], wanted: u8) -> Result<Option<f32>> {
+    metadata_value(data, wanted, KIND_FLOAT, |r| read_f32(r))
 }
 
 pub fn metadata_int(data: &[u8], wanted: u8) -> Result<Option<i32>> {
@@ -656,5 +668,25 @@ mod tests {
             metadata_flags(&[0x01; 80]),
             Err(Error::TooManyEntries { .. })
         ));
+    }
+
+    #[test]
+    fn metadata_short_and_float_read_their_own_entries() {
+        let mut data = vec![0x00, 0x02, 0x21];
+        data.extend_from_slice(&300i16.to_be_bytes());
+        data.push(0x71);
+        data.extend_from_slice(&4.5f32.to_be_bytes());
+        data.extend_from_slice(&[0x52, 0, 0, 0, 9, 0x7f]);
+        assert_eq!(metadata_short(&data, METADATA_AIR).unwrap(), Some(300));
+        assert_eq!(
+            metadata_float(&data, METADATA_ABSORPTION).unwrap(),
+            Some(4.5)
+        );
+        assert_eq!(metadata_int(&data, METADATA_SCORE).unwrap(), Some(9));
+        assert_eq!(metadata_short(&data, METADATA_ABSORPTION).unwrap(), None);
+        assert_eq!(metadata_float(&data, METADATA_AIR).unwrap(), None);
+        assert_eq!(metadata_short(&[0x7f], METADATA_AIR).unwrap(), None);
+        assert!(metadata_short(&[0x21, 0x01], METADATA_AIR).is_err());
+        assert!(metadata_float(&[0x71, 0, 0], METADATA_ABSORPTION).is_err());
     }
 }

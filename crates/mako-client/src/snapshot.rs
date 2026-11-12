@@ -278,6 +278,15 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         hud.covered = true;
     }
     let mut info = info;
+    if scene.name == Some("hud-vitals") {
+        info.health = Some(13.0);
+        info.food = Some(15);
+        info.armor = 17;
+        info.absorption = 7.0;
+        info.poison = true;
+        info.hunger = true;
+        info.air = Some(170);
+    }
     if let Some(name @ ("death" | "death-hardcore" | "death-quit")) = scene.name {
         hud.set_lang(lang.clone());
         hud.hardcore = name == "death-hardcore";

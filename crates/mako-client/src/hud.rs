@@ -11,6 +11,7 @@ use crate::chat_view::ChatView;
 use crate::font::{BitmapFont, LINE};
 use crate::items::ItemIcons;
 use crate::server_ui::ServerUi;
+use crate::vitals::{Tick as VitalsTick, Vitals};
 use crate::widgets::{self, BUTTON_H, Rect};
 
 const WHITE: u32 = 0xffffff;
@@ -140,6 +141,14 @@ pub struct HudInfo {
     pub server: Option<String>,
     pub flying: bool,
     pub score: i32,
+    pub saturation: f32,
+    pub absorption: f32,
+    pub armor: u8,
+    pub air: Option<i16>,
+    pub poison: bool,
+    pub wither: bool,
+    pub regeneration: bool,
+    pub hunger: bool,
 }
 
 pub struct Hud {
@@ -154,6 +163,7 @@ pub struct Hud {
     lang: Arc<Translations>,
     cursor: (f32, f32),
     pub items: Arc<ItemIcons>,
+    vitals: Vitals,
 }
 
 pub fn icon(u: f32, v: f32, w: f32, h: f32) -> [f32; 4] {
@@ -162,6 +172,18 @@ pub fn icon(u: f32, v: f32, w: f32, h: f32) -> [f32; 4] {
 
 fn widget(u: f32, v: f32, w: f32, h: f32) -> [f32; 4] {
     [GUI_WIDGETS.x as f32 + u, GUI_WIDGETS.y as f32 + v, w, h]
+}
+
+const HEARTS: u32 = 10;
+const HEARTS_PER_ROW: u32 = 10;
+const MAX_HEARTS: u32 = 40;
+
+fn health_points(health: f32) -> i32 {
+    health.max(0.0).ceil() as i32
+}
+
+fn absorption_points(absorption: f32) -> i32 {
+    absorption.max(0.0).ceil().min(60.0) as i32
 }
 
 const AUTO_SCALE_LIMIT: u32 = 4;
@@ -196,6 +218,20 @@ impl Hud {
             lang: Arc::new(Translations::default()),
             cursor: (-1.0, -1.0),
             items: Arc::default(),
+            vitals: Vitals::default(),
+        }
+    }
+
+    pub fn advance(&mut self, dt: f32, info: &HudInfo) {
+        if info.survival {
+            self.vitals.advance(
+                dt,
+                VitalsTick {
+                    health: info.health.map(health_points),
+                    food: info.food,
+                    saturation: info.saturation,
+                },
+            );
         }
     }
 
@@ -451,31 +487,133 @@ impl Hud {
         }
     }
 
+    fn hearts(
+        &self,
+        ui: &mut Ui,
+        (left, top, row_height): (f32, f32, f32),
+        info: &HudInfo,
+        health: i32,
+        hearts: u32,
+    ) {
+        let vitals = &self.vitals;
+        let blink = vitals.blinking();
+        let old = vitals.old_health();
+        let v = if self.hardcore { 45.0 } else { 0.0 };
+        let tint = if info.poison {
+            36.0
+        } else if info.wither {
+            72.0
+        } else {
+            0.0
+        };
+        let background = if blink { 25.0 } else { 16.0 };
+        let absorption = absorption_points(info.absorption);
+        for i in (0..hearts).rev() {
+            let x = left + (i % HEARTS_PER_ROW) as f32 * 8.0;
+            let mut y = top - (i / HEARTS_PER_ROW) as f32 * row_height;
+            y += vitals.heart_offset(i);
+            if info.regeneration && i == vitals.regeneration_index() {
+                y -= 2.0;
+            }
+            let heart = |ui: &mut Ui, u: f32| {
+                ui.sprite(x, y, 9.0, 9.0, icon(u, v, 9.0, 9.0), rgb(WHITE));
+            };
+            heart(ui, background);
+            let slot = i as i32;
+            if slot >= HEARTS as i32 {
+                let points = (slot - HEARTS as i32) * 2 + 1;
+                match points.cmp(&absorption) {
+                    std::cmp::Ordering::Less => heart(ui, 160.0),
+                    std::cmp::Ordering::Equal => heart(ui, 169.0),
+                    std::cmp::Ordering::Greater => {}
+                }
+                continue;
+            }
+            let points = slot * 2 + 1;
+            if blink {
+                match points.cmp(&old) {
+                    std::cmp::Ordering::Less => heart(ui, 70.0 + tint),
+                    std::cmp::Ordering::Equal => heart(ui, 79.0 + tint),
+                    std::cmp::Ordering::Greater => {}
+                }
+            }
+            match points.cmp(&health) {
+                std::cmp::Ordering::Less => heart(ui, 52.0 + tint),
+                std::cmp::Ordering::Equal => heart(ui, 61.0 + tint),
+                std::cmp::Ordering::Greater => {}
+            }
+        }
+    }
+
     fn vitals(&self, ui: &mut Ui, (w, h): (f32, f32), info: &HudInfo) {
         let left = (w / 2.0 - 91.0).floor();
         let right = (w / 2.0 + 91.0).floor();
         let top = h - 39.0;
+        let absorption = absorption_points(info.absorption);
+        let hearts = (HEARTS + (absorption as u32).div_ceil(2)).min(MAX_HEARTS);
+        let rows = hearts.div_ceil(HEARTS_PER_ROW) as i32;
+        let row_height = (10 - (rows - 2)).max(3) as f32;
         if let Some(health) = info.health {
-            let points = health.max(0.0).ceil() as i32;
+            self.hearts(
+                ui,
+                (left, top, row_height),
+                info,
+                health_points(health),
+                hearts,
+            );
+        }
+        if info.armor > 0 {
+            let y = top - (rows - 1) as f32 * row_height - 10.0;
+            let points = i32::from(info.armor);
             for i in 0..10 {
+                let u = match (i * 2 + 1).cmp(&points) {
+                    std::cmp::Ordering::Less => 34.0,
+                    std::cmp::Ordering::Equal => 25.0,
+                    std::cmp::Ordering::Greater => 16.0,
+                };
                 let x = left + i as f32 * 8.0;
-                ui.sprite(x, top, 9.0, 9.0, icon(16.0, 0.0, 9.0, 9.0), rgb(WHITE));
-                if i * 2 + 1 < points {
-                    ui.sprite(x, top, 9.0, 9.0, icon(52.0, 0.0, 9.0, 9.0), rgb(WHITE));
-                } else if i * 2 + 1 == points {
-                    ui.sprite(x, top, 9.0, 9.0, icon(61.0, 0.0, 9.0, 9.0), rgb(WHITE));
-                }
+                ui.sprite(x, y, 9.0, 9.0, icon(u, 9.0, 9.0, 9.0), rgb(WHITE));
             }
         }
         if let Some(food) = info.food {
+            let (background, filled) = if info.hunger {
+                (133.0, 36.0)
+            } else {
+                (16.0, 0.0)
+            };
             for i in 0..10 {
                 let x = right - i as f32 * 8.0 - 9.0;
-                ui.sprite(x, top, 9.0, 9.0, icon(16.0, 27.0, 9.0, 9.0), rgb(WHITE));
+                let y = top + self.vitals.food_offset(i as u32);
+                ui.sprite(x, y, 9.0, 9.0, icon(background, 27.0, 9.0, 9.0), rgb(WHITE));
                 if i * 2 + 1 < food {
-                    ui.sprite(x, top, 9.0, 9.0, icon(52.0, 27.0, 9.0, 9.0), rgb(WHITE));
+                    ui.sprite(
+                        x,
+                        y,
+                        9.0,
+                        9.0,
+                        icon(52.0 + filled, 27.0, 9.0, 9.0),
+                        rgb(WHITE),
+                    );
                 } else if i * 2 + 1 == food {
-                    ui.sprite(x, top, 9.0, 9.0, icon(61.0, 27.0, 9.0, 9.0), rgb(WHITE));
+                    ui.sprite(
+                        x,
+                        y,
+                        9.0,
+                        9.0,
+                        icon(61.0 + filled, 27.0, 9.0, 9.0),
+                        rgb(WHITE),
+                    );
                 }
+            }
+        }
+        if let Some(air) = info.air {
+            let air = i32::from(air);
+            let full = ((air - 2) * 10 + 299).div_euclid(300).clamp(0, 10);
+            let total = (air * 10 + 299).div_euclid(300).clamp(0, 10);
+            for i in 0..total {
+                let x = right - i as f32 * 8.0 - 9.0;
+                let u = if i < full { 16.0 } else { 25.0 };
+                ui.sprite(x, top - 10.0, 9.0, 9.0, icon(u, 18.0, 9.0, 9.0), rgb(WHITE));
             }
         }
         if let Some((bar, level)) = info.experience {
