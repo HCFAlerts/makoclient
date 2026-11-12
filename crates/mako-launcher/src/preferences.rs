@@ -5,6 +5,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::account::DEV_BUILD;
 use crate::mods::{self, ModKey};
 use crate::update::Channel;
 use crate::versions;
@@ -58,7 +59,14 @@ impl Preferences {
         Ok(())
     }
 
+    pub fn keep_dev_only(&mut self, dev_build: bool) {
+        if !dev_build {
+            self.checker = false;
+        }
+    }
+
     fn settle(&mut self) {
+        self.keep_dev_only(DEV_BUILD);
         if versions::playable(&self.game_version).is_none() {
             self.game_version = versions::DEFAULT.into();
         }
@@ -212,6 +220,29 @@ mod tests {
         };
         save(&path, &preferences)?;
         assert!(!load(&path)?.auto_update);
+        fs::remove_dir_all(directory)?;
+        Ok(())
+    }
+
+    #[test]
+    fn checker_textures_are_dev_only() -> Result<()> {
+        let mut normal = Preferences {
+            checker: true,
+            ..Preferences::default()
+        };
+        normal.keep_dev_only(false);
+        assert!(!normal.checker);
+        let mut dev = Preferences {
+            checker: true,
+            ..Preferences::default()
+        };
+        dev.keep_dev_only(true);
+        assert!(dev.checker);
+        let directory = std::env::temp_dir().join(format!("mako-checker-{}", std::process::id()));
+        let path = directory.join("preferences.json");
+        fs::create_dir_all(&directory)?;
+        fs::write(&path, r#"{"player_name":"Jan1k","checker":true}"#)?;
+        assert_eq!(load(&path)?.checker, DEV_BUILD);
         fs::remove_dir_all(directory)?;
         Ok(())
     }

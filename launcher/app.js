@@ -1,4 +1,4 @@
-import { decorate, icon } from "./icons.js";
+import { decorate } from "./icons.js";
 
 const $ = (selector) => document.querySelector(selector);
 const invoke = window.__TAURI__?.core?.invoke;
@@ -25,54 +25,16 @@ const defaults = {
 const previewCatalogue = {
   versions: [
     { id: "1.8.9", name: "Minecraft 1.8.9", protocol: 47, available: true },
-    { id: "1.21.11", name: "Minecraft 1.21.11", protocol: 774, available: false },
+    {
+      id: "1.21.11",
+      name: "Minecraft 1.21.11",
+      protocol: 774,
+      available: false,
+    },
   ],
-  categories: [
-    { id: "pvp_hud", name: "PvP HUD" },
-    { id: "performance", name: "Performance" },
-    { id: "visual", name: "Visual" },
-  ],
-  mods: [
-    ["keystrokes", "Keystrokes", "Shows your movement keys and mouse buttons."],
-    ["cps", "CPS", "Shows your clicks per second."],
-    ["fps", "FPS", "Shows your frames per second."],
-    ["armor_status", "Armor status", "Shows your armor and its durability."],
-    ["potion_status", "Potion status", "Shows active potion effects and their time left."],
-    ["coordinates", "Coordinates", "Shows your position and facing direction."],
-    ["toggle_sprint", "Toggle sprint", "Press once to keep sprinting."],
-  ].map(([id, name, description]) => ({
-    id,
-    name,
-    description,
-    category: "pvp_hud",
-    source: "builtin",
-    available: false,
-  })),
-};
-
-const MOD_ICONS = {
-  keystrokes: "keyboard",
-  cps: "mouse",
-  fps: "gauge",
-  armor_status: "shield",
-  potion_status: "flask",
-  coordinates: "compass",
-  toggle_sprint: "sprint",
 };
 
 decorate();
-
-function fitScene() {
-  const ratio = window.devicePixelRatio || 1;
-  const scene = document.querySelector(".scene");
-  const height = scene?.clientHeight || innerHeight;
-  const cover = Math.max(innerWidth / 480, height / 270) * ratio;
-  const pixel = Math.ceil(cover - 0.001) / ratio;
-  document.documentElement.style.setProperty(
-    "--art-size",
-    `${480 * pixel}px ${270 * pixel}px`,
-  );
-}
 
 const ART = {
   ocean: [480, 270],
@@ -94,10 +56,17 @@ function fitArt(element) {
   const [fx, fy] = (element.dataset.focus ?? `${width / 2},${height / 2}`)
     .split(",")
     .map(Number);
-  const place = (room, length, focus) =>
+  const top = Number(element.dataset.top ?? height);
+  const place = (room, length, focus, keep = length) =>
     Math.round(
-      Math.min(0, Math.max(room - length * pixel, room / 2 - focus * pixel)) *
-        ratio,
+      Math.min(
+        0,
+        Math.max(
+          room - length * pixel,
+          room / 2 - focus * pixel,
+          -keep * pixel,
+        ),
+      ) * ratio,
     ) / ratio;
   element.style.setProperty(
     "background-size",
@@ -105,7 +74,7 @@ function fitArt(element) {
   );
   element.style.setProperty(
     "background-position",
-    `${place(box.width, width, fx)}px ${place(box.height, height, fy)}px`,
+    `${place(box.width, width, fx)}px ${place(box.height, height, fy, top)}px`,
   );
 }
 
@@ -119,10 +88,8 @@ function watchArt(root = document) {
   });
 }
 
-fitScene();
 watchArt();
 window.addEventListener("resize", () => {
-  fitScene();
   document.querySelectorAll("[data-art]").forEach(fitArt);
 });
 
@@ -342,54 +309,19 @@ function renderVersions() {
     currentVersion()?.name ?? state.preferences.game_version;
 }
 
-function renderMods() {
-  const { categories, mods } = state.catalogue;
-  const filters = $("#mod-filters");
-  filters.replaceChildren(
-    ...[{ id: "all", name: "All" }, ...categories].map((category) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = `mod-filter${category.id === "all" ? " active" : ""}`;
-      button.textContent = category.name;
-      button.setAttribute("aria-pressed", String(category.id === "all"));
-      button.disabled = true;
-      return button;
-    }),
-  );
-  const names = Object.fromEntries(categories.map((item) => [item.id, item.name]));
-  const list = $("#mod-list");
-  list.replaceChildren(
-    ...mods.map((mod) => {
-      const card = document.createElement("article");
-      card.className = "mod-card";
-      card.innerHTML = `<div class="mod-head"><span class="mod-icon" aria-hidden="true">${icon(MOD_ICONS[mod.id])}</span><div class="mod-title"><h3></h3><small></small></div></div><p></p><div class="mod-foot"><span class="mod-state"></span><button type="button" class="icon-button" disabled>${icon("settings")}</button><input type="checkbox" class="mod-toggle" disabled /></div>`;
-      card.querySelector("h3").textContent = mod.name;
-      card.querySelector("small").textContent = names[mod.category] ?? "";
-      card.querySelector("p").textContent = mod.description;
-      card.querySelector(".mod-state").textContent = mod.available
-        ? "Available"
-        : "Coming soon";
-      card
-        .querySelector(".icon-button")
-        .setAttribute("aria-label", `${mod.name} settings`);
-      const toggle = card.querySelector(".mod-toggle");
-      toggle.setAttribute("aria-label", `Turn on ${mod.name}`);
-      toggle.checked = state.preferences.enabled_mods.some(
-        (key) => key.source === mod.source && key.id === mod.id,
-      );
-      return card;
-    }),
-  );
-}
-
 let lastAccountError = null;
 
 function renderAccount() {
-  const account = state.account ?? { available: false, dev_build: false, phase: "signed_out" };
+  const account = state.account ?? {
+    available: false,
+    dev_build: false,
+    phase: "signed_out",
+  };
   const signedIn = account.phase === "signed_in";
   const waiting = account.phase === "waiting";
   const busy = ["starting", "checking"].includes(account.phase);
   $("#dev-mark").hidden = !account.dev_build;
+  $("#checker-setting").hidden = !account.dev_build;
   $("#account").hidden = !account.available;
   const signIn = $("#account-sign-in");
   signIn.hidden = signedIn || waiting;
@@ -402,7 +334,9 @@ function renderAccount() {
   if (waiting) {
     code.replaceChildren(
       "Enter ",
-      Object.assign(document.createElement("strong"), { textContent: account.user_code }),
+      Object.assign(document.createElement("strong"), {
+        textContent: account.user_code,
+      }),
       ` at ${account.verification_uri.replace(/^https:\/\/(www\.)?/, "")}`,
     );
   }
@@ -410,7 +344,9 @@ function renderAccount() {
   head.hidden = !(signedIn && account.head);
   if (signedIn && account.head) head.src = account.head;
   $("#profile-icon").hidden = !head.hidden;
-  $("#profile-name").textContent = signedIn ? account.name : state.preferences.player_name;
+  $("#profile-name").textContent = signedIn
+    ? account.name
+    : state.preferences.player_name;
   const error = account.phase === "failed" ? account.message : account.warning;
   if (error && error !== lastAccountError) notice(error, true);
   lastAccountError = error ?? null;
@@ -428,8 +364,12 @@ async function accountAction(command) {
 }
 
 $("#account-sign-in").addEventListener("click", () => accountAction("sign_in"));
-$("#account-cancel").addEventListener("click", () => accountAction("cancel_sign_in"));
-$("#account-sign-out").addEventListener("click", () => accountAction("sign_out"));
+$("#account-cancel").addEventListener("click", () =>
+  accountAction("cancel_sign_in"),
+);
+$("#account-sign-out").addEventListener("click", () =>
+  accountAction("sign_out"),
+);
 
 function renderPreferences() {
   renderAccount();
@@ -606,11 +546,15 @@ try {
           current_version: "0.1.0",
           phase: "idle",
         },
-        account: { available: true, dev_build: false, warning: null, phase: "signed_out" },
+        account: {
+          available: true,
+          dev_build: false,
+          warning: null,
+          phase: "signed_out",
+        },
       }
     : await invoke("get_state");
   if (state.warning) notice(state.warning, true);
-  renderMods();
   renderPreferences();
   fillSettings();
   renderUpdate();

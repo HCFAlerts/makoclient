@@ -87,7 +87,11 @@ fn get_state(state: State<'_, Mutex<Launcher>>) -> CommandResult {
 }
 
 #[tauri::command]
-fn save_preferences(state: State<'_, Mutex<Launcher>>, preferences: Preferences) -> CommandResult {
+fn save_preferences(
+    state: State<'_, Mutex<Launcher>>,
+    mut preferences: Preferences,
+) -> CommandResult {
+    preferences.keep_dev_only(account::DEV_BUILD);
     with_launcher(state, |launcher| {
         preferences::save(&launcher.config_path, &preferences)?;
         launcher.preferences = preferences;

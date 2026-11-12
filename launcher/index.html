@@ -7,6 +7,13 @@
     <title>Mako Client</title>
     <link
       rel="preload"
+      href="assets/fonts/tektur-latin-variable.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link
+      rel="preload"
       href="assets/fonts/poppins-latin-400-normal.woff2"
       as="font"
       type="font/woff2"
@@ -27,10 +34,9 @@
     <script type="module" src="app.js"></script>
   </head>
   <body>
-    <div class="scene" aria-hidden="true"></div>
     <header class="topbar" data-tauri-drag-region>
       <a class="brand" href="#play" aria-label="Mako Client home"
-        ><img src="assets/mark.svg" alt="" /><span
+        ><img src="assets/mark.svg" alt="" /><span class="wordmark"
           >Mako <span>Client</span></span
         ></a
       >
@@ -47,16 +53,32 @@
         <button class="update-link" id="update-pill" type="button" hidden>
           Restart to update
         </button>
-        <span class="dev-mark" id="dev-mark" title="Developer build: no sign-in needed, no updates" hidden>DEV</span>
+        <span
+          class="dev-mark"
+          id="dev-mark"
+          title="Developer build: no sign-in needed, no updates"
+          hidden
+          >DEV</span
+        >
         <div class="account" id="account" hidden>
           <span class="account-code" id="account-code" hidden></span>
           <button class="account-action" id="account-sign-in" type="button">
             Sign in with Microsoft
           </button>
-          <button class="account-action quiet" id="account-cancel" type="button" hidden>
+          <button
+            class="account-action quiet"
+            id="account-cancel"
+            type="button"
+            hidden
+          >
             Cancel
           </button>
-          <button class="account-action quiet" id="account-sign-out" type="button" hidden>
+          <button
+            class="account-action quiet"
+            id="account-sign-out"
+            type="button"
+            hidden
+          >
             Sign out
           </button>
         </div>
@@ -103,138 +125,114 @@
     <main>
       <p id="notice" class="notice" role="status" hidden></p>
       <section id="page-play" class="page" aria-label="Play">
-        <div class="hero">
-          <h1 id="version-title">Minecraft 1.8.9</h1>
-          <div class="launch-row">
-            <button id="launch" class="launch-button" disabled>
-              <span data-icon="play"></span
-              ><span id="launch-label">Launch</span>
-            </button>
-            <label class="version-picker">
-              <span class="field-label">Version</span>
-              <span class="select-line">
-                <select id="game-version" aria-label="Minecraft version">
-                  <option value="1.8.9">Minecraft 1.8.9</option>
-                </select>
-                <span data-icon="chevron"></span>
-              </span>
-            </label>
-          </div>
-          <div class="launch-status" id="launch-status" hidden>
-            <span id="session-dot" class="status-dot"></span
-            ><span id="session-status" aria-live="polite"></span>
-            <button id="stop" class="status-action danger" hidden>Stop</button>
-            <button id="view-log" class="status-action" hidden>
-              Client log
-            </button>
-          </div>
-        </div>
-        <div class="dock">
-          <section class="whats-new" aria-labelledby="update-heading">
-            <div class="section-heading">
-              <h2 id="update-heading">
-                What’s new <span class="release-version">0.1.0</span>
-              </h2>
-              <button class="link" id="whats-new">
-                Changelog <span data-icon="arrow"></span>
+        <div class="banner" data-art="ocean" data-focus="300,104" data-top="30">
+          <div class="hero">
+            <h1 id="version-title">Minecraft 1.8.9</h1>
+            <div class="launch-row">
+              <button id="launch" class="launch-button" disabled>
+                <span data-icon="play"></span
+                ><span id="launch-label">Launch</span>
+              </button>
+              <label class="version-picker">
+                <span class="field-label">Version</span>
+                <span class="select-line">
+                  <select id="game-version" aria-label="Minecraft version">
+                    <option value="1.8.9">Minecraft 1.8.9</option>
+                  </select>
+                  <span data-icon="chevron"></span>
+                </span>
+              </label>
+            </div>
+            <div class="launch-status" id="launch-status" hidden>
+              <span id="session-dot" class="status-dot"></span
+              ><span id="session-status" aria-live="polite"></span>
+              <button id="stop" class="status-action danger" hidden>
+                Stop
+              </button>
+              <button id="view-log" class="status-action" hidden>
+                Client log
               </button>
             </div>
-            <div class="news-grid">
-              <article class="news-card">
-                <div
-                  class="news-art"
-                  data-art="breach"
-                  data-focus="146,52"
-                  aria-hidden="true"
-                ></div>
-                <div class="news-body">
-                  <h3>Server browser</h3>
-                  <p>Find and join servers from the title screen.</p>
-                </div>
-              </article>
-              <article class="news-card">
-                <div
-                  class="news-art"
-                  data-art="isle"
-                  data-focus="128,58"
-                  aria-hidden="true"
-                ></div>
-                <div class="news-body">
-                  <h3>Saved servers</h3>
-                  <p>Save up to 32 servers in the game or connect by address.</p>
-                </div>
-              </article>
-              <article class="news-card">
-                <div
-                  class="news-art"
-                  data-art="dusk"
-                  data-focus="84,82"
-                  aria-hidden="true"
-                ></div>
-                <div class="news-body">
-                  <h3>Automatic updates</h3>
-                  <p>New versions install on start, Stable or Experimental.</p>
-                </div>
-              </article>
-            </div>
-          </section>
+          </div>
         </div>
+        <section class="whats-new" aria-labelledby="update-heading">
+          <div class="section-heading">
+            <h2 id="update-heading">
+              What’s new <span class="release-version">0.1.0</span>
+            </h2>
+            <button class="link" id="whats-new">
+              Changelog <span data-icon="arrow"></span>
+            </button>
+          </div>
+          <div class="news-grid">
+            <article class="news-card">
+              <div
+                class="news-art"
+                data-art="breach"
+                data-focus="146,52"
+                aria-hidden="true"
+              ></div>
+              <div class="news-body">
+                <h3>Server browser</h3>
+                <p>Find and join servers from the title screen.</p>
+              </div>
+            </article>
+            <article class="news-card">
+              <div
+                class="news-art"
+                data-art="isle"
+                data-focus="128,58"
+                aria-hidden="true"
+              ></div>
+              <div class="news-body">
+                <h3>Saved servers</h3>
+                <p>Save up to 32 servers in the game or connect by address.</p>
+              </div>
+            </article>
+            <article class="news-card">
+              <div
+                class="news-art"
+                data-art="dusk"
+                data-focus="84,82"
+                aria-hidden="true"
+              ></div>
+              <div class="news-body">
+                <h3>Automatic updates</h3>
+                <p>New versions install on start, Stable or Experimental.</p>
+              </div>
+            </article>
+          </div>
+        </section>
       </section>
       <section
         id="page-mods"
-        class="page panel-page"
+        class="page mods-page"
         aria-labelledby="mods-heading"
         hidden
       >
-        <div class="panel">
-          <div class="page-hero" data-art="storm" data-focus="152,58">
-            <div class="panel-title">
-              <h1 id="mods-heading">Mods</h1>
-            </div>
-          </div>
-          <div class="mods-intro">
-            <h2>
-              Mods are coming soon via <span class="peakstone">peakstone.app</span>
-            </h2>
-            <p>
-              No mod can be turned on yet. These built-in PvP mods are planned.
-              Servers can turn off any mod, and no mod gives an unfair advantage.
-            </p>
-          </div>
-          <div class="toolbar">
-            <div
-              class="mod-filters"
-              id="mod-filters"
-              role="group"
-              aria-label="Mod categories"
-            ></div>
-            <label class="mod-search">
-              <span data-icon="search"></span
-              ><input
-                type="search"
-                id="mod-search"
-                placeholder="Search mods"
-                aria-label="Search mods"
-                autocomplete="off"
-                spellcheck="false"
-                disabled
-              />
-            </label>
-          </div>
-          <div class="mod-grid" id="mod-list"></div>
+        <div class="mods-intro">
+          <div
+            class="mods-art"
+            data-art="storm"
+            data-focus="120,62"
+            aria-hidden="true"
+          ></div>
+          <h1 id="mods-heading">
+            Mods are coming soon via
+            <span class="peakstone">peakstone.app</span>
+          </h1>
+          <p>
+            Servers can turn off any mod, and no mod gives an unfair advantage.
+          </p>
         </div>
       </section>
       <section
         id="page-settings"
-        class="page panel-page"
+        class="page settings-page"
         aria-labelledby="settings-heading"
         hidden
       >
-        <div
-          class="page-hero panel-title settings-title"
-          data-art="ocean"
-          data-focus="96,136"
-        >
+        <div class="page-head">
           <h1 id="settings-heading">Settings</h1>
           <div class="settings-actions">
             <p id="settings-feedback" role="status"></p>
@@ -277,7 +275,7 @@
               ></span>
             </div>
           </label>
-          <label class="setting-card" for="checker">
+          <label class="setting-card" for="checker" id="checker-setting" hidden>
             <div class="setting-head">
               <span>Checker textures</span>
               <small>Test textures instead of the Minecraft ones</small>

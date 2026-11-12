@@ -190,19 +190,20 @@ def run(args):
                 driver.screenshot(args.screenshots / 'build-notes.png')
                 driver.click('#build-done')
                 driver.click('nav [data-page="mods"]')
-                driver.wait("document.querySelectorAll('.mod-card').length === 7")
-                assert driver.execute("return [...document.querySelectorAll('.mod-toggle, .mod-card .icon-button, .mod-filter, #mod-search')].every(e => e.disabled)")
-                assert driver.execute("return document.querySelector('.mods-intro').textContent.includes('peakstone.app')")
+                driver.wait("!document.querySelector('#page-mods').hidden")
+                assert driver.execute("return document.querySelector('#mods-heading').textContent.includes('Mods are coming soon via peakstone.app')")
+                assert driver.execute("return !document.querySelector('#page-mods').querySelector('button, input, select')")
                 driver.screenshot(args.screenshots / 'mods.png')
                 driver.click('.settings-nav')
                 driver.wait("document.querySelector('.settings-nav').getAttribute('aria-current') === 'page'")
+                assert driver.execute("return document.querySelector('#checker-setting').hidden") == (not initial['account']['dev_build'])
                 driver.fill('#player-name', 'LauncherTest')
-                driver.click('#checker')
+                driver.click('#vsync')
                 driver.click('#save-settings')
                 driver.wait("document.querySelector('#settings-feedback').textContent.startsWith('Saved.')")
                 driver.screenshot(args.screenshots / 'settings.png')
                 preferences = driver.ipc('get_state')['ok']['preferences']
-                assert preferences['player_name'] == 'LauncherTest' and preferences['checker'] and preferences['auto_update']
+                assert preferences['player_name'] == 'LauncherTest' and not preferences['vsync'] and not preferences['checker'] and preferences['auto_update']
                 for invalid in ({'player_name': '--bad name'}, {'game_version': '1.21.11'}, {'game_version': '--connect'},
                                 {'enabled_mods': [{'source': 'builtin', 'id': 'keystrokes'}]}):
                     assert 'error' in driver.ipc('save_preferences', {'preferences': {**preferences, **invalid}}), invalid
@@ -229,7 +230,7 @@ def run(args):
                 driver.close()
                 driver.start(executable)
                 persisted = driver.ipc('get_state')['ok']['preferences']
-                assert persisted['player_name'] == 'LauncherTest' and persisted['checker'] and persisted['game_version'] == '1.8.9'
+                assert persisted['player_name'] == 'LauncherTest' and not persisted['vsync'] and persisted['game_version'] == '1.8.9'
                 assert 'servers' not in old.read_text()
                 print(f'Launcher {args.backend}: old preferences, version picker, Mods page, validation, persistence/restart, launch to main menu, duplicate prevention, log, unexpected exit and stop passed.')
             except Exception:

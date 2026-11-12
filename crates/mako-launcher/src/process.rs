@@ -38,7 +38,7 @@ pub fn arguments(preferences: &Preferences, session: Option<&GameSession>) -> Re
     if !preferences.vsync {
         args.push("--no-vsync".into());
     }
-    if preferences.checker {
+    if preferences.checker && crate::account::DEV_BUILD {
         args.push("--checker".into());
     }
     Ok(args)
@@ -241,17 +241,11 @@ mod tests {
             checker: true,
             ..Preferences::default()
         };
-        assert_eq!(
-            arguments(&preferences, None)?,
-            [
-                "--name",
-                "MakoDev",
-                "--game-version",
-                "1.8.9",
-                "--no-vsync",
-                "--checker"
-            ]
-        );
+        let mut expected = vec!["--name", "MakoDev", "--game-version", "1.8.9", "--no-vsync"];
+        if crate::account::DEV_BUILD {
+            expected.push("--checker");
+        }
+        assert_eq!(arguments(&preferences, None)?, expected);
         preferences.game_version = "1.21.11".into();
         assert!(arguments(&preferences, None).is_err());
         preferences.game_version = "--headless".into();
