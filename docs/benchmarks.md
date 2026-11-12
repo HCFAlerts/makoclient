@@ -289,3 +289,50 @@ Vsync on is unchanged: the client logs `present mode Fifo (the surface offers [M
 - The 0.1 % low on Wayland (234 FPS) stays below X11's (435): every native Wayland run, before and after the fix, has three frames of 24-42 ms, about one every 10 s, while the X11 runs have none (except one 20 ms frame in the worse run). The sweep timers put them into the same acquire call (maximum acquire time 28-37 ms), so the compositor did not hand a buffer back for 30 ms. The cause was not investigated.
 - One compositor on one machine: GNOME 50.6 / Mutter on an AMD iGPU. A compositor with `wp_tearing_control_v1` makes Mesa offer Immediate, so it is not paced (not tested here). Not measured: input lag, a discrete GPU, high-refresh displays (the interval is computed for them, not tested), view distance 12, fullscreen (Mutter can scan out a fullscreen window directly, which may change the picture).
 - Frames that are not presented are drawn in full. That is what an uncapped frame rate means; a frame cap would save the work but changes what the benchmark measures.
+
+## Windows FPS ceiling (2026-11-12)
+
+The founder saw about 1400 FPS at most on Windows (VSync off, Max Framerate Unlimited). This section measures where the frame time goes and removes the ceiling.
+
+Machine: Windows 11, AMD Ryzen CPU, AMD Radeon RX 6650 XT (driver 26.10.1, Vulkan; D3D12 driver 32.0.21045.16010), window 1280x720, wgpu 30.0.1, winit 0.30.13. The surface offers `[Immediate, Fifo, FifoRelaxed]` on Vulkan and `[Mailbox, Fifo, Immediate]` on D3D12, so both run Immediate without the Mailbox pacer.
+
+### Method
+
+Temporary timers (not committed) around every step of `App::redraw` and `Renderer::render`, averaged over blocks of 3000 frames; the client ran the demo world (`enter_demo`, release build with the `dev` feature, `--no-vsync`, `maxFps:260`) for 10-14 s per run. Backend picked with `WGPU_BACKEND`. `mako-bench` (hills, view radius 12, 1280x720, 3000 frames) gives the A/B numbers below.
+
+### Where the time goes (client, demo world, µs per frame, typical block)
+
+| step | Vulkan (before) | D3D12 | D3D12 + draw in `about_to_wait` (after) |
+| --- | --- | --- | --- |
+| winit between two frames | 52 | 48 | 15 |
+| network, physics, audio, entities, UI build, mesh queue, skins | 6 | 6 | 6 |
+| `get_current_texture` (acquire) | 190-340 | 4 | 4 |
+| prepare + encode | 61 | 85 | 83 |
+| `queue.submit` | 57 | 53 | 51 |
+| `queue.present` | 285-325 | 190 | 170-210 |
+| FPS | 1200-1600 (median about 1500) | 2400-2600 | 2600-3050 (median about 2800) |
+
+Reading it: the game's own CPU work is about 6 µs per frame. On Vulkan 75-80 % of the frame is inside the AMD driver's acquire and present calls. The same frames through D3D12 (DXGI flip model with tearing) need 4 µs to acquire and about 100 µs less to present. Drawing straight from `about_to_wait` instead of `request_redraw` (which goes through a Windows `WM_PAINT` round trip) saves another 35 µs per frame. A frame latency of 1 was slower on D3D12 (about 2300 FPS) and 3 was the same as 2, so the latency stays at 2.
+
+### Results (`mako-bench`, interleaved, after this change)
+
+| run | backend | avg FPS | 1 % low | 0.1 % low | p99 ms |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Vulkan | 1420 | 468 | 346 | 1.72 |
+| 1 | D3D12 | 2161 | 437 | 351 | 1.89 |
+| 2 | Vulkan | 1353 | 372 | 290 | 2.30 |
+| 2 | D3D12 | 2138 | 468 | 364 | 1.76 |
+| 3 | Vulkan | 1431 | 527 | 404 | 1.64 |
+| 3 | D3D12 | 2254 | 544 | 405 | 1.52 |
+
+Median average FPS 1420 → 2161 (+52 %); the lows and p99 are about the same (they come from other frames, not the present path). The bench already drew from `about_to_wait`, so it shows only the backend part. Startup: D3D12 needs about 90 ms more to create the device and compile the shaders with FXC (532 vs 444 ms `gpu_init`). The offscreen screenshots of the player and inventory scenes are byte-identical on both backends.
+
+### Change
+
+- `mako_render::backend_candidates()`: on Windows try D3D12 first, then all backends; elsewhere all backends as before. `WGPU_BACKEND` (for example `WGPU_BACKEND=vulkan`) overrides it. The client and `mako-bench` fall back to the next candidate if a backend cannot open the window surface or the device.
+- The Windows client draws straight from `about_to_wait` when no frame cap is waiting; other platforms keep `request_redraw` (Wayland frame callbacks, macOS).
+
+### What is left
+
+- The ceiling now is driver work per frame: `present` (about 0.19 ms) plus wgpu's encode and submit (about 0.13 ms). Fewer passes or draw calls would shave the second part; the first is the driver.
+- Not measured: NVIDIA and Intel GPUs on Windows (D3D12 is the usual best path there too, but not verified), fullscreen, a real server scene with many players and skins, input lag.

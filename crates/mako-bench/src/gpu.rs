@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use glam::Vec3;
-use mako_render::{Camera, MeshQueue, Renderer, checker_atlas, mesh_sections};
+use mako_render::{Camera, MeshQueue, Renderer, backend_candidates, checker_atlas, mesh_sections};
 use mako_world::{SectionPos, World};
 
 use crate::terrain::Scene;
@@ -106,24 +106,38 @@ impl Run<'_> {
                 )
                 .context("cannot create window")?,
         );
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
-            Box::new(window.clone()),
-        ));
-        let surface = instance
-            .create_surface(window.clone())
-            .context("cannot create surface")?;
         let size = window.inner_size();
-        let mut renderer = pollster::block_on(Renderer::new(
-            &instance,
-            surface,
-            (size.width, size.height),
-            &atlas,
-            self.settings.vsync,
-            window
-                .current_monitor()
-                .or_else(|| window.available_monitors().next())
-                .and_then(|monitor| monitor.refresh_rate_millihertz()),
-        ))?;
+        let refresh = window
+            .current_monitor()
+            .or_else(|| window.available_monitors().next())
+            .and_then(|monitor| monitor.refresh_rate_millihertz());
+        let mut opened = None;
+        for backends in backend_candidates() {
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+                backends,
+                ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window.clone()))
+            });
+            let surface = instance
+                .create_surface(window.clone())
+                .context("cannot create surface")?;
+            match pollster::block_on(Renderer::new(
+                &instance,
+                surface,
+                (size.width, size.height),
+                &atlas,
+                self.settings.vsync,
+                refresh,
+            )) {
+                Ok(renderer) => {
+                    opened = Some(renderer);
+                    break;
+                }
+                Err(error) => eprintln!("cannot start the {backends:?} renderer: {error}"),
+            }
+        }
+        let Some(mut renderer) = opened else {
+            bail!("no graphics backend could start");
+        };
         let gpu_init_ms = gpu_start.elapsed().as_secs_f64() * 1e3;
 
         renderer.set_occlusion_culling(self.settings.occlusion);

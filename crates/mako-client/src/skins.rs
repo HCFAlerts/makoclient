@@ -48,11 +48,38 @@ pub struct Look {
     pub cape: Option<u16>,
 }
 
+#[derive(Debug, Default)]
+struct States([FxHashMap<String, State>; 2]);
+
+impl States {
+    fn get(&self, kind: Kind, hash: &str) -> Option<&State> {
+        self.0[kind as usize].get(hash)
+    }
+
+    fn insert(&mut self, (kind, hash): Key, state: State) {
+        self.0[kind as usize].insert(hash, state);
+    }
+
+    fn remove(&mut self, (kind, hash): &Key) -> Option<State> {
+        self.0[*kind as usize].remove(hash)
+    }
+
+    fn len(&self) -> usize {
+        self.0.iter().map(FxHashMap::len).sum()
+    }
+
+    fn forget_unused(&mut self) {
+        for map in &mut self.0 {
+            map.retain(|_, s| !matches!(s, State::Missing | State::Decoded(_)));
+        }
+    }
+}
+
 struct Inner {
     jobs: Option<Sender<Job>>,
     done: Receiver<Done>,
     done_sender: Sender<Done>,
-    states: FxHashMap<Key, State>,
+    states: States,
     decoded: Vec<Key>,
     slots: Vec<Option<(Key, u64)>>,
     frame: u64,
@@ -182,7 +209,7 @@ impl Skins {
                 jobs: None,
                 done,
                 done_sender,
-                states: FxHashMap::default(),
+                states: States::default(),
                 decoded: Vec::new(),
                 slots: vec![None; usize::from(SKIN_SLOTS)],
                 frame: 0,
@@ -194,11 +221,10 @@ impl Skins {
     }
 
     pub fn texture(&self, kind: Kind, url: &str) -> Option<u16> {
-        let hash = texture_hash(url)?.to_ascii_lowercase();
+        let hash = texture_hash(url)?;
         let inner = &mut *self.inner.borrow_mut();
         let frame = inner.frame;
-        let key = (kind, hash);
-        match inner.states.get(&key) {
+        match inner.states.get(kind, hash) {
             Some(State::Ready(slot)) => {
                 let slot = *slot;
                 if let Some(Some((_, used))) = inner.slots.get_mut(usize::from(slot)) {
@@ -209,13 +235,12 @@ impl Skins {
             Some(_) => None,
             None => {
                 if inner.states.len() >= MAX_KNOWN {
-                    inner
-                        .states
-                        .retain(|_, s| !matches!(s, State::Missing | State::Decoded(_)));
+                    inner.states.forget_unused();
                 }
                 if inner.jobs.is_none() {
                     inner.jobs = spawn_workers(self.cache.clone(), &inner.done_sender);
                 }
+                let key = (kind, hash.to_string());
                 let job = Job {
                     key: key.clone(),
                     url: url.to_string(),
@@ -294,7 +319,7 @@ impl Skins {
             let Some(key) = inner.decoded.pop() else {
                 break;
             };
-            if !matches!(inner.states.get(&key), Some(State::Decoded(_))) {
+            if !matches!(inner.states.get(key.0, &key.1), Some(State::Decoded(_))) {
                 continue;
             }
             let Some(slot) = inner.free_slot() else {
@@ -363,13 +388,13 @@ mod tests {
         );
         let foreign = textures(Some("https://evil.example/x.png"), SkinModel::Classic, None);
         assert_eq!(skins.look(slim_uuid, Some(&foreign)).model, SkinModel::Slim);
-        assert!(skins.inner.borrow().states.is_empty());
+        assert_eq!(skins.inner.borrow().states.len(), 0);
     }
 
     #[test]
     fn a_loaded_skin_takes_the_model_from_the_textures() {
         let skins = Skins::new(None);
-        let url = "http://textures.minecraft.net/texture/ABC1";
+        let url = "http://textures.minecraft.net/texture/abc1";
         let key = (Kind::Skin, "abc1".to_string());
         skins.inner.borrow_mut().states.insert(key, State::Ready(7));
         let slim = textures(Some(url), SkinModel::Slim, None);
@@ -391,7 +416,7 @@ mod tests {
             .states
             .insert((Kind::Skin, "old".into()), State::Ready(5));
         assert_eq!(inner.free_slot(), Some(5));
-        assert!(!inner.states.contains_key(&(Kind::Skin, "old".into())));
+        assert!(inner.states.get(Kind::Skin, "old").is_none());
         inner.slots[5] = Some(((Kind::Skin, "new".into()), 10));
         assert_eq!(inner.free_slot(), None, "skins drawn this frame stay");
     }

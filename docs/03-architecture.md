@@ -68,7 +68,7 @@ We do not rewrite what exists. Licenses must allow closed source (MIT, Apache, Z
 
 | Purpose | Library | License |
 | --- | --- | --- |
-| Graphics | `wgpu` (Vulkan, DX12, Metal, OpenGL) | Apache-2.0 / MIT |
+| Graphics | `wgpu` (Vulkan, DX12, Metal, OpenGL; Windows tries DX12 first, see [benchmarks](benchmarks.md#windows-fps-ceiling-2026-11-12)) | Apache-2.0 / MIT |
 | Window and input | `winit` (X11 and Wayland) | Apache-2.0 / MIT |
 | Networking | `tokio` | MIT |
 | Encryption | `aes` + `cfb8` (RustCrypto) | Apache-2.0 / MIT |

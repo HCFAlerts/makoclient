@@ -226,7 +226,7 @@ impl EntityMesh {
                 light,
                 slot_origin(cape.slot),
                 [1.0; 4],
-                [1.0, hurt],
+                [1.0, 0.0],
             );
         }
     }

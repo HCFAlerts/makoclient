@@ -227,7 +227,8 @@ fn push_players(renderer: &mut Renderer, scene: &Scene, textured: bool) -> Resul
 
 pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     let atlas = load_atlas(false);
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
     let mut renderer = pollster::block_on(Renderer::offscreen(&instance, (width, height), &atlas))?;
     let mut font = BitmapFont::from_atlas(&[]);
     let mut hud = Hud::new(font.clone());

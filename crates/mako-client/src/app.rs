@@ -14,7 +14,8 @@ use mako_physics::{
 use mako_render::sections_affected_by;
 use mako_render::{
     Boxes, Camera, Cape, CapeSwing, EntityMesh, Frustum, INVENTORY_MODEL_SCALE, MeshQueue,
-    PlayerInstance, PlayerPose, Renderer, checker_atlas, mesh_sections, name_tag_anchor, rgba,
+    PlayerInstance, PlayerPose, Renderer, backend_candidates, checker_atlas, mesh_sections,
+    name_tag_anchor, rgba,
 };
 use mako_world::{
     Entities, Entity, EntityKind, SKIN_PART_CAPE, SKIN_PARTS_ALL, SectionPos, World, mob_size,
@@ -106,6 +107,7 @@ struct Gfx {
 }
 
 const MESH_BUDGET: std::time::Duration = std::time::Duration::from_millis(2);
+const DRAW_IN_ABOUT_TO_WAIT: bool = cfg!(windows);
 
 pub struct App {
     options: Options,
@@ -371,21 +373,45 @@ impl App {
                 )
                 .context("cannot create window")?,
         );
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
-            Box::new(window.clone()),
-        ));
-        let surface = instance
-            .create_surface(window.clone())
-            .context("cannot create surface")?;
         let size = window.inner_size();
-        let renderer = pollster::block_on(Renderer::new(
-            &instance,
-            surface,
-            (size.width, size.height),
-            &atlas,
-            self.options.vsync && self.game_options.vsync,
-            refresh_millihertz(&window),
-        ))?;
+        let mut failure = None;
+        let mut opened = None;
+        for backends in backend_candidates() {
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+                backends,
+                ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window.clone()))
+            });
+            let surface = match instance.create_surface(window.clone()) {
+                Ok(surface) => surface,
+                Err(error) => {
+                    log::warn!("cannot create a {backends:?} surface: {error}");
+                    failure = Some(anyhow::Error::new(error));
+                    continue;
+                }
+            };
+            match pollster::block_on(Renderer::new(
+                &instance,
+                surface,
+                (size.width, size.height),
+                &atlas,
+                self.options.vsync && self.game_options.vsync,
+                refresh_millihertz(&window),
+            )) {
+                Ok(renderer) => {
+                    opened = Some(renderer);
+                    break;
+                }
+                Err(error) => {
+                    log::warn!("cannot start the {backends:?} renderer: {error}");
+                    failure = Some(error.into());
+                }
+            }
+        }
+        let renderer = match (opened, failure) {
+            (Some(renderer), _) => renderer,
+            (None, Some(error)) => return Err(error),
+            (None, None) => bail!("no graphics backend is available"),
+        };
         let info = renderer.adapter_info();
         log::info!(
             "graphics adapter: {} ({:?}, {:?}, driver {} {})",
@@ -1282,15 +1308,15 @@ impl App {
             .world
             .players
             .get(uuid)
-            .and_then(|info| info.textures.clone())
+            .and_then(|info| info.textures.as_ref())
             .filter(|t| t.skin_url.is_some() || t.cape_url.is_some());
-        let textures = listed.or_else(|| {
-            let session = session?;
-            (parse_uuid(&session.uuid) == Some(uuid))
-                .then(|| self.skins.own_profile(&session.uuid))
-                .flatten()
-        });
-        self.skins.look(uuid, textures.as_ref())
+        if listed.is_some() {
+            return self.skins.look(uuid, listed);
+        }
+        let profile = session
+            .filter(|s| parse_uuid(&s.uuid) == Some(uuid))
+            .and_then(|s| self.skins.own_profile(&s.uuid));
+        self.skins.look(uuid, profile.as_ref())
     }
 
     fn own_instance(&self, sample: &Sample) -> PlayerInstance {
@@ -1844,7 +1870,11 @@ impl ApplicationHandler for App {
             Some(wake) => event_loop.set_control_flow(ControlFlow::WaitUntil(wake)),
             None => {
                 event_loop.set_control_flow(ControlFlow::Poll);
-                gfx.window.request_redraw();
+                if DRAW_IN_ABOUT_TO_WAIT {
+                    self.redraw(event_loop);
+                } else {
+                    gfx.window.request_redraw();
+                }
             }
         }
     }

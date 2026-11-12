@@ -71,6 +71,18 @@ pub struct Renderer {
     vsync: bool,
 }
 
+pub fn backend_candidates() -> Vec<wgpu::Backends> {
+    preferred_backends(wgpu::Backends::from_env(), cfg!(windows))
+}
+
+fn preferred_backends(from_env: Option<wgpu::Backends>, windows: bool) -> Vec<wgpu::Backends> {
+    match from_env {
+        Some(backends) => vec![backends],
+        None if windows => vec![wgpu::Backends::DX12, wgpu::Backends::all()],
+        None => vec![wgpu::Backends::all()],
+    }
+}
+
 fn choose_present_mode(available: &[wgpu::PresentMode], vsync: bool) -> wgpu::PresentMode {
     let wanted: &[wgpu::PresentMode] = if vsync {
         &[wgpu::PresentMode::FifoRelaxed, wgpu::PresentMode::Fifo]
@@ -778,6 +790,20 @@ mod tests {
             FifoRelaxed
         );
         assert_eq!(choose_present_mode(&[Mailbox, Fifo], true), Fifo);
+    }
+
+    #[test]
+    fn windows_tries_dx12_first_and_the_environment_wins() {
+        use wgpu::Backends;
+        assert_eq!(
+            preferred_backends(None, true),
+            [Backends::DX12, Backends::all()]
+        );
+        assert_eq!(preferred_backends(None, false), [Backends::all()]);
+        assert_eq!(
+            preferred_backends(Some(Backends::VULKAN), true),
+            [Backends::VULKAN]
+        );
     }
 
     #[test]
