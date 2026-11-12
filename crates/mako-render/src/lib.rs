@@ -2,6 +2,7 @@ pub mod arena;
 pub mod atlas;
 pub mod boxes;
 pub mod camera;
+pub mod crack;
 pub mod entities;
 pub mod frustum;
 pub mod gpu;

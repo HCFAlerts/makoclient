@@ -12,6 +12,7 @@ use mako_physics::{
     Aabb, ClickAction, ClickEnv, ClickInput, Clicker, Pick, Target as AttackTarget, entity_box,
     eye_medium, outline_box, pick,
 };
+use mako_render::crack::Crack;
 use mako_render::sections_affected_by;
 use mako_render::{
     Boxes, Camera, Cape, CapeSwing, EntityMesh, Frustum, INVENTORY_MODEL_SCALE, MeshQueue,
@@ -131,6 +132,7 @@ pub struct App {
     click_actions: Vec<ClickAction>,
     pick_boxes: Vec<Aabb>,
     outline_boxes: Vec<Aabb>,
+    cracks: Vec<Crack>,
     broken: Vec<SectionPos>,
     mesh_queue: MeshQueue,
     #[cfg(feature = "frame-log")]
@@ -310,6 +312,7 @@ impl App {
             click_actions: Vec::new(),
             pick_boxes: Vec::new(),
             outline_boxes: Vec::new(),
+            cracks: Vec::new(),
             broken: Vec::new(),
             mesh_queue: MeshQueue::default(),
             #[cfg(feature = "frame-log")]
@@ -813,6 +816,7 @@ impl App {
         self.sim
             .advance(&mut self.world, dt, &input, |phase| match phase {
                 Phase::Before(player, world, tick_input) => {
+                    world.breaks.tick();
                     sounds.begin_tick(player);
                     let pending = std::mem::take(clicks);
                     let pending_use = std::mem::take(use_clicks);
@@ -1608,8 +1612,20 @@ impl App {
         self.push_entities(&mut boxes, dt);
         self.push_players(&mut figures, &render_camera);
         let outline = self.outline_target();
+        let own_crack = if self.in_game {
+            self.clicker.crack()
+        } else {
+            None
+        };
+        collect_cracks(
+            &self.world,
+            own_crack,
+            &mut self.cracks,
+            &mut self.outline_boxes,
+        );
         let Some(gfx) = &mut self.gfx else { return };
         gfx.renderer.set_outline(outline);
+        gfx.renderer.set_cracks(&self.cracks);
         *gfx.renderer.boxes_mut() = boxes;
         *gfx.renderer.entities_mut() = figures;
         let (width, height) = gfx.renderer.size();
@@ -1949,6 +1965,25 @@ fn refresh_millihertz(window: &Window) -> Option<u32> {
         .current_monitor()
         .or_else(|| window.available_monitors().next())
         .and_then(|monitor| monitor.refresh_rate_millihertz())
+}
+
+pub fn collect_cracks(
+    world: &World,
+    own: Option<([i32; 3], u8)>,
+    out: &mut Vec<Crack>,
+    scratch: &mut Vec<Aabb>,
+) {
+    out.clear();
+    for (block, stage) in own.into_iter().chain(world.breaks.iter()) {
+        if let Some(b) = outline_box(world, block, scratch) {
+            out.push(Crack {
+                block,
+                min: Vec3::new(b.min_x as f32, b.min_y as f32, b.min_z as f32),
+                max: Vec3::new(b.max_x as f32, b.max_y as f32, b.max_z as f32),
+                stage,
+            });
+        }
+    }
 }
 
 pub fn block_outline(

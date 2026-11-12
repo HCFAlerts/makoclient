@@ -773,11 +773,13 @@ impl ReadLoop {
                 z: p.position.z,
                 state: p.state,
             })?,
-            ClientboundPacket::BlockBreakAnimation(p) => self.emit(ServerEvent::BlockBreakStage {
-                id: p.entity_id,
-                position: [p.position.x, p.position.y, p.position.z],
-                stage: p.stage,
-            })?,
+            ClientboundPacket::BlockBreakAnimation(p) => {
+                self.emit(ServerEvent::BlockBreakStage {
+                    id: p.entity_id,
+                    position: [p.position.x, p.position.y, p.position.z],
+                    stage: p.stage,
+                })?
+            }
             ClientboundPacket::ChangeGameState(p) => self.emit(ServerEvent::GameState {
                 reason: p.reason,
                 value: p.value,
