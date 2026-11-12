@@ -148,7 +148,7 @@ def scenario(name, appimage, served, env, original, downloads):
         assert any('current_version=' + VERSION_A in path for path, _ in served.requests)
         if downloads:
             wait_for(lambda: seen(served, 'b.AppImage'), 30, f'{name}: payload download')
-        time.sleep(8)
+        time.sleep(12)
         assert (not downloads) or seen(served, 'b.AppImage')
         assert downloads or not seen(served, 'b.AppImage'), f'{name}: payload was fetched'
         assert processes_of(appimage), f'{name}: launcher is gone'

@@ -1,3 +1,6 @@
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -11,6 +14,8 @@ use url::Url;
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 pub const RETRY_INTERVAL: Duration = Duration::from_secs(2 * 60);
 pub const SCHEDULER_TICK: Duration = Duration::from_secs(2);
+pub const INSTALL_HANDOFF_DELAY: Duration = Duration::from_secs(2);
+pub const INSTALL_MARKER: &str = "update-target";
 const AUTO_INSTALL_DELAY: Duration = Duration::from_secs(4);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const CHANNEL_TOKEN: &str = "{channel}";
@@ -117,12 +122,12 @@ pub fn auto_check_due(
 
 pub fn auto_install_due(
     auto_update: bool,
-    ready: bool,
+    notice_shown: bool,
     game_busy: bool,
     now: Instant,
     ready_since: &mut Option<Instant>,
 ) -> bool {
-    if !auto_update || !ready || game_busy {
+    if !auto_update || !notice_shown || game_busy {
         *ready_since = None;
         return false;
     }
@@ -146,6 +151,9 @@ pub enum Phase {
     Ready {
         version: String,
     },
+    Installing {
+        version: String,
+    },
     Failed {
         message: String,
     },
@@ -160,14 +168,48 @@ pub struct View {
     pub phase: Phase,
 }
 
-struct Staged {
+pub struct Staged {
     update: Update,
     bytes: Vec<u8>,
+}
+
+impl Staged {
+    pub fn install(self, marker: &Path) -> Result<(), String> {
+        if let Err(error) = record_install(marker, &self.update.version) {
+            eprintln!("Could not record the update target: {error}");
+        }
+        self.update.install(&self.bytes).map_err(|error| {
+            let _ = fs::remove_file(marker);
+            friendly(&error)
+        })
+    }
+}
+
+fn record_install(path: &Path, version: &str) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, version)
+}
+
+pub fn take_install_confirmation(path: &Path, current_version: &str) -> Option<String> {
+    let mut target = String::new();
+    File::open(path)
+        .ok()?
+        .take(256)
+        .read_to_string(&mut target)
+        .ok()?;
+    if target != current_version {
+        return None;
+    }
+    let _ = fs::remove_file(path);
+    Some(target)
 }
 
 struct Inner {
     phase: Phase,
     staged: Option<Staged>,
+    ready_notice_shown: bool,
 }
 
 pub struct Updates {
@@ -186,6 +228,7 @@ impl Updates {
             inner: Mutex::new(Inner {
                 phase: Phase::Idle,
                 staged: None,
+                ready_notice_shown: false,
             }),
         }
     }
@@ -218,7 +261,10 @@ impl Updates {
         self.with_inner(|inner| {
             if matches!(
                 inner.phase,
-                Phase::Checking | Phase::Downloading { .. } | Phase::Ready { .. }
+                Phase::Checking
+                    | Phase::Downloading { .. }
+                    | Phase::Ready { .. }
+                    | Phase::Installing { .. }
             ) {
                 return false;
             }
@@ -244,8 +290,24 @@ impl Updates {
         )
     }
 
-    pub fn is_ready(&self) -> bool {
-        self.can_install && matches!(self.view().phase, Phase::Ready { .. })
+    pub fn acknowledge_ready(&self, shown_version: &str) {
+        self.with_inner(|inner| {
+            if matches!(&inner.phase, Phase::Ready { version } if version == shown_version) {
+                inner.ready_notice_shown = true;
+            }
+        });
+    }
+
+    pub fn ready_notice_shown(&self) -> bool {
+        self.with_inner(|inner| {
+            inner.ready_notice_shown && matches!(inner.phase, Phase::Ready { .. })
+        })
+        .unwrap_or(false)
+    }
+
+    pub fn installing(&self) -> bool {
+        self.with_inner(|inner| matches!(inner.phase, Phase::Installing { .. }))
+            .unwrap_or(false)
     }
 
     pub fn failed(&self) -> bool {
@@ -272,31 +334,26 @@ impl Updates {
                 version: update.version.clone(),
             };
             inner.staged = Some(Staged { update, bytes });
+            inner.ready_notice_shown = false;
         });
     }
 
-    pub fn install(&self, client_running: bool) -> Result<(), String> {
+    pub fn begin_install(&self, client_running: bool) -> Result<Staged, String> {
         if client_running {
             return Err("Close the game before updating.".into());
         }
-        let staged = self
-            .with_inner(|inner| {
-                if matches!(inner.phase, Phase::Ready { .. }) {
-                    inner.staged.take()
-                } else {
-                    None
-                }
-            })
-            .flatten()
-            .ok_or_else(|| "No update is ready to install.".to_string())?;
-        match staged.update.install(&staged.bytes) {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                let message = friendly(&error);
-                self.fail(message.clone());
-                Err(message)
+        self.with_inner(|inner| {
+            if !matches!(inner.phase, Phase::Ready { .. }) {
+                return None;
             }
-        }
+            let staged = inner.staged.take()?;
+            inner.phase = Phase::Installing {
+                version: staged.update.version.clone(),
+            };
+            Some(staged)
+        })
+        .flatten()
+        .ok_or_else(|| "No update is ready to install.".to_string())
     }
 }
 
@@ -489,6 +546,40 @@ mod tests {
     }
 
     #[test]
+    fn only_the_ready_versions_notice_arms_automatic_install() {
+        let updates = enabled();
+        updates.acknowledge_ready("0.2.0");
+        updates.set_phase(Phase::Ready {
+            version: "0.2.0".into(),
+        });
+        assert!(!updates.ready_notice_shown());
+        updates.acknowledge_ready("0.1.9");
+        assert!(!updates.ready_notice_shown());
+        updates.acknowledge_ready("0.2.0");
+        assert!(updates.ready_notice_shown());
+        assert!(!updates.for_channel_change().ready_notice_shown());
+        updates.set_phase(Phase::Installing {
+            version: "0.2.0".into(),
+        });
+        assert!(!updates.ready_notice_shown());
+        assert!(!updates.begin_check());
+    }
+
+    #[test]
+    fn confirms_an_install_once_the_target_version_opens() -> io::Result<()> {
+        let marker =
+            std::env::temp_dir().join(format!("mako-update-target-{}", std::process::id()));
+        record_install(&marker, "0.2.0")?;
+        assert_eq!(take_install_confirmation(&marker, "0.1.6"), None);
+        assert_eq!(
+            take_install_confirmation(&marker, "0.2.0").as_deref(),
+            Some("0.2.0")
+        );
+        assert_eq!(take_install_confirmation(&marker, "0.2.0"), None);
+        Ok(())
+    }
+
+    #[test]
     fn experimental_falls_back_to_stable() -> Result<(), SettingsError> {
         let template = "https://updates.example.test/{channel}/latest.json";
         let settings = Settings::parse(Some(template), Some("key"), false)?
@@ -586,16 +677,16 @@ mod tests {
         experimental.progress("0.2.0", 20, Some(100));
         experimental.fail("Could not reach the update server.".into());
         assert_eq!(stable.view().phase, Phase::Checking);
-        assert!(stable.install(false).is_err());
+        assert!(stable.begin_install(false).is_err());
     }
 
     #[test]
     fn install_is_refused_while_the_game_runs_or_nothing_is_staged() {
         let updates = enabled();
         assert_eq!(
-            updates.install(true),
-            Err("Close the game before updating.".into())
+            updates.begin_install(true).err().as_deref(),
+            Some("Close the game before updating.")
         );
-        assert!(updates.install(false).is_err());
+        assert!(updates.begin_install(false).is_err());
     }
 }

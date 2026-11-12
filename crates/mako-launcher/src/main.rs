@@ -26,6 +26,7 @@ struct Launcher {
     client_path: PathBuf,
     log_path: PathBuf,
     warning: Option<String>,
+    updated_to: Option<String>,
     process: ClientProcess,
     launch_in_progress: bool,
     updates: Arc<Updates>,
@@ -52,6 +53,7 @@ struct Snapshot {
     client_available: bool,
     session: Session,
     warning: Option<String>,
+    updated_to: Option<String>,
     update: update::View,
     account: account::View,
 }
@@ -64,6 +66,7 @@ impl Launcher {
             client_available: self.client_path.is_file(),
             session: self.process.status()?,
             warning: self.warning.clone(),
+            updated_to: self.updated_to.clone(),
             update: self.updates.view(),
             account: self.accounts.view(),
         })
@@ -83,8 +86,13 @@ fn with_launcher<T>(
 }
 
 #[tauri::command]
-fn get_state(state: State<'_, Mutex<Launcher>>) -> CommandResult {
-    with_launcher(state, Launcher::snapshot)
+fn get_state(state: State<'_, Mutex<Launcher>>, presented_update: Option<String>) -> CommandResult {
+    with_launcher(state, |launcher| {
+        if let Some(version) = presented_update {
+            launcher.updates.acknowledge_ready(&version);
+        }
+        launcher.snapshot()
+    })
 }
 
 #[tauri::command]
@@ -94,6 +102,9 @@ fn save_preferences(
 ) -> CommandResult {
     preferences.keep_dev_only(account::DEV_BUILD);
     with_launcher(state, |launcher| {
+        if launcher.updates.installing() {
+            anyhow::bail!("Wait for the launcher update to finish.");
+        }
         preferences::save(&launcher.config_path, &preferences)?;
         if launcher.preferences.update_channel != preferences.update_channel {
             launcher.updates = Arc::new(launcher.updates.for_channel_change());
@@ -107,6 +118,9 @@ fn save_preferences(
 #[tauri::command]
 async fn launch_client(state: State<'_, Mutex<Launcher>>) -> CommandResult {
     let accounts = with_launcher(state.clone(), |launcher| {
+        if launcher.updates.installing() {
+            anyhow::bail!("Wait for the launcher update to finish.");
+        }
         if launcher.launch_in_progress || launcher.process.status()?.running {
             anyhow::bail!("The client is already starting or running.");
         }
@@ -200,11 +214,19 @@ fn check_for_updates(app: tauri::AppHandle, state: State<'_, Mutex<Launcher>>) -
 
 fn install_staged(app: &tauri::AppHandle, launcher: &mut Launcher) -> Result<()> {
     let running = launcher.launch_in_progress || launcher.process.status()?.running;
-    launcher
-        .updates
-        .install(running)
-        .map_err(anyhow::Error::msg)?;
-    app.restart()
+    let updates = launcher.updates.clone();
+    let staged = updates.begin_install(running).map_err(anyhow::Error::msg)?;
+    let marker = launcher.config_path.with_file_name(update::INSTALL_MARKER);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(update::INSTALL_HANDOFF_DELAY).await;
+        match tauri::async_runtime::spawn_blocking(move || staged.install(&marker)).await {
+            Ok(Ok(())) => app.restart(),
+            Ok(Err(message)) => updates.fail(message),
+            Err(_) => updates.fail("Could not start the update installer.".into()),
+        }
+    });
+    Ok(())
 }
 
 #[tauri::command]
@@ -258,15 +280,17 @@ fn spawn_update_scheduler(app: tauri::AppHandle) {
                     last_updates = active_updates;
                 }
                 let auto = launcher.preferences.auto_update;
-                let ready = launcher.updates.is_ready();
+                let notice_shown = launcher.updates.ready_notice_shown();
                 let game_busy = launcher.launch_in_progress
-                    || (auto && ready && launcher.process.status().map_or(true, |s| s.running));
+                    || (auto
+                        && notice_shown
+                        && launcher.process.status().map_or(true, |s| s.running));
                 let now = Instant::now();
-                if update::auto_install_due(auto, ready, game_busy, now, &mut ready_since)
-                    && let Err(error) = install_staged(&app, &mut launcher)
-                {
+                if update::auto_install_due(auto, notice_shown, game_busy, now, &mut ready_since) {
                     last_check = Some(now);
-                    eprintln!("Automatic update failed: {error:#}");
+                    if let Err(error) = install_staged(&app, &mut launcher) {
+                        eprintln!("Automatic update failed: {error:#}");
+                    }
                 }
                 if !auto {
                     last_check = None;
@@ -322,13 +346,18 @@ fn main() -> Result<()> {
                 }
             };
             let settings = update_settings(app);
+            let current_version = app.package_info().version.to_string();
+            let updated_to = update::take_install_confirmation(
+                &config_path.with_file_name(update::INSTALL_MARKER),
+                &current_version,
+            );
             let updates = Arc::new(Updates::new(
                 settings,
                 update::can_self_update(
                     tauri::utils::platform::bundle_type(),
                     std::env::var_os("APPIMAGE").is_some(),
                 ),
-                app.package_info().version.to_string(),
+                current_version,
             ));
             let updates_enabled = updates.enabled();
             let accounts = Arc::new(Accounts::new(
@@ -347,6 +376,7 @@ fn main() -> Result<()> {
                 client_path,
                 log_path: log_directory.join("client.log"),
                 warning,
+                updated_to,
                 process: ClientProcess::default(),
                 launch_in_progress: false,
                 updates,

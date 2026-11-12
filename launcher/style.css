@@ -432,6 +432,42 @@ nav {
   color: var(--bad);
 }
 
+.update-banner {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 1rem;
+  flex: none;
+  margin: 0 var(--inline) 1rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--edge);
+  border-left: 3px solid var(--accent-bright);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  font-size: 0.875rem;
+}
+.update-banner-icon {
+  color: var(--accent-bright);
+}
+.update-banner-icon svg {
+  display: block;
+  width: 1.375rem;
+  height: 1.375rem;
+}
+.update-banner p {
+  color: var(--soft);
+}
+.update-banner[data-phase="failed"] {
+  border-left-color: var(--bad);
+}
+.update-banner[data-phase="failed"] .update-banner-icon {
+  color: var(--bad);
+}
+#update-progress {
+  width: clamp(6rem, 16vw, 14rem);
+  color-scheme: dark;
+  accent-color: var(--accent-bright);
+}
 main {
   flex: 1;
   min-height: 0;
@@ -1274,6 +1310,10 @@ dialog::backdrop {
   pointer-events: none;
   transform: translateX(-50%);
   animation: toast-in 0.25s var(--ease);
+}
+.update-banner:not([hidden]) ~ .toast {
+  top: auto;
+  bottom: 3rem;
 }
 .toast svg {
   color: var(--good);

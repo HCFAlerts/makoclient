@@ -14,6 +14,7 @@ let toastTimer;
 let logAvailable = false;
 let stateVersion = 0;
 let pollFailed = false;
+let polling = false;
 let manualCheck = false;
 
 const defaults = {
@@ -104,13 +105,13 @@ window.addEventListener("resize", () => {
   document.querySelectorAll("[data-art]").forEach(fitArt);
 });
 
-function notify(message) {
+function notify(message, duration = 3500) {
   $("#toast-text").textContent = message;
   $("#toast").hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     $("#toast").hidden = true;
-  }, 3500);
+  }, duration);
 }
 
 function notice(message, error = false) {
@@ -152,8 +153,12 @@ function settingsFeedback(message, tone = "") {
   feedback.dataset.tone = tone;
 }
 
-function actionBusy() {
+function actionPending() {
   return pending !== null || savingSettings > 0;
+}
+
+function actionBusy() {
+  return actionPending() || state?.update.phase === "installing";
 }
 
 function sessionMessage(session) {
@@ -198,7 +203,10 @@ function updateSession() {
   $("#game-version").disabled = busy;
   for (const input of $("#settings-form").querySelectorAll("input")) {
     const devOnly = input.id === "player-name" || input.id === "checker";
-    input.disabled = pending !== null || (devOnly && !state.account?.dev_build);
+    input.disabled =
+      pending !== null ||
+      state.update.phase === "installing" ||
+      (devOnly && !state.account?.dev_build);
   }
 }
 
@@ -218,6 +226,7 @@ function updateText(update) {
       return `Version ${update.version} is available. Download it from the Mako Client website.`;
     case "downloading": {
       const done = percent(update);
+      if (done === 100) return "Verifying the update…";
       return `Downloading version ${update.version}${done === null ? "…" : ` (${done}%)`}`;
     }
     case "ready":
@@ -226,11 +235,42 @@ function updateText(update) {
           ? `Version ${update.version} will install when the game closes.`
           : `Version ${update.version} is ready. Restarting shortly…`;
       return `Version ${update.version} is ready. Restart to update.`;
+    case "installing":
+      return "Mako Client will reopen when the installation finishes.";
     case "failed":
       return update.message;
     default:
       return "";
   }
+}
+
+function renderUpdateBanner(update, phase) {
+  const banner = $("#update-banner");
+  const heading = $("#update-banner-title");
+  const status = $("#update-banner-status");
+  const progress = $("#update-progress");
+  let title = "Launcher updates";
+  let detail = updateText(update);
+  const downloading = phase === "downloading";
+  if (downloading) {
+    title = `Downloading Mako Client ${update.version}`;
+    const done = percent(update);
+    if (done !== null && done < 100) detail = `${done}% downloaded`;
+  } else if (phase === "installing") {
+    title = `Installing Mako Client ${update.version}`;
+    detail = "Mako Client will reopen when the installation finishes.";
+  } else if (phase === "checking") detail = "Checking for updates…";
+  else if (phase === "ready") title = "Launcher update ready";
+  else if (phase === "failed") title = "Launcher update failed";
+  banner.hidden = !update.enabled || ["idle", "up_to_date"].includes(phase);
+  banner.dataset.phase = phase;
+  if (banner.hidden) return;
+  if (heading.textContent !== title) heading.textContent = title;
+  if (status.textContent !== detail) status.textContent = detail;
+  progress.hidden = !downloading && phase !== "installing";
+  const done = downloading ? percent(update) : null;
+  if (done === null || done === 100) progress.removeAttribute("value");
+  else progress.value = done;
 }
 
 function renderUpdate() {
@@ -245,6 +285,9 @@ function renderUpdate() {
     "#update-section, [data-updates]",
   ))
     element.hidden = !update.enabled;
+  const phase =
+    pending === "install" ? "installing" : pending === "check" ? "checking" : update.phase;
+  renderUpdateBanner(update, phase);
   const pill = $("#update-pill");
   if (!update.enabled) {
     pill.hidden = true;
@@ -269,20 +312,22 @@ function renderUpdate() {
   $("#restart-update").disabled = actionBusy() || running;
   $("#restart-update").title = running ? "Close the game first." : "";
   let text = "";
-  if (pending === "install") text = "Restarting…";
+  if (phase === "installing") text = "Installing update…";
   else if (ready && auto)
     text = running || pending === "launch" ? "Update after game" : "Restarting shortly…";
   else if (ready) text = "Restart to update";
   else if (pending === "check" || update.phase === "checking") text = "Checking…";
   else if (update.phase === "downloading") {
     const done = percent(update);
-    text = `Updating${done === null ? "…" : ` ${done}%`}`;
+    text =
+      done === 100 ? "Verifying update…" : `Updating${done === null ? "…" : ` ${done}%`}`;
   } else if (update.phase === "available")
     text = `Version ${update.version} available`;
   pill.hidden = !text;
   pill.textContent = text;
   pill.dataset.tone = ready ? "ready" : "";
-  pill.disabled = ready && !auto && (running || actionBusy());
+  pill.disabled =
+    phase === "installing" || (ready && !auto && (running || actionBusy()));
   pill.title = ready && running && !auto ? "Close the game first." : "";
   if (
     manualCheck &&
@@ -319,7 +364,8 @@ async function installUpdate() {
   pending = "install";
   updateSession();
   try {
-    await invoke("install_update");
+    state = await invoke("install_update");
+    stateVersion += 1;
   } catch (error) {
     notice(errorText(error), true);
   } finally {
@@ -779,11 +825,19 @@ $("#settings-form").addEventListener("submit", (event) => {
 });
 
 async function refresh() {
-  if (preview || actionBusy()) return;
+  if (preview || actionPending() || polling) return;
+  polling = true;
   const version = stateVersion;
+  const presentedUpdate =
+    !document.hidden &&
+    !$("dialog[open]") &&
+    state.preferences.auto_update &&
+    state.update.phase === "ready"
+      ? state.update.version
+      : null;
   try {
-    const fresh = await invoke("get_state");
-    if (actionBusy() || version !== stateVersion) return;
+    const fresh = await invoke("get_state", { presentedUpdate });
+    if (actionPending() || version !== stateVersion) return;
     state.session = fresh.session;
     state.client_available = fresh.client_available;
     state.update = fresh.update;
@@ -795,10 +849,12 @@ async function refresh() {
     }
     updateSession();
   } catch (error) {
-    if (actionBusy() || version !== stateVersion) return;
+    if (actionPending() || version !== stateVersion) return;
     pollFailed = true;
     notice(errorText(error), true);
     $("#launch").disabled = true;
+  } finally {
+    polling = false;
   }
 }
 
@@ -836,6 +892,7 @@ try {
   renderPreferences();
   fillSettings();
   renderUpdate();
+  if (state.updated_to) notify(`Updated to Mako Client ${state.updated_to}.`, 8000);
   document.body.dataset.ready = "true";
   setInterval(() => {
     if (!document.hidden) refresh();
