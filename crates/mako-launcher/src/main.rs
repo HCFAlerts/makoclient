@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod account;
+mod keychain;
 mod mods;
 mod preferences;
 mod process;
@@ -10,6 +12,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use account::Accounts;
 use anyhow::{Context, Result};
 use preferences::Preferences;
 use process::{ClientProcess, Session};
@@ -25,6 +28,7 @@ struct Launcher {
     warning: Option<String>,
     process: ClientProcess,
     updates: Arc<Updates>,
+    accounts: Arc<Accounts>,
 }
 
 #[derive(Serialize)]
@@ -48,6 +52,7 @@ struct Snapshot {
     session: Session,
     warning: Option<String>,
     update: update::View,
+    account: account::View,
 }
 
 impl Launcher {
@@ -59,6 +64,7 @@ impl Launcher {
             session: self.process.status()?,
             warning: self.warning.clone(),
             update: self.updates.view(),
+            account: self.accounts.view(),
         })
     }
 }
@@ -91,12 +97,48 @@ fn save_preferences(state: State<'_, Mutex<Launcher>>, preferences: Preferences)
 }
 
 #[tauri::command]
-fn launch_client(state: State<'_, Mutex<Launcher>>) -> CommandResult {
+async fn launch_client(state: State<'_, Mutex<Launcher>>) -> CommandResult {
+    let accounts = with_launcher(state.clone(), |launcher| {
+        if launcher.process.status()?.running {
+            anyhow::bail!("The client is already running.");
+        }
+        Ok(launcher.accounts.clone())
+    })?;
+    let session = tauri::async_runtime::spawn_blocking(move || accounts.launch_session())
+        .await
+        .map_err(|_| "Could not check the sign-in.".to_string())??;
     with_launcher(state, |launcher| {
-        let args = process::arguments(&launcher.preferences)?;
-        launcher
-            .process
-            .launch(&launcher.client_path, &launcher.log_path, &args)?;
+        let args = process::arguments(&launcher.preferences, session.as_ref())?;
+        launcher.process.launch(
+            &launcher.client_path,
+            &launcher.log_path,
+            &args,
+            session.as_ref(),
+        )?;
+        launcher.snapshot()
+    })
+}
+
+#[tauri::command]
+fn sign_in(state: State<'_, Mutex<Launcher>>) -> CommandResult {
+    with_launcher(state, |launcher| {
+        launcher.accounts.sign_in().map_err(anyhow::Error::msg)?;
+        launcher.snapshot()
+    })
+}
+
+#[tauri::command]
+fn cancel_sign_in(state: State<'_, Mutex<Launcher>>) -> CommandResult {
+    with_launcher(state, |launcher| {
+        launcher.accounts.cancel_sign_in();
+        launcher.snapshot()
+    })
+}
+
+#[tauri::command]
+fn sign_out(state: State<'_, Mutex<Launcher>>) -> CommandResult {
+    with_launcher(state, |launcher| {
+        launcher.accounts.sign_out().map_err(anyhow::Error::msg)?;
         launcher.snapshot()
     })
 }
@@ -156,6 +198,9 @@ fn install_update(app: tauri::AppHandle, state: State<'_, Mutex<Launcher>>) -> C
 }
 
 fn update_settings(app: &tauri::App) -> Option<update::Settings> {
+    if account::DEV_BUILD {
+        return None;
+    }
     let allow_insecure = app
         .config()
         .plugins
@@ -274,6 +319,15 @@ fn main() -> Result<()> {
             if updates.enabled() {
                 spawn_update_scheduler(app.handle().clone(), updates.clone());
             }
+            let accounts = Arc::new(Accounts::new(
+                account::client_id(
+                    option_env!("MAKO_MSA_CLIENT_ID"),
+                    std::env::var("MAKO_MSA_CLIENT_ID").ok().as_deref(),
+                ),
+                account::DEV_BUILD,
+                mako_auth::Endpoints::default(),
+                keychain::TokenStore::new(Box::new(keychain::SystemKeychain)),
+            ));
             app.manage(Mutex::new(Launcher {
                 preferences,
                 config_path,
@@ -282,10 +336,12 @@ fn main() -> Result<()> {
                 warning,
                 process: ClientProcess::default(),
                 updates,
+                accounts: accounts.clone(),
             }));
+            accounts.restore();
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, stop_client, read_client_log, check_for_updates, install_update])
+        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, sign_in, cancel_sign_in, sign_out, stop_client, read_client_log, check_for_updates, install_update])
         .run(tauri::generate_context!())
         .context("Could not run Mako launcher.")
 }

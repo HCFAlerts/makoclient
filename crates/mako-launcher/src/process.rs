@@ -2,6 +2,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
 use anyhow::{Context, Result, bail};
+use mako_auth::GameSession;
 use serde::Serialize;
 
 use crate::preferences::Preferences;
@@ -20,16 +21,20 @@ pub struct ClientProcess {
     session: Session,
 }
 
-pub fn arguments(preferences: &Preferences) -> Result<Vec<String>> {
+pub fn arguments(preferences: &Preferences, session: Option<&GameSession>) -> Result<Vec<String>> {
     preferences.validate()?;
     let version = versions::playable(&preferences.game_version)
         .context("Choose an available Minecraft version.")?;
+    let name = session.map_or(&preferences.player_name, |session| &session.name);
     let mut args = vec![
         "--name".into(),
-        preferences.player_name.clone(),
+        name.clone(),
         "--game-version".into(),
         version.id.into(),
     ];
+    if session.is_some() {
+        args.push("--session-from-stdin".into());
+    }
     if !preferences.vsync {
         args.push("--no-vsync".into());
     }
@@ -56,11 +61,33 @@ impl ClientProcess {
         Ok(self.session.clone())
     }
 
-    fn start(&mut self, command: &mut Command) -> Result<Session> {
+    fn start(&mut self, command: &mut Command, session: Option<&GameSession>) -> Result<Session> {
         if self.status()?.running {
             bail!("The client is already running.");
         }
-        self.child = Some(command.spawn().context("Could not start the client.")?);
+        command.stdin(if session.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
+        let mut child = command.spawn().context("Could not start the client.")?;
+        if let Some(session) = session {
+            let sent = child
+                .stdin
+                .take()
+                .context("The client has no input pipe.")
+                .and_then(|stdin| {
+                    session
+                        .write_to(stdin)
+                        .context("Could not pass the sign-in to the client.")
+                });
+            if let Err(error) = sent {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        }
+        self.child = Some(child);
         self.session = Session {
             running: true,
             ..Session::default()
@@ -68,7 +95,13 @@ impl ClientProcess {
         Ok(self.session.clone())
     }
 
-    pub fn launch(&mut self, executable: &Path, log: &Path, args: &[String]) -> Result<Session> {
+    pub fn launch(
+        &mut self,
+        executable: &Path,
+        log: &Path,
+        args: &[String],
+        session: Option<&GameSession>,
+    ) -> Result<Session> {
         if self.status()?.running {
             bail!("The client is already running.");
         }
@@ -79,7 +112,6 @@ impl ClientProcess {
         let mut command = Command::new(executable);
         command
             .args(args)
-            .stdin(Stdio::null())
             .stdout(output.try_clone()?)
             .stderr(output);
         #[cfg(windows)]
@@ -88,7 +120,7 @@ impl ClientProcess {
             const CREATE_NO_WINDOW: u32 = 0x08000000;
             command.creation_flags(CREATE_NO_WINDOW);
         }
-        self.start(&mut command)
+        self.start(&mut command, session)
     }
 
     pub fn stop(&mut self) -> Result<Session> {
@@ -127,6 +159,14 @@ mod tests {
         match std::env::var("MAKO_FIXTURE_MODE").as_deref() {
             Ok("sleep") => std::thread::sleep(Duration::from_secs(30)),
             Ok("failure") => std::process::exit(23),
+            Ok("session") => {
+                let expected = std::env::var("MAKO_FIXTURE_NAME").unwrap_or_default();
+                let read = GameSession::read_from(std::io::stdin().lock());
+                let matches = read.is_ok_and(|session| {
+                    session.name == expected && session.access_token.expose() == "SECRET-VALUE"
+                });
+                std::process::exit(if matches { 0 } else { 24 });
+            }
             _ => {}
         }
     }
@@ -134,11 +174,11 @@ mod tests {
     #[test]
     fn prevents_duplicate_launch_and_can_stop_and_restart() -> Result<()> {
         let mut client = ClientProcess::default();
-        assert!(client.start(&mut fixture("sleep")?)?.running);
-        assert!(client.start(&mut fixture("sleep")?).is_err());
+        assert!(client.start(&mut fixture("sleep")?, None)?.running);
+        assert!(client.start(&mut fixture("sleep")?, None).is_err());
         assert!(!client.stop()?.running);
         assert!(!client.status()?.running);
-        assert!(client.start(&mut fixture("sleep")?)?.running);
+        assert!(client.start(&mut fixture("sleep")?, None)?.running);
         client.stop()?;
         Ok(())
     }
@@ -147,7 +187,7 @@ mod tests {
     fn collects_success_and_failure_exits() -> Result<()> {
         for (mode, code) in [("success", 0), ("failure", 23)] {
             let mut client = ClientProcess::default();
-            client.start(&mut fixture(mode)?)?;
+            client.start(&mut fixture(mode)?, None)?;
             let deadline = Instant::now() + Duration::from_secs(10);
             while client.status()?.running && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));
@@ -160,6 +200,40 @@ mod tests {
         Ok(())
     }
 
+    fn session() -> GameSession {
+        GameSession {
+            name: "Notch".into(),
+            uuid: "069a79f444e94726a5befca90e38aaf5".into(),
+            access_token: mako_auth::Secret::new("SECRET-VALUE".into()),
+        }
+    }
+
+    #[test]
+    fn the_session_reaches_the_client_through_stdin_only() -> Result<()> {
+        let mut client = ClientProcess::default();
+        let mut command = fixture("session")?;
+        command.env("MAKO_FIXTURE_NAME", "Notch");
+        client.start(&mut command, Some(&session()))?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while client.status()?.running && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(client.status()?.exit_code, Some(0));
+        let args = arguments(&Preferences::default(), Some(&session()))?;
+        assert_eq!(
+            args,
+            [
+                "--name",
+                "Notch",
+                "--game-version",
+                "1.8.9",
+                "--session-from-stdin"
+            ]
+        );
+        assert!(args.iter().all(|arg| !arg.contains("SECRET-VALUE")));
+        Ok(())
+    }
+
     #[test]
     fn builds_only_valid_client_arguments() -> Result<()> {
         let mut preferences = Preferences {
@@ -168,7 +242,7 @@ mod tests {
             ..Preferences::default()
         };
         assert_eq!(
-            arguments(&preferences)?,
+            arguments(&preferences, None)?,
             [
                 "--name",
                 "MakoDev",
@@ -179,9 +253,9 @@ mod tests {
             ]
         );
         preferences.game_version = "1.21.11".into();
-        assert!(arguments(&preferences).is_err());
+        assert!(arguments(&preferences, None).is_err());
         preferences.game_version = "--headless".into();
-        assert!(arguments(&preferences).is_err());
+        assert!(arguments(&preferences, None).is_err());
         Ok(())
     }
 }

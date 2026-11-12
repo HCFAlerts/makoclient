@@ -7,16 +7,23 @@ const COMMANDS: &[&str] = &[
     "get_state",
     "save_preferences",
     "launch_client",
+    "sign_in",
+    "cancel_sign_in",
+    "sign_out",
     "stop_client",
     "read_client_log",
     "check_for_updates",
     "install_update",
 ];
 const CHILD_MARKER: &str = "MAKO_LAUNCHER_BUILD_CHILD";
-const UPDATE_ENV: &[&str] = &["MAKO_UPDATE_ENDPOINT", "MAKO_UPDATE_PUBKEY"];
+const BUILD_ENV: &[&str] = &[
+    "MAKO_UPDATE_ENDPOINT",
+    "MAKO_UPDATE_PUBKEY",
+    "MAKO_MSA_CLIENT_ID",
+];
 
 fn main() -> Result<(), Box<dyn Error>> {
-    for name in UPDATE_ENV {
+    for name in BUILD_ENV {
         println!("cargo:rerun-if-env-changed={name}");
     }
     if let Some(out_dir) = out_dir_needing_relative_path() {

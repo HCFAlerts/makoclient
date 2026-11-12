@@ -15,6 +15,9 @@ $release = Join-Path $root ".local\release\$Channel\$Version"
 if (-not (Test-Path (Join-Path $release "latest.json"))) {
   throw "No release in $release. Build it first: tools\package-launcher-windows.ps1 -Release -Channel $Channel"
 }
+if (Get-ChildItem $release -Recurse -File | Where-Object { $_.Name -match "(?i)(^|[-_. ])dev([-_. ]|$)" }) {
+  throw "$release contains a Dev build. Dev builds are never published."
+}
 
 function Invoke-Wrangler {
   param([string[]]$Arguments)

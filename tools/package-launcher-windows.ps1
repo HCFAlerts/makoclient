@@ -1,6 +1,7 @@
 param(
   [switch]$Installer,
   [switch]$Release,
+  [switch]$Dev,
   [ValidateSet("stable", "experimental")]
   [string]$Channel = "stable"
 )
@@ -18,6 +19,21 @@ switch ($env:PROCESSOR_ARCHITECTURE) {
 }
 $name = "MakoClient-$version-$winFileArch"
 $keyDir = Join-Path $env:USERPROFILE ".mako"
+$buildArgs = @("build", "--release", "-p", "mako-client", "-p", "mako-launcher")
+$devConfig = $null
+
+if ($Dev) {
+  if ($Release) { throw "-Dev cannot be combined with -Release: Dev builds are never published." }
+  $name = "MakoClient-Dev-$version-$winFileArch"
+  $buildArgs += @("--features", "mako-client/dev,mako-launcher/dev")
+  $devWindows = @($config.app.windows | ForEach-Object { $_.title = "Mako Client Dev"; $_ })
+  $devConfig = @{ productName = "Mako Client Dev"; identifier = "eu.makomc.launcher.dev"; app = @{ windows = $devWindows } }
+  $previousTauriConfig = $env:TAURI_CONFIG
+  $env:TAURI_CONFIG = $devConfig | ConvertTo-Json -Depth 6 -Compress
+  foreach ($variable in @("MAKO_UPDATE_ENDPOINT", "MAKO_UPDATE_PUBKEY", "TAURI_SIGNING_PRIVATE_KEY")) {
+    [Environment]::SetEnvironmentVariable($variable, $null)
+  }
+}
 
 if ($Release) {
   $Installer = $true
@@ -47,7 +63,7 @@ try {
   $metadata = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
   if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed" }
   $target = $metadata.target_directory
-  Invoke-Checked cargo @("build", "--release", "-p", "mako-client", "-p", "mako-launcher")
+  Invoke-Checked cargo $buildArgs
   $buildDir = Join-Path $target "release"
 
   $stage = Join-Path $out $name
@@ -92,6 +108,9 @@ try {
     }
     if ($Release) { $bundle.createUpdaterArtifacts = $true }
     $config = @{ bundle = $bundle }
+    if ($Dev) {
+      foreach ($key in $devConfig.Keys) { $config[$key] = $devConfig[$key] }
+    }
     if ($Release) { $config.plugins = @{ updater = @{ pubkey = $env:MAKO_UPDATE_PUBKEY; requireSignedVersion = $true } } }
     $config | ConvertTo-Json -Depth 6 | Set-Content $override -Encoding utf8
     $crate = Join-Path $root "crates\mako-launcher"
@@ -99,7 +118,9 @@ try {
     $manifestText = [IO.File]::ReadAllText($manifest)
     Push-Location $crate
     try {
-      Invoke-Checked cargo @("tauri", "build", "--bundles", "nsis", "--config", $override)
+      $tauriArgs = @("tauri", "build", "--bundles", "nsis", "--config", $override)
+      if ($Dev) { $tauriArgs += @("--features", "dev") }
+      Invoke-Checked cargo $tauriArgs
     } finally {
       Pop-Location
       [IO.File]::WriteAllText($manifest, $manifestText)
@@ -132,4 +153,5 @@ try {
   }
 } finally {
   Pop-Location
+  if ($Dev) { $env:TAURI_CONFIG = $previousTauriConfig }
 }

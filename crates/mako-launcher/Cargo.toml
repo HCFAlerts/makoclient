@@ -8,6 +8,10 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+base64.workspace = true
+keyring = "4.2"
+mako-assets.workspace = true
+mako-auth.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tauri = "2.12.5"
@@ -16,6 +20,7 @@ tauri-plugin-updater = { version = "2.14.1", default-features = false, features 
 thiserror.workspace = true
 tokio = { version = "1", features = ["time"] }
 url = "2"
+zeroize = "1"
 
 [build-dependencies]
 tauri-build = "2.7.4"
@@ -23,6 +28,7 @@ tauri-build = "2.7.4"
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+dev = []
 
 [lints]
 workspace = true
