@@ -5,21 +5,19 @@ use mako_assets::{BlockAtlas, Image};
 
 use crate::boxes::{BoxRenderer, Boxes};
 use crate::camera::Camera;
+use crate::daylight::{Environment, SkyState};
 use crate::entities::{EntityMesh, EntityRenderer};
 use crate::outline::OutlineRenderer;
 use crate::pacing::{InFlight, MAX_FRAMES_IN_FLIGHT, PresentPacer};
+use crate::sky::SkyRenderer;
 use crate::ui::{Ui, UiRenderer};
 use crate::world_renderer::WorldRenderer;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const GUI_DEPTH_RANGE: f32 = 1000.0;
 const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-const SKY: wgpu::Color = wgpu::Color {
-    r: 0x78 as f64 / 255.0,
-    g: 0xA7 as f64 / 255.0,
-    b: 0xFF as f64 / 255.0,
-    a: 1.0,
-};
+const SKY_NEAR: f32 = 0.1;
+const SKY_FAR: f32 = 4000.0;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RenderError {
@@ -63,6 +61,8 @@ pub struct Renderer {
     entity_renderer: EntityRenderer,
     outline: OutlineRenderer,
     outline_target: Option<(Vec3, Vec3)>,
+    sky: SkyRenderer,
+    sky_state: SkyState,
     depth_view: wgpu::TextureView,
     suspended: bool,
     adapter_info: wgpu::AdapterInfo,
@@ -275,6 +275,7 @@ impl Renderer {
         let box_renderer = BoxRenderer::new(&device, config.format, DEPTH_FORMAT);
         let entity_renderer = EntityRenderer::new(&device, config.format, DEPTH_FORMAT);
         let outline = OutlineRenderer::new(&device, config.format, DEPTH_FORMAT);
+        let sky = SkyRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
         let depth_view = create_depth_view(&device, config.width, config.height);
         log::info!("renderer ready, format {:?}", config.format);
         Self {
@@ -292,6 +293,8 @@ impl Renderer {
             entity_renderer,
             outline,
             outline_target: None,
+            sky,
+            sky_state: SkyState::default(),
             depth_view,
             suspended: size.0 == 0 || size.1 == 0,
             adapter_info,
@@ -350,6 +353,14 @@ impl Renderer {
     pub fn set_gui_atlas(&self, rgba: &[u8]) -> bool {
         self.entity_renderer.set_font(&self.queue, rgba);
         self.ui_renderer.set_gui(&self.queue, rgba)
+    }
+
+    pub fn set_sky_state(&mut self, state: SkyState) {
+        self.sky_state = state;
+    }
+
+    pub fn set_sky_textures(&mut self, sun: &Image, moon_phases: &Image) -> bool {
+        self.sky.set_textures(sun, moon_phases)
     }
 
     pub fn set_player_skins(&self, steve: &Image, alex: &Image) -> bool {
@@ -484,6 +495,16 @@ impl Renderer {
     fn draw_frame(&mut self, camera: &Camera, view: &wgpu::TextureView) -> wgpu::CommandEncoder {
         let aspect = self.config.width as f32 / self.config.height as f32;
         let view_proj = camera.view_proj(aspect);
+        let environment = Environment::new(self.sky_state, self.world.render_distance());
+        let fog = environment.fog_uniform(camera.position);
+        self.world.set_fog(&fog);
+        self.box_renderer.set_fog(&self.queue, &fog);
+        self.entity_renderer.set_fog(&self.queue, &fog);
+        self.sky.prepare(
+            &camera.sky_view_proj(aspect, SKY_NEAR, SKY_FAR),
+            &environment,
+            self.sky_state.time,
+        );
         self.world.prepare(&view_proj, camera.position);
         self.box_renderer
             .prepare(&self.device, &self.queue, &view_proj, &self.boxes);
@@ -522,7 +543,12 @@ impl Renderer {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(SKY),
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: f64::from(environment.fog[0]),
+                            g: f64::from(environment.fog[1]),
+                            b: f64::from(environment.fog[2]),
+                            a: 1.0,
+                        }),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -536,6 +562,7 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
+            self.sky.draw(&mut pass);
             self.world.draw_solid(&mut pass);
             self.box_renderer.draw(&mut pass);
             self.entity_renderer.draw(&mut pass);

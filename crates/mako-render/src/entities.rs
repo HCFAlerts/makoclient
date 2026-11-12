@@ -2,7 +2,9 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Mat4, Vec3};
 use mako_assets::{GUI_ATLAS_SIZE, GUI_FONT, Image};
 use mako_world::SkinModel;
+use wgpu::util::DeviceExt;
 
+use crate::daylight::FogUniform;
 use crate::player_model::{
     CAPE_BOX, CapeSwing, InventoryLook, PIXEL, PartKind, PlayerPose, SkinBox, box_faces,
     cape_matrix, entity_shade, inventory_light, inventory_matrix, render_feet, root_matrix,
@@ -360,6 +362,7 @@ struct Stream {
     label: &'static str,
     bind_group: wgpu::BindGroup,
     frame: wgpu::Buffer,
+    fog: wgpu::Buffer,
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
     vertex_capacity: usize,
@@ -376,6 +379,11 @@ impl Stream {
         sampler: &wgpu::Sampler,
     ) -> Self {
         let frame = buffer(device, label, 64, wgpu::BufferUsages::UNIFORM);
+        let fog = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents: bytemuck::bytes_of(&FogUniform::disabled()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(label),
             layout,
@@ -383,6 +391,10 @@ impl Stream {
                 wgpu::BindGroupEntry {
                     binding: 0,
                     resource: frame.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: fog.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -400,6 +412,7 @@ impl Stream {
             label,
             bind_group,
             frame,
+            fog,
             vertex_buffer: buffer(
                 device,
                 label,
@@ -578,6 +591,16 @@ impl EntityRenderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let world = Stream::new(device, "world entities", &layout, &view, &sampler);
@@ -725,6 +748,10 @@ impl EntityRenderer {
         };
         self.write_region(queue, gui_rgba, FONT_ORIGIN, layout);
         true
+    }
+
+    pub fn set_fog(&self, queue: &wgpu::Queue, fog: &FogUniform) {
+        queue.write_buffer(&self.world.fog, 0, bytemuck::bytes_of(fog));
     }
 
     pub fn prepare(

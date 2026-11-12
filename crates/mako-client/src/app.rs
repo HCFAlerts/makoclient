@@ -14,9 +14,9 @@ use mako_physics::{
 };
 use mako_render::sections_affected_by;
 use mako_render::{
-    Boxes, Camera, Cape, CapeSwing, EntityMesh, Frustum, INVENTORY_MODEL_SCALE, MeshQueue,
-    PlayerInstance, PlayerPose, Renderer, backend_candidates, checker_atlas, mesh_sections,
-    name_tag_anchor, rgba,
+    Boxes, Camera, Cape, CapeSwing, DayClock, Dimension, EntityMesh, Frustum,
+    INVENTORY_MODEL_SCALE, MeshQueue, PlayerInstance, PlayerPose, Renderer, SkyState,
+    backend_candidates, checker_atlas, mesh_sections, name_tag_anchor, rgba,
 };
 use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START};
 use mako_world::{
@@ -181,6 +181,8 @@ pub struct App {
     limiter: FrameLimiter,
     difficulty: Option<u8>,
     music_context: Option<MusicContext>,
+    day: DayClock,
+    dimension: Dimension,
 }
 
 fn settings_path() -> Option<std::path::PathBuf> {
@@ -220,6 +222,17 @@ pub fn load_translations() -> Translations {
         Err(error) => {
             log::warn!("cannot load 1.8.9 translations, chat shows raw keys: {error}");
             Translations::default()
+        }
+    }
+}
+
+pub fn load_sky_textures(renderer: &mut Renderer) -> bool {
+    let load = || -> Result<_> { Ok(MinecraftDir::locate()?.version("1.8.9")?.sky_textures()?) };
+    match load() {
+        Ok((sun, moon)) => renderer.set_sky_textures(&sun, &moon),
+        Err(error) => {
+            log::warn!("cannot load 1.8.9 sun and moon textures, they are not drawn: {error}");
+            false
         }
     }
 }
@@ -363,6 +376,8 @@ impl App {
             limiter: FrameLimiter::default(),
             difficulty: None,
             music_context: None,
+            day: DayClock::default(),
+            dimension: Dimension::default(),
         }
     }
 
@@ -426,7 +441,7 @@ impl App {
                 }
             }
         }
-        let renderer = match (opened, failure) {
+        let mut renderer = match (opened, failure) {
             (Some(renderer), _) => renderer,
             (None, Some(error)) => return Err(error),
             (None, None) => bail!("no graphics backend is available"),
@@ -448,6 +463,7 @@ impl App {
             self.hud = self.new_hud();
         }
         self.skins_loaded = load_skins(&renderer);
+        load_sky_textures(&mut renderer);
         if let Some(target) = self.options.connect.clone() {
             self.menu.page = Page::Connecting {
                 target: format!("{}:{}", target.host, target.port),
@@ -590,6 +606,8 @@ impl App {
         self.animator.clear();
         self.sounds.reset();
         self.self_model.clear();
+        self.day = DayClock::default();
+        self.dimension = Dimension::default();
         if let Some(gfx) = &mut self.gfx {
             gfx.renderer.world_mut().clear();
             gfx.renderer.boxes_mut().clear();
@@ -646,6 +664,12 @@ impl App {
             if matches!(self.hud.screen, Screen::Dead { .. }) {
                 self.open_screen(Screen::Playing);
             }
+        }
+        if let Some(time_of_day) = changes.time_of_day {
+            self.day.set(time_of_day);
+        }
+        if let Some(dimension) = changes.dimension {
+            self.dimension = Dimension::from_id(dimension);
         }
         if let Some(hardcore) = changes.hardcore {
             self.hud.hardcore = hardcore;
@@ -1620,6 +1644,15 @@ impl App {
             self.camera.translate(self.input.movement(), dt, speed);
         }
 
+        if self.in_game {
+            self.day.advance(dt);
+        }
+        if let Some(gfx) = &mut self.gfx {
+            gfx.renderer.set_sky_state(SkyState {
+                time: self.day.time(),
+                dimension: self.dimension,
+            });
+        }
         self.update_audio();
         let info = self.hud_info();
         self.hud.advance(dt, &info);
