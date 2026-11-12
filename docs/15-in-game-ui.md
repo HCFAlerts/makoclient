@@ -10,6 +10,8 @@ Planned 2026-11-12 from the founder's review of Lunar and Feather in-game menus.
 
 ## Hub (Right Shift)
 
+Right Shift opens the in-game quick menu. Resume returns to play, Options opens the game settings, Screenshot captures the game after the menu closes, and the HUD action toggles visibility. Use Tab or the arrow keys to navigate, and Escape or Right Shift to close.
+
 - Right Shift opens a small hub over the game: the Mako mark, a big "Mods" button and quick buttons (HUD editor, cosmetics, settings).
 - The game stays visible behind it, softly dimmed or blurred.
 
