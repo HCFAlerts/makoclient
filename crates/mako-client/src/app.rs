@@ -22,23 +22,26 @@ use winit::dpi::PhysicalSize;
 use winit::event::{
     DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent,
 };
-use winit::event_loop::ActiveEventLoop;
+use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{CursorGrabMode, Window, WindowId};
+use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use crate::animation::Animator;
 use crate::chat::{self, Click, Translations};
 use crate::containers::ContainerUi;
 use crate::demo::{SPAWN, demo_world, section_positions};
 use crate::font::BitmapFont;
+use crate::game_options::GameOptions;
 use crate::heads;
-use crate::hud::{Hud, HudInfo, MenuAction, Screen, gui_scale};
+use crate::hud::{Hud, HudInfo, MenuAction, Screen, scale_for};
 use crate::input::Input;
 use crate::items::ItemIcons;
+use crate::keybinds::{Action, Bind};
+use crate::limiter::FrameLimiter;
 use crate::links;
 use crate::menu::{Menu, MenuEvent, Page, config_dir};
 use crate::net::{NetSession, PlayerUpdate, Target};
-use crate::options::{OptionsEvent, SoundOptions};
+use crate::options_menu::OptionsMenu;
 use crate::screenshot;
 use crate::server_ui::{invisible_to_viewer, name_tag_visible};
 use crate::settings::Settings;
@@ -153,12 +156,33 @@ pub struct App {
     error: Option<anyhow::Error>,
     settings: Settings,
     sounds: Sounds,
-    sound_options: SoundOptions,
+    options_menu: OptionsMenu,
+    game_options: GameOptions,
+    limiter: FrameLimiter,
+    difficulty: Option<u8>,
     music_context: Option<MusicContext>,
 }
 
 fn settings_path() -> Option<std::path::PathBuf> {
     config_dir().map(|dir| dir.join("settings.json"))
+}
+
+fn options_path() -> Option<std::path::PathBuf> {
+    config_dir().map(|dir| dir.join("options.txt"))
+}
+
+fn wheel_notches(delta: MouseScrollDelta) -> i32 {
+    let lines = match delta {
+        MouseScrollDelta::LineDelta(_, y) => y,
+        MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
+    };
+    if lines >= 0.5 {
+        1
+    } else if lines <= -0.5 {
+        -1
+    } else {
+        0
+    }
 }
 
 fn load_real_atlas() -> Result<BlockAtlas> {
@@ -249,16 +273,19 @@ impl App {
         let volumes = Arc::new(Volumes::default());
         settings.apply_sound(&volumes);
         let sounds = Sounds::new(volumes, !options.smoke);
+        let game_options = GameOptions::load(options_path().as_deref());
+        let mut camera = Camera::new(
+            Vec3::new(-6.0, 66.0, 8.0),
+            -std::f32::consts::FRAC_PI_2,
+            -0.25,
+        );
+        camera.fov_y = game_options.fov_radians();
         Self {
             options: options.clone(),
             gfx: None,
             world: World::new(),
             net: None,
-            camera: Camera::new(
-                Vec3::new(-6.0, 66.0, 8.0),
-                -std::f32::consts::FRAC_PI_2,
-                -0.25,
-            ),
+            camera,
             sim: Sim::new(),
             free_fly: false,
             input: Input::default(),
@@ -305,7 +332,10 @@ impl App {
             error: None,
             settings,
             sounds,
-            sound_options: SoundOptions::default(),
+            options_menu: OptionsMenu::new(),
+            game_options,
+            limiter: FrameLimiter::default(),
+            difficulty: None,
             music_context: None,
         }
     }
@@ -348,7 +378,7 @@ impl App {
             surface,
             (size.width, size.height),
             &atlas,
-            self.options.vsync,
+            self.options.vsync && self.game_options.vsync,
             refresh_millihertz(&window),
         ))?;
         let info = renderer.adapter_info();
@@ -374,10 +404,47 @@ impl App {
             };
             self.start_connect(target);
         }
-        Ok(Gfx { window, renderer })
+        let mut gfx = Gfx { window, renderer };
+        self.apply_options_to(&mut gfx);
+        Ok(gfx)
     }
 
-    fn start_connect(&mut self, target: Target) {
+    fn apply_options_to(&self, gfx: &mut Gfx) {
+        let options = &self.game_options;
+        gfx.renderer.set_vsync(self.options.vsync && options.vsync);
+        gfx.renderer
+            .set_render_distance(Some(u32::from(options.render_distance)));
+        if !self.options.smoke && gfx.window.fullscreen().is_some() != options.fullscreen {
+            gfx.window
+                .set_fullscreen(options.fullscreen.then_some(Fullscreen::Borderless(None)));
+        }
+    }
+
+    fn apply_options(&mut self) {
+        self.camera.fov_y = self.game_options.fov_radians();
+        if let Some(mut gfx) = self.gfx.take() {
+            self.apply_options_to(&mut gfx);
+            self.gfx = Some(gfx);
+        }
+    }
+
+    fn save_options(&mut self) {
+        if let Err(error) = self.game_options.save(options_path().as_deref()) {
+            log::warn!("cannot save options: {error}");
+        }
+        if let Some(net) = &mut self.net
+            && let Err(error) = net.set_view_distance(self.game_options.render_distance)
+        {
+            log::warn!("{error:#}");
+        }
+    }
+
+    fn gui_scale(&self, width: u32, height: u32) -> f32 {
+        scale_for(width, height, self.game_options.gui_scale)
+    }
+
+    fn start_connect(&mut self, mut target: Target) {
+        target.view_distance = Some(self.game_options.render_distance);
         let target = target.with_session(self.options.session.clone());
         let (sender, receiver) = channel();
         self.server = Some(format!("{}:{}", target.host, target.port));
@@ -457,6 +524,7 @@ impl App {
 
     fn reset_world(&mut self) {
         self.net = None;
+        self.difficulty = None;
         self.containers.reset();
         self.container_shown = false;
         self.world = World::new();
@@ -494,7 +562,7 @@ impl App {
             MenuEvent::Demo => self.enter_demo(),
             MenuEvent::Quit => event_loop.exit(),
             MenuEvent::CancelConnect => self.connecting = None,
-            MenuEvent::Options => self.sound_options.open(),
+            MenuEvent::Options => self.options_menu.open(false, None),
         }
     }
 
@@ -520,6 +588,9 @@ impl App {
         }
         if changes.finished_use {
             self.clicker.finish_use();
+        }
+        if let Some(difficulty) = changes.difficulty {
+            self.difficulty = Some(difficulty);
         }
         if let Some(gamemode) = changes.gamemode {
             self.gamemode = gamemode & 7;
@@ -589,7 +660,7 @@ impl App {
             WindowEvent::CursorMoved { position, .. } => {
                 if let Some(gfx) = &self.gfx {
                     let (width, height) = gfx.renderer.size();
-                    let scale = f64::from(gui_scale(width, height));
+                    let scale = f64::from(self.gui_scale(width, height));
                     self.containers
                         .mouse_moved((position.x / scale) as f32, (position.y / scale) as f32);
                     self.containers.drag(&self.world.inventory);
@@ -627,19 +698,12 @@ impl App {
                 if !pressed || event.repeat {
                     return true;
                 }
-                let key = match code {
-                    KeyCode::Escape => Key::Escape,
-                    KeyCode::KeyE => Key::Inventory,
-                    KeyCode::KeyQ => Key::Drop,
-                    KeyCode::Digit1 => Key::Hotbar(0),
-                    KeyCode::Digit2 => Key::Hotbar(1),
-                    KeyCode::Digit3 => Key::Hotbar(2),
-                    KeyCode::Digit4 => Key::Hotbar(3),
-                    KeyCode::Digit5 => Key::Hotbar(4),
-                    KeyCode::Digit6 => Key::Hotbar(5),
-                    KeyCode::Digit7 => Key::Hotbar(6),
-                    KeyCode::Digit8 => Key::Hotbar(7),
-                    KeyCode::Digit9 => Key::Hotbar(8),
+                let action = Bind::key(code).and_then(|b| self.game_options.keys.action_for(b));
+                let key = match (code, action) {
+                    (KeyCode::Escape, _) => Key::Escape,
+                    (_, Some(Action::Inventory)) => Key::Inventory,
+                    (_, Some(Action::Drop)) => Key::Drop,
+                    (_, Some(Action::Hotbar(slot))) => Key::Hotbar(slot),
                     _ => Key::Other,
                 };
                 let packets = self.containers.key(&mut self.world.inventory, key);
@@ -849,50 +913,120 @@ impl App {
     }
 
     fn options_event(&mut self, event: &WindowEvent) -> bool {
-        let Some(gfx) = &mut self.gfx else {
+        let Some(gfx) = &self.gfx else {
             return false;
         };
         let (width, height) = gfx.renderer.size();
-        let scale = gui_scale(width, height);
-        let size = gfx.renderer.ui_mut().size();
+        let scale = self.gui_scale(width, height);
+        let size = (width as f32 / scale, height as f32 / scale);
+        let before = self.game_options.clone();
+        let volumes = self.sounds.volumes();
+        let menu = &mut self.options_menu;
+        let options = &mut self.game_options;
         let outcome = match event {
             WindowEvent::CursorMoved { position, .. } => {
                 let (x, y) = (position.x as f32 / scale, position.y as f32 / scale);
                 self.hud.set_cursor(x, y);
                 self.menu.set_cursor(x, y);
-                self.sound_options
-                    .set_cursor(x, y, size, self.sounds.volumes());
-                OptionsEvent::None
+                menu.set_cursor(x, y, size, options, volumes)
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
-                button: MouseButton::Left,
+                button,
                 ..
-            } => {
-                let outcome = self.sound_options.press(size, self.sounds.volumes());
-                if outcome != OptionsEvent::None {
-                    self.sounds.ui_click();
-                }
-                outcome
-            }
+            } => menu.press(*button, size, options, volumes),
             WindowEvent::MouseInput {
                 state: ElementState::Released,
                 button: MouseButton::Left,
                 ..
-            } => self.sound_options.release(),
+            } => menu.release(),
+            WindowEvent::MouseInput { .. } => return true,
+            WindowEvent::MouseWheel { delta, .. } => {
+                menu.wheel(wheel_notches(*delta), size);
+                return true;
+            }
             WindowEvent::KeyboardInput { event, .. } => {
-                if event.state == ElementState::Pressed
-                    && event.physical_key == PhysicalKey::Code(KeyCode::Escape)
-                {
-                    self.sound_options.close()
-                } else {
-                    OptionsEvent::None
+                let PhysicalKey::Code(code) = event.physical_key else {
+                    return true;
+                };
+                if event.state != ElementState::Pressed || event.repeat {
+                    return true;
                 }
+                menu.key(code, options)
             }
             _ => return false,
         };
-        if outcome != OptionsEvent::None {
+        if outcome.click {
+            self.sounds.ui_click();
+        }
+        if outcome.sound {
             self.save_settings();
+        }
+        if self.game_options != before {
+            self.apply_options();
+        }
+        if outcome.save {
+            self.save_options();
+        }
+        if outcome.closed && outcome.resume && self.in_game {
+            self.open_screen(Screen::Playing);
+        }
+        true
+    }
+
+    fn global_key(&mut self, event: &WindowEvent) -> bool {
+        let WindowEvent::KeyboardInput { event: key, .. } = event else {
+            return false;
+        };
+        let PhysicalKey::Code(code) = key.physical_key else {
+            return false;
+        };
+        if key.state != ElementState::Pressed || key.repeat || self.options_menu.waiting_for_key() {
+            return false;
+        }
+        match Bind::key(code).and_then(|b| self.game_options.keys.action_for(b)) {
+            Some(Action::Screenshot) if self.in_game => self.request_screenshot(),
+            Some(Action::Fullscreen) => {
+                self.game_options.fullscreen = !self.game_options.fullscreen;
+                self.apply_options();
+                self.save_options();
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn bind_event(&mut self, bind: Bind, pressed: bool, repeat: bool) -> bool {
+        let Some(action) = self.game_options.keys.action_for(bind) else {
+            return false;
+        };
+        let first = pressed && !repeat;
+        match action {
+            Action::Attack => {
+                if first {
+                    self.clicks += 1;
+                }
+                self.attack_held = pressed;
+            }
+            Action::Use => {
+                if first {
+                    self.use_clicks += 1;
+                }
+                self.use_held = pressed;
+            }
+            Action::PlayerList => self.hud.server_ui.set_tab_down(pressed),
+            Action::Chat if first && self.net.is_some() => {
+                self.open_screen(Screen::Chat(String::new()));
+            }
+            Action::Command if first && self.net.is_some() => {
+                self.open_screen(Screen::Chat("/".to_string()));
+            }
+            Action::Inventory if first => self.open_container(),
+            Action::TogglePerspective if first => self.perspective = self.perspective.next(),
+            Action::Hotbar(slot) if first => self.select_slot(slot),
+            other => {
+                self.input.set(other, pressed);
+            }
         }
         true
     }
@@ -912,7 +1046,7 @@ impl App {
     fn menu_action(&mut self, action: MenuAction, event_loop: &ActiveEventLoop) {
         match action {
             MenuAction::Resume | MenuAction::CancelLink => self.open_screen(Screen::Playing),
-            MenuAction::Options => self.sound_options.open(),
+            MenuAction::Options => self.options_menu.open(true, self.difficulty),
             MenuAction::OpenLink => {
                 if let Screen::ConfirmLink(url) = self.hud.screen.clone()
                     && let Err(error) = links::open(&url)
@@ -1301,7 +1435,7 @@ impl App {
             let visible = self.boss_in_view(&render_camera);
             let gui_width = self.gfx.as_ref().map_or(427.0, |gfx| {
                 let (w, h) = gfx.renderer.size();
-                w as f32 / gui_scale(w, h)
+                w as f32 / self.gui_scale(w, h)
             });
             self.hud
                 .server_ui
@@ -1314,13 +1448,18 @@ impl App {
         *gfx.renderer.entities_mut() = figures;
         let (width, height) = gfx.renderer.size();
         let ui = gfx.renderer.ui_mut();
-        ui.begin(width, height, gui_scale(width, height));
+        ui.begin(
+            width,
+            height,
+            scale_for(width, height, self.game_options.gui_scale),
+        );
         #[cfg(feature = "frame-log")]
         let draw_hud = self.frame_log.is_none();
         #[cfg(not(feature = "frame-log"))]
         let draw_hud = true;
         if self.in_game {
             if draw_hud {
+                self.hud.covered = self.options_menu.is_open();
                 self.hud.draw(ui, &info, &self.world.inventory, now);
                 self.containers.draw(
                     ui,
@@ -1333,8 +1472,8 @@ impl App {
         } else {
             self.menu.draw(ui, &self.font, now);
         }
-        self.sound_options
-            .draw(ui, &self.font, self.sounds.volumes(), self.in_game);
+        self.options_menu
+            .draw(ui, &self.font, &self.game_options, self.sounds.volumes());
         self.mesh_queue.pump(
             &self.world,
             gfx.renderer.world_mut(),
@@ -1387,16 +1526,10 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        if self.in_game
-            && let WindowEvent::KeyboardInput { event: key, .. } = &event
-            && key.state == ElementState::Pressed
-            && !key.repeat
-            && key.physical_key == PhysicalKey::Code(KeyCode::F2)
-        {
-            self.request_screenshot();
+        if self.global_key(&event) {
             return;
         }
-        if self.sound_options.is_open() && self.options_event(&event) {
+        if self.options_menu.is_open() && self.options_event(&event) {
             return;
         }
         if self.in_game && self.containers.is_open() && self.container_event(&event) {
@@ -1420,7 +1553,7 @@ impl ApplicationHandler for App {
             WindowEvent::CursorMoved { position, .. } => {
                 if let Some(gfx) = &self.gfx {
                     let (width, height) = gfx.renderer.size();
-                    let scale = f64::from(gui_scale(width, height));
+                    let scale = f64::from(self.gui_scale(width, height));
                     let (x, y) = ((position.x / scale) as f32, (position.y / scale) as f32);
                     self.hud.set_cursor(x, y);
                     self.menu.set_cursor(x, y);
@@ -1467,28 +1600,20 @@ impl ApplicationHandler for App {
                 }
                 Screen::Playing if !self.grabbed => self.set_grab(true),
                 Screen::Playing => {
-                    self.clicks += 1;
-                    self.attack_held = true;
+                    if let Some(bind) = Bind::mouse(MouseButton::Left) {
+                        self.bind_event(bind, true, false);
+                    }
                 }
             },
-            WindowEvent::MouseInput {
-                state: ElementState::Released,
-                button: MouseButton::Left,
-                ..
-            } => self.attack_held = false,
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Right,
-                ..
-            } if self.in_game && self.grabbed && self.hud.screen == Screen::Playing => {
-                self.use_clicks += 1;
-                self.use_held = true;
+            WindowEvent::MouseInput { state, button, .. } if self.in_game => {
+                let pressed = state == ElementState::Pressed;
+                if pressed && (!self.grabbed || self.hud.screen != Screen::Playing) {
+                    return;
+                }
+                if let Some(bind) = Bind::mouse(button) {
+                    self.bind_event(bind, pressed, false);
+                }
             }
-            WindowEvent::MouseInput {
-                state: ElementState::Released,
-                button: MouseButton::Right,
-                ..
-            } => self.use_held = false,
             WindowEvent::KeyboardInput { event, .. } if !self.in_game => {
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return;
@@ -1531,41 +1656,37 @@ impl ApplicationHandler for App {
                         }
                     }
                     Screen::Playing => {
-                        if code == KeyCode::Tab {
-                            self.hud.server_ui.set_tab_down(pressed);
-                            return;
+                        let first = pressed && !event.repeat;
+                        match code {
+                            KeyCode::Escape if first => {
+                                self.open_screen(Screen::Paused);
+                                return;
+                            }
+                            KeyCode::F1 if first => {
+                                self.hud.hidden = !self.hud.hidden;
+                                return;
+                            }
+                            KeyCode::F3 if first => {
+                                self.hud.debug = !self.hud.debug;
+                                return;
+                            }
+                            _ => {}
                         }
-                        if !pressed || event.repeat {
-                            self.input.set(code, pressed);
+                        let bound = Bind::key(code)
+                            .is_some_and(|bind| self.bind_event(bind, pressed, event.repeat));
+                        if bound || !first {
                             return;
                         }
                         match code {
-                            KeyCode::Escape => self.open_screen(Screen::Paused),
-                            KeyCode::KeyT | KeyCode::Enter if self.net.is_some() => {
+                            KeyCode::Enter if self.net.is_some() => {
                                 self.open_screen(Screen::Chat(String::new()));
                             }
-                            KeyCode::Slash if self.net.is_some() => {
-                                self.open_screen(Screen::Chat("/".to_string()));
-                            }
-                            KeyCode::KeyE => self.open_container(),
-                            KeyCode::F1 => self.hud.hidden = !self.hud.hidden,
-                            KeyCode::F3 => self.hud.debug = !self.hud.debug,
-                            KeyCode::F5 => self.perspective = self.perspective.next(),
-                            KeyCode::Digit1 => self.select_slot(0),
-                            KeyCode::Digit2 => self.select_slot(1),
-                            KeyCode::Digit3 => self.select_slot(2),
-                            KeyCode::Digit4 => self.select_slot(3),
-                            KeyCode::Digit5 => self.select_slot(4),
-                            KeyCode::Digit6 => self.select_slot(5),
-                            KeyCode::Digit7 => self.select_slot(6),
-                            KeyCode::Digit8 => self.select_slot(7),
-                            KeyCode::Digit9 => self.select_slot(8),
                             KeyCode::KeyF => self.toggle_free_fly(),
                             KeyCode::KeyG => {
                                 let flying = self.sim.player.abilities.flying;
                                 self.sim.player.set_flying(!flying);
                             }
-                            _ => self.input.set(code, pressed),
+                            _ => {}
                         }
                     }
                 }
@@ -1607,7 +1728,8 @@ impl ApplicationHandler for App {
             && self.in_game
         {
             if self.physics_active() {
-                let (dx, dy) = crate::input::vanilla_mouse_delta(delta);
+                let (dx, dy) = self.game_options.mouse_delta(delta);
+                self.sim.player.sensitivity = self.game_options.sensitivity;
                 self.sim.player.turn(dx, dy);
                 self.sim.sync_angles(&mut self.camera);
             } else {
@@ -1619,8 +1741,25 @@ impl ApplicationHandler for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if self.options.smoke {
             self.redraw(event_loop);
-        } else if let Some(gfx) = &self.gfx {
-            gfx.window.request_redraw();
+            return;
+        }
+        let Some(gfx) = &self.gfx else {
+            return;
+        };
+        #[cfg(feature = "frame-log")]
+        let limit = self
+            .frame_log
+            .is_none()
+            .then(|| self.game_options.fps_limit())
+            .flatten();
+        #[cfg(not(feature = "frame-log"))]
+        let limit = self.game_options.fps_limit();
+        match self.limiter.wait_until(Instant::now(), limit) {
+            Some(wake) => event_loop.set_control_flow(ControlFlow::WaitUntil(wake)),
+            None => {
+                event_loop.set_control_flow(ControlFlow::Poll);
+                gfx.window.request_redraw();
+            }
         }
     }
 }

@@ -82,6 +82,7 @@ pub struct Hud {
     pub screen: Screen,
     pub debug: bool,
     pub hidden: bool,
+    pub covered: bool,
     pub server_ui: ServerUi,
     font: BitmapFont,
     chat: ChatView,
@@ -98,9 +99,19 @@ fn widget(u: f32, v: f32, w: f32, h: f32) -> [f32; 4] {
     [GUI_WIDGETS.x as f32 + u, GUI_WIDGETS.y as f32 + v, w, h]
 }
 
+const AUTO_SCALE_LIMIT: u32 = 4;
+
 pub fn gui_scale(width: u32, height: u32) -> f32 {
+    scale_for(width, height, 0)
+}
+
+pub fn scale_for(width: u32, height: u32, setting: u8) -> f32 {
+    let limit = match setting {
+        0 => AUTO_SCALE_LIMIT,
+        n => u32::from(n),
+    };
     let mut scale = 1;
-    while scale < 4 && width / (scale + 1) >= 320 && height / (scale + 1) >= 240 {
+    while scale < limit && width / (scale + 1) >= 320 && height / (scale + 1) >= 240 {
         scale += 1;
     }
     scale as f32
@@ -112,6 +123,7 @@ impl Hud {
             screen: Screen::Playing,
             debug: false,
             hidden: false,
+            covered: false,
             server_ui: ServerUi::default(),
             font,
             chat: ChatView::default(),
@@ -241,7 +253,7 @@ impl Hud {
         if let Screen::Chat(_) = self.screen {
             self.chat.draw_hover(ui, &self.font, self.cursor, true);
         }
-        if self.screen == Screen::Paused {
+        if self.screen == Screen::Paused && !self.covered {
             self.pause_menu(ui, size);
         }
         if let Screen::ConfirmLink(url) = &self.screen {
@@ -507,6 +519,16 @@ mod tests {
         assert_eq!(gui_scale(1920, 1080), 4.0);
         assert_eq!(gui_scale(400, 300), 1.0);
         assert_eq!(gui_scale(3840, 2160), 4.0);
+    }
+
+    #[test]
+    fn gui_scale_setting_caps_the_auto_scale() {
+        assert_eq!(scale_for(1920, 1080, 1), 1.0);
+        assert_eq!(scale_for(1920, 1080, 2), 2.0);
+        assert_eq!(scale_for(1920, 1080, 3), 3.0);
+        assert_eq!(scale_for(1920, 1080, 0), 4.0);
+        assert_eq!(scale_for(854, 480, 3), 2.0);
+        assert_eq!(scale_for(400, 300, 2), 1.0);
     }
 
     #[test]

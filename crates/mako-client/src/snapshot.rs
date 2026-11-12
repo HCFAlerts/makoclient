@@ -11,8 +11,10 @@ use crate::chat::Translations;
 use crate::containers::ContainerUi;
 use crate::demo::{SPAWN, demo_world, section_positions};
 use crate::font::BitmapFont;
+use crate::game_options::GameOptions;
 use crate::hud::{Hud, HudInfo, gui_scale};
 use crate::net::WindowUpdate;
+use crate::options_menu::{OptionsMenu, Page};
 use crate::sim::Sim;
 use mako_world::{Inventory, ItemStack};
 
@@ -104,6 +106,26 @@ fn windows(scene: &Scene, inv: &mut Inventory, lang: &Translations) -> Container
     ui
 }
 
+fn options_scene(scene: &Scene) -> Option<OptionsMenu> {
+    let (page, in_game) = match scene.name? {
+        "options" => (Page::Main, true),
+        "options-title" => (Page::Main, false),
+        "options-sound" => (Page::Sound, true),
+        "options-video" => (Page::Video, true),
+        "options-controls" => (Page::Controls, true),
+        _ => return None,
+    };
+    let mut menu = OptionsMenu::new();
+    menu.open(in_game, Some(2));
+    menu.show(page);
+    if let Some((x, y)) = scene.cursor {
+        let mut options = GameOptions::default();
+        let volumes = mako_audio::Volumes::default();
+        menu.set_cursor(x, y, (0.0, 0.0), &mut options, &volumes);
+    }
+    Some(menu)
+}
+
 pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     let atlas = load_atlas(false);
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
@@ -135,10 +157,19 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         survival: true,
         ..HudInfo::default()
     };
+    let menu = options_scene(scene);
+    if menu.is_some() {
+        hud.screen = crate::hud::Screen::Paused;
+        hud.covered = true;
+    }
     let ui = renderer.ui_mut();
     ui.begin(width, height, gui_scale(width, height));
     hud.draw(ui, &info, &inventory, Instant::now());
     containers.draw(ui, &font, &inventory, &icons, &lang);
+    if let Some(menu) = menu {
+        let volumes = mako_audio::Volumes::default();
+        menu.draw(ui, &font, &GameOptions::default(), &volumes);
+    }
     let image = renderer.capture(&camera)?;
     let png = mako_assets::encode_png(&image)?;
     std::fs::write(path, png).with_context(|| format!("cannot write {}", path.display()))?;

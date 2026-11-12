@@ -1,4 +1,3 @@
-use mako_assets::GUI_WIDGETS;
 use mako_audio::{Category, Volumes};
 use mako_render::{Ui, rgb};
 
@@ -7,10 +6,8 @@ use crate::widgets::{self, BUTTON_H, Rect};
 
 const SLIDER_W: f32 = 150.0;
 const WIDE_W: f32 = 310.0;
-const KNOB_W: f32 = 4.0;
 const ROW: f32 = 24.0;
 const WHITE: u32 = 0xffffff;
-const HOVER: u32 = 0xffffa0;
 const STEP: f32 = 0.01;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,10 +24,6 @@ pub struct SoundOptions {
     cursor: (f32, f32),
 }
 
-fn widget(u: f32, v: f32, w: f32, h: f32) -> [f32; 4] {
-    [GUI_WIDGETS.x as f32 + u, GUI_WIDGETS.y as f32 + v, w, h]
-}
-
 pub fn layout(size: (f32, f32)) -> ([(Category, Rect); 9], Rect) {
     let left = size.0 / 2.0 - WIDE_W / 2.0;
     let top = size.1 / 6.0 - 12.0;
@@ -45,7 +38,7 @@ pub fn layout(size: (f32, f32)) -> ([(Category, Rect); 9], Rect) {
 }
 
 pub fn value_at(rect: Rect, x: f32) -> f32 {
-    let raw = ((x - (rect.x + KNOB_W / 2.0)) / (rect.w - KNOB_W)).clamp(0.0, 1.0);
+    let raw = widgets::slider_value(rect, x);
     (raw / STEP).round() * STEP
 }
 
@@ -58,10 +51,6 @@ fn label(category: Category, volume: f32) -> String {
 }
 
 impl SoundOptions {
-    pub fn is_open(&self) -> bool {
-        self.open
-    }
-
     pub fn open(&mut self) {
         self.open = true;
         self.dragging = None;
@@ -130,61 +119,21 @@ impl SoundOptions {
         } else {
             widgets::background(ui);
         }
-        font.draw_centered(ui, size.0 / 2.0, 15.0, "Music & Sounds", rgb(WHITE));
+        font.draw_centered(ui, size.0 / 2.0, 15.0, "Music & Sound Options", rgb(WHITE));
         let (sliders, done) = layout(size);
         for (category, rect) in sliders {
             let volume = volumes.get(category);
-            let hover = self.dragging == Some(category) || rect.contains(self.cursor);
-            Self::slider(ui, font, rect, &label(category, volume), volume, hover);
+            widgets::slider(
+                ui,
+                font,
+                rect,
+                &label(category, volume),
+                volume,
+                true,
+                self.cursor,
+            );
         }
         widgets::button(ui, font, done, "Done", true, self.cursor);
-    }
-
-    fn slider(ui: &mut Ui, font: &BitmapFont, rect: Rect, text: &str, value: f32, hover: bool) {
-        let half = (rect.w / 2.0).floor();
-        let rest = rect.w - half;
-        ui.sprite(
-            rect.x,
-            rect.y,
-            half,
-            rect.h,
-            widget(0.0, 46.0, half, 20.0),
-            rgb(WHITE),
-        );
-        ui.sprite(
-            rect.x + half,
-            rect.y,
-            rest,
-            rect.h,
-            widget(200.0 - rest, 46.0, rest, 20.0),
-            rgb(WHITE),
-        );
-        let knob = rect.x + value.clamp(0.0, 1.0) * (rect.w - KNOB_W);
-        let v = if hover { 86.0 } else { 66.0 };
-        ui.sprite(
-            knob,
-            rect.y,
-            KNOB_W,
-            rect.h,
-            widget(0.0, v, KNOB_W, 20.0),
-            rgb(WHITE),
-        );
-        ui.sprite(
-            knob + KNOB_W / 2.0,
-            rect.y,
-            KNOB_W,
-            rect.h,
-            widget(196.0, v, KNOB_W, 20.0),
-            rgb(WHITE),
-        );
-        let color = if hover { HOVER } else { WHITE };
-        font.draw_centered(
-            ui,
-            rect.x + rect.w / 2.0,
-            rect.y + (rect.h - 8.0) / 2.0,
-            text,
-            rgb(color),
-        );
     }
 }
 
@@ -263,7 +212,7 @@ mod tests {
         let (x, y) = centre(layout(SIZE).1);
         options.set_cursor(x, y, SIZE, &volumes);
         assert_eq!(options.press(SIZE, &volumes), OptionsEvent::Closed);
-        assert!(!options.is_open());
+        assert!(!options.open);
         options.open();
         assert_eq!(options.close(), OptionsEvent::Closed);
         assert_eq!(options.close(), OptionsEvent::None);

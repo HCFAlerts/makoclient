@@ -8,6 +8,10 @@ const DISABLED: u32 = 0xa0a0a0;
 const HOVER: u32 = 0xffffa0;
 pub const BUTTON_H: f32 = 20.0;
 pub const FIELD_H: f32 = 20.0;
+const KNOB: f32 = 8.0;
+const TILE: f32 = 32.0;
+const SCROLLBAR_W: f32 = 6.0;
+const SHADOW: [f32; 4] = [0.875, 0.625, 0.375, 0.125];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
@@ -51,7 +55,6 @@ pub fn button(
         (true, true) => 86.0,
     };
     let half = (rect.w / 2.0).floor();
-    let rest = rect.w - half;
     ui.sprite(
         rect.x,
         rect.y,
@@ -63,9 +66,9 @@ pub fn button(
     ui.sprite(
         rect.x + half,
         rect.y,
-        rest,
+        half,
         rect.h,
-        widget(200.0 - rest, v, rest, 20.0),
+        widget(200.0 - half, v, half, 20.0),
         rgb(0xffffff),
     );
     let color = match (enabled, hover) {
@@ -75,30 +78,168 @@ pub fn button(
     };
     font.draw_centered(
         ui,
-        rect.x + rect.w / 2.0,
+        rect.x + (rect.w / 2.0).floor(),
         rect.y + (rect.h - 8.0) / 2.0,
         label,
         rgb(color),
     );
 }
 
-pub fn background(ui: &mut Ui) {
-    let (w, h) = ui.size();
-    let tile = 32.0;
-    let src = [
-        GUI_BACKGROUND.x as f32,
-        GUI_BACKGROUND.y as f32,
-        GUI_BACKGROUND.size as f32,
-        GUI_BACKGROUND.size as f32,
-    ];
-    let mut y = 0.0;
-    while y < h {
-        let mut x = 0.0;
-        while x < w {
-            ui.sprite(x, y, tile, tile, src, rgb(0x404040));
-            x += tile;
+pub fn slider_value(rect: Rect, x: f32) -> f32 {
+    ((x - (rect.x + KNOB / 2.0)) / (rect.w - KNOB)).clamp(0.0, 1.0)
+}
+
+pub fn slider(
+    ui: &mut Ui,
+    font: &BitmapFont,
+    rect: Rect,
+    label: &str,
+    value: f32,
+    enabled: bool,
+    cursor: (f32, f32),
+) {
+    let half = (rect.w / 2.0).floor();
+    let white = rgb(0xffffff);
+    ui.sprite(
+        rect.x,
+        rect.y,
+        half,
+        rect.h,
+        widget(0.0, 46.0, half, 20.0),
+        white,
+    );
+    ui.sprite(
+        rect.x + half,
+        rect.y,
+        half,
+        rect.h,
+        widget(200.0 - half, 46.0, half, 20.0),
+        white,
+    );
+    let knob = rect.x + (value.clamp(0.0, 1.0) * (rect.w - KNOB)).floor();
+    let side = KNOB / 2.0;
+    ui.sprite(
+        knob,
+        rect.y,
+        side,
+        rect.h,
+        widget(0.0, 66.0, side, 20.0),
+        white,
+    );
+    ui.sprite(
+        knob + side,
+        rect.y,
+        side,
+        rect.h,
+        widget(200.0 - side, 66.0, side, 20.0),
+        white,
+    );
+    let color = match (enabled, rect.contains(cursor)) {
+        (false, _) => DISABLED,
+        (true, true) => HOVER,
+        (true, false) => TEXT,
+    };
+    font.draw_centered(
+        ui,
+        rect.x + (rect.w / 2.0).floor(),
+        rect.y + (rect.h - 8.0) / 2.0,
+        label,
+        rgb(color),
+    );
+}
+
+fn dirt(ui: &mut Ui, from: f32, to: f32, offset: f32, tint: u32) {
+    let w = ui.size().0;
+    let texel = GUI_BACKGROUND.size as f32 / TILE;
+    let mut y = -offset.rem_euclid(TILE);
+    while y < to {
+        let top = y.max(from);
+        let bottom = (y + TILE).min(to);
+        if bottom > top {
+            let src = [
+                GUI_BACKGROUND.x as f32,
+                GUI_BACKGROUND.y as f32 + (top - y) * texel,
+                GUI_BACKGROUND.size as f32,
+                (bottom - top) * texel,
+            ];
+            let mut x = 0.0;
+            while x < w {
+                ui.sprite(x, top, TILE, bottom - top, src, rgb(tint));
+                x += TILE;
+            }
         }
-        y += tile;
+        y += TILE;
+    }
+}
+
+pub fn background(ui: &mut Ui) {
+    let h = ui.size().1;
+    dirt(ui, 0.0, h, 0.0, 0x404040);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct List {
+    pub top: f32,
+    pub bottom: f32,
+    pub slot: f32,
+    pub rows: usize,
+    pub bar_x: f32,
+}
+
+impl List {
+    pub fn max_scroll(&self) -> f32 {
+        (self.rows as f32 * self.slot - (self.bottom - self.top - 4.0)).max(0.0)
+    }
+
+    pub fn clamp(&self, scroll: f32) -> f32 {
+        scroll.clamp(0.0, self.max_scroll())
+    }
+
+    pub fn row_y(&self, row: usize, scroll: f32) -> f32 {
+        self.top + 4.0 - scroll.trunc() + row as f32 * self.slot
+    }
+
+    pub fn holds(&self, y: f32) -> bool {
+        y >= self.top && y <= self.bottom
+    }
+
+    pub fn wheel(&self, scroll: f32, notches: i32) -> f32 {
+        self.clamp(scroll - notches as f32 * (self.slot / 2.0).floor())
+    }
+
+    pub fn draw_back(&self, ui: &mut Ui, scroll: f32) {
+        dirt(ui, self.top, self.bottom, scroll.trunc(), 0x202020);
+    }
+
+    pub fn draw_front(&self, ui: &mut Ui, scroll: f32) {
+        let (w, h) = ui.size();
+        dirt(ui, 0.0, self.top, 0.0, 0x404040);
+        dirt(ui, self.bottom, h, 0.0, 0x404040);
+        for (i, alpha) in SHADOW.iter().enumerate() {
+            let i = i as f32;
+            ui.rect(0.0, self.top + i, w, 1.0, rgba(0, *alpha), 0.0);
+            ui.rect(0.0, self.bottom - 1.0 - i, w, 1.0, rgba(0, *alpha), 0.0);
+        }
+        let max = self.max_scroll();
+        if max <= 0.0 {
+            return;
+        }
+        let span = self.bottom - self.top;
+        let content = self.rows as f32 * self.slot;
+        let thumb = (span * span / content).floor().clamp(32.0, span - 8.0);
+        let y = (scroll.trunc() * (span - thumb) / max + self.top)
+            .floor()
+            .max(self.top);
+        ui.rect(self.bar_x, self.top, SCROLLBAR_W, span, rgb(0), 0.0);
+        ui.rect(self.bar_x, y, SCROLLBAR_W, thumb, rgb(0x808080), 0.0);
+        ui.rect(
+            self.bar_x,
+            y,
+            SCROLLBAR_W - 1.0,
+            thumb - 1.0,
+            rgb(0xc0c0c0),
+            0.0,
+        );
     }
 }
 

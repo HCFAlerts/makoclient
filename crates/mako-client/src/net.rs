@@ -3,7 +3,9 @@ use std::sync::mpsc::TryRecvError;
 use anyhow::{Context, Result, anyhow};
 use mako_auth::{Auth, Endpoints, GameSession};
 use mako_physics::{DigStatus, EntityAction, MovePacket, TickOutput};
-use mako_protocol::client::{Connection, ServerEvent, connect_offline, connect_online};
+use mako_protocol::client::{
+    ClientConfig, Connection, ServerEvent, connect_offline_with, connect_online_with,
+};
 use mako_protocol::codec::Position;
 use mako_protocol::play::ClientPacket;
 use mako_protocol::play::players::{
@@ -31,6 +33,7 @@ pub struct Target {
     pub port: u16,
     pub name: String,
     pub session: Option<GameSession>,
+    pub view_distance: Option<u8>,
 }
 
 impl Target {
@@ -44,6 +47,7 @@ impl Target {
             port,
             name: name.to_string(),
             session: None,
+            view_distance: None,
         })
     }
 
@@ -57,19 +61,29 @@ impl Target {
 }
 
 fn open(target: &Target) -> Result<Connection> {
+    let mut config = ClientConfig::default();
+    if let Some(chunks) = target.view_distance {
+        config.view_distance = i8::try_from(chunks).unwrap_or(i8::MAX);
+    }
     let Some(session) = &target.session else {
-        return Ok(connect_offline(&target.host, target.port, &target.name)?);
+        return Ok(connect_offline_with(
+            &target.host,
+            target.port,
+            &target.name,
+            config,
+        )?);
     };
     let auth = Auth::new(Endpoints::default())?;
     let join = |server_hash: &str| {
         auth.join_server(session, server_hash)
             .map_err(|error| error.to_string())
     };
-    Ok(connect_online(
+    Ok(connect_online_with(
         &target.host,
         target.port,
         &session.name,
         &join,
+        config,
     )?)
 }
 
@@ -165,6 +179,7 @@ pub struct Changes {
     pub chat: Vec<String>,
     pub experience: Option<(f32, i32)>,
     pub gamemode: Option<u8>,
+    pub difficulty: Option<u8>,
     pub respawned: bool,
     pub finished_use: bool,
     pub entity_events: Vec<(i32, EntityEvent)>,
@@ -222,6 +237,12 @@ impl NetSession {
         })
     }
 
+    pub fn set_view_distance(&mut self, chunks: u8) -> Result<()> {
+        Ok(self
+            .connection
+            .set_view_distance(i8::try_from(chunks).unwrap_or(i8::MAX))?)
+    }
+
     pub fn stats(&self) -> NetStats {
         self.stats
     }
@@ -252,8 +273,10 @@ impl NetSession {
                 entity_id,
                 gamemode,
                 dimension,
+                difficulty,
                 ..
             } => {
+                changes.difficulty = Some(difficulty);
                 self.joined = true;
                 self.entity_id = entity_id;
                 self.dimension = i32::from(dimension);

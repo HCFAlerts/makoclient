@@ -1,5 +1,6 @@
 use mako_render::MoveInput;
-use winit::keyboard::KeyCode;
+
+use crate::keybinds::Action;
 
 #[derive(Debug, Default)]
 pub struct Input {
@@ -13,17 +14,19 @@ pub struct Input {
 }
 
 impl Input {
-    pub fn set(&mut self, key: KeyCode, pressed: bool) {
-        match key {
-            KeyCode::KeyW => self.forward = pressed,
-            KeyCode::KeyS => self.back = pressed,
-            KeyCode::KeyA => self.left = pressed,
-            KeyCode::KeyD => self.right = pressed,
-            KeyCode::Space => self.up = pressed,
-            KeyCode::ShiftLeft => self.down = pressed,
-            KeyCode::ControlLeft | KeyCode::ControlRight => self.fast = pressed,
-            _ => {}
-        }
+    pub fn set(&mut self, action: Action, pressed: bool) -> bool {
+        let flag = match action {
+            Action::Forward => &mut self.forward,
+            Action::Back => &mut self.back,
+            Action::Left => &mut self.left,
+            Action::Right => &mut self.right,
+            Action::Jump => &mut self.up,
+            Action::Sneak => &mut self.down,
+            Action::Sprint => &mut self.fast,
+            _ => return false,
+        };
+        *flag = pressed;
+        true
     }
 
     pub fn clear(&mut self) {
@@ -57,10 +60,6 @@ impl Input {
     }
 }
 
-pub fn vanilla_mouse_delta((x, y): (f64, f64)) -> (f64, f64) {
-    (x, -y)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -68,10 +67,11 @@ mod tests {
     #[test]
     fn mouse_down_looks_down_like_vanilla() {
         let mut player: mako_physics::Player = mako_physics::Player::new(0.0, 64.0, 0.0, 0.0, 0.0);
-        let (dx, dy) = vanilla_mouse_delta((0.0, 10.0));
+        let options = crate::game_options::GameOptions::default();
+        let (dx, dy) = options.mouse_delta((0.0, 10.0));
         player.turn(dx, dy);
         assert!(player.pitch > 0.0);
-        let (dx, dy) = vanilla_mouse_delta((0.0, -20.0));
+        let (dx, dy) = options.mouse_delta((0.0, -20.0));
         player.turn(dx, dy);
         assert!(player.pitch < 0.0);
     }
@@ -79,9 +79,10 @@ mod tests {
     #[test]
     fn opposite_keys_cancel() {
         let mut input = Input::default();
-        input.set(KeyCode::KeyW, true);
-        input.set(KeyCode::KeyS, true);
-        input.set(KeyCode::KeyD, true);
+        assert!(input.set(Action::Forward, true));
+        input.set(Action::Back, true);
+        input.set(Action::Right, true);
+        assert!(!input.set(Action::Chat, true));
         assert_eq!(
             input.movement(),
             MoveInput {
@@ -95,8 +96,8 @@ mod tests {
     #[test]
     fn clear_releases_everything() {
         let mut input = Input::default();
-        input.set(KeyCode::Space, true);
-        input.set(KeyCode::ControlLeft, true);
+        input.set(Action::Jump, true);
+        input.set(Action::Sprint, true);
         input.clear();
         assert_eq!(input.movement(), MoveInput::default());
         assert!(!input.fast());
