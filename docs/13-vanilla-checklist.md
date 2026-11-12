@@ -53,7 +53,7 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Non-cube block models (stairs, fences, torches, plants, liquids shape) | 🟡 | visual | |
 | Smooth lighting and ambient occlusion, sky and block light | ⬜ | visual | |
 | Biome colours (grass, leaves, water) | 🟡 | visual | |
-| Sky, sun, moon, stars, clouds, fog, day/night cycle | ⬜ | visual | |
+| Sky colour from the biome temperature (plains) and the daylight factor, sun and moon (30 and 20 block quads at 100 blocks, additive, moon phase by day mod 8, textures read from the player's jar), about 1500 stars from our own seeded field, sunrise and sunset glow, sky plane and dark void plane, linear distance fog from 75 % to 100 % of the render distance on terrain, entities and boxes, frame clear colour equal to the fog colour, day/night cycle from the Time Update packet (negative value = stopped clock, advances 1 per tick with the partial tick; demo world fixed at noon), Nether red fog without sky objects, End dark fog ([screenshot](images/sky.png)); gaps: clouds, rain and thunder dimming, underwater and lava fog, per-biome sky colour (plains is used everywhere), terrain is not dimmed at night (lighting is separate) | 🟡 | visual | |
 | Weather (rain, snow, lightning) | ⬜ | visual | |
 | Block breaking (progress, crack overlay, dig packets) | 🟡 | oracle | |
 | Block placing (use packet, face, cursor position) | ⬜ | oracle | |

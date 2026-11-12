@@ -192,6 +192,8 @@ pub struct Changes {
     pub hardcore: Option<bool>,
     pub score: Option<i32>,
     pub difficulty: Option<u8>,
+    pub time_of_day: Option<i64>,
+    pub dimension: Option<i32>,
     pub respawned: bool,
     pub finished_use: bool,
     pub entity_events: Vec<(i32, EntityEvent)>,
@@ -296,6 +298,7 @@ impl NetSession {
                 self.joined = true;
                 self.entity_id = entity_id;
                 self.dimension = i32::from(dimension);
+                changes.dimension = Some(self.dimension);
                 world.inventory = Inventory::default();
                 changes.windows.push(WindowUpdate::Joined);
                 world.effects.clear();
@@ -367,6 +370,7 @@ impl NetSession {
                     world.scoreboard.clear();
                 }
                 self.dimension = dimension;
+                changes.dimension = Some(dimension);
                 changes.respawned = true;
                 world.effects.clear();
                 changes.gamemode = Some(gamemode);
@@ -376,6 +380,9 @@ impl NetSession {
                     world.remove_column(pos);
                     mark_column(pos, &mut changes.dirty);
                 }
+            }
+            ServerEvent::TimeUpdate { time_of_day, .. } => {
+                changes.time_of_day = Some(time_of_day);
             }
             ServerEvent::Experience { bar, level, .. } => {
                 changes.experience = Some((bar, level));

@@ -5,11 +5,13 @@ use std::time::Instant;
 use anyhow::{Context, Result};
 use glam::Vec3;
 use mako_render::{
-    Camera, Cape, CapeSwing, INVENTORY_MODEL_SCALE, PlayerInstance, PlayerPose, Renderer,
-    mesh_sections,
+    Camera, Cape, CapeSwing, Dimension, INVENTORY_MODEL_SCALE, PlayerInstance, PlayerPose,
+    Renderer, SkyState, mesh_sections,
 };
 
-use crate::app::{block_outline, load_atlas, load_gui_atlas, load_skins, load_translations};
+use crate::app::{
+    block_outline, load_atlas, load_gui_atlas, load_skins, load_sky_textures, load_translations,
+};
 use crate::chat::Translations;
 use crate::containers::ContainerUi;
 use crate::demo::{SPAWN, demo_world, section_positions};
@@ -129,6 +131,17 @@ fn options_scene(scene: &Scene) -> Option<OptionsMenu> {
         menu.set_cursor(x, y, (0.0, 0.0), &mut options, &volumes);
     }
     Some(menu)
+}
+
+const SKY_RENDER_DISTANCE: u32 = 6;
+
+fn sky_scene(name: Option<&str>) -> Option<(f64, f32, f32)> {
+    match name? {
+        "sky-noon" => Some((6000.0, 0.0, 1.2)),
+        "sky-sunset" => Some((12300.0, std::f32::consts::FRAC_PI_2, 0.2)),
+        "sky-night" => Some((18000.0, 0.0, 1.2)),
+        _ => None,
+    }
 }
 
 const OUTLINE_LOOK: (f32, f32) = (-20.0, 35.0);
@@ -265,6 +278,16 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         renderer.set_outline(target);
     }
     sim.sync_camera(&mut camera);
+    let sky = sky_scene(scene.name);
+    if let Some((time, yaw, pitch)) = sky {
+        renderer.set_sky_state(SkyState {
+            time,
+            dimension: Dimension::Overworld,
+        });
+        renderer.set_render_distance(Some(SKY_RENDER_DISTANCE));
+        camera.yaw = yaw;
+        camera.pitch = pitch;
+    }
     let info = HudInfo {
         health: Some(20.0),
         food: Some(20),
@@ -294,6 +317,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             hud.set_cursor(x, y);
         }
     }
+    load_sky_textures(&mut renderer);
     let textured = load_skins(&renderer);
     if matches!(scene.name, Some("players" | "players-slim")) {
         push_players(&mut renderer, scene, textured)?;
@@ -301,7 +325,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     let custom = load_custom(&renderer, scene)?;
     let ui = renderer.ui_mut();
     ui.begin(width, height, gui_scale(width, height));
-    hud.draw(ui, &info, &inventory, Instant::now());
+    if sky.is_none() {
+        hud.draw(ui, &info, &inventory, Instant::now());
+    }
     let preview = containers.draw(ui, &font, &inventory, &icons, &lang);
     if let Some(menu) = menu {
         let volumes = mako_audio::Volumes::default();
