@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use glam::Vec3;
 use mako_assets::{BlockAtlas, MinecraftDir};
 use mako_audio::{MusicContext, Volumes};
-use mako_inventory::Key;
+use mako_inventory::{Key, items::armor_points};
 use mako_physics::{
     Aabb, ClickAction, ClickEnv, ClickInput, Clicker, Pick, Target as AttackTarget, entity_box,
     eye_medium, outline_box, pick,
@@ -18,6 +18,7 @@ use mako_render::{
     PlayerInstance, PlayerPose, Renderer, backend_candidates, checker_atlas, mesh_sections,
     name_tag_anchor, rgba,
 };
+use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START};
 use mako_world::{
     Entities, Entity, EntityKind, Medium, SKIN_PART_CAPE, SKIN_PARTS_ALL, SectionPos, World,
     mob_size,
@@ -59,6 +60,11 @@ use crate::view::{Perspective, SelfModel, blocks_camera, render_camera};
 const TITLE: &str = "Mako Client";
 const SMOKE_FRAMES: u32 = 120;
 const MAX_HEALTH: f32 = 20.0;
+const MAX_AIR: i16 = 300;
+const EFFECT_REGENERATION: u8 = 10;
+const EFFECT_HUNGER: u8 = 17;
+const EFFECT_POISON: u8 = 19;
+const EFFECT_WITHER: u8 = 20;
 const FLY_SPEED: f32 = 8.0;
 const FAST_MULTIPLIER: f32 = 3.0;
 const ENTITY_SMOOTHING: f32 = 18.0;
@@ -150,6 +156,9 @@ pub struct App {
     skins_loaded: bool,
     skins: Skins,
     health: Option<f32>,
+    saturation: f32,
+    air: i16,
+    absorption: f32,
     score: i32,
     experience: Option<(f32, i32)>,
     gamemode: u8,
@@ -329,6 +338,9 @@ impl App {
             skins_loaded: false,
             skins: Skins::new(cache_dir()),
             health: None,
+            saturation: 5.0,
+            air: MAX_AIR,
+            absorption: 0.0,
             score: 0,
             experience: None,
             gamemode: 0,
@@ -538,6 +550,9 @@ impl App {
             self.perspective = capture.perspective;
         }
         self.health = None;
+        self.saturation = 5.0;
+        self.air = MAX_AIR;
+        self.absorption = 0.0;
         self.score = 0;
         self.experience = None;
         self.gamemode = 0;
@@ -625,6 +640,8 @@ impl App {
         if changes.respawned {
             self.sim.deactivate();
             self.health = Some(MAX_HEALTH);
+            self.air = MAX_AIR;
+            self.absorption = 0.0;
             self.score = 0;
             if matches!(self.hud.screen, Screen::Dead { .. }) {
                 self.open_screen(Screen::Playing);
@@ -655,6 +672,15 @@ impl App {
         }
         if let Some(health) = changes.health {
             self.health = Some(health);
+        }
+        if let Some(saturation) = changes.saturation {
+            self.saturation = saturation;
+        }
+        if let Some(air) = changes.air {
+            self.air = air;
+        }
+        if let Some(absorption) = changes.absorption {
+            self.absorption = absorption;
         }
         let now = Instant::now();
         let own = self.own_position();
@@ -1448,6 +1474,20 @@ impl App {
             server: self.net.as_ref().and(self.server.clone()),
             flying: player.abilities.flying,
             score: self.score,
+            saturation: self.saturation,
+            absorption: self.absorption,
+            armor: (ARMOR_START..ARMOR_START + ARMOR_SLOTS)
+                .filter_map(|slot| self.world.inventory.slot(slot))
+                .map(|stack| armor_points(stack.item))
+                .sum(),
+            air: (self.net.is_some()
+                && active
+                && eye_medium(&self.world, player.eye_position()) == Medium::Water)
+                .then_some(self.air),
+            poison: self.world.effects.get(EFFECT_POISON).is_some(),
+            wither: self.world.effects.get(EFFECT_WITHER).is_some(),
+            regeneration: self.world.effects.get(EFFECT_REGENERATION).is_some(),
+            hunger: self.world.effects.get(EFFECT_HUNGER).is_some(),
         }
     }
 
@@ -1582,6 +1622,7 @@ impl App {
 
         self.update_audio();
         let info = self.hud_info();
+        self.hud.advance(dt, &info);
         let render_camera = self.render_camera();
         let (mut boxes, mut figures) = match &mut self.gfx {
             Some(gfx) => (

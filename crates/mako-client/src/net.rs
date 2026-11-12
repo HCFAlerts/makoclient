@@ -191,6 +191,9 @@ pub struct Changes {
     pub gamemode: Option<u8>,
     pub hardcore: Option<bool>,
     pub score: Option<i32>,
+    pub saturation: Option<f32>,
+    pub air: Option<i16>,
+    pub absorption: Option<f32>,
     pub difficulty: Option<u8>,
     pub respawned: bool,
     pub finished_use: bool,
@@ -323,9 +326,14 @@ impl NetSession {
                 }));
                 self.stats.teleports += 1;
             }
-            ServerEvent::Health { food, health, .. } => {
+            ServerEvent::Health {
+                food,
+                health,
+                saturation,
+            } => {
                 changes.food = Some(food);
                 changes.health = Some(health);
+                changes.saturation = Some(saturation);
             }
             ServerEvent::GameState { reason: 3, value } => {
                 changes.gamemode = Some(value as u8);
@@ -471,6 +479,13 @@ impl NetSession {
                 changes.score = Some(score);
             }
             ServerEvent::EntityScore { .. } => {}
+            ServerEvent::EntityAir { id, air } if id == self.entity_id => {
+                changes.air = Some(air);
+            }
+            ServerEvent::EntityAbsorption { id, absorption } if id == self.entity_id => {
+                changes.absorption = Some(absorption);
+            }
+            ServerEvent::EntityAir { .. } | ServerEvent::EntityAbsorption { .. } => {}
             ServerEvent::EntityAnimation { id, animation } => match animation {
                 ANIMATION_SWING_ARM => changes.entity_events.push((id, EntityEvent::Swing)),
                 ANIMATION_TAKE_DAMAGE => changes.entity_events.push((id, EntityEvent::Hurt)),

@@ -100,7 +100,7 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Crosshair | ✅ | visual | |
 | Hotbar with selected slot (1–9, scroll, held item packet) | ✅ | visual | |
 | Hearts and hunger | ✅ | visual | |
-| Absorption, poison, wither, hardcore hearts, armour, air bubbles, hunger shake | ⬜ | visual | |
+| Survival HUD extras: armour bar above the hearts (points from the worn armour items), air bubbles with popping bubble while the eye is in water (player metadata 1), poison and wither hearts, hardcore hearts, absorption rows (metadata 17) with shrinking row height, low-health shake, regeneration lift, heart blink after damage (20 ticks) and healing (10 ticks), hunger-effect food icons and hunger shake at zero saturation; all timing on a 20 Hz tick ([screenshot](images/hud-vitals.png); `--scene hud-vitals`); gaps: max health fixed at 20 hearts, mount health, not compared with the real client side by side yet | 🟡 | visual | |
 | XP bar and level | ✅ | visual | |
 | Chat (vanilla font, colours, fade, input line) | ✅ | visual | |
 | Chat: wrapping at 320 px, scroll (wheel 7 lines, shift 1, Page Up and Down), click events (open URL only after a confirmation screen, run and suggest command) and hover text ([screenshot](images/server-ui-chat.png)); gap: unicode font, show_item hover | 🟡 | visual | |
