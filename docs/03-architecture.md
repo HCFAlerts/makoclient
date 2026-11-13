@@ -32,7 +32,7 @@ One Cargo workspace. One job per crate.
 
 | Crate | Job |
 | --- | --- |
-| `mako-protocol` | Packet encode/decode. One module per version (`v47` = 1.8.9). |
+| `mako-protocol` | Packet encode/decode. Shared transport (`codec`, `frame`, `crypto`, `status`) plus one packet module per version: the 1.8.9 (protocol 47) packets are at the crate top level (to move into `v47`), 1.21.11 (protocol 774) is `v774` (login, configuration, network NBT, `connect`). `ProtocolVersion` maps game versions to protocol numbers. See [17-minecraft-1-21-11.md](17-minecraft-1-21-11.md). |
 | `mako-net` | Server connection: TCP (tokio), AES/CFB8 encryption, zlib compression, login. (Today in `mako-protocol`: `client` and `crypto`.) |
 | `mako-auth` | Login: Microsoft browser sign-in with PKCE or device code → Xbox Live → XSTS → Minecraft token → ownership → profile, and the Mojang session join. Blocking `reqwest` with the platform TLS. The keychain store lives in the launcher (`keychain.rs`). |
 | `mako-world` | World state: chunks, blocks, entities, later inventory. Version-independent. (Planned name was `mako-core`.) |

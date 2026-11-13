@@ -5,7 +5,7 @@
 | Order | Version | Protocol | When |
 | --- | --- | --- | --- |
 | 1 | 1.8.9 | 47 | First. The main PvP community. Horizon does not have it. |
-| 1 | 1.21.11 | 774 (to check) | **Also at release.** Early access ships 1.8.9 and 1.21.11 together. |
+| 1 | 1.21.11 | 774 (confirmed 2026-11-13) | **Also at release.** Early access ships 1.8.9 and 1.21.11 together. |
 | 2 | 26.x (current) | to check | After release. |
 
 These three are the targets. No other versions are planned. **Release (early access) needs 1.8.9 and 1.21.11.** 26.x comes after release.

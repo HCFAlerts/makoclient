@@ -8,6 +8,8 @@ pub mod packet;
 pub mod play;
 pub mod slot;
 pub mod status;
+pub mod v774;
+pub mod version;
 
 pub use client::{
     ClientConfig, Connection, ServerEvent, connect_offline, connect_offline_with, connect_online,
@@ -17,3 +19,4 @@ pub use error::{Error, Result};
 pub use frame::FrameCodec;
 pub use packet::{PROTOCOL_VERSION, Packet};
 pub use play::ClientPacket;
+pub use version::ProtocolVersion;

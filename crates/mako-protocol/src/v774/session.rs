@@ -1,0 +1,808 @@
+use std::io::BufReader;
+use std::net::{Shutdown, TcpStream};
+use std::time::{Duration, Instant};
+
+use super::PROTOCOL;
+use super::configuration::clientbound::{self, ConfigPacket};
+use super::configuration::serverbound::{self, ClientInformation};
+use super::configuration::{
+    KnownPack, MAX_REGISTRIES, RESOURCE_PACK_DECLINED, Registry, RegistryTags,
+};
+use super::login::{
+    CookieRequest, CookieResponse, EncryptionRequest, LoginAcknowledged, LoginPluginRequest,
+    LoginPluginResponse, LoginStart, LoginSuccess, ProfileProperty,
+};
+use crate::client::{Reader, SessionJoin, Writer, start_encryption};
+use crate::codec::{read_string, write_string};
+use crate::crypto::{CipherReader, CipherWriter};
+use crate::error::{Error, Result};
+use crate::frame::FrameCodec;
+use crate::packet::{Handshake, LoginDisconnect, NextState, Packet, SetCompression, packet_id};
+use crate::status;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const READ_TIMEOUT: Duration = Duration::from_secs(10);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const CONFIGURATION_DEADLINE: Duration = Duration::from_secs(60);
+const MAX_LOGIN_PACKETS: usize = 16;
+const MAX_CONFIGURATION_PACKETS: usize = 2048;
+const BRAND_CHANNEL: &str = "minecraft:brand";
+const MAX_BRAND_CHARS: usize = 256;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectOptions {
+    pub client_information: ClientInformation,
+    pub brand: String,
+    pub accept_code_of_conduct: bool,
+}
+
+impl Default for ConnectOptions {
+    fn default() -> Self {
+        Self {
+            client_information: ClientInformation::default(),
+            brand: "mako".into(),
+            accept_code_of_conduct: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameProfile {
+    pub uuid: u128,
+    pub name: String,
+    pub properties: Vec<ProfileProperty>,
+}
+
+pub struct SessionIo {
+    pub reader: Reader,
+    pub writer: Writer,
+    pub codec: FrameCodec,
+    pub stream: TcpStream,
+}
+
+pub struct ConfiguredSession {
+    pub profile: GameProfile,
+    pub registries: Vec<Registry>,
+    pub tags: Vec<RegistryTags>,
+    pub feature_flags: Vec<String>,
+    pub server_brand: Option<String>,
+    pub server_known_packs: Vec<KnownPack>,
+    io: SessionIo,
+}
+
+impl ConfiguredSession {
+    pub fn registry(&self, id: &str) -> Option<&Registry> {
+        self.registries.iter().find(|r| r.id == id)
+    }
+
+    pub fn into_io(self) -> SessionIo {
+        self.io
+    }
+
+    pub fn close(&self) {
+        let _ = self.io.stream.shutdown(Shutdown::Both);
+    }
+}
+
+impl std::fmt::Debug for ConfiguredSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConfiguredSession")
+            .field("profile", &self.profile)
+            .field("registries", &self.registries.len())
+            .field("tags", &self.tags.len())
+            .finish_non_exhaustive()
+    }
+}
+
+pub fn connect(
+    host: &str,
+    port: u16,
+    username: &str,
+    uuid: u128,
+    join: Option<SessionJoin<'_>>,
+    options: &ConnectOptions,
+) -> Result<ConfiguredSession> {
+    let stream = status::connect(host, port, CONNECT_TIMEOUT)?;
+    stream.set_nodelay(true)?;
+    stream.set_read_timeout(Some(READ_TIMEOUT))?;
+    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+
+    let mut reader = CipherReader::new(BufReader::new(stream.try_clone()?));
+    let mut writer = CipherWriter::new(stream.try_clone()?);
+    let mut codec = FrameCodec::new();
+
+    status::send(
+        &mut writer,
+        &codec,
+        &Handshake {
+            protocol_version: PROTOCOL,
+            server_address: host.to_owned(),
+            server_port: port,
+            next_state: NextState::Login,
+        },
+    )?;
+    status::send(
+        &mut writer,
+        &codec,
+        &LoginStart {
+            name: username.to_owned(),
+            uuid,
+        },
+    )?;
+
+    let success = login(&mut reader, &mut writer, &mut codec, join)?;
+    status::send(&mut writer, &codec, &LoginAcknowledged)?;
+
+    let profile = GameProfile {
+        uuid: success.uuid,
+        name: success.name,
+        properties: success.properties,
+    };
+    let mut session = ConfiguredSession {
+        profile,
+        registries: Vec::new(),
+        tags: Vec::new(),
+        feature_flags: Vec::new(),
+        server_brand: None,
+        server_known_packs: Vec::new(),
+        io: SessionIo {
+            reader,
+            writer,
+            codec,
+            stream,
+        },
+    };
+    configure(&mut session, options)?;
+    Ok(session)
+}
+
+fn login(
+    reader: &mut Reader,
+    writer: &mut Writer,
+    codec: &mut FrameCodec,
+    join: Option<SessionJoin<'_>>,
+) -> Result<LoginSuccess> {
+    for _ in 0..MAX_LOGIN_PACKETS {
+        let payload = codec.read_frame(reader)?;
+        match packet_id(&payload)? {
+            LoginDisconnect::ID => {
+                return Err(Error::LoginDisconnected(
+                    LoginDisconnect::decode(&payload)?.reason,
+                ));
+            }
+            EncryptionRequest::ID => {
+                let request = EncryptionRequest::decode(&payload)?;
+                if reader.is_encrypted() {
+                    return Err(Error::EncryptionRepeated);
+                }
+                let join = if request.should_authenticate {
+                    Some(join.ok_or(Error::EncryptionRequired)?)
+                } else {
+                    None
+                };
+                start_encryption(
+                    &request.server_id,
+                    &request.public_key,
+                    &request.verify_token,
+                    join,
+                    reader,
+                    writer,
+                    codec,
+                )?;
+            }
+            SetCompression::ID => {
+                codec.set_compression(SetCompression::decode(&payload)?.threshold);
+            }
+            LoginPluginRequest::ID => {
+                let request = LoginPluginRequest::decode(&payload)?;
+                status::send(
+                    writer,
+                    codec,
+                    &LoginPluginResponse {
+                        message_id: request.message_id,
+                        data: None,
+                    },
+                )?;
+            }
+            <CookieRequest as Packet>::ID => {
+                let request = CookieRequest::decode(&payload)?;
+                status::send(
+                    writer,
+                    codec,
+                    &CookieResponse {
+                        key: request.key,
+                        value: None,
+                    },
+                )?;
+            }
+            LoginSuccess::ID => return LoginSuccess::decode(&payload),
+            other => {
+                return Err(Error::UnexpectedPacket {
+                    expected: LoginSuccess::ID,
+                    got: other,
+                });
+            }
+        }
+    }
+    Err(Error::LoginTooLong)
+}
+
+fn brand_message(brand: &str) -> Result<serverbound::PluginMessage> {
+    let mut data = Vec::new();
+    write_string(&mut data, brand, MAX_BRAND_CHARS)?;
+    Ok(serverbound::PluginMessage {
+        channel: BRAND_CHANNEL.into(),
+        data,
+    })
+}
+
+fn configure(session: &mut ConfiguredSession, options: &ConnectOptions) -> Result<()> {
+    let started = Instant::now();
+    let io = &mut session.io;
+    status::send(&mut io.writer, &io.codec, &brand_message(&options.brand)?)?;
+    status::send(&mut io.writer, &io.codec, &options.client_information)?;
+
+    for _ in 0..MAX_CONFIGURATION_PACKETS {
+        if started.elapsed() > CONFIGURATION_DEADLINE {
+            return Err(Error::ConfigurationTooLong);
+        }
+        let payload = io.codec.read_frame(&mut io.reader)?;
+        match clientbound::decode(&payload)? {
+            ConfigPacket::FinishConfiguration => {
+                status::send(
+                    &mut io.writer,
+                    &io.codec,
+                    &serverbound::AcknowledgeFinishConfiguration,
+                )?;
+                return Ok(());
+            }
+            ConfigPacket::Disconnect(d) => {
+                return Err(Error::LoginDisconnected(d.reason.plain_text()));
+            }
+            ConfigPacket::Transfer(t) => {
+                return Err(Error::TransferUnsupported(format!("{}:{}", t.host, t.port)));
+            }
+            ConfigPacket::CodeOfConduct(c) => {
+                if !options.accept_code_of_conduct {
+                    return Err(Error::CodeOfConductRequired(c.text));
+                }
+                status::send(&mut io.writer, &io.codec, &serverbound::AcceptCodeOfConduct)?;
+            }
+            ConfigPacket::KeepAlive(k) => {
+                status::send(
+                    &mut io.writer,
+                    &io.codec,
+                    &serverbound::KeepAlive { id: k.id },
+                )?;
+            }
+            ConfigPacket::Ping(p) => {
+                status::send(&mut io.writer, &io.codec, &serverbound::Pong { id: p.id })?;
+            }
+            ConfigPacket::CookieRequest(c) => {
+                status::send(
+                    &mut io.writer,
+                    &io.codec,
+                    &serverbound::CookieResponse(CookieResponse {
+                        key: c.0.key,
+                        value: None,
+                    }),
+                )?;
+            }
+            ConfigPacket::PluginMessage(m) => {
+                if m.channel == BRAND_CHANNEL {
+                    let mut data = m.data.as_slice();
+                    session.server_brand = read_string(&mut data, MAX_BRAND_CHARS).ok();
+                }
+            }
+            ConfigPacket::KnownPacks(k) => {
+                session.server_known_packs = k.packs;
+                status::send(
+                    &mut io.writer,
+                    &io.codec,
+                    &serverbound::KnownPacks { packs: Vec::new() },
+                )?;
+            }
+            ConfigPacket::RegistryData(r) => {
+                if session.registries.len() >= MAX_REGISTRIES {
+                    return Err(Error::TooManyEntries {
+                        len: session.registries.len() + 1,
+                        max: MAX_REGISTRIES,
+                    });
+                }
+                session.registries.push(r.registry);
+            }
+            ConfigPacket::UpdateTags(t) => session.tags = t.registries,
+            ConfigPacket::FeatureFlags(f) => session.feature_flags = f.features,
+            ConfigPacket::AddResourcePack(p) => {
+                status::send(
+                    &mut io.writer,
+                    &io.codec,
+                    &serverbound::ResourcePackResponse {
+                        uuid: p.uuid,
+                        result: RESOURCE_PACK_DECLINED,
+                    },
+                )?;
+            }
+            ConfigPacket::RemoveResourcePack(_)
+            | ConfigPacket::StoreCookie(_)
+            | ConfigPacket::ResetChat
+            | ConfigPacket::ClearDialog
+            | ConfigPacket::ShowDialog
+            | ConfigPacket::Ignored(_) => {}
+        }
+    }
+    Err(Error::ConfigurationTooLong)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+    use std::sync::Mutex;
+
+    use super::super::configuration::clientbound as cb;
+    use super::super::configuration::{RegistryEntry, TagSet};
+    use super::super::nbt::Nbt;
+    use super::*;
+    use crate::crypto;
+
+    const WAIT: Duration = Duration::from_secs(5);
+    const UUID: u128 = 0x1111_1111_2222_3333_4444_5555_5555_5555;
+
+    struct ServerSide {
+        stream: CipherWriter<TcpStream>,
+        reader: CipherReader<BufReader<TcpStream>>,
+        codec: FrameCodec,
+    }
+
+    impl ServerSide {
+        fn accept(listener: &TcpListener) -> Self {
+            let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(WAIT)).unwrap();
+            let reader = CipherReader::new(BufReader::new(stream.try_clone().unwrap()));
+            Self {
+                stream: CipherWriter::new(stream),
+                reader,
+                codec: FrameCodec::new(),
+            }
+        }
+
+        fn read(&mut self) -> Vec<u8> {
+            self.codec.read_frame(&mut self.reader).unwrap()
+        }
+
+        fn send<P: Packet>(&mut self, packet: &P) {
+            self.codec
+                .write_frame(&mut self.stream, &packet.encode().unwrap())
+                .unwrap();
+        }
+
+        fn handshake_and_start(&mut self) {
+            let handshake = Handshake::decode(&self.read()).unwrap();
+            assert_eq!(handshake.protocol_version, 774);
+            assert_eq!(handshake.next_state, NextState::Login);
+            assert_eq!(handshake.server_address, "127.0.0.1");
+            let start = LoginStart::decode(&self.read()).unwrap();
+            assert_eq!(start.name, "Tester");
+            assert_eq!(start.uuid, UUID);
+        }
+
+        fn success(&mut self) {
+            self.send(&LoginSuccess {
+                uuid: UUID,
+                name: "Tester".into(),
+                properties: vec![ProfileProperty {
+                    name: "textures".into(),
+                    value: "v".into(),
+                    signature: Some("s".into()),
+                }],
+            });
+        }
+
+        fn expect_login_acknowledged(&mut self) {
+            LoginAcknowledged::decode(&self.read()).unwrap();
+        }
+
+        fn expect_brand_and_information(&mut self) {
+            let brand = serverbound::PluginMessage::decode(&self.read()).unwrap();
+            assert_eq!(brand.channel, "minecraft:brand");
+            assert_eq!(brand.data, [4, b'm', b'a', b'k', b'o']);
+            let info = ClientInformation::decode(&self.read()).unwrap();
+            assert_eq!(info, ClientInformation::default());
+        }
+
+        fn finish(&mut self) {
+            self.send(&cb::FinishConfiguration);
+            serverbound::AcknowledgeFinishConfiguration::decode(&self.read()).unwrap();
+        }
+    }
+
+    fn listener() -> (TcpListener, u16) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        (listener, port)
+    }
+
+    fn connect_local(port: u16) -> Result<ConfiguredSession> {
+        connect(
+            "127.0.0.1",
+            port,
+            "Tester",
+            UUID,
+            None,
+            &ConnectOptions::default(),
+        )
+    }
+
+    fn dimension_registry() -> Registry {
+        Registry {
+            id: "minecraft:dimension_type".into(),
+            entries: vec![RegistryEntry {
+                id: "minecraft:overworld".into(),
+                data: Some(Nbt::Compound(vec![
+                    ("min_y".into(), Nbt::Int(-64)),
+                    ("height".into(), Nbt::Int(384)),
+                ])),
+            }],
+        }
+    }
+
+    #[test]
+    fn offline_login_and_configuration_in_order() {
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.handshake_and_start();
+            s.send(&SetCompression { threshold: 64 });
+            s.codec.set_compression(64);
+            s.send(&LoginPluginRequest {
+                message_id: 5,
+                channel: "x:y".into(),
+                data: vec![1],
+            });
+            let reply = LoginPluginResponse::decode(&s.read()).unwrap();
+            assert_eq!(reply.message_id, 5);
+            assert_eq!(reply.data, None);
+            s.send(&CookieRequest { key: "a:b".into() });
+            let cookie = CookieResponse::decode(&s.read()).unwrap();
+            assert_eq!(cookie.key, "a:b");
+            assert_eq!(cookie.value, None);
+            s.success();
+            s.expect_login_acknowledged();
+            s.expect_brand_and_information();
+
+            s.send(&cb::PluginMessage {
+                channel: "minecraft:brand".into(),
+                data: vec![7, b'v', b'a', b'n', b'i', b'l', b'l', b'a'],
+            });
+            s.send(&cb::FeatureFlags {
+                features: vec!["minecraft:vanilla".into()],
+            });
+            s.send(&cb::KnownPacks {
+                packs: vec![KnownPack {
+                    namespace: "minecraft".into(),
+                    id: "core".into(),
+                    version: "1.21.11".into(),
+                }],
+            });
+            assert_eq!(
+                serverbound::KnownPacks::decode(&s.read()).unwrap().packs,
+                Vec::new()
+            );
+            s.send(&cb::RegistryData {
+                registry: dimension_registry(),
+            });
+            s.send(&cb::UpdateTags {
+                registries: vec![RegistryTags {
+                    registry: "minecraft:block".into(),
+                    tags: vec![TagSet {
+                        name: "minecraft:logs".into(),
+                        entries: vec![1, 2, 3],
+                    }],
+                }],
+            });
+            s.send(&cb::Ping { id: 42 });
+            assert_eq!(serverbound::Pong::decode(&s.read()).unwrap().id, 42);
+            s.send(&cb::KeepAlive { id: 99 });
+            assert_eq!(serverbound::KeepAlive::decode(&s.read()).unwrap().id, 99);
+            s.send(&cb::CookieRequest(CookieRequest { key: "c:d".into() }));
+            let cookie = serverbound::CookieResponse::decode(&s.read()).unwrap();
+            assert_eq!(cookie.0.key, "c:d");
+            s.send(&cb::AddResourcePack {
+                uuid: 8,
+                url: "https://example.org/p.zip".into(),
+                hash: "0".repeat(40),
+                forced: false,
+                prompt: None,
+            });
+            let pack = serverbound::ResourcePackResponse::decode(&s.read()).unwrap();
+            assert_eq!((pack.uuid, pack.result), (8, 1));
+            s.send(&cb::ResetChat);
+            s.send(&cb::ClearDialog);
+            s.finish();
+        });
+
+        let session = connect_local(port).unwrap();
+        server.join().unwrap();
+        assert_eq!(session.profile.uuid, UUID);
+        assert_eq!(session.profile.name, "Tester");
+        assert_eq!(session.profile.properties.len(), 1);
+        assert_eq!(session.server_brand.as_deref(), Some("vanilla"));
+        assert_eq!(session.feature_flags, ["minecraft:vanilla"]);
+        assert_eq!(session.server_known_packs.len(), 1);
+        assert_eq!(session.tags[0].tags[0].entries, [1, 2, 3]);
+        assert_eq!(
+            session.registry("minecraft:dimension_type"),
+            Some(&dimension_registry())
+        );
+        assert_eq!(session.registry("minecraft:biome"), None);
+        assert_eq!(session.into_io().codec.compression_threshold(), Some(64));
+    }
+
+    fn server_key() -> (rsa::PrivateKey, Vec<u8>) {
+        use rsa::pkcs8::EncodePublicKey;
+        let private = rsa::PrivateKey::new(&mut getrandom::SysRng, 1024).unwrap();
+        let public = private.to_public_key().to_public_key_der().unwrap();
+        (private, public.as_bytes().to_vec())
+    }
+
+    fn encrypted_server(should_authenticate: bool) -> (u16, std::thread::JoinHandle<String>) {
+        let (listener, port) = listener();
+        let (private, public_key) = server_key();
+        let handle = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.handshake_and_start();
+            s.send(&EncryptionRequest {
+                server_id: String::new(),
+                public_key: public_key.clone(),
+                verify_token: vec![4, 5, 6, 7],
+                should_authenticate,
+            });
+            let response = crate::packet::EncryptionResponse::decode(&s.read()).unwrap();
+            let secret: [u8; 16] = private
+                .pkcs1v15_decrypt(&response.shared_secret)
+                .unwrap()
+                .try_into()
+                .unwrap();
+            assert_eq!(
+                private.pkcs1v15_decrypt(&response.verify_token).unwrap(),
+                [4, 5, 6, 7]
+            );
+            s.stream.enable(&secret);
+            s.reader.enable(&secret);
+            s.success();
+            s.expect_login_acknowledged();
+            s.expect_brand_and_information();
+            s.send(&cb::RegistryData {
+                registry: dimension_registry(),
+            });
+            s.finish();
+            crypto::server_hash("", &secret, &public_key)
+        });
+        (port, handle)
+    }
+
+    #[test]
+    fn online_login_joins_the_session_and_encrypts_both_directions() {
+        let (port, server) = encrypted_server(true);
+        let joined = Mutex::new(Vec::new());
+        let join = |hash: &str| {
+            joined.lock().unwrap().push(hash.to_string());
+            Ok(())
+        };
+        let session = connect(
+            "127.0.0.1",
+            port,
+            "Tester",
+            UUID,
+            Some(&join),
+            &ConnectOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(session.registries.len(), 1);
+        assert_eq!(*joined.lock().unwrap(), [server.join().unwrap()]);
+    }
+
+    #[test]
+    fn encryption_without_authentication_skips_the_session_join() {
+        let (port, server) = encrypted_server(false);
+        let join = |_: &str| Err("must not be called".to_string());
+        let session = connect(
+            "127.0.0.1",
+            port,
+            "Tester",
+            UUID,
+            Some(&join),
+            &ConnectOptions::default(),
+        )
+        .unwrap();
+        server.join().unwrap();
+        assert_eq!(session.registries.len(), 1);
+
+        let (port, server) = encrypted_server(false);
+        connect_local(port).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn authentication_without_a_session_is_refused() {
+        let (listener, port) = listener();
+        let (_, public_key) = server_key();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.handshake_and_start();
+            s.send(&EncryptionRequest {
+                server_id: "abc".into(),
+                public_key,
+                verify_token: vec![1],
+                should_authenticate: true,
+            });
+            let mut rest = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut s.reader, &mut rest);
+            rest
+        });
+        let err = connect_local(port).unwrap_err();
+        assert!(matches!(err, Error::EncryptionRequired));
+        assert!(server.join().unwrap().is_empty());
+    }
+
+    #[test]
+    fn failed_session_join_and_repeated_requests_stop_the_login() {
+        let (listener, port) = listener();
+        let (_, public_key) = server_key();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.handshake_and_start();
+            s.send(&EncryptionRequest {
+                server_id: "abc".into(),
+                public_key,
+                verify_token: vec![1],
+                should_authenticate: true,
+            });
+            let mut rest = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut s.reader, &mut rest);
+            rest
+        });
+        let join = |_: &str| Err("Invalid token".to_string());
+        let err = connect(
+            "127.0.0.1",
+            port,
+            "Tester",
+            UUID,
+            Some(&join),
+            &ConnectOptions::default(),
+        )
+        .unwrap_err();
+        assert!(matches!(err, Error::SessionJoin(ref m) if m == "Invalid token"));
+        assert!(server.join().unwrap().is_empty());
+    }
+
+    fn after_login(
+        script: impl FnOnce(&mut ServerSide) + Send + 'static,
+    ) -> (u16, std::thread::JoinHandle<()>) {
+        let (listener, port) = listener();
+        let handle = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.handshake_and_start();
+            s.success();
+            s.expect_login_acknowledged();
+            s.expect_brand_and_information();
+            script(&mut s);
+            let _ = s.stream.get_ref().shutdown(Shutdown::Write);
+            let mut sink = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut s.reader, &mut sink);
+        });
+        (port, handle)
+    }
+
+    #[test]
+    fn login_disconnect_is_an_error() {
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.handshake_and_start();
+            s.send(&LoginDisconnect {
+                reason: "{\"text\":\"full\"}".into(),
+            });
+        });
+        let err = connect_local(port).unwrap_err();
+        assert!(matches!(err, Error::LoginDisconnected(ref m) if m.contains("full")));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn configuration_disconnect_reads_the_nbt_text() {
+        let (port, server) = after_login(|s| {
+            s.send(&cb::Disconnect {
+                reason: Nbt::Compound(vec![("text".into(), Nbt::String("whitelisted".into()))]),
+            });
+        });
+        let err = connect_local(port).unwrap_err();
+        assert!(matches!(err, Error::LoginDisconnected(ref m) if m == "whitelisted"));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn transfer_is_reported_not_followed() {
+        let (port, server) = after_login(|s| {
+            s.send(&cb::Transfer {
+                host: "other.example".into(),
+                port: 25570,
+            });
+        });
+        let err = connect_local(port).unwrap_err();
+        assert!(matches!(err, Error::TransferUnsupported(ref m) if m == "other.example:25570"));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn code_of_conduct_needs_explicit_acceptance() {
+        let (port, server) = after_login(|s| {
+            s.send(&cb::CodeOfConduct {
+                text: "be kind".into(),
+            });
+        });
+        let err = connect_local(port).unwrap_err();
+        assert!(matches!(err, Error::CodeOfConductRequired(ref m) if m == "be kind"));
+        server.join().unwrap();
+
+        let (port, server) = after_login(|s| {
+            s.send(&cb::CodeOfConduct {
+                text: "be kind".into(),
+            });
+            serverbound::AcceptCodeOfConduct::decode(&s.read()).unwrap();
+            s.finish();
+        });
+        let options = ConnectOptions {
+            accept_code_of_conduct: true,
+            ..ConnectOptions::default()
+        };
+        connect("127.0.0.1", port, "Tester", UUID, None, &options).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn unknown_and_malformed_configuration_packets_end_the_connection() {
+        let (port, server) = after_login(|s| {
+            s.codec.write_frame(&mut s.stream, &[0x7f]).unwrap();
+        });
+        let err = connect_local(port).unwrap_err();
+        assert!(matches!(err, Error::UnknownPacket { id: 0x7f, .. }));
+        server.join().unwrap();
+
+        let (port, server) = after_login(|s| {
+            s.codec
+                .write_frame(
+                    &mut s.stream,
+                    &[0x07, 1, b'a', 0xff, 0xff, 0xff, 0xff, 0x0f],
+                )
+                .unwrap();
+        });
+        assert!(connect_local(port).is_err());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn unexpected_login_packet_and_closed_connection_are_errors() {
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.handshake_and_start();
+            s.codec.write_frame(&mut s.stream, &[0x09]).unwrap();
+        });
+        let err = connect_local(port).unwrap_err();
+        assert!(matches!(err, Error::UnexpectedPacket { got: 0x09, .. }));
+        server.join().unwrap();
+
+        let (port, server) = after_login(|_| {});
+        assert!(matches!(connect_local(port), Err(Error::UnexpectedEof)));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn close_shuts_the_socket() {
+        let (port, server) = after_login(|s| s.finish());
+        let session = connect_local(port).unwrap();
+        session.close();
+        server.join().unwrap();
+    }
+}
