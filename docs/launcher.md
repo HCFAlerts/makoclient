@@ -267,6 +267,7 @@ For testing while Mojang has not approved the app. Cargo feature `dev` on `mako-
 - Updater off.
 - Own product name **Mako Client Dev** and identifier `eu.makomc.launcher.dev`: its own install folder, Start Menu entry, data folder, settings and single-instance lock, so it installs next to the normal app.
 - Windows installer: `tools\package-launcher-windows.ps1 -Dev -Installer` writes `.local\launcher-windows\MakoClient-Dev-<version>-windows-x64-setup.exe` (and the portable `MakoClient-Dev-<version>-windows-x64.zip`). `-Dev` refuses `-Release`, and `tools\publish-updates.ps1` refuses any release folder that contains a Dev file.
+- Linux install: `python tools/install-launcher.py --dev` installs it as **Mako Client Dev** in `~/.local/lib/mako-client-dev` with its own menu entry, next to the normal app. Add `--release` for optimized binaries.
 - Local runs: `cargo run -p mako-launcher --features dev`. `python tools/test-launcher.py` needs a Dev launcher (`cargo build -p mako-client -p mako-launcher --features mako-launcher/dev`) because it plays offline against its fixture.
 
 ### Tested (mock servers only, no real Microsoft calls)
