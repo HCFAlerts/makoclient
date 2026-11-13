@@ -973,6 +973,8 @@ impl App {
                         blockers,
                         sneaking: player.sneaking,
                         yaw: player.yaw,
+                        pitch: player.pitch,
+                        adventure: self.gamemode == 2,
                     };
                     actions.clear();
                     let click_input = ClickInput {
