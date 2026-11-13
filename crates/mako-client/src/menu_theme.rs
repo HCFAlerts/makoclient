@@ -17,6 +17,8 @@ pub struct Palette {
     pub accent_soft: Color,
     pub divider: Color,
     pub muted: Color,
+    pub on_accent: Color,
+    pub accent_text: Color,
 }
 
 fn blend(a: Color, b: Color, amount: f32) -> Color {
@@ -26,7 +28,7 @@ fn blend(a: Color, b: Color, amount: f32) -> Color {
 impl Palette {
     pub fn new(theme: MenuTheme) -> Self {
         let (surface, tint, accent, opacity) = match theme {
-            MenuTheme::Graphite => (0x181818, 0x878787, 0xe7e7e7, 1.0),
+            MenuTheme::Graphite => (0x181818, 0x878787, 0x0772fe, 1.0),
             MenuTheme::Sakura => (0x2c1424, 0xae497b, 0xffb6d4, 0.76),
             MenuTheme::Ocean => (0x101e2f, 0x387dba, 0x9bd4ff, 0.94),
             MenuTheme::Matcha => (0x17251b, 0x578b58, 0xb9e5ae, 0.94),
@@ -36,6 +38,7 @@ impl Palette {
         let surface = rgb(surface);
         let tint = rgb(tint);
         let accent = rgb(accent);
+        let luminance = 0.2126 * accent[0] + 0.7152 * accent[1] + 0.0722 * accent[2];
         let translucent = |amount, alpha| {
             let [r, g, b, _] = blend(surface, tint, amount);
             [r, g, b, alpha]
@@ -53,6 +56,16 @@ impl Palette {
             accent_soft: [accent[0], accent[1], accent[2], 0.14],
             divider: translucent(0.5, 0.32),
             muted: blend(rgb(0xbcbcbc), accent, 0.22),
+            accent_text: if luminance > 0.5 {
+                accent
+            } else {
+                blend(accent, rgb(0xffffff), 0.32)
+            },
+            on_accent: if luminance > 0.5 {
+                blend(surface, rgb(0), 0.35)
+            } else {
+                rgb(0xffffff)
+            },
         }
     }
 

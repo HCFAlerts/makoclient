@@ -16,8 +16,12 @@ use crate::widgets::Rect;
 
 const MENU_HEIGHT: f32 = 360.0;
 const TEXT: u32 = 0xffffff;
+const DANGER: u32 = 0xe5484d;
 const MAX_SEARCH_CHARS: usize = 32;
-const CARD_H: f32 = 34.0;
+const CARD_H: f32 = 80.0;
+const CARD_MIN_W: f32 = 78.0;
+const SIDEBAR_W: f32 = 92.0;
+const HEADER_H: f32 = 30.0;
 const GAP: f32 = 6.0;
 const HANDLE: f32 = 4.0;
 
@@ -307,6 +311,102 @@ fn wrap(ui: &mut Ui, text: &str, size: f32, max: f32) -> Vec<String> {
     lines
 }
 
+#[derive(Clone, Copy)]
+struct Caps {
+    size: f32,
+    weight: Weight,
+    tracking: f32,
+}
+
+const BRAND: Caps = Caps {
+    size: 7.0,
+    weight: Weight::SemiBold,
+    tracking: 1.0,
+};
+const BRAND_LIGHT: Caps = Caps {
+    weight: Weight::Regular,
+    ..BRAND
+};
+const TAB: Caps = Caps {
+    size: 4.6,
+    weight: Weight::SemiBold,
+    tracking: 0.8,
+};
+const LABEL: Caps = Caps {
+    size: 4.3,
+    weight: Weight::SemiBold,
+    tracking: 0.7,
+};
+const SECTION: Caps = Caps {
+    size: 4.2,
+    weight: Weight::SemiBold,
+    tracking: 0.9,
+};
+
+impl Caps {
+    fn width(self, ui: &mut Ui, text: &str) -> f32 {
+        let mut buf = [0u8; 4];
+        let mut width = 0.0;
+        let mut count = 0usize;
+        for c in text.chars().flat_map(char::to_uppercase) {
+            width += ui.text_width(c.encode_utf8(&mut buf), self.size, self.weight);
+            count += 1;
+        }
+        width + self.tracking * count.saturating_sub(1) as f32
+    }
+
+    fn draw(self, ui: &mut Ui, (x, y): (f32, f32), text: &str, color: Color) -> f32 {
+        let mut buf = [0u8; 4];
+        let mut cursor = x;
+        for c in text.chars().flat_map(char::to_uppercase) {
+            let advance = ui.text(
+                cursor,
+                y,
+                c.encode_utf8(&mut buf),
+                self.size,
+                self.weight,
+                color,
+            );
+            cursor += advance + self.tracking;
+        }
+        (cursor - x - self.tracking).max(0.0)
+    }
+
+    fn centered(self, ui: &mut Ui, rect: Rect, text: &str, color: Color) {
+        let width = self.width(ui, text);
+        let line = ui.line_height(self.size);
+        self.draw(
+            ui,
+            (
+                rect.x + (rect.w - width) / 2.0,
+                rect.y + (rect.h - line) / 2.0,
+            ),
+            text,
+            color,
+        );
+    }
+}
+
+fn chip(ui: &mut Ui, rect: Rect, label: &str, on: bool, hovered: bool, palette: Palette) {
+    if on {
+        ui.rect(rect.x, rect.y, rect.w, rect.h, palette.accent, 3.0);
+        if hovered {
+            ui.rect(rect.x, rect.y, rect.w, rect.h, rgba(TEXT, 0.18), 3.0);
+        }
+        LABEL.centered(ui, rect, label, palette.on_accent);
+    } else {
+        let fill = if hovered {
+            palette.control
+        } else {
+            palette.well
+        };
+        ui.rect(rect.x, rect.y, rect.w, rect.h, fill, 3.0);
+        ui.stroke(rect.x, rect.y, rect.w, rect.h, palette.divider, 3.0, 0.6);
+        let color = if hovered { rgb(TEXT) } else { palette.muted };
+        LABEL.centered(ui, rect, label, color);
+    }
+}
+
 fn centered_text(ui: &mut Ui, rect: Rect, text: &str, size: f32, weight: Weight, color: Color) {
     let width = ui.text_width(text, size, weight);
     let line = ui.line_height(size);
@@ -330,25 +430,6 @@ fn outline(ui: &mut Ui, rect: Rect, color: Color, radius: f32) {
         radius + 1.5,
         1.0,
     );
-}
-
-fn switch(ui: &mut Ui, rect: Rect, on: bool, hovered: bool, palette: Palette) {
-    let radius = rect.h / 2.0;
-    let knob = rect.h - 4.0;
-    let (track, dot, x) = if on {
-        (palette.accent, palette.well, rect.x + rect.w - knob - 2.0)
-    } else if hovered {
-        (palette.control_hover, rgb(TEXT), rect.x + 2.0)
-    } else {
-        (palette.control, palette.muted, rect.x + 2.0)
-    };
-    ui.rect(rect.x, rect.y, rect.w, rect.h, track, radius);
-    if !on {
-        ui.stroke(rect.x, rect.y, rect.w, rect.h, palette.divider, radius, 0.6);
-    } else if hovered {
-        ui.rect(rect.x, rect.y, rect.w, rect.h, rgba(TEXT, 0.18), radius);
-    }
-    ui.rect(x, rect.y + 2.0, knob, knob, dot, knob / 2.0);
 }
 
 fn ring(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, width: f32, from: f32, to: f32, color: Color) {
@@ -420,6 +501,155 @@ fn layout_icon(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, color: Color) {
         ui.line(corner, (corner.0, corner.1 - sy * k), 1.3, color);
     }
     ui.rect(cx - r * 0.45, cy - r * 0.3, r * 0.9, r * 0.6, color, 1.0);
+}
+
+fn poly(ui: &mut Ui, points: &[(f32, f32)], width: f32, color: Color) {
+    for (i, &from) in points.iter().enumerate() {
+        ui.line(from, points[(i + 1) % points.len()], width, color);
+    }
+}
+
+fn mod_icon(ui: &mut Ui, id: &str, (cx, cy): (f32, f32), r: f32, color: Color) {
+    let w = (r * 0.14).max(0.9);
+    let p = |x: f32, y: f32| (cx + x * r, cy + y * r);
+    let dot = |ui: &mut Ui, (x, y): (f32, f32), size: f32| {
+        ui.rect(x - size, y - size, size * 2.0, size * 2.0, color, size);
+    };
+    match id {
+        mako_mods::KEYSTROKES => {
+            let key = 0.56;
+            for (x, y) in [(0.0, -0.36), (-0.62, 0.3), (0.0, 0.3), (0.62, 0.3)] {
+                let (kx, ky) = p(x - key / 2.0, y - key / 2.0);
+                ui.stroke(kx, ky, key * r, key * r, color, r * 0.12, w);
+            }
+        }
+        mako_mods::CPS => {
+            let (x, y) = p(-0.5, -0.82);
+            ui.stroke(x, y, r, 1.64 * r, color, 0.5 * r, w);
+            ui.line(p(0.0, -0.82), p(0.0, -0.22), w, color);
+            ui.line(p(-0.5, -0.22), p(0.5, -0.22), w, color);
+        }
+        mako_mods::FPS => {
+            ring(ui, p(0.0, 0.25), 0.88 * r, w, PI, TAU, color);
+            for angle in [PI * 1.2, PI * 1.5, PI * 1.8] {
+                let (s, c) = angle.sin_cos();
+                ui.line(
+                    p(0.62 * c, 0.25 + 0.62 * s),
+                    p(0.78 * c, 0.25 + 0.78 * s),
+                    w,
+                    color,
+                );
+            }
+            ui.line(p(0.0, 0.25), p(0.42, -0.3), w, color);
+            dot(ui, p(0.0, 0.25), 0.13 * r);
+        }
+        mako_mods::ARMOR_STATUS => poly(
+            ui,
+            &[
+                p(0.0, -0.86),
+                p(0.72, -0.6),
+                p(0.66, 0.08),
+                p(0.0, 0.86),
+                p(-0.66, 0.08),
+                p(-0.72, -0.6),
+            ],
+            w,
+            color,
+        ),
+        mako_mods::POTION_STATUS => {
+            ring(ui, p(0.0, 0.3), 0.55 * r, w, -1.2, 4.34, color);
+            ui.line(p(-0.2, -0.68), p(-0.2, -0.2), w, color);
+            ui.line(p(0.2, -0.68), p(0.2, -0.2), w, color);
+            ui.line(p(-0.32, -0.68), p(0.32, -0.68), w, color);
+            ui.line(p(-0.42, 0.34), p(0.42, 0.34), w, color);
+        }
+        mako_mods::COORDINATES => {
+            let head = p(0.0, -0.25);
+            ring(ui, head, 0.55 * r, w, PI * 0.82, PI * 2.18, color);
+            let tip = p(0.0, 0.9);
+            for angle in [PI * 0.18, PI * 0.82] {
+                let (s, c) = angle.sin_cos();
+                ui.line(p(0.55 * c, -0.25 + 0.55 * s), tip, w, color);
+            }
+            ring(ui, head, 0.18 * r, w, 0.0, TAU, color);
+        }
+        mako_mods::TOGGLE_SPRINT => poly(
+            ui,
+            &[
+                p(0.18, -0.9),
+                p(-0.42, 0.1),
+                p(0.02, 0.1),
+                p(-0.18, 0.9),
+                p(0.42, -0.12),
+                p(-0.02, -0.12),
+            ],
+            w,
+            color,
+        ),
+        mako_mods::FREELOOK => {
+            ring(ui, p(0.0, 0.75), 1.15 * r, w, -2.43, -0.71, color);
+            ring(ui, p(0.0, -0.75), 1.15 * r, w, 0.71, 2.43, color);
+            ring(ui, (cx, cy), 0.3 * r, w, 0.0, TAU, color);
+            dot(ui, (cx, cy), 0.1 * r);
+        }
+        mako_mods::PING => {
+            for (i, height) in [0.35, 0.65, 0.95, 1.3].into_iter().enumerate() {
+                let (x, y) = p(-0.86 + i as f32 * 0.5, 0.65 - height);
+                ui.rect(x, y, 0.22 * r, height * r, color, 0.06 * r);
+            }
+        }
+        mako_mods::DIRECTION => {
+            ring(ui, (cx, cy), 0.88 * r, w, 0.0, TAU, color);
+            poly(
+                ui,
+                &[p(0.0, -0.58), p(0.22, 0.0), p(0.0, 0.58), p(-0.22, 0.0)],
+                w,
+                color,
+            );
+            ui.line(p(0.0, -0.58), (cx, cy), w * 1.6, color);
+        }
+        mako_mods::CUSTOM_CROSSHAIR => {
+            ring(ui, (cx, cy), 0.55 * r, w, 0.0, TAU, color);
+            for (dx, dy) in [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)] {
+                ui.line(p(dx * 0.3, dy * 0.3), p(dx * 0.92, dy * 0.92), w, color);
+            }
+        }
+        mako_mods::ZOOM => {
+            ring(ui, p(-0.15, -0.15), 0.58 * r, w, 0.0, TAU, color);
+            ui.line(p(0.28, 0.28), p(0.86, 0.86), w * 1.4, color);
+            ui.line(p(-0.42, -0.15), p(0.12, -0.15), w, color);
+            ui.line(p(-0.15, -0.42), p(-0.15, 0.12), w, color);
+        }
+        mako_mods::ITEM_COUNTER => {
+            poly(
+                ui,
+                &[
+                    p(0.0, -0.86),
+                    p(0.76, -0.46),
+                    p(0.0, -0.06),
+                    p(-0.76, -0.46),
+                ],
+                w,
+                color,
+            );
+            ui.line(p(-0.76, -0.46), p(-0.76, 0.42), w, color);
+            ui.line(p(0.76, -0.46), p(0.76, 0.42), w, color);
+            ui.line(p(0.0, -0.06), p(0.0, 0.86), w, color);
+            ui.line(p(-0.76, 0.42), p(0.0, 0.86), w, color);
+            ui.line(p(0.76, 0.42), p(0.0, 0.86), w, color);
+        }
+        mako_mods::PLAYTIME => {
+            ring(ui, (cx, cy), 0.86 * r, w, 0.0, TAU, color);
+            ui.line((cx, cy), p(0.0, -0.56), w, color);
+            ui.line((cx, cy), p(0.4, 0.2), w, color);
+        }
+        _ => {
+            for (x, y) in [(-0.42, -0.42), (0.42, -0.42), (-0.42, 0.42), (0.42, 0.42)] {
+                let (sx, sy) = p(x - 0.28, y - 0.28);
+                ui.stroke(sx, sy, 0.56 * r, 0.56 * r, color, 0.12 * r, w);
+            }
+        }
+    }
 }
 
 fn setting_text(info: &ModInfo, slot: usize, mods: &Mods) -> String {
@@ -1022,30 +1252,31 @@ impl ModMenu {
     fn button(&mut self, ui: &mut Ui, rect: Rect, hit: Hit, label: &str, primary: bool) {
         let hovered = self.is_hovered(hit);
         if self.is_focused(hit) {
-            outline(ui, rect, self.palette.accent, 5.0);
+            outline(ui, rect, self.palette.accent, 4.0);
         }
         let fill = match (primary, hovered) {
             (true, _) => self.palette.accent_soft,
             (false, false) => self.palette.control,
             (false, true) => self.palette.control_hover,
         };
-        ui.rect(rect.x, rect.y, rect.w, rect.h, fill, 5.0);
+        ui.rect(rect.x, rect.y, rect.w, rect.h, fill, 4.0);
         let mut color = rgb(TEXT);
         if primary {
             let mut edge = self.palette.accent;
             edge[3] = if hovered { 0.9 } else { 0.55 };
-            ui.stroke(rect.x, rect.y, rect.w, rect.h, edge, 5.0, 0.7);
-            color = self.palette.accent;
+            ui.stroke(rect.x, rect.y, rect.w, rect.h, edge, 4.0, 0.7);
+            color = self.palette.accent_text;
         }
-        centered_text(ui, rect, label, 5.5, Weight::SemiBold, color);
+        LABEL.centered(ui, rect, label, color);
         self.push(rect, hit);
     }
 
     fn toggle(&mut self, ui: &mut Ui, rect: Rect, hit: Hit, on: bool) {
         if self.is_focused(hit) {
-            outline(ui, rect, self.palette.accent, rect.h / 2.0);
+            outline(ui, rect, self.palette.accent, 3.0);
         }
-        switch(ui, rect, on, self.is_hovered(hit), self.palette);
+        let label = if on { "On" } else { "Off" };
+        chip(ui, rect, label, on, self.is_hovered(hit), self.palette);
         self.push(rect, hit);
     }
 
@@ -1106,19 +1337,21 @@ impl ModMenu {
 
     fn draw_panel(&mut self, ui: &mut Ui, (w, h): (f32, f32), mods: &Mods, frame: &HudFrame) {
         self.push(Rect::new(0.0, 0.0, w, h), Hit::Backdrop);
-        let pw = (w - 40.0).clamp(200.0, 620.0);
+        let pw = (w - 40.0).clamp(240.0, 480.0);
         let max_height = if matches!(self.page, Page::Themes | Page::Settings) {
-            240.0
+            236.0
         } else {
-            320.0
+            262.0
         };
-        let ph = (h - 40.0).clamp(160.0, max_height);
+        let ph = (h - 40.0).clamp(170.0, max_height);
         let p = Rect::new(((w - pw) / 2.0).round(), ((h - ph) / 2.0).round(), pw, ph);
         self.palette.panel(ui, p, 8.0);
         self.push(p, Hit::Card(usize::MAX));
 
-        let top = p.y + 12.0;
-        let mut x = p.x + 16.0;
+        let brand_y = p.y + (HEADER_H - ui.line_height(BRAND.size)) / 2.0;
+        let mut x = p.x + 14.0;
+        x += BRAND.draw(ui, (x, brand_y), "Mako", rgb(TEXT)) + 3.5;
+        x += BRAND_LIGHT.draw(ui, (x, brand_y), "Client", self.palette.accent_text) + 14.0;
         for (hit, label, active) in [
             (
                 Hit::TabMods,
@@ -1131,48 +1364,76 @@ impl ModMenu {
             if self.themes_only && hit != Hit::TabThemes {
                 continue;
             }
-            let width = ui.text_width(label, 7.0, Weight::SemiBold);
-            let rect = Rect::new(x, top, width + 16.0, 18.0);
+            let rect = Rect::new(x, p.y + 8.0, TAB.width(ui, label) + 14.0, 14.0);
             let hovered = self.is_hovered(hit);
             if active {
-                ui.rect(rect.x, rect.y, rect.w, rect.h, self.palette.control, 5.0);
+                ui.rect(rect.x, rect.y, rect.w, rect.h, self.palette.control, 3.0);
             } else if hovered {
-                ui.rect(rect.x, rect.y, rect.w, rect.h, self.palette.card, 5.0);
+                ui.rect(rect.x, rect.y, rect.w, rect.h, self.palette.card, 3.0);
             }
+            let edge = if active {
+                self.palette.border
+            } else {
+                self.palette.divider
+            };
+            ui.stroke(rect.x, rect.y, rect.w, rect.h, edge, 3.0, 0.6);
             if self.is_focused(hit) {
-                outline(ui, rect, self.palette.accent, 5.0);
+                outline(ui, rect, self.palette.accent, 3.0);
             }
             let color = if active || hovered {
                 rgb(TEXT)
             } else {
                 self.palette.muted
             };
-            centered_text(ui, rect, label, 7.0, Weight::SemiBold, color);
+            TAB.centered(ui, rect, label, color);
             self.push(rect, hit);
             x += rect.w + 4.0;
         }
-        ui.rect(p.x, p.y + 38.0, p.w, 0.6, self.palette.divider, 0.0);
 
-        let close = Rect::new(p.x + p.w - 32.0, top - 1.0, 20.0, 20.0);
-        if self.is_hovered(Hit::Close) {
-            ui.rect(
+        let close = Rect::new(p.x + p.w - 28.0, p.y + 7.0, 16.0, 16.0);
+        let color = if self.is_hovered(Hit::Close) {
+            ui.rect(close.x, close.y, close.w, close.h, rgb(DANGER), 3.0);
+            rgb(TEXT)
+        } else {
+            ui.stroke(
                 close.x,
                 close.y,
                 close.w,
                 close.h,
-                self.palette.control,
-                5.0,
+                self.palette.divider,
+                3.0,
+                0.6,
             );
-        }
-        let color = if self.is_hovered(Hit::Close) {
-            self.palette.accent
-        } else {
             self.palette.muted
         };
-        close_icon(ui, (close.x + 10.0, close.y + 10.0), 3.0, color);
+        close_icon(ui, (close.x + 8.0, close.y + 8.0), 2.6, color);
         self.push(close, Hit::Close);
+        ui.rect(
+            p.x + 1.0,
+            p.y + HEADER_H,
+            p.w - 2.0,
+            0.6,
+            self.palette.divider,
+            0.0,
+        );
 
-        let body = Rect::new(p.x + 16.0, p.y + 48.0, p.w - 32.0, p.h - 60.0);
+        let inner = Rect::new(
+            p.x + 12.0,
+            p.y + HEADER_H + 10.0,
+            p.w - 24.0,
+            p.h - HEADER_H - 20.0,
+        );
+        let sidebar = !self.themes_only && self.page == Page::Mods;
+        let body = if sidebar {
+            Rect::new(
+                inner.x + SIDEBAR_W + 10.0,
+                inner.y,
+                inner.w - SIDEBAR_W - 10.0,
+                inner.h,
+            )
+        } else {
+            inner
+        };
         match self.page {
             Page::Mods => self.draw_mods(ui, body, mods),
             Page::Settings => self.draw_settings(ui, body, mods),
@@ -1180,89 +1441,117 @@ impl ModMenu {
             Page::Mod(i) => self.draw_mod(ui, body, i, mods, frame),
             Page::HudEditor => {}
         }
-        if self.themes_only {
-            return;
+        if sidebar {
+            self.draw_sidebar(ui, Rect::new(inner.x, inner.y, SIDEBAR_W, inner.h), mods);
+        }
+    }
+
+    fn draw_sidebar(&mut self, ui: &mut Ui, side: Rect, mods: &Mods) {
+        ui.rect(side.x, side.y, side.w, side.h, self.palette.card, 6.0);
+        SECTION.draw(
+            ui,
+            (side.x + 9.0, side.y + 7.0),
+            "Categories",
+            self.palette.muted,
+        );
+        let mut y = side.y + 21.0;
+        for (i, (filter, label)) in FILTERS.iter().enumerate() {
+            let hit = Hit::Filter(i);
+            let rect = Rect::new(side.x + 4.0, y, side.w - 8.0, 17.0);
+            let active = self.filter == i;
+            let hovered = self.is_hovered(hit);
+            if active {
+                ui.rect(rect.x, rect.y, rect.w, rect.h, self.palette.control, 4.0);
+                ui.rect(
+                    rect.x,
+                    rect.y + 4.0,
+                    1.6,
+                    rect.h - 8.0,
+                    self.palette.accent,
+                    0.8,
+                );
+            } else if hovered {
+                ui.rect(rect.x, rect.y, rect.w, rect.h, self.palette.card_hover, 4.0);
+            }
+            let color = if active || hovered {
+                rgb(TEXT)
+            } else {
+                self.palette.muted
+            };
+            ui.text(
+                rect.x + 8.0,
+                rect.y + (rect.h - ui.line_height(5.6)) / 2.0,
+                label,
+                5.6,
+                Weight::SemiBold,
+                color,
+            );
+            let count = BUILTIN
+                .iter()
+                .filter(|info| matches(info, *filter, "", mods))
+                .count()
+                .to_string();
+            let width = ui.text_width(&count, 5.0, Weight::Regular);
+            ui.text(
+                rect.x + rect.w - width - 7.0,
+                rect.y + (rect.h - ui.line_height(5.0)) / 2.0,
+                &count,
+                5.0,
+                Weight::Regular,
+                self.palette.muted,
+            );
+            self.push(rect, hit);
+            y += rect.h + 2.0;
+        }
+
+        let edit = Rect::new(side.x + 4.0, side.y + side.h - 22.0, side.w - 8.0, 18.0);
+        if self.is_focused(Hit::EditHud) {
+            outline(ui, edit, self.palette.accent, 4.0);
+        }
+        ui.rect(edit.x, edit.y, edit.w, edit.h, self.palette.accent, 4.0);
+        if self.is_hovered(Hit::EditHud) {
+            ui.rect(edit.x, edit.y, edit.w, edit.h, rgba(TEXT, 0.18), 4.0);
         }
         let label = "Edit HUD";
-        let width = ui.text_width(label, 5.5, Weight::SemiBold) + 22.0;
-        let edit = Rect::new(close.x - width - 6.0, top, width, 18.0);
-        let hovered = self.is_hovered(Hit::EditHud);
-        if self.is_focused(Hit::EditHud) {
-            outline(ui, edit, self.palette.accent, 5.0);
-        }
-        if hovered {
-            ui.rect(edit.x, edit.y, edit.w, edit.h, self.palette.control, 5.0);
-        }
-        ui.stroke(
-            edit.x,
-            edit.y,
-            edit.w,
-            edit.h,
-            self.palette.divider,
-            5.0,
-            0.7,
+        let width = LABEL.width(ui, label) + 11.0;
+        let x = edit.x + (edit.w - width) / 2.0;
+        layout_icon(
+            ui,
+            (x + 3.0, edit.y + edit.h / 2.0),
+            2.6,
+            self.palette.on_accent,
         );
-        layout_icon(ui, (edit.x + 9.0, edit.y + 9.0), 3.2, rgb(TEXT));
-        ui.text(
-            edit.x + 16.0,
-            edit.y + (edit.h - ui.line_height(5.5)) / 2.0,
+        LABEL.draw(
+            ui,
+            (
+                x + 11.0,
+                edit.y + (edit.h - ui.line_height(LABEL.size)) / 2.0,
+            ),
             label,
-            5.5,
-            Weight::SemiBold,
-            rgb(TEXT),
+            self.palette.on_accent,
         );
         self.push(edit, Hit::EditHud);
     }
 
     fn draw_mods(&mut self, ui: &mut Ui, body: Rect, mods: &Mods) {
-        let mut x = body.x;
-        for (i, (_, label)) in FILTERS.iter().enumerate() {
-            let active = self.filter == i;
-            let hit = Hit::Filter(i);
-            let width = ui.text_width(label, 5.5, Weight::SemiBold);
-            let rect = Rect::new(x, body.y, width + 14.0, 16.0);
-            let color = if active {
-                ui.rect(
-                    rect.x,
-                    rect.y,
-                    rect.w,
-                    rect.h,
-                    self.palette.accent_soft,
-                    8.0,
-                );
-                self.palette.accent
-            } else if self.is_hovered(hit) {
-                ui.rect(rect.x, rect.y, rect.w, rect.h, self.palette.card, 8.0);
-                rgb(TEXT)
-            } else {
-                self.palette.muted
-            };
-            if self.is_focused(hit) {
-                outline(ui, rect, self.palette.accent, 8.0);
-            }
-            centered_text(ui, rect, label, 5.5, Weight::SemiBold, color);
-            self.push(rect, hit);
-            x += rect.w + 4.0;
-        }
-
-        let search = Rect::new(body.x + body.w - 150.0, body.y - 1.0, 150.0, 18.0);
+        let search = Rect::new(body.x, body.y, body.w, 18.0);
         ui.rect(
             search.x,
             search.y,
             search.w,
             search.h,
             self.palette.well,
-            6.0,
+            4.0,
         );
         let edge = if self.search.is_empty() && !self.is_hovered(Hit::Search) {
             self.palette.divider
         } else {
             self.palette.accent
         };
-        ui.stroke(search.x, search.y, search.w, search.h, edge, 6.0, 0.6);
+        ui.stroke(search.x, search.y, search.w, search.h, edge, 4.0, 0.6);
         search_icon(
             ui,
-            (search.x + 10.0, search.y + 9.0),
+            (search.x + 10.0, search.y + 8.5),
             2.6,
             self.palette.muted,
         );
@@ -1290,7 +1579,7 @@ impl ModMenu {
         }
         self.push(search, Hit::Search);
 
-        let grid = Rect::new(body.x, body.y + 26.0, body.w, body.h - 26.0);
+        let grid = Rect::new(body.x, body.y + 24.0, body.w - 6.0, body.h - 24.0);
         self.visible.clear();
         let filter = FILTERS[self.filter.min(FILTERS.len() - 1)].0;
         for (i, info) in BUILTIN.iter().enumerate() {
@@ -1298,14 +1587,14 @@ impl ModMenu {
                 self.visible.push(i);
             }
         }
-        self.columns = if grid.w >= 330.0 { 2 } else { 1 };
+        self.columns = (((grid.w + GAP) / (CARD_MIN_W + GAP)).floor() as usize).max(1);
         self.rows = (((grid.h + GAP) / (CARD_H + GAP)).floor() as usize).max(1);
         let total_rows = self.visible.len().div_ceil(self.columns);
         self.first_row = self.first_row.min(total_rows.saturating_sub(self.rows));
         let card_w = ((grid.w - GAP * (self.columns as f32 - 1.0)) / self.columns as f32).floor();
         let card_h = ((grid.h + GAP) / self.rows as f32 - GAP)
             .floor()
-            .min(CARD_H + 8.0);
+            .min(CARD_H + 14.0);
         if self.visible.is_empty() {
             let text = match filter {
                 Filter::Server => "No mod is limited by this server.",
@@ -1331,7 +1620,7 @@ impl ModMenu {
             }
         }
         if total_rows > self.rows {
-            let track = Rect::new(grid.x + grid.w + 5.0, grid.y, 2.0, grid.h);
+            let track = Rect::new(body.x + body.w - 2.0, grid.y, 2.0, grid.h);
             ui.rect(track.x, track.y, track.w, track.h, self.palette.card, 1.0);
             let span = track.h * self.rows as f32 / total_rows as f32;
             let offset = track.h * self.first_row as f32 / total_rows as f32;
@@ -1356,88 +1645,131 @@ impl ModMenu {
             |h| matches!(h, Hit::Card(i) | Hit::Toggle(i) | Hit::Gear(i) if i == index),
         );
         let enabled = locked.is_none() && mods.config.enabled(info.id);
-        ui.rect(
-            card.x,
-            card.y,
-            card.w,
-            card.h,
-            if hovered {
-                self.palette.card_hover
-            } else {
-                self.palette.card
-            },
-            6.0,
-        );
+        let fill = if hovered {
+            self.palette.card_hover
+        } else {
+            self.palette.card
+        };
+        ui.rect(card.x, card.y, card.w, card.h, fill, 6.0);
         let mut edge = if enabled {
             self.palette.accent
         } else {
             self.palette.divider
         };
         if enabled {
-            edge[3] = 0.3;
+            edge[3] = 0.45;
         }
         ui.stroke(card.x, card.y, card.w, card.h, edge, 6.0, 0.6);
         self.push(card, Hit::Card(index));
-        let room = card.w - 74.0;
-        let name = fit(ui, info.name, 7.0, Weight::SemiBold, room);
-        ui.text(
-            card.x + 10.0,
-            card.y + (card.h - 23.0) / 2.0,
-            &name,
-            7.0,
-            Weight::SemiBold,
-            rgb(TEXT),
-        );
-        let detail = fit(ui, info.description, 5.0, Weight::Regular, room);
-        ui.text(
-            card.x + 10.0,
-            card.y + (card.h - 23.0) / 2.0 + 13.5,
-            &detail,
-            5.0,
-            Weight::Regular,
-            self.palette.muted,
-        );
+
+        let pad = 5.0;
         let state = Rect::new(
-            card.x + card.w - 34.0,
-            card.y + (card.h - 13.0) / 2.0,
-            24.0,
+            card.x + pad,
+            card.y + card.h - pad - 13.0,
+            card.w - 2.0 * pad,
             13.0,
         );
-        if locked.is_some() {
-            if self.is_focused(Hit::Toggle(index)) {
-                outline(ui, state, self.palette.accent, 6.5);
-            }
-            lock_icon(
-                ui,
-                (state.x + state.w / 2.0, state.y + state.h / 2.0),
-                3.2,
-                self.palette.muted,
-            );
-            self.push(state, Hit::Toggle(index));
-        } else {
-            self.toggle(ui, state, Hit::Toggle(index), enabled);
-        }
-        let gear = Rect::new(state.x - 24.0, card.y + (card.h - 18.0) / 2.0, 18.0, 18.0);
-        if self.is_focused(Hit::Gear(index)) {
-            outline(ui, gear, self.palette.accent, 5.0);
-        }
-        let color = if self.is_hovered(Hit::Gear(index)) {
-            ui.rect(gear.x, gear.y, gear.w, gear.h, self.palette.control, 5.0);
+        let options = Rect::new(state.x, state.y - 16.0, state.w, 13.0);
+        let name_y = options.y - 5.0 - ui.line_height(6.0);
+        let icon_color = if enabled {
             rgb(TEXT)
         } else {
             self.palette.muted
         };
-        sliders_icon(
+        let room = name_y - card.y;
+        mod_icon(
             ui,
-            (gear.x + gear.w / 2.0, gear.y + gear.h / 2.0),
-            4.0,
+            info.id,
+            (card.x + card.w / 2.0, card.y + room / 2.0 + 1.0),
+            (room * 0.28).clamp(5.0, 11.0),
+            icon_color,
+        );
+        let name = fit(ui, info.name, 6.0, Weight::SemiBold, card.w - 10.0);
+        let name_color = if enabled { rgb(TEXT) } else { rgba(TEXT, 0.82) };
+        centered_text(
+            ui,
+            Rect::new(card.x, name_y, card.w, ui.line_height(6.0)),
+            &name,
+            6.0,
+            Weight::SemiBold,
+            name_color,
+        );
+
+        self.state_button(ui, state, index, locked.is_some(), enabled);
+        let hit = Hit::Gear(index);
+        let over = self.is_hovered(hit);
+        if self.is_focused(hit) {
+            outline(ui, options, self.palette.accent, 3.0);
+        }
+        let fill = if over {
+            self.palette.control_hover
+        } else {
+            self.palette.control
+        };
+        ui.rect(options.x, options.y, options.w, options.h, fill, 3.0);
+        let color = if over { rgb(TEXT) } else { rgba(TEXT, 0.78) };
+        LABEL.draw(
+            ui,
+            (
+                options.x + 7.0,
+                options.y + (options.h - ui.line_height(LABEL.size)) / 2.0,
+            ),
+            "Options",
             color,
         );
-        self.push(gear, Hit::Gear(index));
+        sliders_icon(
+            ui,
+            (options.x + options.w - 9.0, options.y + options.h / 2.0),
+            3.0,
+            color,
+        );
+        self.push(options, hit);
 
-        locked
-            .filter(|_| hovered)
-            .map(|reason| format!("{}: {reason}", info.name))
+        match locked {
+            Some(reason) if hovered => Some(format!("{}: {reason}", info.name)),
+            None if self.is_hovered(Hit::Card(index)) => Some(info.description.to_string()),
+            _ => None,
+        }
+    }
+
+    fn state_button(&mut self, ui: &mut Ui, rect: Rect, index: usize, locked: bool, enabled: bool) {
+        let hit = Hit::Toggle(index);
+        if self.is_focused(hit) {
+            outline(ui, rect, self.palette.accent, 3.0);
+        }
+        if locked {
+            ui.rect(rect.x, rect.y, rect.w, rect.h, self.palette.well, 3.0);
+            ui.stroke(
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                self.palette.divider,
+                3.0,
+                0.6,
+            );
+            let width = LABEL.width(ui, "Locked") + 9.0;
+            let x = rect.x + (rect.w - width) / 2.0;
+            lock_icon(
+                ui,
+                (x + 2.6, rect.y + rect.h / 2.0),
+                2.3,
+                self.palette.muted,
+            );
+            LABEL.draw(
+                ui,
+                (
+                    x + 9.0,
+                    rect.y + (rect.h - ui.line_height(LABEL.size)) / 2.0,
+                ),
+                "Locked",
+                self.palette.muted,
+            );
+        } else {
+            let label = if enabled { "Enabled" } else { "Disabled" };
+            chip(ui, rect, label, enabled, self.is_hovered(hit), self.palette);
+        }
+        self.push(rect, hit);
     }
 
     fn tooltip(&mut self, ui: &mut Ui, text: &str) {
@@ -1619,55 +1951,33 @@ impl ModMenu {
         ui.rect(back.x, back.y, back.w, back.h, fill, 5.0);
         chevron_left(ui, (back.x + 8.5, back.y + 9.0), 3.0, rgb(TEXT));
         self.push(back, Hit::Back);
+        let locked = mods.reason(info.id);
+        let enabled = locked.is_none() && mods.config.enabled(info.id);
+        let icon_color = if locked.is_some() {
+            self.palette.muted
+        } else {
+            rgb(TEXT)
+        };
+        mod_icon(ui, info.id, (body.x + 33.0, body.y + 9.0), 7.0, icon_color);
         ui.text(
-            body.x + 26.0,
+            body.x + 46.0,
             body.y - 1.0,
             info.name,
             8.0,
             Weight::SemiBold,
             rgb(TEXT),
         );
-        let locked = mods.reason(info.id);
-        let enabled = locked.is_none() && mods.config.enabled(info.id);
-        let detail = fit(ui, info.description, 5.0, Weight::Regular, body.w - 150.0);
+        let detail = fit(ui, info.description, 5.0, Weight::Regular, body.w - 140.0);
         ui.text(
-            body.x + 26.0,
+            body.x + 46.0,
             body.y + 11.0,
             &detail,
             5.0,
             Weight::Regular,
             self.palette.muted,
         );
-
-        let state = Rect::new(body.x + body.w - 24.0, body.y + 2.5, 24.0, 13.0);
-        let (label, color) = match (locked, enabled) {
-            (Some(_), _) => ("Disabled by server", self.palette.muted),
-            (None, true) => ("Enabled", self.palette.accent),
-            (None, false) => ("Disabled", self.palette.muted),
-        };
-        let width = ui.text_width(label, 5.5, Weight::SemiBold);
-        ui.text(
-            state.x - width - 7.0,
-            state.y + (state.h - ui.line_height(5.5)) / 2.0,
-            label,
-            5.5,
-            Weight::SemiBold,
-            color,
-        );
-        if locked.is_some() {
-            if self.is_focused(Hit::Toggle(index)) {
-                outline(ui, state, self.palette.accent, 6.5);
-            }
-            lock_icon(
-                ui,
-                (state.x + state.w / 2.0, state.y + state.h / 2.0),
-                3.2,
-                self.palette.muted,
-            );
-            self.push(state, Hit::Toggle(index));
-        } else {
-            self.toggle(ui, state, Hit::Toggle(index), enabled);
-        }
+        let state = Rect::new(body.x + body.w - 62.0, body.y + 2.0, 62.0, 14.0);
+        self.state_button(ui, state, index, locked.is_some(), enabled);
 
         let mut y = body.y + 28.0;
         if let Some(reason) = locked {
@@ -2119,7 +2429,11 @@ fn zoom_controls(ui: &mut Ui, well: Rect, mods: &Mods, palette: Palette) {
             } else {
                 &hold
             },
-            if conflict { palette.accent } else { rgb(TEXT) },
+            if conflict {
+                palette.accent_text
+            } else {
+                rgb(TEXT)
+            },
         ),
         (scroll, palette.muted),
         ("Gameplay bindings take priority.", palette.muted),
