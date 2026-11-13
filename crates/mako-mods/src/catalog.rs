@@ -224,6 +224,22 @@ pub const BUILTIN: &[ModInfo] = &[
             },
         ],
     },
+    ModInfo {
+        id: crate::ZOOM,
+        name: "Zoom",
+        description: "Hold the zoom key and scroll to change magnification.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[SettingDef {
+            key: "key",
+            label: "Key",
+            kind: SettingKind::Choice {
+                options: FREELOOK_KEYS,
+                default: 1,
+            },
+        }],
+    },
 ];
 
 pub fn find(id: &str) -> Option<&'static ModInfo> {

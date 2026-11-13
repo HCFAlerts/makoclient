@@ -4,6 +4,7 @@ mod config;
 pub mod control;
 mod freelook;
 mod sprint;
+mod zoom;
 
 pub use catalog::{
     BUILTIN, Category, FREELOOK_KEYS, FREELOOK_MODES, ModInfo, SettingDef, SettingKind, find,
@@ -13,6 +14,7 @@ pub use config::{ConfigError, MAX_CONFIG_BYTES, ModConfig, Placement, SettingVal
 pub use control::{ControlError, ServerPolicy};
 pub use freelook::FreeLook;
 pub use sprint::SprintToggle;
+pub use zoom::Zoom;
 
 pub const KEYSTROKES: &str = "keystrokes";
 pub const CPS: &str = "cps";
@@ -25,3 +27,4 @@ pub const COORDINATES: &str = "coordinates";
 pub const TOGGLE_SPRINT: &str = "toggle_sprint";
 pub const FREELOOK: &str = "freelook";
 pub const CUSTOM_CROSSHAIR: &str = "custom_crosshair";
+pub const ZOOM: &str = "zoom";

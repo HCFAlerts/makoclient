@@ -206,7 +206,7 @@ enum LookTrigger {
     Mouse(MouseButton),
 }
 
-fn freelook_trigger(choice: usize) -> LookTrigger {
+fn camera_trigger(choice: usize) -> LookTrigger {
     match choice {
         0 => LookTrigger::Key(KeyCode::AltLeft),
         1 => LookTrigger::Key(KeyCode::KeyC),
@@ -224,11 +224,15 @@ fn options_path() -> Option<std::path::PathBuf> {
     config_dir().map(|dir| dir.join("options.txt"))
 }
 
-fn wheel_notches(delta: MouseScrollDelta) -> i32 {
-    let lines = match delta {
+fn wheel_lines(delta: MouseScrollDelta) -> f32 {
+    match delta {
         MouseScrollDelta::LineDelta(_, y) => y,
         MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
-    };
+    }
+}
+
+fn wheel_notches(delta: MouseScrollDelta) -> i32 {
+    let lines = wheel_lines(delta);
     if lines >= 0.5 {
         1
     } else if lines <= -0.5 {
@@ -722,6 +726,7 @@ impl App {
                 .set_ambient_light(if dimension == -1 { 0.1 } else { 0.0 });
         }
         if changes.respawned {
+            self.mods.zoom.cancel();
             self.sim.deactivate();
             self.health = Some(MAX_HEALTH);
             self.air = MAX_AIR;
@@ -903,6 +908,7 @@ impl App {
         if self.net.is_some() || !self.sim.is_active() {
             return;
         }
+        self.mods.zoom.cancel();
         self.free_fly = !self.free_fly;
         if !self.free_fly {
             let eye = self.sim.player.eye_height();
@@ -1310,8 +1316,9 @@ impl App {
         }
     }
 
-    fn render_camera(&self) -> Camera {
+    fn render_camera(&mut self, dt: f32) -> Camera {
         let mut first = self.camera;
+        first.fov_y = self.mods.zoom.apply_fov(first.fov_y, dt);
         if let Some((yaw, pitch)) = self.mods.freelook.angles() {
             first.yaw = camera_yaw(yaw);
             first.pitch = camera_pitch(pitch);
@@ -1329,7 +1336,7 @@ impl App {
 
     fn freelook_key(&mut self, trigger: LookTrigger, pressed: bool, repeat: bool) -> bool {
         if !self.mods.active(mako_mods::FREELOOK)
-            || trigger != freelook_trigger(self.mods.config.choice(mako_mods::FREELOOK, "key"))
+            || trigger != camera_trigger(self.mods.config.choice(mako_mods::FREELOOK, "key"))
         {
             return false;
         }
@@ -1348,6 +1355,38 @@ impl App {
             self.mods.freelook.end();
         }
         true
+    }
+
+    fn playing_bind(
+        &mut self,
+        trigger: LookTrigger,
+        pressed: bool,
+        repeat: bool,
+        synthetic: bool,
+    ) -> bool {
+        let zoom_key = !synthetic
+            && self.mods.active(mako_mods::ZOOM)
+            && trigger == camera_trigger(self.mods.config.choice(mako_mods::ZOOM, "key"));
+        if zoom_key && !pressed {
+            self.mods.zoom.set_held(false);
+        }
+        if self.freelook_key(trigger, pressed, repeat) {
+            return true;
+        }
+        let bind = match trigger {
+            LookTrigger::Key(code) => Bind::key(code),
+            LookTrigger::Mouse(button) => Bind::mouse(button),
+        };
+        if bind.is_some_and(|bind| self.bind_event(bind, pressed, repeat)) {
+            return true;
+        }
+        if zoom_key && self.grabbed && self.game_focused() && self.physics_active() {
+            if pressed && !repeat {
+                self.mods.zoom.set_held(true);
+            }
+            return true;
+        }
+        false
     }
 
     fn sprint_state(&self) -> SprintState {
@@ -1768,6 +1807,17 @@ impl App {
         self.world.players.get(uuid).map(|player| player.ping)
     }
 
+    fn scroll_playing(&mut self, delta: MouseScrollDelta) {
+        if self.mods.zoom.scroll(wheel_lines(delta)) {
+            return;
+        }
+        let step = -wheel_notches(delta);
+        if step != 0 {
+            let slot = (i32::from(self.world.inventory.selected()) + step).rem_euclid(9) as u8;
+            self.select_slot(slot);
+        }
+    }
+
     fn hud_info(&self) -> HudInfo {
         let player = &self.sim.player;
         let active = self.sim.is_active();
@@ -1803,6 +1853,9 @@ impl App {
     }
 
     fn set_grab(&mut self, grab: bool) {
+        if !grab {
+            self.mods.zoom.cancel();
+        }
         let Some(gfx) = &self.gfx else { return };
         if grab {
             let result = gfx
@@ -1842,6 +1895,7 @@ impl App {
             self.game_frames += 1;
             if let Some(capture) = &self.options.capture {
                 if capture.open_chat && self.game_frames == 2 {
+                    self.mods.zoom.cancel();
                     self.hud.screen = Screen::Chat(String::new());
                 }
                 if !self.capture_requested && self.game_frames >= capture.after_frames {
@@ -1945,7 +1999,7 @@ impl App {
         let info = self.hud_info();
         let ping = self.hud_ping();
         self.hud.advance(dt, &info);
-        let render_camera = self.render_camera();
+        let render_camera = self.render_camera(dt);
         let cps = (
             self.mods.left_clicks.rate(now),
             self.mods.right_clicks.rate(now),
@@ -2206,12 +2260,7 @@ impl ApplicationHandler for App {
                 if pressed && (!self.grabbed || self.hud.screen != Screen::Playing) {
                     return;
                 }
-                if self.freelook_key(LookTrigger::Mouse(button), pressed, false) {
-                    return;
-                }
-                if let Some(bind) = Bind::mouse(button) {
-                    self.bind_event(bind, pressed, false);
-                }
+                self.playing_bind(LookTrigger::Mouse(button), pressed, false, false);
             }
             WindowEvent::KeyboardInput { event, .. } if !self.in_game => {
                 let PhysicalKey::Code(code) = event.physical_key else {
@@ -2223,7 +2272,11 @@ impl ApplicationHandler for App {
                     self.menu_event(menu_event, event_loop);
                 }
             }
-            WindowEvent::KeyboardInput { event, .. } => {
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } => {
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return;
                 };
@@ -2276,12 +2329,13 @@ impl ApplicationHandler for App {
                             }
                             _ => {}
                         }
-                        if self.freelook_key(LookTrigger::Key(code), pressed, event.repeat) {
-                            return;
-                        }
-                        let bound = Bind::key(code)
-                            .is_some_and(|bind| self.bind_event(bind, pressed, event.repeat));
-                        if bound || !first {
+                        if self.playing_bind(
+                            LookTrigger::Key(code),
+                            pressed,
+                            event.repeat,
+                            is_synthetic,
+                        ) || !first
+                        {
                             return;
                         }
                         match code {
@@ -2301,28 +2355,15 @@ impl ApplicationHandler for App {
             WindowEvent::MouseWheel { delta, .. }
                 if self.in_game && matches!(self.hud.screen, Screen::Chat(_)) =>
             {
-                let lines = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => y,
-                    MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
-                };
-                if lines.abs() >= 0.5 {
-                    let notches = if lines > 0.0 { 1 } else { -1 };
+                let notches = wheel_notches(delta);
+                if notches != 0 {
                     self.hud.scroll_chat(notches, self.shift);
                 }
             }
             WindowEvent::MouseWheel { delta, .. }
                 if self.in_game && self.hud.screen == Screen::Playing =>
             {
-                let lines = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => y,
-                    MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
-                };
-                if lines.abs() >= 0.5 {
-                    let step: i32 = if lines > 0.0 { -1 } else { 1 };
-                    let slot =
-                        (i32::from(self.world.inventory.selected()) + step).rem_euclid(9) as u8;
-                    self.select_slot(slot);
-                }
+                self.scroll_playing(delta);
             }
             WindowEvent::RedrawRequested => self.redraw(event_loop),
             _ => {}
@@ -2454,4 +2495,111 @@ fn attack_targets(entities: &Entities) -> impl Iterator<Item = AttackTarget> + '
             player,
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mako_mods::{ModConfig, SettingValue};
+
+    fn zoom_app() -> App {
+        let mut app = App::new(Options {
+            smoke: true,
+            checker: false,
+            vsync: false,
+            connect: None,
+            name: "ZoomTest".to_string(),
+            capture: None,
+            session: None,
+        });
+        app.game_options = GameOptions::default();
+        app.mods = Mods::new(ModConfig::default(), None);
+        app.mods.toggle(mako_mods::ZOOM);
+        app.in_game = true;
+        app.grabbed = true;
+        app.sim.spawn(SPAWN.0, SPAWN.1, SPAWN.2, SPAWN.3, SPAWN.4);
+        app.sim.sync_camera(&mut app.camera);
+        app
+    }
+
+    #[test]
+    fn zoom_only_adjusts_the_render_camera_and_routes_its_own_scroll() {
+        let mut app = zoom_app();
+        let c = LookTrigger::Key(KeyCode::KeyC);
+        let before = app.camera;
+        let angles = (app.sim.player.yaw, app.sim.player.pitch);
+        assert!(!app.playing_bind(c, true, false, true));
+        assert_eq!(app.render_camera(0.05).fov_y, before.fov_y);
+        assert!(app.playing_bind(c, true, false, false));
+
+        let default_zoom = app.render_camera(0.5);
+        assert!(default_zoom.fov_y < before.fov_y);
+        assert_eq!(default_zoom.position, before.position);
+        assert_eq!(default_zoom.yaw, before.yaw);
+        assert_eq!(default_zoom.pitch, before.pitch);
+        assert_eq!(app.camera.fov_y, before.fov_y);
+        assert_eq!((app.sim.player.yaw, app.sim.player.pitch), angles);
+        app.scroll_playing(MouseScrollDelta::LineDelta(0.0, 1.0));
+        assert_eq!(app.world.inventory.selected(), 0);
+        assert!(app.render_camera(0.5).fov_y < default_zoom.fov_y);
+
+        assert!(app.playing_bind(c, false, false, false));
+        app.scroll_playing(MouseScrollDelta::LineDelta(0.0, 1.0));
+        assert_eq!(app.world.inventory.selected(), 8);
+        assert_eq!(app.render_camera(0.5).fov_y, before.fov_y);
+
+        assert!(app.playing_bind(c, true, false, false));
+        assert!(app.render_camera(0.5).fov_y < before.fov_y);
+        app.open_screen(Screen::Paused);
+        assert_eq!(app.render_camera(0.0).fov_y, before.fov_y);
+        app.open_screen(Screen::Playing);
+        assert!(app.playing_bind(c, true, true, false));
+        assert_eq!(app.render_camera(0.5).fov_y, before.fov_y);
+    }
+
+    #[test]
+    fn zoom_rebinds_without_stealing_gameplay_or_freelook_keys() {
+        let mut app = zoom_app();
+        let normal = app.camera.fov_y;
+        let c = LookTrigger::Key(KeyCode::KeyC);
+        let mouse = LookTrigger::Mouse(MouseButton::Back);
+        assert!(
+            app.mods
+                .config
+                .set_value(mako_mods::ZOOM, "key", SettingValue::Choice(3))
+        );
+        assert!(!app.playing_bind(c, true, false, false));
+        assert!(app.playing_bind(mouse, true, false, false));
+        assert!(app.render_camera(0.5).fov_y < normal);
+        assert!(app.playing_bind(mouse, false, false, false));
+        assert_eq!(app.render_camera(0.5).fov_y, normal);
+
+        assert_eq!(
+            app.game_options.keys.set(Action::Attack, Bind::Mouse(3)),
+            Ok(())
+        );
+        assert!(app.playing_bind(mouse, true, false, false));
+        assert!(app.attack_held);
+        assert_eq!(app.render_camera(0.5).fov_y, normal);
+        assert!(app.playing_bind(mouse, false, false, false));
+        assert!(!app.attack_held);
+
+        assert_eq!(
+            app.game_options.keys.set(Action::Attack, Bind::Mouse(0)),
+            Ok(())
+        );
+        assert!(app.playing_bind(mouse, true, false, false));
+        assert!(app.render_camera(0.5).fov_y < normal);
+        app.mods.toggle(mako_mods::FREELOOK);
+        assert!(
+            app.mods
+                .config
+                .set_value(mako_mods::FREELOOK, "key", SettingValue::Choice(3))
+        );
+        assert!(app.playing_bind(mouse, false, false, false));
+        assert_eq!(app.render_camera(0.5).fov_y, normal);
+        assert!(app.playing_bind(mouse, true, false, false));
+        assert!(app.mods.freelook.is_active());
+        assert_eq!(app.render_camera(0.5).fov_y, normal);
+    }
 }

@@ -332,6 +332,7 @@ mod tests {
         assert!(config.flag(crate::KEYSTROKES, "mouse"));
         assert!(!config.flag(crate::KEYSTROKES, "mouse_cps"));
         assert_eq!(config.choice(crate::FREELOOK, "key"), 0);
+        assert_eq!(config.choice(crate::ZOOM, "key"), 1);
         assert_eq!(
             config.placement(crate::FPS),
             Some(Placement {

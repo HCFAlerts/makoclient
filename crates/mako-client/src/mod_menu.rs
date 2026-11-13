@@ -1674,6 +1674,10 @@ fn preview(ui: &mut Ui, well: Rect, info: &ModInfo, mods: &Mods, frame: &HudFram
         Crosshair::from_config(&mods.config).draw(ui, center);
         return;
     }
+    if info.id == mako_mods::ZOOM {
+        search_icon(ui, center, (well.h * 0.15).min(11.0), rgb(LIGHT_BLUE));
+        return;
+    }
     let sample = HudFrame {
         sample: true,
         ..*frame

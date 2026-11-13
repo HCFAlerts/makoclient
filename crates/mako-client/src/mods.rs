@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use mako_mods::{BUILTIN, ClickRate, FreeLook, ModConfig, ServerPolicy, SprintToggle, control};
+use mako_mods::{
+    BUILTIN, ClickRate, FreeLook, ModConfig, ServerPolicy, SprintToggle, Zoom, control,
+};
 use mako_protocol::play::ClientPacket;
 use mako_protocol::play::serverbound::PluginMessage;
 use mako_world::Effects;
@@ -23,6 +25,7 @@ pub struct Mods {
     pub policy: ServerPolicy,
     pub sprint: SprintToggle,
     pub freelook: FreeLook,
+    pub zoom: Zoom,
     pub left_clicks: ClickRate,
     pub right_clicks: ClickRate,
     pub crosshair: Option<Crosshair>,
@@ -68,6 +71,7 @@ impl Mods {
             policy: ServerPolicy::default(),
             sprint: SprintToggle::default(),
             freelook: FreeLook::default(),
+            zoom: Zoom::default(),
             left_clicks: ClickRate::default(),
             right_clicks: ClickRate::default(),
             crosshair: None,
@@ -130,6 +134,9 @@ impl Mods {
         self.crosshair = self
             .active(mako_mods::CUSTOM_CROSSHAIR)
             .then(|| Crosshair::from_config(&self.config));
+        if !self.active(mako_mods::ZOOM) {
+            self.zoom.reset();
+        }
     }
 
     pub fn leave_server(&mut self) {
@@ -137,6 +144,7 @@ impl Mods {
         self.left_clicks.clear();
         self.right_clicks.clear();
         self.freelook.end();
+        self.zoom.reset();
         self.sync();
     }
 
@@ -277,6 +285,39 @@ mod tests {
         mods.leave_server();
         assert!(mods.active(mako_mods::PING));
         assert!(mods.active(mako_mods::DIRECTION));
+    }
+
+    #[test]
+    fn server_lock_and_disconnect_reset_zoom_immediately() {
+        let mut mods = Mods::new(ModConfig::default(), None);
+        assert!(!mods.active(mako_mods::ZOOM));
+        assert!(mods.toggle(mako_mods::ZOOM));
+        mods.zoom.set_held(true);
+        assert!(mods.zoom.apply_fov(1.0, 0.05) < 1.0);
+
+        let replies = mods.receive(
+            control::CHANNEL,
+            br#"{"v":1,"type":"disable","mods":["zoom"]}"#,
+        );
+        assert_eq!(replies.len(), 2);
+        assert!(mods.config.enabled(mako_mods::ZOOM));
+        assert!(!mods.active(mako_mods::ZOOM));
+        assert!(!mods.toggle(mako_mods::ZOOM));
+        assert_eq!(mods.zoom.apply_fov(1.0, 0.0), 1.0);
+        assert!(!mods.zoom.scroll(1.0));
+
+        mods.receive(
+            control::CHANNEL,
+            br#"{"v":1,"type":"allow","mods":["zoom"]}"#,
+        );
+        assert!(mods.active(mako_mods::ZOOM));
+        assert_eq!(mods.zoom.apply_fov(1.0, 0.05), 1.0);
+
+        mods.zoom.set_held(true);
+        assert!(mods.zoom.apply_fov(1.0, 0.05) < 1.0);
+        mods.leave_server();
+        assert!(mods.active(mako_mods::ZOOM));
+        assert_eq!(mods.zoom.apply_fov(1.0, 0.0), 1.0);
     }
 
     #[test]
