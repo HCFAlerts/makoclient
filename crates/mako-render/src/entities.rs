@@ -657,6 +657,7 @@ impl Stream {
 
 pub struct EntityRenderer {
     pipelines: [wgpu::RenderPipeline; LAYERS],
+    depth_reset: wgpu::RenderPipeline,
     sheet: wgpu::Texture,
     world: Stream,
     gui: Stream,
@@ -819,8 +820,48 @@ impl EntityRenderer {
             ),
             make("labels", None, wgpu::CompareFunction::LessEqual, true),
         ];
+        let depth_reset = {
+            let shader = device.create_shader_module(wgpu::include_wgsl!("depth_reset.wgsl"));
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("depth reset"),
+                bind_group_layouts: &[],
+                immediate_size: 0,
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("depth reset"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: depth_format,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: color_format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::empty(),
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         Self {
             pipelines,
+            depth_reset,
             sheet,
             world,
             gui,
@@ -951,6 +992,11 @@ impl EntityRenderer {
 
     pub fn has_hand(&self) -> bool {
         !self.hand.is_empty()
+    }
+
+    pub fn reset_depth(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_pipeline(&self.depth_reset);
+        pass.draw(0..3, 0..1);
     }
 
     pub fn draw_hand(&self, pass: &mut wgpu::RenderPass<'_>) {

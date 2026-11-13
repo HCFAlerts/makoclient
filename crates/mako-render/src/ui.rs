@@ -465,6 +465,7 @@ struct ScreenUniform {
 
 pub struct UiRenderer {
     pipeline: wgpu::RenderPipeline,
+    pipeline_in_depth_pass: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
     screen: wgpu::Buffer,
     atlas: wgpu::Texture,
@@ -479,7 +480,11 @@ pub struct UiRenderer {
 }
 
 impl UiRenderer {
-    pub fn new(device: &wgpu::Device, color_format: wgpu::TextureFormat) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        color_format: wgpu::TextureFormat,
+        depth_format: wgpu::TextureFormat,
+    ) -> Self {
         let atlas = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("ui glyphs"),
             size: wgpu::Extent3d {
@@ -593,42 +598,53 @@ impl UiRenderer {
             immediate_size: 0,
         });
         let shader = device.create_shader_module(wgpu::include_wgsl!("ui.wgsl"));
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("ui"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<UiVertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x2, 1 => Float32x2, 2 => Float32x4,
-                        3 => Float32x2, 4 => Float32x2, 5 => Float32x2
-                    ],
-                })],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: color_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let make_pipeline = |depth_stencil: Option<wgpu::DepthStencilState>| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("ui"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<UiVertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![
+                            0 => Float32x2, 1 => Float32x2, 2 => Float32x4,
+                            3 => Float32x2, 4 => Float32x2, 5 => Float32x2
+                        ],
+                    })],
+                },
+                primitive: Default::default(),
+                depth_stencil,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: color_format,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let pipeline = make_pipeline(None);
+        let pipeline_in_depth_pass = make_pipeline(Some(wgpu::DepthStencilState {
+            format: depth_format,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }));
         let vertex_capacity = 4096;
         let index_capacity = 6144;
         Self {
             pipeline,
+            pipeline_in_depth_pass,
             bind_group,
             screen,
             screen_size: [1.0, 1.0],
@@ -756,22 +772,31 @@ impl UiRenderer {
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        self.draw_range(pass, 0..self.index_count);
+        self.draw_range(&self.pipeline, pass, 0..self.index_count);
+    }
+
+    pub fn draw_in_depth_pass(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.draw_range(&self.pipeline_in_depth_pass, pass, 0..self.index_count);
     }
 
     pub fn draw_before_models(&self, pass: &mut wgpu::RenderPass<'_>) {
-        self.draw_range(pass, 0..self.split);
+        self.draw_range(&self.pipeline, pass, 0..self.split);
     }
 
     pub fn draw_after_models(&self, pass: &mut wgpu::RenderPass<'_>) {
-        self.draw_range(pass, self.split..self.index_count);
+        self.draw_range(&self.pipeline, pass, self.split..self.index_count);
     }
 
-    fn draw_range(&self, pass: &mut wgpu::RenderPass<'_>, range: std::ops::Range<u32>) {
+    fn draw_range(
+        &self,
+        pipeline: &wgpu::RenderPipeline,
+        pass: &mut wgpu::RenderPass<'_>,
+        range: std::ops::Range<u32>,
+    ) {
         if range.is_empty() {
             return;
         }
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
         pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);

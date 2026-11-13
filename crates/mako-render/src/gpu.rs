@@ -280,7 +280,7 @@ impl Renderer {
             adapter_info.device_type,
             multi_draw,
         );
-        let ui_renderer = UiRenderer::new(&device, config.format);
+        let ui_renderer = UiRenderer::new(&device, config.format, DEPTH_FORMAT);
         let box_renderer = BoxRenderer::new(&device, config.format, DEPTH_FORMAT);
         let entity_renderer = EntityRenderer::new(&device, config.format, DEPTH_FORMAT);
         let outline = OutlineRenderer::new(&device, config.format, DEPTH_FORMAT);
@@ -604,6 +604,7 @@ impl Renderer {
             &hand_projection(aspect),
             &self.hand_entities,
         );
+        let merge_overlay = blur.is_none() && !self.entity_renderer.has_gui();
         self.ui_renderer
             .prepare(&self.device, &self.queue, &mut self.ui);
 
@@ -644,6 +645,16 @@ impl Renderer {
             }
             self.outline.draw(&mut pass);
             self.world.draw_translucent(&mut pass);
+            if merge_overlay {
+                if self.entity_renderer.has_hand() {
+                    self.entity_renderer.reset_depth(&mut pass);
+                    self.entity_renderer.draw_hand(&mut pass);
+                }
+                self.ui_renderer.draw_in_depth_pass(&mut pass);
+            }
+        }
+        if merge_overlay {
+            return encoder;
         }
         if self.entity_renderer.has_hand() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
