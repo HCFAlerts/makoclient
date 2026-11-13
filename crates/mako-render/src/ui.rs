@@ -177,6 +177,17 @@ impl Ui {
         self.model_split = Some(self.indices.len() as u32);
     }
 
+    pub fn vertex_count(&self) -> usize {
+        self.vertices.len()
+    }
+
+    pub fn fade_since(&mut self, start: usize, opacity: f32) {
+        let opacity = opacity.clamp(0.0, 1.0);
+        for vertex in self.vertices.iter_mut().skip(start) {
+            vertex.color[3] *= opacity;
+        }
+    }
+
     pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: Color, radius: f32) {
         self.rounded(x, y, w, h, color, radius, 0.0);
     }
@@ -1011,6 +1022,22 @@ mod tests {
         assert!((u - 0.25).abs() < 1e-6);
         assert_eq!(v, 0.5);
         assert_eq!(cover(0.0, 1.0), (0.5, 0.5));
+    }
+
+    #[test]
+    fn fading_changes_only_what_was_drawn_after_the_mark() {
+        let mut ui = Ui::new();
+        ui.begin(100, 100, 1.0);
+        ui.rect(0.0, 0.0, 10.0, 10.0, [1.0, 1.0, 1.0, 0.8], 0.0);
+        let start = ui.vertex_count();
+        ui.rect(20.0, 0.0, 10.0, 10.0, [1.0, 1.0, 1.0, 0.8], 0.0);
+        ui.fade_since(start, 0.5);
+        assert!(ui.vertices[..start].iter().all(|v| v.color[3] == 0.8));
+        assert!(
+            ui.vertices[start..]
+                .iter()
+                .all(|v| (v.color[3] - 0.4).abs() < 1e-6)
+        );
     }
 
     #[test]

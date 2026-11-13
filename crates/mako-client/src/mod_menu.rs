@@ -1,4 +1,5 @@
 use std::f32::consts::{PI, TAU};
+use std::time::Instant;
 
 use mako_mods::{
     BUILTIN, CROSSHAIR_GRID, CUSTOM_CROSSHAIR, Category, CrosshairPixels, MenuTheme, ModInfo,
@@ -24,7 +25,9 @@ const CARD_MIN_W: f32 = 78.0;
 const SIDEBAR_W: f32 = 92.0;
 const HEADER_H: f32 = 30.0;
 const BRAND_SIZE: f32 = 6.2;
-const EDITOR_BRAND: f32 = 12.0;
+const EDITOR_BRAND: f32 = 20.0;
+const HUB_WHILE_DRAGGING: f32 = 0.4;
+const HUB_FADE_SECONDS: f32 = 0.16;
 const SNAP_GAP: f32 = 2.0;
 const CARD_RADIUS: f32 = 6.0;
 const EDGE: f32 = 0.8;
@@ -297,6 +300,8 @@ pub struct ModMenu {
     hovered: Option<Hit>,
     palette: Palette,
     drag: Option<Drag>,
+    hub_opacity: f32,
+    hub_tick: Option<Instant>,
     paint_grid: Option<Rect>,
     stroke: Option<Stroke>,
     elements: Vec<(&'static str, Rect, f32)>,
@@ -900,6 +905,8 @@ impl ModMenu {
             hovered: None,
             palette: Palette::new(MenuTheme::default()),
             drag: None,
+            hub_opacity: 1.0,
+            hub_tick: None,
             paint_grid: None,
             stroke: None,
             elements: Vec::new(),
@@ -932,10 +939,36 @@ impl ModMenu {
         self.themes_only = true;
     }
 
+    pub fn skip_animation(&mut self) {
+        self.hub_tick = None;
+    }
+
+    fn hub_fade(&mut self) -> f32 {
+        let target = if self.drag.is_some() {
+            HUB_WHILE_DRAGGING
+        } else {
+            1.0
+        };
+        let now = Instant::now();
+        let step = self.hub_tick.map_or(1.0, |last| {
+            now.saturating_duration_since(last).as_secs_f32() / HUB_FADE_SECONDS
+                * (1.0 - HUB_WHILE_DRAGGING)
+        });
+        self.hub_tick = Some(now);
+        self.hub_opacity = if self.hub_opacity > target {
+            (self.hub_opacity - step).max(target)
+        } else {
+            (self.hub_opacity + step).min(target)
+        };
+        self.hub_opacity
+    }
+
     pub fn show(&mut self, page: Page) {
         self.page = page;
         self.focus = None;
         self.drag = None;
+        self.hub_opacity = 1.0;
+        self.hub_tick = None;
         self.paint_grid = None;
         self.stroke = None;
         self.hits.clear();
@@ -1572,9 +1605,10 @@ impl ModMenu {
         let size = ui.size();
         match self.page {
             Page::HudEditor => {
-                if self.drag.is_none() {
-                    self.draw_editor_hub(ui, size);
-                }
+                let opacity = self.hub_fade();
+                let start = ui.vertex_count();
+                self.draw_editor_hub(ui, size);
+                ui.fade_since(start, opacity);
                 ui.set_scale(view.gui());
                 self.draw_editor(ui, view, mods, frame);
             }
@@ -2220,7 +2254,9 @@ impl ModMenu {
         let row = Rect::new(area.x, area.y + area.h - 22.0, area.w, 22.0);
         self.draw_wallpaper_row(ui, row, mods.config.wallpaper);
         let body = Rect::new(area.x, area.y, area.w, area.h - row.h - GAP);
-        let columns = if body.w >= 310.0 { 3 } else { 2 };
+        let columns = MenuTheme::ALL
+            .len()
+            .min(if body.w >= 310.0 { 3 } else { 2 });
         let width = (body.w - GAP * (columns - 1) as f32) / columns as f32;
         let rows = MenuTheme::ALL.len().div_ceil(columns);
         let height = ((body.h + GAP) / rows as f32 - GAP).clamp(25.0, 84.0);
@@ -2730,12 +2766,14 @@ impl ModMenu {
 
     fn draw_editor_hub(&mut self, ui: &mut Ui, (w, h): (f32, f32)) {
         const HINT: &str = "Drag to move. Scroll to resize, Shift for big steps. Right click resets. Esc when done.";
+        const BUTTON: f32 = 26.0;
+        const MAIN_W: f32 = 92.0;
         let (brand_w, brand_h) = brand::lockup_size(ui, EDITOR_BRAND, true);
-        let total = brand_h + 10.0 + 22.0 + 8.0 + 8.0;
+        let total = brand_h + 14.0 + BUTTON + 9.0 + 8.0;
         let top = ((h - total) / 2.0).round();
         brand::lockup(ui, ((w - brand_w) / 2.0, top), EDITOR_BRAND, true);
-        let row = top + brand_h + 10.0;
-        let main = Rect::new(((w - 76.0) / 2.0).round(), row, 76.0, 22.0);
+        let row = top + brand_h + 14.0;
+        let main = Rect::new(((w - MAIN_W) / 2.0).round(), row, MAIN_W, BUTTON);
         if self.is_focused(Hit::EditorMods) {
             outline(ui, main, self.palette.accent, 5.0);
         }
@@ -2769,10 +2807,10 @@ impl ModMenu {
         self.push(main, Hit::EditorMods);
         let draw_shop: fn(&mut Ui, (f32, f32), f32, Color) = shop_icon;
         for (hit, x, draw) in [
-            (Hit::Shop, main.x - 28.0, draw_shop),
-            (Hit::Cosmetics, main.x + main.w + 6.0, cosmetics_icon),
+            (Hit::Shop, main.x - BUTTON - 7.0, draw_shop),
+            (Hit::Cosmetics, main.x + main.w + 7.0, cosmetics_icon),
         ] {
-            let side = Rect::new(x, row, 22.0, 22.0);
+            let side = Rect::new(x, row, BUTTON, BUTTON);
             let hovered = self.is_hovered(hit);
             let fill = if hovered {
                 self.palette.control
@@ -2794,7 +2832,12 @@ impl ModMenu {
             } else {
                 alpha(self.palette.muted, 0.6)
             };
-            draw(ui, (side.x + 11.0, side.y + 11.0), 5.0, color);
+            draw(
+                ui,
+                (side.x + BUTTON / 2.0, side.y + BUTTON / 2.0),
+                5.8,
+                color,
+            );
             self.push(side, hit);
         }
         let hint = if self.is_hovered(Hit::Shop) || self.is_hovered(Hit::Cosmetics) {
@@ -2802,7 +2845,7 @@ impl ModMenu {
         } else {
             HINT
         };
-        let line = Rect::new(0.0, row + 22.0 + 8.0, w, 8.0);
+        let line = Rect::new(0.0, row + BUTTON + 9.0, w, 8.0);
         centered_text(
             ui,
             Rect::new(line.x + 0.4, line.y + 0.4, line.w, line.h),
@@ -3257,6 +3300,36 @@ mod tests {
     }
 
     #[test]
+    fn hub_stays_visible_and_fades_while_dragging() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        mods.toggle(mako_mods::ITEM_COUNTER);
+        let mut menu = ModMenu::new();
+        menu.open(Page::HudEditor);
+        draw(&mut menu, &mods, &fixture);
+        assert_eq!(menu.hub_opacity, 1.0);
+        let frame = fixture.frame();
+        let (_, rect, _) = menu.elements[0];
+        let g = VIEW.gui();
+        menu.cursor(
+            (rect.x + 2.0) * g,
+            (rect.y + 2.0) * g,
+            VIEW,
+            &mut mods,
+            &frame,
+        );
+        menu.press(MouseButton::Left, VIEW, &mut mods, &frame);
+        menu.skip_animation();
+        draw(&mut menu, &mods, &fixture);
+        assert_eq!(menu.hub_opacity, HUB_WHILE_DRAGGING);
+        assert!(menu.hits.iter().any(|&(_, hit)| hit == Hit::EditorMods));
+        menu.release(MouseButton::Left, &mut mods);
+        menu.skip_animation();
+        draw(&mut menu, &mods, &fixture);
+        assert_eq!(menu.hub_opacity, 1.0);
+    }
+
+    #[test]
     fn snapping_lines_up_with_other_mods() {
         let others = [(10.0, 30.0)];
         assert_eq!(
@@ -3369,7 +3442,7 @@ mod tests {
         click(&mut menu, &mut mods, &fixture, Hit::Wallpaper(-1));
         click(&mut menu, &mut mods, &fixture, Hit::Wallpaper(-1));
         assert_eq!(
-            mods.config.wallpaper.picture(MenuTheme::Graphite),
+            mods.config.wallpaper.picture(MenuTheme::Default),
             Some("obsidian")
         );
     }

@@ -315,11 +315,11 @@ fn fill(
         }
         let hits = &mut crossings[..count];
         hits.sort_by(f32::total_cmp);
-        for pair in hits.chunks_exact(2) {
+        for &[left, right] in hits.as_chunks::<2>().0 {
             ui.rect(
-                x + pair[0] * height,
+                x + left * height,
                 y + top,
-                (pair[1] - pair[0]) * height,
+                (right - left) * height,
                 step,
                 color,
                 0.0,

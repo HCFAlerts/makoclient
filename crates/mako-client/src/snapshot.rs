@@ -605,6 +605,12 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         hud.screen = crate::hud::Screen::Paused;
         hud.covered = true;
     }
+    if scene.name == Some("pause") {
+        hud.screen = crate::hud::Screen::Paused;
+        if let Some((x, y)) = scene.cursor {
+            hud.set_cursor(x, y);
+        }
+    }
     let mut info = info;
     if scene.name == Some("hud-vitals") {
         info.health = Some(13.0);
@@ -677,12 +683,13 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             mods.config.wallpaper,
         ));
     }
-    let title_wallpaper = if scene.name == Some("title") {
-        load_wallpaper(
-            &mut renderer,
-            mako_mods::MenuTheme::default(),
-            mako_mods::Wallpaper::Theme,
-        )
+    let title_theme = if scene.name == Some("title-sakura") {
+        mako_mods::MenuTheme::Sakura
+    } else {
+        mako_mods::MenuTheme::default()
+    };
+    let title_wallpaper = if matches!(scene.name, Some("title" | "title-sakura")) {
+        load_wallpaper(&mut renderer, title_theme, mako_mods::Wallpaper::Theme)
     } else {
         None
     };
@@ -719,6 +726,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
                 );
                 menu.press(winit::event::MouseButton::Left, view, mods, &frame);
                 menu.cursor(width as f32 / 2.0, height as f32 / 2.0, view, mods, &frame);
+                menu.skip_animation();
             }
         }
     }
@@ -742,15 +750,26 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         let volumes = mako_audio::Volumes::default();
         menu.draw(ui, &font, &GameOptions::default(), &volumes);
     }
-    if scene.name == Some("title") {
+    if let Some(name @ ("title" | "title-sakura" | "servers")) = scene.name {
         let mut title = crate::menu::Menu::new("MakoDev");
         title.set_wallpaper(title_wallpaper);
-        title.draw(
-            ui,
-            &font,
-            std::time::Instant::now(),
-            mako_mods::MenuTheme::default(),
-        );
+        if name == "servers" {
+            title.servers = vec![
+                crate::menu::ServerEntry {
+                    name: "Local test server".into(),
+                    address: "127.0.0.1:25570".into(),
+                },
+                crate::menu::ServerEntry {
+                    name: "Practice".into(),
+                    address: "practice.example.net".into(),
+                },
+            ];
+            title.page = crate::menu::Page::Servers { selected: Some(0) };
+        }
+        if let Some((x, y)) = scene.cursor {
+            title.set_cursor(x, y);
+        }
+        title.draw(ui, &font, std::time::Instant::now(), title_theme);
     }
     if let Some(preview) = preview {
         let mut own = snapshot_player(Vec3::ZERO, 0.0, SkinModel::Classic, custom, textured);

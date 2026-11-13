@@ -11,7 +11,7 @@ use crate::chat::{self, Span, Translations};
 use crate::font::{BitmapFont, LINE};
 use crate::menu_theme::Palette;
 use crate::net::Target;
-use crate::widgets::{BUTTON_H, FIELD_H, Field, Rect};
+use crate::widgets::{self, BUTTON_H, FIELD_H, Field, Rect};
 
 const PING_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_SERVERS: usize = 64;
@@ -293,20 +293,20 @@ impl Menu {
                     item(
                         cx - 100.0,
                         top + 48.0,
+                        200.0,
+                        "Themes",
+                        true,
+                        Action::Themes,
+                    ),
+                    item(
+                        cx - 100.0,
+                        top + 84.0,
                         98.0,
                         "Options...",
                         true,
                         Action::Options,
                     ),
-                    item(cx + 2.0, top + 48.0, 98.0, "Themes", true, Action::Themes),
-                    item(
-                        cx - 100.0,
-                        top + 72.0,
-                        200.0,
-                        "Quit Game",
-                        true,
-                        Action::Quit,
-                    ),
+                    item(cx + 2.0, top + 84.0, 98.0, "Quit Game", true, Action::Quit),
                 ]
             }
             Page::Servers { selected } => {
@@ -630,10 +630,15 @@ impl Menu {
         let size = ui.size();
         let (w, h) = size;
         let palette = Palette::new(theme);
-        palette.backdrop(ui, false);
-        if let Some((aspect, alpha)) = self.wallpaper {
-            ui.image(0.0, 0.0, w, h, aspect, mako_render::rgba(WHITE, alpha));
-            ui.rect(0.0, 0.0, w, h, mako_render::rgba(0, 0.22 * alpha), 0.0);
+        let title = self.page == Page::Title;
+        if title {
+            palette.backdrop(ui);
+            if let Some((aspect, alpha)) = self.wallpaper {
+                ui.image(0.0, 0.0, w, h, aspect, mako_render::rgba(WHITE, alpha));
+                ui.rect(0.0, 0.0, w, h, mako_render::rgba(0, 0.22 * alpha), 0.0);
+            }
+        } else {
+            widgets::background(ui);
         }
         let elapsed = now.saturating_duration_since(self.started_at).as_millis();
         let blink = (elapsed / 300).is_multiple_of(2);
@@ -669,7 +674,7 @@ impl Menu {
                             y - 2.0,
                             area.w + 4.0,
                             ROW_H,
-                            palette.accent,
+                            rgb(DARK_GRAY),
                             0.0,
                         );
                         ui.rect(
@@ -677,7 +682,7 @@ impl Menu {
                             y - 1.0,
                             area.w + 2.0,
                             ROW_H - 2.0,
-                            palette.well,
+                            rgb(0),
                             0.0,
                         );
                     }
@@ -763,13 +768,20 @@ impl Menu {
             }
         }
         for item in self.items(size) {
-            palette.button(
-                ui,
-                item.rect,
-                item.rect.contains(self.cursor),
-                item.enabled,
-                item.label,
-            );
+            if title {
+                let hover = item.rect.contains(self.cursor);
+                widgets::title_button(
+                    ui,
+                    font,
+                    item.rect,
+                    item.label,
+                    item.enabled,
+                    hover,
+                    palette,
+                );
+            } else {
+                widgets::button(ui, font, item.rect, item.label, item.enabled, self.cursor);
+            }
         }
     }
 
@@ -983,6 +995,26 @@ mod tests {
             m.draw(&mut ui, &font, Instant::now(), MenuTheme::default());
         }
         assert!(wrap(&mut ui, &font, "a b c", 1000.0).len() == 1);
+    }
+
+    #[test]
+    fn title_keeps_the_vanilla_button_layout() {
+        let m = menu();
+        let items = m.items((427.0, 240.0));
+        let labels: Vec<_> = items.iter().map(|i| i.label).collect();
+        assert_eq!(
+            labels,
+            [
+                "Multiplayer",
+                "Demo World",
+                "Themes",
+                "Options...",
+                "Quit Game"
+            ]
+        );
+        assert_eq!(items[3].rect.y, items[4].rect.y);
+        assert_eq!(items[3].rect.y - items[2].rect.y, 36.0);
+        assert!(items[4].rect.y + BUTTON_H <= 240.0 - 13.0);
     }
 
     #[test]

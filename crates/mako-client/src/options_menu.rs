@@ -1,5 +1,4 @@
 use mako_audio::Volumes;
-use mako_mods::MenuTheme;
 use mako_render::{Ui, rgb};
 use winit::event::MouseButton;
 use winit::keyboard::KeyCode;
@@ -7,7 +6,6 @@ use winit::keyboard::KeyCode;
 use crate::font::BitmapFont;
 use crate::game_options::{GameOptions, Slider};
 use crate::keybinds::{Action, Bind, Category, sorted_actions};
-use crate::menu_theme::Palette;
 use crate::options::{OptionsEvent, SoundOptions};
 use crate::widgets::{self, BUTTON_H, List, Rect};
 
@@ -140,7 +138,6 @@ pub struct OptionsMenu {
     in_game: bool,
     difficulty: Option<u8>,
     entries: Vec<Entry>,
-    pub theme: MenuTheme,
 }
 
 impl Default for OptionsMenu {
@@ -184,7 +181,6 @@ impl OptionsMenu {
             in_game: false,
             difficulty: None,
             entries: key_entries(),
-            theme: MenuTheme::default(),
         }
     }
 
@@ -602,23 +598,16 @@ impl OptionsMenu {
         };
         let size = ui.size();
         let cx = (size.0 / 2.0).floor();
-        let palette = Palette::new(self.theme);
         if page == Page::Sound {
-            self.sound.draw(ui, font, volumes, self.in_game, palette);
+            self.sound.draw(ui, font, volumes, self.in_game);
             return;
         }
         let items = self.widgets(size, options);
         let list = self.list(size);
-        palette.backdrop(ui, self.in_game);
-        if let Some(list) = list {
-            ui.rect(
-                0.0,
-                list.top,
-                size.0,
-                list.bottom - list.top,
-                palette.card,
-                0.0,
-            );
+        match list {
+            Some(list) => list.draw_back(ui, self.scroll),
+            None if self.in_game => widgets::dim(ui),
+            None => widgets::background(ui),
         }
         if let Some(list) = list {
             if page == Page::Controls {
@@ -628,9 +617,9 @@ impl OptionsMenu {
                 if widget.rect.y + widget.rect.h < list.top - 4.0 || widget.rect.y > list.bottom {
                     continue;
                 }
-                self.draw_widget(ui, font, widget, options, palette);
+                self.draw_widget(ui, font, widget, options);
             }
-            list.draw_front(ui, self.scroll, palette);
+            list.draw_front(ui, self.scroll);
         }
         let (title, title_y) = match page {
             Page::Main => ("Options", 15.0),
@@ -639,7 +628,7 @@ impl OptionsMenu {
         };
         font.draw_centered(ui, cx, title_y, title, rgb(WHITE));
         for widget in items.iter().filter(|w| !w.in_list) {
-            self.draw_widget(ui, font, widget, options, palette);
+            self.draw_widget(ui, font, widget, options);
         }
         if page == Page::Controls && self.reserved_hint {
             font.draw_centered(ui, cx + 80.0, 48.0, RESERVED_HINT, rgb(RED));
@@ -680,33 +669,28 @@ impl OptionsMenu {
         }
     }
 
-    fn draw_widget(
-        &self,
-        ui: &mut Ui,
-        font: &BitmapFont,
-        widget: &Widget,
-        options: &GameOptions,
-        palette: Palette,
-    ) {
+    fn draw_widget(&self, ui: &mut Ui, font: &BitmapFont, widget: &Widget, options: &GameOptions) {
         match widget.id {
-            Id::Slider(kind) => palette.slider(
+            Id::Slider(kind) => widgets::slider(
                 ui,
+                font,
                 widget.rect,
                 &widget.label,
                 kind.normalize(options.get(kind)),
                 widget.enabled,
-                widget.rect.contains(self.cursor),
+                self.cursor,
             ),
-            Id::FixedSlider(percent) => palette.slider(
+            Id::FixedSlider(percent) => widgets::slider(
                 ui,
+                font,
                 widget.rect,
                 &widget.label,
                 f32::from(percent) / 100.0,
                 false,
-                widget.rect.contains(self.cursor),
+                self.cursor,
             ),
             Id::Bind(action) => {
-                palette.button(ui, widget.rect, widget.rect.contains(self.cursor), true, "");
+                widgets::button(ui, font, widget.rect, "", true, self.cursor);
                 let name = &widget.label;
                 let ty = widget.rect.y + (widget.rect.h - 8.0) / 2.0;
                 let cx = widget.rect.x + (widget.rect.w / 2.0).floor();
@@ -727,12 +711,13 @@ impl OptionsMenu {
                     font.draw_centered(ui, cx, ty, name, rgb(color));
                 }
             }
-            _ => palette.button(
+            _ => widgets::button(
                 ui,
+                font,
                 widget.rect,
-                widget.rect.contains(self.cursor),
-                widget.enabled,
                 &widget.label,
+                widget.enabled,
+                self.cursor,
             ),
         }
     }

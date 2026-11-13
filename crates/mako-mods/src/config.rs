@@ -95,43 +95,24 @@ pub struct ModConfig {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum MenuTheme {
     #[default]
-    Graphite,
+    Default,
     Sakura,
-    Ocean,
-    Matcha,
-    Lavender,
-    Ember,
 }
 
 impl MenuTheme {
-    pub const ALL: [Self; 6] = [
-        Self::Graphite,
-        Self::Sakura,
-        Self::Ocean,
-        Self::Matcha,
-        Self::Lavender,
-        Self::Ember,
-    ];
+    pub const ALL: [Self; 2] = [Self::Default, Self::Sakura];
 
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Graphite => "Graphite",
+            Self::Default => "Default",
             Self::Sakura => "Sakura",
-            Self::Ocean => "Ocean",
-            Self::Matcha => "Matcha",
-            Self::Lavender => "Lavender",
-            Self::Ember => "Ember",
         }
     }
 
-    pub const fn key(self) -> &'static str {
+    pub const fn wallpaper(self) -> &'static str {
         match self {
-            Self::Graphite => "graphite",
+            Self::Default => "graphite",
             Self::Sakura => "sakura",
-            Self::Ocean => "ocean",
-            Self::Matcha => "matcha",
-            Self::Lavender => "lavender",
-            Self::Ember => "ember",
         }
     }
 }
@@ -217,7 +198,7 @@ impl Wallpaper {
 
     pub fn picture(self, theme: MenuTheme) -> Option<&'static str> {
         let key = match self {
-            Self::Theme => theme.key(),
+            Self::Theme => theme.wallpaper(),
             Self::Off => return None,
             Self::Picture(n) => WALLPAPERS[n.min(WALLPAPERS.len() - 1)].0,
         };
@@ -597,7 +578,11 @@ mod tests {
 
     #[test]
     fn wallpapers_follow_the_theme_and_cycle() {
-        assert_eq!(Wallpaper::Theme.picture(MenuTheme::Ember), Some("ember"));
+        assert_eq!(
+            Wallpaper::Theme.picture(MenuTheme::Default),
+            Some("graphite")
+        );
+        assert_eq!(Wallpaper::Theme.picture(MenuTheme::Sakura), Some("sakura"));
         assert_eq!(Wallpaper::Off.picture(MenuTheme::Sakura), None);
         let aurora = Wallpaper::from_key("aurora").unwrap();
         assert_eq!(aurora.picture(MenuTheme::Sakura), Some("aurora"));
@@ -613,6 +598,19 @@ mod tests {
             );
         }
         assert_eq!(Wallpaper::from_key("missing"), None);
+    }
+
+    #[test]
+    fn old_theme_names_fall_back_to_default() {
+        for name in [
+            "Graphite", "Ocean", "Matcha", "Lavender", "Ember", "missing",
+        ] {
+            let text = format!("{{\"menu_theme\": \"{name}\"}}");
+            let config = ModConfig::from_json(&text).unwrap();
+            assert_eq!(config.menu_theme, MenuTheme::Default, "{name}");
+        }
+        let config = ModConfig::from_json("{\"menu_theme\": \"Sakura\"}").unwrap();
+        assert_eq!(config.menu_theme, MenuTheme::Sakura);
     }
 
     #[test]

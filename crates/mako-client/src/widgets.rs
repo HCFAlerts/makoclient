@@ -1,5 +1,5 @@
-use mako_assets::GUI_WIDGETS;
-use mako_render::{Ui, rgb, rgba};
+use mako_assets::{GUI_BACKGROUND, GUI_WIDGETS};
+use mako_render::{Color, Ui, rgb, rgba};
 
 use crate::font::BitmapFont;
 
@@ -9,7 +9,9 @@ const HOVER: u32 = 0xffffa0;
 pub const BUTTON_H: f32 = 20.0;
 pub const FIELD_H: f32 = 20.0;
 const KNOB: f32 = 8.0;
+const TILE: f32 = 32.0;
 const SCROLLBAR_W: f32 = 6.0;
+const SHADOW: [f32; 4] = [0.875, 0.625, 0.375, 0.125];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
@@ -48,8 +50,8 @@ pub fn button(
 ) {
     let hover = enabled && rect.contains(cursor);
     if !font.has_atlas() {
-        crate::menu_theme::Palette::new(mako_mods::MenuTheme::default())
-            .button(ui, rect, hover, enabled, label);
+        let palette = crate::menu_theme::Palette::new(mako_mods::MenuTheme::default());
+        title_button(ui, font, rect, label, enabled, hover, palette);
         return;
     }
     let v = match (enabled, hover) {
@@ -88,8 +90,138 @@ pub fn button(
     );
 }
 
+pub fn title_button(
+    ui: &mut Ui,
+    font: &BitmapFont,
+    rect: Rect,
+    label: &str,
+    enabled: bool,
+    hover: bool,
+    palette: crate::menu_theme::Palette,
+) {
+    let Rect { x, y, w, h } = rect;
+    let hover = enabled && hover;
+    let tinted = |color: Color, alpha: f32| [color[0], color[1], color[2], alpha];
+    let (fill, edge, text) = match (enabled, hover) {
+        (false, _) => (
+            tinted(palette.panel, 0.42),
+            tinted(palette.highlight, 0.06),
+            rgb(DISABLED),
+        ),
+        (true, false) => (
+            tinted(palette.panel, 0.5),
+            tinted(palette.highlight, 0.18),
+            rgb(TEXT),
+        ),
+        (true, true) => (
+            tinted(palette.selected, 0.62),
+            palette.highlight,
+            palette.hover_text,
+        ),
+    };
+    ui.stroke(x - 1.0, y - 1.0, w + 2.0, h + 2.0, rgba(0, 0.55), 0.0, 1.0);
+    ui.rect(x, y, w, h, fill, 0.0);
+    ui.stroke(x, y, w, h, edge, 0.0, 1.0);
+    if enabled {
+        let shade: Color = rgba(0, if hover { 0.2 } else { 0.28 });
+        ui.rect(x + 1.0, y + h - 2.0, w - 2.0, 1.0, shade, 0.0);
+    }
+    if hover {
+        ui.rect(x + 1.0, y + 1.0, w - 2.0, 1.0, rgba(0xffffff, 0.14), 0.0);
+    }
+    font.draw_centered(ui, x + (w / 2.0).floor(), y + (h - 8.0) / 2.0, label, text);
+}
+
 pub fn slider_value(rect: Rect, x: f32) -> f32 {
     ((x - (rect.x + KNOB / 2.0)) / (rect.w - KNOB)).clamp(0.0, 1.0)
+}
+
+pub fn slider(
+    ui: &mut Ui,
+    font: &BitmapFont,
+    rect: Rect,
+    label: &str,
+    value: f32,
+    enabled: bool,
+    cursor: (f32, f32),
+) {
+    let half = (rect.w / 2.0).floor();
+    let white = rgb(0xffffff);
+    ui.sprite(
+        rect.x,
+        rect.y,
+        half,
+        rect.h,
+        widget(0.0, 46.0, half, 20.0),
+        white,
+    );
+    ui.sprite(
+        rect.x + half,
+        rect.y,
+        half,
+        rect.h,
+        widget(200.0 - half, 46.0, half, 20.0),
+        white,
+    );
+    let knob = rect.x + (value.clamp(0.0, 1.0) * (rect.w - KNOB)).floor();
+    let side = KNOB / 2.0;
+    ui.sprite(
+        knob,
+        rect.y,
+        side,
+        rect.h,
+        widget(0.0, 66.0, side, 20.0),
+        white,
+    );
+    ui.sprite(
+        knob + side,
+        rect.y,
+        side,
+        rect.h,
+        widget(200.0 - side, 66.0, side, 20.0),
+        white,
+    );
+    let color = match (enabled, rect.contains(cursor)) {
+        (false, _) => DISABLED,
+        (true, true) => HOVER,
+        (true, false) => TEXT,
+    };
+    font.draw_centered(
+        ui,
+        rect.x + (rect.w / 2.0).floor(),
+        rect.y + (rect.h - 8.0) / 2.0,
+        label,
+        rgb(color),
+    );
+}
+
+fn dirt(ui: &mut Ui, from: f32, to: f32, offset: f32, tint: u32) {
+    let w = ui.size().0;
+    let texel = GUI_BACKGROUND.size as f32 / TILE;
+    let mut y = -offset.rem_euclid(TILE);
+    while y < to {
+        let top = y.max(from);
+        let bottom = (y + TILE).min(to);
+        if bottom > top {
+            let src = [
+                GUI_BACKGROUND.x as f32,
+                GUI_BACKGROUND.y as f32 + (top - y) * texel,
+                GUI_BACKGROUND.size as f32,
+                (bottom - top) * texel,
+            ];
+            let mut x = 0.0;
+            while x < w {
+                ui.sprite(x, top, TILE, bottom - top, src, rgb(tint));
+                x += TILE;
+            }
+        }
+        y += TILE;
+    }
+}
+
+pub fn background(ui: &mut Ui) {
+    let h = ui.size().1;
+    dirt(ui, 0.0, h, 0.0, 0x404040);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -122,11 +254,18 @@ impl List {
         self.clamp(scroll - notches as f32 * (self.slot / 2.0).floor())
     }
 
-    pub fn draw_front(&self, ui: &mut Ui, scroll: f32, palette: crate::menu_theme::Palette) {
+    pub fn draw_back(&self, ui: &mut Ui, scroll: f32) {
+        dirt(ui, self.top, self.bottom, scroll.trunc(), 0x202020);
+    }
+
+    pub fn draw_front(&self, ui: &mut Ui, scroll: f32) {
         let (w, h) = ui.size();
-        let [r, g, b, _] = palette.panel;
-        for (y, height) in [(0.0, self.top), (self.bottom, h - self.bottom)] {
-            ui.rect(0.0, y, w, height, [r, g, b, 0.92], 0.0);
+        dirt(ui, 0.0, self.top, 0.0, 0x404040);
+        dirt(ui, self.bottom, h, 0.0, 0x404040);
+        for (i, alpha) in SHADOW.iter().enumerate() {
+            let i = i as f32;
+            ui.rect(0.0, self.top + i, w, 1.0, rgba(0, *alpha), 0.0);
+            ui.rect(0.0, self.bottom - 1.0 - i, w, 1.0, rgba(0, *alpha), 0.0);
         }
         let max = self.max_scroll();
         if max <= 0.0 {
@@ -139,7 +278,15 @@ impl List {
             .floor()
             .max(self.top);
         ui.rect(self.bar_x, self.top, SCROLLBAR_W, span, rgb(0), 0.0);
-        ui.rect(self.bar_x, y, SCROLLBAR_W, thumb, palette.selected, 2.0);
+        ui.rect(self.bar_x, y, SCROLLBAR_W, thumb, rgb(0x808080), 0.0);
+        ui.rect(
+            self.bar_x,
+            y,
+            SCROLLBAR_W - 1.0,
+            thumb - 1.0,
+            rgb(0xc0c0c0),
+            0.0,
+        );
     }
 }
 
@@ -247,6 +394,7 @@ mod tests {
         let mut ui = Ui::new();
         ui.begin(854, 480, 2.0);
         let font = BitmapFont::from_atlas(&[]);
+        background(&mut ui);
         dim(&mut ui);
         button(
             &mut ui,

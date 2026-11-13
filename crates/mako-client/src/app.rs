@@ -2165,7 +2165,6 @@ impl App {
         };
         if self.in_game && self.waiting_for_spawn.is_none() {
             if draw_hud {
-                self.hud.menu_theme = self.mods.config.menu_theme;
                 self.hud.covered = self.options_menu.is_open();
                 self.hud.editing_layout = self.mod_menu.is_open();
                 self.hud
@@ -2192,7 +2191,6 @@ impl App {
             self.menu
                 .draw(ui, &self.font, now, self.mods.config.menu_theme);
         }
-        self.options_menu.theme = self.mods.config.menu_theme;
         self.options_menu
             .draw(ui, &self.font, &self.game_options, self.sounds.volumes());
         let view = Viewport::new(

@@ -6,13 +6,13 @@ Planned 2026-11-12 from the founder's review of Lunar and Feather in-game menus.
 
 - **Easy to understand and fast**, like Feather's mod menu: you see every mod, its state and its settings at a glance.
 - **Customize everything on screen**, like Lunar's HUD editor.
-- **Themes** for the client menus, with a preview before selecting a preset.
+- **Themes** for the client menus, with a preview before selecting a preset. For now there are two: Default and Sakura.
 
 ## Mod menu
 
-The brand looks the same as in the launcher everywhere the name appears: the shark mark from `launcher/assets/mark.svg` next to MAKO CLIENT in Tektur (weight 650, 0.16 em letter spacing, CLIENT in `#5aa2ff`). The title screen shows it large and centred, and the mod window shows it at the top left. Brand colours do not change with the theme. Small places can show the mark alone. Code: `crates/mako-client/src/brand.rs`.
+The brand looks the same as in the launcher everywhere the name appears: the shark mark from `launcher/assets/mark.svg` next to MAKO CLIENT in Tektur (weight 650, 0.16 em letter spacing, CLIENT in `#5aa2ff`). The title screen and the middle of the HUD editor show it large and centred, and the mod window shows it at the top left. Brand colours do not change with the theme. Small places can show the mark alone. Code: `crates/mako-client/src/brand.rs`.
 
-Right Shift opens the HUD editor. Its middle shows the brand, a Mods button with a cart (shop) icon on its left and a shirt (cosmetics) icon on its right; shop and cosmetics say "Coming soon". There is no bar at the top. Choose Mods to open the mod window: a compact centred glass window (translucent panel and cards over the blurred game) with the brand at the top left, the Mods, Settings and Themes tabs and a close button. A sidebar lists the categories (All, Favorites, HUD, Visual, Server) with a count and ends with Edit HUD. The grid shows one card per mod: the name at the top left, a heart button at the top right, the mod's own line icon in the middle, and at the bottom an Enabled or Disabled bar with a settings gear on its right. A card's edge shows only at its top-left and bottom-right corners and fades along the sides (accent when enabled, grey when disabled); hovering shows the whole edge and the one-line description. A favourite shows a filled red heart. Favourite mods come first in the grid and have their own category. Mods disabled by a server stay listed with a Locked bar and the server's reason.
+Right Shift opens the HUD editor. Its middle shows the large brand, a Mods button with a cart (shop) icon on its left and a shirt (cosmetics) icon on its right; shop and cosmetics say "Coming soon". There is no bar at the top. Choose Mods to open the mod window: a compact centred glass window (translucent panel and cards over the blurred game) with the brand at the top left, the Mods, Settings and Themes tabs and a close button. A sidebar lists the categories (All, Favorites, HUD, Visual, Server) with a count and ends with Edit HUD. The grid shows one card per mod: the name at the top left, a heart button at the top right, the mod's own line icon in the middle, and at the bottom an Enabled or Disabled bar with a settings gear on its right. A card's edge shows only at its top-left and bottom-right corners and fades along the sides (accent when enabled, grey when disabled); hovering shows the whole edge and the one-line description. A favourite shows a filled red heart. Favourite mods come first in the grid and have their own category. Mods disabled by a server stay listed with a Locked bar and the server's reason.
 
 ## Profiles
 
@@ -24,14 +24,16 @@ Right Shift opens the HUD editor. Its middle shows the brand, a Mods button with
 
 - "Edit HUD" shows the enabled Mako HUD widgets.
 - Drag to move, drag a corner handle or scroll to resize and right click to reset a widget. The wheel changes the size by 1 %, or by 10 % with Shift.
-- Widgets draw over the middle brand and Mods button and can go anywhere, also in the middle; the middle hides while a widget is dragged, and a click on a widget never presses a button under it.
+- Widgets draw over the middle brand and Mods button and can go anywhere, also in the middle. While a widget is dragged, the middle stays visible but fades to 40 % in 0.16 s; it comes back when the drag ends. A click on a widget never presses a button under it.
 - Blur, Guides and Snap are switches on the Settings tab. Blur softens the world behind menus. Guides appear only while dragging near a screen center or edge, or in line with another widget. Snap aligns widgets to those anchors and to the edges and centres of the other widgets (side by side with a 2-pixel gap, or lined up).
 
 ## Themes
 
-- Open Themes from the title screen or the Mods menu. Choose Graphite, Sakura, Ocean, Matcha, Lavender or Ember. Sakura has translucent pink panels.
-- The selected theme is saved per player and applies to the client title, server list, pause screen, options, Mods menu and HUD editor.
-- Wallpapers: the 16 landscape pictures from [the wallpaper gallery](images/wallpapers/README.md) ship inside the client. The Wallpaper row at the bottom of the Themes tab picks one: Match theme (default: each theme shows its own landscape, for example Sakura shows the blossoms), None, or any of the 16. The title screen and server list show the wallpaper in full (slightly darkened for the text); in game it shows behind the mod window at 60 % over the blurred world. The HUD editor never shows it. Pictures are decoded on a background thread, halved to at most 2048 pixels wide, fade in over 0.35 s and fill the screen without stretching. The choice is saved as `wallpaper` in the settings file.
+- Open Themes from the title screen or the Mods menu. Choose Default (dark grey glass with the blue brand accent) or Sakura (translucent pink panels). On 2026-11-13 the founder cut the list to these two; a saved Graphite, Ocean, Matcha, Lavender or Ember theme loads as Default.
+- The selected theme is saved per player and applies to the title screen, the Mods menu and the HUD editor.
+- Every other screen keeps the vanilla 1.8.9 look: the server list, Add Server, Direct Connect, connecting, disconnected, Options, Video Settings, Controls, Music & Sound and the pause menu. They use the dirt background (a dark overlay in game), the button and slider pictures from the player's jar and the vanilla font.
+- Title screen: the brand, then Multiplayer, Demo World and Themes, and Options... and Quit Game side by side, in the vanilla 1.8.9 places. The buttons are square and translucent in the theme colour over the wallpaper, with a black outline, a thin light edge and the vanilla font. On hover the edge turns white and the text yellow, as in vanilla (Sakura: pink edge, pale pink text).
+- Wallpapers: the 16 landscape pictures from [the wallpaper gallery](images/wallpapers/README.md) ship inside the client. The Wallpaper row at the bottom of the Themes tab picks one: Match theme (default: each theme shows its own landscape, for example Sakura shows the blossoms), None, or any of the 16. The title screen shows the wallpaper in full (slightly darkened for the text); in game it shows behind the mod window at 60 % over the blurred world. The HUD editor never shows it. Pictures are decoded on a background thread, halved to at most 2048 pixels wide, fade in over 0.35 s and fill the screen without stretching. The choice is saved as `wallpaper` in the settings file.
 
 ## Order
 
@@ -70,7 +72,11 @@ Screenshots (1280x720, GUI scale 3, `mako-client --screenshot out.png --scene <n
 
 | Scene | Picture |
 | --- | --- |
-| `title` | [title screen with the brand and the Graphite wallpaper](images/title.png) |
+| `title` | [title screen with the brand, the Default wallpaper and square buttons](images/title.png) |
+| `title-sakura` | [title screen in Sakura](images/title-sakura.png) |
+| `servers` | [vanilla server list](images/servers.png) |
+| `pause` | [vanilla pause menu](images/pause.png) |
+| `options-title` | [vanilla Options from the title screen](images/options-title.png) |
 | `mods-menu` | [mod menu](images/mods-menu.png) |
 | `mods-mixed` | [mod menu with some mods off and two favourites](images/mods-mixed.png) |
 | `mods-general` | [Settings tab](images/mods-general.png) |
@@ -81,5 +87,6 @@ Screenshots (1280x720, GUI scale 3, `mako-client --screenshot out.png --scene <n
 | `mods-settings` | [mod settings](images/mods-settings.png) |
 | `mods-hud` | [HUD mods in game](images/mods-hud.png) |
 | `hud-editor` | [HUD editor](images/mods-hud-editor.png) |
+| `hud-editor-sakura` | [HUD editor in Sakura while a widget is dragged](images/mods-hud-editor-drag.png) |
 | `hud-editor-resize` | [HUD editor with FPS at 300 %](images/mods-hud-editor-resize.png) |
 | `crosshair-editor` | [crosshair editor](images/mods-crosshair.png) |
