@@ -740,6 +740,11 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
                         .inventory
                         .set_slot(usize::try_from(int(&message["slot"])?)?, stack.transpose()?);
                 }
+                Some("block") => {
+                    let at = message["pos"].as_array().ok_or("block pos")?;
+                    let state = u16::try_from(int(&message["state"])?)?;
+                    world.set_block(int(&at[0])?, int(&at[1])?, int(&at[2])?, BlockState(state));
+                }
                 Some("status") if int(&message["status"])? == 9 => clicker.finish_use(),
                 Some("health") => player.food_level = int(&message["food"])?,
                 _ => {}
@@ -803,6 +808,8 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
                 food: player.food_level,
                 player_box: player.bb,
                 blockers: &blockers,
+                sneaking: player.sneaking,
+                yaw: player.yaw,
             };
             clicker.tick(&mut world, &picked, click_input, &env, &mut actions);
             input.using_item = clicker.is_using();

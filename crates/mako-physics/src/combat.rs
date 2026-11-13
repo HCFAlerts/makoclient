@@ -1,5 +1,6 @@
 use mako_world::{BlockState, ItemStack, Medium, World};
 
+use crate::activate::activate;
 use crate::placing::{Placement, is_block_item, place};
 use crate::using::{
     CONTINUOUS_USE, ENCHANTMENT_INFINITY, ENCHANTMENT_UNBREAKING, FINITE_USE, FOOD_FULL,
@@ -122,6 +123,8 @@ pub struct ClickEnv<'a> {
     pub food: i32,
     pub player_box: Aabb,
     pub blockers: &'a [Aabb],
+    pub sneaking: bool,
+    pub yaw: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -317,12 +320,30 @@ impl Clicker {
                 out.push(ClickAction::Interact { id });
             }
             Pick::Block { pos, block, face } => {
-                if world.block(block[0], block[1], block[2]).id() != 0 {
+                let state = world.block(block[0], block[1], block[2]);
+                if state.id() != 0 {
                     let cursor = [0, 1, 2].map(|axis| {
                         let offset = (pos[axis] - f64::from(block[axis])) as f32;
                         (offset * 16.0f32) as i32 as u8
                     });
                     let stack = world.inventory.held().cloned();
+                    if !(env.sneaking && stack.is_some()) {
+                        let activation = activate(state, env.yaw);
+                        if let Some(changed) = activation.change {
+                            world.set_block(block[0], block[1], block[2], changed);
+                            out.push(ClickAction::Changed { block });
+                        }
+                        if activation.swing {
+                            out.push(ClickAction::UseOnBlock {
+                                block,
+                                face,
+                                cursor,
+                                stack,
+                            });
+                            out.push(ClickAction::Swing);
+                            return;
+                        }
+                    }
                     let placement = stack
                         .as_ref()
                         .filter(|s| is_block_item(s.item))
@@ -959,6 +980,8 @@ mod sound_tests {
             food: 20,
             player_box: Aabb::new(10.0, 70.0, 10.0, 11.0, 72.0, 11.0),
             blockers: &[],
+            sneaking: false,
+            yaw: 0.0,
         }
     }
 

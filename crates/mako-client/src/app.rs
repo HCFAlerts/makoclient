@@ -971,6 +971,8 @@ impl App {
                         food: player.food_level,
                         player_box: player.bb,
                         blockers,
+                        sneaking: player.sneaking,
+                        yaw: player.yaw,
                     };
                     actions.clear();
                     let click_input = ClickInput {

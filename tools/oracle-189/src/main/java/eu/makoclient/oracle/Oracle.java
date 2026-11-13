@@ -655,6 +655,39 @@ public final class Oracle {
 		return stack;
 	}
 
+	private boolean handMatches(MinecraftClient mc) {
+		ItemStack held = mc.player.inventory.getMainHandStack();
+		for (Scenario.Stack stack : scenario.hotbar) {
+			if (stack.slot == mc.player.inventory.selectedSlot) {
+				return held != null && Item.getRawId(held.getItem()) == stack.item;
+			}
+		}
+		return held == null;
+	}
+
+	private void clearStrayItems(MinecraftClient mc) {
+		IntegratedServer server = mc.getServer();
+		Scenario target = scenario;
+		log("held item does not match " + target.name + ", clearing again");
+		server.submit(() -> {
+			ServerWorld world = server.getWorld(0);
+			for (Entity entity : new ArrayList<>(world.entities)) {
+				if (entity instanceof ItemEntity) {
+					entity.remove();
+				}
+			}
+			ServerPlayerEntity player = server.getPlayerManager().getPlayers().get(0);
+			player.inventory.clear();
+			for (Scenario.Stack stack : target.hotbar) {
+				player.inventory.setInvStack(stack.slot, stack(stack));
+			}
+			for (Scenario.Stack stack : target.armor) {
+				player.inventory.armor[stack.slot] = stack(stack);
+			}
+			player.playerScreenHandler.sendContentUpdates();
+		});
+	}
+
 	private boolean setupVisible(MinecraftClient mc) {
 		ClientPlayerEntity player = mc.player;
 		if (Math.abs(player.x - scenario.start.x) > 1.0E-9 || Math.abs(player.z - scenario.start.z) > 1.0E-9) {
@@ -665,6 +698,12 @@ public final class Oracle {
 			if (seen == null || Item.getRawId(seen.getItem()) != stack.item || seen.count != stack.count) {
 				return false;
 			}
+		}
+		if (!handMatches(mc)) {
+			if (waited % 20 == 19) {
+				clearStrayItems(mc);
+			}
+			return false;
 		}
 		for (Scenario.Stack stack : scenario.inventory) {
 			ItemStack seen = mc.player.playerScreenHandler.getSlot(stack.slot).getStack();
