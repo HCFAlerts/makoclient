@@ -80,3 +80,4 @@ Add every new decision here, with the date.
 | Website on makoclient.com served by the Cloudflare Worker `mako-site` (static files from `web/`, `tools/site-worker/wrangler.jsonc`), no trackers | [README.md](README.md) |
 | Peakstone (peakstone.app) is the marketplace for Rust-based WASM mods, with one-click install in the launcher; ecosystem of marketplace, client and server software | [14-peakstone.md](14-peakstone.md) |
 | Singleplayer in the first release via Mojang's official server jar downloaded at runtime; Right Shift mod menu; sign-in before Launch; Mako default theme | [next-steps.md](next-steps.md) |
+| Work split from 2026-11-13: founder owns Minecraft versions, the launcher and built-in client features; Eda owns in-game UI, custom features and Peakstone, then media | [10-organization.md](10-organization.md) |
