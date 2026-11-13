@@ -50,7 +50,7 @@ Turn every mod off, then allow some again:
 Sent once, right after the client's `REGISTER`:
 
 ```json
-{"v":1,"type":"hello","client":"mako","mods":["keystrokes","cps","fps","ping","direction","armor_status","potion_status","coordinates","toggle_sprint","freelook","custom_crosshair","zoom"]}
+{"v":1,"type":"hello","client":"mako","mods":["keystrokes","cps","fps","armor_status","potion_status","coordinates","toggle_sprint","freelook","ping","direction","custom_crosshair","zoom"]}
 ```
 
 `mods` lists the ids the client knows, not which ones the player turned on.
