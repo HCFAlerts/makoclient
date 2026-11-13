@@ -64,8 +64,10 @@ Built: the Right Shift hub, the mod menu, built-in mods, the HUD editor and the 
 
 - **Zoom.** Hold C to zoom, then scroll up to zoom in or down to zoom out. The settings show the selected key and flag conflicts with enabled Freelook bindings. Gameplay bindings and Freelook take priority when keys are shared. Set the starting field of view from 10% to 75% (35% by default), turn off scroll adjustment to keep the wheel on the hotbar, or turn off smoothing for instant zoom. Wheel adjustments carry over between holds and reset to the starting value on disconnect, server lock, or a settings reset. Opening a screen, losing focus or a server lock ends the zoom immediately.
 - **Custom crosshair.** Choose a cross, gapped cross or dot, then set its size, color and optional black outline. Adjust line thickness for either cross and the center gap for the gapped cross. The settings page previews the result on light and dark backgrounds.
-- **Ping.** Shows the latency reported in the server's player list and displays `-- ms` when that value is unavailable.
-- **Direction.** Shows the direction the player is facing and its world axis. Both this HUD and Ping can be moved and scaled in the HUD editor.
+- **Ping.** Shows the latency reported in the server's player list. The label, color thresholds and background are optional. Choose whether to display `-- ms` or hide the HUD when the server has no latency value.
+- **Direction.** Choose the direction name and world axis, eight compass points, or a heading in degrees clockwise from north. Both this HUD and Ping can be moved and scaled in the HUD editor.
+
+Click a mod card to open its settings. The enable button on the card toggles the mod directly.
 
 The built-in catalog, per-player settings, HUD drawing and server controls cover these native Rust mods. Third-party mods require a separate sandbox and API.
 
