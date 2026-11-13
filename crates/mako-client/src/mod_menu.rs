@@ -25,7 +25,7 @@ const CARD_MIN_W: f32 = 78.0;
 const SIDEBAR_W: f32 = 92.0;
 const HEADER_H: f32 = 30.0;
 const BRAND_SIZE: f32 = 6.2;
-const EDITOR_BRAND: f32 = 20.0;
+const EDITOR_BRAND: f32 = 30.0;
 const HUB_WHILE_DRAGGING: f32 = 0.4;
 const HUB_FADE_SECONDS: f32 = 0.16;
 const SNAP_GAP: f32 = 2.0;
@@ -69,7 +69,7 @@ enum Hit {
     TabSettings,
     TabThemes,
     Theme(MenuTheme),
-    Wallpaper(i8),
+    Wallpaper(usize),
     EditHud,
     Filter(usize),
     Search,
@@ -1454,8 +1454,8 @@ impl ModMenu {
                 mods.config.menu_theme = theme;
                 mods.save();
             }
-            Hit::Wallpaper(step) => {
-                mods.config.wallpaper = mods.config.wallpaper.step(step);
+            Hit::Wallpaper(index) => {
+                mods.config.wallpaper = mako_mods::Wallpaper::from_index(index);
                 mods.save();
             }
             Hit::EditHud => self.show(Page::HudEditor),
@@ -1650,22 +1650,32 @@ impl ModMenu {
         let max_height = 262.0;
         let ph = (h - 40.0).clamp(170.0, max_height);
         let p = Rect::new(((w - pw) / 2.0).round(), ((h - ph) / 2.0).round(), pw, ph);
+        if self.themes_only {
+            self.palette.backdrop(ui);
+        }
         if let Some((aspect, alpha)) = self.wallpaper {
-            ui.image(
-                0.0,
-                0.0,
-                w,
-                h,
-                aspect,
-                rgba(TEXT, alpha * WALLPAPER_IN_MENU),
-            );
+            let strength = if self.themes_only {
+                1.0
+            } else {
+                WALLPAPER_IN_MENU
+            };
+            ui.image(0.0, 0.0, w, h, aspect, rgba(TEXT, alpha * strength));
+            if self.themes_only {
+                ui.rect(0.0, 0.0, w, h, rgba(0, 0.3 * alpha), 0.0);
+            }
         }
         self.palette.panel(ui, p, 8.0);
         self.push(p, Hit::Card(usize::MAX));
 
         let (_, brand_h) = brand::lockup_size(ui, BRAND_SIZE, true);
         let mut x = p.x + 12.0;
-        x += brand::lockup(ui, (x, p.y + (HEADER_H - brand_h) / 2.0), BRAND_SIZE, true) + 16.0;
+        x += brand::lockup(
+            ui,
+            (x, p.y + (HEADER_H - brand_h) / 2.0),
+            BRAND_SIZE,
+            true,
+            self.palette.brand,
+        ) + 16.0;
         for (hit, label, active) in [
             (
                 Hit::TabMods,
@@ -2250,145 +2260,185 @@ impl ModMenu {
     }
 
     fn draw_themes(&mut self, ui: &mut Ui, area: Rect, mods: &Mods) {
-        let current = mods.config.menu_theme;
-        let row = Rect::new(area.x, area.y + area.h - 22.0, area.w, 22.0);
-        self.draw_wallpaper_row(ui, row, mods.config.wallpaper);
-        let body = Rect::new(area.x, area.y, area.w, area.h - row.h - GAP);
-        let columns = MenuTheme::ALL
-            .len()
-            .min(if body.w >= 310.0 { 3 } else { 2 });
-        let width = (body.w - GAP * (columns - 1) as f32) / columns as f32;
-        let rows = MenuTheme::ALL.len().div_ceil(columns);
-        let height = ((body.h + GAP) / rows as f32 - GAP).clamp(25.0, 84.0);
+        let side = (area.w * 0.34).clamp(118.0, 170.0);
+        let left = Rect::new(area.x, area.y, area.w - side - 10.0, area.h);
+        let right = Rect::new(left.x + left.w + 10.0, area.y, side, area.h);
+        let tile_h = (left.h * 0.2).clamp(22.0, 40.0);
+        let preview_h = (left.h - tile_h - GAP).min(left.w * 9.0 / 16.0);
+        let preview_w = preview_h * 16.0 / 9.0;
+        let preview = Rect::new(
+            left.x + (left.w - preview_w) / 2.0,
+            left.y,
+            preview_w,
+            preview_h,
+        );
+        self.draw_theme_preview(ui, preview);
+        let tiles_y = preview.y + preview.h + GAP;
+        let tile_h = left.y + left.h - tiles_y;
+        let count = MenuTheme::ALL.len() as f32;
+        let width = (left.w - GAP * (count - 1.0)) / count;
         for (index, theme) in MenuTheme::ALL.into_iter().enumerate() {
-            let x = body.x + (index % columns) as f32 * (width + GAP);
-            let y = body.y + (index / columns) as f32 * (height + GAP);
-            let card = Rect::new(x, y, width, height);
-            let hit = Hit::Theme(theme);
-            let preview = Palette::new(theme);
-            preview.panel(ui, card, 6.0);
-            if self.is_hovered(hit) {
-                ui.rect(x, y, width, height, rgba(TEXT, 0.07), 6.0);
-            }
-            if current == theme || self.is_focused(hit) {
-                ui.stroke(x, y, width, height, preview.accent, 6.0, 1.0);
-            }
-            let label_y = y + height - 14.0;
-            if height >= 39.0 {
-                ui.rect(
-                    x + 8.0,
-                    y + 7.0,
-                    width - 16.0,
-                    height - 26.0,
-                    preview.card,
-                    3.0,
-                );
-                ui.rect(
-                    x + 13.0,
-                    y + 12.0,
-                    (width - 26.0) * 0.58,
-                    2.0,
-                    preview.muted,
-                    1.0,
-                );
-                ui.rect(
-                    x + 13.0,
-                    y + 17.0,
-                    (width - 26.0) * 0.32,
-                    2.0,
-                    preview.accent,
-                    1.0,
-                );
-            }
-            ui.text(
-                x + 8.0,
-                label_y,
-                theme.name(),
-                6.5,
-                Weight::SemiBold,
-                rgb(TEXT),
+            let tile = Rect::new(
+                left.x + index as f32 * (width + GAP),
+                tiles_y,
+                width,
+                tile_h,
             );
-            if current == theme {
-                let (cx, cy) = (x + width - 11.0, label_y + 4.0);
-                ui.line((cx - 3.0, cy), (cx - 1.0, cy + 2.0), 0.9, preview.accent);
-                ui.line(
-                    (cx - 1.0, cy + 2.0),
-                    (cx + 3.0, cy - 2.0),
-                    0.9,
-                    preview.accent,
-                );
-            }
-            self.push(card, hit);
+            self.draw_theme_tile(ui, tile, theme, mods.config.menu_theme == theme);
         }
+        self.draw_wallpaper_list(ui, right, mods.config.wallpaper);
     }
 
-    fn draw_wallpaper_row(&mut self, ui: &mut Ui, rect: Rect, wallpaper: mako_mods::Wallpaper) {
-        ui.rect(rect.x, rect.y, rect.w, rect.h, self.palette.card, 6.0);
-        ui.stroke(
-            rect.x,
-            rect.y,
-            rect.w,
-            rect.h,
-            self.palette.divider,
-            6.0,
-            0.6,
-        );
+    fn draw_theme_preview(&mut self, ui: &mut Ui, rect: Rect) {
+        let Rect { x, y, w, h } = rect;
+        let palette = self.palette;
+        let [r, g, b, _] = palette.panel;
+        ui.rect(x, y, w, h, [r, g, b, 1.0], 0.0);
+        if let Some((aspect, alpha)) = self.wallpaper {
+            ui.image(x, y, w, h, aspect, rgba(TEXT, alpha));
+            ui.rect(x, y, w, h, rgba(0, 0.22 * alpha), 0.0);
+        }
+        let unit = h / 240.0;
+        let size = 20.0 * unit;
+        let (brand_w, brand_h) = brand::lockup_size(ui, size, true);
+        let at = (x + (w - brand_w) / 2.0, y + h / 4.0 - brand_h / 2.0);
+        let shadow = brand::Colors::flat(rgba(0, 0.55));
+        brand::lockup(ui, (at.0 + unit, at.1 + unit), size, true, shadow);
+        brand::lockup(ui, at, size, true, palette.brand);
+        let middle = x + w / 2.0;
+        let top = y + 108.0 * unit;
+        for (dx, dy, width, label) in [
+            (-100.0, 0.0, 200.0, "Multiplayer"),
+            (-100.0, 24.0, 200.0, "Demo World"),
+            (-100.0, 48.0, 200.0, "Themes"),
+            (-100.0, 84.0, 98.0, "Options..."),
+            (2.0, 84.0, 98.0, "Quit Game"),
+        ] {
+            let button = Rect::new(
+                middle + dx * unit,
+                top + dy * unit,
+                width * unit,
+                20.0 * unit,
+            );
+            let [r, g, b, _] = palette.panel;
+            ui.rect(button.x, button.y, button.w, button.h, [r, g, b, 0.86], 0.0);
+            let [r, g, b, _] = palette.highlight;
+            ui.stroke(
+                button.x,
+                button.y,
+                button.w,
+                button.h,
+                [r, g, b, 0.3],
+                0.0,
+                0.5,
+            );
+            let text = 9.0 * unit;
+            if text >= 3.5 {
+                centered_text(ui, button, label, text, Weight::SemiBold, rgb(TEXT));
+            }
+        }
+        ui.stroke(x, y, w, h, palette.border, 0.0, 0.7);
+    }
+
+    fn draw_theme_tile(&mut self, ui: &mut Ui, rect: Rect, theme: MenuTheme, current: bool) {
+        let Rect { x, y, w, h } = rect;
+        let hit = Hit::Theme(theme);
+        let look = Palette::new(theme);
+        let [r, g, b, _] = look.panel;
+        ui.rect(x, y, w, h, [r, g, b, 0.92], 5.0);
+        if self.is_hovered(hit) {
+            ui.rect(x, y, w, h, rgba(TEXT, 0.07), 5.0);
+        }
+        if current || self.is_focused(hit) {
+            ui.stroke(x, y, w, h, look.accent, 5.0, 1.0);
+        } else {
+            ui.stroke(x, y, w, h, self.palette.divider, 5.0, 0.6);
+        }
+        let dot = (h * 0.36).clamp(6.0, 11.0);
+        let mut dx = x + 9.0;
+        for color in [look.selected, look.brand.word, look.brand.shade] {
+            ui.rect(dx, y + (h - dot) / 2.0, dot, dot, color, dot / 2.0);
+            ui.stroke(
+                dx,
+                y + (h - dot) / 2.0,
+                dot,
+                dot,
+                rgba(0, 0.35),
+                dot / 2.0,
+                0.5,
+            );
+            dx += dot * 0.72;
+        }
         ui.text(
-            rect.x + 10.0,
-            rect.y + (rect.h - ui.line_height(6.0)) / 2.0,
-            "Wallpaper",
-            6.0,
+            dx + dot * 0.28 + 7.0,
+            y + (h - ui.line_height(6.5)) / 2.0,
+            theme.name(),
+            6.5,
             Weight::SemiBold,
             rgb(TEXT),
         );
-        let control = Rect::new(rect.x + rect.w - 104.0, rect.y + 3.0, 100.0, 16.0);
-        ui.rect(
-            control.x,
-            control.y,
-            control.w,
-            control.h,
-            self.palette.well,
-            5.0,
+        if current {
+            let (cx, cy) = (x + w - 13.0, y + h / 2.0);
+            ui.line((cx - 3.0, cy), (cx - 1.0, cy + 2.0), 0.9, look.accent);
+            ui.line((cx - 1.0, cy + 2.0), (cx + 3.0, cy - 2.0), 0.9, look.accent);
+        }
+        self.push(rect, hit);
+    }
+
+    fn draw_wallpaper_list(&mut self, ui: &mut Ui, area: Rect, current: mako_mods::Wallpaper) {
+        const COLUMNS: usize = 2;
+        const HEADING: f32 = 11.0;
+        ui.text(
+            area.x + 1.0,
+            area.y,
+            "WALLPAPER",
+            4.8,
+            Weight::SemiBold,
+            self.palette.muted,
         );
-        let left = Rect::new(control.x, control.y, 18.0, control.h);
-        let right = Rect::new(control.x + control.w - 18.0, control.y, 18.0, control.h);
-        for (part, hit, draw) in [
-            (
-                left,
-                Hit::Wallpaper(-1),
-                chevron_left as fn(&mut Ui, (f32, f32), f32, Color),
-            ),
-            (right, Hit::Wallpaper(1), chevron_right),
-        ] {
-            if self.is_focused(hit) {
-                outline(ui, part, self.palette.accent, 5.0);
-            }
-            if self.is_hovered(hit) {
-                ui.rect(
-                    part.x,
-                    part.y,
-                    part.w,
-                    part.h,
-                    self.palette.control_hover,
-                    5.0,
+        let rows = mako_mods::Wallpaper::COUNT.div_ceil(COLUMNS);
+        let gap = 3.0;
+        let step = ((area.h - HEADING + gap) / rows as f32).min(26.0);
+        let height = step - gap;
+        let width = (area.w - gap * (COLUMNS - 1) as f32) / COLUMNS as f32;
+        let size = (height * 0.5).clamp(4.2, 5.6);
+        for index in 0..mako_mods::Wallpaper::COUNT {
+            let chip = Rect::new(
+                area.x + (index % COLUMNS) as f32 * (width + gap),
+                area.y + HEADING + (index / COLUMNS) as f32 * step,
+                width,
+                height,
+            );
+            let hit = Hit::Wallpaper(index);
+            let selected = current.index() == index;
+            let fill = if selected {
+                self.palette.accent_soft
+            } else if self.is_hovered(hit) {
+                self.palette.card_hover
+            } else {
+                self.palette.card
+            };
+            ui.rect(chip.x, chip.y, chip.w, chip.h, fill, 4.0);
+            if selected || self.is_focused(hit) {
+                ui.stroke(
+                    chip.x,
+                    chip.y,
+                    chip.w,
+                    chip.h,
+                    self.palette.accent,
+                    4.0,
+                    0.8,
                 );
             }
-            draw(
-                ui,
-                (part.x + part.w / 2.0, part.y + part.h / 2.0),
-                2.6,
-                rgb(TEXT),
-            );
-            self.push(part, hit);
+            let color = if selected || self.is_hovered(hit) {
+                rgb(TEXT)
+            } else {
+                self.palette.muted
+            };
+            let label = mako_mods::Wallpaper::from_index(index).label();
+            centered_text(ui, chip, label, size, Weight::SemiBold, color);
+            self.push(chip, hit);
         }
-        centered_text(
-            ui,
-            control,
-            wallpaper.label(),
-            5.5,
-            Weight::SemiBold,
-            rgb(TEXT),
-        );
     }
 
     fn draw_mod(&mut self, ui: &mut Ui, body: Rect, index: usize, mods: &Mods, frame: &HudFrame) {
@@ -2766,32 +2816,29 @@ impl ModMenu {
 
     fn draw_editor_hub(&mut self, ui: &mut Ui, (w, h): (f32, f32)) {
         const HINT: &str = "Drag to move. Scroll to resize, Shift for big steps. Right click resets. Esc when done.";
-        const BUTTON: f32 = 26.0;
-        const MAIN_W: f32 = 92.0;
-        let (brand_w, brand_h) = brand::lockup_size(ui, EDITOR_BRAND, true);
-        let total = brand_h + 14.0 + BUTTON + 9.0 + 8.0;
+        const BUTTON: f32 = 24.0;
+        const MAIN_W: f32 = 88.0;
+        let glass = |amount: f32| rgba(0x0c0d10, amount);
+        let (brand_w, brand_h) = brand::lockup_size(ui, EDITOR_BRAND, false);
+        let total = brand_h + 12.0 + BUTTON + 9.0 + 8.0;
         let top = ((h - total) / 2.0).round();
-        brand::lockup(ui, ((w - brand_w) / 2.0, top), EDITOR_BRAND, true);
-        let row = top + brand_h + 14.0;
+        let at = ((w - brand_w) / 2.0, top);
+        let shadow = brand::Colors::flat(rgba(0, 0.4));
+        brand::lockup(ui, (at.0 + 0.7, at.1 + 0.7), EDITOR_BRAND, false, shadow);
+        brand::lockup(ui, at, EDITOR_BRAND, false, self.palette.brand);
+        let row = top + brand_h + 12.0;
         let main = Rect::new(((w - MAIN_W) / 2.0).round(), row, MAIN_W, BUTTON);
+        let round = BUTTON / 2.0;
         if self.is_focused(Hit::EditorMods) {
-            outline(ui, main, self.palette.accent, 5.0);
+            outline(ui, main, self.palette.accent, round);
         }
-        let fill = if self.is_hovered(Hit::EditorMods) {
-            self.palette.control_hover
-        } else {
-            self.palette.control
-        };
-        ui.rect(main.x, main.y, main.w, main.h, fill, 5.0);
-        ui.stroke(
-            main.x,
-            main.y,
-            main.w,
-            main.h,
-            self.palette.border,
-            5.0,
-            0.6,
-        );
+        let hovered = self.is_hovered(Hit::EditorMods);
+        let fill = glass(if hovered { 0.62 } else { 0.42 });
+        ui.rect(main.x, main.y, main.w, main.h, fill, round);
+        if hovered {
+            let edge = alpha(self.palette.accent, 0.7);
+            ui.stroke(main.x, main.y, main.w, main.h, edge, round, 0.6);
+        }
         let label = "Mods";
         let start = main.x + (main.w - LABEL.width(ui, label) - 13.0) / 2.0;
         mods_icon(ui, (start + 4.0, main.y + main.h / 2.0), 3.8, rgb(TEXT));
@@ -2807,37 +2854,18 @@ impl ModMenu {
         self.push(main, Hit::EditorMods);
         let draw_shop: fn(&mut Ui, (f32, f32), f32, Color) = shop_icon;
         for (hit, x, draw) in [
-            (Hit::Shop, main.x - BUTTON - 7.0, draw_shop),
-            (Hit::Cosmetics, main.x + main.w + 7.0, cosmetics_icon),
+            (Hit::Shop, main.x - BUTTON - 5.0, draw_shop),
+            (Hit::Cosmetics, main.x + main.w + 5.0, cosmetics_icon),
         ] {
             let side = Rect::new(x, row, BUTTON, BUTTON);
             let hovered = self.is_hovered(hit);
-            let fill = if hovered {
-                self.palette.control
-            } else {
-                self.palette.well
-            };
-            ui.rect(side.x, side.y, side.w, side.h, fill, 5.0);
-            ui.stroke(
-                side.x,
-                side.y,
-                side.w,
-                side.h,
-                self.palette.divider,
-                5.0,
-                0.6,
-            );
-            let color = if hovered {
-                self.palette.muted
-            } else {
-                alpha(self.palette.muted, 0.6)
-            };
-            draw(
-                ui,
-                (side.x + BUTTON / 2.0, side.y + BUTTON / 2.0),
-                5.8,
-                color,
-            );
+            if hovered {
+                ui.rect(side.x, side.y, side.w, side.h, glass(0.42), round);
+            }
+            let color = rgba(TEXT, if hovered { 0.95 } else { 0.7 });
+            let middle = (side.x + BUTTON / 2.0, side.y + BUTTON / 2.0);
+            draw(ui, (middle.0 + 0.5, middle.1 + 0.5), 5.8, rgba(0, 0.45));
+            draw(ui, middle, 5.8, color);
             self.push(side, hit);
         }
         let hint = if self.is_hovered(Hit::Shop) || self.is_hovered(Hit::Cosmetics) {
@@ -3323,6 +3351,9 @@ mod tests {
         draw(&mut menu, &mods, &fixture);
         assert_eq!(menu.hub_opacity, HUB_WHILE_DRAGGING);
         assert!(menu.hits.iter().any(|&(_, hit)| hit == Hit::EditorMods));
+        for side in [Hit::Shop, Hit::Cosmetics] {
+            assert!(menu.hits.iter().any(|&(_, hit)| hit == side));
+        }
         menu.release(MouseButton::Left, &mut mods);
         menu.skip_animation();
         draw(&mut menu, &mods, &fixture);
@@ -3431,16 +3462,22 @@ mod tests {
     }
 
     #[test]
-    fn wallpaper_arrows_cycle_and_save() {
+    fn wallpaper_chips_pick_and_save() {
         let fixture = Fixture::new();
         let mut mods = Mods::new(ModConfig::default(), None);
         let mut menu = ModMenu::new();
         menu.open_themes();
         draw(&mut menu, &mods, &fixture);
+        let chips = menu
+            .hits
+            .iter()
+            .filter(|(_, hit)| matches!(hit, Hit::Wallpaper(_)))
+            .count();
+        assert_eq!(chips, mako_mods::Wallpaper::COUNT);
         click(&mut menu, &mut mods, &fixture, Hit::Wallpaper(1));
         assert_eq!(mods.config.wallpaper, mako_mods::Wallpaper::Off);
-        click(&mut menu, &mut mods, &fixture, Hit::Wallpaper(-1));
-        click(&mut menu, &mut mods, &fixture, Hit::Wallpaper(-1));
+        let last = mako_mods::Wallpaper::COUNT - 1;
+        click(&mut menu, &mut mods, &fixture, Hit::Wallpaper(last));
         assert_eq!(
             mods.config.wallpaper.picture(MenuTheme::Default),
             Some("obsidian")

@@ -646,7 +646,10 @@ impl Menu {
             Page::Title => {
                 let size = 20.0;
                 let (width, height) = crate::brand::lockup_size(ui, size, true);
-                crate::brand::lockup(ui, ((w - width) / 2.0, h / 4.0 - height / 2.0), size, true);
+                let (x, y) = ((w - width) / 2.0, h / 4.0 - height / 2.0);
+                let shadow = crate::brand::Colors::flat(mako_render::rgba(0, 0.55));
+                crate::brand::lockup(ui, (x + 1.0, y + 1.0), size, true, shadow);
+                crate::brand::lockup(ui, (x, y), size, true, palette.brand);
                 font.draw(ui, 4.0, h - 13.0, "Mako Client 1.8.9", rgb(WHITE));
                 let note = "Not affiliated with Mojang";
                 let width = font.rendered_width(ui, note);

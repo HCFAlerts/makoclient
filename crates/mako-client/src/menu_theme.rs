@@ -20,6 +20,7 @@ pub struct Palette {
     pub accent_text: Color,
     pub highlight: Color,
     pub hover_text: Color,
+    pub brand: crate::brand::Colors,
 }
 
 fn blend(a: Color, b: Color, amount: f32) -> Color {
@@ -63,6 +64,14 @@ impl Palette {
             },
             highlight: rgb(highlight),
             hover_text: rgb(hover_text),
+            brand: match theme {
+                MenuTheme::Default => crate::brand::Colors::default(),
+                MenuTheme::Sakura => crate::brand::Colors {
+                    body: rgb(0xfff3f8),
+                    shade: rgb(0xf0609f),
+                    word: rgb(0xffb6d4),
+                },
+            },
         }
     }
 

@@ -1284,6 +1284,19 @@ impl App {
         true
     }
 
+    fn focus_lost(&mut self) {
+        if self.in_game
+            && self.waiting_for_spawn.is_none()
+            && self.hud.screen == Screen::Playing
+            && !self.mod_menu.is_open()
+            && !self.options_menu.is_open()
+        {
+            self.open_screen(Screen::Paused);
+        } else {
+            self.set_grab(false);
+        }
+    }
+
     fn open_screen(&mut self, screen: Screen) {
         let screen = if screen == Screen::Playing && self.is_dead() {
             Screen::dead(Instant::now())
@@ -2293,16 +2306,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::ModifiersChanged(modifiers) => self.shift = modifiers.state().shift_key(),
-            WindowEvent::Focused(false) => {
-                if self.in_game
-                    && self.waiting_for_spawn.is_none()
-                    && self.hud.screen == Screen::Playing
-                {
-                    self.open_screen(Screen::Paused);
-                } else {
-                    self.set_grab(false);
-                }
-            }
+            WindowEvent::Focused(false) => self.focus_lost(),
             WindowEvent::CursorMoved { position, .. } => {
                 if let Some(gfx) = &self.gfx {
                     let (width, height) = gfx.renderer.size();
@@ -2686,6 +2690,21 @@ mod tests {
         assert_eq!(app.render_camera(0.0).fov_y, normal * 0.2);
         assert!(app.playing_bind(c, false, false, false));
         assert_eq!(app.render_camera(0.0).fov_y, normal);
+    }
+
+    #[test]
+    fn losing_focus_pauses_only_when_no_menu_is_open() {
+        let mut app = zoom_app();
+        app.mod_menu.open(crate::mod_menu::Page::HudEditor);
+        app.focus_lost();
+        assert_eq!(app.hud.screen, Screen::Playing);
+        app.mod_menu.close();
+        app.options_menu.open(true, None);
+        app.focus_lost();
+        assert_eq!(app.hud.screen, Screen::Playing);
+        app.options_menu = OptionsMenu::new();
+        app.focus_lost();
+        assert_eq!(app.hud.screen, Screen::Paused);
     }
 
     #[test]

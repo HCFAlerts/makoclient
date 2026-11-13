@@ -8,6 +8,33 @@ const MARK_HEIGHT: f32 = 1.45;
 const GAP: f32 = 0.78;
 const TRACKING: f32 = 0.16;
 
+#[derive(Clone, Copy)]
+pub struct Colors {
+    pub body: Color,
+    pub shade: Color,
+    pub word: Color,
+}
+
+impl Colors {
+    pub fn flat(color: Color) -> Self {
+        Self {
+            body: color,
+            shade: color,
+            word: color,
+        }
+    }
+}
+
+impl Default for Colors {
+    fn default() -> Self {
+        Self {
+            body: rgb(WHITE),
+            shade: rgb(BLUE),
+            word: rgb(LIGHT_BLUE),
+        }
+    }
+}
+
 const BODY: &[(f32, f32)] = &[
     (0.005, 0.7225),
     (0.0311, 0.6899),
@@ -240,28 +267,29 @@ pub fn lockup_size(ui: &mut Ui, size: f32, name: bool) -> (f32, f32) {
     (width, mark_h.max(ui.line_height(size)))
 }
 
-pub fn lockup(ui: &mut Ui, (x, y): (f32, f32), size: f32, name: bool) -> f32 {
+pub fn lockup(ui: &mut Ui, (x, y): (f32, f32), size: f32, name: bool, colors: Colors) -> f32 {
     let mark_h = size * MARK_HEIGHT;
     let line = ui.line_height(size);
     let middle = y + mark_h.max(line) / 2.0;
-    let mark_w = mark(ui, (x, middle - mark_h / 2.0), mark_h);
+    let mark_w = mark(ui, (x, middle - mark_h / 2.0), mark_h, colors);
     if !name {
         return mark_w;
     }
     let text_x = x + mark_w + size * GAP;
-    mark_w + size * GAP + wordmark(ui, Some((text_x, middle - line / 2.0)), size)
+    let at = Some((text_x, middle - line / 2.0));
+    mark_w + size * GAP + wordmark(ui, at, size, colors)
 }
 
 fn wordmark_width(ui: &mut Ui, size: f32) -> f32 {
-    wordmark(ui, None, size)
+    wordmark(ui, None, size, Colors::default())
 }
 
-fn wordmark(ui: &mut Ui, at: Option<(f32, f32)>, size: f32) -> f32 {
+fn wordmark(ui: &mut Ui, at: Option<(f32, f32)>, size: f32, colors: Colors) -> f32 {
     let tracking = size * TRACKING;
     let space = ui.text_width(" ", size, Weight::Brand);
     let mut buf = [0u8; 4];
     let mut width = 0.0;
-    for (index, (word, color)) in [("MAKO", rgb(WHITE)), ("CLIENT", rgb(LIGHT_BLUE))]
+    for (index, (word, color)) in [("MAKO", colors.body), ("CLIENT", colors.word)]
         .into_iter()
         .enumerate()
     {
@@ -282,11 +310,15 @@ fn wordmark(ui: &mut Ui, at: Option<(f32, f32)>, size: f32) -> f32 {
     width
 }
 
-pub fn mark(ui: &mut Ui, (x, y): (f32, f32), height: f32) -> f32 {
+pub fn mark(ui: &mut Ui, (x, y): (f32, f32), height: f32, colors: Colors) -> f32 {
     let scale = ui.scale().max(1.0);
     let step = 1.0 / scale;
     let y = (y * scale).round() / scale;
-    for (shape, color) in [(BODY, rgb(WHITE)), (SHADE, rgb(BLUE)), (GILL, rgb(BLUE))] {
+    for (shape, color) in [
+        (BODY, colors.body),
+        (SHADE, colors.shade),
+        (GILL, colors.shade),
+    ] {
         fill(ui, shape, (x, y), height, step, color);
     }
     height * MARK_ASPECT
@@ -337,7 +369,7 @@ mod tests {
         let mut ui = Ui::new();
         ui.begin(1280, 720, 2.0);
         let (width, height) = lockup_size(&mut ui, 7.0, true);
-        let drawn = lockup(&mut ui, (10.0, 10.0), 7.0, true);
+        let drawn = lockup(&mut ui, (10.0, 10.0), 7.0, true, Colors::default());
         assert!((width - drawn).abs() < 0.01);
         assert!(height >= 7.0 * MARK_HEIGHT);
         let (mark_only, _) = lockup_size(&mut ui, 7.0, false);

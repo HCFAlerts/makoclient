@@ -104,22 +104,22 @@ pub fn title_button(
     let tinted = |color: Color, alpha: f32| [color[0], color[1], color[2], alpha];
     let (fill, edge, text) = match (enabled, hover) {
         (false, _) => (
-            tinted(palette.panel, 0.42),
-            tinted(palette.highlight, 0.06),
+            tinted(palette.panel, 0.7),
+            tinted(palette.highlight, 0.1),
             rgb(DISABLED),
         ),
         (true, false) => (
-            tinted(palette.panel, 0.5),
-            tinted(palette.highlight, 0.18),
+            tinted(palette.panel, 0.86),
+            tinted(palette.highlight, 0.3),
             rgb(TEXT),
         ),
         (true, true) => (
-            tinted(palette.selected, 0.62),
+            tinted(palette.selected, 0.92),
             palette.highlight,
             palette.hover_text,
         ),
     };
-    ui.stroke(x - 1.0, y - 1.0, w + 2.0, h + 2.0, rgba(0, 0.55), 0.0, 1.0);
+    ui.stroke(x - 1.0, y - 1.0, w + 2.0, h + 2.0, rgba(0, 0.75), 0.0, 1.0);
     ui.rect(x, y, w, h, fill, 0.0);
     ui.stroke(x, y, w, h, edge, 0.0, 1.0);
     if enabled {

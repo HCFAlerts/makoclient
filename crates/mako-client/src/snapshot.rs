@@ -203,14 +203,19 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         )),
         "mods-settings" => Some(ModPage::Mod(0)),
         "mods-general" => Some(ModPage::Settings),
-        "themes-sakura" => Some(ModPage::Themes),
-        "hud-editor" | "hud-editor-resize" | "inventory-hud-editor" | "hud-editor-sakura" => {
-            Some(ModPage::HudEditor)
-        }
+        "themes" | "themes-sakura" | "themes-title" => Some(ModPage::Themes),
+        "hud-editor"
+        | "hud-editor-resize"
+        | "inventory-hud-editor"
+        | "hud-editor-sakura"
+        | "hub-sakura" => Some(ModPage::HudEditor),
         _ => return None,
     };
     let mut config = mako_mods::ModConfig::default();
-    if matches!(name, "themes-sakura" | "hud-editor-sakura" | "mods-sakura") {
+    if matches!(
+        name,
+        "themes-sakura" | "themes-title" | "hud-editor-sakura" | "hub-sakura" | "mods-sakura"
+    ) {
         config.menu_theme = mako_mods::MenuTheme::Sakura;
     }
     if matches!(name, "mods-mixed" | "mods-sakura") {
@@ -269,7 +274,11 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     }
     let menu = page.map(|page| {
         let mut menu = ModMenu::new();
-        menu.open(page);
+        if name == "themes-title" {
+            menu.open_themes();
+        } else {
+            menu.open(page);
+        }
         menu
     });
     Some((mods, menu))
@@ -731,7 +740,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         }
     }
     ui.begin(width, height, scale);
-    if sky.is_none() {
+    if sky.is_none() && scene.name != Some("themes-title") {
         hud.editing_layout = mod_scene.as_ref().is_some_and(|(_, menu)| menu.is_some());
         let crosshair = mod_scene.as_ref().and_then(|(mods, _)| mods.crosshair);
         hud.draw(ui, &info, &inventory, Instant::now(), crosshair);

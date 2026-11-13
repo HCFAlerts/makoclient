@@ -163,12 +163,6 @@ impl Wallpaper {
         }
     }
 
-    pub fn step(self, delta: i8) -> Self {
-        let count = Self::COUNT as isize;
-        let next = (self.index() as isize + isize::from(delta)).rem_euclid(count);
-        Self::from_index(next as usize)
-    }
-
     pub fn key(self) -> &'static str {
         match self {
             Self::Theme => "theme",
@@ -577,7 +571,7 @@ mod tests {
     }
 
     #[test]
-    fn wallpapers_follow_the_theme_and_cycle() {
+    fn wallpapers_follow_the_theme_and_map_to_indices() {
         assert_eq!(
             Wallpaper::Theme.picture(MenuTheme::Default),
             Some("graphite")
@@ -587,9 +581,12 @@ mod tests {
         let aurora = Wallpaper::from_key("aurora").unwrap();
         assert_eq!(aurora.picture(MenuTheme::Sakura), Some("aurora"));
         assert_eq!(aurora.label(), "Aurora");
-        assert_eq!(Wallpaper::Theme.step(-1), Wallpaper::Picture(15));
-        assert_eq!(Wallpaper::Picture(15).step(1), Wallpaper::Theme);
-        assert_eq!(Wallpaper::Theme.step(1), Wallpaper::Off);
+        assert_eq!(
+            Wallpaper::from_index(Wallpaper::COUNT - 1),
+            Wallpaper::Picture(15)
+        );
+        assert_eq!(Wallpaper::from_index(Wallpaper::COUNT), Wallpaper::Theme);
+        assert_eq!(Wallpaper::Picture(15).index(), Wallpaper::COUNT - 1);
         for theme in MenuTheme::ALL {
             assert!(
                 Wallpaper::Theme.picture(theme).is_some(),
