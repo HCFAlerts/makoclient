@@ -83,3 +83,4 @@ Add every new decision here, with the date.
 | Peakstone (peakstone.app) is the marketplace for Rust-based WASM mods, with one-click install in the launcher; ecosystem of marketplace, client and server software | [14-peakstone.md](14-peakstone.md) |
 | Singleplayer in the first release via Mojang's official server jar downloaded at runtime; Right Shift mod menu; sign-in before Launch; Mako default theme | [next-steps.md](next-steps.md) |
 | Work split from 2026-11-13: founder owns Minecraft versions, the launcher and built-in client features; Eda owns in-game UI, custom features and Peakstone, then media | [10-organization.md](10-organization.md) |
+| 2026-11-13 | Projectile client motion (position and motion) must match oracle traces bit for bit; projectile rotation is compared within 0.001° and uses exact atan2 | Vanilla uses an approximate atan2 we cannot reproduce without its code; the error is far below one pixel and rotation is only drawn, never sent |

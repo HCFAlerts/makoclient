@@ -80,6 +80,9 @@ pub struct Entity {
     pub equipment: [Option<Worn>; EQUIPMENT_SLOTS],
     pub velocity: [i16; 3],
     pub velocity_updates: u8,
+    pub moves: u8,
+    pub looks: u8,
+    pub teleports: u8,
 }
 
 impl Entity {
@@ -96,6 +99,9 @@ impl Entity {
             equipment: [None; EQUIPMENT_SLOTS],
             velocity: [0; 3],
             velocity_updates: 0,
+            moves: 0,
+            looks: 0,
+            teleports: 0,
         }
     }
 
@@ -172,6 +178,7 @@ impl Entities {
             e.pos.y = e.pos.y.wrapping_add(i32::from(delta[1]));
             e.pos.z = e.pos.z.wrapping_add(i32::from(delta[2]));
             e.on_ground = on_ground;
+            e.moves = e.moves.wrapping_add(1);
         }
     }
 
@@ -180,6 +187,7 @@ impl Entities {
             e.yaw = yaw;
             e.pitch = pitch;
             e.on_ground = on_ground;
+            e.looks = e.looks.wrapping_add(1);
         }
     }
 
@@ -189,6 +197,7 @@ impl Entities {
             e.yaw = yaw;
             e.pitch = pitch;
             e.on_ground = on_ground;
+            e.teleports = e.teleports.wrapping_add(1);
         }
     }
 
@@ -341,6 +350,18 @@ mod tests {
         assert_eq!((e.velocity, e.velocity_updates), ([800, -400, 0], 2));
         entities.set_velocity(9, [1, 1, 1]);
         assert!(entities.get(9).is_none());
+    }
+
+    #[test]
+    fn moves_looks_and_teleports_are_counted() {
+        let mut entities = Entities::default();
+        entities.spawn(4, zombie_at(0, 0, 0));
+        entities.move_relative(4, [0, 0, 0], false);
+        entities.look(4, 1, 2, false);
+        entities.look(4, 1, 2, false);
+        entities.teleport(4, FixedPos { x: 1, y: 2, z: 3 }, 0, 0, true);
+        let e = entities.get(4).unwrap();
+        assert_eq!((e.moves, e.looks, e.teleports), (1, 2, 1));
     }
 
     #[test]

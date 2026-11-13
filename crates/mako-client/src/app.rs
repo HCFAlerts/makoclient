@@ -1486,7 +1486,7 @@ impl App {
         self.entity_view.retain(|id, _| entities.get(*id).is_some());
         for (id, entity) in entities.iter() {
             if matches!(entity.kind, EntityKind::Player { .. })
-                || projectiles::kind_of(entity).is_some()
+                || projectiles::look_of(entity).is_some()
             {
                 continue;
             }

@@ -14,7 +14,7 @@ pub mod sound_type;
 pub use breaks::BlockBreaks;
 pub use entities::{
     EQUIPMENT_SLOTS, Entities, Entity, EntityKind, FixedPos, SKIN_PART_CAPE, SKIN_PARTS_ALL,
-    SLOT_BOOTS, SLOT_CHESTPLATE, SLOT_HELD, SLOT_HELMET, SLOT_LEGGINGS, Worn,
+    SLOT_BOOTS, SLOT_CHESTPLATE, SLOT_HELD, SLOT_HELMET, SLOT_LEGGINGS, Worn, angle_degrees,
 };
 pub use inventory::{Effect, Effects, Enchantment, Inventory, ItemStack};
 pub use light::LightData;
