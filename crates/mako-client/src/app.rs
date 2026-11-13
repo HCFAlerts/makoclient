@@ -60,7 +60,7 @@ use crate::screenshot;
 use crate::server_ui::{invisible_to_viewer, name_tag_visible};
 use crate::settings::Settings;
 use crate::sim::{Phase, Sim, camera_pitch, camera_yaw};
-use crate::skins::{Look, Skins, cache_dir};
+use crate::skins::{Kind, Look, Skins, cache_dir};
 use crate::sound::Sounds;
 use crate::text::{colored_glyphs, spans_width};
 use crate::view::{Perspective, SelfModel, blocks_camera, render_camera};
@@ -2050,6 +2050,10 @@ impl App {
         self.push_inventory_player(&mut gui_models, preview);
         let Some(gfx) = &mut self.gfx else { return };
         *gfx.renderer.gui_entities_mut() = gui_models;
+        let skins = &self.skins;
+        self.hud
+            .server_ui
+            .resolve_tab_faces(|url| skins.texture(Kind::Skin, url));
         self.skins.pump(&gfx.renderer);
         self.mesh_queue.pump(
             &self.world,

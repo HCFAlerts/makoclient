@@ -659,6 +659,43 @@ impl UiRenderer {
         true
     }
 
+    pub fn set_gui_region(
+        &self,
+        queue: &wgpu::Queue,
+        (x, y): (u32, u32),
+        (width, height): (u32, u32),
+        rgba: &[u8],
+    ) -> bool {
+        let inside = width > 0
+            && height > 0
+            && x.checked_add(width).is_some_and(|right| right <= GUI_SIZE)
+            && y.checked_add(height)
+                .is_some_and(|bottom| bottom <= GUI_SIZE);
+        if !inside || rgba.len() != (width * height * 4) as usize {
+            return false;
+        }
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.gui,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x, y, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        true
+    }
+
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, ui: &mut Ui) {
         queue.write_buffer(
             &self.screen,

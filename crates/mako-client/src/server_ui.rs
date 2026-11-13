@@ -144,6 +144,12 @@ impl ServerUi {
         }
     }
 
+    pub fn resolve_tab_faces(&mut self, slot_of: impl FnMut(&str) -> Option<u16>) {
+        if self.tab_down {
+            self.tab.resolve_faces(slot_of);
+        }
+    }
+
     pub fn draw(&self, ui: &mut Ui, font: &BitmapFont) {
         self.sidebar.draw(ui, font);
         self.boss.draw(ui, font);

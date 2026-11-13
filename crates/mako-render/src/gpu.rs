@@ -372,6 +372,11 @@ impl Renderer {
         self.ui_renderer.set_gui(&self.queue, rgba)
     }
 
+    pub fn set_gui_region(&self, origin: (u32, u32), size: (u32, u32), rgba: &[u8]) -> bool {
+        self.ui_renderer
+            .set_gui_region(&self.queue, origin, size, rgba)
+    }
+
     pub fn set_sky_state(&mut self, state: SkyState) {
         self.sky_state = state;
         self.world
