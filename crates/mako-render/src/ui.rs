@@ -475,6 +475,7 @@ pub struct UiRenderer {
     index_capacity: usize,
     index_count: u32,
     split: u32,
+    screen_size: [f32; 2],
 }
 
 impl UiRenderer {
@@ -630,6 +631,7 @@ impl UiRenderer {
             pipeline,
             bind_group,
             screen,
+            screen_size: [1.0, 1.0],
             atlas,
             gui,
             vertex_buffer: Self::buffer(
@@ -687,14 +689,17 @@ impl UiRenderer {
     }
 
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, ui: &mut Ui) {
-        queue.write_buffer(
-            &self.screen,
-            0,
-            bytemuck::bytes_of(&ScreenUniform {
-                size: [ui.width, ui.height],
-                pad: [0.0, 0.0],
-            }),
-        );
+        if self.screen_size != [ui.width, ui.height] {
+            self.screen_size = [ui.width, ui.height];
+            queue.write_buffer(
+                &self.screen,
+                0,
+                bytemuck::bytes_of(&ScreenUniform {
+                    size: self.screen_size,
+                    pad: [0.0, 0.0],
+                }),
+            );
+        }
         if let Some(dirty) = ui.dirty.take() {
             let start = (dirty.min_y * ATLAS_SIZE) as usize;
             let end = (dirty.max_y.min(ATLAS_SIZE) * ATLAS_SIZE) as usize;

@@ -247,6 +247,7 @@ pub struct SkyRenderer {
     stars: wgpu::RenderPipeline,
     body: wgpu::RenderPipeline,
     has_bodies: bool,
+    moon_phase_uploaded: Option<u32>,
     active: bool,
     has_glow: bool,
     has_stars: bool,
@@ -421,6 +422,7 @@ impl SkyRenderer {
             sun_group,
             moon_group,
             has_bodies: false,
+            moon_phase_uploaded: None,
             active: false,
             has_glow: false,
             has_stars: false,
@@ -475,6 +477,7 @@ impl SkyRenderer {
             &moon_view,
         );
         self.has_bodies = true;
+        self.moon_phase_uploaded = None;
         true
     }
 
@@ -509,15 +512,13 @@ impl SkyRenderer {
                 bytemuck::cast_slice(&glow_vertices(glow.color, glow.alpha, glow.east)),
             );
         }
-        if self.has_bodies {
+        let phase = moon_phase(time);
+        if self.has_bodies && self.moon_phase_uploaded != Some(phase) {
+            self.moon_phase_uploaded = Some(phase);
             self.queue.write_buffer(
                 &self.vertices,
                 MOON_START as u64 * VERTEX_SIZE,
-                bytemuck::cast_slice(&body_quad(
-                    -BODY_DISTANCE,
-                    MOON_HALF,
-                    moon_rect(moon_phase(time)),
-                )),
+                bytemuck::cast_slice(&body_quad(-BODY_DISTANCE, MOON_HALF, moon_rect(phase))),
             );
         }
     }

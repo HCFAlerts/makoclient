@@ -266,11 +266,6 @@ impl BoxRenderer {
         view_proj: &Mat4,
         boxes: &Boxes,
     ) {
-        queue.write_buffer(
-            &self.frame,
-            0,
-            bytemuck::cast_slice(&view_proj.to_cols_array()),
-        );
         if boxes.vertices.len() > self.vertex_capacity {
             self.vertex_capacity = boxes.vertices.len().next_power_of_two();
             self.vertex_buffer = buffer(
@@ -290,6 +285,11 @@ impl BoxRenderer {
             );
         }
         if !boxes.is_empty() {
+            queue.write_buffer(
+                &self.frame,
+                0,
+                bytemuck::cast_slice(&view_proj.to_cols_array()),
+            );
             queue.write_buffer(
                 &self.vertex_buffer,
                 0,

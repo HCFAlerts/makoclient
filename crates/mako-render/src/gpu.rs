@@ -7,7 +7,7 @@ use crate::blur::BackgroundBlur;
 use crate::boxes::{BoxRenderer, Boxes};
 use crate::camera::Camera;
 use crate::crack::{Crack, CrackRenderer};
-use crate::daylight::{Environment, SkyState, celestial_angle, sun_brightness};
+use crate::daylight::{Environment, FogUniform, SkyState, celestial_angle, sun_brightness};
 use crate::entities::{EntityMesh, EntityRenderer};
 use crate::first_person::hand_projection;
 use crate::outline::OutlineRenderer;
@@ -80,6 +80,7 @@ pub struct Renderer {
     present_modes: Vec<wgpu::PresentMode>,
     refresh_millihertz: Option<u32>,
     vsync: bool,
+    last_fog: Option<FogUniform>,
 }
 
 pub fn backend_candidates() -> Vec<wgpu::Backends> {
@@ -316,6 +317,7 @@ impl Renderer {
             capture_requested: false,
             screenshot: None,
             present_modes: Vec::new(),
+            last_fog: None,
             refresh_millihertz: None,
             vsync: true,
         }
@@ -553,9 +555,15 @@ impl Renderer {
         let view_proj = camera.view_proj(aspect);
         let environment = Environment::new(self.sky_state, self.world.render_distance());
         let fog = environment.fog_uniform(camera.position);
-        self.world.set_fog(&fog);
-        self.box_renderer.set_fog(&self.queue, &fog);
-        self.entity_renderer.set_fog(&self.queue, &fog);
+        if self
+            .last_fog
+            .is_none_or(|last| bytemuck::bytes_of(&last) != bytemuck::bytes_of(&fog))
+        {
+            self.last_fog = Some(fog);
+            self.world.set_fog(&fog);
+            self.box_renderer.set_fog(&self.queue, &fog);
+            self.entity_renderer.set_fog(&self.queue, &fog);
+        }
         self.sky.prepare(
             &camera.sky_view_proj(aspect, SKY_NEAR, SKY_FAR),
             &environment,
