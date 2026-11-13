@@ -268,6 +268,25 @@ pub fn load_sky_textures(renderer: &mut Renderer) -> bool {
     }
 }
 
+pub fn load_particle_assets(renderer: &mut Renderer, atlas: &BlockAtlas) {
+    let load = || -> Result<_> {
+        let mut jar = MinecraftDir::locate()?.version("1.8.9")?;
+        Ok((jar.particle_sheet()?, jar.block_animations(atlas)))
+    };
+    match load() {
+        Ok((sheet, animations)) => {
+            if !renderer.set_particle_sheet(&sheet) {
+                log::warn!("the particle sheet has an invalid size, particles are hidden");
+            }
+            log::info!("{} animated block textures", animations.len());
+            renderer.set_block_animations(mako_assets::Animator::new(animations));
+        }
+        Err(error) => {
+            log::warn!("cannot load 1.8.9 particle and animation data: {error}");
+        }
+    }
+}
+
 pub fn load_gui_atlas() -> Option<(Vec<u8>, ItemIcons)> {
     let load = || -> Result<(Vec<u8>, ItemIcons)> {
         let mut jar = MinecraftDir::locate()?.version("1.8.9")?;
@@ -512,6 +531,9 @@ impl App {
         self.skins_loaded = load_skins(&renderer);
         load_sky_textures(&mut renderer);
         load_armour(&renderer);
+        if !self.options.checker {
+            load_particle_assets(&mut renderer, &atlas);
+        }
         if let Some(target) = self.options.connect.clone() {
             self.menu.page = Page::Connecting {
                 target: format!("{}:{}", target.host, target.port),
