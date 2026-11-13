@@ -27,6 +27,8 @@ const MAX_SEARCH_CHARS: usize = 32;
 const CARD_MIN_W: f32 = 128.0;
 const CARD_H: f32 = 108.0;
 const GAP: f32 = 8.0;
+const HANDLE: f32 = 4.0;
+const SNAP: f32 = 3.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -137,10 +139,101 @@ pub struct Outcome {
     pub options: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl Corner {
+    const ALL: [Self; 4] = [
+        Self::TopLeft,
+        Self::TopRight,
+        Self::BottomLeft,
+        Self::BottomRight,
+    ];
+
+    fn left(self) -> bool {
+        matches!(self, Self::TopLeft | Self::BottomLeft)
+    }
+
+    fn top(self) -> bool {
+        matches!(self, Self::TopLeft | Self::TopRight)
+    }
+
+    fn point(self, rect: Rect) -> (f32, f32) {
+        let x = if self.left() {
+            rect.x - 1.0
+        } else {
+            rect.x + rect.w + 1.0
+        };
+        let y = if self.top() {
+            rect.y - 1.0
+        } else {
+            rect.y + rect.h + 1.0
+        };
+        (x, y)
+    }
+
+    fn handle(self, rect: Rect) -> Rect {
+        let (x, y) = self.point(rect);
+        Rect::new(x - HANDLE / 2.0, y - HANDLE / 2.0, HANDLE, HANDLE)
+    }
+
+    fn opposite(self, rect: Rect) -> (f32, f32) {
+        let x = if self.left() { rect.x + rect.w } else { rect.x };
+        let y = if self.top() { rect.y + rect.h } else { rect.y };
+        (x, y)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum DragKind {
+    Move {
+        grab: (f32, f32),
+    },
+    Resize {
+        corner: Corner,
+        anchor: (f32, f32),
+        unit: (f32, f32),
+    },
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Drag {
     id: &'static str,
-    grab: (f32, f32),
+    kind: DragKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Guide {
+    Vertical(f32),
+    Horizontal(f32),
+}
+
+fn scale_bounds(base: f32) -> (f32, f32) {
+    (
+        (Placement::MIN_SCALE * base).ceil() / base,
+        (Placement::MAX_SCALE * base).floor() / base,
+    )
+}
+
+fn snap_axis(start: f32, size: f32, targets: &[f32]) -> (f32, Option<f32>) {
+    let mut best: Option<(f32, f32, f32)> = None;
+    for offset in [0.0, size / 2.0, size] {
+        for &target in targets {
+            let distance = (start + offset - target).abs();
+            if distance <= SNAP && best.is_none_or(|(d, ..)| distance < d) {
+                best = Some((distance, target - offset, target));
+            }
+        }
+    }
+    match best {
+        Some((_, snapped, target)) => (snapped, Some(target)),
+        None => (start, None),
+    }
 }
 
 pub struct ModMenu {
@@ -157,6 +250,7 @@ pub struct ModMenu {
     hits: Vec<(Rect, Hit)>,
     hovered: Option<Hit>,
     drag: Option<Drag>,
+    guides: Vec<Guide>,
     elements: Vec<(&'static str, Rect, f32)>,
 }
 
@@ -442,6 +536,7 @@ impl ModMenu {
             hits: Vec::new(),
             hovered: None,
             drag: None,
+            guides: Vec::new(),
             elements: Vec::new(),
         }
     }
@@ -463,6 +558,7 @@ impl ModMenu {
         self.page = page;
         self.focus = None;
         self.drag = None;
+        self.guides.clear();
         self.hits.clear();
         self.hovered = None;
     }
@@ -470,6 +566,7 @@ impl ModMenu {
     pub fn close(&mut self) {
         self.open = false;
         self.drag = None;
+        self.guides.clear();
         self.hits.clear();
     }
 
@@ -502,9 +599,62 @@ impl ModMenu {
             return;
         };
         let (gx, gy) = self.gui_point(view);
-        let top_left = (gx - drag.grab.0, gy - drag.grab.1);
-        let placement = hud_mods::placement_at(top_left, rect, screen, scale);
+        let placement = match drag.kind {
+            DragKind::Move { grab } => {
+                let top_left = self.snap_move(drag.id, (gx - grab.0, gy - grab.1), rect, screen);
+                hud_mods::placement_at(top_left, rect, screen, scale)
+            }
+            DragKind::Resize {
+                corner,
+                anchor,
+                unit,
+            } => {
+                self.guides.clear();
+                let base = view.gui();
+                let (min, max) = scale_bounds(base);
+                let wanted = ((gx - anchor.0).abs() / unit.0).max((gy - anchor.1).abs() / unit.1);
+                let next = hud_mods::snapped_scale(wanted.clamp(min, max), base).clamp(min, max);
+                let (w, h) = (unit.0 * next, unit.1 * next);
+                let x = if corner.left() {
+                    anchor.0 - w
+                } else {
+                    anchor.0
+                };
+                let y = if corner.top() { anchor.1 - h } else { anchor.1 };
+                hud_mods::placement_at((x, y), Rect::new(x, y, w, h), screen, next)
+            }
+        };
         mods.config.set_placement(drag.id, Some(placement));
+    }
+
+    fn snap_move(
+        &mut self,
+        id: &str,
+        (x, y): (f32, f32),
+        rect: Rect,
+        (sw, sh): (f32, f32),
+    ) -> (f32, f32) {
+        self.guides.clear();
+        let mut xs = vec![hud_mods::MARGIN, (sw / 2.0).floor(), sw - hud_mods::MARGIN];
+        let mut ys = vec![hud_mods::MARGIN, (sh / 2.0).floor(), sh - hud_mods::MARGIN];
+        for (_, other, _) in self.elements.iter().filter(|(other, ..)| *other != id) {
+            xs.extend([other.x, other.x + other.w / 2.0, other.x + other.w]);
+            ys.extend([other.y, other.y + other.h / 2.0, other.y + other.h]);
+        }
+        let (x, vertical) = snap_axis(x, rect.w, &xs);
+        let (y, horizontal) = snap_axis(y, rect.h, &ys);
+        self.guides.extend(vertical.map(Guide::Vertical));
+        self.guides.extend(horizontal.map(Guide::Horizontal));
+        (x, y)
+    }
+
+    fn handle_at(&self, point: (f32, f32)) -> Option<(&'static str, Rect, Corner)> {
+        self.elements.iter().rev().find_map(|&(id, rect, _)| {
+            Corner::ALL
+                .into_iter()
+                .find(|corner| corner.handle(rect).contains(point))
+                .map(|corner| (id, rect, corner))
+        })
     }
 
     fn editor_layout(&mut self, view: Viewport, mods: &Mods, frame: &HudFrame) {
@@ -545,15 +695,32 @@ impl ModMenu {
     ) -> Outcome {
         let hit = self.hit_at(self.menu_point(view));
         if self.page == Page::HudEditor && hit.is_none() {
+            let point = self.gui_point(view);
+            let handle = self.handle_at(point);
+            if button == MouseButton::Left
+                && let Some((id, rect, corner)) = handle
+                && let Some(&(.., scale)) = self.elements.iter().find(|(e, ..)| *e == id)
+            {
+                self.drag = Some(Drag {
+                    id,
+                    kind: DragKind::Resize {
+                        corner,
+                        anchor: corner.opposite(rect),
+                        unit: (rect.w / scale, rect.h / scale),
+                    },
+                });
+                return Outcome::default();
+            }
             let Some((id, rect, _)) = self.element_at(view, mods, frame) else {
                 return Outcome::default();
             };
             match button {
                 MouseButton::Left => {
-                    let (gx, gy) = self.gui_point(view);
                     self.drag = Some(Drag {
                         id,
-                        grab: (gx - rect.x, gy - rect.y),
+                        kind: DragKind::Move {
+                            grab: (point.0 - rect.x, point.1 - rect.y),
+                        },
                     });
                 }
                 MouseButton::Right => {
@@ -580,6 +747,7 @@ impl ModMenu {
 
     pub fn release(&mut self, button: MouseButton, mods: &mut Mods) {
         if button == MouseButton::Left && self.drag.take().is_some() {
+            self.guides.clear();
             mods.save();
         }
     }
@@ -603,10 +771,8 @@ impl ModMenu {
                 };
                 let base = view.gui();
                 let pixels = (scale * base).round() + notches.signum() as f32;
-                let next = (pixels / base).clamp(
-                    (Placement::MIN_SCALE * base).ceil() / base,
-                    (Placement::MAX_SCALE * base).floor() / base,
-                );
+                let (min, max) = scale_bounds(base);
+                let next = (pixels / base).clamp(min, max);
                 if (next - scale).abs() < f32::EPSILON {
                     return;
                 }
@@ -1575,11 +1741,13 @@ impl ModMenu {
         self.editor_layout(view, mods, frame);
         let point = self.gui_point(view);
         let hovered = self.drag.map(|d| d.id).or_else(|| {
-            self.elements
-                .iter()
-                .rev()
-                .find(|(_, rect, _)| rect.contains(point))
-                .map(|(id, ..)| *id)
+            self.handle_at(point).map(|(id, ..)| id).or_else(|| {
+                self.elements
+                    .iter()
+                    .rev()
+                    .find(|(_, rect, _)| rect.contains(point))
+                    .map(|(id, ..)| *id)
+            })
         });
         let thin = 1.0 / view.gui();
         for &(id, rect, scale) in &self.elements {
@@ -1613,6 +1781,15 @@ impl ModMenu {
             ui.rect(x0, y1 - thin, x1 - x0, thin, edge, 0.0);
             ui.rect(x0, y0, thin, y1 - y0, edge, 0.0);
             ui.rect(x1 - thin, y0, thin, y1 - y0, edge, 0.0);
+            for corner in Corner::ALL {
+                let handle = corner.handle(rect);
+                let color = if active {
+                    rgb(ACCENT_HOVER)
+                } else {
+                    rgba(0xffffff, 0.55)
+                };
+                ui.rect(handle.x, handle.y, handle.w, handle.h, color, 0.5);
+            }
             if active && let Some(info) = mako_mods::find(id) {
                 let label = format!("{}  {}%", info.name, (scale * 100.0).round());
                 let width = ui.text_width(&label, 5.0, Weight::SemiBold) + 8.0;
@@ -1632,6 +1809,12 @@ impl ModMenu {
                 );
             }
         }
+        for guide in &self.guides {
+            match *guide {
+                Guide::Vertical(x) => ui.rect(x, 0.0, thin, h, rgb(ACCENT_HOVER), 0.0),
+                Guide::Horizontal(y) => ui.rect(0.0, y, w, thin, rgb(ACCENT_HOVER), 0.0),
+            }
+        }
         if self.elements.is_empty() {
             centered_text(
                 ui,
@@ -1645,7 +1828,7 @@ impl ModMenu {
     }
 
     fn draw_editor_bar(&mut self, ui: &mut Ui, (w, _): (f32, f32)) {
-        let text = "Drag to move. Scroll to resize. Right click to reset.";
+        let text = "Drag to move. Drag a corner or scroll to resize. Right click to reset.";
         let tw = ui.text_width(text, 5.5, Weight::Regular);
         let bar = Rect::new(((w - tw - 90.0) / 2.0).round(), 10.0, tw + 90.0, 26.0);
         panel(ui, bar, rgba(PANEL, 0.95), 6.0);
@@ -1905,5 +2088,80 @@ mod tests {
         draw(&mut menu, &mods, &fixture);
         click(&mut menu, &mut mods, &fixture, Hit::EditorDone);
         assert_eq!(menu.page, Page::Hub);
+    }
+
+    fn editor_with_fps(fixture: &Fixture) -> (ModMenu, Mods) {
+        let mut mods = Mods::new(ModConfig::default(), None);
+        mods.toggle(mako_mods::FPS);
+        let mut menu = ModMenu::new();
+        menu.open();
+        menu.show(Page::HudEditor);
+        draw(&mut menu, &mods, fixture);
+        (menu, mods)
+    }
+
+    #[test]
+    fn corner_handles_resize_past_double_size_and_keep_the_far_corner() {
+        let fixture = Fixture::new();
+        let (mut menu, mut mods) = editor_with_fps(&fixture);
+        let frame = fixture.frame();
+        let g = VIEW.gui();
+        let (_, rect, scale) = menu.elements[0];
+        assert_eq!(scale, 1.0);
+        let (hx, hy) = Corner::BottomRight.point(rect);
+        menu.cursor(hx * g, hy * g, VIEW, &mut mods, &frame);
+        menu.press(MouseButton::Left, VIEW, &mut mods, &frame);
+        menu.cursor(
+            (rect.x + rect.w * 2.6) * g,
+            (rect.y + rect.h * 2.6) * g,
+            VIEW,
+            &mut mods,
+            &frame,
+        );
+        menu.release(MouseButton::Left, &mut mods);
+        draw(&mut menu, &mods, &fixture);
+        let (_, bigger, scale) = menu.elements[0];
+        assert!(scale > 2.0 && scale <= Placement::MAX_SCALE, "{scale}");
+        assert_eq!((bigger.x, bigger.y), (rect.x, rect.y));
+        let saved = mods.config.placement(mako_mods::FPS).map(|p| p.scale);
+        assert!(saved.is_some_and(|s| (s - scale).abs() < 1e-4), "{saved:?}");
+
+        let (hx, hy) = Corner::BottomRight.point(bigger);
+        menu.cursor(hx * g, hy * g, VIEW, &mut mods, &frame);
+        menu.press(MouseButton::Left, VIEW, &mut mods, &frame);
+        menu.cursor(rect.x * g, rect.y * g, VIEW, &mut mods, &frame);
+        menu.release(MouseButton::Left, &mut mods);
+        draw(&mut menu, &mods, &fixture);
+        let (_, _, smallest) = menu.elements[0];
+        assert_eq!(smallest, scale_bounds(g).0);
+    }
+
+    #[test]
+    fn moving_snaps_to_the_screen_centre_and_shows_a_guide() {
+        let fixture = Fixture::new();
+        let (mut menu, mut mods) = editor_with_fps(&fixture);
+        let frame = fixture.frame();
+        let g = VIEW.gui();
+        let (sw, sh) = VIEW.gui_size();
+        let (_, rect, _) = menu.elements[0];
+        let grab = (rect.x + 1.0, rect.y + 1.0);
+        menu.cursor(grab.0 * g, grab.1 * g, VIEW, &mut mods, &frame);
+        menu.press(MouseButton::Left, VIEW, &mut mods, &frame);
+        let centre = (sw / 2.0).floor();
+        let near = centre - rect.w / 2.0 + 2.0 + 1.0;
+        menu.cursor(near * g, (sh / 3.0) * g, VIEW, &mut mods, &frame);
+        assert!(
+            menu.guides.contains(&Guide::Vertical(centre)),
+            "{:?}",
+            menu.guides
+        );
+        draw(&mut menu, &mods, &fixture);
+        let (_, moved, _) = menu.elements[0];
+        assert!(
+            (moved.x + moved.w / 2.0 - centre).abs() <= 0.5,
+            "{moved:?} {centre}"
+        );
+        menu.release(MouseButton::Left, &mut mods);
+        assert!(menu.guides.is_empty());
     }
 }

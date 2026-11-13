@@ -197,7 +197,7 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         "mods-menu" | "mods-server" => Some(ModPage::Mods),
         "mods-settings" => Some(ModPage::Mod(0)),
         "mods-general" => Some(ModPage::Settings),
-        "hud-editor" => Some(ModPage::HudEditor),
+        "hud-editor" | "hud-editor-resize" => Some(ModPage::HudEditor),
         _ => return None,
     };
     let mut config = mako_mods::ModConfig::default();
@@ -205,6 +205,16 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         if info.hud.is_some() {
             config.set_enabled(info.id, true);
         }
+    }
+    if name == "hud-editor-resize" {
+        config.set_placement(
+            mako_mods::FPS,
+            Some(mako_mods::Placement {
+                x: 0.5,
+                y: 0.4,
+                scale: 3.0,
+            }),
+        );
     }
     let mut mods = Mods::new(config, None);
     mods.sprint.press();
