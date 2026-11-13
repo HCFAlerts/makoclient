@@ -2,6 +2,7 @@ mod animation;
 mod app;
 mod boss;
 mod bot;
+mod brand;
 mod chat;
 mod chat_view;
 mod containers;

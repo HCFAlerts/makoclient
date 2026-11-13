@@ -9,6 +9,7 @@ const GLYPH_PADDING: u32 = 1;
 const MAX_TEXT_PX: f32 = 256.0;
 const REGULAR_TTF: &[u8] = include_bytes!("../assets/fonts/Poppins-Regular.ttf");
 const SEMIBOLD_TTF: &[u8] = include_bytes!("../assets/fonts/Poppins-SemiBold.ttf");
+const BRAND_TTF: &[u8] = include_bytes!("../assets/fonts/Tektur-SemiBold.ttf");
 
 pub type Color = [f32; 4];
 
@@ -29,6 +30,7 @@ pub const fn rgba(hex: u32, alpha: f32) -> Color {
 pub enum Weight {
     Regular,
     SemiBold,
+    Brand,
 }
 
 #[repr(C)]
@@ -68,6 +70,7 @@ struct Dirty {
 pub struct Ui {
     regular: fontdue::Font,
     semibold: fontdue::Font,
+    brand: fontdue::Font,
     glyphs: HashMap<GlyphKey, Option<Glyph>>,
     atlas: Vec<u8>,
     shelf_x: u32,
@@ -87,11 +90,12 @@ impl Ui {
         let settings = fontdue::FontSettings::default();
         let load = |bytes| match fontdue::Font::from_bytes(bytes, settings) {
             Ok(font) => font,
-            Err(error) => panic!("bundled Poppins font is invalid: {error}"),
+            Err(error) => panic!("bundled UI font is invalid: {error}"),
         };
         Self {
             regular: load(REGULAR_TTF),
             semibold: load(SEMIBOLD_TTF),
+            brand: load(BRAND_TTF),
             glyphs: HashMap::new(),
             atlas: vec![0; (ATLAS_SIZE * ATLAS_SIZE) as usize],
             shelf_x: GLYPH_PADDING,
@@ -304,6 +308,7 @@ impl Ui {
         let font = match weight {
             Weight::Regular => &self.regular,
             Weight::SemiBold => &self.semibold,
+            Weight::Brand => &self.brand,
         };
         let ascent = font
             .horizontal_line_metrics(f32::from(px))
@@ -360,6 +365,7 @@ impl Ui {
         let font = match weight {
             Weight::Regular => &self.regular,
             Weight::SemiBold => &self.semibold,
+            Weight::Brand => &self.brand,
         };
         if font.lookup_glyph_index(ch) == 0 && ch != ' ' {
             let fallback = self.glyph(weight, px, '?');

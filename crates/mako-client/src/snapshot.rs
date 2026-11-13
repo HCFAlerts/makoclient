@@ -686,6 +686,14 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         let volumes = mako_audio::Volumes::default();
         menu.draw(ui, &font, &GameOptions::default(), &volumes);
     }
+    if scene.name == Some("title") {
+        crate::menu::Menu::new("MakoDev").draw(
+            ui,
+            &font,
+            std::time::Instant::now(),
+            mako_mods::MenuTheme::default(),
+        );
+    }
     if let Some(preview) = preview {
         let mut own = snapshot_player(Vec3::ZERO, 0.0, SkinModel::Classic, custom, textured);
         let equipment = gear::own_equipment(&inventory);

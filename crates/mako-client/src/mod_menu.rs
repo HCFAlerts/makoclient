@@ -8,6 +8,7 @@ use mako_render::{Color, Ui, Weight, rgb, rgba};
 use winit::event::MouseButton;
 use winit::keyboard::KeyCode;
 
+use crate::brand;
 use crate::crosshair::Crosshair;
 use crate::hud_mods::{self, HudFrame};
 use crate::menu_theme::Palette;
@@ -22,6 +23,7 @@ const CARD_H: f32 = 80.0;
 const CARD_MIN_W: f32 = 78.0;
 const SIDEBAR_W: f32 = 92.0;
 const HEADER_H: f32 = 30.0;
+const BRAND_SIZE: f32 = 6.2;
 const CARD_RADIUS: f32 = 6.0;
 const EDGE: f32 = 0.8;
 const CARD_FOCUS: isize = 3;
@@ -256,15 +258,6 @@ struct Caps {
     tracking: f32,
 }
 
-const BRAND: Caps = Caps {
-    size: 7.0,
-    weight: Weight::SemiBold,
-    tracking: 1.0,
-};
-const BRAND_LIGHT: Caps = Caps {
-    weight: Weight::Regular,
-    ..BRAND
-};
 const TAB: Caps = Caps {
     size: 4.6,
     weight: Weight::SemiBold,
@@ -1330,10 +1323,9 @@ impl ModMenu {
         self.palette.panel(ui, p, 8.0);
         self.push(p, Hit::Card(usize::MAX));
 
-        let brand_y = p.y + (HEADER_H - ui.line_height(BRAND.size)) / 2.0;
-        let mut x = p.x + 14.0;
-        x += BRAND.draw(ui, (x, brand_y), "Mako", rgb(TEXT)) + 3.5;
-        x += BRAND_LIGHT.draw(ui, (x, brand_y), "Client", self.palette.accent_text) + 14.0;
+        let (_, brand_h) = brand::lockup_size(ui, BRAND_SIZE, true);
+        let mut x = p.x + 12.0;
+        x += brand::lockup(ui, (x, p.y + (HEADER_H - brand_h) / 2.0), BRAND_SIZE, true) + 16.0;
         for (hit, label, active) in [
             (
                 Hit::TabMods,
