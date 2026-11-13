@@ -210,6 +210,25 @@ fn facing(yaw: f32) -> &'static str {
     }
 }
 
+fn compass_point(yaw: f32) -> &'static str {
+    const POINTS: [&str; 8] = ["S", "SW", "W", "NW", "N", "NE", "E", "SE"];
+    let sector = (yaw.rem_euclid(360.0) / 45.0).round() as usize;
+    POINTS[sector % POINTS.len()]
+}
+
+fn compass_degrees(yaw: f32) -> u16 {
+    (yaw.rem_euclid(360.0).round() as u16 + 180) % 360
+}
+
+fn latency_color(ping: Option<i32>) -> u32 {
+    match ping {
+        Some(0..=99) => 0x80ef9d,
+        Some(100..=199) => 0xffd36a,
+        Some(_) => 0xff8585,
+        None => DIM,
+    }
+}
+
 fn level(lang: &Translations, amplifier: i8) -> String {
     let level = i32::from(amplifier) + 1;
     if level <= 1 {
@@ -271,24 +290,46 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
             p.text(x + 3.0, 0.0, "FPS", LABEL);
         }
         mako_mods::PING => {
-            let ping = if frame.sample {
-                Some(42)
-            } else {
-                frame.ping.filter(|ping| *ping >= 0)
-            };
+            let ping = frame.ping.filter(|ping| *ping >= 0);
+            let ping = ping.or(frame.sample.then_some(42));
+            if ping.is_none() && config.flag(id, "hide_unavailable") {
+                return None;
+            }
             let mut buffer = itoa::Buffer::new();
             let text = match ping {
                 Some(ping) => buffer.format(ping),
                 None => "--",
             };
-            let x = p.text(0.0, 0.0, text, WHITE);
+            let left = if config.flag(id, "label") {
+                p.text(0.0, 0.0, "Ping", LABEL) + 4.0
+            } else {
+                0.0
+            };
+            let color = if config.flag(id, "latency_colors") {
+                latency_color(ping)
+            } else {
+                WHITE
+            };
+            let x = left + p.text(left, 0.0, text, color);
             p.text(x + 3.0, 0.0, "ms", LABEL);
         }
         mako_mods::DIRECTION => {
             if frame.position.is_none() && !frame.sample {
                 return None;
             }
-            p.text(0.0, 0.0, facing(frame.yaw), WHITE);
+            match config.choice(id, "format") {
+                1 => {
+                    p.text(0.0, 0.0, compass_point(frame.yaw), WHITE);
+                }
+                2 => {
+                    let mut buffer = itoa::Buffer::new();
+                    let x = p.text(0.0, 0.0, buffer.format(compass_degrees(frame.yaw)), WHITE);
+                    p.text(x, 0.0, "°", WHITE);
+                }
+                _ => {
+                    p.text(0.0, 0.0, facing(frame.yaw), WHITE);
+                }
+            }
         }
         mako_mods::CPS => {
             let (left, right) = if frame.sample { (12, 4) } else { frame.cps };
@@ -690,6 +731,47 @@ mod tests {
             assert!(w > 0.0 && h > 0.0, "{id}");
         }
         assert_eq!(element_size(mako_mods::FREELOOK, &config, &sample), None);
+    }
+
+    #[test]
+    fn hidden_ping_is_still_editable_and_invalid_latency_is_unavailable() {
+        let font = BitmapFont::from_atlas(&[]);
+        let items = ItemIcons::default();
+        let inventory = Inventory::default();
+        let lang = Translations::default();
+        let mut config = ModConfig::default();
+        let id = mako_mods::PING;
+        assert!(config.set_value(id, "hide_unavailable", mako_mods::SettingValue::Bool(true)));
+        let mut live = frame(&font, &items, &inventory, &lang, false);
+        live.ping = Some(-1);
+        assert_eq!(element_size(id, &config, &live), None);
+        let sample = HudFrame {
+            sample: true,
+            ..live
+        };
+        assert!(element_size(id, &config, &sample).is_some());
+        live.ping = Some(0);
+        assert!(element_size(id, &config, &live).is_some());
+        assert_eq!(latency_color(Some(99)), 0x80ef9d);
+        assert_eq!(latency_color(Some(100)), 0xffd36a);
+        assert_eq!(latency_color(Some(200)), 0xff8585);
+        assert_eq!(latency_color(None), DIM);
+    }
+
+    #[test]
+    fn compass_formats_use_north_at_zero_degrees() {
+        for (yaw, point, degrees) in [
+            (0.0, "S", 180),
+            (45.0, "SW", 225),
+            (-90.0, "E", 90),
+            (180.0, "N", 0),
+            (540.0, "N", 0),
+            (179.8, "N", 0),
+            (-45.0, "SE", 135),
+        ] {
+            assert_eq!(compass_point(yaw), point);
+            assert_eq!(compass_degrees(yaw), degrees);
+        }
     }
 
     #[test]

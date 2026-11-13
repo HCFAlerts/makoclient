@@ -177,16 +177,31 @@ pub const BUILTIN: &[ModInfo] = &[
         category: Category::PvpHud,
         new: true,
         hud: Some((0.0, 0.11)),
-        settings: &[BACKGROUND],
+        settings: &[
+            BACKGROUND,
+            toggle("label", "Show ping label", false),
+            toggle("latency_colors", "Color by latency", false),
+            toggle("hide_unavailable", "Hide when unavailable", false),
+        ],
     },
     ModInfo {
         id: crate::DIRECTION,
         name: "Direction",
-        description: "Shows the direction you are facing.",
+        description: "Shows your heading as a direction, compass point or degrees.",
         category: Category::PvpHud,
         new: true,
         hud: Some((0.0, 0.3)),
-        settings: &[BACKGROUND],
+        settings: &[
+            BACKGROUND,
+            SettingDef {
+                key: "format",
+                label: "Display",
+                kind: SettingKind::Choice {
+                    options: &["Name + axis", "Compass", "Degrees"],
+                    default: 0,
+                },
+            },
+        ],
     },
     ModInfo {
         id: crate::CUSTOM_CROSSHAIR,
