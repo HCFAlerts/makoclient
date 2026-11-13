@@ -272,20 +272,24 @@ mod tests {
     #[test]
     fn server_can_disable_new_hud_mods() {
         let mut mods = Mods::new(ModConfig::default(), None);
-        for id in [mako_mods::PING, mako_mods::DIRECTION] {
+        let ids = [
+            mako_mods::PING,
+            mako_mods::DIRECTION,
+            mako_mods::ITEM_COUNTER,
+            mako_mods::PLAYTIME,
+        ];
+        for id in ids {
             assert!(!mods.active(id));
             mods.toggle(id);
             assert!(mods.active(id));
         }
         mods.receive(
             control::CHANNEL,
-            br#"{"v":1,"type":"disable","mods":["ping","direction"]}"#,
+            br#"{"v":1,"type":"disable","mods":["ping","direction","item_counter","playtime"]}"#,
         );
-        assert!(!mods.active(mako_mods::PING));
-        assert!(!mods.active(mako_mods::DIRECTION));
+        assert!(ids.iter().all(|id| !mods.active(id)));
         mods.leave_server();
-        assert!(mods.active(mako_mods::PING));
-        assert!(mods.active(mako_mods::DIRECTION));
+        assert!(ids.iter().all(|id| mods.active(id)));
     }
 
     #[test]

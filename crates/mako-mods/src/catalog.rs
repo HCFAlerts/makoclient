@@ -70,6 +70,13 @@ const BACKGROUND: SettingDef = toggle("background", "Background", true);
 
 pub const FREELOOK_MODES: &[&str] = &["Hold", "Toggle"];
 pub const FREELOOK_KEYS: &[&str] = &["Left Alt", "C", "V", "Mouse 4", "Mouse 5"];
+pub const COUNTER_ITEMS: &[&str] = &[
+    "Arrows",
+    "Golden apples",
+    "Ender pearls",
+    "Potions",
+    "Snowballs",
+];
 
 pub const BUILTIN: &[ModInfo] = &[
     ModInfo {
@@ -289,6 +296,34 @@ pub const BUILTIN: &[ModInfo] = &[
             toggle("scroll", "Scroll to adjust", true),
             toggle("smooth", "Smooth transition", true),
         ],
+    },
+    ModInfo {
+        id: crate::ITEM_COUNTER,
+        name: "Item counter",
+        description: "Counts one item across your inventory and hotbar.",
+        category: Category::PvpHud,
+        new: true,
+        hud: Some((1.0, 0.15)),
+        settings: &[
+            SettingDef {
+                key: "item",
+                label: "Item",
+                kind: SettingKind::Choice {
+                    options: COUNTER_ITEMS,
+                    default: 0,
+                },
+            },
+            toggle("background", "Background", false),
+        ],
+    },
+    ModInfo {
+        id: crate::PLAYTIME,
+        name: "Playtime",
+        description: "Shows how long you have been in this session.",
+        category: Category::PvpHud,
+        new: true,
+        hud: Some((1.0, 0.23)),
+        settings: &[toggle("background", "Background", false)],
     },
 ];
 

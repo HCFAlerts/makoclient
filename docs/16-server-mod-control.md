@@ -50,7 +50,7 @@ Turn every mod off, then allow some again:
 Sent once, right after the client's `REGISTER`:
 
 ```json
-{"v":1,"type":"hello","client":"mako","mods":["keystrokes","cps","fps","armor_status","potion_status","coordinates","toggle_sprint","freelook","ping","direction","custom_crosshair","zoom"]}
+{"v":1,"type":"hello","client":"mako","mods":["keystrokes","cps","fps","armor_status","potion_status","coordinates","toggle_sprint","freelook","ping","direction","custom_crosshair","zoom","item_counter","playtime"]}
 ```
 
 `mods` lists the ids the client knows, not which ones the player turned on.
@@ -71,6 +71,8 @@ Sent once, right after the client's `REGISTER`:
 | `freelook` | Freelook | No. It turns only the camera; the player's yaw and pitch, and so every rotation packet, stay as they were. |
 | `custom_crosshair` | Custom crosshair | No |
 | `zoom` | Zoom | No. It changes the rendered field of view and can use the wheel for magnification while held. |
+| `item_counter` | Item counter | No |
+| `playtime` | Playtime | No |
 
 ## Example: Bukkit or Spigot plugin
 

@@ -159,6 +159,7 @@ pub struct App {
     item_icons: Arc<ItemIcons>,
     menu: Menu,
     in_game: bool,
+    session_started_at: Instant,
     connecting: Option<Receiver<Result<NetSession>>>,
     server: Option<String>,
     lang: Arc<Translations>,
@@ -390,6 +391,7 @@ impl App {
             item_icons: Arc::default(),
             menu: Menu::new(&options.name),
             in_game: false,
+            session_started_at: now,
             connecting: None,
             server: None,
             lang: Arc::new(Translations::default()),
@@ -608,6 +610,7 @@ impl App {
 
     fn enter_game(&mut self) {
         self.in_game = true;
+        self.session_started_at = Instant::now();
         self.hud = self.new_hud();
         self.hud.set_lang(self.lang.clone());
         self.hud.server_ui.set_local_name(&self.player_name);
@@ -1420,6 +1423,8 @@ impl App {
             lang: &self.lang,
             fps: info.fps,
             ping,
+            item_count: self.hud_item_count(),
+            playtime: self.session_started_at.elapsed().as_secs(),
             cps: (0, 0),
             keys,
             position: info.position,
@@ -1808,6 +1813,12 @@ impl App {
         self.world.players.get(uuid).map(|player| player.ping)
     }
 
+    fn hud_item_count(&self) -> Option<u16> {
+        self.mods
+            .active(mako_mods::ITEM_COUNTER)
+            .then(|| hud_mods::item_count(&self.mods.config, &self.world.inventory))
+    }
+
     fn scroll_playing(&mut self, delta: MouseScrollDelta) {
         if self.mods.zoom.scroll(wheel_lines(delta)) {
             return;
@@ -1999,6 +2010,7 @@ impl App {
         self.update_audio();
         let info = self.hud_info();
         let ping = self.hud_ping();
+        let item_count = self.hud_item_count();
         self.hud.advance(dt, &info);
         let render_camera = self.render_camera(dt);
         let cps = (
@@ -2072,6 +2084,10 @@ impl App {
             lang: &self.lang,
             fps: info.fps,
             ping,
+            item_count,
+            playtime: now
+                .saturating_duration_since(self.session_started_at)
+                .as_secs(),
             cps,
             keys,
             position: info.position,

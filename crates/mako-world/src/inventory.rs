@@ -115,6 +115,14 @@ impl Inventory {
             .any(|i| self.slot(i).is_some_and(|s| s.item == item))
     }
 
+    pub fn count_item(&self, item: u16) -> u16 {
+        self.carried_slots()
+            .filter_map(|i| self.slot(i))
+            .filter(|stack| stack.item == item)
+            .map(|stack| u16::from(stack.count))
+            .sum()
+    }
+
     pub fn consume_item(&mut self, item: u16) -> bool {
         let found = self
             .carried_slots()

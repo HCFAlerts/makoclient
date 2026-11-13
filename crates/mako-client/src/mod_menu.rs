@@ -1653,6 +1653,8 @@ mod tests {
                 lang: &self.lang,
                 fps: 120,
                 ping: None,
+                item_count: None,
+                playtime: 0,
                 cps: (0, 0),
                 keys: Keys::default(),
                 position: Some((1.0, 2.0, 3.0)),

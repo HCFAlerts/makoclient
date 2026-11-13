@@ -192,7 +192,7 @@ const SERVER_RULES: &[u8] = br#"{"v":1,"type":"disable","mods":[{"id":"freelook"
 fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     let name = scene.name?;
     let page = match name {
-        "mods-hud" => None,
+        "mods-hud" | "inventory-hud" => None,
         "mods-hub" | "mods-menu" | "mods-server" => Some(ModPage::Mods),
         "crosshair-editor" => Some(ModPage::Mod(
             mako_mods::BUILTIN
@@ -206,7 +206,10 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     };
     let mut config = mako_mods::ModConfig::default();
     for info in mako_mods::BUILTIN {
-        if info.hud.is_some() {
+        if info.hud.is_some()
+            && (name != "inventory-hud"
+                || matches!(info.id, mako_mods::ITEM_COUNTER | mako_mods::PLAYTIME))
+        {
             config.set_enabled(info.id, true);
         }
     }
@@ -599,6 +602,10 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         lang: &lang,
         fps: 240,
         ping: Some(42),
+        item_count: mod_scene
+            .as_ref()
+            .map(|(mods, _)| hud_mods::item_count(&mods.config, &inventory)),
+        playtime: 754,
         cps: (9, 3),
         keys: Keys {
             forward: true,

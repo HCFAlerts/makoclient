@@ -56,6 +56,8 @@ Built: the Right Shift mod menu, built-in mods, the HUD editor and the server co
 - **Custom crosshair.** Draw in white on a 15 × 15 grid. Left drag paints and right drag erases. Clear starts with an empty grid and Reset restores a white cross. The preview updates while drawing. Existing preset settings are used until the first edit. The drawing is saved as fifteen row masks in the mod's optional `pixels` field.
 - **Ping.** Shows the latency reported in the server's player list. The label, color thresholds and background are optional. Choose whether to display `-- ms` or hide the HUD when the server has no latency value.
 - **Direction.** Choose the direction name and world axis, eight compass points, or a heading in degrees clockwise from north. Both this HUD and Ping can be moved and scaled in the HUD editor.
+- **Item counter.** Choose arrows, golden apples, ender pearls, potions or snowballs. The count includes the main inventory and hotbar. It combines variants of the chosen item and displays zero when none remain.
+- **Playtime.** Shows time since entering the current world or joining the server, including time in menus. It starts over on the next join.
 
 The built-in catalog, per-player settings, HUD drawing and server controls cover these native Rust mods. Third-party mods require a separate sandbox and API.
 

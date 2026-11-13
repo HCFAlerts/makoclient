@@ -1,5 +1,7 @@
+use std::io::Write;
+
 use mako_assets::GUI_INVENTORY;
-use mako_mods::{BUILTIN, ModConfig, Placement};
+use mako_mods::{BUILTIN, COUNTER_ITEMS, ITEM_COUNTER, ModConfig, PLAYTIME, Placement};
 use mako_render::{Color, Ui, rgb, rgba};
 use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START};
 use mako_world::item_data::max_damage;
@@ -56,6 +58,8 @@ pub struct HudFrame<'a> {
     pub lang: &'a Translations,
     pub fps: u32,
     pub ping: Option<i32>,
+    pub item_count: Option<u16>,
+    pub playtime: u64,
     pub cps: (usize, usize),
     pub keys: Keys,
     pub position: Option<(f64, f64, f64)>,
@@ -198,7 +202,28 @@ fn padded(id: &str, config: &ModConfig) -> bool {
             | mako_mods::COORDINATES
             | mako_mods::PING
             | mako_mods::DIRECTION
+            | ITEM_COUNTER
+            | PLAYTIME
     ) && config.flag(id, "background")
+}
+
+pub fn item_count(config: &ModConfig, inventory: &Inventory) -> u16 {
+    const IDS: [u16; COUNTER_ITEMS.len()] = [262, 322, 368, 373, 332];
+    inventory.count_item(IDS[config.choice(ITEM_COUNTER, "item")])
+}
+
+fn playtime_text(buffer: &mut [u8; 24], seconds: u64) -> Option<&str> {
+    let mut remaining = buffer.as_mut_slice();
+    write!(
+        remaining,
+        "{:02}:{:02}:{:02}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
+    .ok()?;
+    let len = 24 - remaining.len();
+    std::str::from_utf8(&buffer[..len]).ok()
 }
 
 fn facing(yaw: f32) -> &'static str {
@@ -330,6 +355,22 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
                     p.text(0.0, 0.0, facing(frame.yaw), WHITE);
                 }
             }
+        }
+        ITEM_COUNTER => {
+            let count = frame.item_count.or(frame.sample.then_some(16))?;
+            let label = COUNTER_ITEMS[config.choice(ITEM_COUNTER, "item")];
+            let x = p.text(0.0, 0.0, label, WHITE);
+            p.text(x + 3.0, 0.0, itoa::Buffer::new().format(count), WHITE);
+        }
+        PLAYTIME => {
+            let seconds = if frame.sample && frame.playtime == 0 {
+                754
+            } else {
+                frame.playtime
+            };
+            let mut buffer = [0; 24];
+            let time = playtime_text(&mut buffer, seconds)?;
+            p.text(0.0, 0.0, time, WHITE);
         }
         mako_mods::CPS => {
             let (left, right) = if frame.sample { (12, 4) } else { frame.cps };
@@ -696,6 +737,8 @@ mod tests {
             lang,
             fps: 0,
             ping: None,
+            item_count: None,
+            playtime: 0,
             cps: (3, 1),
             keys: Keys::default(),
             position: None,
@@ -704,6 +747,34 @@ mod tests {
             potions: &[],
             sample,
         }
+    }
+
+    #[test]
+    fn selected_item_counts_all_variants_in_carried_slots() {
+        use mako_world::inventory::{HOTBAR_START, MAIN_START};
+
+        let mut inventory = Inventory::default();
+        inventory.set_slot(0, Some(ItemStack::new(322, 64, 0)));
+        inventory.set_slot(MAIN_START - 1, Some(ItemStack::new(322, 64, 0)));
+        inventory.set_slot(MAIN_START, Some(ItemStack::new(322, 12, 0)));
+        inventory.set_slot(HOTBAR_START, Some(ItemStack::new(322, 5, 1)));
+        inventory.set_slot(HOTBAR_START + 8, Some(ItemStack::new(262, 64, 0)));
+        let mut config = ModConfig::default();
+        assert_eq!(item_count(&config, &inventory), 64);
+        assert!(config.set_value(ITEM_COUNTER, "item", mako_mods::SettingValue::Choice(1)));
+        assert_eq!(item_count(&config, &inventory), 17);
+        if let Some(stack) = inventory.held_mut() {
+            stack.count -= 1;
+        }
+        assert_eq!(item_count(&config, &inventory), 16);
+    }
+
+    #[test]
+    fn playtime_keeps_counting_past_one_day() {
+        let mut buffer = [0; 24];
+        assert_eq!(playtime_text(&mut buffer, 0), Some("00:00:00"));
+        assert_eq!(playtime_text(&mut buffer, 3599), Some("00:59:59"));
+        assert_eq!(playtime_text(&mut buffer, 90061), Some("25:01:01"));
     }
 
     #[test]
