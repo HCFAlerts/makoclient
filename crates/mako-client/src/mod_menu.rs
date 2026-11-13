@@ -1467,20 +1467,34 @@ impl ModMenu {
         }
 
         let column = (body.w * 0.56).floor();
+        let crosshair =
+            (info.id == mako_mods::CUSTOM_CROSSHAIR).then(|| Crosshair::from_config(&mods.config));
+        let row_step = crosshair.map_or(28.0, |crosshair| {
+            let rows = info
+                .settings
+                .iter()
+                .filter(|def| crosshair.shows_setting(def.key))
+                .count();
+            ((body.y + body.h - y - 20.0) / rows as f32).clamp(20.0, 28.0)
+        });
         for slot in 0..info.settings.len() {
             let def = &info.settings[slot];
-            let rect = Rect::new(body.x, y, column, 24.0);
+            if crosshair.is_some_and(|crosshair| !crosshair.shows_setting(def.key)) {
+                continue;
+            }
+            let rect = Rect::new(body.x, y, column, row_step - 4.0);
+            let inset = (rect.h - 16.0) / 2.0;
             ui.rect(rect.x, rect.y, rect.w, rect.h, rgb(PANEL_2), 6.0);
             ui.text(
                 rect.x + 10.0,
-                rect.y + 7.0,
+                rect.y + 7.0_f32.min((rect.h - ui.line_height(6.0)) / 2.0),
                 def.label,
                 6.0,
                 Weight::Regular,
                 rgb(TEXT),
             );
             let value = setting_text(info, slot, mods);
-            let control = Rect::new(rect.x + rect.w - 86.0, rect.y + 4.0, 80.0, 16.0);
+            let control = Rect::new(rect.x + rect.w - 86.0, rect.y + inset, 80.0, 16.0);
             match def.kind {
                 SettingKind::Toggle { .. } => {
                     let on = mods.config.flag(info.id, def.key);
@@ -1522,7 +1536,7 @@ impl ModMenu {
                     centered_text(ui, control, &value, 5.5, Weight::SemiBold, rgb(TEXT));
                 }
             }
-            y += 28.0;
+            y += row_step;
         }
         let actions = Rect::new(body.x, y + 2.0, column, 18.0);
         let reset = Rect::new(actions.x, actions.y, 92.0, 18.0);
@@ -1539,7 +1553,32 @@ impl ModMenu {
             120.0,
         );
         ui.rect(well.x, well.y, well.w, well.h, rgb(WELL), 8.0);
-        preview(ui, well, info, mods, frame);
+        if let Some(crosshair) = crosshair {
+            for (i, (label, background, text)) in
+                [("Light", 0xe8edf2, 0x475565), ("Dark", 0x202d3d, MUTED)]
+                    .into_iter()
+                    .enumerate()
+            {
+                let sample = Rect::new(
+                    well.x + 8.0,
+                    well.y + 17.0 + i as f32 * 48.0,
+                    well.w - 16.0,
+                    42.0,
+                );
+                ui.rect(sample.x, sample.y, sample.w, sample.h, rgb(background), 4.0);
+                ui.text(
+                    sample.x + 4.0,
+                    sample.y + 2.0,
+                    label,
+                    4.5,
+                    Weight::Regular,
+                    rgb(text),
+                );
+                crosshair.draw(ui, (sample.x + sample.w / 2.0, sample.y + 23.0));
+            }
+        } else {
+            preview(ui, well, info, mods, frame);
+        }
         ui.text(
             well.x + 8.0,
             well.y + 5.0,
@@ -1805,6 +1844,61 @@ mod tests {
         click(&mut menu, &mut mods, &fixture, Hit::Back);
         let outcome = click(&mut menu, &mut mods, &fixture, Hit::Close);
         assert!(outcome.closed && !menu.is_open());
+    }
+
+    #[test]
+    fn crosshair_settings_follow_the_shape_and_reset() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        let id = mako_mods::CUSTOM_CROSSHAIR;
+        let Some(index) = BUILTIN.iter().position(|info| info.id == id) else {
+            panic!("Custom crosshair is missing from the mod catalog");
+        };
+        let slot = |key| {
+            BUILTIN[index]
+                .setting(key)
+                .map(|(slot, _)| slot)
+                .unwrap_or_else(|| panic!("{key} is missing from the mod catalog"))
+        };
+        let setting = |key| Hit::Setting(index, slot(key), 1);
+        let has_setting = |menu: &ModMenu, key| menu.hits.iter().any(|&(_, h)| h == setting(key));
+        menu.open();
+        menu.show(Page::Mod(index));
+        draw(&mut menu, &mods, &fixture);
+        assert!(has_setting(&menu, "thickness"));
+        assert!(!has_setting(&menu, "gap"));
+
+        click(&mut menu, &mut mods, &fixture, setting("shape"));
+        click(&mut menu, &mut mods, &fixture, setting("gap"));
+        click(&mut menu, &mut mods, &fixture, setting("thickness"));
+        click(&mut menu, &mut mods, &fixture, setting("outline"));
+        assert_eq!(
+            mods.config.value(id, "gap"),
+            Some(SettingValue::Number(1.5))
+        );
+        assert_eq!(
+            mods.config.value(id, "thickness"),
+            Some(SettingValue::Number(1.5))
+        );
+        assert!(mods.config.flag(id, "outline"));
+
+        click(&mut menu, &mut mods, &fixture, setting("shape"));
+        assert!(!has_setting(&menu, "gap"));
+        assert!(!has_setting(&menu, "thickness"));
+        assert!(has_setting(&menu, "outline"));
+        assert_eq!(
+            mods.config.value(id, "gap"),
+            Some(SettingValue::Number(1.5))
+        );
+
+        click(&mut menu, &mut mods, &fixture, Hit::ResetMod(index));
+        assert_eq!(mods.config.choice(id, "shape"), 0);
+        assert_eq!(
+            mods.config.value(id, "gap"),
+            Some(SettingValue::Number(1.0))
+        );
+        assert!(!mods.config.flag(id, "outline"));
     }
 
     #[test]

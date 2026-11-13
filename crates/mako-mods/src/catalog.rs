@@ -206,7 +206,7 @@ pub const BUILTIN: &[ModInfo] = &[
     ModInfo {
         id: crate::CUSTOM_CROSSHAIR,
         name: "Custom crosshair",
-        description: "Changes the shape, size and color of your crosshair.",
+        description: "Customize the aiming mark at the center of your screen.",
         category: Category::Visual,
         new: true,
         hud: None,
@@ -237,6 +237,27 @@ pub const BUILTIN: &[ModInfo] = &[
                     default: 0,
                 },
             },
+            SettingDef {
+                key: "thickness",
+                label: "Line thickness",
+                kind: SettingKind::Range {
+                    min: 1.0,
+                    max: 3.0,
+                    step: 0.5,
+                    default: 1.0,
+                },
+            },
+            SettingDef {
+                key: "gap",
+                label: "Center gap",
+                kind: SettingKind::Range {
+                    min: 1.0,
+                    max: 5.0,
+                    step: 0.5,
+                    default: 1.0,
+                },
+            },
+            toggle("outline", "Black outline", false),
         ],
     },
     ModInfo {
