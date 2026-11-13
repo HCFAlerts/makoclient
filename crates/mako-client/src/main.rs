@@ -39,11 +39,11 @@ mod skins;
 mod snapshot;
 mod sound;
 mod text;
-mod theme_image;
 mod titles;
 mod tooltip;
 mod view;
 mod vitals;
+mod wallpaper;
 mod widgets;
 
 use anyhow::{Context, Result, bail};

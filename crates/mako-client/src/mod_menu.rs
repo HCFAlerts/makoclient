@@ -31,6 +31,7 @@ const EDGE: f32 = 0.8;
 const CARD_FOCUS: isize = 3;
 const GAP: f32 = 6.0;
 const HANDLE: f32 = 4.0;
+const WALLPAPER_IN_MENU: f32 = 0.6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -65,6 +66,7 @@ enum Hit {
     TabSettings,
     TabThemes,
     Theme(MenuTheme),
+    Wallpaper(i8),
     EditHud,
     Filter(usize),
     Search,
@@ -105,6 +107,7 @@ impl Hit {
                 | Self::EditorBlur
                 | Self::EditorGuides
                 | Self::Theme(_)
+                | Self::Wallpaper(_)
                 | Self::EditorSnap
                 | Self::ClearCrosshair
                 | Self::ResetCrosshair
@@ -280,7 +283,7 @@ fn snap_axis(origin: f32, extent: f32, screen: f32, radius: f32) -> Option<(f32,
 pub struct ModMenu {
     open: bool,
     themes_only: bool,
-    theme_image: Option<f32>,
+    wallpaper: Option<(f32, f32)>,
     page: Page,
     filter: usize,
     search: String,
@@ -883,7 +886,7 @@ impl ModMenu {
         Self {
             open: false,
             themes_only: false,
-            theme_image: None,
+            wallpaper: None,
             page: Page::Mods,
             filter: 0,
             search: String::new(),
@@ -920,8 +923,8 @@ impl ModMenu {
         self.show(page);
     }
 
-    pub fn set_theme_image(&mut self, aspect: Option<f32>) {
-        self.theme_image = aspect;
+    pub fn set_wallpaper(&mut self, view: Option<(f32, f32)>) {
+        self.wallpaper = view;
     }
 
     pub fn open_themes(&mut self) {
@@ -1418,6 +1421,10 @@ impl ModMenu {
                 mods.config.menu_theme = theme;
                 mods.save();
             }
+            Hit::Wallpaper(step) => {
+                mods.config.wallpaper = mods.config.wallpaper.step(step);
+                mods.save();
+            }
             Hit::EditHud => self.show(Page::HudEditor),
             Hit::Back => self.show(Page::Mods),
             Hit::Filter(i) => {
@@ -1606,15 +1613,18 @@ impl ModMenu {
     fn draw_panel(&mut self, ui: &mut Ui, (w, h): (f32, f32), mods: &Mods, frame: &HudFrame) {
         self.push(Rect::new(0.0, 0.0, w, h), Hit::Backdrop);
         let pw = (w - 40.0).clamp(240.0, 480.0);
-        let max_height = if self.page == Page::Themes {
-            236.0
-        } else {
-            262.0
-        };
+        let max_height = 262.0;
         let ph = (h - 40.0).clamp(170.0, max_height);
         let p = Rect::new(((w - pw) / 2.0).round(), ((h - ph) / 2.0).round(), pw, ph);
-        if let Some(aspect) = self.theme_image {
-            ui.image(0.0, 0.0, w, h, aspect, rgba(TEXT, 0.9));
+        if let Some((aspect, alpha)) = self.wallpaper {
+            ui.image(
+                0.0,
+                0.0,
+                w,
+                h,
+                aspect,
+                rgba(TEXT, alpha * WALLPAPER_IN_MENU),
+            );
         }
         self.palette.panel(ui, p, 8.0);
         self.push(p, Hit::Card(usize::MAX));
@@ -1707,7 +1717,7 @@ impl ModMenu {
         match self.page {
             Page::Mods => self.draw_mods(ui, body, mods),
             Page::Settings => self.draw_settings(ui, body, mods),
-            Page::Themes => self.draw_themes(ui, body, mods.config.menu_theme),
+            Page::Themes => self.draw_themes(ui, body, mods),
             Page::Mod(i) => self.draw_mod(ui, body, i, mods, frame),
             Page::HudEditor => {}
         }
@@ -2205,7 +2215,11 @@ impl ModMenu {
         }
     }
 
-    fn draw_themes(&mut self, ui: &mut Ui, body: Rect, current: MenuTheme) {
+    fn draw_themes(&mut self, ui: &mut Ui, area: Rect, mods: &Mods) {
+        let current = mods.config.menu_theme;
+        let row = Rect::new(area.x, area.y + area.h - 22.0, area.w, 22.0);
+        self.draw_wallpaper_row(ui, row, mods.config.wallpaper);
+        let body = Rect::new(area.x, area.y, area.w, area.h - row.h - GAP);
         let columns = if body.w >= 310.0 { 3 } else { 2 };
         let width = (body.w - GAP * (columns - 1) as f32) / columns as f32;
         let rows = MenuTheme::ALL.len().div_ceil(columns);
@@ -2270,6 +2284,75 @@ impl ModMenu {
             }
             self.push(card, hit);
         }
+    }
+
+    fn draw_wallpaper_row(&mut self, ui: &mut Ui, rect: Rect, wallpaper: mako_mods::Wallpaper) {
+        ui.rect(rect.x, rect.y, rect.w, rect.h, self.palette.card, 6.0);
+        ui.stroke(
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            self.palette.divider,
+            6.0,
+            0.6,
+        );
+        ui.text(
+            rect.x + 10.0,
+            rect.y + (rect.h - ui.line_height(6.0)) / 2.0,
+            "Wallpaper",
+            6.0,
+            Weight::SemiBold,
+            rgb(TEXT),
+        );
+        let control = Rect::new(rect.x + rect.w - 104.0, rect.y + 3.0, 100.0, 16.0);
+        ui.rect(
+            control.x,
+            control.y,
+            control.w,
+            control.h,
+            self.palette.well,
+            5.0,
+        );
+        let left = Rect::new(control.x, control.y, 18.0, control.h);
+        let right = Rect::new(control.x + control.w - 18.0, control.y, 18.0, control.h);
+        for (part, hit, draw) in [
+            (
+                left,
+                Hit::Wallpaper(-1),
+                chevron_left as fn(&mut Ui, (f32, f32), f32, Color),
+            ),
+            (right, Hit::Wallpaper(1), chevron_right),
+        ] {
+            if self.is_focused(hit) {
+                outline(ui, part, self.palette.accent, 5.0);
+            }
+            if self.is_hovered(hit) {
+                ui.rect(
+                    part.x,
+                    part.y,
+                    part.w,
+                    part.h,
+                    self.palette.control_hover,
+                    5.0,
+                );
+            }
+            draw(
+                ui,
+                (part.x + part.w / 2.0, part.y + part.h / 2.0),
+                2.6,
+                rgb(TEXT),
+            );
+            self.push(part, hit);
+        }
+        centered_text(
+            ui,
+            control,
+            wallpaper.label(),
+            5.5,
+            Weight::SemiBold,
+            rgb(TEXT),
+        );
     }
 
     fn draw_mod(&mut self, ui: &mut Ui, body: Rect, index: usize, mods: &Mods, frame: &HudFrame) {
@@ -3272,6 +3355,23 @@ mod tests {
         menu.release(MouseButton::Left, &mut mods);
         let placement = mods.config.placement(id).unwrap();
         assert!(placement.x > 0.5 && placement.y < 0.5);
+    }
+
+    #[test]
+    fn wallpaper_arrows_cycle_and_save() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open_themes();
+        draw(&mut menu, &mods, &fixture);
+        click(&mut menu, &mut mods, &fixture, Hit::Wallpaper(1));
+        assert_eq!(mods.config.wallpaper, mako_mods::Wallpaper::Off);
+        click(&mut menu, &mut mods, &fixture, Hit::Wallpaper(-1));
+        click(&mut menu, &mut mods, &fixture, Hit::Wallpaper(-1));
+        assert_eq!(
+            mods.config.wallpaper.picture(MenuTheme::Graphite),
+            Some("obsidian")
+        );
     }
 
     #[test]

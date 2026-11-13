@@ -31,7 +31,7 @@ Right Shift opens the HUD editor. Its middle shows the brand, a Mods button with
 
 - Open Themes from the title screen or the Mods menu. Choose Graphite, Sakura, Ocean, Matcha, Lavender or Ember. Sakura has translucent pink panels.
 - The selected theme is saved per player and applies to the client title, server list, pause screen, options, Mods menu and HUD editor.
-- A theme can have a background picture that shows behind the mod window and the title screen: `<theme>.png` (for example `sakura.png`) in `<config dir>/themes`, in `themes` next to `mako-client.exe`, or in `crates/mako-client/assets/themes`. A picture with no alpha channel has its white made see-through. The picture fills the screen without stretching. The founder makes the pictures; the client ships none yet.
+- Wallpapers: the 16 landscape pictures from [the wallpaper gallery](images/wallpapers/README.md) ship inside the client. The Wallpaper row at the bottom of the Themes tab picks one: Match theme (default: each theme shows its own landscape, for example Sakura shows the blossoms), None, or any of the 16. The title screen and server list show the wallpaper in full (slightly darkened for the text); in game it shows behind the mod window at 60 % over the blurred world. The HUD editor never shows it. Pictures are decoded on a background thread, halved to at most 2048 pixels wide, fade in over 0.35 s and fill the screen without stretching. The choice is saved as `wallpaper` in the settings file.
 
 ## Order
 
@@ -70,12 +70,13 @@ Screenshots (1280x720, GUI scale 3, `mako-client --screenshot out.png --scene <n
 
 | Scene | Picture |
 | --- | --- |
-| `title` | [title screen with the brand](images/title.png) |
+| `title` | [title screen with the brand and the Graphite wallpaper](images/title.png) |
 | `mods-menu` | [mod menu](images/mods-menu.png) |
 | `mods-mixed` | [mod menu with some mods off and two favourites](images/mods-mixed.png) |
 | `mods-general` | [Settings tab](images/mods-general.png) |
 | `mods-glass` | [HUD mods with Blur behind](images/mods-glass.png) |
-| `mods-sakura` | mod menu in Sakura, with the theme picture when one is installed |
+| `mods-sakura` | mod menu in Sakura with its wallpaper |
+| `themes-sakura` | [Themes tab with the Wallpaper row](images/themes-sakura.png) |
 | `mods-server` | [server rules](images/mods-server.png) |
 | `mods-settings` | [mod settings](images/mods-settings.png) |
 | `mods-hud` | [HUD mods in game](images/mods-hud.png) |

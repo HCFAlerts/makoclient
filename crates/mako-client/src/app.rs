@@ -182,7 +182,7 @@ pub struct App {
     player_name: String,
     game_frames: u32,
     capture_requested: bool,
-    theme_loaded: Option<mako_mods::MenuTheme>,
+    wallpaper: crate::wallpaper::Loader,
     fps: u32,
     last_frame: Instant,
     fps_since: Instant,
@@ -416,7 +416,7 @@ impl App {
             player_name: options.name.clone(),
             game_frames: 0,
             capture_requested: false,
-            theme_loaded: None,
+            wallpaper: crate::wallpaper::Loader::default(),
             fps: 0,
             last_frame: now,
             fps_since: now,
@@ -2053,20 +2053,26 @@ impl App {
                 time: self.day.time(),
                 dimension: self.dimension,
             });
-            let theme = self.mods.config.menu_theme;
-            if self.theme_loaded != Some(theme) {
-                self.theme_loaded = Some(theme);
-                let aspect = crate::theme_image::load(theme).and_then(|(size, rgba)| {
-                    gfx.renderer
-                        .set_theme_image(size, &rgba)
-                        .then(|| size.0 as f32 / size.1 as f32)
-                });
-                if aspect.is_none() {
-                    gfx.renderer.set_theme_image((1, 1), &[0, 0, 0, 0]);
+            let wanted = self
+                .mods
+                .config
+                .wallpaper
+                .picture(self.mods.config.menu_theme);
+            match self.wallpaper.poll(wanted) {
+                Some(crate::wallpaper::Change::Show(picture)) => {
+                    let shown = gfx.renderer.set_theme_image(picture.size, &picture.rgba);
+                    let aspect = picture.size.0 as f32 / picture.size.1 as f32;
+                    self.wallpaper.set_visible(shown.then_some(aspect), now);
                 }
-                self.mod_menu.set_theme_image(aspect);
-                self.menu.set_theme_image(aspect);
+                Some(crate::wallpaper::Change::Clear) => {
+                    gfx.renderer.set_theme_image((1, 1), &[0, 0, 0, 0]);
+                    self.wallpaper.set_visible(None, now);
+                }
+                None => {}
             }
+            let view = self.wallpaper.view(now);
+            self.mod_menu.set_wallpaper(view);
+            self.menu.set_wallpaper(view);
         }
         self.update_audio();
         let info = self.hud_info();

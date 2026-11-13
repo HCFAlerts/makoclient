@@ -275,13 +275,15 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     Some((mods, menu))
 }
 
-fn load_theme_picture(renderer: &mut Renderer, mods: &Mods, menu: &mut ModMenu) {
-    let aspect = crate::theme_image::load(mods.config.menu_theme).and_then(|(size, rgba)| {
-        renderer
-            .set_theme_image(size, &rgba)
-            .then(|| size.0 as f32 / size.1 as f32)
-    });
-    menu.set_theme_image(aspect);
+fn load_wallpaper(
+    renderer: &mut Renderer,
+    theme: mako_mods::MenuTheme,
+    wallpaper: mako_mods::Wallpaper,
+) -> Option<(f32, f32)> {
+    let picture = crate::wallpaper::decode(wallpaper.picture(theme)?)?;
+    renderer
+        .set_theme_image(picture.size, &picture.rgba)
+        .then(|| (picture.size.0 as f32 / picture.size.1 as f32, 1.0))
 }
 
 const OUTLINE_LOOK: (f32, f32) = (-20.0, 35.0);
@@ -669,8 +671,21 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         sample: false,
     };
     if let Some((mods, Some(menu))) = &mut mod_scene {
-        load_theme_picture(&mut renderer, mods, menu);
+        menu.set_wallpaper(load_wallpaper(
+            &mut renderer,
+            mods.config.menu_theme,
+            mods.config.wallpaper,
+        ));
     }
+    let title_wallpaper = if scene.name == Some("title") {
+        load_wallpaper(
+            &mut renderer,
+            mako_mods::MenuTheme::default(),
+            mako_mods::Wallpaper::Theme,
+        )
+    } else {
+        None
+    };
     let ui = renderer.ui_mut();
     if let Some((mods, Some(menu))) = &mut mod_scene {
         ui.begin(width, height, scale);
@@ -728,7 +743,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         menu.draw(ui, &font, &GameOptions::default(), &volumes);
     }
     if scene.name == Some("title") {
-        crate::menu::Menu::new("MakoDev").draw(
+        let mut title = crate::menu::Menu::new("MakoDev");
+        title.set_wallpaper(title_wallpaper);
+        title.draw(
             ui,
             &font,
             std::time::Instant::now(),
