@@ -7,7 +7,7 @@ use crate::fsutil::{now_ms, write_atomic};
 
 pub const EULA_URL: &str = "https://aka.ms/MinecraftEULA";
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Acceptance(());
 
 #[derive(Serialize, Deserialize)]

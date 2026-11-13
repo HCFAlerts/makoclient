@@ -16,6 +16,12 @@ const REPORT_LINES: usize = 6;
 const REPORT_CHARS: usize = 400;
 const POLL: Duration = Duration::from_millis(50);
 const DROP_STOP_TIMEOUT: Duration = Duration::from_secs(3);
+const PULSE_EVERY: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(15)
+};
+const PULSE_LEN: Duration = Duration::from_millis(150);
 #[cfg(unix)]
 const PID_FILE: &str = "server.pid";
 
@@ -110,6 +116,8 @@ pub struct LocalServer {
     _job: Option<sys::Job>,
     port: u16,
     paused: bool,
+    pulsing: bool,
+    pause_clock: Option<Instant>,
     stop_timeout: Duration,
     output: Arc<Output>,
     pid_file: Option<PathBuf>,
@@ -166,6 +174,8 @@ impl LocalServer {
             _job: job,
             port,
             paused: false,
+            pulsing: false,
+            pause_clock: None,
             stop_timeout: timeouts.stop,
             output,
             pid_file,
@@ -264,10 +274,31 @@ impl LocalServer {
         }
         if paused {
             sys::suspend(&self.child)?;
+            self.pause_clock = Some(Instant::now());
         } else {
-            sys::resume(&self.child)?;
+            if !self.pulsing {
+                sys::resume(&self.child)?;
+            }
+            self.pause_clock = None;
+            self.pulsing = false;
         }
         self.paused = paused;
+        Ok(())
+    }
+
+    pub fn service_pause(&mut self) -> Result<()> {
+        let Some(since) = self.pause_clock else {
+            return Ok(());
+        };
+        if self.pulsing && since.elapsed() >= PULSE_LEN {
+            sys::suspend(&self.child)?;
+            self.pulsing = false;
+            self.pause_clock = Some(Instant::now());
+        } else if !self.pulsing && since.elapsed() >= PULSE_EVERY {
+            sys::resume(&self.child)?;
+            self.pulsing = true;
+            self.pause_clock = Some(Instant::now());
+        }
         Ok(())
     }
 
@@ -275,6 +306,8 @@ impl LocalServer {
         if self.paused {
             let _ = sys::resume(&self.child);
             self.paused = false;
+            self.pulsing = false;
+            self.pause_clock = None;
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -296,6 +329,8 @@ impl LocalServer {
         if self.paused {
             let _ = sys::resume(&self.child);
             self.paused = false;
+            self.pulsing = false;
+            self.pause_clock = None;
         }
         let _ = self.send("stop");
         let deadline = Instant::now() + timeout;
@@ -532,6 +567,30 @@ mod tests {
         std::thread::sleep(Duration::from_millis(400));
         assert!(server.lines_seen() > frozen);
         server.set_paused(true).expect("pause again");
+        assert_eq!(server.stop(), StopOutcome::Clean);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_long_pause_lets_the_server_run_briefly_to_keep_the_link_alive() {
+        let dir = temp("pulse");
+        let mut server = start("counter", &dir).expect("server starts");
+        server.set_paused(true).expect("pause");
+        std::thread::sleep(Duration::from_millis(300));
+        let frozen = server.lines_seen();
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(server.lines_seen(), frozen);
+        server.service_pause().expect("pulse on");
+        std::thread::sleep(Duration::from_millis(100));
+        server.service_pause().expect("still on");
+        std::thread::sleep(Duration::from_millis(100));
+        server.service_pause().expect("pulse off");
+        std::thread::sleep(Duration::from_millis(200));
+        let after = server.lines_seen();
+        assert!(after > frozen);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(server.lines_seen(), after);
+        assert!(server.is_paused());
         assert_eq!(server.stop(), StopOutcome::Clean);
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -41,6 +41,7 @@ mod tooltip;
 mod view;
 mod vitals;
 mod widgets;
+mod worlds_ui;
 
 use anyhow::{Context, Result, bail};
 use app::{App, Capture, Options};

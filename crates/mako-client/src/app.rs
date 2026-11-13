@@ -124,6 +124,7 @@ struct Gfx {
     renderer: Renderer,
 }
 
+const LOCAL_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 const MESH_BUDGET: std::time::Duration = std::time::Duration::from_millis(2);
 const DRAW_IN_ABOUT_TO_WAIT: bool = cfg!(windows);
 
@@ -160,6 +161,9 @@ pub struct App {
     menu: Menu,
     in_game: bool,
     connecting: Option<Receiver<Result<NetSession>>>,
+    launch: Option<mako_local::Launch>,
+    local_server: Option<mako_local::LocalServer>,
+    stopping: Option<std::thread::JoinHandle<()>>,
     server: Option<String>,
     lang: Arc<Translations>,
     entity_view: HashMap<i32, Vec3>,
@@ -387,6 +391,9 @@ impl App {
             menu: Menu::new(&options.name),
             in_game: false,
             connecting: None,
+            launch: None,
+            local_server: None,
+            stopping: None,
             server: None,
             lang: Arc::new(Translations::default()),
             entity_view: HashMap::new(),
@@ -428,7 +435,11 @@ impl App {
         }
     }
 
-    pub fn finish(self) -> Result<()> {
+    pub fn finish(mut self) -> Result<()> {
+        self.stop_local();
+        if let Some(stopping) = self.stopping.take() {
+            let _ = stopping.join();
+        }
         if let Some(error) = self.error {
             return Err(error);
         }
@@ -558,6 +569,87 @@ impl App {
         scale_for(width, height, self.game_options.gui_scale)
     }
 
+    fn stop_local(&mut self) {
+        self.launch = None;
+        let Some(server) = self.local_server.take() else {
+            return;
+        };
+        let previous = self.stopping.take();
+        self.hud.local = false;
+        self.stopping = std::thread::Builder::new()
+            .name("mako-local-stop".into())
+            .spawn(move || {
+                if let Some(previous) = previous {
+                    let _ = previous.join();
+                }
+                if server.stop() == mako_local::StopOutcome::Killed {
+                    log::warn!("the local server did not stop in time and was ended");
+                }
+            })
+            .ok();
+    }
+
+    fn start_launch(&mut self, id: String, proof: mako_local::Acceptance) {
+        let Some(local) = self.menu.local().cloned() else {
+            return;
+        };
+        let request = mako_local::LaunchRequest {
+            world_id: id,
+            player_name: self.options.name.clone(),
+            proof,
+        };
+        self.launch = Some(local.launch(request, self.stopping.take()));
+    }
+
+    fn poll_launch(&mut self) {
+        while let Some(event) = self.launch.as_ref().and_then(mako_local::Launch::poll) {
+            match event {
+                mako_local::Event::Progress(progress) => {
+                    self.menu
+                        .set_status(crate::worlds_ui::status_text(progress));
+                }
+                mako_local::Event::Ready(server) => {
+                    self.launch = None;
+                    let port = server.port();
+                    self.local_server = Some(*server);
+                    self.menu.page = Page::Connecting {
+                        target: "Local world".into(),
+                    };
+                    let target = Target {
+                        host: "127.0.0.1".into(),
+                        port,
+                        name: self.options.name.clone(),
+                        session: None,
+                        view_distance: None,
+                        read_timeout: Some(LOCAL_READ_TIMEOUT),
+                    };
+                    self.start_connect(target);
+                    return;
+                }
+                mako_local::Event::Failed(reason) => {
+                    self.launch = None;
+                    self.menu.fail(reason);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn update_local_pause(&mut self) {
+        let paused = self.in_game && self.hud.screen == Screen::Paused;
+        let Some(server) = &mut self.local_server else {
+            return;
+        };
+        if server.is_paused() != paused
+            && let Err(error) = server.set_paused(paused)
+        {
+            log::warn!("cannot change the local server pause: {error}");
+        }
+        if let Err(error) = server.service_pause() {
+            log::warn!("cannot keep the paused local server alive: {error}");
+        }
+    }
+
     fn start_connect(&mut self, mut target: Target) {
         target.view_distance = Some(self.game_options.render_distance);
         let target = target.with_session(self.options.session.clone());
@@ -582,6 +674,7 @@ impl App {
             }
             Ok(Err(error)) => {
                 self.connecting = None;
+                self.stop_local();
                 self.menu.page = Page::Disconnected {
                     reason: format!("{error:#}"),
                 };
@@ -589,6 +682,7 @@ impl App {
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => {
                 self.connecting = None;
+                self.stop_local();
                 self.menu.page = Page::Disconnected {
                     reason: "Connection attempt failed".into(),
                 };
@@ -605,6 +699,7 @@ impl App {
     fn enter_game(&mut self) {
         self.in_game = true;
         self.hud = self.new_hud();
+        self.hud.local = self.local_server.is_some();
         self.hud.set_lang(self.lang.clone());
         self.hud.server_ui.set_local_name(&self.player_name);
         self.perspective = Perspective::First;
@@ -667,6 +762,8 @@ impl App {
     }
 
     fn leave_game(&mut self, page: Page) {
+        let was_local = self.local_server.is_some();
+        self.stop_local();
         let was_online = self.net.is_some();
         self.reset_world();
         self.in_game = false;
@@ -674,6 +771,7 @@ impl App {
         self.hud.screen = Screen::Playing;
         self.set_grab(false);
         match page {
+            Page::Servers { .. } if was_local => self.menu.page = Page::Title,
             Page::Servers { .. } if was_online => self.menu.open_servers(&self.lang),
             Page::Servers { .. } => self.menu.page = Page::Title,
             other => self.menu.page = other,
@@ -685,7 +783,17 @@ impl App {
             MenuEvent::Connect(target) => self.start_connect(target),
             MenuEvent::Demo => self.enter_demo(),
             MenuEvent::Quit => event_loop.exit(),
-            MenuEvent::CancelConnect => self.connecting = None,
+            MenuEvent::CancelConnect => {
+                self.connecting = None;
+                self.stop_local();
+            }
+            MenuEvent::Launch(id, proof) => self.start_launch(id, proof),
+            MenuEvent::CancelLaunch => self.launch = None,
+            MenuEvent::OpenUrl(url) => {
+                if let Err(error) = links::open(&url) {
+                    log::warn!("cannot open {url}: {error}");
+                }
+            }
             MenuEvent::Options => self.options_menu.open(false, None),
         }
     }
@@ -1905,7 +2013,10 @@ impl App {
         } else {
             self.menu.poll();
             self.poll_connect();
+            self.poll_launch();
         }
+
+        self.update_local_pause();
 
         if self.in_game && self.physics_active() {
             if let Err(error) = self.run_physics(dt) {

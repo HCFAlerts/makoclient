@@ -3108,6 +3108,7 @@ dependencies = [
  "mako-audio",
  "mako-auth",
  "mako-inventory",
+ "mako-local",
  "mako-mods",
  "mako-physics",
  "mako-protocol",
