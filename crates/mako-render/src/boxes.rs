@@ -3,6 +3,7 @@ use glam::{Mat4, Vec3};
 use wgpu::util::DeviceExt;
 
 use crate::daylight::FogUniform;
+use crate::frame_arena::{ArenaSlice, FrameArena};
 use crate::frame_uniforms::{FrameUniforms, Slot};
 use crate::ui::Color;
 
@@ -134,10 +135,8 @@ pub struct BoxRenderer {
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
     fog: wgpu::Buffer,
-    vertex_buffer: wgpu::Buffer,
-    index_buffer: wgpu::Buffer,
-    vertex_capacity: usize,
-    index_capacity: usize,
+    vertices: Option<ArenaSlice>,
+    indices: Option<ArenaSlice>,
     index_count: u32,
 }
 
@@ -225,26 +224,12 @@ impl BoxRenderer {
             multiview_mask: None,
             cache: None,
         });
-        let vertex_capacity = 4096;
-        let index_capacity = 6144;
         Self {
             pipeline,
             bind_group,
             fog,
-            vertex_buffer: buffer(
-                device,
-                "box vertices",
-                vertex_capacity * std::mem::size_of::<BoxVertex>(),
-                wgpu::BufferUsages::VERTEX,
-            ),
-            index_buffer: buffer(
-                device,
-                "box indices",
-                index_capacity * 4,
-                wgpu::BufferUsages::INDEX,
-            ),
-            vertex_capacity,
-            index_capacity,
+            vertices: None,
+            indices: None,
             index_count: 0,
         }
     }
@@ -255,69 +240,43 @@ impl BoxRenderer {
 
     pub fn prepare(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
         uniforms: &mut FrameUniforms,
+        arena: &mut FrameArena,
         view_proj: &Mat4,
         boxes: &Boxes,
     ) {
-        if boxes.vertices.len() > self.vertex_capacity {
-            self.vertex_capacity = boxes.vertices.len().next_power_of_two();
-            self.vertex_buffer = buffer(
-                device,
-                "box vertices",
-                self.vertex_capacity * std::mem::size_of::<BoxVertex>(),
-                wgpu::BufferUsages::VERTEX,
-            );
+        self.vertices = None;
+        self.indices = None;
+        self.index_count = 0;
+        if boxes.is_empty() {
+            return;
         }
-        if boxes.indices.len() > self.index_capacity {
-            self.index_capacity = boxes.indices.len().next_power_of_two();
-            self.index_buffer = buffer(
-                device,
-                "box indices",
-                self.index_capacity * 4,
-                wgpu::BufferUsages::INDEX,
-            );
+        uniforms.set(
+            Slot::Boxes,
+            bytemuck::cast_slice(&view_proj.to_cols_array()),
+        );
+        let vertices = arena.upload(bytemuck::cast_slice(&boxes.vertices));
+        let indices = arena.upload(bytemuck::cast_slice(&boxes.indices));
+        if vertices.is_some() && indices.is_some() {
+            self.index_count = boxes.indices.len() as u32;
         }
-        if !boxes.is_empty() {
-            uniforms.set(
-                Slot::Boxes,
-                bytemuck::cast_slice(&view_proj.to_cols_array()),
-            );
-            queue.write_buffer(
-                &self.vertex_buffer,
-                0,
-                bytemuck::cast_slice(&boxes.vertices),
-            );
-            queue.write_buffer(&self.index_buffer, 0, bytemuck::cast_slice(&boxes.indices));
-        }
-        self.index_count = boxes.indices.len() as u32;
+        self.vertices = vertices;
+        self.indices = indices;
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
         if self.index_count == 0 {
             return;
         }
+        let (Some(vertices), Some(indices)) = (&self.vertices, &self.indices) else {
+            return;
+        };
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
-        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-        pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        pass.set_vertex_buffer(0, vertices.slice());
+        pass.set_index_buffer(indices.slice(), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(0..self.index_count, 0, 0..1);
     }
-}
-
-fn buffer(
-    device: &wgpu::Device,
-    label: &str,
-    size: usize,
-    usage: wgpu::BufferUsages,
-) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some(label),
-        size: size as u64,
-        usage: usage | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    })
 }
 
 #[cfg(test)]

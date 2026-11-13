@@ -8,6 +8,7 @@ use mako_world::SkinModel;
 use wgpu::util::DeviceExt;
 
 use crate::daylight::FogUniform;
+use crate::frame_arena::{ArenaSlice, FrameArena};
 use crate::frame_uniforms::{FrameUniforms, Slot};
 use crate::player_model::{
     ARMOUR_OVERLAY_GROW, ARMOUR_SLOTS, CAPE_BOX, CapeSwing, InventoryLook, PIXEL, PartKind,
@@ -503,17 +504,12 @@ struct Range {
 }
 
 struct Stream {
-    label: &'static str,
     bind_group: wgpu::BindGroup,
     slot: Slot,
     fog: wgpu::Buffer,
-    vertex_buffer: wgpu::Buffer,
-    index_buffer: wgpu::Buffer,
-    vertex_capacity: usize,
-    index_capacity: usize,
+    vertices: Option<ArenaSlice>,
+    indices: Option<ArenaSlice>,
     ranges: [Range; LAYERS],
-    vertex_scratch: Vec<u8>,
-    index_scratch: Vec<u8>,
 }
 
 impl Stream {
@@ -553,25 +549,13 @@ impl Stream {
                 },
             ],
         });
-        let vertex_capacity = 4096;
-        let index_capacity = 6144;
         Self {
-            label,
             bind_group,
             slot,
             fog,
-            vertex_buffer: buffer(
-                device,
-                label,
-                vertex_capacity * VERTEX_SIZE,
-                wgpu::BufferUsages::VERTEX,
-            ),
-            index_buffer: buffer(device, label, index_capacity * 4, wgpu::BufferUsages::INDEX),
-            vertex_capacity,
-            index_capacity,
+            vertices: None,
+            indices: None,
             ranges: [Range::default(); LAYERS],
-            vertex_scratch: Vec::new(),
-            index_scratch: Vec::new(),
         }
     }
 
@@ -581,39 +565,25 @@ impl Stream {
 
     fn prepare(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
         uniforms: &mut FrameUniforms,
+        arena: &mut FrameArena,
         view_proj: &Mat4,
         mesh: &EntityMesh,
     ) {
+        self.ranges = [Range::default(); LAYERS];
+        self.vertices = None;
+        self.indices = None;
         if mesh.is_empty() {
-            self.ranges = [Range::default(); LAYERS];
             return;
         }
         uniforms.set(self.slot, bytemuck::cast_slice(&view_proj.to_cols_array()));
-        let vertices: usize = mesh.batches.iter().map(|b| b.vertices.len()).sum();
-        let indices: usize = mesh.batches.iter().map(|b| b.indices.len()).sum();
-        if vertices > self.vertex_capacity {
-            self.vertex_capacity = vertices.next_power_of_two();
-            self.vertex_buffer = buffer(
-                device,
-                self.label,
-                self.vertex_capacity * VERTEX_SIZE,
-                wgpu::BufferUsages::VERTEX,
-            );
-        }
-        if indices > self.index_capacity {
-            self.index_capacity = indices.next_power_of_two();
-            self.index_buffer = buffer(
-                device,
-                self.label,
-                self.index_capacity * 4,
-                wgpu::BufferUsages::INDEX,
-            );
-        }
-        self.vertex_scratch.clear();
-        self.index_scratch.clear();
+        let vertex_count: usize = mesh.batches.iter().map(|b| b.vertices.len()).sum();
+        let index_count: usize = mesh.batches.iter().map(|b| b.indices.len()).sum();
+        let vertices = arena.reserve((vertex_count * VERTEX_SIZE) as u64);
+        let indices = arena.reserve((index_count * 4) as u64);
+        let (Some(vertices), Some(indices)) = (vertices, indices) else {
+            return;
+        };
         let (mut vertex_at, mut index_at) = (0usize, 0usize);
         for (range, batch) in self.ranges.iter_mut().zip(&mesh.batches) {
             *range = Range {
@@ -624,26 +594,33 @@ impl Stream {
             if batch.indices.is_empty() {
                 continue;
             }
-            self.vertex_scratch
-                .extend_from_slice(bytemuck::cast_slice(&batch.vertices));
-            self.index_scratch
-                .extend_from_slice(bytemuck::cast_slice(&batch.indices));
+            arena.write(
+                &vertices,
+                (vertex_at * VERTEX_SIZE) as u64,
+                bytemuck::cast_slice(&batch.vertices),
+            );
+            arena.write(
+                &indices,
+                (index_at * 4) as u64,
+                bytemuck::cast_slice(&batch.indices),
+            );
             vertex_at += batch.vertices.len();
             index_at += batch.indices.len();
         }
-        if !self.index_scratch.is_empty() {
-            queue.write_buffer(&self.vertex_buffer, 0, &self.vertex_scratch);
-            queue.write_buffer(&self.index_buffer, 0, &self.index_scratch);
-        }
+        self.vertices = Some(vertices);
+        self.indices = Some(indices);
     }
 
     fn draw(&self, pipelines: &[wgpu::RenderPipeline; LAYERS], pass: &mut wgpu::RenderPass<'_>) {
         if self.is_empty() {
             return;
         }
+        let (Some(vertices), Some(indices)) = (&self.vertices, &self.indices) else {
+            return;
+        };
         pass.set_bind_group(0, &self.bind_group, &[]);
-        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-        pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        pass.set_vertex_buffer(0, vertices.slice());
+        pass.set_index_buffer(indices.slice(), wgpu::IndexFormat::Uint32);
         for (pipeline, range) in pipelines.iter().zip(&self.ranges) {
             if range.count == 0 {
                 continue;
@@ -665,20 +642,6 @@ pub struct EntityRenderer {
     world: Stream,
     gui: Stream,
     hand: Stream,
-}
-
-fn buffer(
-    device: &wgpu::Device,
-    label: &str,
-    size: usize,
-    usage: wgpu::BufferUsages,
-) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some(label),
-        size: size as u64,
-        usage: usage | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    })
 }
 
 const VERTEX_SIZE: usize = std::mem::size_of::<EntityVertex>();
@@ -990,35 +953,32 @@ impl EntityRenderer {
 
     pub fn prepare(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
         uniforms: &mut FrameUniforms,
+        arena: &mut FrameArena,
         view_proj: &Mat4,
         mesh: &EntityMesh,
     ) {
-        self.world.prepare(device, queue, uniforms, view_proj, mesh);
+        self.world.prepare(uniforms, arena, view_proj, mesh);
     }
 
     pub fn prepare_gui(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
         uniforms: &mut FrameUniforms,
+        arena: &mut FrameArena,
         projection: &Mat4,
         mesh: &EntityMesh,
     ) {
-        self.gui.prepare(device, queue, uniforms, projection, mesh);
+        self.gui.prepare(uniforms, arena, projection, mesh);
     }
 
     pub fn prepare_hand(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
         uniforms: &mut FrameUniforms,
+        arena: &mut FrameArena,
         projection: &Mat4,
         mesh: &EntityMesh,
     ) {
-        self.hand.prepare(device, queue, uniforms, projection, mesh);
+        self.hand.prepare(uniforms, arena, projection, mesh);
     }
 
     pub fn has_hand(&self) -> bool {

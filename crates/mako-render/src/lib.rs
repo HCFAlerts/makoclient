@@ -7,6 +7,7 @@ pub mod crack;
 pub mod daylight;
 pub mod entities;
 pub mod first_person;
+pub mod frame_arena;
 pub mod frame_uniforms;
 pub mod frustum;
 pub mod gpu;

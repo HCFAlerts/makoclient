@@ -10,6 +10,7 @@ use crate::crack::{Crack, CrackRenderer};
 use crate::daylight::{Environment, FogUniform, SkyState, celestial_angle, sun_brightness};
 use crate::entities::{EntityMesh, EntityRenderer};
 use crate::first_person::hand_projection;
+use crate::frame_arena::FrameArena;
 use crate::frame_uniforms::FrameUniforms;
 use crate::outline::OutlineRenderer;
 use crate::pacing::{InFlight, MAX_FRAMES_IN_FLIGHT, PresentPacer};
@@ -83,6 +84,7 @@ pub struct Renderer {
     vsync: bool,
     last_fog: Option<FogUniform>,
     frame_uniforms: FrameUniforms,
+    frame_arena: FrameArena,
     last_timings: RenderTimings,
 }
 
@@ -289,6 +291,7 @@ impl Renderer {
             multi_draw,
         } = gpu;
         let frame_uniforms = FrameUniforms::new(&device);
+        let frame_arena = FrameArena::new(&device);
         let world = WorldRenderer::new(
             &device,
             &queue,
@@ -352,6 +355,7 @@ impl Renderer {
             last_timings: RenderTimings::default(),
             last_fog: None,
             frame_uniforms,
+            frame_arena,
             refresh_millihertz: None,
             vsync: true,
         }
@@ -609,26 +613,28 @@ impl Renderer {
             &environment,
             self.sky_state.time,
         );
-        self.world
-            .prepare(&mut self.frame_uniforms, &view_proj, camera.position);
-        self.box_renderer.prepare(
-            &self.device,
-            &self.queue,
+        self.world.prepare(
             &mut self.frame_uniforms,
+            &mut self.frame_arena,
+            &view_proj,
+            camera.position,
+        );
+        self.box_renderer.prepare(
+            &mut self.frame_uniforms,
+            &mut self.frame_arena,
             &view_proj,
             &self.boxes,
         );
         self.entity_renderer.prepare(
-            &self.device,
-            &self.queue,
             &mut self.frame_uniforms,
+            &mut self.frame_arena,
             &view_proj,
             &self.entities,
         );
         if let Some(cracks) = &mut self.cracks {
             cracks.prepare(
-                &self.queue,
                 &mut self.frame_uniforms,
+                &mut self.frame_arena,
                 &view_proj,
                 &self.crack_list,
             );
@@ -649,23 +655,22 @@ impl Renderer {
             GUI_DEPTH_RANGE,
         );
         self.entity_renderer.prepare_gui(
-            &self.device,
-            &self.queue,
             &mut self.frame_uniforms,
+            &mut self.frame_arena,
             &gui_projection,
             &self.gui_entities,
         );
         self.entity_renderer.prepare_hand(
-            &self.device,
-            &self.queue,
             &mut self.frame_uniforms,
+            &mut self.frame_arena,
             &hand_projection(aspect),
             &self.hand_entities,
         );
         let merge_overlay = blur.is_none() && !self.entity_renderer.has_gui();
-        self.frame_uniforms.flush(&self.queue);
         self.ui_renderer
-            .prepare(&self.device, &self.queue, &mut self.ui);
+            .prepare(&self.queue, &mut self.frame_arena, &mut self.ui);
+        self.frame_uniforms.flush(&self.queue);
+        self.frame_arena.flush(&self.device, &self.queue);
 
         self.last_timings.prepare = t_prepare.elapsed();
         let mut encoder = self.device.create_command_encoder(&Default::default());

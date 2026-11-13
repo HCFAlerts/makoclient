@@ -9,6 +9,7 @@ use wgpu::util::DeviceExt;
 
 use crate::arena::FreeList;
 use crate::daylight::FogUniform;
+use crate::frame_arena::{ArenaSlice, FrameArena};
 use crate::frame_uniforms::{FrameUniforms, Slot};
 use crate::frustum::Frustum;
 use crate::mesher::{FACE_SLOTS, SectionMesh};
@@ -128,8 +129,7 @@ pub struct WorldRenderer {
     ambient_light: f32,
     page_vertices: u32,
     multi_draw: bool,
-    indirect_buffer: Option<wgpu::Buffer>,
-    indirect_capacity: u64,
+    indirect_slice: Option<ArenaSlice>,
     indirect: Vec<DrawIndexedIndirect>,
     draw_groups: [Vec<DrawGroup>; 3],
     stats: WorldStats,
@@ -445,8 +445,7 @@ impl WorldRenderer {
             ambient_light: 0.0,
             page_vertices,
             multi_draw,
-            indirect_buffer: None,
-            indirect_capacity: 0,
+            indirect_slice: None,
             indirect: Vec::new(),
             draw_groups: [Vec::new(), Vec::new(), Vec::new()],
             stats: WorldStats::default(),
@@ -599,7 +598,13 @@ impl WorldRenderer {
         Some((self.pages.len() - 1, offset))
     }
 
-    pub fn prepare(&mut self, uniforms: &mut FrameUniforms, view_proj: &Mat4, eye: Vec3) {
+    pub fn prepare(
+        &mut self,
+        uniforms: &mut FrameUniforms,
+        arena: &mut FrameArena,
+        view_proj: &Mat4,
+        eye: Vec3,
+    ) {
         profiling::scope!("world prepare");
         let uniform = FrameUniform {
             view_proj: view_proj.to_cols_array_2d(),
@@ -655,7 +660,7 @@ impl WorldRenderer {
             }
         }
         if self.multi_draw {
-            draw_calls = self.build_indirect();
+            draw_calls = self.build_indirect(arena);
         }
         self.stats = WorldStats {
             sections,
@@ -704,7 +709,7 @@ impl WorldRenderer {
         });
     }
 
-    fn build_indirect(&mut self) -> u32 {
+    fn build_indirect(&mut self, arena: &mut FrameArena) -> u32 {
         self.indirect.clear();
         for groups in &mut self.draw_groups {
             groups.clear();
@@ -722,21 +727,13 @@ impl WorldRenderer {
                 }
             }
         }
-        let bytes = bytemuck::cast_slice(&self.indirect);
-        let size = bytes.len() as u64;
-        if size > 0 {
-            if self.indirect_capacity < size {
-                let capacity = size.next_power_of_two().max(INDIRECT_STRIDE * 64);
-                self.indirect_buffer = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("chunk draws"),
-                    size: capacity,
-                    usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                }));
-                self.indirect_capacity = capacity;
-            }
-            if let Some(buffer) = &self.indirect_buffer {
-                self.queue.write_buffer(buffer, 0, bytes);
+        self.indirect_slice = None;
+        if !self.indirect.is_empty() {
+            self.indirect_slice = arena.upload(bytemuck::cast_slice(&self.indirect));
+            if self.indirect_slice.is_none() {
+                for groups in &mut self.draw_groups {
+                    groups.clear();
+                }
             }
         }
         self.draw_groups.iter().map(|g| g.len() as u32).sum()
@@ -759,7 +756,7 @@ impl WorldRenderer {
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         if self.multi_draw {
-            let Some(indirect) = &self.indirect_buffer else {
+            let Some(indirect) = &self.indirect_slice else {
                 return;
             };
             for kind in kinds {
@@ -769,7 +766,11 @@ impl WorldRenderer {
                         continue;
                     }
                     pass.set_vertex_buffer(0, self.pages[group.page as usize].buffer.slice(..));
-                    pass.multi_draw_indexed_indirect(indirect, group.offset, group.count);
+                    pass.multi_draw_indexed_indirect(
+                        indirect.buffer(),
+                        indirect.offset() + group.offset,
+                        group.count,
+                    );
                 }
             }
             return;
@@ -967,14 +968,15 @@ mod tests {
             r.update_section(pos(x), quad());
         }
         let mut uniforms = FrameUniforms::new(&r.device);
+        let mut arena = FrameArena::new(&r.device);
         r.set_occlusion_culling(false);
         let view = Mat4::perspective_rh(1.2, 1.0, 0.05, 1000.0)
             * Mat4::look_to_rh(Vec3::new(-8.0, 8.0, 8.0), Vec3::X, Vec3::Y);
-        r.prepare(&mut uniforms, &view, Vec3::new(-8.0, 8.0, 8.0));
+        r.prepare(&mut uniforms, &mut arena, &view, Vec3::new(-8.0, 8.0, 8.0));
         assert_eq!(r.stats().visible_sections, 6);
         r.set_render_distance(Some(2));
         assert_eq!(r.render_distance(), Some(2));
-        r.prepare(&mut uniforms, &view, Vec3::new(-8.0, 8.0, 8.0));
+        r.prepare(&mut uniforms, &mut arena, &view, Vec3::new(-8.0, 8.0, 8.0));
         assert_eq!(r.stats().visible_sections, 2);
     }
 }
