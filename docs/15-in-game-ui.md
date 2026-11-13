@@ -21,7 +21,8 @@ Right Shift opens the HUD editor. Choose Mods on the editor bar to open the mod 
 ## HUD editor
 
 - "Edit HUD layout" shows every HUD element: Mako mods and vanilla parts (scoreboard, boss bar, potion effects, armor, chat).
-- Drag freely, scale, hide and reset. Snapping and guides are decided later, after the founder tries it.
+- Drag to move, scroll to resize and right click to reset a widget.
+- Blur, Grid and Snap can each be switched off on the editor bar. Blur softens and dims the world behind the mod screens. Grid shows a checkerboard with center lines. Snap catches the screen center and edges when dragging nearby and marks the alignment with a bright guide.
 
 ## Themes
 
@@ -44,7 +45,7 @@ Built: the Right Shift mod menu, built-in mods, the HUD editor and the server co
 - **Mod menu.** The panel is opaque with white text and gray controls. The grid shows the mod name, its state and a settings button. Keyboard arrows or Tab move focus, Enter activates a control and Shift+Enter opens the focused mod's settings. The wheel scrolls the grid.
 - **Mod settings.** The gear opens a page with the state button, the description, a row per setting (On/Off buttons, arrows for choices), "Reset settings", "Edit position" and a preview for HUD mods.
 - **Settings tab.** HUD layout, Minecraft options, reset of the HUD layout, the server rules in plain words and the menu key.
-- **HUD editor.** Every enabled HUD mod has an outline, with sample content for empty widgets. Drag to move, scroll to resize and right click to reset. Done, Escape or Right Shift return to the game. Positions are stored as fractions of the free screen space, so an element at an edge stays at that edge in every window size.
+- **HUD editor.** Every enabled HUD mod has an outline, with sample content for empty widgets. Done, Escape or Right Shift return to the game. Positions are stored as fractions of the free screen space. A widget snapped to the center or an edge keeps that alignment when the window or widget changes size.
 - **Settings file.** `<config dir>/mods/<uuid>.json` (or `offline-<name>.json` without a session). JSON with a version, then per mod `enabled`, `settings` and `hud` (`x`, `y`, `scale`). Loading never fails: a broken file, wrong types, unknown ids, out-of-range numbers and files over 256 KiB fall back to defaults. Saving writes a temporary file and renames it. All mods are off by default.
 - **HUD mods.** Drawn with the vanilla font at GUI scale, hidden with F1 and while F3 is open. Keystrokes (W A S D, mouse buttons with optional CPS, space bar), CPS (left and right), FPS, Armor status (armor and held item with durability), Potion status (vanilla icons from the player's jar, name, level, time left from the server's duration), Coordinates (X, Y, Z and facing), Toggle sprint status text.
 - **Toggle sprint.** Pressing the sprint key flips a latch; while it is on, the physics gets "sprint key down", exactly as if the key were held, and nothing while a screen is open (vanilla releases keys then). Checked against the real client: [16-server-mod-control.md](16-server-mod-control.md#tests).

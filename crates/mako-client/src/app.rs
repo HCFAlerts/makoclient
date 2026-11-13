@@ -2130,6 +2130,8 @@ impl App {
             scale_for(width, height, self.game_options.gui_scale),
         );
         self.mod_menu.draw(ui, view, &self.mods, &frame);
+        gfx.renderer
+            .set_background_blur(self.mod_menu.blur_background(&self.mods));
         let mut gui_models = std::mem::take(gfx.renderer.gui_entities_mut());
         self.push_inventory_player(&mut gui_models, preview);
         let Some(gfx) = &mut self.gfx else { return };

@@ -85,6 +85,24 @@ impl State {
 pub struct ModConfig {
     states: Vec<State>,
     crosshair_pixels: Option<CrosshairPixels>,
+    pub hud_editor: HudEditorSettings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HudEditorSettings {
+    pub blur: bool,
+    pub grid: bool,
+    pub snap: bool,
+}
+
+impl Default for HudEditorSettings {
+    fn default() -> Self {
+        Self {
+            blur: true,
+            grid: true,
+            snap: true,
+        }
+    }
 }
 
 impl Default for ModConfig {
@@ -92,6 +110,7 @@ impl Default for ModConfig {
         Self {
             states: BUILTIN.iter().map(State::new).collect(),
             crosshair_pixels: None,
+            hud_editor: HudEditorSettings::default(),
         }
     }
 }
@@ -164,6 +183,14 @@ impl ModConfig {
         let root: Value = serde_json::from_str(text)?;
         let root = root.as_object().ok_or(ConfigError::NotObject)?;
         let mut config = Self::default();
+        if let Some(editor) = root.get("hud_editor").and_then(Value::as_object) {
+            let enabled = |key| editor.get(key).and_then(Value::as_bool).unwrap_or(true);
+            config.hud_editor = HudEditorSettings {
+                blur: enabled("blur"),
+                grid: enabled("grid"),
+                snap: enabled("snap"),
+            };
+        }
         let Some(mods) = root.get("mods").and_then(Value::as_object) else {
             return Ok(config);
         };
@@ -234,6 +261,14 @@ impl ModConfig {
         }
         let mut root = Map::new();
         root.insert("version".into(), Value::from(VERSION));
+        root.insert(
+            "hud_editor".into(),
+            serde_json::json!({
+                "blur": self.hud_editor.blur,
+                "grid": self.hud_editor.grid,
+                "snap": self.hud_editor.snap,
+            }),
+        );
         root.insert("mods".into(), Value::Object(mods));
         serde_json::to_string_pretty(&Value::Object(root)).unwrap_or_default()
     }
@@ -390,6 +425,8 @@ mod tests {
     #[test]
     fn round_trips_through_json() {
         let mut config = ModConfig::default();
+        config.hud_editor.blur = false;
+        config.hud_editor.snap = false;
         config.set_enabled(crate::FPS, true);
         config.set_enabled(crate::FREELOOK, true);
         assert!(config.set_value(crate::FREELOOK, "mode", SettingValue::Choice(1)));

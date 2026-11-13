@@ -662,6 +662,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             held.as_ref(),
         );
     }
+    if let Some((mods, Some(menu))) = &mod_scene {
+        renderer.set_background_blur(menu.blur_background(mods));
+    }
     let image = renderer.capture(&camera)?;
     let png = mako_assets::encode_png(&image)?;
     std::fs::write(path, png).with_context(|| format!("cannot write {}", path.display()))?;

@@ -4,7 +4,7 @@ use mako_mods::{
     BUILTIN, CROSSHAIR_GRID, CUSTOM_CROSSHAIR, Category, CrosshairPixels, ModInfo, Placement,
     SettingKind, SettingValue,
 };
-use mako_render::{Color, Ui, Weight, rgb};
+use mako_render::{Color, Ui, Weight, rgb, rgba};
 use winit::event::MouseButton;
 use winit::keyboard::KeyCode;
 
@@ -70,6 +70,9 @@ enum Hit {
     ResetLayout,
     EditorMods,
     EditorDone,
+    EditorBlur,
+    EditorGrid,
+    EditorSnap,
     ClearCrosshair,
     ResetCrosshair,
 }
@@ -88,6 +91,9 @@ impl Hit {
                 | Self::ResetLayout
                 | Self::EditorMods
                 | Self::EditorDone
+                | Self::EditorBlur
+                | Self::EditorGrid
+                | Self::EditorSnap
                 | Self::ClearCrosshair
                 | Self::ResetCrosshair
         )
@@ -139,11 +145,26 @@ pub struct Outcome {
 struct Drag {
     id: &'static str,
     grab: (f32, f32),
+    guides: (Option<f32>, Option<f32>),
 }
 
 struct Stroke {
     button: MouseButton,
     previous: Option<(usize, usize)>,
+}
+
+fn snap_axis(origin: f32, extent: f32, screen: f32, radius: f32) -> Option<(f32, f32)> {
+    let margin = hud_mods::MARGIN;
+    if extent + 2.0 * margin >= screen {
+        return None;
+    }
+    let room = screen - extent - 2.0 * margin;
+    [(0.5, screen * 0.5), (0.0, margin), (1.0, screen - margin)]
+        .into_iter()
+        .map(|(anchor, guide)| (anchor, guide, (origin - (margin + anchor * room)).abs()))
+        .filter(|&(_, _, distance)| distance <= radius)
+        .min_by(|a, b| a.2.total_cmp(&b.2))
+        .map(|(anchor, guide, _)| (anchor, guide))
 }
 
 pub struct ModMenu {
@@ -386,6 +407,10 @@ impl ModMenu {
         self.open && self.page == Page::HudEditor
     }
 
+    pub fn blur_background(&self, mods: &Mods) -> bool {
+        self.open && mods.config.hud_editor.blur
+    }
+
     pub fn open(&mut self, page: Page) {
         self.open = true;
         self.search.clear();
@@ -443,7 +468,20 @@ impl ModMenu {
         };
         let (gx, gy) = self.gui_point(view);
         let top_left = (gx - drag.grab.0, gy - drag.grab.1);
-        let placement = hud_mods::placement_at(top_left, rect, screen, scale);
+        let mut placement = hud_mods::placement_at(top_left, rect, screen, scale);
+        let mut guides = (None, None);
+        if mods.config.hud_editor.snap {
+            let radius = 8.0 / view.gui();
+            if let Some((anchor, line)) = snap_axis(top_left.0, rect.w, screen.0, radius) {
+                placement.x = anchor;
+                guides.0 = Some(line);
+            }
+            if let Some((anchor, line)) = snap_axis(top_left.1, rect.h, screen.1, radius) {
+                placement.y = anchor;
+                guides.1 = Some(line);
+            }
+        }
+        self.drag = Some(Drag { guides, ..drag });
         mods.config.set_placement(drag.id, Some(placement));
     }
 
@@ -540,6 +578,7 @@ impl ModMenu {
                     self.drag = Some(Drag {
                         id,
                         grab: (gx - rect.x, gy - rect.y),
+                        guides: (None, None),
                     });
                 }
                 MouseButton::Right => {
@@ -599,7 +638,7 @@ impl ModMenu {
                 };
             }
             Page::HudEditor => {
-                let Some((id, rect, scale)) = self.element_at(view, mods, frame) else {
+                let Some((id, _, scale)) = self.element_at(view, mods, frame) else {
                     return;
                 };
                 let base = view.gui();
@@ -611,11 +650,15 @@ impl ModMenu {
                 if (next - scale).abs() < f32::EPSILON {
                     return;
                 }
-                let resized =
-                    Rect::new(rect.x, rect.y, rect.w / scale * next, rect.h / scale * next);
-                let placement =
-                    hud_mods::placement_at((rect.x, rect.y), resized, view.gui_size(), next);
-                mods.config.set_placement(id, Some(placement));
+                if let Some(placement) = mods.config.placement(id) {
+                    mods.config.set_placement(
+                        id,
+                        Some(Placement {
+                            scale: next,
+                            ..placement
+                        }),
+                    );
+                }
                 mods.save();
             }
             Page::Settings | Page::Mod(_) => {}
@@ -742,6 +785,16 @@ impl ModMenu {
                 outcome.closed = true;
             }
             Hit::TabMods | Hit::EditorMods => self.show(Page::Mods),
+            Hit::EditorBlur | Hit::EditorGrid | Hit::EditorSnap => {
+                let settings = &mut mods.config.hud_editor;
+                let option = match hit {
+                    Hit::EditorBlur => &mut settings.blur,
+                    Hit::EditorGrid => &mut settings.grid,
+                    _ => &mut settings.snap,
+                };
+                *option = !*option;
+                mods.save();
+            }
             Hit::TabSettings => self.show(Page::Settings),
             Hit::EditHud => self.show(Page::HudEditor),
             Hit::Back => self.show(Page::Mods),
@@ -864,7 +917,7 @@ impl ModMenu {
         ui.set_scale(menu);
         let size = ui.size();
         match self.page {
-            Page::HudEditor => self.draw_editor_bar(ui, size),
+            Page::HudEditor => self.draw_editor_bar(ui, size, mods),
             Page::Mods | Page::Settings | Page::Mod(_) => self.draw_panel(ui, size, mods, frame),
         }
         self.restore_focus(previous_focus);
@@ -1467,6 +1520,52 @@ impl ModMenu {
 
     fn draw_editor(&mut self, ui: &mut Ui, view: Viewport, mods: &Mods, frame: &HudFrame) {
         let (w, h) = ui.size();
+        let thin = 1.0 / view.gui();
+        if mods.config.hud_editor.grid {
+            let cell = (w.min(h) / 10.0).max(w.max(h) / 18.0).max(1.0);
+            let x_count = (w / (2.0 * cell)).ceil() as i32;
+            let y_count = (h / (2.0 * cell)).ceil() as i32;
+            for y in -y_count..y_count {
+                for x in -x_count..x_count {
+                    if (x + y) % 2 == 0 {
+                        ui.rect(
+                            w * 0.5 + x as f32 * cell,
+                            h * 0.5 + y as f32 * cell,
+                            cell,
+                            cell,
+                            rgba(0xffffff, 0.07),
+                            0.0,
+                        );
+                    }
+                }
+            }
+            ui.rect(
+                w * 0.5 - thin * 0.5,
+                0.0,
+                thin,
+                h,
+                rgba(0xffffff, 0.45),
+                0.0,
+            );
+            ui.rect(
+                0.0,
+                h * 0.5 - thin * 0.5,
+                w,
+                thin,
+                rgba(0xffffff, 0.45),
+                0.0,
+            );
+        }
+        if mods.config.hud_editor.snap
+            && let Some(drag) = self.drag
+        {
+            if let Some(x) = drag.guides.0 {
+                ui.rect(x - thin, 0.0, 2.0 * thin, h, rgb(TEXT), 0.0);
+            }
+            if let Some(y) = drag.guides.1 {
+                ui.rect(0.0, y - thin, w, 2.0 * thin, rgb(TEXT), 0.0);
+            }
+        }
         let editing = HudFrame {
             sample: true,
             ..*frame
@@ -1480,7 +1579,6 @@ impl ModMenu {
                 .find(|(_, rect, _)| rect.contains(point))
                 .map(|(id, ..)| *id)
         });
-        let thin = 1.0 / view.gui();
         for &(id, rect, scale) in &self.elements {
             let active = hovered == Some(id);
             hud_mods::draw_scaled(ui, id, &mods.config, &editing, rect, scale);
@@ -1530,24 +1628,44 @@ impl ModMenu {
         }
     }
 
-    fn draw_editor_bar(&mut self, ui: &mut Ui, (w, _): (f32, f32)) {
-        let text = "Drag to move. Scroll to resize. Right click to reset.";
-        let tw = ui.text_width(text, 5.5, Weight::Regular);
-        let bar = Rect::new(((w - tw - 124.0) / 2.0).round(), 10.0, tw + 124.0, 26.0);
+    fn draw_editor_bar(&mut self, ui: &mut Ui, (w, _): (f32, f32), mods: &Mods) {
+        let settings = mods.config.hud_editor;
+        let bar = Rect::new(((w - 266.0) / 2.0).round(), 10.0, 266.0, 38.0);
         panel(ui, bar, rgb(PANEL), 3.0);
         self.push(bar, Hit::Backdrop);
-        let mods = Rect::new(bar.x + 4.0, bar.y + 4.0, 50.0, 18.0);
-        self.button(ui, mods, Hit::EditorMods, "Mods", false);
-        ui.text(
-            bar.x + 62.0,
-            bar.y + (bar.h - ui.line_height(5.5)) / 2.0,
-            text,
+        for (index, (hit, label, on)) in [
+            (Hit::EditorMods, "Mods", false),
+            (
+                Hit::EditorBlur,
+                if settings.blur { "Blur On" } else { "Blur Off" },
+                settings.blur,
+            ),
+            (
+                Hit::EditorGrid,
+                if settings.grid { "Grid On" } else { "Grid Off" },
+                settings.grid,
+            ),
+            (
+                Hit::EditorSnap,
+                if settings.snap { "Snap On" } else { "Snap Off" },
+                settings.snap,
+            ),
+            (Hit::EditorDone, "Done", true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let button = Rect::new(bar.x + 5.0 + index as f32 * 52.0, bar.y + 4.0, 48.0, 18.0);
+            self.button(ui, button, hit, label, on);
+        }
+        centered_text(
+            ui,
+            Rect::new(bar.x, bar.y + 24.0, bar.w, 11.0),
+            "Drag to move. Scroll to resize. Right click to reset.",
             5.5,
             Weight::Regular,
-            rgb(TEXT),
+            rgb(MUTED),
         );
-        let done = Rect::new(bar.x + bar.w - 54.0, bar.y + 4.0, 50.0, 18.0);
-        self.button(ui, done, Hit::EditorDone, "Done", true);
     }
 }
 
@@ -1915,5 +2033,45 @@ mod tests {
         assert_eq!(menu.page, Page::Mods);
         click(&mut menu, &mut mods, &fixture, Hit::EditHud);
         assert!(click(&mut menu, &mut mods, &fixture, Hit::EditorDone).closed);
+    }
+
+    #[test]
+    fn hud_editor_snaps_to_center_until_turned_off() {
+        let fixture = Fixture::new();
+        let frame = fixture.frame();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        mods.toggle(mako_mods::ITEM_COUNTER);
+        let mut menu = ModMenu::new();
+        menu.open(Page::HudEditor);
+        draw(&mut menu, &mods, &fixture);
+        let (_, rect, _) = menu.elements[0];
+        let gui = VIEW.gui();
+        let center = (VIEW.width as f32 / 2.0, VIEW.height as f32 / 2.0);
+        menu.cursor(
+            (rect.x + rect.w / 2.0) * gui,
+            (rect.y + rect.h / 2.0) * gui,
+            VIEW,
+            &mut mods,
+            &frame,
+        );
+        menu.press(MouseButton::Left, VIEW, &mut mods, &frame);
+        menu.cursor(center.0 + 5.0, center.1 - 5.0, VIEW, &mut mods, &frame);
+        menu.release(MouseButton::Left, &mut mods);
+        menu.wheel(1, VIEW, &mut mods, &frame);
+        let id = mako_mods::ITEM_COUNTER;
+        let placement = mods.config.placement(id).unwrap();
+        assert_eq!((placement.x, placement.y), (0.5, 0.5));
+        assert!(placement.scale > 1.0);
+        let resized = hud_mods::element_rect(placement, (39.0, 16.0), (501.0, 303.0));
+        assert!((resized.x + resized.w / 2.0 - 250.5).abs() < 0.001);
+        assert!((resized.y + resized.h / 2.0 - 151.5).abs() < 0.001);
+
+        click(&mut menu, &mut mods, &fixture, Hit::EditorSnap);
+        menu.cursor(center.0, center.1, VIEW, &mut mods, &frame);
+        menu.press(MouseButton::Left, VIEW, &mut mods, &frame);
+        menu.cursor(center.0 + 5.0, center.1 - 5.0, VIEW, &mut mods, &frame);
+        menu.release(MouseButton::Left, &mut mods);
+        let placement = mods.config.placement(id).unwrap();
+        assert!(placement.x > 0.5 && placement.y < 0.5);
     }
 }

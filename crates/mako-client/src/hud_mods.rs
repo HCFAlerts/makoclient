@@ -633,12 +633,20 @@ pub fn element_rect(placement: Placement, size: (f32, f32), screen: (f32, f32)) 
     let (w, h) = (size.0 * placement.scale, size.1 * placement.scale);
     let room_x = (screen.0 - w - 2.0 * MARGIN).max(0.0);
     let room_y = (screen.1 - h - 2.0 * MARGIN).max(0.0);
-    Rect::new(
-        (MARGIN + placement.x * room_x).round(),
-        (MARGIN + placement.y * room_y).round(),
+    let position = |anchor: f32, room: f32| {
+        let offset = MARGIN + anchor * room;
+        if anchor == 0.5 {
+            offset
+        } else {
+            offset.round()
+        }
+    };
+    Rect {
+        x: position(placement.x, room_x),
+        y: position(placement.y, room_y),
         w,
         h,
-    )
+    }
 }
 
 pub fn placement_at(top_left: (f32, f32), rect: Rect, screen: (f32, f32), scale: f32) -> Placement {
