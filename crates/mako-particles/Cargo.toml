@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 mako-physics.workspace = true
+mako-protocol.workspace = true
 mako-render.workspace = true
 mako-world.workspace = true
 profiling.workspace = true

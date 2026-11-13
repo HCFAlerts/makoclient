@@ -3109,6 +3109,7 @@ dependencies = [
  "mako-auth",
  "mako-inventory",
  "mako-mods",
+ "mako-particles",
  "mako-physics",
  "mako-protocol",
  "mako-render",
@@ -3179,6 +3180,7 @@ name = "mako-particles"
 version = "0.1.0"
 dependencies = [
  "mako-physics",
+ "mako-protocol",
  "mako-render",
  "mako-world",
  "profiling",

@@ -1,11 +1,17 @@
+mod effects;
 mod rng;
+pub mod spawn;
 mod spec;
 
 use mako_physics::{Aabb, collision_boxes};
 use mako_render::{ParticleBatch, ParticleInstance};
 use mako_world::World;
 
+pub use effects::{
+    ambient, break_block, critical, explosion, hit_block, sprint_dust, world_effect,
+};
 pub use rng::Rng;
+pub use spawn::{from_packet, make};
 pub use spec::{Behaviour, Sprite, sheet_uv};
 
 pub const CAP: usize = 4000;

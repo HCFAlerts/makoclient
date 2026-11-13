@@ -42,7 +42,7 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Item use gaps: blocks with a GUI or action (right click on chest, door, button), Unbreaking on bows, other items with a use (buckets, maps, books, boats, flint and steel), eating effects, interaction results of mobs (villagers, horses) | ⬜ | oracle | |
 | Hurt animation, red flash (other players done), damage tilt of the own camera | 🟡 | visual | |
 | Projectiles: arrows, snowballs, eggs, rods, pearls | ⬜ | server | |
-| Critical hits and particles | ⬜ | visual | |
+| Critical hits and particles (crit and magic crit on the Animation packet, 16 sparks around the target; see the Particles row) | 🟡 | visual | |
 
 ## 3. World and blocks
 
@@ -59,7 +59,7 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Block placing (use packet, face, cursor position) | ⬜ | oracle | |
 | Block outline under crosshair: 2 px black lines at 40 % opacity on the target box grown by 0.002, depth-tested, drawn before translucent blocks; picked every frame from the interpolated eye; hidden with F1, in free fly, adventure and spectator mode, with the eye in water and when an entity is targeted ([screenshot](images/world-outline.png)); gap: blocks without a selection or collision box (rails, buttons, crops) are not targeted yet | ✅ | visual | |
 | Signs, banners, skulls, chests, beacons (tile entities) | ⬜ | visual | |
-| Particles (break, walk, crit, potion, smoke) | ⬜ | visual | |
+| Particles (break, walk, crit, potion, smoke): Particle packet (count 0 and gaussian spread, long distance, Decreased and Minimal option), block break (64 pieces) and dig hit, sprint dust, crits, explosions, World Effect 2000 smoke, 2001 break, 2002 potion swirls, 2004 spawner, 2005 bone meal, ambient torch, fire, lava, redstone ore, portal and enchanting table particles in a 16 block cube, one batched draw with 4000 particle cap, per-tick rules bit-exact against the real client ([screenshot](images/particles.png)); gaps: spawn parameters (lifetime, size, colour, speed) are fitted to the recorded ranges and are not bit-exact, water wake and item crack particles, swim and walk splashes, ambient potion swirls on entities, rain splashes, footsteps, explosion emitter children, dig hit every 4 ticks instead of every tick, break pieces ignore block meta | 🟡 | oracle (ticks), visual (spawns) | |
 | Animated textures (water, lava, fire, portal) | ⬜ | visual | |
 
 ## 4. Entities
