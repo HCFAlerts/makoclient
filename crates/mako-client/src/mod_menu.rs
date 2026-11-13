@@ -5,6 +5,7 @@ use mako_render::{Color, Ui, Weight, rgb, rgba};
 use winit::event::MouseButton;
 use winit::keyboard::KeyCode;
 
+use crate::crosshair::Crosshair;
 use crate::hud_mods::{self, HudFrame};
 use crate::mods::Mods;
 use crate::widgets::Rect;
@@ -1667,6 +1668,10 @@ fn preview(ui: &mut Ui, well: Rect, info: &ModInfo, mods: &Mods, frame: &HudFram
     let center = (well.x + well.w / 2.0, well.y + well.h / 2.0);
     if info.id == mako_mods::FREELOOK {
         eye_icon(ui, center, (well.h * 0.2).min(14.0), rgb(LIGHT_BLUE));
+        return;
+    }
+    if info.id == mako_mods::CUSTOM_CROSSHAIR {
+        Crosshair::from_config(&mods.config).draw(ui, center);
         return;
     }
     let sample = HudFrame {

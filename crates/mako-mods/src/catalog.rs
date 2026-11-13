@@ -170,6 +170,42 @@ pub const BUILTIN: &[ModInfo] = &[
             toggle("third_person", "Third person view", true),
         ],
     },
+    ModInfo {
+        id: crate::CUSTOM_CROSSHAIR,
+        name: "Custom crosshair",
+        description: "Changes the shape, size and color of your crosshair.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[
+            SettingDef {
+                key: "shape",
+                label: "Shape",
+                kind: SettingKind::Choice {
+                    options: &["Cross", "Gapped cross", "Dot"],
+                    default: 0,
+                },
+            },
+            SettingDef {
+                key: "size",
+                label: "Size",
+                kind: SettingKind::Range {
+                    min: 2.0,
+                    max: 10.0,
+                    step: 1.0,
+                    default: 5.0,
+                },
+            },
+            SettingDef {
+                key: "color",
+                label: "Color",
+                kind: SettingKind::Choice {
+                    options: &["White", "Red", "Green", "Cyan", "Yellow"],
+                    default: 0,
+                },
+            },
+        ],
+    },
 ];
 
 pub fn find(id: &str) -> Option<&'static ModInfo> {

@@ -6,6 +6,7 @@ use mako_protocol::play::ClientPacket;
 use mako_protocol::play::serverbound::PluginMessage;
 use mako_world::Effects;
 
+use crate::crosshair::Crosshair;
 use crate::hud_mods::{POTION_IDS, PotionLine};
 use crate::menu::config_dir;
 
@@ -24,6 +25,7 @@ pub struct Mods {
     pub freelook: FreeLook,
     pub left_clicks: ClickRate,
     pub right_clicks: ClickRate,
+    pub crosshair: Option<Crosshair>,
     path: Option<PathBuf>,
 }
 
@@ -68,6 +70,7 @@ impl Mods {
             freelook: FreeLook::default(),
             left_clicks: ClickRate::default(),
             right_clicks: ClickRate::default(),
+            crosshair: None,
             path,
         };
         mods.sync();
@@ -124,6 +127,9 @@ impl Mods {
         if !self.active(mako_mods::FREELOOK) {
             self.freelook.end();
         }
+        self.crosshair = self
+            .active(mako_mods::CUSTOM_CROSSHAIR)
+            .then(|| Crosshair::from_config(&self.config));
     }
 
     pub fn leave_server(&mut self) {
@@ -260,6 +266,24 @@ mod tests {
         assert!(mods.receive("MC|Brand", b"\x06Spigot").is_empty());
         assert!(mods.receive("REGISTER", b"BungeeCord").is_empty());
         assert!(mods.receive("BungeeCord", b"").is_empty());
+    }
+
+    #[test]
+    fn crosshair_follows_server_rules_and_restores_user_settings() {
+        let mut mods = Mods::new(ModConfig::default(), None);
+        assert!(mods.crosshair.is_none());
+        assert!(mods.toggle(mako_mods::CUSTOM_CROSSHAIR));
+        let chosen = mods.crosshair;
+        assert!(chosen.is_some());
+
+        mods.receive(
+            control::CHANNEL,
+            br#"{"v":1,"type":"disable","mods":["custom_crosshair"]}"#,
+        );
+        assert!(mods.crosshair.is_none());
+        assert!(!mods.toggle(mako_mods::CUSTOM_CROSSHAIR));
+        mods.leave_server();
+        assert_eq!(mods.crosshair, chosen);
     }
 
     #[test]

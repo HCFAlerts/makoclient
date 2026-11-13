@@ -22,3 +22,4 @@ pub const POTION_STATUS: &str = "potion_status";
 pub const COORDINATES: &str = "coordinates";
 pub const TOGGLE_SPRINT: &str = "toggle_sprint";
 pub const FREELOOK: &str = "freelook";
+pub const CUSTOM_CROSSHAIR: &str = "custom_crosshair";

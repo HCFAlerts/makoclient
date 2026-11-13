@@ -5,6 +5,7 @@ mod bot;
 mod chat;
 mod chat_view;
 mod containers;
+mod crosshair;
 mod demo;
 mod font;
 #[cfg(feature = "frame-log")]

@@ -206,6 +206,9 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
             config.set_enabled(info.id, true);
         }
     }
+    if name == "mods-hud" {
+        config.set_enabled(mako_mods::CUSTOM_CROSSHAIR, true);
+    }
     let mut mods = Mods::new(config, None);
     mods.sprint.press();
     if name == "mods-server" {
@@ -609,7 +612,8 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     ui.begin(width, height, scale);
     if sky.is_none() {
-        hud.draw(ui, &info, &inventory, Instant::now());
+        let crosshair = mod_scene.as_ref().and_then(|(mods, _)| mods.crosshair);
+        hud.draw(ui, &info, &inventory, Instant::now(), crosshair);
     }
     if let Some((mods, menu)) = &mut mod_scene {
         if !menu.as_ref().is_some_and(ModMenu::editing_hud) {

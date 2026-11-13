@@ -2016,7 +2016,8 @@ impl App {
         if self.in_game {
             if draw_hud {
                 self.hud.covered = self.options_menu.is_open();
-                self.hud.draw(ui, &info, &self.world.inventory, now);
+                self.hud
+                    .draw(ui, &info, &self.world.inventory, now, self.mods.crosshair);
                 if !self.hud.hidden && !self.hud.debug && !self.mod_menu.editing_hud() {
                     hud_mods::draw_all(
                         ui,

@@ -8,6 +8,7 @@ use mako_world::inventory::HOTBAR_START;
 
 use crate::chat::{Click, Span, Styled, Translations};
 use crate::chat_view::ChatView;
+use crate::crosshair::Crosshair;
 use crate::font::{BitmapFont, LINE};
 use crate::items::ItemIcons;
 use crate::server_ui::ServerUi;
@@ -413,13 +414,24 @@ impl Hud {
         }
     }
 
-    pub fn draw(&self, ui: &mut Ui, info: &HudInfo, inventory: &Inventory, now: Instant) {
+    pub fn draw(
+        &self,
+        ui: &mut Ui,
+        info: &HudInfo,
+        inventory: &Inventory,
+        now: Instant,
+        crosshair: Option<Crosshair>,
+    ) {
         let size = ui.size();
         if self.hidden && self.screen == Screen::Playing {
             return;
         }
         if self.screen != Screen::Paused && !self.debug {
-            Self::crosshair(ui, size);
+            if let Some(crosshair) = crosshair {
+                crosshair.draw(ui, (size.0 / 2.0, size.1 / 2.0));
+            } else {
+                Self::crosshair(ui, size);
+            }
         }
         self.hotbar(ui, size, inventory);
         if info.survival {
@@ -963,7 +975,7 @@ mod tests {
             ] {
                 hud.screen = screen;
                 ui.begin(1280, 720, gui_scale(1280, 720));
-                hud.draw(&mut ui, &info, &inventory, now);
+                hud.draw(&mut ui, &info, &inventory, now, None);
             }
         }
     }
