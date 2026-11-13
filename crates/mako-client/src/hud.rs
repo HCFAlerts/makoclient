@@ -127,9 +127,18 @@ const DEATH_QUIT_BUTTONS: [DeathButton; 2] = [
     },
 ];
 
+pub fn fps_label(drawn: u32, shown: u32) -> String {
+    if shown > 0 && u64::from(shown) * 10 < u64::from(drawn) * 9 {
+        format!("{drawn} FPS drawn, {shown} on screen")
+    } else {
+        format!("{drawn} FPS")
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct HudInfo {
     pub fps: u32,
+    pub fps_shown: u32,
     pub position: Option<(f64, f64, f64)>,
     pub yaw: f32,
     pub pitch: f32,
@@ -656,7 +665,10 @@ impl Hud {
 
     fn debug_screen(&self, ui: &mut Ui, (w, _): (f32, f32), info: &HudInfo) {
         let mut left = vec![
-            format!("Mako Client 1.8.9 ({} fps)", info.fps),
+            format!(
+                "Mako Client 1.8.9 ({})",
+                fps_label(info.fps, info.fps_shown).to_lowercase()
+            ),
             format!("C: {} chunks, E: {} entities", info.chunks, info.entities),
         ];
         if let Some((x, y, z)) = info.position {
@@ -933,6 +945,13 @@ mod tests {
         assert_eq!(wrap_degrees(190.0), -170.0);
         assert_eq!(wrap_degrees(-190.0), 170.0);
         assert_eq!(wrap_degrees(45.0), 45.0);
+    }
+
+    #[test]
+    fn the_fps_label_names_frames_that_are_not_shown() {
+        assert_eq!(fps_label(144, 0), "144 FPS");
+        assert_eq!(fps_label(144, 143), "144 FPS");
+        assert_eq!(fps_label(9715, 487), "9715 FPS drawn, 487 on screen");
     }
 
     #[test]
