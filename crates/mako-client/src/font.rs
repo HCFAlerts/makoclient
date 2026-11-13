@@ -175,9 +175,9 @@ mod tests {
     }
 
     #[test]
-    fn bad_atlas_falls_back_to_full_cells() {
+    fn bad_atlas_falls_back_to_narrow_cells() {
         let font = BitmapFont::from_atlas(&[]);
-        assert_eq!(font.width("ab"), 18.0);
+        assert_eq!(font.width("ab"), 10.0);
     }
 
     #[test]

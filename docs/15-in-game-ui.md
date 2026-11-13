@@ -10,7 +10,7 @@ Planned 2026-11-12 from the founder's review of Lunar and Feather in-game menus.
 
 ## Mod menu
 
-Right Shift opens the HUD editor. Choose Mods on the editor bar to open the mod list. Search or filter by category, click a row to open its settings, or use its On/Off button. Mods disabled by a server stay listed with the server's reason.
+Right Shift opens the HUD editor. Choose Mods on the editor bar to open the mod list. Search or filter by category, click a row to open its settings, or flip its switch. Each row shows the mod's name and a one-line description; rows that are on carry an accent border. Mods disabled by a server stay listed with the server's reason.
 
 ## Profiles
 
@@ -43,7 +43,7 @@ Built: the Right Shift mod menu, built-in mods, the HUD editor and the server co
 
 - **Code.** `crates/mako-mods`: the mod list (id, name, category, settings, default HUD place), the per-player settings file, the server rules, toggle sprint, freelook and the click counter. `crates/mako-client`: `mods.rs` (state and plugin messages), `hud_mods.rs` (the HUD mods), `mod_menu.rs` (menu, mod settings and HUD editor).
 - **Mod menu.** The panel uses white text and the selected theme. The grid shows the mod name, its state and a settings button. Keyboard arrows or Tab move focus, Enter activates a control and Shift+Enter opens the focused mod's settings. The wheel scrolls the grid.
-- **Mod settings.** The gear opens a page with the state button, the description, a row per setting (On/Off buttons, arrows for choices), "Reset settings", "Edit position" and a preview for HUD mods.
+- **Mod settings.** The sliders icon opens a page with the on/off switch, the description, a row per setting (switches, arrows for choices), "Reset settings", "Edit position" and a preview for HUD mods.
 - **Settings tab.** HUD layout, Minecraft options, reset of the HUD layout, the server rules in plain words and the menu key.
 - **HUD editor.** Every enabled HUD mod has an outline, with sample content for empty widgets. Done, Escape or Right Shift return to the game. Positions are stored as fractions of the free screen space. A widget snapped to the center or an edge keeps that alignment when the window or widget changes size.
 - **Settings file.** `<config dir>/mods/<uuid>.json` (or `offline-<name>.json` without a session). JSON with a version, a menu theme, editor preferences, then per mod `enabled`, `settings` and `hud` (`x`, `y`, `scale`). Loading never fails: a broken file, wrong types, unknown ids, out-of-range numbers and files over 256 KiB fall back to defaults. Saving writes a temporary file and renames it. All mods are off by default.

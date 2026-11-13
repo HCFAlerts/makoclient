@@ -13,8 +13,9 @@ pub struct Palette {
     pub control: Color,
     pub control_hover: Color,
     pub selected: Color,
-    pub selected_hover: Color,
     pub accent: Color,
+    pub accent_soft: Color,
+    pub divider: Color,
     pub muted: Color,
 }
 
@@ -48,24 +49,16 @@ impl Palette {
             control: translucent(0.22, 0.9),
             control_hover: translucent(0.36, 1.0),
             selected: blend(surface, tint, 0.54),
-            selected_hover: blend(surface, tint, 0.69),
             accent,
+            accent_soft: [accent[0], accent[1], accent[2], 0.14],
+            divider: translucent(0.5, 0.32),
             muted: blend(rgb(0xbcbcbc), accent, 0.22),
         }
     }
 
     pub fn panel(self, ui: &mut Ui, rect: Rect, radius: f32) {
         ui.rect(rect.x, rect.y, rect.w, rect.h, self.panel, radius);
-        let line = 0.7;
-        let (x, y, w, h) = (rect.x, rect.y, rect.w, rect.h);
-        for (x, y, w, h) in [
-            (x + radius, y, w - 2.0 * radius, line),
-            (x + radius, y + h - line, w - 2.0 * radius, line),
-            (x, y + radius, line, h - 2.0 * radius),
-            (x + w - line, y + radius, line, h - 2.0 * radius),
-        ] {
-            ui.rect(x, y, w, h, self.border, 0.0);
-        }
+        ui.stroke(rect.x, rect.y, rect.w, rect.h, self.border, radius, 0.7);
     }
 
     pub fn button(self, ui: &mut Ui, rect: Rect, hovered: bool, enabled: bool, label: &str) {

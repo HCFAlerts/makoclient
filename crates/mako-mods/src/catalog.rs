@@ -138,7 +138,7 @@ pub const BUILTIN: &[ModInfo] = &[
         description: "Shows your position and facing direction.",
         category: Category::PvpHud,
         new: false,
-        hud: Some((0.0, 0.2188)),
+        hud: Some((0.0, 0.25)),
         settings: &[BACKGROUND, toggle("facing", "Show facing", true)],
     },
     ModInfo {
@@ -147,7 +147,7 @@ pub const BUILTIN: &[ModInfo] = &[
         description: "Press sprint once to keep sprinting.",
         category: Category::PvpHud,
         new: false,
-        hud: Some((0.0, 0.43)),
+        hud: Some((0.0, 0.4825)),
         settings: &[toggle("status", "Show status text", true)],
     },
     ModInfo {
@@ -183,9 +183,9 @@ pub const BUILTIN: &[ModInfo] = &[
         description: "Shows your server-reported latency.",
         category: Category::PvpHud,
         new: true,
-        hud: Some((0.0, 0.1404)),
+        hud: Some((0.0, 0.1441)),
         settings: &[
-            toggle("background", "Background", false),
+            BACKGROUND,
             toggle("label", "Show ping label", false),
             toggle("latency_colors", "Color by latency", false),
             toggle("hide_unavailable", "Hide when unavailable", false),
@@ -197,9 +197,9 @@ pub const BUILTIN: &[ModInfo] = &[
         description: "Shows your heading as a direction, compass point or degrees.",
         category: Category::PvpHud,
         new: true,
-        hud: Some((0.0, 0.386)),
+        hud: Some((0.0, 0.4234)),
         settings: &[
-            toggle("background", "Background", false),
+            BACKGROUND,
             SettingDef {
                 key: "format",
                 label: "Display",
@@ -303,7 +303,7 @@ pub const BUILTIN: &[ModInfo] = &[
         description: "Counts one item across your inventory and hotbar.",
         category: Category::PvpHud,
         new: true,
-        hud: Some((1.0, 0.3273)),
+        hud: Some((1.0, 0.3364)),
         settings: &[
             SettingDef {
                 key: "item",
@@ -313,7 +313,7 @@ pub const BUILTIN: &[ModInfo] = &[
                     default: 0,
                 },
             },
-            toggle("background", "Background", false),
+            BACKGROUND,
         ],
     },
     ModInfo {
@@ -322,8 +322,8 @@ pub const BUILTIN: &[ModInfo] = &[
         description: "Shows how long you have been in this session.",
         category: Category::PvpHud,
         new: true,
-        hud: Some((1.0, 0.3948)),
-        settings: &[toggle("background", "Background", false)],
+        hud: Some((1.0, 0.4324)),
+        settings: &[BACKGROUND],
     },
 ];
 

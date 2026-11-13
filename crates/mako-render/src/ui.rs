@@ -174,6 +174,27 @@ impl Ui {
     }
 
     pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: Color, radius: f32) {
+        self.rounded(x, y, w, h, color, radius, 0.0);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn stroke(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        color: Color,
+        radius: f32,
+        width: f32,
+    ) {
+        if width > 0.0 {
+            self.rounded(x, y, w, h, color, radius, width);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn rounded(&mut self, x: f32, y: f32, w: f32, h: f32, color: Color, radius: f32, stroke: f32) {
         if w <= 0.0 || h <= 0.0 || color[3] <= 0.0 {
             return;
         }
@@ -197,7 +218,7 @@ impl Ui {
                 color,
                 local: [px - center.0, py - center.1],
                 half,
-                shape: [radius, 0.0],
+                shape: [radius, -stroke * s],
             });
         }
         self.push_quad(base);
@@ -782,6 +803,10 @@ mod tests {
         assert!(ui.vertices.is_empty());
         ui.rect(0.0, 0.0, 10.0, 10.0, rgb(0), 40.0);
         assert_eq!(ui.vertices[0].shape[0], 5.0);
+        ui.stroke(0.0, 0.0, 10.0, 10.0, rgb(0), 2.0, 0.0);
+        assert_eq!(ui.vertices.len(), 4);
+        ui.stroke(0.0, 0.0, 10.0, 10.0, rgb(0), 2.0, 1.5);
+        assert_eq!(ui.vertices[4].shape, [2.0, -1.5]);
     }
 
     #[test]
