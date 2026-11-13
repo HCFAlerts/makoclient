@@ -10,6 +10,7 @@ final class Scenario {
 	int settle = 20;
 	boolean creative;
 	boolean sounds;
+	boolean projectiles;
 	int selected;
 	int food = 20;
 	int[][] probe = new int[0][];

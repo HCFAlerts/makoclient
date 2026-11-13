@@ -35,12 +35,12 @@ import net.minecraft.client.option.GameOptions;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityType;
-import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.effect.StatusEffect;
 import net.minecraft.entity.effect.StatusEffectInstance;
 import net.minecraft.entity.passive.PigEntity;
 import net.minecraft.entity.player.ClientPlayerEntity;
 import net.minecraft.entity.player.OtherClientPlayerEntity;
+import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.entity.player.ServerPlayerEntity;
 import net.minecraft.inventory.Inventory;
 import net.minecraft.inventory.SimpleInventory;
@@ -62,6 +62,7 @@ import net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket;
 import net.minecraft.network.packet.s2c.play.CloseScreenS2CPacket;
 import net.minecraft.network.packet.s2c.play.ConfirmGuiActionS2CPacket;
+import net.minecraft.network.packet.s2c.play.EntitySpawnS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityStatusS2CPacket;
 import net.minecraft.network.packet.s2c.play.GameStateChangeS2CPacket;
 import net.minecraft.network.packet.s2c.play.HealthUpdateS2CPacket;
@@ -109,6 +110,7 @@ public final class Oracle {
 	private List<Map<String, Object>> packets = new ArrayList<>();
 	private boolean capturing;
 	private final List<Entity> targets = new ArrayList<>();
+	private final List<Integer> spawned = new ArrayList<>();
 	private List<Map<String, Object>> boxes;
 	private boolean combat;
 	private boolean focused;
@@ -232,6 +234,7 @@ public final class Oracle {
 					lastHeld = mc.player.inventory.getInvStack(mc.player.inventory.selectedSlot);
 					tick = 0;
 					received = new ArrayList<>();
+					spawned.clear();
 					packets = new ArrayList<>();
 					capturing = true;
 					phase = Phase.RUN;
@@ -274,6 +277,13 @@ public final class Oracle {
 					state.put("food", mc.player.getHungerManager().getFoodLevel());
 					state.put("received", received);
 					received = new ArrayList<>();
+				}
+				if (scenario.projectiles) {
+					state.put("projectiles", projectiles(mc));
+					if (!scenario.usesItems()) {
+						state.put("received", received);
+						received = new ArrayList<>();
+					}
 				}
 				if (!scenario.events.isEmpty()) {
 					ItemStack held = mc.player.inventory.getInvStack(mc.player.inventory.selectedSlot);
@@ -520,7 +530,7 @@ public final class Oracle {
 			}
 			world.setBlockState(CONTAINER_AT, Block.getById(0).getDefaultState());
 			for (Entity entity : new ArrayList<>(world.entities)) {
-				if (entity instanceof ItemEntity) {
+				if (!(entity instanceof PlayerEntity)) {
 					entity.remove();
 				}
 			}
@@ -824,6 +834,43 @@ public final class Oracle {
 
 	private boolean receiving() {
 		return phase == Phase.RUN && Thread.currentThread() == tickThread;
+	}
+
+	public void receivedEntity(int id, Packet<?> packet) {
+		if (!receiving() || !scenario.projectiles) {
+			return;
+		}
+		Map<String, Object> r = new LinkedHashMap<>();
+		if (packet instanceof EntitySpawnS2CPacket) {
+			spawned.add(((EntitySpawnS2CPacket) packet).getId());
+		}
+		r.put("type", "entity");
+		r.put("id", id);
+		r.put("wire", packetWire(packet));
+		received.add(r);
+	}
+
+	private List<Map<String, Object>> projectiles(MinecraftClient mc) {
+		List<Map<String, Object>> out = new ArrayList<>();
+		for (int id : spawned) {
+			Entity entity = mc.world.getEntityById(id);
+			if (entity == null) {
+				continue;
+			}
+			Map<String, Object> e = new LinkedHashMap<>();
+			e.put("id", entity.getEntityId());
+			e.put("type", entity.getClass().getSimpleName());
+			e.put("x", bits(entity.x));
+			e.put("y", bits(entity.y));
+			e.put("z", bits(entity.z));
+			e.put("motion_x", bits(entity.velocityX));
+			e.put("motion_y", bits(entity.velocityY));
+			e.put("motion_z", bits(entity.velocityZ));
+			e.put("yaw", Integer.toHexString(Float.floatToRawIntBits(entity.yaw)));
+			e.put("pitch", Integer.toHexString(Float.floatToRawIntBits(entity.pitch)));
+			out.add(e);
+		}
+		return out;
 	}
 
 	public void receivedSlot(ScreenHandlerSlotUpdateS2CPacket packet) {
