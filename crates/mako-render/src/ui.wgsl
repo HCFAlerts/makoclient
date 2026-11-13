@@ -7,6 +7,9 @@ struct Screen {
 @group(0) @binding(1) var glyphs: texture_2d<f32>;
 @group(0) @binding(2) var glyph_sampler: sampler;
 @group(0) @binding(3) var gui: texture_2d<f32>;
+@group(0) @binding(4) var backdrop: texture_2d<f32>;
+@group(0) @binding(5) var linear_sampler: sampler;
+@group(0) @binding(6) var theme: texture_2d<f32>;
 
 struct VertexIn {
     @location(0) pos: vec2<f32>,
@@ -39,8 +42,25 @@ fn vs_main(v: VertexIn) -> VertexOut {
     return out;
 }
 
+fn rounded_coverage(v: VertexOut) -> f32 {
+    let radius = v.shape.x;
+    let q = abs(v.local) - v.half_size + vec2<f32>(radius, radius);
+    let d = length(max(q, vec2<f32>(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - radius;
+    return clamp(0.5 - d, 0.0, 1.0);
+}
+
 @fragment
 fn fs_main(v: VertexOut) -> @location(0) vec4<f32> {
+    if (v.shape.y > 3.5) {
+        let texel = textureSample(theme, linear_sampler, v.uv);
+        return texel * v.color;
+    }
+    if (v.shape.y > 2.5) {
+        let uv = v.clip.xy / screen.size;
+        let texel = textureSample(backdrop, linear_sampler, uv).rgb;
+        let rgb = mix(texel, v.color.rgb, v.color.a);
+        return vec4<f32>(rgb, rounded_coverage(v));
+    }
     if (v.shape.y > 1.5) {
         let texel = textureSample(gui, glyph_sampler, v.uv);
         return texel * v.color;

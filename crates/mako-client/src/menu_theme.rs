@@ -17,7 +17,6 @@ pub struct Palette {
     pub accent_soft: Color,
     pub divider: Color,
     pub muted: Color,
-    pub on_accent: Color,
     pub accent_text: Color,
 }
 
@@ -28,12 +27,12 @@ fn blend(a: Color, b: Color, amount: f32) -> Color {
 impl Palette {
     pub fn new(theme: MenuTheme) -> Self {
         let (surface, tint, accent, opacity) = match theme {
-            MenuTheme::Graphite => (0x181818, 0x878787, 0x0772fe, 1.0),
-            MenuTheme::Sakura => (0x2c1424, 0xae497b, 0xffb6d4, 0.76),
-            MenuTheme::Ocean => (0x101e2f, 0x387dba, 0x9bd4ff, 0.94),
-            MenuTheme::Matcha => (0x17251b, 0x578b58, 0xb9e5ae, 0.94),
-            MenuTheme::Lavender => (0x251b35, 0x805cb6, 0xdbc5ff, 0.9),
-            MenuTheme::Ember => (0x2d1b15, 0xa15c39, 0xffc39b, 0.94),
+            MenuTheme::Graphite => (0x181818, 0x878787, 0x0772fe, 0.72),
+            MenuTheme::Sakura => (0x2c1424, 0xae497b, 0xffb6d4, 0.62),
+            MenuTheme::Ocean => (0x101e2f, 0x387dba, 0x9bd4ff, 0.7),
+            MenuTheme::Matcha => (0x17251b, 0x578b58, 0xb9e5ae, 0.7),
+            MenuTheme::Lavender => (0x251b35, 0x805cb6, 0xdbc5ff, 0.68),
+            MenuTheme::Ember => (0x2d1b15, 0xa15c39, 0xffc39b, 0.7),
         };
         let surface = rgb(surface);
         let tint = rgb(tint);
@@ -46,11 +45,14 @@ impl Palette {
         Self {
             panel: [surface[0], surface[1], surface[2], opacity],
             border: translucent(0.5, 0.9),
-            card: translucent(0.10, 0.84),
-            card_hover: translucent(0.21, 0.95),
-            well: blend(surface, rgb(0), 0.35),
-            control: translucent(0.22, 0.9),
-            control_hover: translucent(0.36, 1.0),
+            card: translucent(0.10, 0.5),
+            card_hover: translucent(0.21, 0.7),
+            well: {
+                let [r, g, b, _] = blend(surface, rgb(0), 0.35);
+                [r, g, b, 0.62]
+            },
+            control: translucent(0.22, 0.7),
+            control_hover: translucent(0.36, 0.9),
             selected: blend(surface, tint, 0.54),
             accent,
             accent_soft: [accent[0], accent[1], accent[2], 0.14],
@@ -60,11 +62,6 @@ impl Palette {
                 accent
             } else {
                 blend(accent, rgb(0xffffff), 0.32)
-            },
-            on_accent: if luminance > 0.5 {
-                blend(surface, rgb(0), 0.35)
-            } else {
-                rgb(0xffffff)
             },
         }
     }

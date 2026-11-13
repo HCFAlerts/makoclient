@@ -146,6 +146,7 @@ pub struct Menu {
     last_click: Option<(usize, Instant)>,
     direct_address: String,
     started_at: Instant,
+    theme_image: Option<f32>,
 }
 
 struct Item {
@@ -212,7 +213,12 @@ impl Menu {
             last_click: None,
             direct_address: String::new(),
             started_at: Instant::now(),
+            theme_image: None,
         }
+    }
+
+    pub fn set_theme_image(&mut self, aspect: Option<f32>) {
+        self.theme_image = aspect;
     }
 
     pub fn set_cursor(&mut self, x: f32, y: f32) {
@@ -625,6 +631,9 @@ impl Menu {
         let (w, h) = size;
         let palette = Palette::new(theme);
         palette.backdrop(ui, false);
+        if let Some(aspect) = self.theme_image {
+            ui.image(0.0, 0.0, w, h, aspect, rgb(WHITE));
+        }
         let elapsed = now.saturating_duration_since(self.started_at).as_millis();
         let blink = (elapsed / 300).is_multiple_of(2);
         match &self.page {

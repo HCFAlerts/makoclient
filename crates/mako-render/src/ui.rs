@@ -228,6 +228,62 @@ impl Ui {
         self.push_quad(base);
     }
 
+    pub fn blur_rect(&mut self, x: f32, y: f32, w: f32, h: f32, tint: Color, radius: f32) {
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let s = self.scale;
+        let (x, y, w, h) = (x * s, y * s, w * s, h * s);
+        let half = [w / 2.0, h / 2.0];
+        let radius = (radius * s).clamp(0.0, half[0].min(half[1]));
+        let pad = 1.0;
+        let center = (x + half[0], y + half[1]);
+        let base = self.vertices.len() as u32;
+        for (px, py) in [
+            (x - pad, y - pad),
+            (x + w + pad, y - pad),
+            (x + w + pad, y + h + pad),
+            (x - pad, y + h + pad),
+        ] {
+            self.vertices.push(UiVertex {
+                pos: [px, py],
+                uv: [0.0, 0.0],
+                color: tint,
+                local: [px - center.0, py - center.1],
+                half,
+                shape: [radius, 3.0],
+            });
+        }
+        self.push_quad(base);
+    }
+
+    pub fn image(&mut self, x: f32, y: f32, w: f32, h: f32, aspect: f32, tint: Color) {
+        if w <= 0.0 || h <= 0.0 || tint[3] <= 0.0 {
+            return;
+        }
+        let (u_half, v_half) = cover(w / h, aspect);
+        let (u0, u1, v0, v1) = (0.5 - u_half, 0.5 + u_half, 0.5 - v_half, 0.5 + v_half);
+        let s = self.scale;
+        let (x, y, w, h) = (x * s, y * s, w * s, h * s);
+        let base = self.vertices.len() as u32;
+        for (px, py, u, v) in [
+            (x, y, u0, v0),
+            (x + w, y, u1, v0),
+            (x + w, y + h, u1, v1),
+            (x, y + h, u0, v1),
+        ] {
+            self.vertices.push(UiVertex {
+                pos: [px, py],
+                uv: [u, v],
+                color: tint,
+                local: [0.0, 0.0],
+                half: [0.0, 0.0],
+                shape: [0.0, 4.0],
+            });
+        }
+        self.push_quad(base);
+    }
+
     pub fn sprite(&mut self, x: f32, y: f32, w: f32, h: f32, src: [f32; 4], tint: Color) {
         if w <= 0.0 || h <= 0.0 || tint[3] <= 0.0 {
             return;
@@ -465,10 +521,17 @@ struct ScreenUniform {
 
 pub struct UiRenderer {
     pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
     bind_group: wgpu::BindGroup,
     screen: wgpu::Buffer,
     atlas: wgpu::Texture,
+    atlas_view: wgpu::TextureView,
     gui: wgpu::Texture,
+    gui_view: wgpu::TextureView,
+    sampler: wgpu::Sampler,
+    linear: wgpu::Sampler,
+    backdrop: wgpu::TextureView,
+    theme: wgpu::TextureView,
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
     vertex_capacity: usize,
@@ -477,8 +540,36 @@ pub struct UiRenderer {
     split: u32,
 }
 
+fn cover(target: f32, image: f32) -> (f32, f32) {
+    if !(target.is_finite() && image.is_finite()) || target <= 0.0 || image <= 0.0 {
+        return (0.5, 0.5);
+    }
+    if target > image {
+        (0.5, 0.5 * image / target)
+    } else {
+        (0.5 * target / image, 0.5)
+    }
+}
+
+fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
 impl UiRenderer {
-    pub fn new(device: &wgpu::Device, color_format: wgpu::TextureFormat) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        color_format: wgpu::TextureFormat,
+    ) -> Self {
         let atlas = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("ui glyphs"),
             size: wgpu::Extent3d {
@@ -515,6 +606,16 @@ impl UiRenderer {
             min_filter: wgpu::FilterMode::Nearest,
             ..Default::default()
         });
+        let linear = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("ui linear"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let backdrop = Self::pixel_texture(device, queue, [0, 0, 0, 255]);
+        let theme = Self::pixel_texture(device, queue, [0, 0, 0, 0]);
         let screen = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("ui screen"),
             contents: bytemuck::bytes_of(&ScreenUniform {
@@ -528,7 +629,7 @@ impl UiRenderer {
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -552,40 +653,20 @@ impl UiRenderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                texture_entry(3),
+                texture_entry(4),
                 wgpu::BindGroupLayoutEntry {
-                    binding: 3,
+                    binding: 5,
                     visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                texture_entry(6),
             ],
         });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("ui"),
-            layout: &layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: screen.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&gui_view),
-                },
-            ],
-        });
+        let bind_group = Self::make_bind_group(
+            device, &layout, &screen, &view, &sampler, &gui_view, &backdrop, &linear, &theme,
+        );
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("ui"),
             bind_group_layouts: &[Some(&layout)],
@@ -628,10 +709,17 @@ impl UiRenderer {
         let index_capacity = 6144;
         Self {
             pipeline,
+            layout,
             bind_group,
             screen,
             atlas,
+            atlas_view: view,
             gui,
+            gui_view,
+            sampler,
+            linear,
+            backdrop,
+            theme,
             vertex_buffer: Self::buffer(
                 device,
                 "ui vertices",
@@ -649,6 +737,141 @@ impl UiRenderer {
             index_count: 0,
             split: 0,
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn make_bind_group(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        screen: &wgpu::Buffer,
+        atlas: &wgpu::TextureView,
+        sampler: &wgpu::Sampler,
+        gui: &wgpu::TextureView,
+        backdrop: &wgpu::TextureView,
+        linear: &wgpu::Sampler,
+        theme: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ui"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: screen.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(atlas),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(gui),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(backdrop),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::Sampler(linear),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(theme),
+                },
+            ],
+        })
+    }
+
+    fn rebuild_bind_group(&mut self, device: &wgpu::Device) {
+        self.bind_group = Self::make_bind_group(
+            device,
+            &self.layout,
+            &self.screen,
+            &self.atlas_view,
+            &self.sampler,
+            &self.gui_view,
+            &self.backdrop,
+            &self.linear,
+            &self.theme,
+        );
+    }
+
+    fn rgba_texture(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        label: &str,
+        (width, height): (u32, u32),
+        format: wgpu::TextureFormat,
+        rgba: &[u8],
+    ) -> wgpu::TextureView {
+        device
+            .create_texture_with_data(
+                queue,
+                &wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                },
+                wgpu::util::TextureDataOrder::LayerMajor,
+                rgba,
+            )
+            .create_view(&Default::default())
+    }
+
+    fn pixel_texture(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        rgba: [u8; 4],
+    ) -> wgpu::TextureView {
+        Self::rgba_texture(
+            device,
+            queue,
+            "ui pixel",
+            (1, 1),
+            wgpu::TextureFormat::Rgba8Unorm,
+            &rgba,
+        )
+    }
+
+    pub fn set_backdrop(&mut self, device: &wgpu::Device, view: &wgpu::TextureView) {
+        self.backdrop = view.clone();
+        self.rebuild_bind_group(device);
+    }
+
+    pub fn set_theme_image(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        size: (u32, u32),
+        rgba: &[u8],
+    ) -> bool {
+        if size.0 == 0 || size.1 == 0 || rgba.len() != (size.0 * size.1 * 4) as usize {
+            return false;
+        }
+        self.theme = Self::rgba_texture(
+            device,
+            queue,
+            "ui theme image",
+            size,
+            wgpu::TextureFormat::Rgba8Unorm,
+            rgba,
+        );
+        self.rebuild_bind_group(device);
+        true
     }
 
     fn buffer(
@@ -777,6 +1000,18 @@ impl UiRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn theme_pictures_fill_the_screen_without_stretching() {
+        assert_eq!(cover(16.0 / 9.0, 16.0 / 9.0), (0.5, 0.5));
+        let (u, v) = cover(2.0, 1.0);
+        assert_eq!(u, 0.5);
+        assert!((v - 0.25).abs() < 1e-6);
+        let (u, v) = cover(1.0, 2.0);
+        assert!((u - 0.25).abs() < 1e-6);
+        assert_eq!(v, 0.5);
+        assert_eq!(cover(0.0, 1.0), (0.5, 0.5));
+    }
 
     #[test]
     fn colors_from_hex() {

@@ -192,8 +192,10 @@ const SERVER_RULES: &[u8] = br#"{"v":1,"type":"disable","mods":[{"id":"freelook"
 fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     let name = scene.name?;
     let page = match name {
-        "mods-hud" | "inventory-hud" => None,
-        "mods-hub" | "mods-menu" | "mods-mixed" | "mods-server" => Some(ModPage::Mods),
+        "mods-hud" | "inventory-hud" | "mods-glass" => None,
+        "mods-hub" | "mods-menu" | "mods-mixed" | "mods-server" | "mods-sakura" => {
+            Some(ModPage::Mods)
+        }
         "crosshair-editor" => Some(ModPage::Mod(
             mako_mods::BUILTIN
                 .iter()
@@ -208,8 +210,12 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         _ => return None,
     };
     let mut config = mako_mods::ModConfig::default();
-    if matches!(name, "themes-sakura" | "hud-editor-sakura") {
+    if matches!(name, "themes-sakura" | "hud-editor-sakura" | "mods-sakura") {
         config.menu_theme = mako_mods::MenuTheme::Sakura;
+    }
+    if matches!(name, "mods-mixed" | "mods-sakura") {
+        config.set_favorite(mako_mods::KEYSTROKES, true);
+        config.set_favorite(mako_mods::FPS, true);
     }
     for info in mako_mods::BUILTIN {
         let wanted = if name == "mods-mixed" {
@@ -230,6 +236,17 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     }
     if name == "mods-hud" {
         config.set_enabled(mako_mods::CUSTOM_CROSSHAIR, true);
+    }
+    if name == "mods-glass" {
+        for id in [
+            mako_mods::KEYSTROKES,
+            mako_mods::FPS,
+            mako_mods::CPS,
+            mako_mods::COORDINATES,
+            mako_mods::PING,
+        ] {
+            config.set_value(id, "blur", mako_mods::SettingValue::Bool(true));
+        }
     }
     if name == "crosshair-editor" {
         config.set_enabled(mako_mods::CUSTOM_CROSSHAIR, true);
@@ -256,6 +273,15 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         menu
     });
     Some((mods, menu))
+}
+
+fn load_theme_picture(renderer: &mut Renderer, mods: &Mods, menu: &mut ModMenu) {
+    let aspect = crate::theme_image::load(mods.config.menu_theme).and_then(|(size, rgba)| {
+        renderer
+            .set_theme_image(size, &rgba)
+            .then(|| size.0 as f32 / size.1 as f32)
+    });
+    menu.set_theme_image(aspect);
 }
 
 const OUTLINE_LOOK: (f32, f32) = (-20.0, 35.0);
@@ -642,6 +668,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         potions: &SCENE_POTIONS,
         sample: false,
     };
+    if let Some((mods, Some(menu))) = &mut mod_scene {
+        load_theme_picture(&mut renderer, mods, menu);
+    }
     let ui = renderer.ui_mut();
     if let Some((mods, Some(menu))) = &mut mod_scene {
         ui.begin(width, height, scale);
@@ -726,6 +755,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     if let Some((mods, Some(menu))) = &mod_scene {
         renderer.set_background_blur(menu.blur_background(mods));
+    }
+    if scene.name == Some("mods-glass") {
+        renderer.set_region_blur(true);
     }
     let image = renderer.capture(&camera)?;
     let png = mako_assets::encode_png(&image)?;

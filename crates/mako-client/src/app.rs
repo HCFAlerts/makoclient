@@ -182,6 +182,7 @@ pub struct App {
     player_name: String,
     game_frames: u32,
     capture_requested: bool,
+    theme_loaded: Option<mako_mods::MenuTheme>,
     fps: u32,
     last_frame: Instant,
     fps_since: Instant,
@@ -415,6 +416,7 @@ impl App {
             player_name: options.name.clone(),
             game_frames: 0,
             capture_requested: false,
+            theme_loaded: None,
             fps: 0,
             last_frame: now,
             fps_since: now,
@@ -1484,8 +1486,13 @@ impl App {
                 return true;
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                self.mod_menu
-                    .wheel(wheel_notches(*delta), view, &mut self.mods, &frame);
+                self.mod_menu.wheel(
+                    wheel_notches(*delta),
+                    self.shift,
+                    view,
+                    &mut self.mods,
+                    &frame,
+                );
                 return true;
             }
             WindowEvent::KeyboardInput { event, .. } => {
@@ -2046,6 +2053,20 @@ impl App {
                 time: self.day.time(),
                 dimension: self.dimension,
             });
+            let theme = self.mods.config.menu_theme;
+            if self.theme_loaded != Some(theme) {
+                self.theme_loaded = Some(theme);
+                let aspect = crate::theme_image::load(theme).and_then(|(size, rgba)| {
+                    gfx.renderer
+                        .set_theme_image(size, &rgba)
+                        .then(|| size.0 as f32 / size.1 as f32)
+                });
+                if aspect.is_none() {
+                    gfx.renderer.set_theme_image((1, 1), &[0, 0, 0, 0]);
+                }
+                self.mod_menu.set_theme_image(aspect);
+                self.menu.set_theme_image(aspect);
+            }
         }
         self.update_audio();
         let info = self.hud_info();
@@ -2180,6 +2201,11 @@ impl App {
                 || self.hud.screen == Screen::Paused);
         gfx.renderer
             .set_background_blur(self.in_game && self.waiting_for_spawn.is_none() && blur);
+        let glass = self.in_game
+            && self.waiting_for_spawn.is_none()
+            && hud_mods::hud_ids()
+                .any(|id| self.mods.active(id) && self.mods.config.flag(id, "blur"));
+        gfx.renderer.set_region_blur(glass);
         let mut gui_models = std::mem::take(gfx.renderer.gui_entities_mut());
         self.push_inventory_player(&mut gui_models, preview);
         let Some(gfx) = &mut self.gfx else { return };

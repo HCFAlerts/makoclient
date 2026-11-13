@@ -12,7 +12,7 @@ Planned 2026-11-12 from the founder's review of Lunar and Feather in-game menus.
 
 The brand looks the same as in the launcher everywhere the name appears: the shark mark from `launcher/assets/mark.svg` next to MAKO CLIENT in Tektur (weight 650, 0.16 em letter spacing, CLIENT in `#5aa2ff`). The title screen shows it large and centred, and the mod window shows it at the top left. Brand colours do not change with the theme. Small places can show the mark alone. Code: `crates/mako-client/src/brand.rs`.
 
-Right Shift opens the HUD editor. Choose Mods on the editor bar to open the mod window: a compact centred window with the brand at the top left, the Mods, Settings and Themes tabs and a close button. A sidebar lists the categories (All, Favorites, HUD, Visual, Server) with a count and ends with Edit HUD. The grid shows one card per mod: the name at the top left, a heart button at the top right, the mod's own line icon in the middle, and at the bottom an Enabled or Disabled bar with a settings gear on its right. A card's edge shows only at its top-left and bottom-right corners and fades along the sides (accent when enabled, grey when disabled); hovering shows the whole edge and the one-line description. Favourite mods come first in the grid and have their own category. Mods disabled by a server stay listed with a Locked bar and the server's reason.
+Right Shift opens the HUD editor. Its middle shows the brand, a Mods button with a cart (shop) icon on its left and a shirt (cosmetics) icon on its right; shop and cosmetics say "Coming soon". There is no bar at the top. Choose Mods to open the mod window: a compact centred glass window (translucent panel and cards over the blurred game) with the brand at the top left, the Mods, Settings and Themes tabs and a close button. A sidebar lists the categories (All, Favorites, HUD, Visual, Server) with a count and ends with Edit HUD. The grid shows one card per mod: the name at the top left, a heart button at the top right, the mod's own line icon in the middle, and at the bottom an Enabled or Disabled bar with a settings gear on its right. A card's edge shows only at its top-left and bottom-right corners and fades along the sides (accent when enabled, grey when disabled); hovering shows the whole edge and the one-line description. A favourite shows a filled red heart. Favourite mods come first in the grid and have their own category. Mods disabled by a server stay listed with a Locked bar and the server's reason.
 
 ## Profiles
 
@@ -23,13 +23,15 @@ Right Shift opens the HUD editor. Choose Mods on the editor bar to open the mod 
 ## HUD editor
 
 - "Edit HUD" shows the enabled Mako HUD widgets.
-- Drag to move, drag a corner handle or scroll to resize and right click to reset a widget.
-- Blur, Guides and Snap can each be switched off on the editor bar. Blur softens the world behind menus. Guides appear only while dragging near a screen center or edge. Snap aligns widgets to those anchors.
+- Drag to move, drag a corner handle or scroll to resize and right click to reset a widget. The wheel changes the size by 1 %, or by 10 % with Shift.
+- Widgets draw over the middle brand and Mods button and can go anywhere, also in the middle; the middle hides while a widget is dragged, and a click on a widget never presses a button under it.
+- Blur, Guides and Snap are switches on the Settings tab. Blur softens the world behind menus. Guides appear only while dragging near a screen center or edge, or in line with another widget. Snap aligns widgets to those anchors and to the edges and centres of the other widgets (side by side with a 2-pixel gap, or lined up).
 
 ## Themes
 
 - Open Themes from the title screen or the Mods menu. Choose Graphite, Sakura, Ocean, Matcha, Lavender or Ember. Sakura has translucent pink panels.
 - The selected theme is saved per player and applies to the client title, server list, pause screen, options, Mods menu and HUD editor.
+- A theme can have a background picture that shows behind the mod window and the title screen: `<theme>.png` (for example `sakura.png`) in `<config dir>/themes`, in `themes` next to `mako-client.exe`, or in `crates/mako-client/assets/themes`. A picture with no alpha channel has its white made see-through. The picture fills the screen without stretching. The founder makes the pictures; the client ships none yet.
 
 ## Order
 
@@ -47,8 +49,8 @@ Built: the Right Shift mod menu, built-in mods, the HUD editor and the server co
 - **Mod menu.** The window uses the selected theme; labels on tabs and buttons are small letter-spaced capitals. The grid shows four cards per row at 16:9 (fewer in narrow windows), each with name, heart, icon, state bar and gear. Keyboard arrows or Tab move focus, Enter activates a control and Shift+Enter opens the focused mod's settings. The wheel scrolls the grid.
 - **Mod settings.** The gear (or a click on the card) opens a page with the mod icon, the Enabled or Disabled state, the description, a row per setting (On/Off buttons, arrows for choices), "Reset settings", "Edit position" and a preview for HUD mods.
 - **Settings tab.** HUD layout, Minecraft options, reset of the HUD layout, the server rules in plain words and the menu key.
-- **HUD editor.** Every enabled HUD mod has an outline and four corner handles, with sample content for empty widgets. Drag a corner handle or use the wheel to resize (whole pixel steps, 50 to 300 %, the opposite corner stays put). Done, Escape or Right Shift return to the game. Positions are stored as fractions of the free screen space. A widget snapped to the center or an edge keeps that alignment when the window or widget changes size.
-- **Settings file.** `<config dir>/mods/<uuid>.json` (or `offline-<name>.json` without a session). JSON with a version, a menu theme, editor preferences, then per mod `enabled`, `favorite` (only when true), `settings` and `hud` (`x`, `y`, `scale`). Loading never fails: a broken file, wrong types, unknown ids, out-of-range numbers and files over 256 KiB fall back to defaults. Saving writes a temporary file and renames it. All mods are off by default.
+- **HUD editor.** Every enabled HUD mod has an outline and four corner handles, with sample content for empty widgets. Drag a corner handle or use the wheel to resize (1 % steps, 10 % with Shift, 50 to 300 %, the opposite corner stays put). Escape or Right Shift return to the game. Positions are stored as fractions of the free screen space. A widget snapped to the center or an edge keeps that alignment when the window or widget changes size.
+- **Settings file.** `<config dir>/mods/<uuid>.json` (or `offline-<name>.json` without a session). JSON with a version, a menu theme, editor preferences, then per mod `enabled`, `favorite` (only when true), `settings` and `hud` (`x`, `y`, `scale`). Text HUD mods and Keystrokes have a Blur behind setting (off by default): their background then shows the blurred game, which costs three extra full-screen passes per frame while any such mod is on. Loading never fails: a broken file, wrong types, unknown ids, out-of-range numbers and files over 256 KiB fall back to defaults. Saving writes a temporary file and renames it. All mods are off by default.
 - **HUD mods.** Drawn with the vanilla font at GUI scale, hidden with F1 and while F3 is open. Keystrokes (W A S D, mouse buttons with optional CPS, space bar), CPS (left and right), FPS, Armor status (armor and held item with durability), Potion status (vanilla icons from the player's jar, name, level, time left from the server's duration), Coordinates (X, Y, Z and facing), Toggle sprint status text.
 - **Toggle sprint.** Pressing the sprint key flips a latch; while it is on, the physics gets "sprint key down", exactly as if the key were held, and nothing while a screen is open (vanilla releases keys then). Checked against the real client: [16-server-mod-control.md](16-server-mod-control.md#tests).
 - **Freelook.** Hold (or toggle) Left Alt, C, V, mouse 4 or mouse 5. Mouse movement then turns only the camera; the player keeps its yaw and pitch, so movement, attacks and rotation packets do not change. First person switches to the back view while it is held (setting). It ends when a server turns it off, when a screen opens and when the key is released.
@@ -70,7 +72,10 @@ Screenshots (1280x720, GUI scale 3, `mako-client --screenshot out.png --scene <n
 | --- | --- |
 | `title` | [title screen with the brand](images/title.png) |
 | `mods-menu` | [mod menu](images/mods-menu.png) |
-| `mods-mixed` | [mod menu with some mods off](images/mods-mixed.png) |
+| `mods-mixed` | [mod menu with some mods off and two favourites](images/mods-mixed.png) |
+| `mods-general` | [Settings tab](images/mods-general.png) |
+| `mods-glass` | [HUD mods with Blur behind](images/mods-glass.png) |
+| `mods-sakura` | mod menu in Sakura, with the theme picture when one is installed |
 | `mods-server` | [server rules](images/mods-server.png) |
 | `mods-settings` | [mod settings](images/mods-settings.png) |
 | `mods-hud` | [HUD mods in game](images/mods-hud.png) |

@@ -58,6 +58,7 @@ pub struct Renderer {
     ui: Ui,
     ui_renderer: UiRenderer,
     blur_background: bool,
+    blur_regions: bool,
     background_blur: Option<BackgroundBlur>,
     boxes: Boxes,
     box_renderer: BoxRenderer,
@@ -279,7 +280,7 @@ impl Renderer {
             adapter_info.device_type,
             multi_draw,
         );
-        let ui_renderer = UiRenderer::new(&device, config.format);
+        let ui_renderer = UiRenderer::new(&device, &queue, config.format);
         let box_renderer = BoxRenderer::new(&device, config.format, DEPTH_FORMAT);
         let entity_renderer = EntityRenderer::new(&device, config.format, DEPTH_FORMAT);
         let outline = OutlineRenderer::new(&device, config.format, DEPTH_FORMAT);
@@ -296,6 +297,7 @@ impl Renderer {
             ui: Ui::new(),
             ui_renderer,
             blur_background: false,
+            blur_regions: false,
             background_blur: None,
             boxes: Boxes::default(),
             box_renderer,
@@ -374,6 +376,15 @@ impl Renderer {
 
     pub fn set_background_blur(&mut self, enabled: bool) {
         self.blur_background = enabled;
+    }
+
+    pub fn set_region_blur(&mut self, enabled: bool) {
+        self.blur_regions = enabled;
+    }
+
+    pub fn set_theme_image(&mut self, size: (u32, u32), rgba: &[u8]) -> bool {
+        self.ui_renderer
+            .set_theme_image(&self.device, &self.queue, size, rgba)
     }
 
     pub fn set_gui_atlas(&self, rgba: &[u8]) -> bool {
@@ -534,15 +545,17 @@ impl Renderer {
     }
 
     fn draw_frame(&mut self, camera: &Camera, view: &wgpu::TextureView) -> wgpu::CommandEncoder {
-        let blur = if self.blur_background {
+        let full_blur = self.blur_background;
+        let blur = if full_blur || self.blur_regions {
             let size = self.size();
             if self
                 .background_blur
                 .as_ref()
                 .is_none_or(|blur| blur.size() != size)
             {
-                self.background_blur =
-                    Some(BackgroundBlur::new(&self.device, self.config.format, size));
+                let blur = BackgroundBlur::new(&self.device, self.config.format, size);
+                self.ui_renderer.set_backdrop(&self.device, blur.blurred());
+                self.background_blur = Some(blur);
             }
             self.background_blur.as_ref()
         } else {
@@ -662,7 +675,7 @@ impl Renderer {
             self.entity_renderer.draw_hand(&mut pass);
         }
         if let Some(blur) = blur {
-            blur.draw(&mut encoder, view);
+            blur.draw(&mut encoder, view, full_blur);
         }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

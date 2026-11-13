@@ -132,6 +132,7 @@ struct Painter<'u, 'f> {
     items: &'f ItemIcons,
     origin: (f32, f32),
     extent: (f32, f32),
+    glass: bool,
 }
 
 impl Painter<'_, '_> {
@@ -162,6 +163,24 @@ impl Painter<'_, '_> {
         if let Some(ui) = self.ui.as_deref_mut() {
             self.font
                 .draw_flat(ui, self.origin.0 + x, self.origin.1 + y, text, rgb(color));
+        }
+    }
+
+    fn panel(&mut self, rect: Rect, color: Color, radius: f32) {
+        if !self.glass || color[3] <= 0.0 {
+            self.rect(rect, color, radius);
+            return;
+        }
+        self.grow(rect.x + rect.w, rect.y + rect.h);
+        if let Some(ui) = self.ui.as_deref_mut() {
+            ui.blur_rect(
+                self.origin.0 + rect.x,
+                self.origin.1 + rect.y,
+                rect.w,
+                rect.h,
+                [color[0], color[1], color[2], color[3] * 0.6],
+                radius,
+            );
         }
     }
 
@@ -443,7 +462,7 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
 
 fn key_box(p: &mut Painter, rect: Rect, label: &str, sub: Option<&str>, down: bool, idle: Color) {
     let fill = if down { rgba(WHITE, 0.85) } else { idle };
-    p.rect(rect, fill, 2.0);
+    p.panel(rect, fill, 2.0);
     let color = if down { PANEL } else { WHITE };
     match sub {
         None => p.centered(rect, label, color, !down),
@@ -523,7 +542,7 @@ fn keystrokes(config: &ModConfig, frame: &HudFrame, p: &mut Painter) {
     if config.flag(mako_mods::KEYSTROKES, "space") {
         let rect = Rect::new(0.0, y, width, 10.0);
         let fill = if keys.jump { rgba(WHITE, 0.85) } else { idle };
-        p.rect(rect, fill, 2.0);
+        p.panel(rect, fill, 2.0);
         let bar = if keys.jump { rgb(PANEL) } else { rgb(WHITE) };
         p.rect(Rect::new(width / 2.0 - 10.0, y + 4.0, 20.0, 2.0), bar, 1.0);
     }
@@ -608,6 +627,7 @@ pub fn element_size(id: &str, config: &ModConfig, frame: &HudFrame) -> Option<(f
         items: frame.items,
         origin: (0.0, 0.0),
         extent: (0.0, 0.0),
+        glass: false,
     };
     content(id, config, frame, &mut painter)?;
     let pad = if padded(id, config) { PAD * 2.0 } else { 0.0 };
@@ -624,7 +644,11 @@ pub fn paint(
     size: (f32, f32),
 ) {
     let pad = if padded(id, config) {
-        ui.rect(x, y, size.0, size.1, rgb(PANEL), 1.0);
+        if config.flag(id, "blur") {
+            ui.blur_rect(x, y, size.0, size.1, rgba(PANEL, 0.45), 2.0);
+        } else {
+            ui.rect(x, y, size.0, size.1, rgb(PANEL), 1.0);
+        }
         PAD
     } else {
         0.0
@@ -635,6 +659,7 @@ pub fn paint(
         items: frame.items,
         origin: (x + pad, y + pad),
         extent: (0.0, 0.0),
+        glass: config.flag(id, "blur"),
     };
     content(id, config, frame, &mut painter);
 }
@@ -700,11 +725,8 @@ pub fn draw_scaled(
     ui.set_scale(base);
 }
 
-pub fn snapped_scale(scale: f32, base: f32) -> f32 {
-    if base <= 0.0 {
-        return scale;
-    }
-    (base * scale).round().max(1.0) / base
+pub fn snapped_scale(scale: f32, _base: f32) -> f32 {
+    (scale * 100.0).round() / 100.0
 }
 
 pub fn layout(

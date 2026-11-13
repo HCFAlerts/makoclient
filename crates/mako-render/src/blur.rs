@@ -2,10 +2,13 @@ pub(crate) struct BackgroundBlur {
     pub scene: wgpu::TextureView,
     size: (u32, u32),
     horizontal_view: wgpu::TextureView,
-    horizontal_input: wgpu::BindGroup,
+    blurred: wgpu::TextureView,
+    scene_input: wgpu::BindGroup,
     vertical_input: wgpu::BindGroup,
+    blurred_input: wgpu::BindGroup,
     horizontal: wgpu::RenderPipeline,
     vertical: wgpu::RenderPipeline,
+    copy: wgpu::RenderPipeline,
 }
 
 impl BackgroundBlur {
@@ -30,6 +33,7 @@ impl BackgroundBlur {
                 .create_view(&Default::default())
         };
         let scene = texture("menu background", size);
+        let blurred = texture("menu blur result", size);
         let horizontal_view = texture(
             "menu blur intermediate",
             (size.0.div_ceil(2), size.1.div_ceil(2)),
@@ -106,13 +110,16 @@ impl BackgroundBlur {
             })
         };
         Self {
-            horizontal_input: input(&scene),
+            scene_input: input(&scene),
             vertical_input: input(&horizontal_view),
+            blurred_input: input(&blurred),
             scene,
             size,
             horizontal_view,
+            blurred,
             horizontal: pipeline("horizontal"),
             vertical: pipeline("vertical"),
+            copy: pipeline("copy"),
         }
     }
 
@@ -120,14 +127,20 @@ impl BackgroundBlur {
         self.size
     }
 
-    pub fn draw(&self, encoder: &mut wgpu::CommandEncoder, output: &wgpu::TextureView) {
+    pub fn blurred(&self) -> &wgpu::TextureView {
+        &self.blurred
+    }
+
+    pub fn draw(&self, encoder: &mut wgpu::CommandEncoder, output: &wgpu::TextureView, full: bool) {
+        let shown = if full {
+            &self.blurred_input
+        } else {
+            &self.scene_input
+        };
         for (view, pipeline, input) in [
-            (
-                &self.horizontal_view,
-                &self.horizontal,
-                &self.horizontal_input,
-            ),
-            (output, &self.vertical, &self.vertical_input),
+            (&self.horizontal_view, &self.horizontal, &self.scene_input),
+            (&self.blurred, &self.vertical, &self.vertical_input),
+            (output, &self.copy, shown),
         ] {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("menu blur"),

@@ -35,3 +35,8 @@ fn vertical(input: VertexOutput) -> @location(0) vec4<f32> {
     let gray = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
     return vec4<f32>(mix(color, vec3<f32>(gray), 0.55) * 0.72, 1.0);
 }
+
+@fragment
+fn copy(input: VertexOutput) -> @location(0) vec4<f32> {
+    return vec4<f32>(textureSample(background, linear_sampler, input.uv).rgb, 1.0);
+}

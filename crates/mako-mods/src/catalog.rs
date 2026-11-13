@@ -67,6 +67,7 @@ const fn toggle(key: &'static str, label: &'static str, default: bool) -> Settin
 }
 
 const BACKGROUND: SettingDef = toggle("background", "Background", true);
+const BLUR: SettingDef = toggle("blur", "Blur behind", false);
 
 pub const FREELOOK_MODES: &[&str] = &["Hold", "Toggle"];
 pub const FREELOOK_KEYS: &[&str] = &["Left Alt", "C", "V", "Mouse 4", "Mouse 5"];
@@ -88,6 +89,7 @@ pub const BUILTIN: &[ModInfo] = &[
         hud: Some((1.0, 0.0)),
         settings: &[
             BACKGROUND,
+            BLUR,
             toggle("mouse", "Show mouse buttons", true),
             toggle("space", "Show space bar", true),
             toggle("mouse_cps", "Show CPS on mouse buttons", false),
@@ -100,7 +102,7 @@ pub const BUILTIN: &[ModInfo] = &[
         category: Category::PvpHud,
         new: false,
         hud: Some((0.0, 0.072)),
-        settings: &[BACKGROUND, toggle("right", "Show right clicks", true)],
+        settings: &[BACKGROUND, BLUR, toggle("right", "Show right clicks", true)],
     },
     ModInfo {
         id: crate::FPS,
@@ -109,7 +111,7 @@ pub const BUILTIN: &[ModInfo] = &[
         category: Category::PvpHud,
         new: false,
         hud: Some((0.0, 0.0)),
-        settings: &[BACKGROUND],
+        settings: &[BACKGROUND, BLUR],
     },
     ModInfo {
         id: crate::ARMOR_STATUS,
@@ -139,7 +141,7 @@ pub const BUILTIN: &[ModInfo] = &[
         category: Category::PvpHud,
         new: false,
         hud: Some((0.0, 0.25)),
-        settings: &[BACKGROUND, toggle("facing", "Show facing", true)],
+        settings: &[BACKGROUND, BLUR, toggle("facing", "Show facing", true)],
     },
     ModInfo {
         id: crate::TOGGLE_SPRINT,
@@ -186,6 +188,7 @@ pub const BUILTIN: &[ModInfo] = &[
         hud: Some((0.0, 0.1441)),
         settings: &[
             BACKGROUND,
+            BLUR,
             toggle("label", "Show ping label", false),
             toggle("latency_colors", "Color by latency", false),
             toggle("hide_unavailable", "Hide when unavailable", false),
@@ -200,6 +203,7 @@ pub const BUILTIN: &[ModInfo] = &[
         hud: Some((0.0, 0.4234)),
         settings: &[
             BACKGROUND,
+            BLUR,
             SettingDef {
                 key: "format",
                 label: "Display",
@@ -314,6 +318,7 @@ pub const BUILTIN: &[ModInfo] = &[
                 },
             },
             BACKGROUND,
+            BLUR,
         ],
     },
     ModInfo {
@@ -323,7 +328,7 @@ pub const BUILTIN: &[ModInfo] = &[
         category: Category::PvpHud,
         new: true,
         hud: Some((1.0, 0.4324)),
-        settings: &[BACKGROUND],
+        settings: &[BACKGROUND, BLUR],
     },
 ];
 
