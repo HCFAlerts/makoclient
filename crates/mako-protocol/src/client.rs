@@ -827,9 +827,8 @@ impl ReadLoop {
                     entity,
                 })?;
             }
-            ClientboundPacket::SpawnObject(p) => self.emit(ServerEvent::EntitySpawned {
-                id: p.entity_id,
-                entity: Entity::new(
+            ClientboundPacket::SpawnObject(p) => {
+                let mut entity = Entity::new(
                     EntityKind::Object {
                         kind: p.kind,
                         data: p.data,
@@ -837,8 +836,13 @@ impl ReadLoop {
                     p.pos,
                     p.yaw,
                     p.pitch,
-                ),
-            })?,
+                );
+                entity.velocity = p.velocity.unwrap_or_default();
+                self.emit(ServerEvent::EntitySpawned {
+                    id: p.entity_id,
+                    entity,
+                })?;
+            }
             ClientboundPacket::SpawnMob(p) => {
                 let mut entity =
                     Entity::new(EntityKind::Mob { kind: p.kind }, p.pos, p.yaw, p.pitch);
@@ -1713,6 +1717,67 @@ mod tests {
             panic!("expected BossData");
         };
         assert_eq!((id, name.as_deref(), health), (9, Some("Hi"), None));
+        assert!(matches!(expect_event(&conn), ServerEvent::Disconnected(_)));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn spawned_objects_keep_their_velocity() {
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login_with_compression();
+            s.send(&cb::SpawnObject {
+                entity_id: 20,
+                kind: 60,
+                pos: FixedPos {
+                    x: 32,
+                    y: 2080,
+                    z: -16,
+                },
+                pitch: -10,
+                yaw: 64,
+                data: 8,
+                velocity: Some([12000, 1600, -400]),
+            });
+            s.send(&cb::SpawnObject {
+                entity_id: 21,
+                kind: 61,
+                pos: FixedPos {
+                    x: 0,
+                    y: 2080,
+                    z: 0,
+                },
+                pitch: 0,
+                yaw: 0,
+                data: 0,
+                velocity: None,
+            });
+            s.send(&cb::EntityVelocity {
+                entity_id: 21,
+                velocity: [4000, 800, 0],
+            });
+            s.finish();
+        });
+
+        let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        let ServerEvent::EntitySpawned { id: 20, entity } = expect_event(&conn) else {
+            panic!("expected the arrow");
+        };
+        assert_eq!(entity.kind, EntityKind::Object { kind: 60, data: 8 });
+        assert_eq!(entity.velocity, [12000, 1600, -400]);
+        assert_eq!((entity.yaw, entity.pitch), (64, -10));
+        let ServerEvent::EntitySpawned { id: 21, entity } = expect_event(&conn) else {
+            panic!("expected the snowball");
+        };
+        assert_eq!(entity.velocity, [0; 3]);
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::EntityVelocity {
+                id: 21,
+                velocity: [4000, 800, 0]
+            }
+        ));
         assert!(matches!(expect_event(&conn), ServerEvent::Disconnected(_)));
         server.join().unwrap();
     }

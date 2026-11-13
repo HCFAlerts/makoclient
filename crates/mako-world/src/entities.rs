@@ -78,6 +78,8 @@ pub struct Entity {
     pub flags: u8,
     pub skin_parts: u8,
     pub equipment: [Option<Worn>; EQUIPMENT_SLOTS],
+    pub velocity: [i16; 3],
+    pub velocity_updates: u8,
 }
 
 impl Entity {
@@ -92,6 +94,8 @@ impl Entity {
             flags: 0,
             skin_parts: 0,
             equipment: [None; EQUIPMENT_SLOTS],
+            velocity: [0; 3],
+            velocity_updates: 0,
         }
     }
 
@@ -203,6 +207,13 @@ impl Entities {
     pub fn set_skin_parts(&mut self, id: i32, parts: u8) {
         if let Some(e) = self.by_id.get_mut(&id) {
             e.skin_parts = parts;
+        }
+    }
+
+    pub fn set_velocity(&mut self, id: i32, velocity: [i16; 3]) {
+        if let Some(e) = self.by_id.get_mut(&id) {
+            e.velocity = velocity;
+            e.velocity_updates = e.velocity_updates.wrapping_add(1);
         }
     }
 
@@ -318,6 +329,18 @@ mod tests {
         assert!(entities.get(1).unwrap().is_using_item());
         entities.set_flags(1, FLAG_SNEAKING);
         assert!(!entities.get(1).unwrap().is_using_item());
+    }
+
+    #[test]
+    fn velocity_updates_are_counted_even_when_unchanged() {
+        let mut entities = Entities::default();
+        entities.spawn(4, zombie_at(0, 0, 0));
+        entities.set_velocity(4, [800, -400, 0]);
+        entities.set_velocity(4, [800, -400, 0]);
+        let e = entities.get(4).unwrap();
+        assert_eq!((e.velocity, e.velocity_updates), ([800, -400, 0], 2));
+        entities.set_velocity(9, [1, 1, 1]);
+        assert!(entities.get(9).is_none());
     }
 
     #[test]

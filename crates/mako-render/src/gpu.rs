@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use glam::{Mat4, Vec3};
-use mako_assets::{BlockAtlas, Image};
+use mako_assets::{BlockAtlas, Image, ProjectileTextures};
 
 use crate::boxes::{BoxRenderer, Boxes};
 use crate::camera::Camera;
@@ -384,6 +384,10 @@ impl Renderer {
 
     pub fn set_armour_textures(&self, textures: &[Option<Image>]) {
         self.entity_renderer.set_armour(&self.queue, textures);
+    }
+
+    pub fn set_projectile_textures(&self, textures: &ProjectileTextures) {
+        self.entity_renderer.set_projectiles(textures, &self.queue);
     }
 
     pub fn set_player_skins(&self, steve: &Image, alex: &Image) -> bool {

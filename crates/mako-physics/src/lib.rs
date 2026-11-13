@@ -24,5 +24,5 @@ pub use player::{
     Abilities, Effects, EntityAction, Input, MovePacket, Player, SentState, TickOutput,
 };
 pub use rules::{BlockEffect, Ruleset, V189, Version};
-pub use shapes::{Kind, blocks_movement, collision_boxes, kind, slipperiness};
+pub use shapes::{Kind, blocks_movement, collision_boxes, is_water, kind, slipperiness};
 pub use sounds::{Cue, TickEnd, TickStart, Walker, break_cue, hit_cue, place_cue};

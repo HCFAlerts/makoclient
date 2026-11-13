@@ -14,6 +14,7 @@ pub mod occlusion;
 pub mod outline;
 pub mod pacing;
 pub mod player_model;
+pub mod projectiles;
 pub mod sky;
 pub mod ui;
 pub mod vertex;

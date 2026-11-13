@@ -1,4 +1,5 @@
 use mako_assets::{GuiAtlas, ICON, ItemModel, ItemModels};
+use mako_render::projectiles::SpriteLayer;
 use mako_render::{Color, HeldItem, Ui, rgb};
 use mako_world::item_data::{durability, item_model};
 use mako_world::{ItemStack, Worn};
@@ -67,6 +68,17 @@ impl ItemIcons {
             *tint = shaded(color, 1.0);
         }
         Some(HeldItem { model, tints })
+    }
+
+    pub fn sprite_layers(&self, item: u16, damage: i16) -> impl Iterator<Item = SpriteLayer> + '_ {
+        let layers = match item_model(item, damage).and_then(|n| self.models.get(n)) {
+            Some(ItemModel::Flat(layers)) => layers.as_slice(),
+            _ => &[],
+        };
+        layers.iter().map(move |layer| SpriteLayer {
+            icon: layer.icon,
+            color: shaded(self.tint_for(item, damage, None, layer.tint), 1.0),
+        })
     }
 
     fn tint(&self, stack: &ItemStack, layer: u8) -> u32 {

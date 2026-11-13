@@ -56,6 +56,7 @@ use crate::mod_menu::{ModMenu, Viewport};
 use crate::mods::{Mods, Potions, mods_path};
 use crate::net::{NetSession, PlayerUpdate, Target, parse_uuid};
 use crate::options_menu::OptionsMenu;
+use crate::projectiles::{self, ProjectileView, Projectiles};
 use crate::screenshot;
 use crate::server_ui::{invisible_to_viewer, name_tag_visible};
 use crate::settings::Settings;
@@ -164,6 +165,7 @@ pub struct App {
     lang: Arc<Translations>,
     entity_view: HashMap<i32, Vec3>,
     animator: Animator,
+    projectiles: Projectiles,
     skins_loaded: bool,
     skins: Skins,
     health: Option<f32>,
@@ -317,6 +319,13 @@ pub fn load_skins(renderer: &Renderer) -> bool {
     }
 }
 
+pub fn load_projectiles(renderer: &Renderer) {
+    match MinecraftDir::locate().and_then(|dir| dir.version("1.8.9")) {
+        Ok(mut jar) => renderer.set_projectile_textures(&jar.projectile_textures()),
+        Err(error) => log::warn!("cannot load 1.8.9 projectile textures: {error}"),
+    }
+}
+
 pub fn load_armour(renderer: &Renderer) {
     let load = || -> Result<_> { Ok(MinecraftDir::locate()?.version("1.8.9")?.armour_textures()) };
     match load() {
@@ -391,6 +400,7 @@ impl App {
             lang: Arc::new(Translations::default()),
             entity_view: HashMap::new(),
             animator: Animator::default(),
+            projectiles: Projectiles::default(),
             skins_loaded: false,
             skins: Skins::new(cache_dir()),
             health: None,
@@ -512,6 +522,7 @@ impl App {
         self.skins_loaded = load_skins(&renderer);
         load_sky_textures(&mut renderer);
         load_armour(&renderer);
+        load_projectiles(&renderer);
         if let Some(target) = self.options.connect.clone() {
             self.menu.page = Page::Connecting {
                 target: format!("{}:{}", target.host, target.port),
@@ -653,6 +664,7 @@ impl App {
         self.free_fly = false;
         self.entity_view.clear();
         self.animator.clear();
+        self.projectiles.clear();
         self.sounds.reset();
         self.self_model.clear();
         self.day = DayClock::default();
@@ -712,6 +724,7 @@ impl App {
             }
         }
         self.animator.track(&self.world.entities);
+        self.projectiles.sync(&self.world.entities);
         for &(id, event) in &changes.entity_events {
             self.animator.event(id, event);
         }
@@ -1472,7 +1485,9 @@ impl App {
         let entities = &self.world.entities;
         self.entity_view.retain(|id, _| entities.get(*id).is_some());
         for (id, entity) in entities.iter() {
-            if matches!(entity.kind, EntityKind::Player { .. }) {
+            if matches!(entity.kind, EntityKind::Player { .. })
+                || projectiles::kind_of(entity).is_some()
+            {
                 continue;
             }
             let (x, y, z) = entity.pos.to_blocks();
@@ -1627,6 +1642,36 @@ impl App {
             let held = equipment[SLOT_HELD].and_then(|worn| self.item_icons.held(&worn));
             mesh.player_held(&self.own_instance(&sample, &equipment), held.as_ref());
         }
+        self.push_projectiles(mesh, camera, right, up);
+    }
+
+    fn push_projectiles(&self, mesh: &mut EntityMesh, camera: &Camera, right: Vec3, up: Vec3) {
+        self.projectiles.draw(
+            mesh,
+            &ProjectileView {
+                eye: camera.position,
+                right,
+                up,
+            },
+            &self.item_icons,
+            |angler| self.angler_hand(angler, camera),
+        );
+    }
+
+    fn angler_hand(&self, angler: i32, camera: &Camera) -> Option<Vec3> {
+        let local = self.net.as_ref().and_then(NetSession::entity_id) == Some(angler);
+        if local && !self.view_perspective().is_third() {
+            return Some(projectiles::first_person_rod_hand(camera));
+        }
+        let (feet, body_yaw, sneaking) = if local {
+            let sample = self.self_model.sample()?;
+            (sample.position, sample.body_yaw, self.sim.player.sneaking)
+        } else {
+            let entity = self.world.entities.get(angler)?;
+            let sample = self.animator.get(angler)?.sample(self.animator.partial());
+            (sample.position, sample.body_yaw, entity.is_sneaking())
+        };
+        Some(projectiles::rod_hand(feet, body_yaw, sneaking))
     }
 
     fn own_look(&self) -> Look {
@@ -1951,6 +1996,7 @@ impl App {
             None => return,
         };
         self.animator.advance(dt, &self.world.entities);
+        self.projectiles.advance(dt, &self.world);
         if self.sim.is_active() {
             self.self_model.update(dt, &self.sim.player);
         } else {

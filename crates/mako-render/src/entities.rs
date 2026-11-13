@@ -1,8 +1,8 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Mat4, Vec3};
 use mako_assets::{
-    ARMOUR_HEIGHT, ARMOUR_TEXTURES, ARMOUR_WIDTH, GUI_ATLAS_SIZE, GUI_FONT, HeldModel, Image,
-    TINT_NONE,
+    ARMOUR_HEIGHT, ARMOUR_TEXTURES, ARMOUR_WIDTH, ARROW_SIZE, GUI_ATLAS_SIZE, GUI_FONT, HeldModel,
+    Image, PARTICLES_SIZE, ProjectileTextures, TINT_NONE,
 };
 use mako_world::SkinModel;
 use wgpu::util::DeviceExt;
@@ -14,13 +14,14 @@ use crate::player_model::{
     entity_shade, hand_matrix, inventory_light, inventory_matrix, render_feet, root_matrix,
     skin_boxes,
 };
+use crate::projectiles::{ARROW_ORIGIN, BOBBER_CELL, BOBBER_ORIGIN, BOBBER_SIZE};
 use crate::ui::Color;
 
 pub const SHEET_WIDTH: u32 = 1024;
 const SKIN_AREA_HEIGHT: u32 = 1024;
-const ARMOUR_TOP: u32 = SKIN_AREA_HEIGHT;
+pub(crate) const ARMOUR_TOP: u32 = SKIN_AREA_HEIGHT;
 const ARMOUR_AREA_HEIGHT: u32 = 64;
-const GUI_TOP: u32 = ARMOUR_TOP + ARMOUR_AREA_HEIGHT;
+pub(crate) const GUI_TOP: u32 = ARMOUR_TOP + ARMOUR_AREA_HEIGHT;
 pub const SHEET_HEIGHT: u32 = GUI_TOP + GUI_ATLAS_SIZE;
 pub const SKIN_SIZE: u32 = 64;
 const STEVE_ORIGIN: (u32, u32) = (0, 0);
@@ -85,7 +86,7 @@ struct EntityVertex {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Layer {
+pub(crate) enum Layer {
     Model = 0,
     SeeThrough = 1,
     DepthOnly = 2,
@@ -159,7 +160,7 @@ pub struct EntityMesh {
     batches: [Batch; LAYERS],
 }
 
-fn sheet_uv(origin: (u32, u32), u: f32, v: f32) -> [f32; 2] {
+pub(crate) fn sheet_uv(origin: (u32, u32), u: f32, v: f32) -> [f32; 2] {
     [
         (origin.0 as f32 + u) / SHEET_WIDTH as f32,
         (origin.1 as f32 + v) / SHEET_HEIGHT as f32,
@@ -182,7 +183,7 @@ impl EntityMesh {
         self.batches.iter().map(|b| b.indices.len() / 6).sum()
     }
 
-    fn quad(
+    pub(crate) fn quad(
         &mut self,
         layer: Layer,
         corners: [Vec3; 4],
@@ -919,6 +920,31 @@ impl EntityRenderer {
         }
     }
 
+    pub fn set_projectiles(&self, textures: &ProjectileTextures, queue: &wgpu::Queue) {
+        if let Some(arrow) = &textures.arrow
+            && arrow.width == ARROW_SIZE
+            && arrow.height == ARROW_SIZE
+            && arrow.rgba.len() == (ARROW_SIZE * ARROW_SIZE * 4) as usize
+        {
+            let layout = Region::image(ARROW_SIZE, ARROW_SIZE);
+            self.write_region(queue, &arrow.rgba, ARROW_ORIGIN, layout);
+        }
+        if let Some(particles) = &textures.particles
+            && particles.width == PARTICLES_SIZE
+            && particles.height == PARTICLES_SIZE
+            && particles.rgba.len() == (PARTICLES_SIZE * PARTICLES_SIZE * 4) as usize
+        {
+            let (x, y) = BOBBER_CELL;
+            let layout = Region {
+                offset: u64::from((y * PARTICLES_SIZE + x) * 4),
+                stride: PARTICLES_SIZE * 4,
+                width: BOBBER_SIZE,
+                height: BOBBER_SIZE,
+            };
+            self.write_region(queue, &particles.rgba, BOBBER_ORIGIN, layout);
+        }
+    }
+
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
@@ -986,6 +1012,17 @@ impl Region {
             width,
             height,
         }
+    }
+}
+
+#[cfg(test)]
+impl EntityMesh {
+    pub(crate) fn model_vertices(&self) -> Vec<([f32; 3], [f32; 2])> {
+        self.batches[Layer::Model as usize]
+            .vertices
+            .iter()
+            .map(|v| (v.pos, v.uv))
+            .collect()
     }
 }
 
@@ -1225,6 +1262,10 @@ mod tests {
     #[test]
     fn the_sheet_leaves_room_for_armour_and_the_gui_copy() {
         const { assert!(ARMOUR_TOP + 32 <= GUI_TOP) };
+        let armour_end = armour_origin(ARMOUR_TEXTURES - 1).0 + ARMOUR_WIDTH;
+        assert!(ARROW_ORIGIN.0 >= armour_end && ARROW_ORIGIN.0 + ARROW_SIZE <= BOBBER_ORIGIN.0);
+        assert!(BOBBER_ORIGIN.0 + BOBBER_SIZE <= SHEET_WIDTH);
+        assert!(ARROW_ORIGIN.1 + ARROW_SIZE <= GUI_TOP && BOBBER_ORIGIN.1 + BOBBER_SIZE <= GUI_TOP);
         assert_eq!(SHEET_HEIGHT, GUI_TOP + GUI_ATLAS_SIZE);
         assert!(armour_origin(ARMOUR_TEXTURES - 1).0 + ARMOUR_WIDTH <= SHEET_WIDTH);
         assert_eq!(SKIN_SLOTS, 248);
