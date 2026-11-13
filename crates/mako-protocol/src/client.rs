@@ -278,12 +278,14 @@ struct Shared {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClientConfig {
     pub view_distance: i8,
+    pub read_timeout: Duration,
 }
 
 impl Default for ClientConfig {
     fn default() -> Self {
         Self {
             view_distance: VIEW_DISTANCE,
+            read_timeout: PLAY_READ_TIMEOUT,
         }
     }
 }
@@ -528,7 +530,7 @@ fn connect(
     }
     let success = success.ok_or(Error::LoginTooLong)?;
 
-    stream.set_read_timeout(Some(PLAY_READ_TIMEOUT))?;
+    stream.set_read_timeout(Some(config.read_timeout))?;
 
     let shared = Arc::new(Shared {
         pose: Mutex::new(Pose::default()),
@@ -1151,7 +1153,10 @@ mod tests {
             "127.0.0.1",
             port,
             "Tester",
-            ClientConfig { view_distance: 5 },
+            ClientConfig {
+                view_distance: 5,
+                ..ClientConfig::default()
+            },
         )
         .unwrap();
         assert!(matches!(expect_event(&conn), ServerEvent::Joined { .. }));

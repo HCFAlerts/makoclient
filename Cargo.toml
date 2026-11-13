@@ -14,6 +14,7 @@ mako-assets = { path = "crates/mako-assets" }
 mako-audio = { path = "crates/mako-audio" }
 mako-auth = { path = "crates/mako-auth" }
 mako-inventory = { path = "crates/mako-inventory" }
+mako-local = { path = "crates/mako-local" }
 mako-mods = { path = "crates/mako-mods" }
 mako-physics = { path = "crates/mako-physics" }
 mako-protocol = { path = "crates/mako-protocol" }
