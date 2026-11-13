@@ -30,6 +30,8 @@ pub struct FrameStats {
     warmup: Duration,
     run: Duration,
     recording: bool,
+    presented_start: Option<u64>,
+    presented_end: u64,
     pub auto_demo: bool,
     pub no_hud: bool,
     pub fullscreen: bool,
@@ -64,6 +66,8 @@ impl FrameStats {
             warmup: seconds("MAKO_FRAME_STATS_WARMUP", DEFAULT_WARMUP_SECONDS),
             run: seconds("MAKO_FRAME_STATS_SECONDS", DEFAULT_SECONDS),
             recording: false,
+            presented_start: None,
+            presented_end: 0,
             auto_demo: flag("MAKO_FRAME_STATS_DEMO"),
             no_hud: flag("MAKO_FRAME_STATS_NOHUD"),
             fullscreen: flag("MAKO_FRAME_STATS_FULLSCREEN"),
@@ -92,8 +96,12 @@ impl FrameStats {
         }
     }
 
-    pub fn end(&mut self, now: Instant) -> bool {
+    pub fn end(&mut self, now: Instant, presented: u64) -> bool {
         self.last_end = Some(now);
+        if self.recording {
+            self.presented_start.get_or_insert(presented);
+            self.presented_end = presented;
+        }
         if now.duration_since(self.started) < self.warmup + self.run {
             return false;
         }
@@ -118,6 +126,11 @@ impl FrameStats {
             total / frames as f64,
             worst.len() as f64 * 1000.0 / worst_total,
             self.intervals[0],
+        );
+        let presented = self.presented_end - self.presented_start.unwrap_or(self.presented_end);
+        eprintln!(
+            "drawn {frames} frames, presented {presented} frames ({:.0} per s), the rest are drawn but not shown",
+            presented as f64 * 1000.0 / total,
         );
         eprintln!(
             "{:<12} {:>9} {:>9} {:>9} {:>7}",

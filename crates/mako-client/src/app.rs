@@ -2263,7 +2263,7 @@ impl App {
         }
         if let Some(s) = &mut self.frame_stats {
             s.phase(10, t_phase.elapsed());
-            if s.end(Instant::now()) {
+            if s.end(Instant::now(), gfx.renderer.presented_frames()) {
                 event_loop.exit();
             }
         }

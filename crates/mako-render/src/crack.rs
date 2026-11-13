@@ -4,6 +4,7 @@ use mako_assets::BlockAtlas;
 
 use crate::frame_arena::{ArenaSlice, FrameArena};
 use crate::frame_uniforms::{FrameUniforms, Slot};
+use crate::queue_gate::GatedQueue;
 
 pub const STAGES: usize = 10;
 pub const MAX_CRACKS: usize = 256;
@@ -195,7 +196,7 @@ impl CrackRenderer {
     pub fn new(
         device: &wgpu::Device,
         uniforms: &FrameUniforms,
-        queue: &wgpu::Queue,
+        queue: &GatedQueue,
         atlas: &BlockAtlas,
         color_format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,

@@ -5,6 +5,7 @@ use wgpu::util::DeviceExt;
 use crate::daylight::FogUniform;
 use crate::frame_arena::{ArenaSlice, FrameArena};
 use crate::frame_uniforms::{FrameUniforms, Slot};
+use crate::queue_gate::GatedQueue;
 use crate::ui::Color;
 
 const EDGE: f32 = 0.03;
@@ -234,7 +235,7 @@ impl BoxRenderer {
         }
     }
 
-    pub fn set_fog(&self, queue: &wgpu::Queue, fog: &FogUniform) {
+    pub fn set_fog(&self, queue: &GatedQueue, fog: &FogUniform) {
         queue.write_buffer(&self.fog, 0, bytemuck::bytes_of(fog));
     }
 

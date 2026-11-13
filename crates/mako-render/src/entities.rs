@@ -16,6 +16,7 @@ use crate::player_model::{
     entity_shade, hand_matrix, inventory_light, inventory_matrix, render_feet, root_matrix,
     skin_boxes,
 };
+use crate::queue_gate::GatedQueue;
 use crate::ui::Color;
 
 pub const SHEET_WIDTH: u32 = 1024;
@@ -860,7 +861,7 @@ impl EntityRenderer {
         }
     }
 
-    fn write_region(&self, queue: &wgpu::Queue, data: &[u8], origin: (u32, u32), layout: Region) {
+    fn write_region(&self, queue: &GatedQueue, data: &[u8], origin: (u32, u32), layout: Region) {
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.sheet,
@@ -886,7 +887,7 @@ impl EntityRenderer {
         );
     }
 
-    pub fn set_skins(&self, queue: &wgpu::Queue, steve: &Image, alex: &Image) -> bool {
+    pub fn set_skins(&self, queue: &GatedQueue, steve: &Image, alex: &Image) -> bool {
         let valid = |image: &Image| {
             image.width == SKIN_SIZE
                 && image.height == SKIN_SIZE
@@ -901,7 +902,7 @@ impl EntityRenderer {
         true
     }
 
-    pub fn set_slot(&self, queue: &wgpu::Queue, slot: u16, image: &Image) -> bool {
+    pub fn set_slot(&self, queue: &GatedQueue, slot: u16, image: &Image) -> bool {
         let fits = slot < SKIN_SLOTS
             && image.width == SKIN_SIZE
             && (1..=SKIN_SIZE).contains(&image.height)
@@ -914,7 +915,7 @@ impl EntityRenderer {
         true
     }
 
-    pub fn set_font(&self, queue: &wgpu::Queue, gui_rgba: &[u8]) -> bool {
+    pub fn set_font(&self, queue: &GatedQueue, gui_rgba: &[u8]) -> bool {
         if gui_rgba.len() != (GUI_ATLAS_SIZE * GUI_ATLAS_SIZE * 4) as usize {
             return false;
         }
@@ -934,11 +935,11 @@ impl EntityRenderer {
         true
     }
 
-    pub fn set_fog(&self, queue: &wgpu::Queue, fog: &FogUniform) {
+    pub fn set_fog(&self, queue: &GatedQueue, fog: &FogUniform) {
         queue.write_buffer(&self.world.fog, 0, bytemuck::bytes_of(fog));
     }
 
-    pub fn set_armour(&self, queue: &wgpu::Queue, textures: &[Option<Image>]) {
+    pub fn set_armour(&self, queue: &GatedQueue, textures: &[Option<Image>]) {
         for (index, image) in textures.iter().take(ARMOUR_TEXTURES).enumerate() {
             let Some(image) = image else { continue };
             let fits = image.width == ARMOUR_WIDTH

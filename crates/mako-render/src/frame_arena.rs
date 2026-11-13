@@ -1,3 +1,4 @@
+use crate::queue_gate::GatedQueue;
 const ALIGN: u64 = 16;
 const INITIAL_CAPACITY: u64 = 8 * 1024 * 1024;
 
@@ -81,7 +82,7 @@ impl FrameArena {
         Some(slice)
     }
 
-    pub fn flush(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+    pub fn flush(&mut self, device: &wgpu::Device, queue: &GatedQueue) {
         if !self.bytes.is_empty() {
             self.bytes.resize(self.bytes.len().next_multiple_of(4), 0);
             queue.write_buffer(&self.buffer, 0, &self.bytes);

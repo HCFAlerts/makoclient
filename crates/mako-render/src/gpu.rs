@@ -1,3 +1,6 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use glam::{Mat4, Vec3};
@@ -14,6 +17,7 @@ use crate::frame_arena::FrameArena;
 use crate::frame_uniforms::FrameUniforms;
 use crate::outline::OutlineRenderer;
 use crate::pacing::{InFlight, MAX_FRAMES_IN_FLIGHT, PresentPacer};
+use crate::queue_gate::{Gate, GatedQueue, SPIN};
 use crate::sky::SkyRenderer;
 use crate::ui::{Ui, UiRenderer};
 use crate::world_renderer::WorldRenderer;
@@ -54,7 +58,7 @@ pub struct Screenshot {
 pub struct Renderer {
     surface: Option<wgpu::Surface<'static>>,
     device: wgpu::Device,
-    queue: wgpu::Queue,
+    queue: GatedQueue,
     config: wgpu::SurfaceConfiguration,
     world: WorldRenderer,
     ui: Ui,
@@ -85,7 +89,135 @@ pub struct Renderer {
     last_fog: Option<FogUniform>,
     frame_uniforms: FrameUniforms,
     frame_arena: FrameArena,
+    gate: Arc<Gate>,
+    worker: Option<Worker>,
+    presented: u64,
     last_timings: RenderTimings,
+}
+
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        self.worker = None;
+    }
+}
+
+struct Job {
+    commands: wgpu::CommandBuffer,
+    frame: Option<wgpu::SurfaceTexture>,
+    limit_in_flight: bool,
+}
+
+#[derive(Default)]
+struct WorkerStats {
+    submit_ns: AtomicU64,
+    present_ns: AtomicU64,
+}
+
+impl WorkerStats {
+    fn snapshot(&self) -> (Duration, Duration) {
+        (
+            Duration::from_nanos(self.submit_ns.load(Ordering::Relaxed)),
+            Duration::from_nanos(self.present_ns.load(Ordering::Relaxed)),
+        )
+    }
+}
+
+struct Worker {
+    sender: Option<mpsc::Sender<Job>>,
+    handle: Option<thread::JoinHandle<()>>,
+    stats: Arc<WorkerStats>,
+}
+
+impl Worker {
+    fn spawn(device: wgpu::Device, queue: wgpu::Queue, gate: Arc<Gate>) -> Option<Self> {
+        let (sender, receiver) = mpsc::channel();
+        let stats = Arc::new(WorkerStats::default());
+        let thread_stats = stats.clone();
+        let handle = thread::Builder::new()
+            .name("mako-render".into())
+            .spawn(move || run_worker(&device, &queue, &gate, &thread_stats, &receiver))
+            .ok()?;
+        Some(Self {
+            sender: Some(sender),
+            handle: Some(handle),
+            stats,
+        })
+    }
+
+    fn send(&self, gate: &Gate, job: Job) -> bool {
+        let Some(sender) = &self.sender else {
+            return false;
+        };
+        gate.begin();
+        if sender.send(job).is_err() {
+            gate.finish();
+            return false;
+        }
+        true
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.sender = None;
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn run_worker(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    gate: &Gate,
+    stats: &WorkerStats,
+    receiver: &mpsc::Receiver<Job>,
+) {
+    let mut in_flight = InFlight::new(MAX_FRAMES_IN_FLIGHT);
+    let mut limited = false;
+    loop {
+        let waiting = Instant::now();
+        let job = loop {
+            match receiver.try_recv() {
+                Ok(job) => break job,
+                Err(mpsc::TryRecvError::Disconnected) => return,
+                Err(mpsc::TryRecvError::Empty) if waiting.elapsed() < SPIN => {
+                    std::hint::spin_loop();
+                }
+                Err(mpsc::TryRecvError::Empty) => match receiver.recv() {
+                    Ok(job) => break job,
+                    Err(_) => return,
+                },
+            }
+        };
+        let started = Instant::now();
+        let submission = queue.submit(Some(job.commands));
+        let submitted = Instant::now();
+        let mut present = Duration::ZERO;
+        if let Some(frame) = job.frame {
+            queue.present(frame);
+            present = submitted.elapsed();
+        }
+        stats
+            .submit_ns
+            .store((submitted - started).as_nanos() as u64, Ordering::Relaxed);
+        stats
+            .present_ns
+            .store(present.as_nanos() as u64, Ordering::Relaxed);
+        gate.finish();
+        if job.limit_in_flight {
+            limited = true;
+            if let Some(oldest) = in_flight.push(submission) {
+                let _ = device.poll(wgpu::PollType::Wait {
+                    submission_index: Some(oldest),
+                    timeout: None,
+                });
+            }
+        } else if limited {
+            limited = false;
+            in_flight = InFlight::new(MAX_FRAMES_IN_FLIGHT);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -235,6 +367,11 @@ impl Renderer {
             multi_draw: multi_draw_supported(&adapter),
         };
         let mut renderer = Self::build(Some(surface), gpu, config, atlas, size, pacing);
+        renderer.worker = Worker::spawn(
+            renderer.device.clone(),
+            renderer.queue.raw().clone(),
+            renderer.gate.clone(),
+        );
         renderer.present_modes = capabilities.present_modes;
         renderer.refresh_millihertz = refresh_millihertz;
         renderer.vsync = vsync;
@@ -290,6 +427,8 @@ impl Renderer {
             adapter_info,
             multi_draw,
         } = gpu;
+        let gate = Arc::new(Gate::default());
+        let queue = GatedQueue::new(queue, gate.clone());
         let frame_uniforms = FrameUniforms::new(&device);
         let frame_arena = FrameArena::new(&device);
         let world = WorldRenderer::new(
@@ -356,6 +495,9 @@ impl Renderer {
             last_fog: None,
             frame_uniforms,
             frame_arena,
+            gate,
+            worker: None,
+            presented: 0,
             refresh_millihertz: None,
             vsync: true,
         }
@@ -386,6 +528,10 @@ impl Renderer {
 
     pub fn set_ambient_light(&mut self, ambient: f32) {
         self.world.set_ambient_light(ambient);
+    }
+
+    pub fn presented_frames(&self) -> u64 {
+        self.presented
     }
 
     pub fn last_timings(&self) -> RenderTimings {
@@ -568,6 +714,7 @@ impl Renderer {
     }
 
     fn reconfigure(&mut self) {
+        self.gate.wait_idle();
         if let Some(surface) = &self.surface {
             surface.configure(&self.device, &self.config);
         }
@@ -828,6 +975,7 @@ impl Renderer {
         let (frame, suboptimal) = if skip_present {
             (None, false)
         } else {
+            self.gate.wait_idle();
             match surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(frame) => (Some(frame), false),
                 wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (Some(frame), true),
@@ -848,7 +996,36 @@ impl Renderer {
         let encoder = self.draw_frame(camera, &view);
         let t2 = Instant::now();
         self.last_timings.encode = (t2 - t1).saturating_sub(self.last_timings.prepare);
-        let submission = self.queue.submit(Some(encoder.finish()));
+        let commands = encoder.finish();
+        let capture = frame.is_some() && self.capture_requested;
+        if let (Some(worker), false) = (&self.worker, capture) {
+            if frame.is_some() {
+                self.presented += 1;
+                if let Some(pacing) = &mut self.pacing {
+                    pacing.pacer.presented(now);
+                }
+            }
+            let job = Job {
+                commands,
+                frame,
+                limit_in_flight: self.pacing.is_some(),
+            };
+            if !worker.send(&self.gate, job) {
+                log::error!("the render thread stopped");
+                self.worker = None;
+            }
+            let stats = self.worker.as_ref().map(|w| w.stats.snapshot());
+            let (submit, present) = stats.unwrap_or_default();
+            self.last_timings.submit = submit;
+            self.last_timings.present = present;
+            self.last_timings.wait = self.gate.take_blocked();
+            if suboptimal {
+                self.reconfigure();
+            }
+            return true;
+        }
+        self.gate.wait_idle();
+        let submission = self.queue.submit(Some(commands));
         let t3 = Instant::now();
         self.last_timings.submit = t3 - t2;
         self.last_timings.present = Duration::ZERO;
@@ -858,6 +1035,7 @@ impl Renderer {
                 self.screenshot = self.read_frame(&frame.texture);
             }
             self.queue.present(frame);
+            self.presented += 1;
             self.last_timings.present = t3.elapsed();
             if let Some(pacing) = &mut self.pacing {
                 pacing.pacer.presented(now);
@@ -880,6 +1058,7 @@ impl Renderer {
     }
 
     pub fn capture(&mut self, camera: &Camera) -> Result<Image, RenderError> {
+        self.gate.wait_idle();
         let (width, height) = (self.config.width, self.config.height);
         let extent = wgpu::Extent3d {
             width,

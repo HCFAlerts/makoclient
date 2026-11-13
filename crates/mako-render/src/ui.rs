@@ -4,6 +4,7 @@ use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
 use crate::frame_arena::{ArenaSlice, FrameArena};
+use crate::queue_gate::GatedQueue;
 
 const ATLAS_SIZE: u32 = 1024;
 pub const GUI_SIZE: u32 = mako_assets::GUI_ATLAS_SIZE;
@@ -655,7 +656,7 @@ impl UiRenderer {
         }
     }
 
-    pub fn set_gui(&self, queue: &wgpu::Queue, rgba: &[u8]) -> bool {
+    pub fn set_gui(&self, queue: &GatedQueue, rgba: &[u8]) -> bool {
         if rgba.len() != (GUI_SIZE * GUI_SIZE * 4) as usize {
             return false;
         }
@@ -676,7 +677,7 @@ impl UiRenderer {
         true
     }
 
-    pub fn prepare(&mut self, queue: &wgpu::Queue, arena: &mut FrameArena, ui: &mut Ui) {
+    pub fn prepare(&mut self, queue: &GatedQueue, arena: &mut FrameArena, ui: &mut Ui) {
         if self.screen_size != [ui.width, ui.height] {
             self.screen_size = [ui.width, ui.height];
             queue.write_buffer(

@@ -6,6 +6,7 @@ use mako_assets::Image;
 
 use crate::daylight::{Dimension, Environment, horizon_glow, moon_phase, star_brightness};
 use crate::frame_uniforms::{FrameUniforms, Slot, slot_binding};
+use crate::queue_gate::GatedQueue;
 
 const STAR_COUNT: usize = 1500;
 const STAR_SEED: u64 = 0x4D41_4B4F_5354_4152;
@@ -191,7 +192,7 @@ fn glow_vertices(color: [f32; 3], alpha: f32, east: bool) -> [SkyVertex; GLOW_VE
 
 fn body_texture(
     device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    queue: &GatedQueue,
     label: &str,
     image: &Image,
 ) -> wgpu::TextureView {
@@ -236,7 +237,7 @@ fn valid_image(image: &Image, columns: u32, rows: u32) -> bool {
 
 pub struct SkyRenderer {
     device: wgpu::Device,
-    queue: wgpu::Queue,
+    queue: GatedQueue,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     uniform: wgpu::Buffer,
@@ -257,7 +258,7 @@ pub struct SkyRenderer {
 impl SkyRenderer {
     pub fn new(
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &GatedQueue,
         uniforms: &FrameUniforms,
         color_format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,

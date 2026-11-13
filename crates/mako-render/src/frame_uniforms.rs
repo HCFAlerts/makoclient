@@ -1,3 +1,4 @@
+use crate::queue_gate::GatedQueue;
 use std::num::NonZeroU64;
 
 const SLOT_SIZE: usize = 256;
@@ -49,7 +50,7 @@ impl FrameUniforms {
         self.bytes[start..start + data.len()].copy_from_slice(data);
     }
 
-    pub fn flush(&self, queue: &wgpu::Queue) {
+    pub fn flush(&self, queue: &GatedQueue) {
         queue.write_buffer(&self.buffer, 0, &self.bytes);
     }
 }

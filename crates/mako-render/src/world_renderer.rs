@@ -14,6 +14,7 @@ use crate::frame_uniforms::{FrameUniforms, Slot};
 use crate::frustum::Frustum;
 use crate::mesher::{FACE_SLOTS, SectionMesh};
 use crate::occlusion::Occlusion;
+use crate::queue_gate::GatedQueue;
 use crate::vertex::PackedVertex;
 use crate::visibility::{ALL_FACES, facing_mask, for_each_run};
 
@@ -110,7 +111,7 @@ struct Visible {
 
 pub struct WorldRenderer {
     device: wgpu::Device,
-    queue: wgpu::Queue,
+    queue: GatedQueue,
     pipelines: [wgpu::RenderPipeline; 3],
     bind_group: wgpu::BindGroup,
     fog_buffer: wgpu::Buffer,
@@ -201,7 +202,7 @@ fn index_data() -> Vec<u32> {
 impl WorldRenderer {
     pub fn new(
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &GatedQueue,
         uniforms: &FrameUniforms,
         atlas: &BlockAtlas,
         color_format: wgpu::TextureFormat,
@@ -844,6 +845,7 @@ mod tests {
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
         let (device, queue) =
             pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let queue = GatedQueue::new(queue, Default::default());
         let uniforms = FrameUniforms::new(&device);
         WorldRenderer::new(
             &device,

@@ -17,6 +17,7 @@ pub mod occlusion;
 pub mod outline;
 pub mod pacing;
 pub mod player_model;
+pub mod queue_gate;
 pub mod sky;
 pub mod ui;
 pub mod vertex;
