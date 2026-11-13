@@ -193,7 +193,7 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     let name = scene.name?;
     let page = match name {
         "mods-hud" | "inventory-hud" => None,
-        "mods-hub" | "mods-menu" | "mods-server" => Some(ModPage::Mods),
+        "mods-hub" | "mods-menu" | "mods-mixed" | "mods-server" => Some(ModPage::Mods),
         "crosshair-editor" => Some(ModPage::Mod(
             mako_mods::BUILTIN
                 .iter()
@@ -210,12 +210,19 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         config.menu_theme = mako_mods::MenuTheme::Sakura;
     }
     for info in mako_mods::BUILTIN {
-        if info.hud.is_some()
-            && (!matches!(
-                name,
-                "inventory-hud" | "inventory-hud-editor" | "hud-editor-sakura"
-            ) || matches!(info.id, mako_mods::ITEM_COUNTER | mako_mods::PLAYTIME))
-        {
+        let wanted = if name == "mods-mixed" {
+            matches!(
+                info.id,
+                mako_mods::KEYSTROKES | mako_mods::FPS | mako_mods::COORDINATES
+            )
+        } else {
+            info.hud.is_some()
+                && (!matches!(
+                    name,
+                    "inventory-hud" | "inventory-hud-editor" | "hud-editor-sakura"
+                ) || matches!(info.id, mako_mods::ITEM_COUNTER | mako_mods::PLAYTIME))
+        };
+        if wanted {
             config.set_enabled(info.id, true);
         }
     }

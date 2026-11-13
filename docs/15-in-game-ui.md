@@ -10,7 +10,7 @@ Planned 2026-11-12 from the founder's review of Lunar and Feather in-game menus.
 
 ## Mod menu
 
-Right Shift opens the HUD editor. Choose Mods on the editor bar to open the mod list. Search or filter by category, click a row to open its settings, or flip its switch. Each row shows the mod's name and a one-line description; rows that are on carry an accent border. Mods disabled by a server stay listed with the server's reason.
+Right Shift opens the HUD editor. Choose Mods on the editor bar to open the mod window: a compact centred window with the Mako Client name, the Mods, Settings and Themes tabs and a close button. A sidebar lists the categories with a count and ends with Edit HUD. The grid shows one card per mod: its own line icon, the name, an Options row and a full-width Enabled or Disabled bar. Enabled cards have an accent edge. Hovering a card shows its one-line description. Mods disabled by a server stay listed with a Locked bar and the server's reason.
 
 ## Profiles
 
@@ -42,8 +42,8 @@ Right Shift opens the HUD editor. Choose Mods on the editor bar to open the mod 
 Built: the Right Shift mod menu, built-in mods, the HUD editor and the server control channel ([16-server-mod-control.md](16-server-mod-control.md)). Profiles, favourites, the grid or list switch and cosmetics are not built yet.
 
 - **Code.** `crates/mako-mods`: the mod list (id, name, category, settings, default HUD place), the per-player settings file, the server rules, toggle sprint, freelook and the click counter. `crates/mako-client`: `mods.rs` (state and plugin messages), `hud_mods.rs` (the HUD mods), `mod_menu.rs` (menu, mod settings and HUD editor).
-- **Mod menu.** The panel uses white text and the selected theme. The grid shows the mod name, its state and a settings button. Keyboard arrows or Tab move focus, Enter activates a control and Shift+Enter opens the focused mod's settings. The wheel scrolls the grid.
-- **Mod settings.** The sliders icon opens a page with the on/off switch, the description, a row per setting (switches, arrows for choices), "Reset settings", "Edit position" and a preview for HUD mods.
+- **Mod menu.** The window uses the selected theme; labels on tabs and buttons are small letter-spaced capitals. The grid shows four cards per row at 16:9 (fewer in narrow windows), each with icon, name, Options and the state bar. Keyboard arrows or Tab move focus, Enter activates a control and Shift+Enter opens the focused mod's settings. The wheel scrolls the grid.
+- **Mod settings.** Options opens a page with the mod icon, the Enabled or Disabled state, the description, a row per setting (On/Off buttons, arrows for choices), "Reset settings", "Edit position" and a preview for HUD mods.
 - **Settings tab.** HUD layout, Minecraft options, reset of the HUD layout, the server rules in plain words and the menu key.
 - **HUD editor.** Every enabled HUD mod has an outline, with sample content for empty widgets. Done, Escape or Right Shift return to the game. Positions are stored as fractions of the free screen space. A widget snapped to the center or an edge keeps that alignment when the window or widget changes size.
 - **Settings file.** `<config dir>/mods/<uuid>.json` (or `offline-<name>.json` without a session). JSON with a version, a menu theme, editor preferences, then per mod `enabled`, `settings` and `hud` (`x`, `y`, `scale`). Loading never fails: a broken file, wrong types, unknown ids, out-of-range numbers and files over 256 KiB fall back to defaults. Saving writes a temporary file and renames it. All mods are off by default.
@@ -67,6 +67,7 @@ Screenshots (1280x720, GUI scale 3, `mako-client --screenshot out.png --scene <n
 | Scene | Picture |
 | --- | --- |
 | `mods-menu` | [mod menu](images/mods-menu.png) |
+| `mods-mixed` | [mod menu with some mods off](images/mods-mixed.png) |
 | `mods-server` | [server rules](images/mods-server.png) |
 | `mods-settings` | [mod settings](images/mods-settings.png) |
 | `mods-hud` | [HUD mods in game](images/mods-hud.png) |

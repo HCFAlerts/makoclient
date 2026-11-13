@@ -641,7 +641,7 @@ impl Menu {
                     "client",
                     word,
                     Weight::SemiBold,
-                    palette.accent,
+                    palette.accent_text,
                 );
                 font.draw(ui, 4.0, h - 13.0, "Mako Client 1.8.9", rgb(WHITE));
                 let note = "Not affiliated with Mojang";
