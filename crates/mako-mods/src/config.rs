@@ -63,6 +63,7 @@ impl Placement {
 #[derive(Debug, Clone, PartialEq)]
 struct State {
     enabled: bool,
+    favorite: bool,
     values: Vec<SettingValue>,
     placement: Option<Placement>,
 }
@@ -71,6 +72,7 @@ impl State {
     fn new(info: &ModInfo) -> Self {
         Self {
             enabled: false,
+            favorite: false,
             values: info
                 .settings
                 .iter()
@@ -246,6 +248,10 @@ impl ModConfig {
                 .get("enabled")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            state.favorite = entry
+                .get("favorite")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             if let Some(values) = entry.get("settings").and_then(Value::as_object) {
                 for (def, slot) in info.settings.iter().zip(&mut state.values) {
                     if let Some(value) = values
@@ -280,6 +286,9 @@ impl ModConfig {
         for (info, state) in BUILTIN.iter().zip(&self.states) {
             let mut entry = Map::new();
             entry.insert("enabled".into(), Value::Bool(state.enabled));
+            if state.favorite {
+                entry.insert("favorite".into(), Value::Bool(true));
+            }
             let settings: Map<String, Value> = info
                 .settings
                 .iter()
@@ -356,6 +365,16 @@ impl ModConfig {
         }
     }
 
+    pub fn favorite(&self, id: &str) -> bool {
+        Self::index(id).is_some_and(|i| self.states[i].favorite)
+    }
+
+    pub fn set_favorite(&mut self, id: &str, favorite: bool) {
+        if let Some(i) = Self::index(id) {
+            self.states[i].favorite = favorite;
+        }
+    }
+
     pub fn value(&self, id: &str, key: &str) -> Option<SettingValue> {
         let i = Self::index(id)?;
         let (slot, _) = BUILTIN[i].setting(key)?;
@@ -410,9 +429,12 @@ impl ModConfig {
             self.crosshair_pixels = None;
         }
         if let Some(i) = Self::index(id) {
-            let enabled = self.states[i].enabled;
+            let State {
+                enabled, favorite, ..
+            } = self.states[i];
             self.states[i] = State::new(&BUILTIN[i]);
             self.states[i].enabled = enabled;
+            self.states[i].favorite = favorite;
         }
     }
 
@@ -476,6 +498,7 @@ mod tests {
         config.menu_theme = MenuTheme::Sakura;
         config.set_enabled(crate::FPS, true);
         config.set_enabled(crate::FREELOOK, true);
+        config.set_favorite(crate::ZOOM, true);
         assert!(config.set_value(crate::FREELOOK, "mode", SettingValue::Choice(1)));
         assert!(config.set_value(crate::FPS, "background", SettingValue::Bool(false)));
         config.set_placement(
@@ -583,7 +606,7 @@ mod tests {
     }
 
     #[test]
-    fn reset_keeps_the_enabled_state() {
+    fn reset_keeps_the_enabled_state_and_favorite() {
         let mut config = ModConfig::default();
         config.set_enabled(crate::CPS, true);
         config.set_value(crate::CPS, "right", SettingValue::Bool(false));
@@ -595,8 +618,10 @@ mod tests {
                 scale: 1.0,
             }),
         );
+        config.set_favorite(crate::CPS, true);
         config.reset(crate::CPS);
         assert!(config.enabled(crate::CPS));
+        assert!(config.favorite(crate::CPS));
         assert!(config.flag(crate::CPS, "right"));
         assert_eq!(config.placement(crate::CPS).map(|p| p.x), Some(0.0));
     }

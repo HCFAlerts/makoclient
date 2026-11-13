@@ -22,6 +22,9 @@ const CARD_H: f32 = 80.0;
 const CARD_MIN_W: f32 = 78.0;
 const SIDEBAR_W: f32 = 92.0;
 const HEADER_H: f32 = 30.0;
+const CARD_RADIUS: f32 = 6.0;
+const EDGE: f32 = 0.8;
+const CARD_FOCUS: isize = 3;
 const GAP: f32 = 6.0;
 const HANDLE: f32 = 4.0;
 
@@ -37,12 +40,14 @@ pub enum Page {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Filter {
     All,
+    Favorites,
     Category(Category),
     Server,
 }
 
-const FILTERS: [(Filter, &str); 4] = [
+const FILTERS: [(Filter, &str); 5] = [
     (Filter::All, "All"),
+    (Filter::Favorites, "Favorites"),
     (Filter::Category(Category::PvpHud), "HUD"),
     (Filter::Category(Category::Visual), "Visual"),
     (Filter::Server, "Server"),
@@ -61,6 +66,7 @@ enum Hit {
     Search,
     Toggle(usize),
     Gear(usize),
+    Favorite(usize),
     Card(usize),
     Back,
     Setting(usize, usize, i8),
@@ -82,6 +88,7 @@ impl Hit {
             self,
             Self::Toggle(_)
                 | Self::Gear(_)
+                | Self::Favorite(_)
                 | Self::EditHud
                 | Self::TabThemes
                 | Self::Back
@@ -262,6 +269,7 @@ fn matches(info: &ModInfo, filter: Filter, search: &str, mods: &Mods) -> bool {
     let wanted = match filter {
         Filter::All => true,
         Filter::Category(category) => info.category == category,
+        Filter::Favorites => mods.config.favorite(info.id),
         Filter::Server => mods.reason(info.id).is_some(),
     };
     if !wanted {
@@ -389,11 +397,10 @@ impl Caps {
 
 fn chip(ui: &mut Ui, rect: Rect, label: &str, on: bool, hovered: bool, palette: Palette) {
     if on {
-        ui.rect(rect.x, rect.y, rect.w, rect.h, palette.accent, 3.0);
-        if hovered {
-            ui.rect(rect.x, rect.y, rect.w, rect.h, rgba(TEXT, 0.18), 3.0);
-        }
-        LABEL.centered(ui, rect, label, palette.on_accent);
+        let mut fill = palette.accent;
+        fill[3] = if hovered { 0.36 } else { 0.24 };
+        ui.rect(rect.x, rect.y, rect.w, rect.h, fill, 3.0);
+        LABEL.centered(ui, rect, label, palette.accent_text);
     } else {
         let fill = if hovered {
             palette.control
@@ -404,6 +411,101 @@ fn chip(ui: &mut Ui, rect: Rect, label: &str, on: bool, hovered: bool, palette: 
         ui.stroke(rect.x, rect.y, rect.w, rect.h, palette.divider, 3.0, 0.6);
         let color = if hovered { rgb(TEXT) } else { palette.muted };
         LABEL.centered(ui, rect, label, color);
+    }
+}
+
+fn mix(a: Color, b: Color, amount: f32) -> Color {
+    let [r, g, b, _]: Color = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * amount);
+    [r, g, b, 1.0]
+}
+
+fn fade(ui: &mut Ui, (x, y): (f32, f32), (dx, dy): (f32, f32), length: f32, color: Color) {
+    const STEPS: usize = 10;
+    let step = length / STEPS as f32;
+    for i in 0..STEPS {
+        let along = i as f32 * step;
+        let (sx, sy) = (x + dx * along, y + dy * along);
+        let (rx, ry, rw, rh) = if dx != 0.0 {
+            (if dx > 0.0 { sx } else { sx - step }, sy, step, EDGE)
+        } else {
+            (sx, if dy > 0.0 { sy } else { sy - step }, EDGE, step)
+        };
+        let alpha = color[3] * (1.0 - i as f32 / STEPS as f32);
+        ui.rect(rx, ry, rw, rh, [color[0], color[1], color[2], alpha], 0.0);
+    }
+}
+
+fn corner_accents(ui: &mut Ui, card: Rect, color: Color) {
+    let reach = (card.w.min(card.h) * 0.36).min(28.0);
+    let arc = CARD_RADIUS - EDGE / 2.0;
+    let (right, bottom) = (card.x + card.w, card.y + card.h);
+    ring(
+        ui,
+        (card.x + CARD_RADIUS, card.y + CARD_RADIUS),
+        arc,
+        EDGE,
+        PI,
+        PI * 1.5,
+        color,
+    );
+    fade(ui, (card.x + CARD_RADIUS, card.y), (1.0, 0.0), reach, color);
+    fade(ui, (card.x, card.y + CARD_RADIUS), (0.0, 1.0), reach, color);
+    ring(
+        ui,
+        (right - CARD_RADIUS, bottom - CARD_RADIUS),
+        arc,
+        EDGE,
+        0.0,
+        PI * 0.5,
+        color,
+    );
+    fade(
+        ui,
+        (right - CARD_RADIUS, bottom - EDGE),
+        (-1.0, 0.0),
+        reach,
+        color,
+    );
+    fade(
+        ui,
+        (right - EDGE, bottom - CARD_RADIUS),
+        (0.0, -1.0),
+        reach,
+        color,
+    );
+}
+
+fn gear_icon(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, color: Color) {
+    let w = (r * 0.2).max(0.8);
+    ring(ui, (cx, cy), r * 0.56, w, 0.0, TAU, color);
+    ring(ui, (cx, cy), r * 0.2, w, 0.0, TAU, color);
+    for tooth in 0..8 {
+        let (s, c) = (tooth as f32 * TAU / 8.0 + TAU / 16.0).sin_cos();
+        ui.line(
+            (cx + c * r * 0.6, cy + s * r * 0.6),
+            (cx + c * r * 0.84, cy + s * r * 0.84),
+            r * 0.3,
+            color,
+        );
+    }
+}
+fn heart_icon(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, color: Color, filled: bool) {
+    let lobe = r * 0.46;
+    let (lx, rx, ly) = (cx - r * 0.42, cx + r * 0.42, cy - r * 0.2);
+    let tip = (cx, cy + r * 0.78);
+    if filled {
+        for x in [lx, rx] {
+            ui.rect(x - lobe, ly - lobe, lobe * 2.0, lobe * 2.0, color, lobe);
+            ui.line((x, ly), tip, lobe * 1.7, color);
+        }
+        return;
+    }
+    let w = (r * 0.2).max(0.8);
+    ring(ui, (lx, ly), lobe, w, PI * 0.78, TAU, color);
+    ring(ui, (rx, ly), lobe, w, PI, PI * 2.22, color);
+    for (x, angle) in [(lx, PI * 0.78), (rx, PI * 0.22)] {
+        let (s, c) = angle.sin_cos();
+        ui.line((x + c * lobe, ly + s * lobe), tip, w, color);
     }
 }
 
@@ -444,14 +546,6 @@ fn ring(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, width: f32, from: f32, to: f3
             width,
             color,
         );
-    }
-}
-
-fn sliders_icon(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, color: Color) {
-    for (dy, knob) in [(-r * 0.55, r * 0.35), (r * 0.55, -r * 0.35)] {
-        let y = cy + dy;
-        ui.line((cx - r, y), (cx + r, y), 1.0, color);
-        ui.rect(cx + knob - 1.6, y - 1.6, 3.2, 3.2, color, 1.6);
     }
 }
 
@@ -1070,7 +1164,7 @@ impl ModMenu {
             Some((current + delta).rem_euclid(len) as usize)
         };
         let wide = if self.page == Page::Mods {
-            2 * self.columns.max(1) as isize
+            CARD_FOCUS * self.columns.max(1) as isize
         } else {
             1
         };
@@ -1123,7 +1217,7 @@ impl ModMenu {
                 }
             }
         }
-        if let Some(Hit::Toggle(i) | Hit::Gear(i)) =
+        if let Some(Hit::Toggle(i) | Hit::Gear(i) | Hit::Favorite(i)) =
             self.focus.and_then(|f| focusable.get(f).copied())
             && let Some(position) = self.visible.iter().position(|&v| v == i)
         {
@@ -1175,6 +1269,11 @@ impl ModMenu {
                 outcome.click = mods.toggle(BUILTIN[i].id);
             }
             Hit::Card(i) | Hit::Gear(i) => self.show(Page::Mod(i)),
+            Hit::Favorite(i) => {
+                let id = BUILTIN[i].id;
+                mods.config.set_favorite(id, !mods.config.favorite(id));
+                mods.save();
+            }
             Hit::Setting(i, slot, direction) => {
                 let info = &BUILTIN[i];
                 let def = &info.settings[slot];
@@ -1587,6 +1686,8 @@ impl ModMenu {
                 self.visible.push(i);
             }
         }
+        self.visible
+            .sort_by_key(|&i| !mods.config.favorite(BUILTIN[i].id));
         self.columns = (((grid.w + GAP) / (CARD_MIN_W + GAP)).floor() as usize).max(1);
         self.rows = (((grid.h + GAP) / (CARD_H + GAP)).floor() as usize).max(1);
         let total_rows = self.visible.len().div_ceil(self.columns);
@@ -1598,6 +1699,7 @@ impl ModMenu {
         if self.visible.is_empty() {
             let text = match filter {
                 Filter::Server => "No mod is limited by this server.",
+                Filter::Favorites => "Click the heart on a mod to add it here.",
                 _ => "No mods match your search.",
             };
             centered_text(ui, grid, text, 6.0, Weight::Regular, self.palette.muted);
@@ -1641,95 +1743,121 @@ impl ModMenu {
     fn draw_card(&mut self, ui: &mut Ui, card: Rect, index: usize, mods: &Mods) -> Option<String> {
         let info = &BUILTIN[index];
         let locked = mods.reason(info.id);
-        let hovered = self.hovered.is_some_and(
-            |h| matches!(h, Hit::Card(i) | Hit::Toggle(i) | Hit::Gear(i) if i == index),
-        );
+        let hovered = self.hovered.is_some_and(|h| {
+            matches!(
+                h,
+                Hit::Card(i) | Hit::Toggle(i) | Hit::Gear(i) | Hit::Favorite(i) if i == index
+            )
+        });
         let enabled = locked.is_none() && mods.config.enabled(info.id);
         let fill = if hovered {
             self.palette.card_hover
         } else {
             self.palette.card
         };
-        ui.rect(card.x, card.y, card.w, card.h, fill, 6.0);
-        let mut edge = if enabled {
+        ui.rect(card.x, card.y, card.w, card.h, fill, CARD_RADIUS);
+        ui.stroke(
+            card.x,
+            card.y,
+            card.w,
+            card.h,
+            self.palette.divider,
+            CARD_RADIUS,
+            0.6,
+        );
+        let edge = if enabled {
             self.palette.accent
         } else {
-            self.palette.divider
+            mix(self.palette.card, rgb(TEXT), 0.42)
         };
-        if enabled {
-            edge[3] = 0.45;
+        if hovered {
+            ui.stroke(card.x, card.y, card.w, card.h, edge, CARD_RADIUS, 0.8);
+        } else {
+            corner_accents(ui, card, edge);
         }
-        ui.stroke(card.x, card.y, card.w, card.h, edge, 6.0, 0.6);
         self.push(card, Hit::Card(index));
 
-        let pad = 5.0;
-        let state = Rect::new(
-            card.x + pad,
-            card.y + card.h - pad - 13.0,
-            card.w - 2.0 * pad,
-            13.0,
-        );
-        let options = Rect::new(state.x, state.y - 16.0, state.w, 13.0);
-        let name_y = options.y - 5.0 - ui.line_height(6.0);
-        let icon_color = if enabled {
-            rgb(TEXT)
-        } else {
-            self.palette.muted
-        };
-        let room = name_y - card.y;
-        mod_icon(
+        let pad = 6.0;
+        let name = fit(
             ui,
-            info.id,
-            (card.x + card.w / 2.0, card.y + room / 2.0 + 1.0),
-            (room * 0.28).clamp(5.0, 11.0),
-            icon_color,
+            info.name,
+            6.0,
+            Weight::SemiBold,
+            card.w - 2.0 * pad - 18.0,
         );
-        let name = fit(ui, info.name, 6.0, Weight::SemiBold, card.w - 10.0);
         let name_color = if enabled { rgb(TEXT) } else { rgba(TEXT, 0.82) };
-        centered_text(
-            ui,
-            Rect::new(card.x, name_y, card.w, ui.line_height(6.0)),
+        ui.text(
+            card.x + pad + 1.0,
+            card.y + pad,
             &name,
             6.0,
             Weight::SemiBold,
             name_color,
         );
 
-        self.state_button(ui, state, index, locked.is_some(), enabled);
-        let hit = Hit::Gear(index);
-        let over = self.is_hovered(hit);
-        if self.is_focused(hit) {
-            outline(ui, options, self.palette.accent, 3.0);
-        }
-        let fill = if over {
-            self.palette.control_hover
+        let row_y = card.y + card.h - pad - 14.0;
+        let top = card.y + pad + ui.line_height(6.0);
+        let icon_color = if enabled {
+            rgb(TEXT)
         } else {
-            self.palette.control
+            self.palette.muted
         };
-        ui.rect(options.x, options.y, options.w, options.h, fill, 3.0);
-        let color = if over { rgb(TEXT) } else { rgba(TEXT, 0.78) };
-        LABEL.draw(
+        mod_icon(
             ui,
-            (
-                options.x + 7.0,
-                options.y + (options.h - ui.line_height(LABEL.size)) / 2.0,
-            ),
-            "Options",
-            color,
+            info.id,
+            (card.x + card.w / 2.0, (top + row_y) / 2.0),
+            ((row_y - top) * 0.3).clamp(5.0, 14.0),
+            icon_color,
         );
-        sliders_icon(
-            ui,
-            (options.x + options.w - 9.0, options.y + options.h / 2.0),
-            3.0,
-            color,
-        );
-        self.push(options, hit);
+
+        let state = Rect::new(card.x + pad, row_y, card.w - 2.0 * pad - 18.0, 14.0);
+        self.state_button(ui, state, index, locked.is_some(), enabled);
+        let gear = Rect::new(card.x + card.w - pad - 14.0, row_y, 14.0, 14.0);
+        self.icon_button(ui, gear, Hit::Gear(index), |ui, center, color| {
+            gear_icon(ui, center, 4.4, color);
+        });
+        let heart = Rect::new(card.x + card.w - pad - 14.0, card.y + pad - 1.0, 14.0, 14.0);
+        let favorite = mods.config.favorite(info.id);
+        let accent = self.palette.accent_text;
+        self.icon_button(ui, heart, Hit::Favorite(index), |ui, center, color| {
+            if favorite {
+                heart_icon(ui, center, 4.0, accent, true);
+            } else {
+                heart_icon(ui, center, 4.0, color, false);
+            }
+        });
 
         match locked {
             Some(reason) if hovered => Some(format!("{}: {reason}", info.name)),
             None if self.is_hovered(Hit::Card(index)) => Some(info.description.to_string()),
             _ => None,
         }
+    }
+
+    fn icon_button(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        hit: Hit,
+        icon: impl FnOnce(&mut Ui, (f32, f32), Color),
+    ) {
+        let hovered = self.is_hovered(hit);
+        if self.is_focused(hit) {
+            outline(ui, rect, self.palette.accent, 3.0);
+        }
+        let fill = if hovered {
+            self.palette.control_hover
+        } else {
+            self.palette.control
+        };
+        ui.rect(rect.x, rect.y, rect.w, rect.h, fill, 3.0);
+        let color = if hovered {
+            rgb(TEXT)
+        } else {
+            self.palette.muted
+        };
+        icon(ui, (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0), color);
+        self.push(rect, hit);
     }
 
     fn state_button(&mut self, ui: &mut Ui, rect: Rect, index: usize, locked: bool, enabled: bool) {
@@ -2547,6 +2675,10 @@ mod tests {
         ((rect.x + rect.w / 2.0) * s, (rect.y + rect.h / 2.0) * s)
     }
 
+    fn filter_hit(filter: Filter) -> Hit {
+        Hit::Filter(FILTERS.iter().position(|(f, _)| *f == filter).unwrap())
+    }
+
     fn click(menu: &mut ModMenu, mods: &mut Mods, fixture: &Fixture, hit: Hit) -> Outcome {
         let (x, y) = center_of(menu, hit);
         menu.cursor(x, y, VIEW, mods, &fixture.frame());
@@ -2637,13 +2769,18 @@ mod tests {
         menu.key(KeyCode::Escape, None, false, &mut mods);
         assert!(menu.search.is_empty() && menu.page == Page::Mods);
         draw(&mut menu, &mods, &fixture);
-        click(&mut menu, &mut mods, &fixture, Hit::Filter(2));
+        click(
+            &mut menu,
+            &mut mods,
+            &fixture,
+            filter_hit(Filter::Category(Category::Visual)),
+        );
         assert!(
             menu.visible
                 .iter()
                 .all(|&i| BUILTIN[i].category == Category::Visual)
         );
-        click(&mut menu, &mut mods, &fixture, Hit::Filter(3));
+        click(&mut menu, &mut mods, &fixture, filter_hit(Filter::Server));
         assert!(menu.visible.is_empty());
     }
 
@@ -2667,8 +2804,31 @@ mod tests {
         let outcome = click(&mut menu, &mut mods, &fixture, Hit::Toggle(freelook));
         assert!(!outcome.click);
         assert!(!mods.config.enabled(mako_mods::FREELOOK));
-        click(&mut menu, &mut mods, &fixture, Hit::Filter(3));
+        click(&mut menu, &mut mods, &fixture, filter_hit(Filter::Server));
         assert_eq!(menu.visible, vec![freelook]);
+    }
+
+    #[test]
+    fn favorites_come_first_and_have_their_own_filter() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Mods);
+        draw(&mut menu, &mods, &fixture);
+        let armor = BUILTIN
+            .iter()
+            .position(|m| m.id == mako_mods::ARMOR_STATUS)
+            .unwrap();
+        click(&mut menu, &mut mods, &fixture, Hit::Favorite(armor));
+        assert!(mods.config.favorite(mako_mods::ARMOR_STATUS));
+        assert_eq!(menu.visible.first(), Some(&armor));
+        click(
+            &mut menu,
+            &mut mods,
+            &fixture,
+            filter_hit(Filter::Favorites),
+        );
+        assert_eq!(menu.visible, vec![armor]);
     }
 
     #[test]
