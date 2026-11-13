@@ -9,6 +9,7 @@ use wgpu::util::DeviceExt;
 
 use crate::arena::FreeList;
 use crate::daylight::FogUniform;
+use crate::frame_uniforms::{FrameUniforms, Slot};
 use crate::frustum::Frustum;
 use crate::mesher::{FACE_SLOTS, SectionMesh};
 use crate::occlusion::Occlusion;
@@ -110,7 +111,6 @@ pub struct WorldRenderer {
     queue: wgpu::Queue,
     pipelines: [wgpu::RenderPipeline; 3],
     bind_group: wgpu::BindGroup,
-    frame_buffer: wgpu::Buffer,
     fog_buffer: wgpu::Buffer,
     origin_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
@@ -201,6 +201,7 @@ impl WorldRenderer {
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        uniforms: &FrameUniforms,
         atlas: &BlockAtlas,
         color_format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,
@@ -254,12 +255,6 @@ impl WorldRenderer {
             ..Default::default()
         });
 
-        let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("frame"),
-            size: std::mem::size_of::<FrameUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         let fog_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("fog"),
             contents: bytemuck::bytes_of(&FogUniform::disabled()),
@@ -345,7 +340,8 @@ impl WorldRenderer {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: frame_buffer.as_entire_binding(),
+                    resource: uniforms
+                        .binding(Slot::World, std::mem::size_of::<FrameUniform>() as u64),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -433,7 +429,6 @@ impl WorldRenderer {
             queue: queue.clone(),
             pipelines,
             bind_group,
-            frame_buffer,
             fog_buffer,
             origin_buffer,
             index_buffer,
@@ -604,14 +599,13 @@ impl WorldRenderer {
         Some((self.pages.len() - 1, offset))
     }
 
-    pub fn prepare(&mut self, view_proj: &Mat4, eye: Vec3) {
+    pub fn prepare(&mut self, uniforms: &mut FrameUniforms, view_proj: &Mat4, eye: Vec3) {
         profiling::scope!("world prepare");
         let uniform = FrameUniform {
             view_proj: view_proj.to_cols_array_2d(),
             light: [self.sun_brightness, self.gamma, self.ambient_light, 0.0],
         };
-        self.queue
-            .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&uniform));
+        uniforms.set(Slot::World, bytemuck::bytes_of(&uniform));
         let frustum = Frustum::from_view_proj(view_proj);
         self.visible.clear();
         let reached = if self.occlusion_enabled {
@@ -849,9 +843,11 @@ mod tests {
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
         let (device, queue) =
             pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let uniforms = FrameUniforms::new(&device);
         WorldRenderer::new(
             &device,
             &queue,
+            &uniforms,
             &crate::checker_atlas(),
             wgpu::TextureFormat::Bgra8UnormSrgb,
             wgpu::TextureFormat::Depth32Float,
@@ -971,14 +967,15 @@ mod tests {
         for x in 0..6 {
             r.update_section(pos(x), quad());
         }
+        let mut uniforms = FrameUniforms::new(&r.device);
         r.set_occlusion_culling(false);
         let view = Mat4::perspective_rh(1.2, 1.0, 0.05, 1000.0)
             * Mat4::look_to_rh(Vec3::new(-8.0, 8.0, 8.0), Vec3::X, Vec3::Y);
-        r.prepare(&view, Vec3::new(-8.0, 8.0, 8.0));
+        r.prepare(&mut uniforms, &view, Vec3::new(-8.0, 8.0, 8.0));
         assert_eq!(r.stats().visible_sections, 6);
         r.set_render_distance(Some(2));
         assert_eq!(r.render_distance(), Some(2));
-        r.prepare(&view, Vec3::new(-8.0, 8.0, 8.0));
+        r.prepare(&mut uniforms, &view, Vec3::new(-8.0, 8.0, 8.0));
         assert_eq!(r.stats().visible_sections, 2);
     }
 }

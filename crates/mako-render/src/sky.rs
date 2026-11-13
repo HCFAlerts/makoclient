@@ -5,6 +5,7 @@ use glam::{Mat4, Vec3};
 use mako_assets::Image;
 
 use crate::daylight::{Dimension, Environment, horizon_glow, moon_phase, star_brightness};
+use crate::frame_uniforms::{FrameUniforms, Slot, slot_binding};
 
 const STAR_COUNT: usize = 1500;
 const STAR_SEED: u64 = 0x4D41_4B4F_5354_4152;
@@ -257,15 +258,11 @@ impl SkyRenderer {
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        uniforms: &FrameUniforms,
         color_format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,
     ) -> Self {
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("sky uniform"),
-            size: std::mem::size_of::<SkyUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let uniform = uniforms.buffer().clone();
         let vertices = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("sky vertices"),
             size: TOTAL_VERTICES as u64 * VERTEX_SIZE,
@@ -442,7 +439,11 @@ impl SkyRenderer {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: uniform.as_entire_binding(),
+                    resource: slot_binding(
+                        uniform,
+                        Slot::Sky,
+                        std::mem::size_of::<SkyUniform>() as u64,
+                    ),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -481,7 +482,13 @@ impl SkyRenderer {
         true
     }
 
-    pub fn prepare(&mut self, sky_view_proj: &Mat4, env: &Environment, time: f64) {
+    pub fn prepare(
+        &mut self,
+        uniforms: &mut FrameUniforms,
+        sky_view_proj: &Mat4,
+        env: &Environment,
+        time: f64,
+    ) {
         self.active = env.dimension == Dimension::Overworld;
         if !self.active {
             return;
@@ -500,8 +507,7 @@ impl SkyRenderer {
             ],
             params: [stars, env.far, 0.0, 0.0],
         };
-        self.queue
-            .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
+        uniforms.set(Slot::Sky, bytemuck::bytes_of(&uniform));
         self.has_stars = stars > 0.0;
         let glow = horizon_glow(env.angle);
         self.has_glow = glow.is_some();

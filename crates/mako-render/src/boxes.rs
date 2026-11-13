@@ -3,6 +3,7 @@ use glam::{Mat4, Vec3};
 use wgpu::util::DeviceExt;
 
 use crate::daylight::FogUniform;
+use crate::frame_uniforms::{FrameUniforms, Slot};
 use crate::ui::Color;
 
 const EDGE: f32 = 0.03;
@@ -132,7 +133,6 @@ fn edges(min: Vec3, max: Vec3) -> [(Vec3, Vec3); 12] {
 pub struct BoxRenderer {
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
-    frame: wgpu::Buffer,
     fog: wgpu::Buffer,
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
@@ -144,15 +144,10 @@ pub struct BoxRenderer {
 impl BoxRenderer {
     pub fn new(
         device: &wgpu::Device,
+        uniforms: &FrameUniforms,
         color_format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,
     ) -> Self {
-        let frame = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("boxes frame"),
-            size: 64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         let fog = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("boxes fog"),
             contents: bytemuck::bytes_of(&FogUniform::disabled()),
@@ -181,7 +176,7 @@ impl BoxRenderer {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: frame.as_entire_binding(),
+                    resource: uniforms.binding(Slot::Boxes, 64),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -235,7 +230,6 @@ impl BoxRenderer {
         Self {
             pipeline,
             bind_group,
-            frame,
             fog,
             vertex_buffer: buffer(
                 device,
@@ -263,6 +257,7 @@ impl BoxRenderer {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        uniforms: &mut FrameUniforms,
         view_proj: &Mat4,
         boxes: &Boxes,
     ) {
@@ -285,9 +280,8 @@ impl BoxRenderer {
             );
         }
         if !boxes.is_empty() {
-            queue.write_buffer(
-                &self.frame,
-                0,
+            uniforms.set(
+                Slot::Boxes,
                 bytemuck::cast_slice(&view_proj.to_cols_array()),
             );
             queue.write_buffer(

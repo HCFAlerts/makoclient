@@ -10,6 +10,7 @@ use crate::crack::{Crack, CrackRenderer};
 use crate::daylight::{Environment, FogUniform, SkyState, celestial_angle, sun_brightness};
 use crate::entities::{EntityMesh, EntityRenderer};
 use crate::first_person::hand_projection;
+use crate::frame_uniforms::FrameUniforms;
 use crate::outline::OutlineRenderer;
 use crate::pacing::{InFlight, MAX_FRAMES_IN_FLIGHT, PresentPacer};
 use crate::sky::SkyRenderer;
@@ -81,6 +82,7 @@ pub struct Renderer {
     refresh_millihertz: Option<u32>,
     vsync: bool,
     last_fog: Option<FogUniform>,
+    frame_uniforms: FrameUniforms,
 }
 
 pub fn backend_candidates() -> Vec<wgpu::Backends> {
@@ -271,9 +273,11 @@ impl Renderer {
             adapter_info,
             multi_draw,
         } = gpu;
+        let frame_uniforms = FrameUniforms::new(&device);
         let world = WorldRenderer::new(
             &device,
             &queue,
+            &frame_uniforms,
             atlas,
             config.format,
             DEPTH_FORMAT,
@@ -281,11 +285,25 @@ impl Renderer {
             multi_draw,
         );
         let ui_renderer = UiRenderer::new(&device, config.format, DEPTH_FORMAT);
-        let box_renderer = BoxRenderer::new(&device, config.format, DEPTH_FORMAT);
-        let entity_renderer = EntityRenderer::new(&device, config.format, DEPTH_FORMAT);
-        let outline = OutlineRenderer::new(&device, config.format, DEPTH_FORMAT);
-        let sky = SkyRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
-        let cracks = CrackRenderer::new(&device, &queue, atlas, config.format, DEPTH_FORMAT);
+        let box_renderer = BoxRenderer::new(&device, &frame_uniforms, config.format, DEPTH_FORMAT);
+        let entity_renderer =
+            EntityRenderer::new(&device, &frame_uniforms, config.format, DEPTH_FORMAT);
+        let outline = OutlineRenderer::new(&device, &frame_uniforms, config.format, DEPTH_FORMAT);
+        let sky = SkyRenderer::new(
+            &device,
+            &queue,
+            &frame_uniforms,
+            config.format,
+            DEPTH_FORMAT,
+        );
+        let cracks = CrackRenderer::new(
+            &device,
+            &frame_uniforms,
+            &queue,
+            atlas,
+            config.format,
+            DEPTH_FORMAT,
+        );
         let depth_view = create_depth_view(&device, config.width, config.height);
         log::info!("renderer ready, format {:?}", config.format);
         Self {
@@ -318,6 +336,7 @@ impl Renderer {
             screenshot: None,
             present_modes: Vec::new(),
             last_fog: None,
+            frame_uniforms,
             refresh_millihertz: None,
             vsync: true,
         }
@@ -565,20 +584,37 @@ impl Renderer {
             self.entity_renderer.set_fog(&self.queue, &fog);
         }
         self.sky.prepare(
+            &mut self.frame_uniforms,
             &camera.sky_view_proj(aspect, SKY_NEAR, SKY_FAR),
             &environment,
             self.sky_state.time,
         );
-        self.world.prepare(&view_proj, camera.position);
-        self.box_renderer
-            .prepare(&self.device, &self.queue, &view_proj, &self.boxes);
-        self.entity_renderer
-            .prepare(&self.device, &self.queue, &view_proj, &self.entities);
+        self.world
+            .prepare(&mut self.frame_uniforms, &view_proj, camera.position);
+        self.box_renderer.prepare(
+            &self.device,
+            &self.queue,
+            &mut self.frame_uniforms,
+            &view_proj,
+            &self.boxes,
+        );
+        self.entity_renderer.prepare(
+            &self.device,
+            &self.queue,
+            &mut self.frame_uniforms,
+            &view_proj,
+            &self.entities,
+        );
         if let Some(cracks) = &mut self.cracks {
-            cracks.prepare(&self.queue, &view_proj, &self.crack_list);
+            cracks.prepare(
+                &self.queue,
+                &mut self.frame_uniforms,
+                &view_proj,
+                &self.crack_list,
+            );
         }
         self.outline.prepare(
-            &self.queue,
+            &mut self.frame_uniforms,
             &view_proj,
             (self.config.width, self.config.height),
             self.outline_target,
@@ -595,16 +631,19 @@ impl Renderer {
         self.entity_renderer.prepare_gui(
             &self.device,
             &self.queue,
+            &mut self.frame_uniforms,
             &gui_projection,
             &self.gui_entities,
         );
         self.entity_renderer.prepare_hand(
             &self.device,
             &self.queue,
+            &mut self.frame_uniforms,
             &hand_projection(aspect),
             &self.hand_entities,
         );
         let merge_overlay = blur.is_none() && !self.entity_renderer.has_gui();
+        self.frame_uniforms.flush(&self.queue);
         self.ui_renderer
             .prepare(&self.device, &self.queue, &mut self.ui);
 

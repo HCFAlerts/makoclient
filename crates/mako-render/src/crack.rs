@@ -2,6 +2,8 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use mako_assets::BlockAtlas;
 
+use crate::frame_uniforms::{FrameUniforms, Slot};
+
 pub const STAGES: usize = 10;
 pub const MAX_CRACKS: usize = 256;
 const GROW: f32 = 0.001;
@@ -33,7 +35,6 @@ struct CrackUniform {
 pub struct CrackRenderer {
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
-    uniform: wgpu::Buffer,
     vertices: wgpu::Buffer,
     scratch: Vec<CrackVertex>,
     count: u32,
@@ -192,6 +193,7 @@ fn usable(crack: &Crack) -> bool {
 impl CrackRenderer {
     pub fn new(
         device: &wgpu::Device,
+        uniforms: &FrameUniforms,
         queue: &wgpu::Queue,
         atlas: &BlockAtlas,
         color_format: wgpu::TextureFormat,
@@ -238,12 +240,6 @@ impl CrackRenderer {
             min_filter: wgpu::FilterMode::Nearest,
             ..Default::default()
         });
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("crack frame"),
-            size: std::mem::size_of::<CrackUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         let vertices = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("crack vertices"),
             size: VERTEX_SIZE * (MAX_CRACKS * VERTICES_PER_CRACK) as u64,
@@ -287,7 +283,8 @@ impl CrackRenderer {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: uniform.as_entire_binding(),
+                    resource: uniforms
+                        .binding(Slot::Cracks, std::mem::size_of::<CrackUniform>() as u64),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -362,14 +359,19 @@ impl CrackRenderer {
         Some(Self {
             pipeline,
             bind_group,
-            uniform,
             vertices,
             scratch: Vec::with_capacity(MAX_CRACKS * VERTICES_PER_CRACK),
             count: 0,
         })
     }
 
-    pub fn prepare(&mut self, queue: &wgpu::Queue, view_proj: &Mat4, cracks: &[Crack]) {
+    pub fn prepare(
+        &mut self,
+        queue: &wgpu::Queue,
+        uniforms: &mut FrameUniforms,
+        view_proj: &Mat4,
+        cracks: &[Crack],
+    ) {
         self.scratch.clear();
         for crack in cracks.iter().filter(|crack| usable(crack)).take(MAX_CRACKS) {
             push_box(&mut self.scratch, crack);
@@ -381,7 +383,7 @@ impl CrackRenderer {
         let uniform = CrackUniform {
             view_proj: view_proj.to_cols_array_2d(),
         };
-        queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
+        uniforms.set(Slot::Cracks, bytemuck::bytes_of(&uniform));
         queue.write_buffer(&self.vertices, 0, bytemuck::cast_slice(&self.scratch));
     }
 
