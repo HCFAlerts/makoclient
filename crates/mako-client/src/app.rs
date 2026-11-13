@@ -1370,6 +1370,7 @@ impl App {
         let (width, height) = gfx.renderer.size();
         let view = Viewport::new(width, height, self.gui_scale(width, height));
         let info = self.hud_info();
+        let ping = self.hud_ping();
         let keys = self.input.hud_keys(self.attack_held, self.use_held);
         let sprint = self.sprint_state();
         let frame = HudFrame {
@@ -1378,6 +1379,7 @@ impl App {
             inventory: &self.world.inventory,
             lang: &self.lang,
             fps: info.fps,
+            ping,
             cps: (0, 0),
             keys,
             position: info.position,
@@ -1758,6 +1760,14 @@ impl App {
         self.world.inventory.select(slot);
     }
 
+    fn hud_ping(&self) -> Option<i32> {
+        if !self.mods.active(mako_mods::PING) {
+            return None;
+        }
+        let uuid = self.net.as_ref()?.uuid()?;
+        self.world.players.get(uuid).map(|player| player.ping)
+    }
+
     fn hud_info(&self) -> HudInfo {
         let player = &self.sim.player;
         let active = self.sim.is_active();
@@ -1933,6 +1943,7 @@ impl App {
         }
         self.update_audio();
         let info = self.hud_info();
+        let ping = self.hud_ping();
         self.hud.advance(dt, &info);
         let render_camera = self.render_camera();
         let cps = (
@@ -2005,6 +2016,7 @@ impl App {
             inventory: &self.world.inventory,
             lang: &self.lang,
             fps: info.fps,
+            ping,
             cps,
             keys,
             position: info.position,

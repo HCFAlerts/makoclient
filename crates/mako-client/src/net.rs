@@ -229,6 +229,7 @@ pub enum NetSound {
 
 pub struct NetSession {
     connection: Connection,
+    uuid: Option<u128>,
     joined: bool,
     entity_id: i32,
     dimension: i32,
@@ -246,6 +247,7 @@ impl NetSession {
             target.name
         );
         Ok(Self {
+            uuid: parse_uuid(connection.uuid()),
             connection,
             joined: false,
             entity_id: 0,
@@ -265,7 +267,7 @@ impl NetSession {
     }
 
     pub fn uuid(&self) -> Option<u128> {
-        parse_uuid(self.connection.uuid())
+        self.uuid
     }
 
     pub fn poll(&mut self, world: &mut World) -> Result<Changes> {

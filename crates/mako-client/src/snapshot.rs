@@ -590,6 +590,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         inventory: &inventory,
         lang: &lang,
         fps: 240,
+        ping: Some(42),
         cps: (9, 3),
         keys: Keys {
             forward: true,

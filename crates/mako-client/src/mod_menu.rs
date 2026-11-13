@@ -1733,6 +1733,7 @@ mod tests {
                 inventory: &self.inventory,
                 lang: &self.lang,
                 fps: 120,
+                ping: None,
                 cps: (0, 0),
                 keys: Keys::default(),
                 position: Some((1.0, 2.0, 3.0)),

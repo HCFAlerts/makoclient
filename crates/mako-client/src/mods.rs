@@ -261,6 +261,25 @@ mod tests {
     }
 
     #[test]
+    fn server_can_disable_new_hud_mods() {
+        let mut mods = Mods::new(ModConfig::default(), None);
+        for id in [mako_mods::PING, mako_mods::DIRECTION] {
+            assert!(!mods.active(id));
+            mods.toggle(id);
+            assert!(mods.active(id));
+        }
+        mods.receive(
+            control::CHANNEL,
+            br#"{"v":1,"type":"disable","mods":["ping","direction"]}"#,
+        );
+        assert!(!mods.active(mako_mods::PING));
+        assert!(!mods.active(mako_mods::DIRECTION));
+        mods.leave_server();
+        assert!(mods.active(mako_mods::PING));
+        assert!(mods.active(mako_mods::DIRECTION));
+    }
+
+    #[test]
     fn vanilla_servers_get_no_extra_packets() {
         let mut mods = Mods::new(ModConfig::default(), None);
         assert!(mods.receive("MC|Brand", b"\x06Spigot").is_empty());

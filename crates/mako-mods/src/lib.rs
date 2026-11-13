@@ -17,6 +17,8 @@ pub use sprint::SprintToggle;
 pub const KEYSTROKES: &str = "keystrokes";
 pub const CPS: &str = "cps";
 pub const FPS: &str = "fps";
+pub const PING: &str = "ping";
+pub const DIRECTION: &str = "direction";
 pub const ARMOR_STATUS: &str = "armor_status";
 pub const POTION_STATUS: &str = "potion_status";
 pub const COORDINATES: &str = "coordinates";

@@ -3103,6 +3103,7 @@ dependencies = [
  "anyhow",
  "env_logger",
  "glam",
+ "itoa",
  "log",
  "mako-assets",
  "mako-audio",

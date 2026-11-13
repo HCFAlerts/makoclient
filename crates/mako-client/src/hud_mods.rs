@@ -55,6 +55,7 @@ pub struct HudFrame<'a> {
     pub inventory: &'a Inventory,
     pub lang: &'a Translations,
     pub fps: u32,
+    pub ping: Option<i32>,
     pub cps: (usize, usize),
     pub keys: Keys,
     pub position: Option<(f64, f64, f64)>,
@@ -190,8 +191,14 @@ impl Painter<'_, '_> {
 }
 
 fn padded(id: &str, config: &ModConfig) -> bool {
-    matches!(id, mako_mods::FPS | mako_mods::CPS | mako_mods::COORDINATES)
-        && config.flag(id, "background")
+    matches!(
+        id,
+        mako_mods::FPS
+            | mako_mods::CPS
+            | mako_mods::COORDINATES
+            | mako_mods::PING
+            | mako_mods::DIRECTION
+    ) && config.flag(id, "background")
 }
 
 fn facing(yaw: f32) -> &'static str {
@@ -262,6 +269,26 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
             };
             let x = p.text(0.0, 0.0, &fps.to_string(), WHITE);
             p.text(x + 3.0, 0.0, "FPS", LABEL);
+        }
+        mako_mods::PING => {
+            let ping = if frame.sample {
+                Some(42)
+            } else {
+                frame.ping.filter(|ping| *ping >= 0)
+            };
+            let mut buffer = itoa::Buffer::new();
+            let text = match ping {
+                Some(ping) => buffer.format(ping),
+                None => "--",
+            };
+            let x = p.text(0.0, 0.0, text, WHITE);
+            p.text(x + 3.0, 0.0, "ms", LABEL);
+        }
+        mako_mods::DIRECTION => {
+            if frame.position.is_none() && !frame.sample {
+                return None;
+            }
+            p.text(0.0, 0.0, facing(frame.yaw), WHITE);
         }
         mako_mods::CPS => {
             let (left, right) = if frame.sample { (12, 4) } else { frame.cps };
@@ -627,6 +654,7 @@ mod tests {
             inventory,
             lang,
             fps: 0,
+            ping: None,
             cps: (3, 1),
             keys: Keys::default(),
             position: None,
@@ -647,6 +675,7 @@ mod tests {
         let live = frame(&font, &items, &inventory, &lang, false);
         for id in [
             mako_mods::COORDINATES,
+            mako_mods::DIRECTION,
             mako_mods::ARMOR_STATUS,
             mako_mods::POTION_STATUS,
             mako_mods::TOGGLE_SPRINT,
@@ -654,6 +683,7 @@ mod tests {
             assert_eq!(element_size(id, &config, &live), None, "{id}");
         }
         assert!(element_size(mako_mods::FPS, &config, &live).is_some());
+        assert!(element_size(mako_mods::PING, &config, &live).is_some());
         let sample = frame(&font, &items, &inventory, &lang, true);
         for id in hud_ids() {
             let (w, h) = element_size(id, &config, &sample).unwrap_or_default();
@@ -696,5 +726,10 @@ mod tests {
         assert_eq!(facing(0.0), "South (+Z)");
         assert_eq!(facing(-90.0), "East (+X)");
         assert_eq!(facing(180.0), "North (-Z)");
+        assert_eq!(facing(90.0), "West (-X)");
+        assert_eq!(facing(44.9), "South (+Z)");
+        assert_eq!(facing(45.0), "West (-X)");
+        assert_eq!(facing(-45.0), "South (+Z)");
+        assert_eq!(facing(-45.1), "East (+X)");
     }
 }
