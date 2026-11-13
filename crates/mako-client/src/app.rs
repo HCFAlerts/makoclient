@@ -467,10 +467,13 @@ impl App {
         let mut failure = None;
         let mut opened = None;
         for backends in backend_candidates() {
-            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-                backends,
-                ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window.clone()))
-            });
+            let instance = wgpu::Instance::new(
+                wgpu::InstanceDescriptor {
+                    backends,
+                    ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window.clone()))
+                }
+                .with_env(),
+            );
             let surface = match instance.create_surface(window.clone()) {
                 Ok(surface) => surface,
                 Err(error) => {
