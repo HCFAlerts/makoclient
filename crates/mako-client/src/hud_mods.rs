@@ -150,11 +150,19 @@ impl Painter<'_, '_> {
         width
     }
 
-    fn centered(&mut self, rect: Rect, text: &str, color: u32) {
+    fn centered(&mut self, rect: Rect, text: &str, color: u32, shadow: bool) {
         let width = self.font.width(text) - 1.0;
         let x = (rect.x + (rect.w - width) / 2.0).round();
         let y = (rect.y + (rect.h - TEXT_H) / 2.0).round();
-        self.text(x, y, text, color);
+        if shadow {
+            self.text(x, y, text, color);
+            return;
+        }
+        self.grow(x + width + 1.0, y + TEXT_H);
+        if let Some(ui) = self.ui.as_deref_mut() {
+            self.font
+                .draw_flat(ui, self.origin.0 + x, self.origin.1 + y, text, rgb(color));
+        }
     }
 
     fn rect(&mut self, rect: Rect, color: Color, radius: f32) {
@@ -438,11 +446,13 @@ fn key_box(p: &mut Painter, rect: Rect, label: &str, sub: Option<&str>, down: bo
     p.rect(rect, fill, 2.0);
     let color = if down { PANEL } else { WHITE };
     match sub {
-        None => p.centered(rect, label, color),
+        None => p.centered(rect, label, color, !down),
         Some(sub) => {
-            p.centered(Rect::new(rect.x, rect.y + 1.0, rect.w, 10.0), label, color);
+            let top = Rect::new(rect.x, rect.y + 1.0, rect.w, 10.0);
+            p.centered(top, label, color, !down);
             let dim = if down { PANEL } else { DIM };
-            p.centered(Rect::new(rect.x, rect.y + 10.0, rect.w, 10.0), sub, dim);
+            let bottom = Rect::new(rect.x, rect.y + 10.0, rect.w, 10.0);
+            p.centered(bottom, sub, dim, !down);
         }
     }
 }
@@ -780,6 +790,33 @@ mod tests {
             stack.count -= 1;
         }
         assert_eq!(item_count(&config, &inventory), 16);
+    }
+
+    #[test]
+    fn default_places_do_not_overlap() {
+        let font = BitmapFont::from_atlas(&[]);
+        let items = ItemIcons::default();
+        let inventory = Inventory::default();
+        let lang = Translations::default();
+        let mut config = ModConfig::default();
+        for id in hud_ids() {
+            config.set_enabled(id, true);
+        }
+        let sample = frame(&font, &items, &inventory, &lang, true);
+        for screen in [(320.0, 240.0), (427.0, 240.0), (640.0, 360.0)] {
+            let mut rects = Vec::new();
+            layout(&config, |_| true, &sample, (screen, 2.0), &mut rects);
+            assert_eq!(rects.len(), hud_ids().count());
+            for (i, (a_id, a, _)) in rects.iter().enumerate() {
+                for (b_id, b, _) in &rects[i + 1..] {
+                    let apart = a.x + a.w <= b.x
+                        || b.x + b.w <= a.x
+                        || a.y + a.h <= b.y
+                        || b.y + b.h <= a.y;
+                    assert!(apart, "{a_id} {a:?} overlaps {b_id} {b:?} at {screen:?}");
+                }
+            }
+        }
     }
 
     #[test]

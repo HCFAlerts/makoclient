@@ -129,7 +129,7 @@ pub const BUILTIN: &[ModInfo] = &[
         description: "Shows active potion effects and their time left.",
         category: Category::PvpHud,
         new: false,
-        hud: Some((0.0, 0.54)),
+        hud: Some((0.0, 0.7)),
         settings: &[toggle("icons", "Show icons", true)],
     },
     ModInfo {
@@ -138,7 +138,7 @@ pub const BUILTIN: &[ModInfo] = &[
         description: "Shows your position and facing direction.",
         category: Category::PvpHud,
         new: false,
-        hud: Some((0.0, 0.167)),
+        hud: Some((0.0, 0.2188)),
         settings: &[BACKGROUND, toggle("facing", "Show facing", true)],
     },
     ModInfo {
@@ -147,7 +147,7 @@ pub const BUILTIN: &[ModInfo] = &[
         description: "Press sprint once to keep sprinting.",
         category: Category::PvpHud,
         new: false,
-        hud: Some((0.0, 0.35)),
+        hud: Some((0.0, 0.43)),
         settings: &[toggle("status", "Show status text", true)],
     },
     ModInfo {
@@ -183,7 +183,7 @@ pub const BUILTIN: &[ModInfo] = &[
         description: "Shows your server-reported latency.",
         category: Category::PvpHud,
         new: true,
-        hud: Some((0.0, 0.11)),
+        hud: Some((0.0, 0.1404)),
         settings: &[
             toggle("background", "Background", false),
             toggle("label", "Show ping label", false),
@@ -197,7 +197,7 @@ pub const BUILTIN: &[ModInfo] = &[
         description: "Shows your heading as a direction, compass point or degrees.",
         category: Category::PvpHud,
         new: true,
-        hud: Some((0.0, 0.3)),
+        hud: Some((0.0, 0.386)),
         settings: &[
             toggle("background", "Background", false),
             SettingDef {
@@ -303,7 +303,7 @@ pub const BUILTIN: &[ModInfo] = &[
         description: "Counts one item across your inventory and hotbar.",
         category: Category::PvpHud,
         new: true,
-        hud: Some((1.0, 0.15)),
+        hud: Some((1.0, 0.3273)),
         settings: &[
             SettingDef {
                 key: "item",
@@ -322,7 +322,7 @@ pub const BUILTIN: &[ModInfo] = &[
         description: "Shows how long you have been in this session.",
         category: Category::PvpHud,
         new: true,
-        hud: Some((1.0, 0.23)),
+        hud: Some((1.0, 0.3948)),
         settings: &[toggle("background", "Background", false)],
     },
 ];
