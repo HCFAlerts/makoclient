@@ -3130,6 +3130,7 @@ version = "0.1.0"
 dependencies = [
  "mako-inventory",
  "mako-mods",
+ "mako-particles",
  "mako-physics",
  "mako-protocol",
  "mako-world",
@@ -3171,6 +3172,16 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "mako-particles"
+version = "0.1.0"
+dependencies = [
+ "mako-physics",
+ "mako-render",
+ "mako-world",
+ "profiling",
 ]
 
 [[package]]

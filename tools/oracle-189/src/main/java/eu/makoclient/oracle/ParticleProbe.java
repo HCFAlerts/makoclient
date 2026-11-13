@@ -6,8 +6,13 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.particle.Particle;
+import net.minecraft.client.texture.Sprite;
 import net.minecraft.entity.Entity;
+import net.minecraft.util.math.Box;
 
 public final class ParticleProbe {
 	private static final String OUT = System.getProperty("mako.particles.out");
@@ -43,6 +48,55 @@ public final class ParticleProbe {
 			}
 		}
 		LOG.append(line).append('\n');
+	}
+
+	public static Map<String, Object> state(Particle particle, boolean spawn) {
+		Map<String, Object> s = new LinkedHashMap<>();
+		if (spawn) {
+			s.put("class", particle.getClass().getSimpleName());
+		} else {
+			s.put("removed", particle.removed);
+		}
+		s.put("x", bits(particle.x));
+		s.put("y", bits(particle.y));
+		s.put("z", bits(particle.z));
+		s.put("vx", bits(particle.velocityX));
+		s.put("vy", bits(particle.velocityY));
+		s.put("vz", bits(particle.velocityZ));
+		s.put("on_ground", particle.onGround);
+		if (spawn) {
+			s.put("no_clip", particle.noClip);
+			Box box = particle.getBoundingBox();
+			s.put("box", new String[] {bits(box.minX), bits(box.minY), bits(box.minZ), bits(box.maxX), bits(box.maxY), bits(box.maxZ)});
+		}
+		for (Class<?> c = particle.getClass(); c != Entity.class; c = c.getSuperclass()) {
+			for (Field f : c.getDeclaredFields()) {
+				if (Modifier.isStatic(f.getModifiers())) {
+					continue;
+				}
+				String key = s.containsKey(f.getName()) ? c.getSimpleName() + "." + f.getName() : f.getName();
+				try {
+					f.setAccessible(true);
+					Object value = f.get(particle);
+					if (value instanceof Double) {
+						s.put(key, bits((Double) value));
+					} else if (value instanceof Float) {
+						s.put(key, Integer.toHexString(Float.floatToRawIntBits((Float) value)));
+					} else if (value instanceof Sprite) {
+						s.put(key, ((Sprite) value).getName());
+					} else if (value instanceof Number || value instanceof Boolean) {
+						s.put(key, value);
+					}
+				} catch (ReflectiveOperationException e) {
+					throw new IllegalStateException(e);
+				}
+			}
+		}
+		return s;
+	}
+
+	private static String bits(double value) {
+		return Long.toHexString(Double.doubleToRawLongBits(value));
 	}
 
 	private static void append(StringBuilder line, Class<?> c, Object target, String name) {

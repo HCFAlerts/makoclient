@@ -2,14 +2,13 @@ mod rng;
 mod spec;
 
 use mako_physics::{Aabb, collision_boxes};
-use mako_render::{BlockTiles, ParticleBatch, ParticleInstance};
+use mako_render::{ParticleBatch, ParticleInstance};
 use mako_world::World;
 
 pub use rng::Rng;
-pub use spec::{Behaviour, Sprite};
+pub use spec::{Behaviour, Sprite, sheet_uv};
 
 pub const CAP: usize = 4000;
-const HALF: f64 = 0.1;
 const MAX_PER_PACKET: i32 = 1000;
 const NEAR_SQUARED: f64 = 256.0;
 const FAR_SQUARED: f64 = 65536.0;
@@ -19,10 +18,10 @@ pub struct Particle {
     pub pos: [f64; 3],
     pub prev: [f64; 3],
     pub vel: [f64; 3],
-    pub age: u16,
-    pub max_age: u16,
+    pub bb: Aabb,
+    pub age: i32,
+    pub max_age: i32,
     pub scale: f32,
-    pub base_scale: f32,
     pub colour: [f32; 3],
     pub alpha: f32,
     pub gravity: f32,
@@ -33,7 +32,45 @@ pub struct Particle {
     pub full_bright: bool,
     pub light: [u8; 2],
     pub light_cell: [i32; 3],
-    pub seed: u32,
+}
+
+impl Particle {
+    pub fn new(pos: [f64; 3], vel: [f64; 3], behaviour: Behaviour) -> Self {
+        let half = f64::from(0.2f32) / 2.0;
+        let height = f64::from(0.2f32);
+        Self {
+            pos,
+            prev: pos,
+            vel,
+            bb: Aabb::new(
+                pos[0] - half,
+                pos[1],
+                pos[2] - half,
+                pos[0] + half,
+                pos[1] + height,
+                pos[2] + half,
+            ),
+            age: 0,
+            max_age: 0,
+            scale: 1.0,
+            colour: [1.0; 3],
+            alpha: 1.0,
+            gravity: 0.0,
+            sprite: Sprite::Sheet { cell: [0, 0] },
+            behaviour,
+            on_ground: false,
+            collides: true,
+            full_bright: false,
+            light: [15, 0],
+            light_cell: [i32::MIN; 3],
+        }
+    }
+
+    pub fn set_index(&mut self, index: i32) {
+        self.sprite = Sprite::Sheet {
+            cell: [index % 16, index / 16],
+        };
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -60,7 +97,6 @@ pub struct ParticleSystem {
     pub rng: Rng,
     pub setting: Setting,
     boxes: Vec<Aabb>,
-    pub tiles: Option<BlockTiles>,
 }
 
 impl ParticleSystem {
@@ -71,7 +107,6 @@ impl ParticleSystem {
             rng: Rng::new(seed),
             setting: Setting::All,
             boxes: Vec::with_capacity(16),
-            tiles: None,
         }
     }
 
@@ -124,8 +159,7 @@ impl ParticleSystem {
         let mut i = 0;
         while i < self.items.len() {
             let mut p = self.items[i];
-            let alive = step(&mut p, world, &mut self.boxes, &mut self.rng);
-            if alive {
+            if step(&mut p, world, &mut self.boxes, &mut self.rng) {
                 self.items[i] = p;
                 i += 1;
             } else {
@@ -152,8 +186,8 @@ impl ParticleSystem {
             } else {
                 ParticleInstance::lit(p.light[0], p.light[1])
             };
-            let (uv, target) = match p.sprite {
-                Sprite::Sheet { cell } => (spec::sheet_uv(cell), true),
+            let (uv, sheet) = match p.sprite {
+                Sprite::Sheet { cell } => (sheet_uv(cell), true),
                 Sprite::Block { rect } => (rect, false),
             };
             let instance = ParticleInstance {
@@ -168,13 +202,22 @@ impl ParticleSystem {
                 ],
                 light,
             };
-            if target {
+            if sheet {
                 batch.sheet.push(instance);
             } else {
                 batch.blocks.push(instance);
             }
         }
     }
+}
+
+pub fn step(p: &mut Particle, world: &World, boxes: &mut Vec<Aabb>, rng: &mut Rng) -> bool {
+    p.prev = p.pos;
+    let alive = spec::tick(p, world, boxes, rng);
+    if alive {
+        refresh_light(p, world);
+    }
+    alive
 }
 
 fn refresh_light(p: &mut Particle, world: &World) {
@@ -192,73 +235,53 @@ fn refresh_light(p: &mut Particle, world: &World) {
     }
 }
 
-fn step(p: &mut Particle, world: &World, boxes: &mut Vec<Aabb>, rng: &mut Rng) -> bool {
-    p.prev = p.pos;
-    p.age += 1;
-    if p.age >= p.max_age {
-        return false;
-    }
-    if !spec::tick_behaviour(p, rng) {
-        return false;
-    }
-    p.vel[1] -= 0.04 * f64::from(p.gravity);
+fn move_by(p: &mut Particle, world: &World, boxes: &mut Vec<Aabb>) {
+    let [ox, oy, oz] = p.vel;
+    let (mut dx, mut dy, mut dz) = (ox, oy, oz);
+    let mut bb = p.bb;
     if p.collides {
-        move_with_collision(p, world, boxes);
-    } else {
-        for axis in 0..3 {
-            p.pos[axis] += p.vel[axis];
-        }
-    }
-    spec::after_move(p);
-    refresh_light(p, world);
-    true
-}
-
-fn move_with_collision(p: &mut Particle, world: &World, boxes: &mut Vec<Aabb>) {
-    let original = p.vel;
-    let [x, y, z] = p.pos;
-    let mut bb = Aabb::new(x - HALF, y - HALF, z - HALF, x + HALF, y + HALF, z + HALF);
-    let sweep = bb.add_coord(p.vel[0], p.vel[1], p.vel[2]);
-    boxes.clear();
-    let (x0, x1) = (sweep.min_x.floor() as i32, sweep.max_x.floor() as i32);
-    let (y0, y1) = (sweep.min_y.floor() as i32, sweep.max_y.floor() as i32);
-    let (z0, z1) = (sweep.min_z.floor() as i32, sweep.max_z.floor() as i32);
-    for bx in x0..=x1 {
-        for by in y0..=y1 {
-            for bz in z0..=z1 {
-                let state = world.block(bx, by, bz);
-                collision_boxes(world, bx, by, bz, state, &sweep, boxes);
+        let sweep = bb.add_coord(dx, dy, dz);
+        boxes.clear();
+        let (x0, x1) = (sweep.min_x.floor() as i32, (sweep.max_x + 1.0).floor() as i32);
+        let (y0, y1) = (sweep.min_y.floor() as i32 - 1, (sweep.max_y + 1.0).floor() as i32);
+        let (z0, z1) = (sweep.min_z.floor() as i32, (sweep.max_z + 1.0).floor() as i32);
+        for bx in x0..x1 {
+            for bz in z0..z1 {
+                for by in y0..y1 {
+                    let state = world.block(bx, by, bz);
+                    collision_boxes(world, bx, by, bz, state, &sweep, boxes);
+                }
             }
         }
+        for b in boxes.iter() {
+            dy = b.calculate_y_offset(&bb, dy);
+        }
+        bb = bb.offset(0.0, dy, 0.0);
+        for b in boxes.iter() {
+            dx = b.calculate_x_offset(&bb, dx);
+        }
+        bb = bb.offset(dx, 0.0, 0.0);
+        for b in boxes.iter() {
+            dz = b.calculate_z_offset(&bb, dz);
+        }
+        bb = bb.offset(0.0, 0.0, dz);
+    } else {
+        bb = bb.offset(dx, dy, dz);
     }
-    let mut dy = p.vel[1];
-    for b in boxes.iter() {
-        dy = b.calculate_y_offset(&bb, dy);
-    }
-    bb = bb.offset(0.0, dy, 0.0);
-    let mut dx = p.vel[0];
-    for b in boxes.iter() {
-        dx = b.calculate_x_offset(&bb, dx);
-    }
-    bb = bb.offset(dx, 0.0, 0.0);
-    let mut dz = p.vel[2];
-    for b in boxes.iter() {
-        dz = b.calculate_z_offset(&bb, dz);
-    }
-    bb = bb.offset(0.0, 0.0, dz);
+    p.bb = bb;
     p.pos = [
-        (bb.min_x + bb.max_x) * 0.5,
-        (bb.min_y + bb.max_y) * 0.5,
-        (bb.min_z + bb.max_z) * 0.5,
+        (bb.min_x + bb.max_x) / 2.0,
+        bb.min_y,
+        (bb.min_z + bb.max_z) / 2.0,
     ];
-    p.on_ground = original[1] != dy && original[1] < 0.0;
-    if original[0] != dx {
+    p.on_ground = oy != dy && oy < 0.0;
+    if ox != dx {
         p.vel[0] = 0.0;
     }
-    if original[1] != dy {
+    if oy != dy {
         p.vel[1] = 0.0;
     }
-    if original[2] != dz {
+    if oz != dz {
         p.vel[2] = 0.0;
     }
 }
