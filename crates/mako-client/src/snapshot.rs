@@ -201,13 +201,13 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         )),
         "mods-settings" => Some(ModPage::Mod(0)),
         "mods-general" => Some(ModPage::Settings),
-        "hud-editor" => Some(ModPage::HudEditor),
+        "hud-editor" | "inventory-hud-editor" => Some(ModPage::HudEditor),
         _ => return None,
     };
     let mut config = mako_mods::ModConfig::default();
     for info in mako_mods::BUILTIN {
         if info.hud.is_some()
-            && (name != "inventory-hud"
+            && (!matches!(name, "inventory-hud" | "inventory-hud-editor")
                 || matches!(info.id, mako_mods::ITEM_COUNTER | mako_mods::PLAYTIME))
         {
             config.set_enabled(info.id, true);
@@ -227,8 +227,7 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     }
     let menu = page.map(|page| {
         let mut menu = ModMenu::new();
-        menu.open();
-        menu.show(page);
+        menu.open(page);
         menu
     });
     Some((mods, menu))

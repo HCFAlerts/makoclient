@@ -207,9 +207,14 @@ fn padded(id: &str, config: &ModConfig) -> bool {
     ) && config.flag(id, "background")
 }
 
+fn counter_item(config: &ModConfig) -> (u16, i16) {
+    const ITEMS: [(u16, i16); COUNTER_ITEMS.len()] =
+        [(262, 0), (322, 0), (368, 0), (373, 8229), (332, 0)];
+    ITEMS[config.choice(ITEM_COUNTER, "item")]
+}
+
 pub fn item_count(config: &ModConfig, inventory: &Inventory) -> u16 {
-    const IDS: [u16; COUNTER_ITEMS.len()] = [262, 322, 368, 373, 332];
-    inventory.count_item(IDS[config.choice(ITEM_COUNTER, "item")])
+    inventory.count_item(counter_item(config).0)
 }
 
 fn playtime_text(buffer: &mut [u8; 24], seconds: u64) -> Option<&str> {
@@ -358,9 +363,9 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
         }
         ITEM_COUNTER => {
             let count = frame.item_count.or(frame.sample.then_some(16))?;
-            let label = COUNTER_ITEMS[config.choice(ITEM_COUNTER, "item")];
-            let x = p.text(0.0, 0.0, label, WHITE);
-            p.text(x + 3.0, 0.0, itoa::Buffer::new().format(count), WHITE);
+            let (item, damage) = counter_item(config);
+            p.item(0.0, 0.0, &ItemStack::new(item, 1, damage));
+            p.text(19.0, 4.0, itoa::Buffer::new().format(count), WHITE);
         }
         PLAYTIME => {
             let seconds = if frame.sample && frame.playtime == 0 {

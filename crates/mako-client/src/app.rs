@@ -675,7 +675,7 @@ impl App {
 
     fn leave_game(&mut self, page: Page) {
         let was_online = self.net.is_some();
-        self.mod_menu.finish_stroke(&self.mods);
+        self.mod_menu.finish_edit(&self.mods);
         self.reset_world();
         self.in_game = false;
         self.mod_menu.close();
@@ -1333,7 +1333,7 @@ impl App {
     }
 
     fn open_mod_menu(&mut self) {
-        self.mod_menu.open();
+        self.mod_menu.open(crate::mod_menu::Page::HudEditor);
         self.hud.server_ui.set_tab_down(false);
         self.set_grab(false);
     }
@@ -2191,7 +2191,7 @@ impl ApplicationHandler for App {
             event,
             WindowEvent::Focused(false) | WindowEvent::CloseRequested
         ) {
-            self.mod_menu.finish_stroke(&self.mods);
+            self.mod_menu.finish_edit(&self.mods);
         }
         if self.global_key(&event) {
             return;

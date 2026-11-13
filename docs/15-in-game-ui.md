@@ -10,7 +10,7 @@ Planned 2026-11-12 from the founder's review of Lunar and Feather in-game menus.
 
 ## Mod menu
 
-Right Shift opens the mod list. Search or filter by category, click a row to open its settings, or use its On/Off button. Mods disabled by a server stay listed with the server's reason.
+Right Shift opens the HUD editor. Choose Mods on the editor bar to open the mod list. Search or filter by category, click a row to open its settings, or use its On/Off button. Mods disabled by a server stay listed with the server's reason.
 
 ## Profiles
 
@@ -44,7 +44,7 @@ Built: the Right Shift mod menu, built-in mods, the HUD editor and the server co
 - **Mod menu.** The panel is opaque with white text and gray controls. The grid shows the mod name, its state and a settings button. Keyboard arrows or Tab move focus, Enter activates a control and Shift+Enter opens the focused mod's settings. The wheel scrolls the grid.
 - **Mod settings.** The gear opens a page with the state button, the description, a row per setting (On/Off buttons, arrows for choices), "Reset settings", "Edit position" and a preview for HUD mods.
 - **Settings tab.** HUD layout, Minecraft options, reset of the HUD layout, the server rules in plain words and the menu key.
-- **HUD editor.** Every enabled HUD mod with an outline (sample content when it is empty, for example no potions). Drag to move, wheel to resize (whole pixel steps, 50 to 200 %), right click to reset, "Done" goes back to the mod list. Positions are stored as fractions of the free screen space, so an element at an edge stays at that edge in every window size.
+- **HUD editor.** Every enabled HUD mod has an outline, with sample content for empty widgets. Drag to move, scroll to resize and right click to reset. Done, Escape or Right Shift return to the game. Positions are stored as fractions of the free screen space, so an element at an edge stays at that edge in every window size.
 - **Settings file.** `<config dir>/mods/<uuid>.json` (or `offline-<name>.json` without a session). JSON with a version, then per mod `enabled`, `settings` and `hud` (`x`, `y`, `scale`). Loading never fails: a broken file, wrong types, unknown ids, out-of-range numbers and files over 256 KiB fall back to defaults. Saving writes a temporary file and renames it. All mods are off by default.
 - **HUD mods.** Drawn with the vanilla font at GUI scale, hidden with F1 and while F3 is open. Keystrokes (W A S D, mouse buttons with optional CPS, space bar), CPS (left and right), FPS, Armor status (armor and held item with durability), Potion status (vanilla icons from the player's jar, name, level, time left from the server's duration), Coordinates (X, Y, Z and facing), Toggle sprint status text.
 - **Toggle sprint.** Pressing the sprint key flips a latch; while it is on, the physics gets "sprint key down", exactly as if the key were held, and nothing while a screen is open (vanilla releases keys then). Checked against the real client: [16-server-mod-control.md](16-server-mod-control.md#tests).
@@ -56,7 +56,7 @@ Built: the Right Shift mod menu, built-in mods, the HUD editor and the server co
 - **Custom crosshair.** Draw in white on a 15 × 15 grid. Left drag paints and right drag erases. Clear starts with an empty grid and Reset restores a white cross. The preview updates while drawing. Existing preset settings are used until the first edit. The drawing is saved as fifteen row masks in the mod's optional `pixels` field.
 - **Ping.** Shows the latency reported in the server's player list. The label, color thresholds and background are optional. Choose whether to display `-- ms` or hide the HUD when the server has no latency value.
 - **Direction.** Choose the direction name and world axis, eight compass points, or a heading in degrees clockwise from north. Both this HUD and Ping can be moved and scaled in the HUD editor.
-- **Item counter.** Choose arrows, golden apples, ender pearls, potions or snowballs. The count includes the main inventory and hotbar. It combines variants of the chosen item and displays zero when none remain.
+- **Item counter.** Choose arrows, golden apples, ender pearls, potions or snowballs. The HUD shows the item's icon beside its count across the main inventory and hotbar. It combines variants of the chosen item and displays zero when none remain.
 - **Playtime.** Shows time since entering the current world or joining the server, including time in menus. It starts over on the next join.
 
 The built-in catalog, per-player settings, HUD drawing and server controls cover these native Rust mods. Third-party mods require a separate sandbox and API.

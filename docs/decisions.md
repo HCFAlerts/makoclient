@@ -73,6 +73,7 @@ Add every new decision here, with the date.
 | 2026-11-13 | Zoom, custom crosshair, ping and direction use the existing built-in Rust catalog and server controls. The crosshair style is fixed by the player's settings. Ping comes from the tab list. | All four features fit the current camera, HUD and configuration code. The third-party sandbox remains a separate project. |
 | 2026-11-13 | Zoom keeps hold activation and adds a starting field-of-view percentage, optional wheel adjustment and optional smoothing. | Existing profiles retain their zoom behavior. Players can choose the initial strength and keep hotbar scrolling while zoomed. |
 | 2026-11-13 | Right Shift opens an opaque grayscale mod list. Crosshair settings open a white pixel editor. Ping and Direction start with the HUD background off. | The founder asked for a simpler menu, a paintable crosshair and white defaults. |
+| 2026-11-13 | Right Shift opens the HUD editor. The Mods button opens the list from there. The item counter shows the Minecraft icon and a number. | The founder wanted to move HUD widgets immediately after pressing Right Shift and identify the counted item by its icon. |
 
 ## Proposals (not decided yet)
 

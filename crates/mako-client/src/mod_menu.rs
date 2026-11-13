@@ -68,6 +68,7 @@ enum Hit {
     ResetMod(usize),
     Options,
     ResetLayout,
+    EditorMods,
     EditorDone,
     ClearCrosshair,
     ResetCrosshair,
@@ -85,6 +86,7 @@ impl Hit {
                 | Self::ResetMod(_)
                 | Self::Options
                 | Self::ResetLayout
+                | Self::EditorMods
                 | Self::EditorDone
                 | Self::ClearCrosshair
                 | Self::ResetCrosshair
@@ -384,12 +386,12 @@ impl ModMenu {
         self.open && self.page == Page::HudEditor
     }
 
-    pub fn open(&mut self) {
+    pub fn open(&mut self, page: Page) {
         self.open = true;
         self.search.clear();
         self.first_row = 0;
         self.filter = 0;
-        self.show(Page::Mods);
+        self.show(page);
     }
 
     pub fn show(&mut self, page: Page) {
@@ -516,7 +518,7 @@ impl ModMenu {
         mods: &mut Mods,
         frame: &HudFrame,
     ) -> Outcome {
-        self.finish_stroke(mods);
+        self.finish_edit(mods);
         if self.paint_cell(view).is_some()
             && matches!(button, MouseButton::Left | MouseButton::Right)
         {
@@ -568,15 +570,17 @@ impl ModMenu {
             .as_ref()
             .is_some_and(|stroke| stroke.button == button)
         {
-            self.finish_stroke(mods);
+            self.finish_edit(mods);
         }
         if button == MouseButton::Left && self.drag.take().is_some() {
             mods.save();
         }
     }
 
-    pub fn finish_stroke(&mut self, mods: &Mods) {
-        if self.stroke.take().is_some() {
+    pub fn finish_edit(&mut self, mods: &Mods) {
+        let moved = self.drag.take().is_some();
+        let painted = self.stroke.take().is_some();
+        if moved || painted {
             mods.save();
         }
     }
@@ -620,19 +624,18 @@ impl ModMenu {
 
     fn back(&mut self) -> Outcome {
         match self.page {
-            Page::Mods if self.search.is_empty() => {
+            Page::Mods if !self.search.is_empty() => {
+                self.search.clear();
+                self.first_row = 0;
+            }
+            Page::HudEditor | Page::Mods => {
                 self.close();
                 return Outcome {
                     closed: true,
                     ..Outcome::default()
                 };
             }
-            Page::Mod(_) => self.show(Page::Mods),
-            Page::Mods => {
-                self.search.clear();
-                self.first_row = 0;
-            }
-            Page::Settings | Page::HudEditor => self.show(Page::Mods),
+            Page::Mod(_) | Page::Settings => self.show(Page::Mods),
         }
         Outcome::default()
     }
@@ -644,7 +647,7 @@ impl ModMenu {
         shift: bool,
         mods: &mut Mods,
     ) -> Outcome {
-        self.finish_stroke(mods);
+        self.finish_edit(mods);
         let focusable: Vec<Hit> = self
             .hits
             .iter()
@@ -734,14 +737,13 @@ impl ModMenu {
         };
         match hit {
             Hit::Backdrop | Hit::Search | Hit::Card(usize::MAX) => outcome.click = false,
-            Hit::Close => {
+            Hit::Close | Hit::EditorDone => {
                 self.close();
                 outcome.closed = true;
             }
-            Hit::TabMods => self.show(Page::Mods),
+            Hit::TabMods | Hit::EditorMods => self.show(Page::Mods),
             Hit::TabSettings => self.show(Page::Settings),
             Hit::EditHud => self.show(Page::HudEditor),
-            Hit::EditorDone => self.show(Page::Mods),
             Hit::Back => self.show(Page::Mods),
             Hit::Filter(i) => {
                 self.filter = i;
@@ -1215,7 +1217,7 @@ impl ModMenu {
                 Some((Hit::ResetLayout, "Reset")),
             ),
             ("Server rules", &server, None),
-            ("Mod menu key", "Right Shift opens this menu in game.", None),
+            ("HUD editor key", "Right Shift opens the HUD editor.", None),
         ];
         let mut y = body.y + 22.0;
         for (title, detail, action) in rows {
@@ -1531,18 +1533,20 @@ impl ModMenu {
     fn draw_editor_bar(&mut self, ui: &mut Ui, (w, _): (f32, f32)) {
         let text = "Drag to move. Scroll to resize. Right click to reset.";
         let tw = ui.text_width(text, 5.5, Weight::Regular);
-        let bar = Rect::new(((w - tw - 90.0) / 2.0).round(), 10.0, tw + 90.0, 26.0);
-        panel(ui, bar, rgb(PANEL), 6.0);
-        layout_icon(ui, (bar.x + 13.0, bar.y + 13.0), 4.0, rgb(TEXT));
+        let bar = Rect::new(((w - tw - 124.0) / 2.0).round(), 10.0, tw + 124.0, 26.0);
+        panel(ui, bar, rgb(PANEL), 3.0);
+        self.push(bar, Hit::Backdrop);
+        let mods = Rect::new(bar.x + 4.0, bar.y + 4.0, 50.0, 18.0);
+        self.button(ui, mods, Hit::EditorMods, "Mods", false);
         ui.text(
-            bar.x + 24.0,
+            bar.x + 62.0,
             bar.y + (bar.h - ui.line_height(5.5)) / 2.0,
             text,
             5.5,
             Weight::Regular,
             rgb(TEXT),
         );
-        let done = Rect::new(bar.x + bar.w - 56.0, bar.y + 4.0, 50.0, 18.0);
+        let done = Rect::new(bar.x + bar.w - 54.0, bar.y + 4.0, 50.0, 18.0);
         self.button(ui, done, Hit::EditorDone, "Done", true);
     }
 }
@@ -1704,7 +1708,7 @@ mod tests {
         let fixture = Fixture::new();
         let mut mods = Mods::new(ModConfig::default(), None);
         let mut menu = ModMenu::new();
-        menu.open();
+        menu.open(Page::Mods);
         draw(&mut menu, &mods, &fixture);
         assert_eq!(menu.page, Page::Mods);
         assert_eq!(menu.visible.len(), BUILTIN.len());
@@ -1733,7 +1737,7 @@ mod tests {
             .iter()
             .position(|info| info.id == CUSTOM_CROSSHAIR)
             .unwrap();
-        menu.open();
+        menu.open(Page::Mods);
         menu.show(Page::Mod(index));
         draw(&mut menu, &mods, &fixture);
         click(&mut menu, &mut mods, &fixture, Hit::ClearCrosshair);
@@ -1770,7 +1774,7 @@ mod tests {
         let fixture = Fixture::new();
         let mut mods = Mods::new(ModConfig::default(), None);
         let mut menu = ModMenu::new();
-        menu.open();
+        menu.open(Page::Mods);
         menu.show(Page::Mods);
         for c in ["f", "r", "e", "e"] {
             menu.key(KeyCode::KeyA, Some(c), false, &mut mods);
@@ -1799,7 +1803,7 @@ mod tests {
             br#"{"v":1,"type":"disable","mods":[{"id":"freelook","reason":"Not on this server."}]}"#,
         );
         let mut menu = ModMenu::new();
-        menu.open();
+        menu.open(Page::Mods);
         menu.show(Page::Mods);
         draw(&mut menu, &mods, &fixture);
         let freelook = BUILTIN
@@ -1819,7 +1823,7 @@ mod tests {
         let fixture = Fixture::new();
         let mut mods = Mods::new(ModConfig::default(), None);
         let mut menu = ModMenu::new();
-        menu.open();
+        menu.open(Page::Mods);
         draw(&mut menu, &mods, &fixture);
         menu.key(KeyCode::ArrowRight, None, false, &mut mods);
         draw(&mut menu, &mods, &fixture);
@@ -1846,7 +1850,7 @@ mod tests {
         let info = &BUILTIN[index];
         let (fov, _) = info.setting("fov_percent").unwrap();
         let (smooth, _) = info.setting("smooth").unwrap();
-        menu.open();
+        menu.open(Page::Mods);
         menu.show(Page::Mod(index));
         draw(&mut menu, &mods, &fixture);
         assert!(click(&mut menu, &mut mods, &fixture, Hit::Toggle(index)).click);
@@ -1874,10 +1878,9 @@ mod tests {
     fn hud_editor_drags_scales_and_resets() {
         let fixture = Fixture::new();
         let mut mods = Mods::new(ModConfig::default(), None);
-        mods.toggle(mako_mods::FPS);
+        mods.toggle(mako_mods::ITEM_COUNTER);
         let mut menu = ModMenu::new();
-        menu.open();
-        menu.show(Page::HudEditor);
+        menu.open(Page::HudEditor);
         draw(&mut menu, &mods, &fixture);
         let frame = fixture.frame();
         let (_, rect, _) = menu.elements[0];
@@ -1885,24 +1888,32 @@ mod tests {
         let start = ((rect.x + 2.0) * g, (rect.y + 2.0) * g);
         menu.cursor(start.0, start.1, VIEW, &mut mods, &frame);
         menu.press(MouseButton::Left, VIEW, &mut mods, &frame);
-        menu.cursor(start.0 + 300.0, start.1 + 150.0, VIEW, &mut mods, &frame);
+        menu.cursor(start.0 - 300.0, start.1 + 150.0, VIEW, &mut mods, &frame);
         menu.release(MouseButton::Left, &mut mods);
-        let moved = mods.config.placement(mako_mods::FPS).unwrap_or(Placement {
-            x: 0.0,
-            y: 0.0,
-            scale: 1.0,
-        });
-        assert!(moved.x > 0.2 && moved.y > 0.2, "{moved:?}");
+        let moved = mods
+            .config
+            .placement(mako_mods::ITEM_COUNTER)
+            .unwrap_or(Placement {
+                x: 0.0,
+                y: 0.0,
+                scale: 1.0,
+            });
+        assert!(moved.x < 0.9 && moved.y > 0.2, "{moved:?}");
         menu.wheel(1, VIEW, &mut mods, &frame);
-        let bigger = mods.config.placement(mako_mods::FPS).map(|p| p.scale);
+        let bigger = mods
+            .config
+            .placement(mako_mods::ITEM_COUNTER)
+            .map(|p| p.scale);
         assert!(bigger.is_some_and(|s| s > 1.0), "{bigger:?}");
         menu.press(MouseButton::Right, VIEW, &mut mods, &frame);
         assert_eq!(
-            mods.config.placement(mako_mods::FPS).map(|p| p.x),
-            Some(0.0)
+            mods.config.placement(mako_mods::ITEM_COUNTER).map(|p| p.x),
+            Some(1.0)
         );
         draw(&mut menu, &mods, &fixture);
-        click(&mut menu, &mut mods, &fixture, Hit::EditorDone);
+        click(&mut menu, &mut mods, &fixture, Hit::EditorMods);
         assert_eq!(menu.page, Page::Mods);
+        click(&mut menu, &mut mods, &fixture, Hit::EditHud);
+        assert!(click(&mut menu, &mut mods, &fixture, Hit::EditorDone).closed);
     }
 }
