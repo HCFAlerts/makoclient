@@ -18,6 +18,7 @@ Read `docs/README.md` before larger work. Architecture: `docs/03-architecture.md
 - Launcher: Tauri 2 also needs GTK 3, WebKitGTK 4.1 and OpenSSL development packages (`gtk3-devel webkit2gtk4.1-devel openssl-devel` on Fedora). The updater uses the system TLS stack (OpenSSL on Linux, Schannel on Windows). Build with `cargo build -p mako-client -p mako-launcher`, then `cargo run -p mako-launcher`.
 - GNOME app installation: `python tools/install-launcher.py`. Installs both current binaries to `~/.local/lib/mako-client` and registers Mako Client in the user applications menu. Re-run it after source updates. `--dev` installs the Dev build (offline play without sign-in) as a separate app, `--release` builds optimized binaries.
 - Local preview of the website: `node tools/serve.mjs web 4321`.
+- Faster local builds (optional, per machine, never in the repo): put `sccache` as `build.rustc-wrapper` and a fast linker such as `mold` in `~/.cargo/config.toml`. All worktrees then share one compile cache. On a small machine also cap `build.jobs`.
 
 ## Start of every session
 
@@ -31,6 +32,7 @@ The founder works on two machines (Windows PC and Linux laptop) and switches eve
 ## End of every task
 
 1. Build, test and lint (when there is code): `cargo fmt --all`, `cargo clippy --all-targets -- -D warnings`, `cargo test`. Fix failures. Never commit broken code to `main`.
+   While iterating, build and test only the crates you touched plus `mako-difftest` (`cargo test -p <crate> -p mako-difftest`). Run the full workspace commands once, right before the push.
 2. Commit **everything** the task changed. Clear message in English, imperative mood ("Add chunk mesher").
 3. `git push`. Nothing stays only on one machine.
 4. Unfinished work at the end of a session: commit it to a branch `wip/<topic>` and push it. Never leave uncommitted work behind.
