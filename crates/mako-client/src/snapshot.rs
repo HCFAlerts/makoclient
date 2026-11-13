@@ -201,14 +201,20 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         )),
         "mods-settings" => Some(ModPage::Mod(0)),
         "mods-general" => Some(ModPage::Settings),
-        "hud-editor" | "inventory-hud-editor" => Some(ModPage::HudEditor),
+        "themes-sakura" => Some(ModPage::Themes),
+        "hud-editor" | "inventory-hud-editor" | "hud-editor-sakura" => Some(ModPage::HudEditor),
         _ => return None,
     };
     let mut config = mako_mods::ModConfig::default();
+    if matches!(name, "themes-sakura" | "hud-editor-sakura") {
+        config.menu_theme = mako_mods::MenuTheme::Sakura;
+    }
     for info in mako_mods::BUILTIN {
         if info.hud.is_some()
-            && (!matches!(name, "inventory-hud" | "inventory-hud-editor")
-                || matches!(info.id, mako_mods::ITEM_COUNTER | mako_mods::PLAYTIME))
+            && (!matches!(
+                name,
+                "inventory-hud" | "inventory-hud-editor" | "hud-editor-sakura"
+            ) || matches!(info.id, mako_mods::ITEM_COUNTER | mako_mods::PLAYTIME))
         {
             config.set_enabled(info.id, true);
         }
@@ -624,14 +630,43 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         if let Some((x, y)) = scene.cursor {
             menu.cursor(x * scale, y * scale, view, mods, &frame);
         }
+        if scene.name == Some("hud-editor-sakura") {
+            let editing = HudFrame {
+                sample: true,
+                ..frame
+            };
+            let mut layout = Vec::new();
+            hud_mods::layout(
+                &mods.config,
+                |id| mods.active(id),
+                &editing,
+                (ui.size(), scale),
+                &mut layout,
+            );
+            if let Some((_, rect, _)) = layout
+                .into_iter()
+                .find(|(id, ..)| *id == mako_mods::ITEM_COUNTER)
+            {
+                menu.cursor(
+                    (rect.x + rect.w / 2.0) * scale,
+                    (rect.y + rect.h / 2.0) * scale,
+                    view,
+                    mods,
+                    &frame,
+                );
+                menu.press(winit::event::MouseButton::Left, view, mods, &frame);
+                menu.cursor(width as f32 / 2.0, height as f32 / 2.0, view, mods, &frame);
+            }
+        }
     }
     ui.begin(width, height, scale);
     if sky.is_none() {
+        hud.editing_layout = mod_scene.as_ref().is_some_and(|(_, menu)| menu.is_some());
         let crosshair = mod_scene.as_ref().and_then(|(mods, _)| mods.crosshair);
         hud.draw(ui, &info, &inventory, Instant::now(), crosshair);
     }
     if let Some((mods, menu)) = &mut mod_scene {
-        if !menu.as_ref().is_some_and(ModMenu::editing_hud) {
+        if menu.is_none() {
             let mut layout = Vec::new();
             hud_mods::draw_all(ui, &mods.config, |id| mods.active(id), &frame, &mut layout);
         }

@@ -12,7 +12,7 @@ pub use catalog::{
     SettingKind, find,
 };
 pub use clicks::ClickRate;
-pub use config::{ConfigError, MAX_CONFIG_BYTES, ModConfig, Placement, SettingValue};
+pub use config::{ConfigError, MAX_CONFIG_BYTES, MenuTheme, ModConfig, Placement, SettingValue};
 pub use control::{ControlError, ServerPolicy};
 pub use crosshair::{CROSSHAIR_GRID, CrosshairPixels};
 pub use freelook::FreeLook;

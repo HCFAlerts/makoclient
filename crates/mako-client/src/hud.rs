@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mako_assets::{GUI_ICONS, GUI_WIDGETS};
+use mako_mods::MenuTheme;
 use mako_render::{Ui, rgb, rgba};
 use mako_world::Inventory;
 use mako_world::inventory::HOTBAR_START;
@@ -11,6 +12,7 @@ use crate::chat_view::ChatView;
 use crate::crosshair::Crosshair;
 use crate::font::{BitmapFont, LINE};
 use crate::items::ItemIcons;
+use crate::menu_theme::Palette;
 use crate::server_ui::ServerUi;
 use crate::vitals::{Tick as VitalsTick, Vitals};
 use crate::widgets::{self, BUTTON_H, Rect};
@@ -157,6 +159,8 @@ pub struct Hud {
     pub debug: bool,
     pub hidden: bool,
     pub covered: bool,
+    pub editing_layout: bool,
+    pub menu_theme: MenuTheme,
     pub hardcore: bool,
     pub server_ui: ServerUi,
     font: BitmapFont,
@@ -212,6 +216,8 @@ impl Hud {
             debug: false,
             hidden: false,
             covered: false,
+            editing_layout: false,
+            menu_theme: MenuTheme::default(),
             hardcore: false,
             server_ui: ServerUi::default(),
             font,
@@ -426,7 +432,7 @@ impl Hud {
         if self.hidden && self.screen == Screen::Playing {
             return;
         }
-        if self.screen != Screen::Paused && !self.debug {
+        if self.screen != Screen::Paused && !self.debug && !self.editing_layout {
             if let Some(crosshair) = crosshair {
                 crosshair.draw(ui, (size.0 / 2.0, size.1 / 2.0));
             } else {
@@ -781,18 +787,18 @@ impl Hud {
     }
 
     fn pause_menu(&self, ui: &mut Ui, size: (f32, f32)) {
-        widgets::dim(ui);
+        let palette = Palette::new(self.menu_theme);
+        palette.backdrop(ui, true);
         self.font
             .draw_centered(ui, size.0 / 2.0, 40.0, "Game menu", rgb(WHITE));
         for button in &BUTTONS {
             let rect = Self::button_rect(size, button);
-            widgets::button(
+            palette.button(
                 ui,
-                &self.font,
                 rect,
-                button.label,
+                rect.contains(self.cursor),
                 button.action.is_some(),
-                self.cursor,
+                button.label,
             );
         }
     }

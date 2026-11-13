@@ -75,6 +75,7 @@ Add every new decision here, with the date.
 | 2026-11-13 | Right Shift opens an opaque grayscale mod list. Crosshair settings open a white pixel editor. Ping and Direction start with the HUD background off. | The founder asked for a simpler menu, a paintable crosshair and white defaults. |
 | 2026-11-13 | Right Shift opens the HUD editor. The Mods button opens the list from there. The item counter shows the Minecraft icon and a number. | The founder wanted to move HUD widgets immediately after pressing Right Shift and identify the counted item by its icon. |
 | 2026-11-13 | The HUD editor offers Blur, Grid and Snap as separate preferences. Snap uses the screen center and edges. | The founder wanted alignment guides and a blurred background with controls to turn them off. |
+| 2026-11-13 | Use drag-only center and edge guides and save one of six client menu themes per player. | Alignment marks appear when needed and menu appearance is selectable. |
 
 ## Proposals (not decided yet)
 

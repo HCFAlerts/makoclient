@@ -86,12 +86,46 @@ pub struct ModConfig {
     states: Vec<State>,
     crosshair_pixels: Option<CrosshairPixels>,
     pub hud_editor: HudEditorSettings,
+    pub menu_theme: MenuTheme,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum MenuTheme {
+    #[default]
+    Graphite,
+    Sakura,
+    Ocean,
+    Matcha,
+    Lavender,
+    Ember,
+}
+
+impl MenuTheme {
+    pub const ALL: [Self; 6] = [
+        Self::Graphite,
+        Self::Sakura,
+        Self::Ocean,
+        Self::Matcha,
+        Self::Lavender,
+        Self::Ember,
+    ];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Graphite => "Graphite",
+            Self::Sakura => "Sakura",
+            Self::Ocean => "Ocean",
+            Self::Matcha => "Matcha",
+            Self::Lavender => "Lavender",
+            Self::Ember => "Ember",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HudEditorSettings {
     pub blur: bool,
-    pub grid: bool,
+    pub guides: bool,
     pub snap: bool,
 }
 
@@ -99,7 +133,7 @@ impl Default for HudEditorSettings {
     fn default() -> Self {
         Self {
             blur: true,
-            grid: true,
+            guides: true,
             snap: true,
         }
     }
@@ -111,6 +145,7 @@ impl Default for ModConfig {
             states: BUILTIN.iter().map(State::new).collect(),
             crosshair_pixels: None,
             hud_editor: HudEditorSettings::default(),
+            menu_theme: MenuTheme::default(),
         }
     }
 }
@@ -183,11 +218,20 @@ impl ModConfig {
         let root: Value = serde_json::from_str(text)?;
         let root = root.as_object().ok_or(ConfigError::NotObject)?;
         let mut config = Self::default();
+        if let Some(theme) = root.get("menu_theme").and_then(Value::as_str) {
+            config.menu_theme = MenuTheme::ALL
+                .into_iter()
+                .find(|preset| preset.name() == theme)
+                .unwrap_or_default();
+        }
         if let Some(editor) = root.get("hud_editor").and_then(Value::as_object) {
             let enabled = |key| editor.get(key).and_then(Value::as_bool).unwrap_or(true);
             config.hud_editor = HudEditorSettings {
                 blur: enabled("blur"),
-                grid: enabled("grid"),
+                guides: editor
+                    .get("guides")
+                    .and_then(Value::as_bool)
+                    .unwrap_or_else(|| enabled("grid")),
                 snap: enabled("snap"),
             };
         }
@@ -261,11 +305,12 @@ impl ModConfig {
         }
         let mut root = Map::new();
         root.insert("version".into(), Value::from(VERSION));
+        root.insert("menu_theme".into(), Value::from(self.menu_theme.name()));
         root.insert(
             "hud_editor".into(),
             serde_json::json!({
                 "blur": self.hud_editor.blur,
-                "grid": self.hud_editor.grid,
+                "guides": self.hud_editor.guides,
                 "snap": self.hud_editor.snap,
             }),
         );
@@ -427,6 +472,8 @@ mod tests {
         let mut config = ModConfig::default();
         config.hud_editor.blur = false;
         config.hud_editor.snap = false;
+        config.hud_editor.guides = false;
+        config.menu_theme = MenuTheme::Sakura;
         config.set_enabled(crate::FPS, true);
         config.set_enabled(crate::FREELOOK, true);
         assert!(config.set_value(crate::FREELOOK, "mode", SettingValue::Choice(1)));

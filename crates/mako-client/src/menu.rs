@@ -2,14 +2,16 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+use mako_mods::MenuTheme;
 use mako_render::{Ui, Weight, rgb};
 use serde::{Deserialize, Serialize};
 use winit::keyboard::KeyCode;
 
 use crate::chat::{self, Span, Translations};
 use crate::font::{BitmapFont, LINE};
+use crate::menu_theme::Palette;
 use crate::net::Target;
-use crate::widgets::{BUTTON_H, FIELD_H, Field, Rect, background, button, dim};
+use crate::widgets::{BUTTON_H, FIELD_H, Field, Rect};
 
 const PING_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_SERVERS: usize = 64;
@@ -46,16 +48,9 @@ pub fn config_dir() -> Option<PathBuf> {
         .map(|d| d.join("mako-client"))
 }
 
-fn default_servers() -> Vec<ServerEntry> {
-    vec![ServerEntry {
-        name: "Local test server".into(),
-        address: "127.0.0.1:25570".into(),
-    }]
-}
-
 pub fn load_servers(path: Option<&Path>) -> Vec<ServerEntry> {
     let Some(path) = path else {
-        return default_servers();
+        return Vec::new();
     };
     match std::fs::read_to_string(path) {
         Ok(text) => match serde_json::from_str::<Vec<ServerEntry>>(&text) {
@@ -65,10 +60,10 @@ pub fn load_servers(path: Option<&Path>) -> Vec<ServerEntry> {
             }
             Err(error) => {
                 log::warn!("ignoring broken server list {}: {error}", path.display());
-                default_servers()
+                Vec::new()
             }
         },
-        Err(_) => default_servers(),
+        Err(_) => Vec::new(),
     }
 }
 
@@ -120,6 +115,9 @@ pub enum Page {
     Connecting {
         target: String,
     },
+    LoadingTerrain {
+        target: String,
+    },
     Disconnected {
         reason: String,
     },
@@ -132,6 +130,7 @@ pub enum MenuEvent {
     Quit,
     CancelConnect,
     Options,
+    Themes,
 }
 
 pub struct Menu {
@@ -146,6 +145,7 @@ pub struct Menu {
     cursor: (f32, f32),
     last_click: Option<(usize, Instant)>,
     direct_address: String,
+    started_at: Instant,
 }
 
 struct Item {
@@ -160,6 +160,7 @@ enum Action {
     Multiplayer,
     Demo,
     Options,
+    Themes,
     Quit,
     Join,
     Direct,
@@ -210,6 +211,7 @@ impl Menu {
             cursor: (-1.0, -1.0),
             last_click: None,
             direct_address: String::new(),
+            started_at: Instant::now(),
         }
     }
 
@@ -264,7 +266,7 @@ impl Menu {
         };
         match &self.page {
             Page::Title => {
-                let top = h / 4.0 + 48.0;
+                let top = (h / 4.0 + 48.0).min(h - 108.0).max(42.0);
                 vec![
                     item(
                         cx - 100.0,
@@ -284,16 +286,17 @@ impl Menu {
                     ),
                     item(
                         cx - 100.0,
-                        top + 72.0 + 12.0,
+                        top + 48.0,
                         98.0,
                         "Options...",
                         true,
                         Action::Options,
                     ),
+                    item(cx + 2.0, top + 48.0, 98.0, "Themes", true, Action::Themes),
                     item(
-                        cx + 2.0,
-                        top + 72.0 + 12.0,
-                        98.0,
+                        cx - 100.0,
+                        top + 72.0,
+                        200.0,
                         "Quit Game",
                         true,
                         Action::Quit,
@@ -371,7 +374,7 @@ impl Menu {
                     Action::Back,
                 ),
             ],
-            Page::Connecting { .. } => vec![item(
+            Page::Connecting { .. } | Page::LoadingTerrain { .. } => vec![item(
                 cx - 100.0,
                 h / 4.0 + 120.0 + 12.0,
                 200.0,
@@ -421,6 +424,7 @@ impl Menu {
             (Action::Demo, _) => return Some(MenuEvent::Demo),
             (Action::Quit, _) => return Some(MenuEvent::Quit),
             (Action::Options, _) => return Some(MenuEvent::Options),
+            (Action::Themes, _) => return Some(MenuEvent::Themes),
             (Action::Join, Page::Servers { selected: Some(i) }) => {
                 if let Some(entry) = self.servers.get(i)
                     && let Some(target) = self.target(&entry.address)
@@ -557,7 +561,7 @@ impl Menu {
             KeyCode::Escape => {
                 let back = match self.page {
                     Page::Title => return None,
-                    Page::Connecting { .. } => Action::CancelConnect,
+                    Page::Connecting { .. } | Page::LoadingTerrain { .. } => Action::CancelConnect,
                     _ => Action::Back,
                 };
                 return self.act(back, lang);
@@ -616,13 +620,15 @@ impl Menu {
         }
     }
 
-    pub fn draw(&self, ui: &mut Ui, font: &BitmapFont, now: Instant) {
+    pub fn draw(&self, ui: &mut Ui, font: &BitmapFont, now: Instant, theme: MenuTheme) {
         let size = ui.size();
         let (w, h) = size;
-        let blink = (now.elapsed().as_millis() / 300).is_multiple_of(2);
+        let palette = Palette::new(theme);
+        palette.backdrop(ui, false);
+        let elapsed = now.saturating_duration_since(self.started_at).as_millis();
+        let blink = (elapsed / 300).is_multiple_of(2);
         match &self.page {
             Page::Title => {
-                background(ui);
                 let word = 34.0;
                 let a = ui.text_width("mako", word, Weight::SemiBold);
                 let b = ui.text_width("client", word, Weight::SemiBold);
@@ -635,14 +641,14 @@ impl Menu {
                     "client",
                     word,
                     Weight::SemiBold,
-                    rgb(0x0772fe),
+                    palette.accent,
                 );
-                font.draw(ui, 2.0, h - 10.0, "Mako Client 1.8.9", rgb(WHITE));
+                font.draw(ui, 4.0, h - 13.0, "Mako Client 1.8.9", rgb(WHITE));
                 let note = "Not affiliated with Mojang";
-                font.draw(ui, w - font.width(note) - 2.0, h - 10.0, note, rgb(WHITE));
+                let width = font.rendered_width(ui, note);
+                font.draw(ui, w - width - 4.0, h - 13.0, note, rgb(WHITE));
             }
             Page::Servers { selected } => {
-                background(ui);
                 let area = Self::list_area(size);
                 ui.rect(
                     0.0,
@@ -664,7 +670,7 @@ impl Menu {
                             y - 2.0,
                             area.w + 4.0,
                             ROW_H,
-                            rgb(DARK_GRAY),
+                            palette.accent,
                             0.0,
                         );
                         ui.rect(
@@ -672,7 +678,7 @@ impl Menu {
                             y - 1.0,
                             area.w + 2.0,
                             ROW_H - 2.0,
-                            rgb(0),
+                            palette.well,
                             0.0,
                         );
                     }
@@ -685,7 +691,7 @@ impl Menu {
                         ui,
                         w / 2.0,
                         area.y + 20.0,
-                        "No servers yet. Add one!",
+                        "Enter an address with Direct Connect or Add Server.",
                         rgb(GRAY),
                     );
                 }
@@ -696,7 +702,6 @@ impl Menu {
                 focus,
                 index,
             } => {
-                background(ui);
                 let title = if index.is_some() {
                     "Edit Server Info"
                 } else {
@@ -722,7 +727,6 @@ impl Menu {
                 address.draw(ui, font, fields[1], *focus == 1, blink);
             }
             Page::Direct { address } => {
-                background(ui);
                 font.draw_centered(ui, w / 2.0, 20.0, "Direct Connect", rgb(WHITE));
                 let fields = Self::fields(size, &self.page);
                 font.draw(
@@ -734,31 +738,39 @@ impl Menu {
                 );
                 address.draw(ui, font, fields[0], true, blink);
             }
-            Page::Connecting { target } => {
-                background(ui);
-                let dots = ".".repeat((now.elapsed().as_millis() / 400 % 4) as usize);
+            Page::Connecting { target } | Page::LoadingTerrain { target } => {
+                let dots = ".".repeat((elapsed / 400 % 4) as usize);
+                let message = if matches!(self.page, Page::LoadingTerrain { .. }) {
+                    "Waiting for spawn"
+                } else {
+                    "Connecting to the server"
+                };
                 font.draw_centered(
                     ui,
                     w / 2.0,
                     h / 2.0 - 30.0,
-                    &format!("Connecting to the server{dots}"),
+                    &format!("{message}{dots}"),
                     rgb(WHITE),
                 );
                 font.draw_centered(ui, w / 2.0, h / 2.0 - 15.0, target, rgb(GRAY));
             }
             Page::Disconnected { reason } => {
-                background(ui);
-                dim(ui);
                 font.draw_centered(ui, w / 2.0, h / 2.0 - 40.0, "Disconnected", rgb(GRAY));
                 let mut y = h / 2.0 - 20.0;
-                for line in wrap(font, reason, w - 40.0).into_iter().take(5) {
+                for line in wrap(ui, font, reason, w - 40.0).into_iter().take(5) {
                     font.draw_centered(ui, w / 2.0, y, &line, rgb(WHITE));
                     y += LINE;
                 }
             }
         }
         for item in self.items(size) {
-            button(ui, font, item.rect, item.label, item.enabled, self.cursor);
+            palette.button(
+                ui,
+                item.rect,
+                item.rect.contains(self.cursor),
+                item.enabled,
+                item.label,
+            );
         }
     }
 
@@ -781,13 +793,8 @@ impl Menu {
                     pen += font.draw(ui, pen, y + 12.0, &span.text, span.color);
                 }
                 let players = format!("{online}/{max}");
-                font.draw(
-                    ui,
-                    right - font.width(&players) - 14.0,
-                    y + 1.0,
-                    &players,
-                    rgb(GRAY),
-                );
+                let width = font.rendered_width(ui, &players);
+                font.draw(ui, right - width - 14.0, y + 1.0, &players, rgb(GRAY));
                 let (bars, color) = match millis {
                     m if *m < 150 => (5, 0x55ff55),
                     m if *m < 300 => (4, 0x55ff55),
@@ -825,7 +832,7 @@ impl Menu {
     }
 }
 
-fn wrap(font: &BitmapFont, text: &str, max: f32) -> Vec<String> {
+fn wrap(ui: &mut Ui, font: &BitmapFont, text: &str, max: f32) -> Vec<String> {
     let mut lines = Vec::new();
     let mut line = String::new();
     for word in text.split_whitespace() {
@@ -834,7 +841,7 @@ fn wrap(font: &BitmapFont, text: &str, max: f32) -> Vec<String> {
         } else {
             format!("{line} {word}")
         };
-        if font.width(&candidate) > max && !line.is_empty() {
+        if font.rendered_width(ui, &candidate) > max && !line.is_empty() {
             lines.push(std::mem::take(&mut line));
             line = word.to_string();
         } else {
@@ -856,7 +863,10 @@ mod tests {
     fn menu() -> Menu {
         let mut m = Menu::new("Tester");
         m.path = None;
-        m.servers = default_servers();
+        m.servers = vec![ServerEntry {
+            name: "Local test server".into(),
+            address: "127.0.0.1:25570".into(),
+        }];
         m.pings = vec![Ping::Pending];
         m
     }
@@ -882,8 +892,8 @@ mod tests {
         save_servers(Some(&path), &list);
         assert_eq!(load_servers(Some(&path)), list);
         std::fs::write(&path, "not json").unwrap();
-        assert_eq!(load_servers(Some(&path)), default_servers());
-        assert_eq!(load_servers(None), default_servers());
+        assert!(load_servers(Some(&path)).is_empty());
+        assert!(load_servers(None).is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -963,6 +973,7 @@ mod tests {
                 address: Field::new("x", 64),
             },
             Page::Connecting { target: "x".into() },
+            Page::LoadingTerrain { target: "x".into() },
             Page::Disconnected {
                 reason: "Kicked for flying ".repeat(20),
             },
@@ -970,9 +981,9 @@ mod tests {
         for page in pages {
             m.page = page;
             ui.begin(854, 480, 2.0);
-            m.draw(&mut ui, &font, Instant::now());
+            m.draw(&mut ui, &font, Instant::now(), MenuTheme::default());
         }
-        assert!(wrap(&font, "a b c", 1000.0).len() == 1);
+        assert!(wrap(&mut ui, &font, "a b c", 1000.0).len() == 1);
     }
 
     #[test]

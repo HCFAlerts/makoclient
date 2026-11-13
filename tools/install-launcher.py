@@ -41,6 +41,7 @@ def main():
     parser = argparse.ArgumentParser(description='Build and install Mako Client in the current Linux user account.')
     parser.add_argument('--release', action='store_true', help='build optimized release binaries instead of the development build')
     parser.add_argument('--dev', action='store_true', help='install the Dev build (plays offline without sign-in, updater off) next to the normal app')
+    parser.add_argument('--minecraft-dir', type=Path, help='use a specific local Minecraft installation for game assets')
     args = parser.parse_args()
     if not sys.platform.startswith('linux'):
         parser.error('This installer is for Linux desktops.')
@@ -56,6 +57,11 @@ def main():
     directory = Path.home() / ('.local/lib/mako-client-dev' if args.dev else '.local/lib/mako-client')
     executable = directory / 'mako-launcher'
     command = exec_value(executable)
+    if args.minecraft_dir:
+        minecraft_dir = args.minecraft_dir.expanduser().resolve()
+        if not (minecraft_dir / 'versions/1.8.9/1.8.9.jar').is_file():
+            parser.error('The Minecraft directory must contain versions/1.8.9/1.8.9.jar.')
+        command = f'env MAKO_MINECRAFT_DIR={exec_value(minecraft_dir)} {command}'
     build = ['cargo', 'build', '-p', 'mako-client', '-p', 'mako-launcher']
     if args.release:
         build.append('--release')

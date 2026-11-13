@@ -67,6 +67,7 @@ use crate::view::{Perspective, SelfModel, blocks_camera, render_camera};
 use crate::widgets::Rect;
 
 const TITLE: &str = "Mako Client";
+const JOIN_STAGE_TIMEOUT: Duration = Duration::from_secs(25);
 const SMOKE_FRAMES: u32 = 120;
 const MAX_HEALTH: f32 = 20.0;
 const MAX_AIR: i16 = 300;
@@ -160,7 +161,8 @@ pub struct App {
     menu: Menu,
     in_game: bool,
     session_started_at: Instant,
-    connecting: Option<Receiver<Result<NetSession>>>,
+    connecting: Option<(Instant, Receiver<Result<NetSession>>)>,
+    waiting_for_spawn: Option<Instant>,
     server: Option<String>,
     lang: Arc<Translations>,
     entity_view: HashMap<i32, Vec3>,
@@ -393,6 +395,7 @@ impl App {
             in_game: false,
             session_started_at: now,
             connecting: None,
+            waiting_for_spawn: None,
             server: None,
             lang: Arc::new(Translations::default()),
             entity_view: HashMap::new(),
@@ -570,26 +573,47 @@ impl App {
         let (sender, receiver) = channel();
         self.server = Some(format!("{}:{}", target.host, target.port));
         self.player_name = target.name.clone();
+        log::info!("connecting to {}:{}", target.host, target.port);
         std::thread::spawn(move || {
             let _ = sender.send(NetSession::connect(&target));
         });
-        self.connecting = Some(receiver);
+        self.connecting = Some((Instant::now(), receiver));
     }
 
     fn poll_connect(&mut self) {
-        let Some(receiver) = &self.connecting else {
+        let Some((started, receiver)) = &self.connecting else {
             return;
         };
         match receiver.try_recv() {
             Ok(Ok(net)) => {
                 self.connecting = None;
                 self.net = Some(net);
+                self.waiting_for_spawn = Some(Instant::now());
                 self.enter_game();
+                self.menu.page = Page::LoadingTerrain {
+                    target: self.server.clone().unwrap_or_default(),
+                };
             }
             Ok(Err(error)) => {
                 self.connecting = None;
+                let reason = match error.downcast_ref::<mako_protocol::Error>() {
+                    Some(mako_protocol::Error::LoginDisconnected(reason)) => {
+                        chat::plain(&chat::parse(reason, &self.lang))
+                    }
+                    Some(mako_protocol::Error::EncryptionRequired) => {
+                        "This server requires a Minecraft account. Sign in to Microsoft in the launcher, then start the client again.".into()
+                    }
+                    _ => format!("{error:#}"),
+                };
+                log::info!("connection failed: {reason}");
+                self.menu.page = Page::Disconnected { reason };
+            }
+            Err(TryRecvError::Empty) if started.elapsed() >= JOIN_STAGE_TIMEOUT => {
+                self.connecting = None;
+                log::info!("connection attempt timed out");
                 self.menu.page = Page::Disconnected {
-                    reason: format!("{error:#}"),
+                    reason: "The server took too long to answer. Check the address and try again."
+                        .into(),
                 };
             }
             Err(TryRecvError::Empty) => {}
@@ -639,17 +663,14 @@ impl App {
         self.world = demo_world();
         self.sim.spawn(SPAWN.0, SPAWN.1, SPAWN.2, SPAWN.3, SPAWN.4);
         self.sim.sync_camera(&mut self.camera);
-        if let Some(gfx) = &mut self.gfx {
-            let positions = section_positions(&self.world);
-            for (pos, mesh) in mesh_sections(&self.world, &positions) {
-                gfx.renderer.world_mut().update_section(pos, mesh);
-            }
-        }
+        self.mesh_queue.push(&section_positions(&self.world));
         self.enter_game();
+        log::info!("entered the demo world");
     }
 
     fn reset_world(&mut self) {
         self.net = None;
+        self.waiting_for_spawn = None;
         self.difficulty = None;
         self.containers.reset();
         self.container_shown = false;
@@ -693,8 +714,14 @@ impl App {
             MenuEvent::Connect(target) => self.start_connect(target),
             MenuEvent::Demo => self.enter_demo(),
             MenuEvent::Quit => event_loop.exit(),
-            MenuEvent::CancelConnect => self.connecting = None,
+            MenuEvent::CancelConnect => {
+                self.connecting = None;
+                if self.waiting_for_spawn.is_some() {
+                    self.leave_game(Page::Servers { selected: None });
+                }
+            }
             MenuEvent::Options => self.options_menu.open(false, None),
+            MenuEvent::Themes => self.mod_menu.open_themes(),
         }
     }
 
@@ -805,6 +832,9 @@ impl App {
             .any(|u| matches!(u, PlayerUpdate::Teleport(_)))
         {
             self.sim.sync_camera(&mut self.camera);
+            if self.waiting_for_spawn.take().is_some() && self.game_focused() {
+                self.set_grab(true);
+            }
         }
         self.mesh_queue.push(&changes.dirty);
         self.sync_container_grab();
@@ -924,6 +954,7 @@ impl App {
 
     fn game_focused(&self) -> bool {
         self.hud.screen == Screen::Playing
+            && self.waiting_for_spawn.is_none()
             && !self.mod_menu.is_open()
             && !self.options_menu.is_open()
             && !self.containers.is_open()
@@ -1257,7 +1288,7 @@ impl App {
         } else {
             screen
         };
-        let playing = screen == Screen::Playing;
+        let playing = screen == Screen::Playing && self.waiting_for_spawn.is_none();
         if !matches!(screen, Screen::Chat(_)) {
             self.hud.reset_chat_scroll();
         }
@@ -1978,6 +2009,15 @@ impl App {
                 log::info!("disconnected: {reason}");
                 self.leave_game(Page::Disconnected { reason });
             }
+            if self
+                .waiting_for_spawn
+                .is_some_and(|started| started.elapsed() >= JOIN_STAGE_TIMEOUT)
+            {
+                log::info!("server did not send a spawn position");
+                self.leave_game(Page::Disconnected {
+                    reason: "The server logged you in but did not send a spawn position.".into(),
+                });
+            }
         } else {
             self.menu.poll();
             self.poll_connect();
@@ -2096,12 +2136,14 @@ impl App {
             potions: self.potions.lines(),
             sample: false,
         };
-        if self.in_game {
+        if self.in_game && self.waiting_for_spawn.is_none() {
             if draw_hud {
+                self.hud.menu_theme = self.mods.config.menu_theme;
                 self.hud.covered = self.options_menu.is_open();
+                self.hud.editing_layout = self.mod_menu.is_open();
                 self.hud
                     .draw(ui, &info, &self.world.inventory, now, self.mods.crosshair);
-                if !self.hud.hidden && !self.hud.debug && !self.mod_menu.editing_hud() {
+                if !self.hud.hidden && !self.hud.debug && !self.mod_menu.is_open() {
                     hud_mods::draw_all(
                         ui,
                         &self.mods.config,
@@ -2120,8 +2162,10 @@ impl App {
                 );
             }
         } else {
-            self.menu.draw(ui, &self.font, now);
+            self.menu
+                .draw(ui, &self.font, now, self.mods.config.menu_theme);
         }
+        self.options_menu.theme = self.mods.config.menu_theme;
         self.options_menu
             .draw(ui, &self.font, &self.game_options, self.sounds.volumes());
         let view = Viewport::new(
@@ -2130,8 +2174,12 @@ impl App {
             scale_for(width, height, self.game_options.gui_scale),
         );
         self.mod_menu.draw(ui, view, &self.mods, &frame);
+        let blur = self.mods.config.hud_editor.blur
+            && (self.mod_menu.is_open()
+                || self.options_menu.is_open()
+                || self.hud.screen == Screen::Paused);
         gfx.renderer
-            .set_background_blur(self.mod_menu.blur_background(&self.mods));
+            .set_background_blur(self.in_game && self.waiting_for_spawn.is_none() && blur);
         let mut gui_models = std::mem::take(gfx.renderer.gui_entities_mut());
         self.push_inventory_player(&mut gui_models, preview);
         let Some(gfx) = &mut self.gfx else { return };
@@ -2216,7 +2264,10 @@ impl ApplicationHandler for App {
             }
             WindowEvent::ModifiersChanged(modifiers) => self.shift = modifiers.state().shift_key(),
             WindowEvent::Focused(false) => {
-                if self.in_game && self.hud.screen == Screen::Playing {
+                if self.in_game
+                    && self.waiting_for_spawn.is_none()
+                    && self.hud.screen == Screen::Playing
+                {
                     self.open_screen(Screen::Paused);
                 } else {
                     self.set_grab(false);
@@ -2235,7 +2286,7 @@ impl ApplicationHandler for App {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
                 ..
-            } if !self.in_game => {
+            } if !self.in_game || self.waiting_for_spawn.is_some() => {
                 if let Some(gfx) = &mut self.gfx {
                     let size = gfx.renderer.ui_mut().size();
                     if self.menu.button_hovered(size) {
@@ -2287,7 +2338,9 @@ impl ApplicationHandler for App {
                 }
                 self.playing_bind(LookTrigger::Mouse(button), pressed, false, false);
             }
-            WindowEvent::KeyboardInput { event, .. } if !self.in_game => {
+            WindowEvent::KeyboardInput { event, .. }
+                if !self.in_game || self.waiting_for_spawn.is_some() =>
+            {
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return;
                 };

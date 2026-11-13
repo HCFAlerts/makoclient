@@ -6,7 +6,7 @@ Planned 2026-11-12 from the founder's review of Lunar and Feather in-game menus.
 
 - **Easy to understand and fast**, like Feather's mod menu: you see every mod, its state and its settings at a glance.
 - **Customize everything on screen**, like Lunar's HUD editor.
-- **Themes on top** of all in-game menus, the same themes as the launcher.
+- **Themes** for the client menus, with a preview before selecting a preset.
 
 ## Mod menu
 
@@ -20,14 +20,14 @@ Right Shift opens the HUD editor. Choose Mods on the editor bar to open the mod 
 
 ## HUD editor
 
-- "Edit HUD layout" shows every HUD element: Mako mods and vanilla parts (scoreboard, boss bar, potion effects, armor, chat).
+- "Edit HUD" shows the enabled Mako HUD widgets.
 - Drag to move, scroll to resize and right click to reset a widget.
-- Blur, Grid and Snap can each be switched off on the editor bar. Blur softens and dims the world behind the mod screens. Grid shows a checkerboard with center lines. Snap catches the screen center and edges when dragging nearby and marks the alignment with a bright guide.
+- Blur, Guides and Snap can each be switched off on the editor bar. Blur softens the world behind menus. Guides appear only while dragging near a screen center or edge. Snap aligns widgets to those anchors.
 
 ## Themes
 
-- Default, Mako (night ocean, default), Sakura (pink trees, falling petals), Winter (snow), and more later.
-- A theme sets colors, translucency or blur, corner radius and optional art. It applies to the launcher and the in-game menus alike.
+- Open Themes from the title screen or the Mods menu. Choose Graphite, Sakura, Ocean, Matcha, Lavender or Ember. Sakura has translucent pink panels.
+- The selected theme is saved per player and applies to the client title, server list, pause screen, options, Mods menu and HUD editor.
 
 ## Order
 
@@ -39,14 +39,14 @@ Right Shift opens the HUD editor. Choose Mods on the editor bar to open the mod 
 
 ## Status (2026-11-12)
 
-Built: the Right Shift mod menu, built-in mods, the HUD editor and the server control channel ([16-server-mod-control.md](16-server-mod-control.md)). Profiles, themes, favourites, the grid or list switch and cosmetics are not built yet.
+Built: the Right Shift mod menu, built-in mods, the HUD editor and the server control channel ([16-server-mod-control.md](16-server-mod-control.md)). Profiles, favourites, the grid or list switch and cosmetics are not built yet.
 
 - **Code.** `crates/mako-mods`: the mod list (id, name, category, settings, default HUD place), the per-player settings file, the server rules, toggle sprint, freelook and the click counter. `crates/mako-client`: `mods.rs` (state and plugin messages), `hud_mods.rs` (the HUD mods), `mod_menu.rs` (menu, mod settings and HUD editor).
-- **Mod menu.** The panel is opaque with white text and gray controls. The grid shows the mod name, its state and a settings button. Keyboard arrows or Tab move focus, Enter activates a control and Shift+Enter opens the focused mod's settings. The wheel scrolls the grid.
+- **Mod menu.** The panel uses white text and the selected theme. The grid shows the mod name, its state and a settings button. Keyboard arrows or Tab move focus, Enter activates a control and Shift+Enter opens the focused mod's settings. The wheel scrolls the grid.
 - **Mod settings.** The gear opens a page with the state button, the description, a row per setting (On/Off buttons, arrows for choices), "Reset settings", "Edit position" and a preview for HUD mods.
 - **Settings tab.** HUD layout, Minecraft options, reset of the HUD layout, the server rules in plain words and the menu key.
 - **HUD editor.** Every enabled HUD mod has an outline, with sample content for empty widgets. Done, Escape or Right Shift return to the game. Positions are stored as fractions of the free screen space. A widget snapped to the center or an edge keeps that alignment when the window or widget changes size.
-- **Settings file.** `<config dir>/mods/<uuid>.json` (or `offline-<name>.json` without a session). JSON with a version, then per mod `enabled`, `settings` and `hud` (`x`, `y`, `scale`). Loading never fails: a broken file, wrong types, unknown ids, out-of-range numbers and files over 256 KiB fall back to defaults. Saving writes a temporary file and renames it. All mods are off by default.
+- **Settings file.** `<config dir>/mods/<uuid>.json` (or `offline-<name>.json` without a session). JSON with a version, a menu theme, editor preferences, then per mod `enabled`, `settings` and `hud` (`x`, `y`, `scale`). Loading never fails: a broken file, wrong types, unknown ids, out-of-range numbers and files over 256 KiB fall back to defaults. Saving writes a temporary file and renames it. All mods are off by default.
 - **HUD mods.** Drawn with the vanilla font at GUI scale, hidden with F1 and while F3 is open. Keystrokes (W A S D, mouse buttons with optional CPS, space bar), CPS (left and right), FPS, Armor status (armor and held item with durability), Potion status (vanilla icons from the player's jar, name, level, time left from the server's duration), Coordinates (X, Y, Z and facing), Toggle sprint status text.
 - **Toggle sprint.** Pressing the sprint key flips a latch; while it is on, the physics gets "sprint key down", exactly as if the key were held, and nothing while a screen is open (vanilla releases keys then). Checked against the real client: [16-server-mod-control.md](16-server-mod-control.md#tests).
 - **Freelook.** Hold (or toggle) Left Alt, C, V, mouse 4 or mouse 5. Mouse movement then turns only the camera; the player keeps its yaw and pitch, so movement, attacks and rotation packets do not change. First person switches to the back view while it is held (setting). It ends when a server turns it off, when a screen opens and when the key is released.
