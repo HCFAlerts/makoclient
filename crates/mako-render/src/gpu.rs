@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use glam::{Mat4, Vec3};
 use mako_assets::{BlockAtlas, Image};
@@ -83,6 +83,17 @@ pub struct Renderer {
     vsync: bool,
     last_fog: Option<FogUniform>,
     frame_uniforms: FrameUniforms,
+    last_timings: RenderTimings,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RenderTimings {
+    pub acquire: Duration,
+    pub prepare: Duration,
+    pub encode: Duration,
+    pub submit: Duration,
+    pub present: Duration,
+    pub wait: Duration,
 }
 
 pub fn backend_candidates() -> Vec<wgpu::Backends> {
@@ -120,7 +131,9 @@ fn create_pacing(
     vsync: bool,
     refresh_millihertz: Option<u32>,
 ) -> Option<Pacing> {
-    (!vsync && config.present_mode == wgpu::PresentMode::Mailbox).then(|| {
+    let pace_immediate = std::env::var_os("MAKO_PACE_IMMEDIATE").is_some()
+        && config.present_mode == wgpu::PresentMode::Immediate;
+    (!vsync && (config.present_mode == wgpu::PresentMode::Mailbox || pace_immediate)).then(|| {
         let pacer = PresentPacer::new(refresh_millihertz);
         log::info!(
             "no tearing mode: presenting at most every {:?}, the frames in between are drawn but not shown",
@@ -335,6 +348,7 @@ impl Renderer {
             capture_requested: false,
             screenshot: None,
             present_modes: Vec::new(),
+            last_timings: RenderTimings::default(),
             last_fog: None,
             frame_uniforms,
             refresh_millihertz: None,
@@ -367,6 +381,10 @@ impl Renderer {
 
     pub fn set_ambient_light(&mut self, ambient: f32) {
         self.world.set_ambient_light(ambient);
+    }
+
+    pub fn last_timings(&self) -> RenderTimings {
+        self.last_timings
     }
 
     pub fn adapter_info(&self) -> &wgpu::AdapterInfo {
@@ -555,6 +573,7 @@ impl Renderer {
     }
 
     fn draw_frame(&mut self, camera: &Camera, view: &wgpu::TextureView) -> wgpu::CommandEncoder {
+        let t_prepare = Instant::now();
         let blur = if self.blur_background {
             let size = self.size();
             if self
@@ -647,6 +666,7 @@ impl Renderer {
         self.ui_renderer
             .prepare(&self.device, &self.queue, &mut self.ui);
 
+        self.last_timings.prepare = t_prepare.elapsed();
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -798,6 +818,7 @@ impl Renderer {
             .pacing
             .as_ref()
             .is_some_and(|pacing| !pacing.pacer.due(now));
+        let t0 = Instant::now();
         let (frame, suboptimal) = if skip_present {
             (None, false)
         } else {
@@ -816,13 +837,22 @@ impl Renderer {
             (None, Some(pacing)) => pacing.unpresented.clone(),
             (None, None) => return false,
         };
+        let t1 = Instant::now();
+        self.last_timings.acquire = t1 - t0;
         let encoder = self.draw_frame(camera, &view);
+        let t2 = Instant::now();
+        self.last_timings.encode = (t2 - t1).saturating_sub(self.last_timings.prepare);
         let submission = self.queue.submit(Some(encoder.finish()));
+        let t3 = Instant::now();
+        self.last_timings.submit = t3 - t2;
+        self.last_timings.present = Duration::ZERO;
+        self.last_timings.wait = Duration::ZERO;
         if let Some(frame) = frame {
             if std::mem::take(&mut self.capture_requested) {
                 self.screenshot = self.read_frame(&frame.texture);
             }
             self.queue.present(frame);
+            self.last_timings.present = t3.elapsed();
             if let Some(pacing) = &mut self.pacing {
                 pacing.pacer.presented(now);
             }
@@ -830,10 +860,12 @@ impl Renderer {
         if let Some(pacing) = &mut self.pacing
             && let Some(oldest) = pacing.in_flight.push(submission)
         {
+            let t4 = Instant::now();
             let _ = self.device.poll(wgpu::PollType::Wait {
                 submission_index: Some(oldest),
                 timeout: None,
             });
+            self.last_timings.wait = t4.elapsed();
         }
         if suboptimal {
             self.reconfigure();

@@ -11,6 +11,7 @@ mod demo;
 mod font;
 #[cfg(feature = "frame-log")]
 mod framelog;
+mod framestats;
 mod game_options;
 mod gear;
 mod hand;
