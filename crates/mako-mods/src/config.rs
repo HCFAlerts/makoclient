@@ -37,7 +37,7 @@ pub struct Placement {
 
 impl Placement {
     pub const MIN_SCALE: f32 = 0.5;
-    pub const MAX_SCALE: f32 = 2.0;
+    pub const MAX_SCALE: f32 = 3.0;
 
     pub fn clamped(self) -> Self {
         let unit = |v: f32| {

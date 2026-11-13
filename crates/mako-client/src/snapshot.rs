@@ -202,7 +202,9 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         "mods-settings" => Some(ModPage::Mod(0)),
         "mods-general" => Some(ModPage::Settings),
         "themes-sakura" => Some(ModPage::Themes),
-        "hud-editor" | "inventory-hud-editor" | "hud-editor-sakura" => Some(ModPage::HudEditor),
+        "hud-editor" | "hud-editor-resize" | "inventory-hud-editor" | "hud-editor-sakura" => {
+            Some(ModPage::HudEditor)
+        }
         _ => return None,
     };
     let mut config = mako_mods::ModConfig::default();
@@ -225,6 +227,16 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     if name == "crosshair-editor" {
         config.set_enabled(mako_mods::CUSTOM_CROSSHAIR, true);
         config.set_crosshair_pixels(Some(mako_mods::CrosshairPixels::default()));
+    }
+    if name == "hud-editor-resize" {
+        config.set_placement(
+            mako_mods::FPS,
+            Some(mako_mods::Placement {
+                x: 0.5,
+                y: 0.4,
+                scale: 3.0,
+            }),
+        );
     }
     let mut mods = Mods::new(config, None);
     mods.sprint.press();
