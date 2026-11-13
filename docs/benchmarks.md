@@ -336,3 +336,15 @@ Median average FPS 1420 → 2161 (+52 %); the lows and p99 are about the same (t
 
 - The ceiling now is driver work per frame: `present` (about 0.19 ms) plus wgpu's encode and submit (about 0.13 ms). Fewer passes or draw calls would shave the second part; the first is the driver.
 - Not measured: NVIDIA and Intel GPUs on Windows (D3D12 is the usual best path there too, but not verified), fullscreen, a real server scene with many players and skins, input lag.
+
+## World lighting (2026-11-13, Windows, CPU part only)
+
+`mako-bench --cpu-only`, release, same machine and run order (main first, then the lighting branch). Smooth lighting and ambient occlusion read light from up to 4 cells per vertex, and chunk decode now keeps the light arrays.
+
+| metric | main (`6acaa29`) | lighting |
+| --- | --- | --- |
+| meshing, 1 thread (ms) | 111.4 | 161.9 (+45 %) |
+| meshing, parallel (ms) | 20.6 | 20.8 |
+| chunk decode (ms) | 14.1 | 16.4 |
+
+The client meshes on worker threads, so the parallel number is the one players feel.
