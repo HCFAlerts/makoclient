@@ -50,7 +50,7 @@ Turn every mod off, then allow some again:
 Sent once, right after the client's `REGISTER`:
 
 ```json
-{"v":1,"type":"hello","client":"mako","mods":["keystrokes","cps","fps","armor_status","potion_status","coordinates","toggle_sprint","freelook"]}
+{"v":1,"type":"hello","client":"mako","mods":["keystrokes","cps","fps","ping","direction","armor_status","potion_status","coordinates","toggle_sprint","freelook","custom_crosshair","zoom"]}
 ```
 
 `mods` lists the ids the client knows, not which ones the player turned on.
@@ -62,11 +62,15 @@ Sent once, right after the client's `REGISTER`:
 | `keystrokes` | Keystrokes | No |
 | `cps` | CPS counter | No |
 | `fps` | FPS counter | No |
+| `ping` | Ping | No |
+| `direction` | Direction | No |
 | `armor_status` | Armor status | No |
 | `potion_status` | Potion status | No |
 | `coordinates` | Coordinates | No |
 | `toggle_sprint` | Toggle sprint | No. It presses the same sprint input vanilla's sprint key does, so movement and packets are those of a player holding the key (checked against the real client, see below). |
 | `freelook` | Freelook | No. It turns only the camera; the player's yaw and pitch, and so every rotation packet, stay as they were. |
+| `custom_crosshair` | Custom crosshair | No |
+| `zoom` | Zoom | No. It changes the rendered field of view and uses the wheel for magnification while held. |
 
 ## Example: Bukkit or Spigot plugin
 
