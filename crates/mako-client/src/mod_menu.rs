@@ -736,7 +736,7 @@ impl ModMenu {
             ..Outcome::default()
         };
         match hit {
-            Hit::Backdrop | Hit::Search | Hit::Card(_) => outcome.click = false,
+            Hit::Backdrop | Hit::Search | Hit::Card(usize::MAX) => outcome.click = false,
             Hit::Close => {
                 self.close();
                 outcome.closed = true;
@@ -754,7 +754,7 @@ impl ModMenu {
             Hit::Toggle(i) => {
                 outcome.click = mods.toggle(BUILTIN[i].id);
             }
-            Hit::Gear(i) => self.show(Page::Mod(i)),
+            Hit::Card(i) | Hit::Gear(i) => self.show(Page::Mod(i)),
             Hit::Setting(i, slot, direction) => {
                 let info = &BUILTIN[i];
                 let def = &info.settings[slot];
@@ -1798,7 +1798,7 @@ mod tests {
             .unwrap_or(0);
         click(&mut menu, &mut mods, &fixture, Hit::Toggle(fps));
         assert!(mods.active(mako_mods::FPS));
-        click(&mut menu, &mut mods, &fixture, Hit::Gear(fps));
+        click(&mut menu, &mut mods, &fixture, Hit::Card(fps));
         assert_eq!(menu.page, Page::Mod(fps));
         click(&mut menu, &mut mods, &fixture, Hit::Setting(fps, 0, 1));
         assert!(!mods.config.flag(mako_mods::FPS, "background"));
