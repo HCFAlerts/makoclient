@@ -193,8 +193,12 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     let name = scene.name?;
     let page = match name {
         "mods-hud" => None,
-        "mods-hub" => Some(ModPage::Hub),
-        "mods-menu" | "mods-server" => Some(ModPage::Mods),
+        "mods-hub" | "mods-menu" | "mods-server" => Some(ModPage::Mods),
+        "crosshair-editor" => Some(ModPage::Mod(
+            mako_mods::BUILTIN
+                .iter()
+                .position(|info| info.id == mako_mods::CUSTOM_CROSSHAIR)?,
+        )),
         "mods-settings" => Some(ModPage::Mod(0)),
         "mods-general" => Some(ModPage::Settings),
         "hud-editor" => Some(ModPage::HudEditor),
@@ -208,6 +212,10 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     }
     if name == "mods-hud" {
         config.set_enabled(mako_mods::CUSTOM_CROSSHAIR, true);
+    }
+    if name == "crosshair-editor" {
+        config.set_enabled(mako_mods::CUSTOM_CROSSHAIR, true);
+        config.set_crosshair_pixels(Some(mako_mods::CrosshairPixels::default()));
     }
     let mut mods = Mods::new(config, None);
     mods.sprint.press();

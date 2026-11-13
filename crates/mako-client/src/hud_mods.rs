@@ -14,7 +14,7 @@ pub const MARGIN: f32 = 2.0;
 const PAD: f32 = 3.0;
 const TEXT_H: f32 = 8.0;
 const WHITE: u32 = 0xffffff;
-const LABEL: u32 = 0x6fb2ff;
+const LABEL: u32 = WHITE;
 const DIM: u32 = 0xa9b4c2;
 const PANEL: u32 = 0x0f1217;
 const KEY: f32 = 20.0;
@@ -568,7 +568,7 @@ pub fn paint(
     size: (f32, f32),
 ) {
     let pad = if padded(id, config) {
-        ui.rect(x, y, size.0, size.1, rgba(PANEL, 0.55), 2.0);
+        ui.rect(x, y, size.0, size.1, rgb(PANEL), 1.0);
         PAD
     } else {
         0.0

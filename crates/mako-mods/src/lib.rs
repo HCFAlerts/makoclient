@@ -2,6 +2,7 @@ mod catalog;
 mod clicks;
 mod config;
 pub mod control;
+mod crosshair;
 mod freelook;
 mod sprint;
 mod zoom;
@@ -12,6 +13,7 @@ pub use catalog::{
 pub use clicks::ClickRate;
 pub use config::{ConfigError, MAX_CONFIG_BYTES, ModConfig, Placement, SettingValue};
 pub use control::{ControlError, ServerPolicy};
+pub use crosshair::{CROSSHAIR_GRID, CrosshairPixels};
 pub use freelook::FreeLook;
 pub use sprint::SprintToggle;
 pub use zoom::Zoom;

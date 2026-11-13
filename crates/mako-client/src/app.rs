@@ -672,6 +672,7 @@ impl App {
 
     fn leave_game(&mut self, page: Page) {
         let was_online = self.net.is_some();
+        self.mod_menu.finish_stroke(&self.mods);
         self.reset_world();
         self.in_game = false;
         self.mod_menu.close();
@@ -2170,6 +2171,12 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if matches!(
+            event,
+            WindowEvent::Focused(false) | WindowEvent::CloseRequested
+        ) {
+            self.mod_menu.finish_stroke(&self.mods);
+        }
         if self.global_key(&event) {
             return;
         }

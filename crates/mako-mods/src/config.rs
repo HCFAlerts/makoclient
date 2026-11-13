@@ -4,6 +4,7 @@ use std::path::Path;
 use serde_json::{Map, Value};
 
 use crate::catalog::{BUILTIN, ModInfo, SettingKind};
+use crate::{CROSSHAIR_GRID, CUSTOM_CROSSHAIR, CrosshairPixels};
 
 pub const MAX_CONFIG_BYTES: u64 = 256 * 1024;
 const VERSION: u64 = 1;
@@ -83,12 +84,14 @@ impl State {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModConfig {
     states: Vec<State>,
+    crosshair_pixels: Option<CrosshairPixels>,
 }
 
 impl Default for ModConfig {
     fn default() -> Self {
         Self {
             states: BUILTIN.iter().map(State::new).collect(),
+            crosshair_pixels: None,
         }
     }
 }
@@ -182,6 +185,14 @@ impl ModConfig {
                     }
                 }
             }
+            if info.id == CUSTOM_CROSSHAIR {
+                config.crosshair_pixels = entry
+                    .get("pixels")
+                    .and_then(|pixels| {
+                        serde_json::from_value::<[u16; CROSSHAIR_GRID]>(pixels.clone()).ok()
+                    })
+                    .and_then(CrosshairPixels::from_rows);
+            }
             if info.hud.is_some()
                 && let Some(hud) = entry.get("hud").and_then(Value::as_object)
                 && let (Some(x), Some(y)) = (number(hud, "x"), number(hud, "y"))
@@ -205,6 +216,11 @@ impl ModConfig {
                 .map(|(def, value)| (def.key.to_string(), to_json_value(def.kind, *value)))
                 .collect();
             entry.insert("settings".into(), Value::Object(settings));
+            if info.id == CUSTOM_CROSSHAIR
+                && let Some(pixels) = self.crosshair_pixels
+            {
+                entry.insert("pixels".into(), Value::from(pixels.rows().as_slice()));
+            }
             if let Some(p) = state.placement {
                 let mut hud = Map::new();
                 for (key, value) in [("x", p.x), ("y", p.y), ("scale", p.scale)] {
@@ -310,11 +326,22 @@ impl ModConfig {
     }
 
     pub fn reset(&mut self, id: &str) {
+        if id == CUSTOM_CROSSHAIR {
+            self.crosshair_pixels = None;
+        }
         if let Some(i) = Self::index(id) {
             let enabled = self.states[i].enabled;
             self.states[i] = State::new(&BUILTIN[i]);
             self.states[i].enabled = enabled;
         }
+    }
+
+    pub fn crosshair_pixels(&self) -> Option<CrosshairPixels> {
+        self.crosshair_pixels
+    }
+
+    pub fn set_crosshair_pixels(&mut self, pixels: Option<CrosshairPixels>) {
+        self.crosshair_pixels = pixels;
     }
 }
 
@@ -322,6 +349,22 @@ impl ModConfig {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crosshair_drawing_round_trips_and_rejects_out_of_bounds_bits() {
+        let mut config = ModConfig::default();
+        let mut pixels = CrosshairPixels::EMPTY;
+        pixels.set(14, 14, true);
+        config.set_crosshair_pixels(Some(pixels));
+        assert_eq!(ModConfig::from_json(&config.to_json()).unwrap(), config);
+        for data in ["[65535,0,0,0,0,0,0,0,0,0,0,0,0,0,0]", "[0]", "null"] {
+            let json = format!(r#"{{"mods":{{"custom_crosshair":{{"pixels":{data}}}}}}}"#);
+            assert_eq!(
+                ModConfig::from_json(&json).unwrap().crosshair_pixels(),
+                None
+            );
+        }
+    }
 
     #[test]
     fn defaults_are_all_off_with_catalog_settings() {

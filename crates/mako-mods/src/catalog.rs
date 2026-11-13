@@ -178,7 +178,7 @@ pub const BUILTIN: &[ModInfo] = &[
         new: true,
         hud: Some((0.0, 0.11)),
         settings: &[
-            BACKGROUND,
+            toggle("background", "Background", false),
             toggle("label", "Show ping label", false),
             toggle("latency_colors", "Color by latency", false),
             toggle("hide_unavailable", "Hide when unavailable", false),
@@ -192,7 +192,7 @@ pub const BUILTIN: &[ModInfo] = &[
         new: true,
         hud: Some((0.0, 0.3)),
         settings: &[
-            BACKGROUND,
+            toggle("background", "Background", false),
             SettingDef {
                 key: "format",
                 label: "Display",

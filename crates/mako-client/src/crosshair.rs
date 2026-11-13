@@ -1,4 +1,4 @@
-use mako_mods::{CUSTOM_CROSSHAIR, ModConfig, SettingValue};
+use mako_mods::{CROSSHAIR_GRID, CUSTOM_CROSSHAIR, CrosshairPixels, ModConfig, SettingValue};
 use mako_render::{Color, Ui, rgb};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -16,6 +16,7 @@ pub struct Crosshair {
     thickness: f32,
     gap: f32,
     outline: bool,
+    pixels: Option<CrosshairPixels>,
 }
 
 impl Crosshair {
@@ -43,18 +44,44 @@ impl Crosshair {
             thickness: number("thickness", 1.0),
             gap: number("gap", 1.0),
             outline: config.flag(CUSTOM_CROSSHAIR, "outline"),
+            pixels: config.crosshair_pixels(),
         }
     }
 
-    pub fn shows_setting(self, key: &str) -> bool {
-        match key {
-            "gap" => self.shape == Shape::Gapped,
-            "thickness" => self.shape != Shape::Dot,
-            _ => true,
-        }
+    pub fn pixels(self) -> CrosshairPixels {
+        self.pixels.unwrap_or_else(|| {
+            let mut pixels = CrosshairPixels::EMPTY;
+            let half = self.thickness / 2.0;
+            let center = (CROSSHAIR_GRID / 2) as f32;
+            for y in 0..CROSSHAIR_GRID {
+                for x in 0..CROSSHAIR_GRID {
+                    let dx = (x as f32 - center).abs();
+                    let dy = (y as f32 - center).abs();
+                    let near = dx.min(dy);
+                    let far = dx.max(dy);
+                    let on = match self.shape {
+                        Shape::Cross => near <= half && far < self.size,
+                        Shape::Gapped => {
+                            near <= half && far > self.gap && far < self.gap + self.size
+                        }
+                        Shape::Dot => dx * dx + dy * dy <= (self.size / 4.0).powi(2),
+                    };
+                    pixels.set(x, y, on);
+                }
+            }
+            pixels
+        })
     }
 
     pub fn draw(self, ui: &mut Ui, (x, y): (f32, f32)) {
+        if let Some(pixels) = self.pixels {
+            let origin = (
+                x - CROSSHAIR_GRID as f32 / 2.0,
+                y - CROSSHAIR_GRID as f32 / 2.0,
+            );
+            draw_pixels(ui, pixels, origin, 1.0);
+            return;
+        }
         if self.outline {
             self.draw_layer(ui, (x, y), rgb(0x000000), 0.5);
         }
@@ -103,6 +130,24 @@ impl Crosshair {
     }
 }
 
+pub fn draw_pixels(ui: &mut Ui, pixels: CrosshairPixels, (x, y): (f32, f32), cell: f32) {
+    for (line, mut row) in pixels.rows().into_iter().enumerate() {
+        while row != 0 {
+            let start = row.trailing_zeros();
+            let count = (row >> start).trailing_ones();
+            row &= !(((1 << count) - 1) << start);
+            ui.rect(
+                x + start as f32 * cell,
+                y + line as f32 * cell,
+                count as f32 * cell,
+                cell,
+                rgb(0xffffff),
+                0.0,
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,6 +166,7 @@ mod tests {
                 thickness: 1.0,
                 gap: 1.0,
                 outline: false,
+                pixels: None,
             },
         );
         Ok(())
@@ -141,6 +187,7 @@ mod tests {
                 thickness: 2.5,
                 gap: 5.0,
                 outline: true,
+                pixels: None,
             },
         );
         Ok(())
