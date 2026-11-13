@@ -1,11 +1,14 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use mako_mods::{BUILTIN, ClickRate, FreeLook, ModConfig, ServerPolicy, SprintToggle, control};
+use mako_mods::{
+    BUILTIN, ClickRate, FreeLook, ModConfig, ServerPolicy, SprintToggle, Zoom, control,
+};
 use mako_protocol::play::ClientPacket;
 use mako_protocol::play::serverbound::PluginMessage;
 use mako_world::Effects;
 
+use crate::crosshair::Crosshair;
 use crate::hud_mods::{POTION_IDS, PotionLine};
 use crate::menu::config_dir;
 
@@ -22,8 +25,10 @@ pub struct Mods {
     pub policy: ServerPolicy,
     pub sprint: SprintToggle,
     pub freelook: FreeLook,
+    pub zoom: Zoom,
     pub left_clicks: ClickRate,
     pub right_clicks: ClickRate,
+    pub crosshair: Option<Crosshair>,
     path: Option<PathBuf>,
 }
 
@@ -66,8 +71,10 @@ impl Mods {
             policy: ServerPolicy::default(),
             sprint: SprintToggle::default(),
             freelook: FreeLook::default(),
+            zoom: Zoom::default(),
             left_clicks: ClickRate::default(),
             right_clicks: ClickRate::default(),
+            crosshair: None,
             path,
         };
         mods.sync();
@@ -124,6 +131,13 @@ impl Mods {
         if !self.active(mako_mods::FREELOOK) {
             self.freelook.end();
         }
+        self.crosshair = self
+            .active(mako_mods::CUSTOM_CROSSHAIR)
+            .then(|| Crosshair::from_config(&self.config));
+        self.zoom.configure(&self.config);
+        if !self.active(mako_mods::ZOOM) {
+            self.zoom.reset();
+        }
     }
 
     pub fn leave_server(&mut self) {
@@ -131,6 +145,7 @@ impl Mods {
         self.left_clicks.clear();
         self.right_clicks.clear();
         self.freelook.end();
+        self.zoom.reset();
         self.sync();
     }
 
@@ -255,11 +270,97 @@ mod tests {
     }
 
     #[test]
+    fn server_can_disable_new_hud_mods() {
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let ids = [
+            mako_mods::PING,
+            mako_mods::DIRECTION,
+            mako_mods::ITEM_COUNTER,
+            mako_mods::PLAYTIME,
+        ];
+        for id in ids {
+            assert!(!mods.active(id));
+            mods.toggle(id);
+            assert!(mods.active(id));
+        }
+        mods.receive(
+            control::CHANNEL,
+            br#"{"v":1,"type":"disable","mods":["ping","direction","item_counter","playtime"]}"#,
+        );
+        assert!(ids.iter().all(|id| !mods.active(id)));
+        mods.leave_server();
+        assert!(ids.iter().all(|id| mods.active(id)));
+    }
+
+    #[test]
+    fn server_lock_and_disconnect_reset_zoom_immediately() {
+        let mut config = ModConfig::default();
+        assert!(config.set_value(
+            mako_mods::ZOOM,
+            "fov_percent",
+            mako_mods::SettingValue::Number(25.0),
+        ));
+        let mut mods = Mods::new(config, None);
+        assert!(!mods.active(mako_mods::ZOOM));
+        assert!(mods.toggle(mako_mods::ZOOM));
+        mods.zoom.set_held(true);
+        assert_eq!(mods.zoom.apply_fov(1.0, 0.5), 0.25);
+        assert!(mods.zoom.scroll(1.0));
+        assert!(mods.zoom.apply_fov(1.0, 0.5) < 0.25);
+
+        let replies = mods.receive(
+            control::CHANNEL,
+            br#"{"v":1,"type":"disable","mods":["zoom"]}"#,
+        );
+        assert_eq!(replies.len(), 2);
+        assert!(mods.config.enabled(mako_mods::ZOOM));
+        assert!(!mods.active(mako_mods::ZOOM));
+        assert!(!mods.toggle(mako_mods::ZOOM));
+        assert_eq!(mods.zoom.apply_fov(1.0, 0.0), 1.0);
+        assert!(!mods.zoom.scroll(1.0));
+
+        mods.receive(
+            control::CHANNEL,
+            br#"{"v":1,"type":"allow","mods":["zoom"]}"#,
+        );
+        assert!(mods.active(mako_mods::ZOOM));
+        assert_eq!(mods.zoom.apply_fov(1.0, 0.05), 1.0);
+
+        mods.zoom.set_held(true);
+        assert_eq!(mods.zoom.apply_fov(1.0, 0.5), 0.25);
+        assert!(mods.zoom.scroll(1.0));
+        assert!(mods.zoom.apply_fov(1.0, 0.5) < 0.25);
+        mods.leave_server();
+        assert!(mods.active(mako_mods::ZOOM));
+        assert_eq!(mods.zoom.apply_fov(1.0, 0.0), 1.0);
+        mods.zoom.set_held(true);
+        assert_eq!(mods.zoom.apply_fov(1.0, 0.5), 0.25);
+    }
+
+    #[test]
     fn vanilla_servers_get_no_extra_packets() {
         let mut mods = Mods::new(ModConfig::default(), None);
         assert!(mods.receive("MC|Brand", b"\x06Spigot").is_empty());
         assert!(mods.receive("REGISTER", b"BungeeCord").is_empty());
         assert!(mods.receive("BungeeCord", b"").is_empty());
+    }
+
+    #[test]
+    fn crosshair_follows_server_rules_and_restores_user_settings() {
+        let mut mods = Mods::new(ModConfig::default(), None);
+        assert!(mods.crosshair.is_none());
+        assert!(mods.toggle(mako_mods::CUSTOM_CROSSHAIR));
+        let chosen = mods.crosshair;
+        assert!(chosen.is_some());
+
+        mods.receive(
+            control::CHANNEL,
+            br#"{"v":1,"type":"disable","mods":["custom_crosshair"]}"#,
+        );
+        assert!(mods.crosshair.is_none());
+        assert!(!mods.toggle(mako_mods::CUSTOM_CROSSHAIR));
+        mods.leave_server();
+        assert_eq!(mods.crosshair, chosen);
     }
 
     #[test]

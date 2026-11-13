@@ -221,7 +221,11 @@ impl Accounts {
     }
 
     pub fn launch_session(&self) -> Result<Option<GameSession>, String> {
-        if self.dev_build {
+        if self.dev_build
+            && !self
+                .with(|inner| matches!(inner.phase, Phase::SignedIn { .. }))
+                .unwrap_or(false)
+        {
             return Ok(None);
         }
         self.session_for_launch().map(Some)
@@ -736,6 +740,28 @@ mod tests {
         assert!(items.0.lock().unwrap().is_empty());
         assert_eq!(restored.view().phase, Phase::SignedOut);
         assert!(restored.session_for_launch().is_err());
+    }
+
+    #[test]
+    fn signed_in_dev_launches_with_a_session() {
+        let mock = mock(true);
+        let dev = Arc::new(Accounts::new(
+            Some(DEFAULT_CLIENT_ID.into()),
+            true,
+            Endpoints::local(&mock.base),
+            TokenStore::new(Box::new(MemoryItems::default())),
+            None,
+        ));
+        assert_eq!(dev.launch_session(), Ok(None));
+        dev.sign_in_with(true, |_| Ok(())).unwrap();
+        assert!(matches!(
+            wait_for(&dev, |p| matches!(
+                p,
+                Phase::SignedIn { .. } | Phase::Failed { .. }
+            )),
+            Phase::SignedIn { .. }
+        ));
+        assert_eq!(dev.launch_session().unwrap().unwrap().name, "Notch");
     }
 
     #[test]

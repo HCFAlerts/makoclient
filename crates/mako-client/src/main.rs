@@ -5,6 +5,7 @@ mod bot;
 mod chat;
 mod chat_view;
 mod containers;
+mod crosshair;
 mod demo;
 mod font;
 #[cfg(feature = "frame-log")]
@@ -22,6 +23,7 @@ mod keybinds;
 mod limiter;
 mod links;
 mod menu;
+mod menu_theme;
 mod mod_menu;
 mod mods;
 mod net;

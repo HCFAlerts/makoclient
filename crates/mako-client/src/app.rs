@@ -67,6 +67,7 @@ use crate::view::{Perspective, SelfModel, blocks_camera, render_camera};
 use crate::widgets::Rect;
 
 const TITLE: &str = "Mako Client";
+const JOIN_STAGE_TIMEOUT: Duration = Duration::from_secs(25);
 const SMOKE_FRAMES: u32 = 120;
 const MAX_HEALTH: f32 = 20.0;
 const MAX_AIR: i16 = 300;
@@ -159,7 +160,9 @@ pub struct App {
     item_icons: Arc<ItemIcons>,
     menu: Menu,
     in_game: bool,
-    connecting: Option<Receiver<Result<NetSession>>>,
+    session_started_at: Instant,
+    connecting: Option<(Instant, Receiver<Result<NetSession>>)>,
+    waiting_for_spawn: Option<Instant>,
     server: Option<String>,
     lang: Arc<Translations>,
     entity_view: HashMap<i32, Vec3>,
@@ -206,7 +209,7 @@ enum LookTrigger {
     Mouse(MouseButton),
 }
 
-fn freelook_trigger(choice: usize) -> LookTrigger {
+fn camera_trigger(choice: usize) -> LookTrigger {
     match choice {
         0 => LookTrigger::Key(KeyCode::AltLeft),
         1 => LookTrigger::Key(KeyCode::KeyC),
@@ -224,11 +227,15 @@ fn options_path() -> Option<std::path::PathBuf> {
     config_dir().map(|dir| dir.join("options.txt"))
 }
 
-fn wheel_notches(delta: MouseScrollDelta) -> i32 {
-    let lines = match delta {
+fn wheel_lines(delta: MouseScrollDelta) -> f32 {
+    match delta {
         MouseScrollDelta::LineDelta(_, y) => y,
         MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
-    };
+    }
+}
+
+fn wheel_notches(delta: MouseScrollDelta) -> i32 {
+    let lines = wheel_lines(delta);
     if lines >= 0.5 {
         1
     } else if lines <= -0.5 {
@@ -386,7 +393,9 @@ impl App {
             item_icons: Arc::default(),
             menu: Menu::new(&options.name),
             in_game: false,
+            session_started_at: now,
             connecting: None,
+            waiting_for_spawn: None,
             server: None,
             lang: Arc::new(Translations::default()),
             entity_view: HashMap::new(),
@@ -564,26 +573,47 @@ impl App {
         let (sender, receiver) = channel();
         self.server = Some(format!("{}:{}", target.host, target.port));
         self.player_name = target.name.clone();
+        log::info!("connecting to {}:{}", target.host, target.port);
         std::thread::spawn(move || {
             let _ = sender.send(NetSession::connect(&target));
         });
-        self.connecting = Some(receiver);
+        self.connecting = Some((Instant::now(), receiver));
     }
 
     fn poll_connect(&mut self) {
-        let Some(receiver) = &self.connecting else {
+        let Some((started, receiver)) = &self.connecting else {
             return;
         };
         match receiver.try_recv() {
             Ok(Ok(net)) => {
                 self.connecting = None;
                 self.net = Some(net);
+                self.waiting_for_spawn = Some(Instant::now());
                 self.enter_game();
+                self.menu.page = Page::LoadingTerrain {
+                    target: self.server.clone().unwrap_or_default(),
+                };
             }
             Ok(Err(error)) => {
                 self.connecting = None;
+                let reason = match error.downcast_ref::<mako_protocol::Error>() {
+                    Some(mako_protocol::Error::LoginDisconnected(reason)) => {
+                        chat::plain(&chat::parse(reason, &self.lang))
+                    }
+                    Some(mako_protocol::Error::EncryptionRequired) => {
+                        "This server requires a Minecraft account. Sign in to Microsoft in the launcher, then start the client again.".into()
+                    }
+                    _ => format!("{error:#}"),
+                };
+                log::info!("connection failed: {reason}");
+                self.menu.page = Page::Disconnected { reason };
+            }
+            Err(TryRecvError::Empty) if started.elapsed() >= JOIN_STAGE_TIMEOUT => {
+                self.connecting = None;
+                log::info!("connection attempt timed out");
                 self.menu.page = Page::Disconnected {
-                    reason: format!("{error:#}"),
+                    reason: "The server took too long to answer. Check the address and try again."
+                        .into(),
                 };
             }
             Err(TryRecvError::Empty) => {}
@@ -604,6 +634,7 @@ impl App {
 
     fn enter_game(&mut self) {
         self.in_game = true;
+        self.session_started_at = Instant::now();
         self.hud = self.new_hud();
         self.hud.set_lang(self.lang.clone());
         self.hud.server_ui.set_local_name(&self.player_name);
@@ -632,17 +663,14 @@ impl App {
         self.world = demo_world();
         self.sim.spawn(SPAWN.0, SPAWN.1, SPAWN.2, SPAWN.3, SPAWN.4);
         self.sim.sync_camera(&mut self.camera);
-        if let Some(gfx) = &mut self.gfx {
-            let positions = section_positions(&self.world);
-            for (pos, mesh) in mesh_sections(&self.world, &positions) {
-                gfx.renderer.world_mut().update_section(pos, mesh);
-            }
-        }
+        self.mesh_queue.push(&section_positions(&self.world));
         self.enter_game();
+        log::info!("entered the demo world");
     }
 
     fn reset_world(&mut self) {
         self.net = None;
+        self.waiting_for_spawn = None;
         self.difficulty = None;
         self.containers.reset();
         self.container_shown = false;
@@ -668,6 +696,7 @@ impl App {
 
     fn leave_game(&mut self, page: Page) {
         let was_online = self.net.is_some();
+        self.mod_menu.finish_edit(&self.mods);
         self.reset_world();
         self.in_game = false;
         self.mod_menu.close();
@@ -685,8 +714,14 @@ impl App {
             MenuEvent::Connect(target) => self.start_connect(target),
             MenuEvent::Demo => self.enter_demo(),
             MenuEvent::Quit => event_loop.exit(),
-            MenuEvent::CancelConnect => self.connecting = None,
+            MenuEvent::CancelConnect => {
+                self.connecting = None;
+                if self.waiting_for_spawn.is_some() {
+                    self.leave_game(Page::Servers { selected: None });
+                }
+            }
             MenuEvent::Options => self.options_menu.open(false, None),
+            MenuEvent::Themes => self.mod_menu.open_themes(),
         }
     }
 
@@ -722,6 +757,7 @@ impl App {
                 .set_ambient_light(if dimension == -1 { 0.1 } else { 0.0 });
         }
         if changes.respawned {
+            self.mods.zoom.cancel();
             self.sim.deactivate();
             self.health = Some(MAX_HEALTH);
             self.air = MAX_AIR;
@@ -796,6 +832,9 @@ impl App {
             .any(|u| matches!(u, PlayerUpdate::Teleport(_)))
         {
             self.sim.sync_camera(&mut self.camera);
+            if self.waiting_for_spawn.take().is_some() && self.game_focused() {
+                self.set_grab(true);
+            }
         }
         self.mesh_queue.push(&changes.dirty);
         self.sync_container_grab();
@@ -903,6 +942,7 @@ impl App {
         if self.net.is_some() || !self.sim.is_active() {
             return;
         }
+        self.mods.zoom.cancel();
         self.free_fly = !self.free_fly;
         if !self.free_fly {
             let eye = self.sim.player.eye_height();
@@ -914,6 +954,7 @@ impl App {
 
     fn game_focused(&self) -> bool {
         self.hud.screen == Screen::Playing
+            && self.waiting_for_spawn.is_none()
             && !self.mod_menu.is_open()
             && !self.options_menu.is_open()
             && !self.containers.is_open()
@@ -1247,7 +1288,7 @@ impl App {
         } else {
             screen
         };
-        let playing = screen == Screen::Playing;
+        let playing = screen == Screen::Playing && self.waiting_for_spawn.is_none();
         if !matches!(screen, Screen::Chat(_)) {
             self.hud.reset_chat_scroll();
         }
@@ -1310,8 +1351,9 @@ impl App {
         }
     }
 
-    fn render_camera(&self) -> Camera {
+    fn render_camera(&mut self, dt: f32) -> Camera {
         let mut first = self.camera;
+        first.fov_y = self.mods.zoom.apply_fov(first.fov_y, dt);
         if let Some((yaw, pitch)) = self.mods.freelook.angles() {
             first.yaw = camera_yaw(yaw);
             first.pitch = camera_pitch(pitch);
@@ -1322,14 +1364,14 @@ impl App {
     }
 
     fn open_mod_menu(&mut self) {
-        self.mod_menu.open();
+        self.mod_menu.open(crate::mod_menu::Page::HudEditor);
         self.hud.server_ui.set_tab_down(false);
         self.set_grab(false);
     }
 
     fn freelook_key(&mut self, trigger: LookTrigger, pressed: bool, repeat: bool) -> bool {
         if !self.mods.active(mako_mods::FREELOOK)
-            || trigger != freelook_trigger(self.mods.config.choice(mako_mods::FREELOOK, "key"))
+            || trigger != camera_trigger(self.mods.config.choice(mako_mods::FREELOOK, "key"))
         {
             return false;
         }
@@ -1348,6 +1390,38 @@ impl App {
             self.mods.freelook.end();
         }
         true
+    }
+
+    fn playing_bind(
+        &mut self,
+        trigger: LookTrigger,
+        pressed: bool,
+        repeat: bool,
+        synthetic: bool,
+    ) -> bool {
+        let zoom_key = !synthetic
+            && self.mods.active(mako_mods::ZOOM)
+            && trigger == camera_trigger(self.mods.config.choice(mako_mods::ZOOM, "key"));
+        if zoom_key && !pressed {
+            self.mods.zoom.set_held(false);
+        }
+        if self.freelook_key(trigger, pressed, repeat) {
+            return true;
+        }
+        let bind = match trigger {
+            LookTrigger::Key(code) => Bind::key(code),
+            LookTrigger::Mouse(button) => Bind::mouse(button),
+        };
+        if bind.is_some_and(|bind| self.bind_event(bind, pressed, repeat)) {
+            return true;
+        }
+        if zoom_key && self.grabbed && self.game_focused() && self.physics_active() {
+            if pressed && !repeat {
+                self.mods.zoom.set_held(true);
+            }
+            return true;
+        }
+        false
     }
 
     fn sprint_state(&self) -> SprintState {
@@ -1370,6 +1444,7 @@ impl App {
         let (width, height) = gfx.renderer.size();
         let view = Viewport::new(width, height, self.gui_scale(width, height));
         let info = self.hud_info();
+        let ping = self.hud_ping();
         let keys = self.input.hud_keys(self.attack_held, self.use_held);
         let sprint = self.sprint_state();
         let frame = HudFrame {
@@ -1378,6 +1453,9 @@ impl App {
             inventory: &self.world.inventory,
             lang: &self.lang,
             fps: info.fps,
+            ping,
+            item_count: self.hud_item_count(),
+            playtime: self.session_started_at.elapsed().as_secs(),
             cps: (0, 0),
             keys,
             position: info.position,
@@ -1758,6 +1836,31 @@ impl App {
         self.world.inventory.select(slot);
     }
 
+    fn hud_ping(&self) -> Option<i32> {
+        if !self.mods.active(mako_mods::PING) {
+            return None;
+        }
+        let uuid = self.net.as_ref()?.uuid()?;
+        self.world.players.get(uuid).map(|player| player.ping)
+    }
+
+    fn hud_item_count(&self) -> Option<u16> {
+        self.mods
+            .active(mako_mods::ITEM_COUNTER)
+            .then(|| hud_mods::item_count(&self.mods.config, &self.world.inventory))
+    }
+
+    fn scroll_playing(&mut self, delta: MouseScrollDelta) {
+        if self.mods.zoom.scroll(wheel_lines(delta)) {
+            return;
+        }
+        let step = -wheel_notches(delta);
+        if step != 0 {
+            let slot = (i32::from(self.world.inventory.selected()) + step).rem_euclid(9) as u8;
+            self.select_slot(slot);
+        }
+    }
+
     fn hud_info(&self) -> HudInfo {
         let player = &self.sim.player;
         let active = self.sim.is_active();
@@ -1793,6 +1896,9 @@ impl App {
     }
 
     fn set_grab(&mut self, grab: bool) {
+        if !grab {
+            self.mods.zoom.cancel();
+        }
         let Some(gfx) = &self.gfx else { return };
         if grab {
             let result = gfx
@@ -1832,6 +1938,7 @@ impl App {
             self.game_frames += 1;
             if let Some(capture) = &self.options.capture {
                 if capture.open_chat && self.game_frames == 2 {
+                    self.mods.zoom.cancel();
                     self.hud.screen = Screen::Chat(String::new());
                 }
                 if !self.capture_requested && self.game_frames >= capture.after_frames {
@@ -1902,6 +2009,15 @@ impl App {
                 log::info!("disconnected: {reason}");
                 self.leave_game(Page::Disconnected { reason });
             }
+            if self
+                .waiting_for_spawn
+                .is_some_and(|started| started.elapsed() >= JOIN_STAGE_TIMEOUT)
+            {
+                log::info!("server did not send a spawn position");
+                self.leave_game(Page::Disconnected {
+                    reason: "The server logged you in but did not send a spawn position.".into(),
+                });
+            }
         } else {
             self.menu.poll();
             self.poll_connect();
@@ -1933,8 +2049,10 @@ impl App {
         }
         self.update_audio();
         let info = self.hud_info();
+        let ping = self.hud_ping();
+        let item_count = self.hud_item_count();
         self.hud.advance(dt, &info);
-        let render_camera = self.render_camera();
+        let render_camera = self.render_camera(dt);
         let cps = (
             self.mods.left_clicks.rate(now),
             self.mods.right_clicks.rate(now),
@@ -2005,6 +2123,11 @@ impl App {
             inventory: &self.world.inventory,
             lang: &self.lang,
             fps: info.fps,
+            ping,
+            item_count,
+            playtime: now
+                .saturating_duration_since(self.session_started_at)
+                .as_secs(),
             cps,
             keys,
             position: info.position,
@@ -2013,11 +2136,14 @@ impl App {
             potions: self.potions.lines(),
             sample: false,
         };
-        if self.in_game {
+        if self.in_game && self.waiting_for_spawn.is_none() {
             if draw_hud {
+                self.hud.menu_theme = self.mods.config.menu_theme;
                 self.hud.covered = self.options_menu.is_open();
-                self.hud.draw(ui, &info, &self.world.inventory, now);
-                if !self.hud.hidden && !self.hud.debug && !self.mod_menu.editing_hud() {
+                self.hud.editing_layout = self.mod_menu.is_open();
+                self.hud
+                    .draw(ui, &info, &self.world.inventory, now, self.mods.crosshair);
+                if !self.hud.hidden && !self.hud.debug && !self.mod_menu.is_open() {
                     hud_mods::draw_all(
                         ui,
                         &self.mods.config,
@@ -2036,8 +2162,10 @@ impl App {
                 );
             }
         } else {
-            self.menu.draw(ui, &self.font, now);
+            self.menu
+                .draw(ui, &self.font, now, self.mods.config.menu_theme);
         }
+        self.options_menu.theme = self.mods.config.menu_theme;
         self.options_menu
             .draw(ui, &self.font, &self.game_options, self.sounds.volumes());
         let view = Viewport::new(
@@ -2046,6 +2174,12 @@ impl App {
             scale_for(width, height, self.game_options.gui_scale),
         );
         self.mod_menu.draw(ui, view, &self.mods, &frame);
+        let blur = self.mods.config.hud_editor.blur
+            && (self.mod_menu.is_open()
+                || self.options_menu.is_open()
+                || self.hud.screen == Screen::Paused);
+        gfx.renderer
+            .set_background_blur(self.in_game && self.waiting_for_spawn.is_none() && blur);
         let mut gui_models = std::mem::take(gfx.renderer.gui_entities_mut());
         self.push_inventory_player(&mut gui_models, preview);
         let Some(gfx) = &mut self.gfx else { return };
@@ -2103,6 +2237,12 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if matches!(
+            event,
+            WindowEvent::Focused(false) | WindowEvent::CloseRequested
+        ) {
+            self.mod_menu.finish_edit(&self.mods);
+        }
         if self.global_key(&event) {
             return;
         }
@@ -2124,7 +2264,10 @@ impl ApplicationHandler for App {
             }
             WindowEvent::ModifiersChanged(modifiers) => self.shift = modifiers.state().shift_key(),
             WindowEvent::Focused(false) => {
-                if self.in_game && self.hud.screen == Screen::Playing {
+                if self.in_game
+                    && self.waiting_for_spawn.is_none()
+                    && self.hud.screen == Screen::Playing
+                {
                     self.open_screen(Screen::Paused);
                 } else {
                     self.set_grab(false);
@@ -2143,7 +2286,7 @@ impl ApplicationHandler for App {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
                 ..
-            } if !self.in_game => {
+            } if !self.in_game || self.waiting_for_spawn.is_some() => {
                 if let Some(gfx) = &mut self.gfx {
                     let size = gfx.renderer.ui_mut().size();
                     if self.menu.button_hovered(size) {
@@ -2193,14 +2336,11 @@ impl ApplicationHandler for App {
                 if pressed && (!self.grabbed || self.hud.screen != Screen::Playing) {
                     return;
                 }
-                if self.freelook_key(LookTrigger::Mouse(button), pressed, false) {
-                    return;
-                }
-                if let Some(bind) = Bind::mouse(button) {
-                    self.bind_event(bind, pressed, false);
-                }
+                self.playing_bind(LookTrigger::Mouse(button), pressed, false, false);
             }
-            WindowEvent::KeyboardInput { event, .. } if !self.in_game => {
+            WindowEvent::KeyboardInput { event, .. }
+                if !self.in_game || self.waiting_for_spawn.is_some() =>
+            {
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return;
                 };
@@ -2210,7 +2350,11 @@ impl ApplicationHandler for App {
                     self.menu_event(menu_event, event_loop);
                 }
             }
-            WindowEvent::KeyboardInput { event, .. } => {
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } => {
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return;
                 };
@@ -2263,12 +2407,13 @@ impl ApplicationHandler for App {
                             }
                             _ => {}
                         }
-                        if self.freelook_key(LookTrigger::Key(code), pressed, event.repeat) {
-                            return;
-                        }
-                        let bound = Bind::key(code)
-                            .is_some_and(|bind| self.bind_event(bind, pressed, event.repeat));
-                        if bound || !first {
+                        if self.playing_bind(
+                            LookTrigger::Key(code),
+                            pressed,
+                            event.repeat,
+                            is_synthetic,
+                        ) || !first
+                        {
                             return;
                         }
                         match code {
@@ -2288,28 +2433,15 @@ impl ApplicationHandler for App {
             WindowEvent::MouseWheel { delta, .. }
                 if self.in_game && matches!(self.hud.screen, Screen::Chat(_)) =>
             {
-                let lines = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => y,
-                    MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
-                };
-                if lines.abs() >= 0.5 {
-                    let notches = if lines > 0.0 { 1 } else { -1 };
+                let notches = wheel_notches(delta);
+                if notches != 0 {
                     self.hud.scroll_chat(notches, self.shift);
                 }
             }
             WindowEvent::MouseWheel { delta, .. }
                 if self.in_game && self.hud.screen == Screen::Playing =>
             {
-                let lines = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => y,
-                    MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
-                };
-                if lines.abs() >= 0.5 {
-                    let step: i32 = if lines > 0.0 { -1 } else { 1 };
-                    let slot =
-                        (i32::from(self.world.inventory.selected()) + step).rem_euclid(9) as u8;
-                    self.select_slot(slot);
-                }
+                self.scroll_playing(delta);
             }
             WindowEvent::RedrawRequested => self.redraw(event_loop),
             _ => {}
@@ -2441,4 +2573,134 @@ fn attack_targets(entities: &Entities) -> impl Iterator<Item = AttackTarget> + '
             player,
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mako_mods::{ModConfig, SettingValue};
+
+    fn zoom_app() -> App {
+        let mut app = App::new(Options {
+            smoke: true,
+            checker: false,
+            vsync: false,
+            connect: None,
+            name: "ZoomTest".to_string(),
+            capture: None,
+            session: None,
+        });
+        app.game_options = GameOptions::default();
+        app.mods = Mods::new(ModConfig::default(), None);
+        app.mods.toggle(mako_mods::ZOOM);
+        app.in_game = true;
+        app.grabbed = true;
+        app.sim.spawn(SPAWN.0, SPAWN.1, SPAWN.2, SPAWN.3, SPAWN.4);
+        app.sim.sync_camera(&mut app.camera);
+        app
+    }
+
+    #[test]
+    fn zoom_only_adjusts_the_render_camera_and_routes_its_own_scroll() {
+        let mut app = zoom_app();
+        let c = LookTrigger::Key(KeyCode::KeyC);
+        let before = app.camera;
+        let angles = (app.sim.player.yaw, app.sim.player.pitch);
+        assert!(!app.playing_bind(c, true, false, true));
+        assert_eq!(app.render_camera(0.05).fov_y, before.fov_y);
+        assert!(app.playing_bind(c, true, false, false));
+
+        let default_zoom = app.render_camera(0.5);
+        assert!(default_zoom.fov_y < before.fov_y);
+        assert_eq!(default_zoom.position, before.position);
+        assert_eq!(default_zoom.yaw, before.yaw);
+        assert_eq!(default_zoom.pitch, before.pitch);
+        assert_eq!(app.camera.fov_y, before.fov_y);
+        assert_eq!((app.sim.player.yaw, app.sim.player.pitch), angles);
+        app.scroll_playing(MouseScrollDelta::LineDelta(0.0, 1.0));
+        assert_eq!(app.world.inventory.selected(), 0);
+        assert!(app.render_camera(0.5).fov_y < default_zoom.fov_y);
+
+        assert!(app.playing_bind(c, false, false, false));
+        app.scroll_playing(MouseScrollDelta::LineDelta(0.0, 1.0));
+        assert_eq!(app.world.inventory.selected(), 8);
+        assert_eq!(app.render_camera(0.5).fov_y, before.fov_y);
+
+        assert!(app.playing_bind(c, true, false, false));
+        assert!(app.render_camera(0.5).fov_y < before.fov_y);
+        app.open_screen(Screen::Paused);
+        assert_eq!(app.render_camera(0.0).fov_y, before.fov_y);
+        app.open_screen(Screen::Playing);
+        assert!(app.playing_bind(c, true, true, false));
+        assert_eq!(app.render_camera(0.5).fov_y, before.fov_y);
+    }
+
+    #[test]
+    fn zoom_uses_saved_fov_and_allows_hotbar_scroll_when_configured() {
+        let mut app = zoom_app();
+        for (key, value) in [
+            ("fov_percent", SettingValue::Number(20.0)),
+            ("scroll", SettingValue::Bool(false)),
+            ("smooth", SettingValue::Bool(false)),
+        ] {
+            assert!(app.mods.config.set_value(mako_mods::ZOOM, key, value));
+        }
+        app.mods.changed();
+
+        let c = LookTrigger::Key(KeyCode::KeyC);
+        let normal = app.render_camera(0.0).fov_y;
+        assert!(app.playing_bind(c, true, false, false));
+        assert_eq!(app.render_camera(0.0).fov_y, normal * 0.2);
+        app.scroll_playing(MouseScrollDelta::LineDelta(0.0, 1.0));
+        assert_eq!(app.world.inventory.selected(), 8);
+        assert_eq!(app.render_camera(0.0).fov_y, normal * 0.2);
+        assert!(app.playing_bind(c, false, false, false));
+        assert_eq!(app.render_camera(0.0).fov_y, normal);
+    }
+
+    #[test]
+    fn zoom_rebinds_without_stealing_gameplay_or_freelook_keys() {
+        let mut app = zoom_app();
+        let normal = app.camera.fov_y;
+        let c = LookTrigger::Key(KeyCode::KeyC);
+        let mouse = LookTrigger::Mouse(MouseButton::Back);
+        assert!(
+            app.mods
+                .config
+                .set_value(mako_mods::ZOOM, "key", SettingValue::Choice(3))
+        );
+        assert!(!app.playing_bind(c, true, false, false));
+        assert!(app.playing_bind(mouse, true, false, false));
+        assert!(app.render_camera(0.5).fov_y < normal);
+        assert!(app.playing_bind(mouse, false, false, false));
+        assert_eq!(app.render_camera(0.5).fov_y, normal);
+
+        assert_eq!(
+            app.game_options.keys.set(Action::Attack, Bind::Mouse(3)),
+            Ok(())
+        );
+        assert!(app.playing_bind(mouse, true, false, false));
+        assert!(app.attack_held);
+        assert_eq!(app.render_camera(0.5).fov_y, normal);
+        assert!(app.playing_bind(mouse, false, false, false));
+        assert!(!app.attack_held);
+
+        assert_eq!(
+            app.game_options.keys.set(Action::Attack, Bind::Mouse(0)),
+            Ok(())
+        );
+        assert!(app.playing_bind(mouse, true, false, false));
+        assert!(app.render_camera(0.5).fov_y < normal);
+        app.mods.toggle(mako_mods::FREELOOK);
+        assert!(
+            app.mods
+                .config
+                .set_value(mako_mods::FREELOOK, "key", SettingValue::Choice(3))
+        );
+        assert!(app.playing_bind(mouse, false, false, false));
+        assert_eq!(app.render_camera(0.5).fov_y, normal);
+        assert!(app.playing_bind(mouse, true, false, false));
+        assert!(app.mods.freelook.is_active());
+        assert_eq!(app.render_camera(0.5).fov_y, normal);
+    }
 }

@@ -16,7 +16,7 @@ Read `docs/README.md` before larger work. Architecture: `docs/03-architecture.md
 - Windows: run cargo from PowerShell, not Git Bash (Git Bash ships a coreutils `link` that breaks the MSVC linker). Without Visual Studio Build Tools, use the GNU toolchain locally: `rustup override set stable-x86_64-pc-windows-gnu`. The launcher needs the WebView2 runtime.
 - Linux: needs `libxkbcommon-dev`, `libwayland-dev` and `libasound2-dev` (`alsa-lib-devel` on Fedora) to build. Sound runs through cpal's ALSA backend, which also works with PipeWire and PulseAudio.
 - Launcher: Tauri 2 also needs GTK 3, WebKitGTK 4.1 and OpenSSL development packages (`gtk3-devel webkit2gtk4.1-devel openssl-devel` on Fedora). The updater uses the system TLS stack (OpenSSL on Linux, Schannel on Windows). Build with `cargo build -p mako-client -p mako-launcher`, then `cargo run -p mako-launcher`.
-- GNOME app installation: `python tools/install-launcher.py`. Installs both current binaries to `~/.local/lib/mako-client` and registers Mako Client in the user applications menu. Re-run it after source updates. `--dev` installs the Dev build (offline play without sign-in) as a separate app, `--release` builds optimized binaries.
+- GNOME app installation: `python tools/install-launcher.py`. Installs both current binaries to `~/.local/lib/mako-client` and registers Mako Client in the user applications menu. Re-run it after source updates. `--dev` installs the Dev build (offline play without sign-in) as a separate app, `--release` builds optimized binaries. Use `--minecraft-dir /path/to/install` if 1.8.9 assets are in a separate installation.
 - Local preview of the website: `node tools/serve.mjs web 4321`.
 
 ## Start of every session

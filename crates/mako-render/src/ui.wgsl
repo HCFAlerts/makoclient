@@ -52,6 +52,9 @@ fn fs_main(v: VertexOut) -> @location(0) vec4<f32> {
     let radius = v.shape.x;
     let q = abs(v.local) - v.half_size + vec2<f32>(radius, radius);
     let d = length(max(q, vec2<f32>(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - radius;
-    let coverage = clamp(0.5 - d, 0.0, 1.0);
+    var coverage = clamp(0.5 - d, 0.0, 1.0);
+    if (v.shape.y < 0.0) {
+        coverage = coverage * clamp(0.5 + d - v.shape.y, 0.0, 1.0);
+    }
     return vec4<f32>(v.color.rgb, v.color.a * coverage);
 }

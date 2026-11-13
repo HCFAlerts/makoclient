@@ -3,6 +3,7 @@ use std::time::Instant;
 use glam::{Mat4, Vec3};
 use mako_assets::{BlockAtlas, Image};
 
+use crate::blur::BackgroundBlur;
 use crate::boxes::{BoxRenderer, Boxes};
 use crate::camera::Camera;
 use crate::crack::{Crack, CrackRenderer};
@@ -56,6 +57,8 @@ pub struct Renderer {
     world: WorldRenderer,
     ui: Ui,
     ui_renderer: UiRenderer,
+    blur_background: bool,
+    background_blur: Option<BackgroundBlur>,
     boxes: Boxes,
     box_renderer: BoxRenderer,
     entities: EntityMesh,
@@ -292,6 +295,8 @@ impl Renderer {
             world,
             ui: Ui::new(),
             ui_renderer,
+            blur_background: false,
+            background_blur: None,
             boxes: Boxes::default(),
             box_renderer,
             entities: EntityMesh::default(),
@@ -365,6 +370,10 @@ impl Renderer {
 
     pub fn ui_mut(&mut self) -> &mut Ui {
         &mut self.ui
+    }
+
+    pub fn set_background_blur(&mut self, enabled: bool) {
+        self.blur_background = enabled;
     }
 
     pub fn set_gui_atlas(&self, rgba: &[u8]) -> bool {
@@ -525,6 +534,21 @@ impl Renderer {
     }
 
     fn draw_frame(&mut self, camera: &Camera, view: &wgpu::TextureView) -> wgpu::CommandEncoder {
+        let blur = if self.blur_background {
+            let size = self.size();
+            if self
+                .background_blur
+                .as_ref()
+                .is_none_or(|blur| blur.size() != size)
+            {
+                self.background_blur =
+                    Some(BackgroundBlur::new(&self.device, self.config.format, size));
+            }
+            self.background_blur.as_ref()
+        } else {
+            None
+        };
+        let world_view = blur.map_or(view, |blur| &blur.scene);
         let aspect = self.config.width as f32 / self.config.height as f32;
         let view_proj = camera.view_proj(aspect);
         let environment = Environment::new(self.sky_state, self.world.render_distance());
@@ -580,7 +604,7 @@ impl Renderer {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("world"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
+                    view: world_view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -617,7 +641,7 @@ impl Renderer {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("hand"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
+                    view: world_view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -636,6 +660,9 @@ impl Renderer {
                 ..Default::default()
             });
             self.entity_renderer.draw_hand(&mut pass);
+        }
+        if let Some(blur) = blur {
+            blur.draw(&mut encoder, view);
         }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

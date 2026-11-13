@@ -1,13 +1,15 @@
 use mako_assets::{GUI_ATLAS_SIZE, GUI_FONT};
-use mako_render::{Color, Ui};
+use mako_render::{Color, Ui, Weight};
 
 const CELL: u32 = 8;
 const SPACE_WIDTH: u8 = 3;
+const DEGREE_GLYPH: u8 = 248;
 pub const LINE: f32 = 9.0;
 
 #[derive(Debug, Clone)]
 pub struct BitmapFont {
-    widths: [u8; 128],
+    widths: [u8; 256],
+    loaded: bool,
 }
 
 fn shadow(color: Color) -> Color {
@@ -16,9 +18,13 @@ fn shadow(color: Color) -> Color {
 
 impl BitmapFont {
     pub fn from_atlas(rgba: &[u8]) -> Self {
-        let mut widths = [CELL as u8; 128];
+        let mut widths = [4; 256];
+        widths[b' ' as usize] = SPACE_WIDTH;
         if rgba.len() != (GUI_ATLAS_SIZE * GUI_ATLAS_SIZE * 4) as usize {
-            return Self { widths };
+            return Self {
+                widths,
+                loaded: false,
+            };
         }
         for (code, width) in widths.iter_mut().enumerate() {
             let (cx, cy) = (code as u32 % 16, code as u32 / 16);
@@ -36,12 +42,20 @@ impl BitmapFont {
             *width = right as u8;
         }
         widths[b' ' as usize] = SPACE_WIDTH;
-        Self { widths }
+        Self {
+            widths,
+            loaded: true,
+        }
+    }
+
+    pub fn has_atlas(&self) -> bool {
+        self.loaded
     }
 
     fn code(c: char) -> u8 {
         match c {
             ' '..='~' => c as u8,
+            '°' => DEGREE_GLYPH,
             _ => b'?',
         }
     }
@@ -71,6 +85,10 @@ impl BitmapFont {
     }
 
     fn glyphs(&self, ui: &mut Ui, x: f32, y: f32, text: &str, color: Color, scale: f32) -> f32 {
+        if !self.loaded {
+            let size = 7.5 * scale;
+            return ui.text(x, y, text, size, Weight::Regular, color);
+        }
         let mut pen = x;
         for c in text.chars() {
             let code = Self::code(c);
@@ -90,6 +108,14 @@ impl BitmapFont {
 
     pub fn draw(&self, ui: &mut Ui, x: f32, y: f32, text: &str, color: Color) -> f32 {
         self.draw_scaled(ui, (x, y), text, color, 1.0, true)
+    }
+
+    pub fn rendered_width(&self, ui: &mut Ui, text: &str) -> f32 {
+        if self.loaded {
+            self.width(text)
+        } else {
+            ui.text_width(text, 7.5, Weight::Regular)
+        }
     }
 
     pub fn draw_scaled(
@@ -112,7 +138,7 @@ impl BitmapFont {
     }
 
     pub fn draw_centered(&self, ui: &mut Ui, cx: f32, y: f32, text: &str, color: Color) {
-        let w = self.width(text);
+        let w = self.rendered_width(ui, text);
         self.draw(ui, (cx - w / 2.0).round(), y, text, color);
     }
 }
@@ -149,8 +175,15 @@ mod tests {
     }
 
     #[test]
-    fn bad_atlas_falls_back_to_full_cells() {
+    fn bad_atlas_falls_back_to_narrow_cells() {
         let font = BitmapFont::from_atlas(&[]);
-        assert_eq!(font.width("ab"), 18.0);
+        assert_eq!(font.width("ab"), 10.0);
+    }
+
+    #[test]
+    fn degree_sign_uses_the_font_sheet_glyph() {
+        let font = BitmapFont::from_atlas(&atlas_with_glyph(DEGREE_GLYPH, 3));
+        assert_eq!(font.char_advance('°'), 4.0);
+        assert_eq!(font.glyph_positions("°").next(), Some((DEGREE_GLYPH, 0.0)));
     }
 }

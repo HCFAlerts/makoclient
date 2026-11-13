@@ -1,5 +1,6 @@
 pub mod arena;
 pub mod atlas;
+mod blur;
 pub mod boxes;
 pub mod camera;
 pub mod crack;
