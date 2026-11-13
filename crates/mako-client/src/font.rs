@@ -3,11 +3,12 @@ use mako_render::{Color, Ui};
 
 const CELL: u32 = 8;
 const SPACE_WIDTH: u8 = 3;
+const DEGREE_GLYPH: u8 = 248;
 pub const LINE: f32 = 9.0;
 
 #[derive(Debug, Clone)]
 pub struct BitmapFont {
-    widths: [u8; 128],
+    widths: [u8; 256],
 }
 
 fn shadow(color: Color) -> Color {
@@ -16,7 +17,7 @@ fn shadow(color: Color) -> Color {
 
 impl BitmapFont {
     pub fn from_atlas(rgba: &[u8]) -> Self {
-        let mut widths = [CELL as u8; 128];
+        let mut widths = [CELL as u8; 256];
         if rgba.len() != (GUI_ATLAS_SIZE * GUI_ATLAS_SIZE * 4) as usize {
             return Self { widths };
         }
@@ -42,6 +43,7 @@ impl BitmapFont {
     fn code(c: char) -> u8 {
         match c {
             ' '..='~' => c as u8,
+            '°' => DEGREE_GLYPH,
             _ => b'?',
         }
     }
@@ -152,5 +154,12 @@ mod tests {
     fn bad_atlas_falls_back_to_full_cells() {
         let font = BitmapFont::from_atlas(&[]);
         assert_eq!(font.width("ab"), 18.0);
+    }
+
+    #[test]
+    fn degree_sign_uses_the_font_sheet_glyph() {
+        let font = BitmapFont::from_atlas(&atlas_with_glyph(DEGREE_GLYPH, 3));
+        assert_eq!(font.char_advance('°'), 4.0);
+        assert_eq!(font.glyph_positions("°").next(), Some((DEGREE_GLYPH, 0.0)));
     }
 }
