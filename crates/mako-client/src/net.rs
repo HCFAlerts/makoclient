@@ -23,7 +23,7 @@ use mako_world::inventory::HOTBAR_SIZE;
 use mako_world::{
     BlockState, Column, ColumnPos, Effect, Inventory, SECTIONS_PER_COLUMN, SectionPos, World,
 };
-use mako_world::{EntityKind, ItemStack};
+use mako_world::{EntityKind, ItemStack, Worn};
 
 const MAX_EVENTS_PER_POLL: usize = 4096;
 const MAX_CHAT_CHARS: usize = mako_protocol::play::serverbound::MAX_CHAT_CHARS;
@@ -191,13 +191,19 @@ pub struct Changes {
     pub gamemode: Option<u8>,
     pub hardcore: Option<bool>,
     pub score: Option<i32>,
+    pub saturation: Option<f32>,
+    pub air: Option<i16>,
+    pub absorption: Option<f32>,
     pub difficulty: Option<u8>,
-    pub respawned: bool,
+    pub time_of_day: Option<i64>,
     pub dimension: Option<i32>,
+    pub respawned: bool,
     pub finished_use: bool,
     pub entity_events: Vec<(i32, EntityEvent)>,
     pub sounds: Vec<NetSound>,
     pub ui: Vec<UiEvent>,
+    pub plugin: Vec<(String, Vec<u8>)>,
+    pub effects: Vec<(u8, i8, i32)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -324,9 +330,14 @@ impl NetSession {
                 }));
                 self.stats.teleports += 1;
             }
-            ServerEvent::Health { food, health, .. } => {
+            ServerEvent::Health {
+                food,
+                health,
+                saturation,
+            } => {
                 changes.food = Some(food);
                 changes.health = Some(health);
+                changes.saturation = Some(saturation);
             }
             ServerEvent::GameState { reason: 3, value } => {
                 changes.gamemode = Some(value as u8);
@@ -351,6 +362,15 @@ impl NetSession {
                     self.stats.block_changes += 1;
                 }
             }
+            ServerEvent::BlockBreakStage {
+                id,
+                position,
+                stage,
+            } => {
+                if !(self.joined && id == self.entity_id) {
+                    world.breaks.set(id, position, stage);
+                }
+            }
             ServerEvent::Chat(json) => {
                 log::info!("chat: {json}");
                 changes.chat.push(json);
@@ -371,11 +391,15 @@ impl NetSession {
                 world.effects.clear();
                 changes.gamemode = Some(gamemode);
                 world.entities.clear();
+                world.breaks.clear();
                 let loaded: Vec<ColumnPos> = world.columns().map(|(pos, _)| *pos).collect();
                 for pos in loaded {
                     world.remove_column(pos);
                     mark_column(pos, &mut changes.dirty);
                 }
+            }
+            ServerEvent::TimeUpdate { time_of_day, .. } => {
+                changes.time_of_day = Some(time_of_day);
             }
             ServerEvent::Experience { bar, level, .. } => {
                 changes.experience = Some((bar, level));
@@ -426,14 +450,22 @@ impl NetSession {
                 id,
                 effect,
                 amplifier,
-                ..
+                duration,
             } => {
                 if self.joined && id == self.entity_id {
                     world.effects.apply(Effect {
                         id: effect,
                         amplifier,
+                        duration,
                     });
+                    changes.effects.push((effect, amplifier, duration));
                 }
+            }
+            ServerEvent::PluginMessage { channel, data }
+                if channel == mako_mods::control::REGISTER
+                    || channel == mako_mods::control::CHANNEL =>
+            {
+                changes.plugin.push((channel, data));
             }
             ServerEvent::EffectRemoved { id, effect } => {
                 if self.joined && id == self.entity_id {
@@ -466,10 +498,22 @@ impl NetSession {
             ServerEvent::EntityHeadLook { id, head_yaw } => world.entities.head_look(id, head_yaw),
             ServerEvent::EntityFlags { id, flags } => world.entities.set_flags(id, flags),
             ServerEvent::EntitySkinParts { id, parts } => world.entities.set_skin_parts(id, parts),
+            ServerEvent::EntityEquipment { id, slot, item } => {
+                world
+                    .entities
+                    .set_equipment(id, slot, item.as_ref().map(Worn::from_stack));
+            }
             ServerEvent::EntityScore { id, score } if id == self.entity_id => {
                 changes.score = Some(score);
             }
             ServerEvent::EntityScore { .. } => {}
+            ServerEvent::EntityAir { id, air } if id == self.entity_id => {
+                changes.air = Some(air);
+            }
+            ServerEvent::EntityAbsorption { id, absorption } if id == self.entity_id => {
+                changes.absorption = Some(absorption);
+            }
+            ServerEvent::EntityAir { .. } | ServerEvent::EntityAbsorption { .. } => {}
             ServerEvent::EntityAnimation { id, animation } => match animation {
                 ANIMATION_SWING_ARM => changes.entity_events.push((id, EntityEvent::Swing)),
                 ANIMATION_TAKE_DAMAGE => changes.entity_events.push((id, EntityEvent::Hurt)),

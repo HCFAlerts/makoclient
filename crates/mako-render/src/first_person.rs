@@ -1,0 +1,318 @@
+use std::f32::consts::PI;
+
+use glam::{Mat4, Vec3};
+
+pub const HAND_FOV_DEGREES: f32 = 70.0;
+pub const HAND_NEAR: f32 = 0.05;
+pub const HAND_FAR: f32 = 100.0;
+const PIXEL: f32 = 1.0 / 16.0;
+const ARM_NUDGE: (f32, f32) = (-0.2, -0.12);
+const BOW_FULL_TICKS: f32 = 20.0;
+const EAT_FADE_START: f32 = 0.8;
+const EAT_EXPONENT: i32 = 27;
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum HandUse {
+    #[default]
+    None,
+    Block,
+    Eat {
+        remaining: f32,
+        total: f32,
+    },
+    Bow {
+        drawn: f32,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct HandPose {
+    pub lowered: f32,
+    pub swing: f32,
+    pub walked: f32,
+    pub bob: f32,
+    pub using: HandUse,
+}
+
+pub fn hand_projection(aspect: f32) -> Mat4 {
+    Mat4::perspective_rh(
+        HAND_FOV_DEGREES.to_radians(),
+        aspect.max(0.01),
+        HAND_NEAR,
+        HAND_FAR,
+    )
+}
+
+fn rot_x(degrees: f32) -> Mat4 {
+    Mat4::from_rotation_x(degrees.to_radians())
+}
+
+fn rot_y(degrees: f32) -> Mat4 {
+    Mat4::from_rotation_y(degrees.to_radians())
+}
+
+fn rot_z(degrees: f32) -> Mat4 {
+    Mat4::from_rotation_z(degrees.to_radians())
+}
+
+fn shift(x: f32, y: f32, z: f32) -> Mat4 {
+    Mat4::from_translation(Vec3::new(x, y, z))
+}
+
+pub fn bob_matrix(walked: f32, bob: f32) -> Mat4 {
+    let (sin, cos) = (walked * PI).sin_cos();
+    shift(sin * bob * 0.5, -(cos * bob).abs(), 0.0)
+        * rot_z(sin * bob * 3.0)
+        * rot_x(((walked * PI - 0.2).cos() * bob).abs() * 5.0)
+}
+
+fn swing_terms(swing: f32) -> (f32, f32, f32) {
+    let root = swing.max(0.0).sqrt();
+    (
+        (swing * swing * PI).sin(),
+        (root * PI).sin(),
+        (root * PI * 2.0).sin(),
+    )
+}
+
+fn item_base(lowered: f32, swing: f32) -> Mat4 {
+    let (curve, arc, _) = swing_terms(swing);
+    shift(0.56, -0.52, -0.72)
+        * shift(0.0, lowered * -0.6, 0.0)
+        * rot_y(45.0)
+        * rot_y(curve * -20.0)
+        * rot_z(arc * -20.0)
+        * rot_x(arc * -80.0)
+        * Mat4::from_scale(Vec3::splat(0.4))
+}
+
+fn eat_shake(remaining: f32, total: f32) -> Mat4 {
+    let fraction = remaining / total.max(1.0);
+    let mut bounce = ((remaining / 4.0) * PI).cos().abs() * 0.1;
+    if fraction >= EAT_FADE_START {
+        bounce = 0.0;
+    }
+    let tuck = 1.0 - fraction.powi(EAT_EXPONENT);
+    shift(0.0, bounce, 0.0)
+        * shift(tuck * 0.6, tuck * -0.5, 0.0)
+        * rot_y(tuck * 90.0)
+        * rot_x(tuck * 10.0)
+        * rot_z(tuck * 30.0)
+}
+
+fn block_pose() -> Mat4 {
+    shift(-0.5, 0.2, 0.0) * rot_y(30.0) * rot_x(-80.0) * rot_y(60.0)
+}
+
+pub fn bow_pull(drawn: f32) -> f32 {
+    let f = drawn / BOW_FULL_TICKS;
+    ((f * f + f * 2.0) / 3.0).min(1.0)
+}
+
+fn bow_pose(drawn: f32) -> Mat4 {
+    let pull = bow_pull(drawn);
+    let mut m = rot_z(-18.0) * rot_y(-12.0) * rot_x(-8.0) * shift(-0.9, 0.2, 0.0);
+    if pull > 0.1 {
+        m *= shift(0.0, ((drawn - 0.1) * 1.3).sin() * 0.01 * (pull - 0.1), 0.0);
+    }
+    m * shift(0.0, 0.0, pull * 0.1)
+        * rot_z(-335.0)
+        * rot_y(-50.0)
+        * shift(0.0, 0.5, 0.0)
+        * Mat4::from_scale(Vec3::new(1.0, 1.0, 1.0 + pull * 0.2))
+        * shift(0.0, -0.5, 0.0)
+        * rot_y(50.0)
+        * rot_z(335.0)
+}
+
+impl HandPose {
+    fn bob(&self) -> Mat4 {
+        bob_matrix(self.walked, self.bob)
+    }
+
+    pub fn arm(&self) -> Mat4 {
+        let (curve, arc, wave) = swing_terms(self.swing);
+        self.bob()
+            * shift(-0.3 * arc, 0.4 * wave, -0.4 * (self.swing * PI).sin())
+            * shift(0.64 + ARM_NUDGE.0, -0.6 + ARM_NUDGE.1, -0.72)
+            * shift(0.0, self.lowered * -0.6, 0.0)
+            * rot_y(45.0)
+            * rot_y(arc * 70.0)
+            * rot_z(curve * -20.0)
+            * shift(-PIXEL, 3.6 * PIXEL, 3.5 * PIXEL)
+            * rot_z(120.0)
+            * rot_x(200.0)
+            * rot_y(-135.0)
+            * shift(5.6 * PIXEL, 0.0, 0.0)
+    }
+
+    pub fn item(&self) -> Mat4 {
+        let (_, arc, wave) = swing_terms(self.swing);
+        let carried = shift(-arc * 0.4, wave * 0.2, -(self.swing * PI).sin() * 0.2);
+        let held = match self.using {
+            HandUse::None => item_base(self.lowered, self.swing),
+            HandUse::Block => item_base(self.lowered, 0.0) * block_pose(),
+            HandUse::Eat { remaining, total } => {
+                item_base(self.lowered, 0.0) * eat_shake(remaining, total)
+            }
+            HandUse::Bow { drawn } => item_base(self.lowered, 0.0) * bow_pose(drawn),
+        };
+        self.bob() * carried * held
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(m: Mat4, p: Vec3) -> Vec3 {
+        m.transform_point3(p)
+    }
+
+    #[test]
+    fn the_hand_sits_in_the_lower_right_and_in_front_of_the_camera() {
+        let origin = at(HandPose::default().item(), Vec3::ZERO);
+        assert!(
+            origin.x > 0.3 && origin.y < -0.3 && origin.z < -0.5,
+            "{origin}"
+        );
+        let arm = at(HandPose::default().arm(), Vec3::ZERO);
+        assert!(arm.x > 0.2 && arm.y < 0.0 && arm.z < 0.0, "{arm}");
+    }
+
+    #[test]
+    fn lowering_moves_the_hand_down_until_it_is_off_screen() {
+        let up = at(HandPose::default().item(), Vec3::ZERO);
+        let down = at(
+            HandPose {
+                lowered: 1.0,
+                ..HandPose::default()
+            }
+            .item(),
+            Vec3::ZERO,
+        );
+        assert!((up.y - down.y - 0.6).abs() < 1e-4, "{up} {down}");
+    }
+
+    #[test]
+    fn a_swing_moves_the_item_across_the_view_and_ends_at_rest() {
+        let rest = at(HandPose::default().item(), Vec3::ZERO);
+        let mid = at(
+            HandPose {
+                swing: 0.5,
+                ..HandPose::default()
+            }
+            .item(),
+            Vec3::ZERO,
+        );
+        let end = at(
+            HandPose {
+                swing: 1.0,
+                ..HandPose::default()
+            }
+            .item(),
+            Vec3::ZERO,
+        );
+        assert!((mid - rest).length() > 0.2, "{mid} {rest}");
+        assert!((end - rest).length() < 1e-3, "{end} {rest}");
+    }
+
+    #[test]
+    fn a_swing_also_moves_the_empty_arm() {
+        let rest = at(HandPose::default().arm(), Vec3::ZERO);
+        let mid = at(
+            HandPose {
+                swing: 0.5,
+                ..HandPose::default()
+            }
+            .arm(),
+            Vec3::ZERO,
+        );
+        assert!((mid - rest).length() > 0.2);
+    }
+
+    #[test]
+    fn walking_bobs_the_hand() {
+        let still = at(HandPose::default().item(), Vec3::ZERO);
+        let walking = at(
+            HandPose {
+                walked: 0.25,
+                bob: 0.1,
+                ..HandPose::default()
+            }
+            .item(),
+            Vec3::ZERO,
+        );
+        assert!((still - walking).length() > 0.01);
+        assert_eq!(bob_matrix(1.0, 0.0), Mat4::IDENTITY);
+    }
+
+    #[test]
+    fn eating_shakes_until_the_last_fifth_and_then_tucks_the_item_in() {
+        let early = at(
+            HandPose {
+                using: HandUse::Eat {
+                    remaining: 32.0,
+                    total: 32.0,
+                },
+                ..HandPose::default()
+            }
+            .item(),
+            Vec3::ZERO,
+        );
+        let rest = at(HandPose::default().item(), Vec3::ZERO);
+        assert!((early - rest).length() < 0.05, "{early} {rest}");
+        let shaking = |remaining: f32| {
+            at(
+                HandPose {
+                    using: HandUse::Eat {
+                        remaining,
+                        total: 32.0,
+                    },
+                    ..HandPose::default()
+                }
+                .item(),
+                Vec3::ZERO,
+            )
+        };
+        assert!((shaking(16.0).y - shaking(18.0).y).abs() > 0.01);
+        assert!((shaking(2.0) - rest).length() > 0.1);
+    }
+
+    #[test]
+    fn blocking_turns_the_sword_across_the_body() {
+        let rest = HandPose::default().item();
+        let blocking = HandPose {
+            using: HandUse::Block,
+            ..HandPose::default()
+        }
+        .item();
+        let tip = Vec3::new(0.0, 1.0, 0.0);
+        assert!((at(rest, tip) - at(blocking, tip)).length() > 0.1);
+    }
+
+    #[test]
+    fn drawing_a_bow_pulls_it_back() {
+        let pose = |drawn: f32| {
+            HandPose {
+                using: HandUse::Bow { drawn },
+                ..HandPose::default()
+            }
+            .item()
+        };
+        assert!(at(pose(20.0), Vec3::ZERO).z > at(pose(0.0), Vec3::ZERO).z);
+        assert_eq!(bow_pull(20.0), 1.0);
+        assert_eq!(bow_pull(100.0), 1.0);
+        assert_eq!(bow_pull(0.0), 0.0);
+        assert!(bow_pull(10.0) > 0.4 && bow_pull(10.0) < 0.5);
+    }
+
+    #[test]
+    fn the_hand_projection_uses_a_fixed_field_of_view() {
+        let p = hand_projection(2.0);
+        let near = p.project_point3(Vec3::new(0.0, 0.0, -1.0));
+        assert!(near.z > 0.0 && near.z < 1.0);
+        let top = p.project_point3(Vec3::new(0.0, 0.7, -1.0));
+        assert!((top.y - 0.7 / 35f32.to_radians().tan()).abs() < 1e-3);
+    }
+}

@@ -1,17 +1,27 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Mat4, Vec3};
-use mako_assets::{GUI_ATLAS_SIZE, GUI_FONT, Image};
+use mako_assets::{
+    ARMOUR_HEIGHT, ARMOUR_TEXTURES, ARMOUR_WIDTH, GUI_ATLAS_SIZE, GUI_FONT, HeldModel, Image,
+    TINT_NONE,
+};
 use mako_world::SkinModel;
+use wgpu::util::DeviceExt;
 
+use crate::daylight::FogUniform;
 use crate::player_model::{
-    CAPE_BOX, CapeSwing, InventoryLook, PIXEL, PartKind, PlayerPose, SkinBox, box_faces,
-    cape_matrix, entity_shade, inventory_light, inventory_matrix, render_feet, root_matrix,
+    ARMOUR_OVERLAY_GROW, ARMOUR_SLOTS, CAPE_BOX, CapeSwing, InventoryLook, PIXEL, PartKind,
+    PlayerPose, SkinBox, armour_boxes, armour_layer, box_faces, cape_matrix, display_matrix,
+    entity_shade, hand_matrix, inventory_light, inventory_matrix, render_feet, root_matrix,
     skin_boxes,
 };
 use crate::ui::Color;
 
 pub const SHEET_WIDTH: u32 = 1024;
-pub const SHEET_HEIGHT: u32 = 1024;
+const SKIN_AREA_HEIGHT: u32 = 1024;
+const ARMOUR_TOP: u32 = SKIN_AREA_HEIGHT;
+const ARMOUR_AREA_HEIGHT: u32 = 64;
+const GUI_TOP: u32 = ARMOUR_TOP + ARMOUR_AREA_HEIGHT;
+pub const SHEET_HEIGHT: u32 = GUI_TOP + GUI_ATLAS_SIZE;
 pub const SKIN_SIZE: u32 = 64;
 const STEVE_ORIGIN: (u32, u32) = (0, 0);
 const ALEX_ORIGIN: (u32, u32) = (64, 0);
@@ -21,7 +31,7 @@ const TOP_SLOT_ROWS: u32 = 2;
 const COLUMNS: u32 = SHEET_WIDTH / SKIN_SIZE;
 const TOP_SLOTS: u32 = (COLUMNS - TOP_SLOT_COLUMN) * TOP_SLOT_ROWS;
 pub const SKIN_SLOTS: u16 =
-    (TOP_SLOTS + COLUMNS * (SHEET_HEIGHT / SKIN_SIZE - TOP_SLOT_ROWS)) as u16;
+    (TOP_SLOTS + COLUMNS * (SKIN_AREA_HEIGHT / SKIN_SIZE - TOP_SLOT_ROWS)) as u16;
 
 pub fn slot_origin(slot: u16) -> (u32, u32) {
     let slot = u32::from(slot.min(SKIN_SLOTS - 1));
@@ -96,6 +106,39 @@ pub struct Cape {
     pub swing: CapeSwing,
 }
 
+pub const LEATHER_DEFAULT: u32 = 0xa06540;
+const LEATHER_MATERIAL: u8 = 0;
+const OVERLAY_LAYERS: usize = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Armour {
+    pub material: u8,
+    pub dye: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HandArm {
+    pub model: SkinModel,
+    pub skin: Option<u16>,
+    pub textured: bool,
+    pub sleeve: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct HeldItem<'a> {
+    pub model: &'a HeldModel,
+    pub tints: [Color; 5],
+}
+
+fn armour_origin(index: usize) -> (u32, u32) {
+    (index as u32 * ARMOUR_WIDTH, ARMOUR_TOP)
+}
+
+fn unpack(color: u32) -> Color {
+    let channel = |shift: u32| ((color >> shift) & 0xff) as f32 / 255.0;
+    [channel(16), channel(8), channel(0), 1.0]
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlayerInstance {
     pub position: Vec3,
@@ -108,6 +151,7 @@ pub struct PlayerInstance {
     pub cape: Option<Cape>,
     pub layers: u8,
     pub local: bool,
+    pub armour: [Option<Armour>; ARMOUR_SLOTS],
 }
 
 #[derive(Debug, Default)]
@@ -165,6 +209,10 @@ impl EntityMesh {
     }
 
     pub fn player(&mut self, player: &PlayerInstance) {
+        self.player_held(player, None);
+    }
+
+    pub fn player_held(&mut self, player: &PlayerInstance, held: Option<&HeldItem<'_>>) {
         let sneaking = player.pose.sneaking;
         let feet = if player.local {
             player.position
@@ -173,15 +221,26 @@ impl EntityMesh {
         };
         let root = root_matrix(feet, player.body_yaw, sneaking);
         let cape_root = root_matrix(feet, player.body_yaw, false);
-        self.model(player, root, cape_root, Mat3::IDENTITY);
+        self.model(player, root, cape_root, Mat3::IDENTITY, held);
     }
 
     pub fn inventory_player(
         &mut self,
         player: &PlayerInstance,
+        anchor: (f32, f32),
+        mouse: (f32, f32),
+        scale: f32,
+    ) {
+        self.inventory_player_held(player, anchor, mouse, scale, None);
+    }
+
+    pub fn inventory_player_held(
+        &mut self,
+        player: &PlayerInstance,
         (x, y): (f32, f32),
         (mouse_dx, mouse_dy): (f32, f32),
         scale: f32,
+        held: Option<&HeldItem<'_>>,
     ) {
         let look = InventoryLook::new(mouse_dx, mouse_dy);
         let gui = inventory_matrix(x, y, scale, look);
@@ -197,10 +256,17 @@ impl EntityMesh {
         };
         let root = gui * root_matrix(Vec3::ZERO, look.body_yaw, sneaking);
         let cape_root = gui * root_matrix(Vec3::ZERO, look.body_yaw, false);
-        self.model(&player, root, cape_root, inventory_light());
+        self.model(&player, root, cape_root, inventory_light(), held);
     }
 
-    fn model(&mut self, player: &PlayerInstance, root: Mat4, cape_root: Mat4, light: Mat3) {
+    fn model(
+        &mut self,
+        player: &PlayerInstance,
+        root: Mat4,
+        cape_root: Mat4,
+        light: Mat3,
+        held: Option<&HeldItem<'_>>,
+    ) {
         let skeleton = player.pose.skeleton(player.model);
         let origin = match (player.skin, player.model) {
             (Some(slot), _) => slot_origin(slot),
@@ -228,6 +294,85 @@ impl EntityMesh {
                 [1.0; 4],
                 [1.0, 0.0],
             );
+        }
+        let worn = [1.0, hurt];
+        for (slot, piece) in player.armour.iter().enumerate() {
+            let Some(piece) = piece else { continue };
+            let layer = armour_layer(slot) as usize;
+            let leather = piece.material == LEATHER_MATERIAL;
+            if usize::from(piece.material) * 2 + layer >= ARMOUR_TEXTURES - OVERLAY_LAYERS {
+                continue;
+            }
+            let main = armour_origin(usize::from(piece.material) * 2 + layer);
+            let color = if leather {
+                unpack(piece.dye.unwrap_or(LEATHER_DEFAULT))
+            } else {
+                [1.0; 4]
+            };
+            for b in armour_boxes(slot) {
+                let m: Mat4 = root * skeleton.joint(b.part).matrix();
+                self.skin_box(b, m, light, main, color, worn);
+                if leather {
+                    let overlay = SkinBox {
+                        inflate: b.inflate + ARMOUR_OVERLAY_GROW,
+                        ..*b
+                    };
+                    let origin = armour_origin(ARMOUR_TEXTURES - OVERLAY_LAYERS + layer);
+                    self.skin_box(&overlay, m, light, origin, [1.0; 4], worn);
+                }
+            }
+        }
+        if let Some(held) = held {
+            let hand = hand_matrix(root, &skeleton);
+            let matrix = hand * display_matrix(&held.model.third_person);
+            self.held_item(matrix, held, light, hurt);
+        }
+    }
+
+    pub fn hand_arm(&mut self, matrix: Mat4, arm: &HandArm) {
+        let origin = match (arm.skin, arm.model) {
+            (Some(slot), _) => slot_origin(slot),
+            (None, SkinModel::Classic) => STEVE_ORIGIN,
+            (None, SkinModel::Slim) => ALEX_ORIGIN,
+        };
+        let textured = arm.textured || arm.skin.is_some();
+        let extra = [if textured { 1.0 } else { 0.0 }, 0.0];
+        let base = if textured { [1.0; 4] } else { PLAIN_COLOR };
+        let skeleton = PlayerPose::default().skeleton(arm.model);
+        let m = matrix * skeleton.joint(PartKind::RightArm).matrix();
+        for b in skin_boxes(arm.model) {
+            if b.part != PartKind::RightArm || (b.outer && !(textured && arm.sleeve)) {
+                continue;
+            }
+            self.skin_box(&b, m, Mat3::IDENTITY, origin, base, extra);
+        }
+    }
+
+    pub fn held_item(&mut self, m: Mat4, held: &HeldItem<'_>, light: Mat3, hurt: f32) {
+        self.held_quads(m, held, Some(light), hurt);
+    }
+
+    pub fn hand_item(&mut self, m: Mat4, held: &HeldItem<'_>) {
+        self.held_quads(m, held, None, 0.0);
+    }
+
+    fn held_quads(&mut self, m: Mat4, held: &HeldItem<'_>, light: Option<Mat3>, hurt: f32) {
+        for q in &held.model.quads {
+            let shade = light.map_or(1.0, |light| {
+                let normal = m
+                    .transform_vector3(Vec3::from(q.normal))
+                    .normalize_or_zero();
+                entity_shade(light * normal)
+            });
+            let tint = if q.tint == TINT_NONE {
+                [1.0; 4]
+            } else {
+                held.tints[usize::from(q.tint).min(held.tints.len() - 1)]
+            };
+            let color = [tint[0] * shade, tint[1] * shade, tint[2] * shade, tint[3]];
+            let corners = q.corners.map(|c| m.transform_point3(Vec3::from(c)));
+            let uv = q.uv.map(|[u, v]| sheet_uv((0, GUI_TOP), u, v));
+            self.quad(Layer::Model, corners, uv, color, [1.0, hurt]);
         }
     }
 
@@ -360,6 +505,7 @@ struct Stream {
     label: &'static str,
     bind_group: wgpu::BindGroup,
     frame: wgpu::Buffer,
+    fog: wgpu::Buffer,
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
     vertex_capacity: usize,
@@ -376,6 +522,11 @@ impl Stream {
         sampler: &wgpu::Sampler,
     ) -> Self {
         let frame = buffer(device, label, 64, wgpu::BufferUsages::UNIFORM);
+        let fog = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents: bytemuck::bytes_of(&FogUniform::disabled()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(label),
             layout,
@@ -383,6 +534,10 @@ impl Stream {
                 wgpu::BindGroupEntry {
                     binding: 0,
                     resource: frame.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: fog.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -400,6 +555,7 @@ impl Stream {
             label,
             bind_group,
             frame,
+            fog,
             vertex_buffer: buffer(
                 device,
                 label,
@@ -504,6 +660,7 @@ pub struct EntityRenderer {
     sheet: wgpu::Texture,
     world: Stream,
     gui: Stream,
+    hand: Stream,
 }
 
 fn buffer(
@@ -578,10 +735,21 @@ impl EntityRenderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let world = Stream::new(device, "world entities", &layout, &view, &sampler);
         let gui = Stream::new(device, "gui entities", &layout, &view, &sampler);
+        let hand = Stream::new(device, "hand entities", &layout, &view, &sampler);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("entities"),
             bind_group_layouts: &[Some(&layout)],
@@ -656,6 +824,7 @@ impl EntityRenderer {
             sheet,
             world,
             gui,
+            hand,
         }
     }
 
@@ -724,7 +893,30 @@ impl EntityRenderer {
             height: GUI_FONT.size,
         };
         self.write_region(queue, gui_rgba, FONT_ORIGIN, layout);
+        self.write_region(
+            queue,
+            gui_rgba,
+            (0, GUI_TOP),
+            Region::image(GUI_ATLAS_SIZE, GUI_ATLAS_SIZE),
+        );
         true
+    }
+
+    pub fn set_fog(&self, queue: &wgpu::Queue, fog: &FogUniform) {
+        queue.write_buffer(&self.world.fog, 0, bytemuck::bytes_of(fog));
+    }
+
+    pub fn set_armour(&self, queue: &wgpu::Queue, textures: &[Option<Image>]) {
+        for (index, image) in textures.iter().take(ARMOUR_TEXTURES).enumerate() {
+            let Some(image) = image else { continue };
+            let fits = image.width == ARMOUR_WIDTH
+                && image.height == ARMOUR_HEIGHT
+                && image.rgba.len() == (ARMOUR_WIDTH * ARMOUR_HEIGHT * 4) as usize;
+            if fits {
+                let layout = Region::image(ARMOUR_WIDTH, ARMOUR_HEIGHT);
+                self.write_region(queue, &image.rgba, armour_origin(index), layout);
+            }
+        }
     }
 
     pub fn prepare(
@@ -745,6 +937,24 @@ impl EntityRenderer {
         mesh: &EntityMesh,
     ) {
         self.gui.prepare(device, queue, projection, mesh);
+    }
+
+    pub fn prepare_hand(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        projection: &Mat4,
+        mesh: &EntityMesh,
+    ) {
+        self.hand.prepare(device, queue, projection, mesh);
+    }
+
+    pub fn has_hand(&self) -> bool {
+        !self.hand.is_empty()
+    }
+
+    pub fn draw_hand(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.hand.draw(&self.pipelines, pass);
     }
 
     pub fn has_gui(&self) -> bool {
@@ -796,7 +1006,228 @@ mod tests {
             cape: None,
             layers: SKIN_PARTS_ALL,
             local: false,
+            armour: [None; ARMOUR_SLOTS],
         }
+    }
+
+    fn suit(material: u8, dye: Option<u32>) -> [Option<Armour>; ARMOUR_SLOTS] {
+        [Some(Armour { material, dye }); ARMOUR_SLOTS]
+    }
+
+    fn sword() -> HeldModel {
+        let quad = |z: f32, tint: u8| mako_assets::HeldQuad {
+            corners: [[0.0, 1.0, z], [1.0, 1.0, z], [1.0, 0.0, z], [0.0, 0.0, z]],
+            uv: [[10.0, 20.0], [26.0, 20.0], [26.0, 36.0], [10.0, 36.0]],
+            normal: [0.0, 0.0, 1.0],
+            tint,
+        };
+        HeldModel {
+            quads: vec![quad(0.53, 0), quad(0.47, TINT_NONE)],
+            block: false,
+            third_person: Default::default(),
+            first_person: Default::default(),
+        }
+    }
+
+    fn quads_in_rows(mesh: &EntityMesh, top: u32, height: u32) -> usize {
+        mesh.batches[Layer::Model as usize]
+            .vertices
+            .chunks(4)
+            .filter(|quad| {
+                quad.iter().all(|v| {
+                    let y = (v.uv[1] * SHEET_HEIGHT as f32).round() as u32;
+                    (top..=top + height).contains(&y)
+                })
+            })
+            .count()
+    }
+
+    #[test]
+    fn armour_pieces_add_their_boxes_from_the_armour_rows() {
+        let mut plain = EntityMesh::default();
+        plain.player(&player(SkinModel::Classic, true));
+        let base = plain.quad_count();
+        for (slot, boxes) in [(0, 2), (1, 3), (2, 3), (3, 1)] {
+            let mut mesh = EntityMesh::default();
+            let mut armour = [None; ARMOUR_SLOTS];
+            armour[slot] = Some(Armour {
+                material: 3,
+                dye: None,
+            });
+            mesh.player(&PlayerInstance {
+                armour,
+                ..player(SkinModel::Classic, true)
+            });
+            assert_eq!(mesh.quad_count(), base + boxes * 6, "slot {slot}");
+            assert_eq!(
+                quads_in_rows(&mesh, ARMOUR_TOP, 32),
+                boxes * 6,
+                "slot {slot}"
+            );
+        }
+    }
+
+    #[test]
+    fn armour_picks_layer_one_or_two_and_the_material_cell() {
+        let mut mesh = EntityMesh::default();
+        let mut armour = [None; ARMOUR_SLOTS];
+        armour[1] = Some(Armour {
+            material: 2,
+            dye: None,
+        });
+        mesh.player(&PlayerInstance {
+            armour,
+            ..player(SkinModel::Classic, true)
+        });
+        let cell = (2 * 2 + 1) as f32 * 64.0;
+        let in_leggings_cell = mesh.batches[Layer::Model as usize]
+            .vertices
+            .iter()
+            .filter(|v| v.uv[1] * SHEET_HEIGHT as f32 >= ARMOUR_TOP as f32)
+            .all(|v| {
+                let x = v.uv[0] * SHEET_WIDTH as f32;
+                (cell..=cell + 64.0).contains(&x)
+            });
+        assert!(in_leggings_cell);
+    }
+
+    #[test]
+    fn leather_is_tinted_and_gets_an_overlay_pass() {
+        let mut mesh = EntityMesh::default();
+        mesh.player(&PlayerInstance {
+            armour: suit(0, Some(0xff0000)),
+            ..player(SkinModel::Classic, true)
+        });
+        let mut iron = EntityMesh::default();
+        iron.player(&PlayerInstance {
+            armour: suit(2, None),
+            ..player(SkinModel::Classic, true)
+        });
+        assert_eq!(mesh.quad_count() - iron.quad_count(), 9 * 6);
+        let reds = mesh.batches[Layer::Model as usize]
+            .vertices
+            .iter()
+            .filter(|v| v.uv[1] * SHEET_HEIGHT as f32 >= ARMOUR_TOP as f32)
+            .filter(|v| v.color[0] > 0.2 && v.color[1] == 0.0 && v.color[2] == 0.0)
+            .count();
+        assert!(reds >= 9 * 6 * 4 / 2, "{reds}");
+        let mut default_dye = EntityMesh::default();
+        default_dye.player(&PlayerInstance {
+            armour: suit(0, None),
+            ..player(SkinModel::Classic, true)
+        });
+        let brown = unpack(LEATHER_DEFAULT);
+        assert!(
+            default_dye.batches[Layer::Model as usize]
+                .vertices
+                .iter()
+                .any(|v| v.color[0] <= brown[0] && v.color[0] > 0.3 && v.color[2] < v.color[0])
+        );
+    }
+
+    #[test]
+    fn unknown_materials_draw_nothing() {
+        let mut plain = EntityMesh::default();
+        plain.player(&player(SkinModel::Classic, true));
+        let mut mesh = EntityMesh::default();
+        mesh.player(&PlayerInstance {
+            armour: suit(9, None),
+            ..player(SkinModel::Classic, true)
+        });
+        assert_eq!(mesh.quad_count(), plain.quad_count());
+    }
+
+    #[test]
+    fn a_held_item_adds_its_quads_tinted_by_layer() {
+        let model = sword();
+        let held = HeldItem {
+            model: &model,
+            tints: [[1.0, 0.0, 0.0, 1.0]; 5],
+        };
+        let mut plain = EntityMesh::default();
+        plain.player(&player(SkinModel::Classic, true));
+        let mut mesh = EntityMesh::default();
+        mesh.player_held(&player(SkinModel::Classic, true), Some(&held));
+        assert_eq!(mesh.quad_count(), plain.quad_count() + 2);
+        let vertices = &mesh.batches[Layer::Model as usize].vertices;
+        let added = &vertices[vertices.len() - 8..];
+        assert!(
+            added[..4]
+                .iter()
+                .all(|v| v.color[1] == 0.0 && v.color[0] > 0.0)
+        );
+        assert!(added[4..].iter().all(|v| v.color[1] > 0.0));
+        assert!(
+            added
+                .iter()
+                .all(|v| v.uv[1] * SHEET_HEIGHT as f32 > GUI_TOP as f32)
+        );
+        assert!(added.iter().all(|v| v.extra == [1.0, 0.0]));
+    }
+
+    #[test]
+    fn a_held_item_follows_the_right_hand() {
+        let model = sword();
+        let held = HeldItem {
+            model: &model,
+            tints: [[1.0; 4]; 5],
+        };
+        let centre = |p: &PlayerInstance| {
+            let mut mesh = EntityMesh::default();
+            mesh.player_held(p, Some(&held));
+            let vertices = &mesh.batches[Layer::Model as usize].vertices;
+            let added = &vertices[vertices.len() - 8..];
+            added.iter().map(|v| Vec3::from(v.pos)).sum::<Vec3>() / 8.0
+        };
+        let at_rest = centre(&PlayerInstance {
+            body_yaw: 0.0,
+            ..player(SkinModel::Classic, true)
+        });
+        let raised = centre(&PlayerInstance {
+            body_yaw: 0.0,
+            pose: PlayerPose {
+                arm: crate::ArmPose::Blocking,
+                ..PlayerPose::default()
+            },
+            ..player(SkinModel::Classic, true)
+        });
+        assert!((at_rest - raised).length() > 0.05);
+        let feet = Vec3::new(0.5, 64.0, 0.5);
+        assert!(at_rest.x < feet.x, "{at_rest}");
+        assert!(at_rest.y > feet.y && at_rest.y < feet.y + 1.6, "{at_rest}");
+    }
+
+    #[test]
+    fn the_first_person_arm_is_one_box_with_an_optional_sleeve() {
+        let arm = |model, sleeve| HandArm {
+            model,
+            skin: None,
+            textured: true,
+            sleeve,
+        };
+        let mut mesh = EntityMesh::default();
+        mesh.hand_arm(Mat4::IDENTITY, &arm(SkinModel::Classic, false));
+        assert_eq!(mesh.quad_count(), 6);
+        mesh.clear();
+        mesh.hand_arm(Mat4::IDENTITY, &arm(SkinModel::Slim, true));
+        assert_eq!(mesh.quad_count(), 12);
+        let vertices = &mesh.batches[Layer::Model as usize].vertices;
+        assert!(vertices.iter().all(|v| v.extra[0] == 1.0));
+        mesh.clear();
+        let untextured = HandArm {
+            textured: false,
+            ..arm(SkinModel::Classic, true)
+        };
+        mesh.hand_arm(Mat4::IDENTITY, &untextured);
+        assert_eq!(mesh.quad_count(), 6);
+    }
+
+    #[test]
+    fn the_sheet_leaves_room_for_armour_and_the_gui_copy() {
+        const { assert!(ARMOUR_TOP + 32 <= GUI_TOP) };
+        assert_eq!(SHEET_HEIGHT, GUI_TOP + GUI_ATLAS_SIZE);
+        assert!(armour_origin(ARMOUR_TEXTURES - 1).0 + ARMOUR_WIDTH <= SHEET_WIDTH);
+        assert_eq!(SKIN_SLOTS, 248);
     }
 
     fn in_cell(vertices: &[EntityVertex], origin: (u32, u32), width: f32, height: f32) -> bool {

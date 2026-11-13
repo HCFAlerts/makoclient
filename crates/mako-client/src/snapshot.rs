@@ -4,22 +4,35 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 use glam::Vec3;
+use mako_render::first_person::HandPose;
+use mako_render::player_model::display_matrix;
 use mako_render::{
-    Camera, Cape, CapeSwing, INVENTORY_MODEL_SCALE, PlayerInstance, PlayerPose, Renderer,
-    mesh_sections,
+    ARMOUR_SLOTS, Camera, Cape, CapeSwing, Dimension, HandArm, INVENTORY_MODEL_SCALE,
+    PlayerInstance, PlayerPose, Renderer, SkyState, mesh_sections,
 };
 
-use crate::app::{block_outline, load_atlas, load_gui_atlas, load_skins, load_translations};
+use crate::app::{
+    block_outline, collect_cracks, load_armour, load_atlas, load_gui_atlas, load_skins,
+    load_sky_textures, load_translations,
+};
 use crate::chat::Translations;
 use crate::containers::ContainerUi;
 use crate::demo::{LIGHTING_SPAWN, SPAWN, demo_world, lighting_world, section_positions};
 use crate::font::BitmapFont;
 use crate::game_options::GameOptions;
+use crate::gear;
 use crate::hud::{Hud, HudInfo, gui_scale};
+use crate::hud_mods::{self, HudFrame, Keys, PotionLine, SprintState};
+use crate::items::ItemIcons;
+use crate::mod_menu::{ModMenu, Page as ModPage, Viewport};
+use crate::mods::Mods;
 use crate::net::WindowUpdate;
 use crate::options_menu::{OptionsMenu, Page};
 use crate::sim::Sim;
-use mako_world::{Inventory, ItemStack, SKIN_PARTS_ALL, SkinModel};
+use mako_world::{
+    BlockState, EQUIPMENT_SLOTS, Effect, Effects, Inventory, ItemStack, SKIN_PARTS_ALL, SLOT_HELD,
+    SkinModel, World, Worn,
+};
 
 pub struct Scene<'a> {
     pub name: Option<&'a str>,
@@ -79,6 +92,20 @@ fn chest(player: &[Option<ItemStack>]) -> Vec<Option<ItemStack>> {
     items
 }
 
+fn snapshot_effects(scene: &Scene) -> Effects {
+    let mut effects = Effects::default();
+    if scene.name == Some("inventory-effects") {
+        for (id, amplifier, duration) in [(1, 1, 1800), (10, 0, 900), (12, 0, 32767)] {
+            effects.apply(Effect {
+                id,
+                amplifier,
+                duration,
+            });
+        }
+    }
+    effects
+}
+
 fn windows(scene: &Scene, inv: &mut Inventory, lang: &Translations) -> ContainerUi {
     let mut ui = ContainerUi::new();
     let player = kit();
@@ -99,7 +126,7 @@ fn windows(scene: &Scene, inv: &mut Inventory, lang: &Translations) -> Container
                 items: chest(&player),
             });
         }
-        Some("inventory") => {
+        Some("inventory" | "inventory-effects") => {
             ui.open_inventory();
         }
         _ => {}
@@ -131,7 +158,90 @@ fn options_scene(scene: &Scene) -> Option<OptionsMenu> {
     Some(menu)
 }
 
+const SKY_RENDER_DISTANCE: u32 = 6;
+
+fn sky_scene(name: Option<&str>) -> Option<(f64, f32, f32)> {
+    match name? {
+        "sky-noon" => Some((6000.0, 0.0, 1.2)),
+        "sky-sunset" => Some((12300.0, std::f32::consts::FRAC_PI_2, 0.2)),
+        "sky-night" => Some((18000.0, 0.0, 1.2)),
+        _ => None,
+    }
+}
+
+const SCENE_POTIONS: [PotionLine; 3] = [
+    PotionLine {
+        id: 1,
+        amplifier: 1,
+        ticks: 1780,
+    },
+    PotionLine {
+        id: 5,
+        amplifier: 0,
+        ticks: 610,
+    },
+    PotionLine {
+        id: 12,
+        amplifier: 0,
+        ticks: 5200,
+    },
+];
+
+const SERVER_RULES: &[u8] = br#"{"v":1,"type":"disable","mods":[{"id":"freelook","reason":"Freelook is not allowed in ranked games."},{"id":"coordinates","reason":"Coordinates are hidden during UHC."}]}"#;
+
+fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
+    let name = scene.name?;
+    let page = match name {
+        "mods-hud" => None,
+        "mods-hub" => Some(ModPage::Hub),
+        "mods-menu" | "mods-server" => Some(ModPage::Mods),
+        "mods-settings" => Some(ModPage::Mod(0)),
+        "mods-general" => Some(ModPage::Settings),
+        "hud-editor" => Some(ModPage::HudEditor),
+        _ => return None,
+    };
+    let mut config = mako_mods::ModConfig::default();
+    for info in mako_mods::BUILTIN {
+        if info.hud.is_some() {
+            config.set_enabled(info.id, true);
+        }
+    }
+    let mut mods = Mods::new(config, None);
+    mods.sprint.press();
+    if name == "mods-server" {
+        mods.receive(mako_mods::control::CHANNEL, SERVER_RULES);
+    }
+    let menu = page.map(|page| {
+        let mut menu = ModMenu::new();
+        menu.open();
+        menu.show(page);
+        menu
+    });
+    Some((mods, menu))
+}
+
 const OUTLINE_LOOK: (f32, f32) = (-20.0, 35.0);
+const CRACK_SPAWN: (f64, f64, f64, f32, f32) = (17.5, 61.0, 16.0, 180.0, 12.0);
+const CRACK_ROW_Z: i32 = 12;
+const CRACK_FIRST_X: i32 = 15;
+const CRACK_BOTTOM_Y: i32 = 61;
+
+fn crack_blocks(world: &mut World) {
+    let stone = BlockState::new(1, 0);
+    let planks = BlockState::new(5, 0);
+    for stage in 0..10 {
+        let x = CRACK_FIRST_X + stage % 5;
+        let y = CRACK_BOTTOM_Y + stage / 5;
+        let state = if stage < 5 { stone } else { planks };
+        world.set_block(x, y, CRACK_ROW_Z, state);
+        world.breaks.set(
+            stage + 1,
+            [x, y, CRACK_ROW_Z],
+            i8::try_from(stage).unwrap_or(0),
+        );
+    }
+}
+
 const SKIN_SLOT: u16 = 0;
 const CAPE_SLOT: u16 = 1;
 
@@ -181,6 +291,120 @@ fn snapshot_player(
         }),
         layers: SKIN_PARTS_ALL,
         local: false,
+        armour: [None; ARMOUR_SLOTS],
+    }
+}
+
+struct Fighter {
+    dx: f32,
+    yaw: f32,
+    armour: Option<(u8, Option<u32>)>,
+    held: Option<Worn>,
+    using: bool,
+    model: SkinModel,
+}
+
+fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: bool) {
+    let pose = HandPose::default();
+    let mesh = renderer.hand_entities_mut();
+    mesh.clear();
+    let worn = match name {
+        "hand-sword" => Some(Worn::plain(276)),
+        "hand-block" => Some(Worn::plain(1)),
+        _ => None,
+    };
+    let Some(worn) = worn else {
+        mesh.hand_arm(
+            pose.arm(),
+            &HandArm {
+                model: SkinModel::Classic,
+                skin: None,
+                textured,
+                sleeve: true,
+            },
+        );
+        return;
+    };
+    if let Some(held) = icons.held(&worn) {
+        mesh.hand_item(
+            pose.item() * display_matrix(&held.model.first_person),
+            &held,
+        );
+    }
+}
+
+fn armour_scene(renderer: &mut Renderer, icons: &ItemIcons, textured: bool) {
+    let (x, y, z) = (SPAWN.0 as f32, SPAWN.1 as f32, SPAWN.2 as f32);
+    let mut stone = Worn::plain(1);
+    stone.damage = 0;
+    let mut enchanted = Worn::plain(276);
+    enchanted.enchanted = true;
+    let fighters = [
+        Fighter {
+            dx: -1.9,
+            yaw: 140.0,
+            armour: Some((3, None)),
+            held: Some(enchanted),
+            using: false,
+            model: SkinModel::Classic,
+        },
+        Fighter {
+            dx: -0.95,
+            yaw: 210.0,
+            armour: Some((2, None)),
+            held: Some(stone),
+            using: false,
+            model: SkinModel::Slim,
+        },
+        Fighter {
+            dx: 0.0,
+            yaw: 165.0,
+            armour: Some((0, Some(0xb02e26))),
+            held: Some(Worn::plain(261)),
+            using: true,
+            model: SkinModel::Classic,
+        },
+        Fighter {
+            dx: 0.95,
+            yaw: 195.0,
+            armour: Some((4, None)),
+            held: Some(Worn::plain(267)),
+            using: true,
+            model: SkinModel::Classic,
+        },
+        Fighter {
+            dx: 1.9,
+            yaw: 145.0,
+            armour: Some((1, None)),
+            held: Some(Worn::plain(322)),
+            using: false,
+            model: SkinModel::Slim,
+        },
+    ];
+    let mesh = renderer.entities_mut();
+    mesh.clear();
+    for fighter in fighters {
+        let mut equipment = [None; EQUIPMENT_SLOTS];
+        equipment[SLOT_HELD] = fighter.held;
+        if let Some((material, dye)) = fighter.armour {
+            let first = 298 + u16::from(material) * 4;
+            for (slot, place) in equipment.iter_mut().enumerate().skip(1) {
+                let mut worn = Worn::plain(first + (4 - slot) as u16);
+                worn.dye = dye;
+                *place = Some(worn);
+            }
+        }
+        let mut player = snapshot_player(
+            Vec3::new(x + fighter.dx, y, z + 3.2),
+            fighter.yaw,
+            fighter.model,
+            (None, None),
+            textured,
+        );
+        player.pose.arm = gear::arm_pose(fighter.held.as_ref(), fighter.using);
+        player.armour = gear::armour_from(&equipment);
+        let held = fighter.held.and_then(|worn| icons.held(&worn));
+        mesh.player_held(&player, held.as_ref());
     }
 }
 
@@ -240,23 +464,37 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         hud.items = Arc::new(icons);
     }
     let lit_scene = matches!(scene.name, Some("lighting" | "lighting-night"));
-    let world = if lit_scene {
+    let mut world = if lit_scene {
         lighting_world()
     } else {
         demo_world()
     };
+    let breaking = scene.name == Some("break-crack");
+    if breaking {
+        crack_blocks(&mut world);
+    }
     let lang = Arc::new(load_translations());
     let mut inventory = world.inventory.clone();
     let mut containers = windows(scene, &mut inventory, &lang);
+    let effects = snapshot_effects(scene);
     let icons = hud.items.clone();
     for (pos, mesh) in mesh_sections(&world, &section_positions(&world)) {
         renderer.world_mut().update_section(pos, mesh);
     }
     let mut sim = Sim::new();
-    let spawn = if lit_scene { LIGHTING_SPAWN } else { SPAWN };
+    let spawn = if lit_scene {
+        LIGHTING_SPAWN
+    } else if breaking {
+        CRACK_SPAWN
+    } else {
+        SPAWN
+    };
     sim.spawn(spawn.0, spawn.1, spawn.2, spawn.3, spawn.4);
     if scene.name == Some("lighting-night") {
-        renderer.set_sun_brightness(0.2);
+        renderer.set_sky_state(SkyState {
+            time: 18000.0,
+            dimension: Dimension::Overworld,
+        });
     }
     let mut camera = Camera::new(Vec3::ZERO, 0.0, 0.0);
     if scene.name == Some("outline") {
@@ -273,7 +511,22 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         );
         renderer.set_outline(target);
     }
+    if breaking {
+        let mut cracks = Vec::new();
+        collect_cracks(&world, None, &mut cracks, &mut Vec::new());
+        renderer.set_cracks(&cracks);
+    }
     sim.sync_camera(&mut camera);
+    let sky = sky_scene(scene.name);
+    if let Some((time, yaw, pitch)) = sky {
+        renderer.set_sky_state(SkyState {
+            time,
+            dimension: Dimension::Overworld,
+        });
+        renderer.set_render_distance(Some(SKY_RENDER_DISTANCE));
+        camera.yaw = yaw;
+        camera.pitch = pitch;
+    }
     let info = HudInfo {
         health: Some(20.0),
         food: Some(20),
@@ -287,6 +540,15 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         hud.covered = true;
     }
     let mut info = info;
+    if scene.name == Some("hud-vitals") {
+        info.health = Some(13.0);
+        info.food = Some(15);
+        info.armor = 17;
+        info.absorption = 7.0;
+        info.poison = true;
+        info.hunger = true;
+        info.air = Some(170);
+    }
     if let Some(name @ ("death" | "death-hardcore" | "death-quit")) = scene.name {
         hud.set_lang(lang.clone());
         hud.hardcore = name == "death-hardcore";
@@ -303,28 +565,82 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             hud.set_cursor(x, y);
         }
     }
+    load_sky_textures(&mut renderer);
     let textured = load_skins(&renderer);
+    load_armour(&renderer);
     if matches!(scene.name, Some("players" | "players-slim")) {
         push_players(&mut renderer, scene, textured)?;
     }
+    if scene.name == Some("players-armour") {
+        armour_scene(&mut renderer, &icons, textured);
+    }
+    if let Some(name @ ("hand-empty" | "hand-sword" | "hand-block")) = scene.name {
+        hand_scene(&mut renderer, &icons, name, textured);
+    }
     let custom = load_custom(&renderer, scene)?;
+    let mut mod_scene = mods_scene(scene);
+    let scale = gui_scale(width, height);
+    let view = Viewport::new(width, height, scale);
+    let frame = HudFrame {
+        font: &font,
+        items: &icons,
+        inventory: &inventory,
+        lang: &lang,
+        fps: 240,
+        cps: (9, 3),
+        keys: Keys {
+            forward: true,
+            attack: true,
+            ..Keys::default()
+        },
+        position: Some((sim.player.x, sim.player.y, sim.player.z)),
+        yaw: sim.player.yaw,
+        sprint: SprintState::Toggled,
+        potions: &SCENE_POTIONS,
+        sample: false,
+    };
     let ui = renderer.ui_mut();
-    ui.begin(width, height, gui_scale(width, height));
-    hud.draw(ui, &info, &inventory, Instant::now());
-    let preview = containers.draw(ui, &font, &inventory, &icons, &lang);
+    if let Some((mods, Some(menu))) = &mut mod_scene {
+        ui.begin(width, height, scale);
+        menu.draw(ui, view, mods, &frame);
+        if let Some((x, y)) = scene.cursor {
+            menu.cursor(x * scale, y * scale, view, mods, &frame);
+        }
+    }
+    ui.begin(width, height, scale);
+    if sky.is_none() {
+        hud.draw(ui, &info, &inventory, Instant::now());
+    }
+    if let Some((mods, menu)) = &mut mod_scene {
+        if !menu.as_ref().is_some_and(ModMenu::editing_hud) {
+            let mut layout = Vec::new();
+            hud_mods::draw_all(ui, &mods.config, |id| mods.active(id), &frame, &mut layout);
+        }
+        if let Some(menu) = menu {
+            menu.draw(ui, view, mods, &frame);
+        }
+    }
+    let preview = containers.draw(ui, &font, &inventory, &icons, &lang, &effects);
     if let Some(menu) = menu {
         let volumes = mako_audio::Volumes::default();
         menu.draw(ui, &font, &GameOptions::default(), &volumes);
     }
     if let Some(preview) = preview {
         let mut own = snapshot_player(Vec3::ZERO, 0.0, SkinModel::Classic, custom, textured);
-        own.pose = PlayerPose::default();
+        let equipment = gear::own_equipment(&inventory);
+        own.pose = PlayerPose {
+            arm: gear::arm_pose(equipment[SLOT_HELD].as_ref(), false),
+            ..PlayerPose::default()
+        };
         own.local = true;
-        renderer.gui_entities_mut().inventory_player(
+        own.armour = gear::armour_from(&equipment);
+        let held = equipment[SLOT_HELD].and_then(|worn| icons.held(&worn));
+        renderer.gui_entities_mut().inventory_player_held(
             &own,
             preview.anchor,
             preview.mouse,
             INVENTORY_MODEL_SCALE,
+            held.as_ref(),
         );
     }
     let image = renderer.capture(&camera)?;

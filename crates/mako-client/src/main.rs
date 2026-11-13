@@ -10,15 +10,20 @@ mod font;
 #[cfg(feature = "frame-log")]
 mod framelog;
 mod game_options;
+mod gear;
+mod hand;
 mod headless;
 mod heads;
 mod hud;
+mod hud_mods;
 mod input;
 mod items;
 mod keybinds;
 mod limiter;
 mod links;
 mod menu;
+mod mod_menu;
+mod mods;
 mod net;
 mod options;
 mod options_menu;
@@ -34,6 +39,7 @@ mod text;
 mod titles;
 mod tooltip;
 mod view;
+mod vitals;
 mod widgets;
 
 use anyhow::{Context, Result, bail};

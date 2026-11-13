@@ -124,6 +124,51 @@ impl Ui {
         (self.width / self.scale, self.height / self.scale)
     }
 
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    pub fn set_scale(&mut self, scale: f32) {
+        if scale.is_finite() && scale > 0.0 {
+            self.scale = scale;
+        }
+    }
+
+    pub fn line(&mut self, from: (f32, f32), to: (f32, f32), width: f32, color: Color) {
+        let s = self.scale;
+        let (ax, ay, bx, by) = (from.0 * s, from.1 * s, to.0 * s, to.1 * s);
+        let (dx, dy) = (bx - ax, by - ay);
+        let length = (dx * dx + dy * dy).sqrt();
+        if width <= 0.0 || color[3] <= 0.0 || !length.is_finite() {
+            return;
+        }
+        let (ux, uy) = if length > 0.0 {
+            (dx / length, dy / length)
+        } else {
+            (1.0, 0.0)
+        };
+        let radius = width * s / 2.0;
+        let half = [length / 2.0 + radius, radius];
+        let pad = 1.0;
+        let center = ((ax + bx) / 2.0, (ay + by) / 2.0);
+        let base = self.vertices.len() as u32;
+        for (lx, ly) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            let local = [lx * (half[0] + pad), ly * (half[1] + pad)];
+            self.vertices.push(UiVertex {
+                pos: [
+                    center.0 + local[0] * ux - local[1] * uy,
+                    center.1 + local[0] * uy + local[1] * ux,
+                ],
+                uv: [0.0, 0.0],
+                color,
+                local,
+                half,
+                shape: [radius, 0.0],
+            });
+        }
+        self.push_quad(base);
+    }
+
     pub fn split_for_models(&mut self) {
         self.model_split = Some(self.indices.len() as u32);
     }

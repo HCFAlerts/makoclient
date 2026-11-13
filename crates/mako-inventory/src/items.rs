@@ -125,6 +125,23 @@ pub fn armor_slot(id: u16) -> Option<u8> {
     }
 }
 
+pub fn armor_points(id: u16) -> u8 {
+    const POINTS: [[u8; 4]; 5] = [
+        [1, 3, 2, 1],
+        [2, 5, 4, 1],
+        [2, 6, 5, 2],
+        [3, 8, 6, 3],
+        [2, 5, 3, 1],
+    ];
+    match id {
+        298..=317 => {
+            let offset = usize::from(id - 298);
+            POINTS[offset / 4][offset % 4]
+        }
+        _ => 0,
+    }
+}
+
 pub fn is_damaged(stack: &ItemStack) -> bool {
     max_damage(stack.item) > 0 && stack.damage > 0
 }
@@ -206,6 +223,7 @@ mod tests {
             enchantments: Vec::new(),
             tag_hash: 0,
             raw_tag: None,
+            dye: None,
         }
     }
 
@@ -227,6 +245,20 @@ mod tests {
         assert_eq!(armor_slot(306), Some(0));
         assert_eq!(armor_slot(309), Some(3));
         assert_eq!(armor_slot(318), None);
+    }
+
+    #[test]
+    fn armor_points_follow_the_material_tables() {
+        let sum = |first: u16| (first..first + 4).map(armor_points).sum::<u8>();
+        assert_eq!(sum(298), 7);
+        assert_eq!(sum(302), 12);
+        assert_eq!(sum(306), 15);
+        assert_eq!(sum(310), 20);
+        assert_eq!(sum(314), 11);
+        assert_eq!(armor_points(311), 8);
+        assert_eq!(armor_points(317), 1);
+        assert_eq!(armor_points(297), 0);
+        assert_eq!(armor_points(318), 0);
     }
 
     #[test]

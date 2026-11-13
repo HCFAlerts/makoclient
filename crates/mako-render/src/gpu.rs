@@ -5,21 +5,21 @@ use mako_assets::{BlockAtlas, Image};
 
 use crate::boxes::{BoxRenderer, Boxes};
 use crate::camera::Camera;
+use crate::crack::{Crack, CrackRenderer};
+use crate::daylight::{Environment, SkyState, celestial_angle, sun_brightness};
 use crate::entities::{EntityMesh, EntityRenderer};
+use crate::first_person::hand_projection;
 use crate::outline::OutlineRenderer;
 use crate::pacing::{InFlight, MAX_FRAMES_IN_FLIGHT, PresentPacer};
+use crate::sky::SkyRenderer;
 use crate::ui::{Ui, UiRenderer};
 use crate::world_renderer::WorldRenderer;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const GUI_DEPTH_RANGE: f32 = 1000.0;
 const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-const SKY: wgpu::Color = wgpu::Color {
-    r: 0x78 as f64 / 255.0,
-    g: 0xA7 as f64 / 255.0,
-    b: 0xFF as f64 / 255.0,
-    a: 1.0,
-};
+const SKY_NEAR: f32 = 0.1;
+const SKY_FAR: f32 = 4000.0;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RenderError {
@@ -60,9 +60,14 @@ pub struct Renderer {
     box_renderer: BoxRenderer,
     entities: EntityMesh,
     gui_entities: EntityMesh,
+    hand_entities: EntityMesh,
     entity_renderer: EntityRenderer,
     outline: OutlineRenderer,
     outline_target: Option<(Vec3, Vec3)>,
+    sky: SkyRenderer,
+    sky_state: SkyState,
+    cracks: Option<CrackRenderer>,
+    crack_list: Vec<Crack>,
     depth_view: wgpu::TextureView,
     suspended: bool,
     adapter_info: wgpu::AdapterInfo,
@@ -275,6 +280,8 @@ impl Renderer {
         let box_renderer = BoxRenderer::new(&device, config.format, DEPTH_FORMAT);
         let entity_renderer = EntityRenderer::new(&device, config.format, DEPTH_FORMAT);
         let outline = OutlineRenderer::new(&device, config.format, DEPTH_FORMAT);
+        let sky = SkyRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
+        let cracks = CrackRenderer::new(&device, &queue, atlas, config.format, DEPTH_FORMAT);
         let depth_view = create_depth_view(&device, config.width, config.height);
         log::info!("renderer ready, format {:?}", config.format);
         Self {
@@ -289,9 +296,14 @@ impl Renderer {
             box_renderer,
             entities: EntityMesh::default(),
             gui_entities: EntityMesh::default(),
+            hand_entities: EntityMesh::default(),
             entity_renderer,
             outline,
             outline_target: None,
+            sky,
+            sky_state: SkyState::default(),
+            cracks,
+            crack_list: Vec::new(),
             depth_view,
             suspended: size.0 == 0 || size.1 == 0,
             adapter_info,
@@ -321,10 +333,6 @@ impl Renderer {
 
     pub fn set_render_distance(&mut self, chunks: Option<u32>) {
         self.world.set_render_distance(chunks);
-    }
-
-    pub fn set_sun_brightness(&mut self, brightness: f32) {
-        self.world.set_sun_brightness(brightness);
     }
 
     pub fn set_brightness(&mut self, gamma: f32) {
@@ -364,6 +372,20 @@ impl Renderer {
         self.ui_renderer.set_gui(&self.queue, rgba)
     }
 
+    pub fn set_sky_state(&mut self, state: SkyState) {
+        self.sky_state = state;
+        self.world
+            .set_sun_brightness(sun_brightness(celestial_angle(state.time)));
+    }
+
+    pub fn set_sky_textures(&mut self, sun: &Image, moon_phases: &Image) -> bool {
+        self.sky.set_textures(sun, moon_phases)
+    }
+
+    pub fn set_armour_textures(&self, textures: &[Option<Image>]) {
+        self.entity_renderer.set_armour(&self.queue, textures);
+    }
+
     pub fn set_player_skins(&self, steve: &Image, alex: &Image) -> bool {
         self.entity_renderer.set_skins(&self.queue, steve, alex)
     }
@@ -380,8 +402,17 @@ impl Renderer {
         &mut self.gui_entities
     }
 
+    pub fn hand_entities_mut(&mut self) -> &mut EntityMesh {
+        &mut self.hand_entities
+    }
+
     pub fn set_outline(&mut self, target: Option<(Vec3, Vec3)>) {
         self.outline_target = target;
+    }
+
+    pub fn set_cracks(&mut self, cracks: &[Crack]) {
+        self.crack_list.clear();
+        self.crack_list.extend_from_slice(cracks);
     }
 
     pub fn boxes_mut(&mut self) -> &mut Boxes {
@@ -496,11 +527,24 @@ impl Renderer {
     fn draw_frame(&mut self, camera: &Camera, view: &wgpu::TextureView) -> wgpu::CommandEncoder {
         let aspect = self.config.width as f32 / self.config.height as f32;
         let view_proj = camera.view_proj(aspect);
+        let environment = Environment::new(self.sky_state, self.world.render_distance());
+        let fog = environment.fog_uniform(camera.position);
+        self.world.set_fog(&fog);
+        self.box_renderer.set_fog(&self.queue, &fog);
+        self.entity_renderer.set_fog(&self.queue, &fog);
+        self.sky.prepare(
+            &camera.sky_view_proj(aspect, SKY_NEAR, SKY_FAR),
+            &environment,
+            self.sky_state.time,
+        );
         self.world.prepare(&view_proj, camera.position);
         self.box_renderer
             .prepare(&self.device, &self.queue, &view_proj, &self.boxes);
         self.entity_renderer
             .prepare(&self.device, &self.queue, &view_proj, &self.entities);
+        if let Some(cracks) = &mut self.cracks {
+            cracks.prepare(&self.queue, &view_proj, &self.crack_list);
+        }
         self.outline.prepare(
             &self.queue,
             &view_proj,
@@ -522,6 +566,12 @@ impl Renderer {
             &gui_projection,
             &self.gui_entities,
         );
+        self.entity_renderer.prepare_hand(
+            &self.device,
+            &self.queue,
+            &hand_projection(aspect),
+            &self.hand_entities,
+        );
         self.ui_renderer
             .prepare(&self.device, &self.queue, &mut self.ui);
 
@@ -534,7 +584,12 @@ impl Renderer {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(SKY),
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: f64::from(environment.fog[0]),
+                            g: f64::from(environment.fog[1]),
+                            b: f64::from(environment.fog[2]),
+                            a: 1.0,
+                        }),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -548,11 +603,39 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
+            self.sky.draw(&mut pass);
             self.world.draw_solid(&mut pass);
             self.box_renderer.draw(&mut pass);
             self.entity_renderer.draw(&mut pass);
+            if let Some(cracks) = &self.cracks {
+                cracks.draw(&mut pass);
+            }
             self.outline.draw(&mut pass);
             self.world.draw_translucent(&mut pass);
+        }
+        if self.entity_renderer.has_hand() {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("hand"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            self.entity_renderer.draw_hand(&mut pass);
         }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

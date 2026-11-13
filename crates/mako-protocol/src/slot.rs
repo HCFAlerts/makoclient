@@ -13,6 +13,8 @@ pub const MAX_ENCHANTMENTS: usize = 64;
 const ENCHANTMENT_LIST: &[u8] = b"ench";
 const ENCHANTMENT_ID: &[u8] = b"id";
 const ENCHANTMENT_LEVEL: &[u8] = b"lvl";
+const DISPLAY: &[u8] = b"display";
+const DISPLAY_COLOR: &[u8] = b"Color";
 
 const TAG_END: u8 = 0;
 const TAG_BYTE: u8 = 1;
@@ -182,6 +184,34 @@ fn read_enchantment<R: Read>(r: &mut R) -> Result<(Enchantment, u64)> {
     }
 }
 
+fn int_hash(value: i32) -> u64 {
+    let mut hash = mix(0, 4);
+    for byte in value.to_be_bytes() {
+        hash = mix(hash, u64::from(byte));
+    }
+    hash
+}
+
+fn read_display<R: Read>(r: &mut R, dye: &mut Option<u32>) -> Result<u64> {
+    let (mut sum, mut count) = (0u64, 0u64);
+    loop {
+        let tag = read_u8(r)?;
+        if tag == TAG_END {
+            return Ok(finish_compound(sum, count));
+        }
+        let name = read_name(r, &[DISPLAY_COLOR])?;
+        let payload = if name.matched == Some(0) && tag == TAG_INT {
+            let value = read_i32(r)?;
+            *dye = Some(value as u32 & 0x00ff_ffff);
+            int_hash(value)
+        } else {
+            hash_payload(r, tag, 3)?
+        };
+        sum = sum.wrapping_add(entry_hash(name.hash, tag, payload));
+        count += 1;
+    }
+}
+
 fn read_enchantments<R: Read>(r: &mut R, out: &mut Vec<Enchantment>) -> Result<u64> {
     let element = read_u8(r)?;
     let len = read_len(r)?;
@@ -215,7 +245,12 @@ fn read_enchantments<R: Read>(r: &mut R, out: &mut Vec<Enchantment>) -> Result<u
     Ok(hash)
 }
 
-fn read_item_tag<R: Read>(r: &mut R, root: u8, out: &mut Vec<Enchantment>) -> Result<u64> {
+fn read_item_tag<R: Read>(
+    r: &mut R,
+    root: u8,
+    out: &mut Vec<Enchantment>,
+    dye: &mut Option<u32>,
+) -> Result<u64> {
     let len = u64::from(read_u16(r)?);
     hash_bytes(r, len)?;
     if root != TAG_COMPOUND {
@@ -227,9 +262,11 @@ fn read_item_tag<R: Read>(r: &mut R, root: u8, out: &mut Vec<Enchantment>) -> Re
         if tag == TAG_END {
             return Ok(finish_compound(sum, count).max(1));
         }
-        let name = read_name(r, &[ENCHANTMENT_LIST])?;
+        let name = read_name(r, &[ENCHANTMENT_LIST, DISPLAY])?;
         let payload = if name.matched == Some(0) && tag == TAG_LIST {
             read_enchantments(r, out)?
+        } else if name.matched == Some(1) && tag == TAG_COMPOUND {
+            read_display(r, dye)?
         } else {
             hash_payload(r, tag, 2)?
         };
@@ -265,6 +302,7 @@ pub fn read_slot<R: Read>(r: &mut R) -> Result<Option<ItemStack>> {
     let damage = read_i16(r)?;
     let root = read_u8(r)?;
     let mut enchantments = Vec::new();
+    let mut dye = None;
     let (tag_hash, raw_tag) = if root == TAG_END {
         (0, None)
     } else {
@@ -273,7 +311,7 @@ pub fn read_slot<R: Read>(r: &mut R) -> Result<Option<ItemStack>> {
             raw: vec![root],
             overflow: false,
         };
-        let hash = read_item_tag(&mut capture, root, &mut enchantments)?;
+        let hash = read_item_tag(&mut capture, root, &mut enchantments, &mut dye)?;
         let raw = (!capture.overflow).then(|| capture.raw.into_boxed_slice());
         (hash, raw)
     };
@@ -284,6 +322,7 @@ pub fn read_slot<R: Read>(r: &mut R) -> Result<Option<ItemStack>> {
         enchantments,
         tag_hash,
         raw_tag,
+        dye,
     }))
 }
 
@@ -350,6 +389,7 @@ mod tests {
                 .collect(),
             tag_hash: 0,
             raw_tag: None,
+            dye: None,
         }
     }
 
@@ -502,6 +542,62 @@ mod tests {
         };
         assert_ne!(hash_of(&tag(1)), hash_of(&tag(2)));
         assert_eq!(hash_of(&tag(1)), hash_of(&tag(1)));
+    }
+
+    fn int_tag(name: &str, value: i32) -> Vec<u8> {
+        let mut tag = vec![TAG_INT];
+        tag.extend((name.len() as u16).to_be_bytes());
+        tag.extend(name.as_bytes());
+        tag.extend(value.to_be_bytes());
+        tag
+    }
+
+    fn slot_with(tags: &[Vec<u8>]) -> ItemStack {
+        let mut all = tags.concat();
+        all.push(TAG_END);
+        read_slot(&mut with_root(&all).as_slice()).unwrap().unwrap()
+    }
+
+    #[test]
+    fn leather_dye_is_read_from_the_display_tag() {
+        let dyed = slot_with(&[display(&[
+            string_tag("Name", "Cap"),
+            int_tag("Color", 0x00ff_8040),
+        ])]);
+        assert_eq!(dyed.dye, Some(0x00ff_8040));
+        let high_bits = slot_with(&[display(&[int_tag("Color", -1)])]);
+        assert_eq!(high_bits.dye, Some(0x00ff_ffff));
+        assert_eq!(slot_with(&[]).dye, None);
+        assert_eq!(slot_with(&[display(&[int_tag("Colour", 5)])]).dye, None);
+        assert_eq!(
+            slot_with(&[display(&[string_tag("Color", "red")])]).dye,
+            None
+        );
+        let outside = slot_with(&[int_tag("Color", 7)]);
+        assert_eq!(outside.dye, None);
+    }
+
+    #[test]
+    fn dye_reading_keeps_the_tag_hash_of_the_generic_path() {
+        for value in [0i32, 1, -1, 0x00a0_6540] {
+            let generic = hash_payload(&mut value.to_be_bytes().as_slice(), TAG_INT, 0).unwrap();
+            assert_eq!(int_hash(value), generic);
+        }
+        let a = slot_with(&[display(&[int_tag("Color", 1)])]);
+        let b = slot_with(&[display(&[int_tag("Color", 2)])]);
+        assert_ne!(a.tag_hash, b.tag_hash);
+        let reordered = slot_with(&[display(&[int_tag("Color", 1), string_tag("Name", "x")])]);
+        let swapped = slot_with(&[display(&[string_tag("Name", "x"), int_tag("Color", 1)])]);
+        assert_eq!(reordered.tag_hash, swapped.tag_hash);
+    }
+
+    #[test]
+    fn a_truncated_dye_is_rejected() {
+        let mut bytes = with_root(&display(&[])[..10]);
+        bytes.extend([TAG_INT, 0, 5]);
+        bytes.extend(b"Color");
+        bytes.extend([0, 1]);
+        assert!(read_slot(&mut bytes.as_slice()).is_err());
     }
 
     #[test]

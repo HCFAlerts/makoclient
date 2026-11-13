@@ -10,7 +10,7 @@ use std::time::Duration;
 use mako_world::scoreboard::{ObjectiveMode, TeamAction};
 use mako_world::{
     BlockState, Column, ColumnPos, Entity, EntityKind, FixedPos, ItemStack, PlayerListUpdate,
-    SKIN_PARTS_ALL,
+    SKIN_PARTS_ALL, SLOT_HELD, Worn,
 };
 
 use crate::chunk::has_sky_light;
@@ -23,7 +23,8 @@ use crate::packet::{
     NextState, PROTOCOL_VERSION, Packet, SetCompression as LoginSetCompression, packet_id,
 };
 use crate::play::players::{
-    METADATA_SCORE, METADATA_SKIN_PARTS, metadata_byte, metadata_flags, metadata_int,
+    METADATA_ABSORPTION, METADATA_AIR, METADATA_SCORE, METADATA_SKIN_PARTS, metadata_byte,
+    metadata_flags, metadata_float, metadata_int, metadata_short,
 };
 use crate::play::server_ui::{TitleAction, boss_metadata};
 use crate::play::serverbound::{self, ClientSettings, PlayerPositionAndLook};
@@ -71,6 +72,11 @@ pub enum ServerEvent {
         y: i32,
         z: i32,
         state: BlockState,
+    },
+    BlockBreakStage {
+        id: i32,
+        position: [i32; 3],
+        stage: i8,
     },
     Chat(String),
     Health {
@@ -176,6 +182,19 @@ pub enum ServerEvent {
     EntitySkinParts {
         id: i32,
         parts: u8,
+    },
+    EntityAir {
+        id: i32,
+        air: i16,
+    },
+    EntityAbsorption {
+        id: i32,
+        absorption: f32,
+    },
+    EntityEquipment {
+        id: i32,
+        slot: i16,
+        item: Option<ItemStack>,
     },
     EntityScore {
         id: i32,
@@ -768,6 +787,13 @@ impl ReadLoop {
                 z: p.position.z,
                 state: p.state,
             })?,
+            ClientboundPacket::BlockBreakAnimation(p) => {
+                self.emit(ServerEvent::BlockBreakStage {
+                    id: p.entity_id,
+                    position: [p.position.x, p.position.y, p.position.z],
+                    stage: p.stage,
+                })?
+            }
             ClientboundPacket::ChangeGameState(p) => self.emit(ServerEvent::GameState {
                 reason: p.reason,
                 value: p.value,
@@ -791,6 +817,11 @@ impl ReadLoop {
                     .ok()
                     .flatten()
                     .unwrap_or(0);
+                if let Ok(item) = u16::try_from(p.current_item)
+                    && item > 0
+                {
+                    entity.equipment[SLOT_HELD] = Some(Worn::plain(item));
+                }
                 self.emit(ServerEvent::EntitySpawned {
                     id: p.entity_id,
                     entity,
@@ -870,6 +901,11 @@ impl ReadLoop {
                 pitch: p.pitch,
                 on_ground: p.on_ground,
             })?,
+            ClientboundPacket::EntityEquipment(p) => self.emit(ServerEvent::EntityEquipment {
+                id: p.entity_id,
+                slot: p.slot,
+                item: p.item,
+            })?,
             ClientboundPacket::EntityHeadLook(p) => self.emit(ServerEvent::EntityHeadLook {
                 id: p.entity_id,
                 head_yaw: p.head_yaw,
@@ -914,6 +950,18 @@ impl ReadLoop {
                     self.emit(ServerEvent::EntitySkinParts {
                         id: p.entity_id,
                         parts,
+                    })?;
+                }
+                if let Ok(Some(air)) = metadata_short(&p.metadata, METADATA_AIR) {
+                    self.emit(ServerEvent::EntityAir {
+                        id: p.entity_id,
+                        air,
+                    })?;
+                }
+                if let Ok(Some(absorption)) = metadata_float(&p.metadata, METADATA_ABSORPTION) {
+                    self.emit(ServerEvent::EntityAbsorption {
+                        id: p.entity_id,
+                        absorption,
                     })?;
                 }
                 if let Ok(Some(score)) = metadata_int(&p.metadata, METADATA_SCORE) {
@@ -1422,6 +1470,11 @@ mod tests {
                 entity_id: 2,
                 status: 2,
             });
+            s.send(&cb::EntityEquipment {
+                entity_id: 2,
+                slot: 4,
+                item: Some(ItemStack::new(310, 1, 0)),
+            });
             s.send(&cb::EntityLookAndRelativeMove {
                 entity_id: 2,
                 delta: [1, 0, -1],
@@ -1475,6 +1528,15 @@ mod tests {
             expect_event(&conn),
             ServerEvent::EntityStatus { id: 2, status: 2 }
         ));
+        let ServerEvent::EntityEquipment {
+            id: 2,
+            slot: 4,
+            item: Some(helmet),
+        } = expect_event(&conn)
+        else {
+            panic!("expected EntityEquipment");
+        };
+        assert_eq!(helmet.item, 310);
         assert!(matches!(
             expect_event(&conn),
             ServerEvent::EntityMoved {
@@ -2041,6 +2103,11 @@ mod tests {
                 data: 4,
                 relative_volume_disabled: false,
             });
+            s.send(&crate::play::clientbound::BlockBreakAnimation {
+                entity_id: 9,
+                position: crate::codec::Position { x: 3, y: 64, z: -4 },
+                stage: 6,
+            });
             s.finish();
         });
         let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
@@ -2061,6 +2128,15 @@ mod tests {
             panic!("expected WorldEffect");
         };
         assert_eq!((id, position, data), (2001, [1, 70, -2], 4));
+        let ServerEvent::BlockBreakStage {
+            id,
+            position,
+            stage,
+        } = expect_event(&conn)
+        else {
+            panic!("expected BlockBreakStage");
+        };
+        assert_eq!((id, position, stage), (9, [3, 64, -4], 6));
         server.join().unwrap();
     }
 }

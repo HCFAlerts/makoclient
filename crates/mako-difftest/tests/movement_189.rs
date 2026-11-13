@@ -2,6 +2,7 @@ use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use mako_mods::{FreeLook, SprintToggle};
 use mako_physics::{
     Aabb, ClickAction, ClickEnv, ClickInput, ClickSound, Clicker, Cue, DigStatus, EntityAction,
     Input, MovePacket, Pick, Player, SentState, Target, TickEnd, TickOutput, TickStart, Walker,
@@ -119,6 +120,7 @@ fn stack(spec: &Value) -> Result<ItemStack> {
         enchantments,
         tag_hash,
         raw_tag: None,
+        dye: None,
     })
 }
 
@@ -159,6 +161,7 @@ fn load_loadout(world: &mut World, scenario: &Value) -> Result {
         world.effects.apply(Effect {
             id: u8::try_from(int(&spec["id"])?)?,
             amplifier: i8::try_from(int(&spec["amplifier"])?)?,
+            duration: 0,
         });
     }
     Ok(())
@@ -565,7 +568,19 @@ fn java_sounds(expected: &Value) -> Result<Vec<String>> {
     Ok(keys)
 }
 
-fn replay(scenario_path: &Path) -> Result<Vec<String>> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Plain,
+    ToggleSprint,
+    Freelook,
+}
+
+fn uses_sprint_key(scenario_path: &Path) -> Result<bool> {
+    let scenario: Value = serde_json::from_str(&fs::read_to_string(scenario_path)?)?;
+    Ok(steps(&scenario)?.iter().any(|s| s.input.sprint))
+}
+
+fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
     let scenario: Value = serde_json::from_str(&fs::read_to_string(scenario_path)?)?;
     let name = scenario["name"].as_str().ok_or("name")?;
     let trace_path = dir("traces").join(format!("{name}.json"));
@@ -653,6 +668,13 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
     let mut actions = Vec::new();
     let mut scratch = Vec::new();
     let mut walker = Walker::default();
+    let mut toggle = SprintToggle::default();
+    toggle.set_enabled(true);
+    let mut sprint_held = false;
+    let mut look = FreeLook::default();
+    if mode == Mode::Freelook {
+        look.begin(player.yaw, player.pitch);
+    }
     if let Some(state) = initial.get("sound_state") {
         walker.seed(
             f32::from_bits(hex32(&state["step_distance"])?),
@@ -678,6 +700,26 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
         }
         let tick = expected["tick"].as_i64().ok_or("tick")?;
         let mut diff = Vec::new();
+        match mode {
+            Mode::Plain => {}
+            Mode::ToggleSprint => {
+                if input.sprint != sprint_held {
+                    sprint_held = input.sprint;
+                    toggle.press();
+                }
+                input.sprint = toggle.key_down(false);
+            }
+            Mode::Freelook => {
+                let before = (player.yaw.to_bits(), player.pitch.to_bits());
+                let wiggle = (tick % 7 - 3) as f64;
+                if !look.turn(wiggle * 13.0, wiggle * -5.0, 0.5) {
+                    diff.push(format!("tick {tick}: freelook was not active"));
+                }
+                if (player.yaw.to_bits(), player.pitch.to_bits()) != before {
+                    diff.push(format!("tick {tick}: freelook turned the player"));
+                }
+            }
+        }
         let mut ours = Vec::new();
         for message in expected["received"].as_array().into_iter().flatten() {
             match message["type"].as_str() {
@@ -691,6 +733,7 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
                             enchantments: Vec::new(),
                             tag_hash: 0,
                             raw_tag: None,
+                            dye: None,
                         })
                     });
                     world
@@ -709,6 +752,7 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
                 world.effects.apply(Effect {
                     id: u8::try_from(int(&spec["id"])?)?,
                     amplifier: i8::try_from(int(&spec["amplifier"])?)?,
+                    duration: 0,
                 });
             }
         }
@@ -858,19 +902,57 @@ fn replay(scenario_path: &Path) -> Result<Vec<String>> {
 
 #[test]
 fn movement_matches_vanilla_1_8_9_tick_for_tick() -> Result {
+    let scenarios = scenario_paths()?;
+    assert!(!scenarios.is_empty());
+    let mut failures = Vec::new();
+    for path in &scenarios {
+        failures.extend(replay(path, Mode::Plain)?);
+    }
+    assert!(
+        failures.is_empty(),
+        "first mismatch per scenario:\n{}",
+        failures.join("\n")
+    );
+    Ok(())
+}
+
+fn scenario_paths() -> Result<Vec<PathBuf>> {
     let mut scenarios: Vec<PathBuf> = fs::read_dir(dir("scenarios"))?
         .map(|e| e.map(|e| e.path()))
         .collect::<std::io::Result<_>>()?;
     scenarios.retain(|p| p.extension().is_some_and(|e| e == "json"));
     scenarios.sort();
-    assert!(!scenarios.is_empty());
+    Ok(scenarios)
+}
+
+#[test]
+fn toggle_sprint_matches_vanilla_held_sprint_key() -> Result {
+    let mut checked = 0;
     let mut failures = Vec::new();
-    for path in &scenarios {
-        failures.extend(replay(path)?);
+    for path in scenario_paths()? {
+        if uses_sprint_key(&path)? {
+            checked += 1;
+            failures.extend(replay(&path, Mode::ToggleSprint)?);
+        }
+    }
+    assert!(checked >= 15, "only {checked} sprint scenarios");
+    assert!(
+        failures.is_empty(),
+        "toggle sprint differs from the held sprint key:\n{}",
+        failures.join("\n")
+    );
+    Ok(())
+}
+
+#[test]
+fn freelook_never_changes_movement_or_packets() -> Result {
+    let mut failures = Vec::new();
+    for path in scenario_paths()? {
+        failures.extend(replay(&path, Mode::Freelook)?);
     }
     assert!(
         failures.is_empty(),
-        "first mismatch per scenario:\n{}",
+        "freelook changed what vanilla sends:\n{}",
         failures.join("\n")
     );
     Ok(())

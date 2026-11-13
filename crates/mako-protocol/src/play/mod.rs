@@ -27,6 +27,7 @@ pub enum ClientboundPacket {
     ChunkData(clientbound::ChunkData),
     MultiBlockChange(clientbound::MultiBlockChange),
     BlockChange(clientbound::BlockChange),
+    BlockBreakAnimation(clientbound::BlockBreakAnimation),
     MapChunkBulk(clientbound::MapChunkBulk),
     ChangeGameState(clientbound::ChangeGameState),
     PluginMessage(clientbound::PluginMessage),
@@ -36,6 +37,7 @@ pub enum ClientboundPacket {
     SpawnObject(clientbound::SpawnObject),
     SpawnMob(clientbound::SpawnMob),
     EntityVelocity(clientbound::EntityVelocity),
+    EntityEquipment(clientbound::EntityEquipment),
     DestroyEntities(clientbound::DestroyEntities),
     EntityRelativeMove(clientbound::EntityRelativeMove),
     EntityLook(clientbound::EntityLook),
@@ -92,6 +94,9 @@ impl ClientboundPacket {
                 Self::MultiBlockChange(c::MultiBlockChange::decode(payload)?)
             }
             c::BlockChange::ID => Self::BlockChange(c::BlockChange::decode(payload)?),
+            c::BlockBreakAnimation::ID => {
+                Self::BlockBreakAnimation(c::BlockBreakAnimation::decode(payload)?)
+            }
             c::MapChunkBulk::ID => Self::MapChunkBulk(c::MapChunkBulk::decode(payload)?),
             c::ChangeGameState::ID => Self::ChangeGameState(c::ChangeGameState::decode(payload)?),
             c::PluginMessage::ID => Self::PluginMessage(c::PluginMessage::decode(payload)?),
@@ -101,6 +106,7 @@ impl ClientboundPacket {
             c::SpawnObject::ID => Self::SpawnObject(c::SpawnObject::decode(payload)?),
             c::SpawnMob::ID => Self::SpawnMob(c::SpawnMob::decode(payload)?),
             c::EntityVelocity::ID => Self::EntityVelocity(c::EntityVelocity::decode(payload)?),
+            c::EntityEquipment::ID => Self::EntityEquipment(c::EntityEquipment::decode(payload)?),
             c::DestroyEntities::ID => Self::DestroyEntities(c::DestroyEntities::decode(payload)?),
             c::EntityRelativeMove::ID => {
                 Self::EntityRelativeMove(c::EntityRelativeMove::decode(payload)?)
@@ -307,6 +313,7 @@ mod tests {
             enchantments: vec![Enchantment { id: 32, level: 3 }],
             tag_hash: 0,
             raw_tag: None,
+            dye: None,
         });
         round_trip(c::SetSlot {
             window_id: 0,
@@ -331,6 +338,16 @@ mod tests {
         round_trip(c::BlockChange {
             position: Position { x: 5, y: 70, z: -5 },
             state: BlockState::new(35, 14),
+        });
+        round_trip(c::BlockBreakAnimation {
+            entity_id: 70_000,
+            position: Position { x: -5, y: 70, z: 5 },
+            stage: 9,
+        });
+        round_trip(c::BlockBreakAnimation {
+            entity_id: 1,
+            position: Position { x: 0, y: 0, z: 0 },
+            stage: -1,
         });
         round_trip(c::MultiBlockChange {
             chunk_x: -2,
@@ -399,6 +416,7 @@ mod tests {
             enchantments: Vec::new(),
             tag_hash: 0,
             raw_tag: None,
+            dye: None,
         };
         let air = s::PlayerBlockPlacement::in_air(Some(sword.clone()));
         assert_eq!(
@@ -513,6 +531,26 @@ mod tests {
             .unwrap(),
             vec![0x23, 0, 0, 0, 0, 0, 0, 0, 0, 16]
         );
+        assert_eq!(
+            c::BlockBreakAnimation {
+                entity_id: 300,
+                position: Position { x: 0, y: 0, z: 0 },
+                stage: 4,
+            }
+            .encode()
+            .unwrap(),
+            vec![0x25, 0xAC, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 4]
+        );
+        assert_eq!(
+            c::BlockBreakAnimation::decode(&[0x25, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF])
+                .unwrap()
+                .stage,
+            -1
+        );
+        assert!(matches!(
+            c::BlockBreakAnimation::decode(&[0x25, 5, 0, 0, 0]),
+            Err(Error::UnexpectedEof)
+        ));
         assert_eq!(
             s::HeldItemChange { slot: 2 }.encode().unwrap(),
             vec![0x09, 0, 2]
@@ -680,6 +718,16 @@ mod tests {
             entity_id: 9,
             velocity: [-8000, 3200, 0],
         });
+        round_trip(c::EntityEquipment {
+            entity_id: 300,
+            slot: 4,
+            item: Some(ItemStack::new(310, 1, 20)),
+        });
+        round_trip(c::EntityEquipment {
+            entity_id: 1,
+            slot: 0,
+            item: None,
+        });
         round_trip(c::DestroyEntities {
             entity_ids: vec![1, 300, -5],
         });
@@ -725,6 +773,37 @@ mod tests {
             records: vec![[0, 0, 0], [-1, 2, 3]],
             player_motion: [0.25, 0.5, -0.125],
         });
+    }
+
+    #[test]
+    fn equipment_wire_bytes_and_bad_data() {
+        assert_eq!(
+            c::EntityEquipment {
+                entity_id: 2,
+                slot: 3,
+                item: Some(ItemStack::new(307, 1, 5)),
+            }
+            .encode()
+            .unwrap(),
+            vec![0x04, 2, 0, 3, 0x01, 0x33, 1, 0, 5, 0]
+        );
+        assert_eq!(
+            c::EntityEquipment::decode(&[0x04, 2, 0, 1, 0xff, 0xff]).unwrap(),
+            c::EntityEquipment {
+                entity_id: 2,
+                slot: 1,
+                item: None
+            }
+        );
+        assert!(c::EntityEquipment::decode(&[0x04, 2, 0]).is_err());
+        assert!(c::EntityEquipment::decode(&[0x04, 2, 0, 1, 0x01, 0x33, 1]).is_err());
+        let mut deep = vec![0x04, 2, 0, 0, 0x01, 0x16, 1, 0, 0, 10, 0, 0];
+        for _ in 0..600 {
+            deep.extend([10, 0, 1, b'a']);
+        }
+        assert!(c::EntityEquipment::decode(&deep).is_err());
+        let decoded = ClientboundPacket::decode(&[0x04, 2, 0, 1, 0xff, 0xff]).unwrap();
+        assert!(matches!(decoded, ClientboundPacket::EntityEquipment(_)));
     }
 
     #[test]

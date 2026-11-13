@@ -318,6 +318,32 @@ impl Packet for SetSlot {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntityEquipment {
+    pub entity_id: i32,
+    pub slot: i16,
+    pub item: Option<ItemStack>,
+}
+
+impl Packet for EntityEquipment {
+    const ID: i32 = 0x04;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_var_int(out, self.entity_id);
+        write_i16(out, self.slot);
+        write_slot(out, self.item.as_ref());
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            entity_id: read_var_int(r)?,
+            slot: read_i16(r)?,
+            item: read_slot(r)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowItems {
     pub window_id: u8,
     pub items: Vec<Option<ItemStack>>,
@@ -559,6 +585,32 @@ impl Packet for BlockChange {
         Ok(Self {
             position: read_position(r)?,
             state: block_state_from_var_int(read_var_int(r)?)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockBreakAnimation {
+    pub entity_id: i32,
+    pub position: Position,
+    pub stage: i8,
+}
+
+impl Packet for BlockBreakAnimation {
+    const ID: i32 = 0x25;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_var_int(out, self.entity_id);
+        write_position(out, self.position);
+        write_i8(out, self.stage);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            entity_id: read_var_int(r)?,
+            position: read_position(r)?,
+            stage: read_i8(r)?,
         })
     }
 }

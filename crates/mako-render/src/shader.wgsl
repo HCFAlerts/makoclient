@@ -14,6 +14,22 @@ struct Statics {
 @group(0) @binding(3) var atlas_sampler: sampler;
 @group(0) @binding(4) var<storage, read> origins: array<vec4<f32>>;
 
+struct Fog {
+    color_end: vec4<f32>,
+    eye_start: vec4<f32>,
+};
+
+@group(0) @binding(5) var<uniform> fog: Fog;
+
+fn apply_fog(rgb: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
+    let f = clamp(
+        (length(rel) - fog.eye_start.w) / (fog.color_end.w - fog.eye_start.w),
+        0.0,
+        1.0,
+    );
+    return mix(rgb, fog.color_end.rgb, f);
+}
+
 struct VertexInput {
     @location(0) packed: vec3<u32>,
     @builtin(instance_index) section: u32,
@@ -26,6 +42,7 @@ struct VertexOutput {
     @location(2) shade: vec3<f32>,
     @location(3) @interpolate(flat) tint: vec3<f32>,
     @location(4) @interpolate(flat) overlay: f32,
+    @location(5) rel: vec3<f32>,
 };
 
 fn corner_uv(face: u32, corner: u32) -> vec2<f32> {
@@ -97,7 +114,9 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     let r1 = statics.tiles[overlay_tile];
 
     var out: VertexOutput;
-    out.clip = frame.view_proj * vec4<f32>(origins[in.section].xyz + local, 1.0);
+    let world = origins[in.section].xyz + local;
+    out.clip = frame.view_proj * vec4<f32>(world, 1.0);
+    out.rel = world - fog.eye_start.xyz;
     out.uv0 = mix(r0.xy, r0.zw, cuv);
     out.uv1 = mix(r1.xy, r1.zw, cuv);
     let sky = f32(w2 & 0xFFu) * (1.0 / 16.0);
@@ -120,7 +139,7 @@ fn surface(uv0: vec2<f32>, uv1: vec2<f32>, tint: vec3<f32>, overlay: f32, shade:
 @fragment
 fn fs_opaque(in: VertexOutput) -> @location(0) vec4<f32> {
     let c = surface(in.uv0, in.uv1, in.tint, in.overlay, in.shade);
-    return vec4<f32>(c.rgb, 1.0);
+    return vec4<f32>(apply_fog(c.rgb, in.rel), 1.0);
 }
 
 @fragment
@@ -129,10 +148,11 @@ fn fs_cutout(in: VertexOutput) -> @location(0) vec4<f32> {
     if c.a < 0.1 {
         discard;
     }
-    return vec4<f32>(c.rgb, 1.0);
+    return vec4<f32>(apply_fog(c.rgb, in.rel), 1.0);
 }
 
 @fragment
 fn fs_translucent(in: VertexOutput) -> @location(0) vec4<f32> {
-    return surface(in.uv0, in.uv1, in.tint, in.overlay, in.shade);
+    let c = surface(in.uv0, in.uv1, in.tint, in.overlay, in.shade);
+    return vec4<f32>(apply_fog(c.rgb, in.rel), c.a);
 }

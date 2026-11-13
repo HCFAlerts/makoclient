@@ -7,7 +7,7 @@ use crate::using::{
 };
 
 use crate::aabb::Aabb;
-use crate::dig::{damage_per_tick, same_held_item};
+use crate::dig::{crack_stage, damage_per_tick, same_held_item};
 use crate::math::{cos, floor_double, sin};
 use crate::shapes::{collision_boxes, is_lava, is_water, selection_boxes};
 
@@ -144,6 +144,13 @@ struct Using {
     slot: usize,
     stamp: u64,
     count: i32,
+    max: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UseTicks {
+    pub remaining: i32,
+    pub max: i32,
 }
 
 impl Default for Clicker {
@@ -176,8 +183,22 @@ impl Clicker {
         self.sounds.drain(..)
     }
 
+    pub fn crack(&self) -> Option<([i32; 3], u8)> {
+        if !self.hitting {
+            return None;
+        }
+        crack_stage(self.progress).map(|stage| (self.current, stage))
+    }
+
     pub fn is_using(&self) -> bool {
         self.using.is_some()
+    }
+
+    pub fn use_ticks(&self) -> Option<UseTicks> {
+        self.using.map(|using| UseTicks {
+            remaining: using.count,
+            max: using.max,
+        })
     }
 
     pub fn finish_use(&mut self) {
@@ -397,11 +418,12 @@ impl Clicker {
     }
 
     fn start_use(&mut self, world: &World, count: i32) {
-        self.using =
-            world
-                .inventory
-                .held_identity()
-                .map(|(slot, stamp)| Using { slot, stamp, count });
+        self.using = world.inventory.held_identity().map(|(slot, stamp)| Using {
+            slot,
+            stamp,
+            count,
+            max: count,
+        });
     }
 
     fn stop_using(&mut self, world: &mut World, creative: bool) {
@@ -986,6 +1008,57 @@ mod sound_tests {
     }
 
     #[test]
+    fn the_crack_grows_while_digging_and_ends_with_the_dig() {
+        let mut world = world_with(DIRT);
+        let mut clicker = Clicker::default();
+        assert_eq!(clicker.crack(), None);
+        let mut out = Vec::new();
+        let mut stages = Vec::new();
+        for n in 0..24 {
+            let input = ClickInput {
+                clicks: u32::from(n == 0),
+                held: true,
+                ..ClickInput::default()
+            };
+            clicker.tick(&mut world, &aim(), input, &env(false), &mut out);
+            out.clear();
+            if let Some((block, stage)) = clicker.crack() {
+                assert_eq!(block, BLOCK);
+                stages.push(stage);
+            }
+        }
+        assert!(stages.len() > 3);
+        assert!(stages.windows(2).all(|w| w[0] <= w[1]), "{stages:?}");
+        assert!(stages.iter().all(|stage| *stage <= 9));
+        assert_eq!(world.block(1, 60, 1).id(), 0);
+        assert_eq!(clicker.crack(), None);
+    }
+
+    #[test]
+    fn the_crack_is_removed_when_the_dig_is_aborted() {
+        let mut world = world_with(DIRT);
+        let mut clicker = Clicker::default();
+        let mut out = Vec::new();
+        for n in 0..8 {
+            let input = ClickInput {
+                clicks: u32::from(n == 0),
+                held: true,
+                ..ClickInput::default()
+            };
+            clicker.tick(&mut world, &aim(), input, &env(false), &mut out);
+        }
+        assert!(clicker.crack().is_some());
+        clicker.tick(
+            &mut world,
+            &aim(),
+            ClickInput::default(),
+            &env(false),
+            &mut out,
+        );
+        assert_eq!(clicker.crack(), None);
+    }
+
+    #[test]
     fn creative_break_plays_only_the_break_sound() {
         let mut world = world_with(DIRT);
         let mut clicker = Clicker::default();
@@ -1010,6 +1083,7 @@ mod sound_tests {
             enchantments: Vec::new(),
             tag_hash: 0,
             raw_tag: None,
+            dye: None,
         }
     }
 

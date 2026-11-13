@@ -1,0 +1,283 @@
+use std::path::PathBuf;
+use std::time::Instant;
+
+use mako_mods::{BUILTIN, ClickRate, FreeLook, ModConfig, ServerPolicy, SprintToggle, control};
+use mako_protocol::play::ClientPacket;
+use mako_protocol::play::serverbound::PluginMessage;
+use mako_world::Effects;
+
+use crate::hud_mods::{POTION_IDS, PotionLine};
+use crate::menu::config_dir;
+
+const MAX_NAME_CHARS: usize = 16;
+
+#[derive(Debug, Clone, Copy)]
+struct Timer {
+    line: PotionLine,
+    since: Instant,
+}
+
+pub struct Mods {
+    pub config: ModConfig,
+    pub policy: ServerPolicy,
+    pub sprint: SprintToggle,
+    pub freelook: FreeLook,
+    pub left_clicks: ClickRate,
+    pub right_clicks: ClickRate,
+    path: Option<PathBuf>,
+}
+
+#[derive(Debug, Default)]
+pub struct Potions {
+    timers: Vec<Timer>,
+    lines: Vec<PotionLine>,
+}
+
+pub fn player_file(uuid: Option<&str>, name: &str) -> String {
+    let hex: String = uuid
+        .unwrap_or_default()
+        .chars()
+        .filter(char::is_ascii_hexdigit)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if hex.len() == 32 {
+        return format!("{hex}.json");
+    }
+    let clean: String = name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .take(MAX_NAME_CHARS)
+        .collect();
+    if clean.is_empty() {
+        "offline-player.json".to_string()
+    } else {
+        format!("offline-{clean}.json")
+    }
+}
+
+pub fn mods_path(uuid: Option<&str>, name: &str) -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join("mods").join(player_file(uuid, name)))
+}
+
+impl Mods {
+    pub fn new(config: ModConfig, path: Option<PathBuf>) -> Self {
+        let mut mods = Self {
+            config,
+            policy: ServerPolicy::default(),
+            sprint: SprintToggle::default(),
+            freelook: FreeLook::default(),
+            left_clicks: ClickRate::default(),
+            right_clicks: ClickRate::default(),
+            path,
+        };
+        mods.sync();
+        mods
+    }
+
+    pub fn load(path: Option<PathBuf>) -> Self {
+        let config = match path.as_deref().map(ModConfig::load) {
+            Some(Ok(config)) => config,
+            Some(Err(error)) => {
+                log::warn!("{error}; using default mod settings");
+                ModConfig::default()
+            }
+            None => ModConfig::default(),
+        };
+        Self::new(config, path)
+    }
+
+    pub fn active(&self, id: &str) -> bool {
+        self.config.enabled(id) && self.policy.allows(id)
+    }
+
+    pub fn reason(&self, id: &str) -> Option<&str> {
+        self.policy.reason(id)
+    }
+
+    pub fn toggle(&mut self, id: &str) -> bool {
+        if self.reason(id).is_some() {
+            return false;
+        }
+        let enabled = !self.config.enabled(id);
+        self.config.set_enabled(id, enabled);
+        self.changed();
+        true
+    }
+
+    pub fn changed(&mut self) {
+        self.sync();
+        self.save();
+    }
+
+    pub fn save(&self) {
+        let Some(path) = &self.path else {
+            return;
+        };
+        if let Err(error) = self.config.save(path) {
+            log::warn!("cannot save mod settings to {}: {error}", path.display());
+        }
+    }
+
+    pub fn sync(&mut self) {
+        self.sprint
+            .set_enabled(self.active(mako_mods::TOGGLE_SPRINT));
+        if !self.active(mako_mods::FREELOOK) {
+            self.freelook.end();
+        }
+    }
+
+    pub fn leave_server(&mut self) {
+        self.policy.clear();
+        self.left_clicks.clear();
+        self.right_clicks.clear();
+        self.freelook.end();
+        self.sync();
+    }
+
+    pub fn receive(&mut self, channel: &str, data: &[u8]) -> Vec<ClientPacket> {
+        let ids = BUILTIN.iter().map(|m| m.id);
+        let received = self.policy.receive(channel, data, ids);
+        if let Some(error) = &received.error {
+            log::warn!("ignoring {} message: {error}", control::CHANNEL);
+        }
+        if received.changed {
+            log::info!("server mod rules changed");
+            self.sync();
+        }
+        received
+            .replies
+            .into_iter()
+            .map(|reply| {
+                ClientPacket::PluginMessage(PluginMessage {
+                    channel: reply.channel.to_string(),
+                    data: reply.data,
+                })
+            })
+            .collect()
+    }
+}
+
+impl Potions {
+    pub fn clear(&mut self) {
+        self.timers.clear();
+        self.lines.clear();
+    }
+
+    pub fn applied(&mut self, id: u8, amplifier: i8, ticks: i32, now: Instant) {
+        let line = PotionLine {
+            id,
+            amplifier,
+            ticks,
+        };
+        match self.timers.iter_mut().find(|t| t.line.id == id) {
+            Some(timer) => *timer = Timer { line, since: now },
+            None => self.timers.push(Timer { line, since: now }),
+        }
+    }
+
+    pub fn update(&mut self, effects: &Effects, now: Instant) -> &[PotionLine] {
+        self.timers.retain(|t| effects.get(t.line.id).is_some());
+        self.lines.clear();
+        for id in POTION_IDS {
+            let Some(effect) = effects.get(id) else {
+                continue;
+            };
+            let line = match self.timers.iter().find(|t| t.line.id == id) {
+                Some(timer) if timer.line.ticks >= 32767 => timer.line,
+                Some(timer) => {
+                    let elapsed = now.saturating_duration_since(timer.since).as_secs_f64() * 20.0;
+                    PotionLine {
+                        ticks: (f64::from(timer.line.ticks) - elapsed).max(0.0) as i32,
+                        ..timer.line
+                    }
+                }
+                None => PotionLine {
+                    id,
+                    amplifier: effect.amplifier,
+                    ticks: 0,
+                },
+            };
+            self.lines.push(line);
+        }
+        &self.lines
+    }
+
+    pub fn lines(&self) -> &[PotionLine] {
+        &self.lines
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn player_files_are_safe_names() {
+        assert_eq!(
+            player_file(Some("069A79F4-44E9-4726-A5BE-FCA90E38AAF5"), "Notch"),
+            "069a79f444e94726a5befca90e38aaf5.json"
+        );
+        assert_eq!(player_file(None, "MakoDev"), "offline-MakoDev.json");
+        assert_eq!(
+            player_file(Some("short"), "../../evil"),
+            "offline-evil.json"
+        );
+        assert_eq!(player_file(None, "..."), "offline-player.json");
+        assert_eq!(
+            player_file(None, &"a".repeat(40)),
+            format!("offline-{}.json", "a".repeat(16))
+        );
+    }
+
+    #[test]
+    fn server_rules_lock_mods_and_end_freelook() {
+        let mut mods = Mods::new(ModConfig::default(), None);
+        mods.toggle(mako_mods::FREELOOK);
+        mods.toggle(mako_mods::TOGGLE_SPRINT);
+        assert!(mods.active(mako_mods::FREELOOK));
+        assert!(mods.sprint.is_enabled());
+        mods.freelook.begin(0.0, 0.0);
+        mods.sprint.press();
+        let replies = mods.receive(
+            control::CHANNEL,
+            br#"{"v":1,"type":"disable","mods":[{"id":"freelook","reason":"No freelook."},"toggle_sprint"]}"#,
+        );
+        assert_eq!(replies.len(), 2);
+        assert!(!mods.active(mako_mods::FREELOOK));
+        assert!(!mods.freelook.is_active());
+        assert!(!mods.sprint.is_enabled() && !mods.sprint.is_latched());
+        assert!(mods.config.enabled(mako_mods::FREELOOK));
+        assert!(!mods.toggle(mako_mods::FREELOOK));
+        assert_eq!(mods.reason(mako_mods::FREELOOK), Some("No freelook."));
+        mods.leave_server();
+        assert!(mods.active(mako_mods::FREELOOK));
+        assert!(mods.sprint.is_enabled());
+    }
+
+    #[test]
+    fn vanilla_servers_get_no_extra_packets() {
+        let mut mods = Mods::new(ModConfig::default(), None);
+        assert!(mods.receive("MC|Brand", b"\x06Spigot").is_empty());
+        assert!(mods.receive("REGISTER", b"BungeeCord").is_empty());
+        assert!(mods.receive("BungeeCord", b"").is_empty());
+    }
+
+    #[test]
+    fn potion_timers_count_down_and_follow_the_effects() {
+        let mut potions = Potions::default();
+        let mut effects = Effects::default();
+        let start = Instant::now();
+        effects.apply(mako_world::Effect {
+            id: 1,
+            amplifier: 1,
+            duration: 200,
+        });
+        potions.applied(1, 1, 200, start);
+        let later = start + std::time::Duration::from_secs(2);
+        let lines = potions.update(&effects, later).to_vec();
+        assert_eq!(lines.len(), 1);
+        assert!((158..=160).contains(&lines[0].ticks), "{}", lines[0].ticks);
+        effects.remove(1);
+        assert!(potions.update(&effects, later).is_empty());
+    }
+}

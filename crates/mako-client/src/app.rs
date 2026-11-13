@@ -7,20 +7,24 @@ use anyhow::{Context, Result, bail};
 use glam::Vec3;
 use mako_assets::{BlockAtlas, MinecraftDir};
 use mako_audio::{MusicContext, Volumes};
-use mako_inventory::Key;
+use mako_inventory::{Key, items::armor_points};
 use mako_physics::{
     Aabb, ClickAction, ClickEnv, ClickInput, Clicker, Pick, Target as AttackTarget, entity_box,
     eye_medium, outline_box, pick,
 };
+use mako_render::crack::Crack;
+use mako_render::first_person::HandUse;
+use mako_render::player_model::display_matrix;
 use mako_render::sections_affected_by;
 use mako_render::{
-    Boxes, Camera, Cape, CapeSwing, EntityMesh, Frustum, INVENTORY_MODEL_SCALE, MeshQueue,
-    PlayerInstance, PlayerPose, Renderer, backend_candidates, checker_atlas, mesh_sections,
-    name_tag_anchor, rgba,
+    Boxes, Camera, Cape, CapeSwing, DayClock, Dimension, EntityMesh, Frustum, HandArm,
+    INVENTORY_MODEL_SCALE, MeshQueue, PlayerInstance, PlayerPose, Renderer, SkyState,
+    backend_candidates, checker_atlas, mesh_sections, name_tag_anchor, rgba,
 };
+use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START};
 use mako_world::{
-    Entities, Entity, EntityKind, Medium, SKIN_PART_CAPE, SKIN_PARTS_ALL, SectionPos, World,
-    mob_size,
+    EQUIPMENT_SLOTS, Entities, Entity, EntityKind, Medium, SKIN_PART_CAPE, SKIN_PARTS_ALL,
+    SLOT_HELD, SectionPos, World, Worn, item_data::ITEM_BOW, mob_size,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -37,28 +41,39 @@ use crate::containers::{ContainerUi, PlayerPreview};
 use crate::demo::{SPAWN, demo_world, section_positions};
 use crate::font::BitmapFont;
 use crate::game_options::GameOptions;
+use crate::gear;
+use crate::hand::{self, Carried, HandState};
 use crate::heads;
 use crate::hud::{Hud, HudInfo, MenuAction, Screen, scale_for};
+use crate::hud_mods::{self, HudFrame, SprintState};
 use crate::input::Input;
 use crate::items::ItemIcons;
 use crate::keybinds::{Action, Bind};
 use crate::limiter::FrameLimiter;
 use crate::links;
 use crate::menu::{Menu, MenuEvent, Page, config_dir};
+use crate::mod_menu::{ModMenu, Viewport};
+use crate::mods::{Mods, Potions, mods_path};
 use crate::net::{NetSession, PlayerUpdate, Target, parse_uuid};
 use crate::options_menu::OptionsMenu;
 use crate::screenshot;
 use crate::server_ui::{invisible_to_viewer, name_tag_visible};
 use crate::settings::Settings;
-use crate::sim::{Phase, Sim};
+use crate::sim::{Phase, Sim, camera_pitch, camera_yaw};
 use crate::skins::{Look, Skins, cache_dir};
 use crate::sound::Sounds;
 use crate::text::{colored_glyphs, spans_width};
 use crate::view::{Perspective, SelfModel, blocks_camera, render_camera};
+use crate::widgets::Rect;
 
 const TITLE: &str = "Mako Client";
 const SMOKE_FRAMES: u32 = 120;
 const MAX_HEALTH: f32 = 20.0;
+const MAX_AIR: i16 = 300;
+const EFFECT_REGENERATION: u8 = 10;
+const EFFECT_HUNGER: u8 = 17;
+const EFFECT_POISON: u8 = 19;
+const EFFECT_WITHER: u8 = 20;
 const FLY_SPEED: f32 = 8.0;
 const FAST_MULTIPLIER: f32 = 3.0;
 const ENTITY_SMOOTHING: f32 = 18.0;
@@ -123,6 +138,7 @@ pub struct App {
     input: Input,
     grabbed: bool,
     clicker: Clicker,
+    hand: HandState,
     clicks: u32,
     attack_held: bool,
     use_clicks: u32,
@@ -131,6 +147,7 @@ pub struct App {
     click_actions: Vec<ClickAction>,
     pick_boxes: Vec<Aabb>,
     outline_boxes: Vec<Aabb>,
+    cracks: Vec<Crack>,
     broken: Vec<SectionPos>,
     mesh_queue: MeshQueue,
     #[cfg(feature = "frame-log")]
@@ -150,6 +167,9 @@ pub struct App {
     skins_loaded: bool,
     skins: Skins,
     health: Option<f32>,
+    saturation: f32,
+    air: i16,
+    absorption: f32,
     score: i32,
     experience: Option<(f32, i32)>,
     gamemode: u8,
@@ -172,6 +192,28 @@ pub struct App {
     limiter: FrameLimiter,
     difficulty: Option<u8>,
     music_context: Option<MusicContext>,
+    day: DayClock,
+    dimension: Dimension,
+    mods: Mods,
+    mod_menu: ModMenu,
+    potions: Potions,
+    hud_layout: Vec<(&'static str, Rect, f32)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LookTrigger {
+    Key(KeyCode),
+    Mouse(MouseButton),
+}
+
+fn freelook_trigger(choice: usize) -> LookTrigger {
+    match choice {
+        0 => LookTrigger::Key(KeyCode::AltLeft),
+        1 => LookTrigger::Key(KeyCode::KeyC),
+        2 => LookTrigger::Key(KeyCode::KeyV),
+        3 => LookTrigger::Mouse(MouseButton::Back),
+        _ => LookTrigger::Mouse(MouseButton::Forward),
+    }
 }
 
 fn settings_path() -> Option<std::path::PathBuf> {
@@ -215,11 +257,22 @@ pub fn load_translations() -> Translations {
     }
 }
 
+pub fn load_sky_textures(renderer: &mut Renderer) -> bool {
+    let load = || -> Result<_> { Ok(MinecraftDir::locate()?.version("1.8.9")?.sky_textures()?) };
+    match load() {
+        Ok((sun, moon)) => renderer.set_sky_textures(&sun, &moon),
+        Err(error) => {
+            log::warn!("cannot load 1.8.9 sun and moon textures, they are not drawn: {error}");
+            false
+        }
+    }
+}
+
 pub fn load_gui_atlas() -> Option<(Vec<u8>, ItemIcons)> {
     let load = || -> Result<(Vec<u8>, ItemIcons)> {
         let mut jar = MinecraftDir::locate()?.version("1.8.9")?;
         let atlas = jar.gui_atlas()?;
-        let models = jar.item_models(&atlas.icons);
+        let models = jar.item_models(&atlas.icons, &atlas.image.rgba, atlas.image.width);
         log::info!(
             "loaded {} item icons and {} item models",
             atlas.icons.len(),
@@ -264,6 +317,14 @@ pub fn load_skins(renderer: &Renderer) -> bool {
     }
 }
 
+pub fn load_armour(renderer: &Renderer) {
+    let load = || -> Result<_> { Ok(MinecraftDir::locate()?.version("1.8.9")?.armour_textures()) };
+    match load() {
+        Ok(textures) => renderer.set_armour_textures(&textures),
+        Err(error) => log::warn!("cannot load 1.8.9 armour textures, armour is hidden: {error}"),
+    }
+}
+
 pub fn load_atlas(checker: bool) -> BlockAtlas {
     if checker {
         return checker_atlas();
@@ -291,6 +352,8 @@ impl App {
             -0.25,
         );
         camera.fov_y = game_options.fov_radians();
+        let uuid = options.session.as_ref().map(|s| s.uuid.as_str());
+        let mods = Mods::load(mods_path(uuid, &options.name));
         Self {
             options: options.clone(),
             gfx: None,
@@ -302,6 +365,7 @@ impl App {
             input: Input::default(),
             grabbed: false,
             clicker: Clicker::default(),
+            hand: HandState::default(),
             clicks: 0,
             attack_held: false,
             use_clicks: 0,
@@ -310,6 +374,7 @@ impl App {
             click_actions: Vec::new(),
             pick_boxes: Vec::new(),
             outline_boxes: Vec::new(),
+            cracks: Vec::new(),
             broken: Vec::new(),
             mesh_queue: MeshQueue::default(),
             #[cfg(feature = "frame-log")]
@@ -329,6 +394,9 @@ impl App {
             skins_loaded: false,
             skins: Skins::new(cache_dir()),
             health: None,
+            saturation: 5.0,
+            air: MAX_AIR,
+            absorption: 0.0,
             score: 0,
             experience: None,
             gamemode: 0,
@@ -351,6 +419,12 @@ impl App {
             limiter: FrameLimiter::default(),
             difficulty: None,
             music_context: None,
+            day: DayClock::default(),
+            dimension: Dimension::default(),
+            mods,
+            mod_menu: ModMenu::new(),
+            potions: Potions::default(),
+            hud_layout: Vec::new(),
         }
     }
 
@@ -414,7 +488,7 @@ impl App {
                 }
             }
         }
-        let renderer = match (opened, failure) {
+        let mut renderer = match (opened, failure) {
             (Some(renderer), _) => renderer,
             (None, Some(error)) => return Err(error),
             (None, None) => bail!("no graphics backend is available"),
@@ -436,6 +510,8 @@ impl App {
             self.hud = self.new_hud();
         }
         self.skins_loaded = load_skins(&renderer);
+        load_sky_textures(&mut renderer);
+        load_armour(&renderer);
         if let Some(target) = self.options.connect.clone() {
             self.menu.page = Page::Connecting {
                 target: format!("{}:{}", target.host, target.port),
@@ -539,6 +615,9 @@ impl App {
             self.perspective = capture.perspective;
         }
         self.health = None;
+        self.saturation = 5.0;
+        self.air = MAX_AIR;
+        self.absorption = 0.0;
         self.score = 0;
         self.experience = None;
         self.gamemode = 0;
@@ -576,6 +655,10 @@ impl App {
         self.animator.clear();
         self.sounds.reset();
         self.self_model.clear();
+        self.day = DayClock::default();
+        self.dimension = Dimension::default();
+        self.mods.leave_server();
+        self.potions.clear();
         if let Some(gfx) = &mut self.gfx {
             gfx.renderer.world_mut().clear();
             gfx.renderer.boxes_mut().clear();
@@ -587,6 +670,7 @@ impl App {
         let was_online = self.net.is_some();
         self.reset_world();
         self.in_game = false;
+        self.mod_menu.close();
         self.hud.screen = Screen::Playing;
         self.set_grab(false);
         match page {
@@ -619,6 +703,14 @@ impl App {
         if let Err(error) = net.send_packets(replies) {
             log::warn!("{error:#}");
         }
+        for (channel, data) in std::mem::take(&mut changes.plugin) {
+            let replies = self.mods.receive(&channel, &data);
+            if !replies.is_empty()
+                && let Err(error) = net.send_packets(replies)
+            {
+                log::warn!("{error:#}");
+            }
+        }
         self.animator.track(&self.world.entities);
         for &(id, event) in &changes.entity_events {
             self.animator.event(id, event);
@@ -632,10 +724,18 @@ impl App {
         if changes.respawned {
             self.sim.deactivate();
             self.health = Some(MAX_HEALTH);
+            self.air = MAX_AIR;
+            self.absorption = 0.0;
             self.score = 0;
             if matches!(self.hud.screen, Screen::Dead { .. }) {
                 self.open_screen(Screen::Playing);
             }
+        }
+        if let Some(time_of_day) = changes.time_of_day {
+            self.day.set(time_of_day);
+        }
+        if let Some(dimension) = changes.dimension {
+            self.dimension = Dimension::from_id(dimension);
         }
         if let Some(hardcore) = changes.hardcore {
             self.hud.hardcore = hardcore;
@@ -663,7 +763,19 @@ impl App {
         if let Some(health) = changes.health {
             self.health = Some(health);
         }
+        if let Some(saturation) = changes.saturation {
+            self.saturation = saturation;
+        }
+        if let Some(air) = changes.air {
+            self.air = air;
+        }
+        if let Some(absorption) = changes.absorption {
+            self.absorption = absorption;
+        }
         let now = Instant::now();
+        for &(id, amplifier, ticks) in &changes.effects {
+            self.potions.applied(id, amplifier, ticks, now);
+        }
         let own = self.own_position();
         for sound in &changes.sounds {
             self.sounds.net(sound, own);
@@ -800,8 +912,16 @@ impl App {
         }
     }
 
+    fn game_focused(&self) -> bool {
+        self.hud.screen == Screen::Playing
+            && !self.mod_menu.is_open()
+            && !self.options_menu.is_open()
+            && !self.containers.is_open()
+    }
+
     fn run_physics(&mut self, dt: f32) -> Result<()> {
-        let input = self.input.physics();
+        let mut input = self.input.physics();
+        input.sprint = self.game_focused() && self.mods.sprint.key_down(input.sprint);
         let net = &mut self.net;
         let clicker = &mut self.clicker;
         let clicks = &mut self.clicks;
@@ -820,6 +940,8 @@ impl App {
         self.sim
             .advance(&mut self.world, dt, &input, |phase| match phase {
                 Phase::Before(player, world, tick_input) => {
+                    world.effects.tick();
+                    world.breaks.tick();
                     sounds.begin_tick(player);
                     let pending = std::mem::take(clicks);
                     let pending_use = std::mem::take(use_clicks);
@@ -1085,14 +1207,22 @@ impl App {
             Action::Attack => {
                 if first {
                     self.clicks += 1;
+                    self.mods.left_clicks.click(Instant::now());
                 }
                 self.attack_held = pressed;
             }
             Action::Use => {
                 if first {
                     self.use_clicks += 1;
+                    self.mods.right_clicks.click(Instant::now());
                 }
                 self.use_held = pressed;
+            }
+            Action::Sprint if self.mods.sprint.is_enabled() => {
+                if first {
+                    self.mods.sprint.press();
+                }
+                self.input.set(Action::Sprint, pressed);
             }
             Action::PlayerList => self.hud.server_ui.set_tab_down(pressed),
             Action::Chat if first && self.net.is_some() => {
@@ -1171,10 +1301,138 @@ impl App {
         }
     }
 
+    fn view_perspective(&self) -> Perspective {
+        let third = self.mods.config.flag(mako_mods::FREELOOK, "third_person");
+        if self.perspective == Perspective::First && third && self.mods.freelook.is_active() {
+            Perspective::Back
+        } else {
+            self.perspective
+        }
+    }
+
     fn render_camera(&self) -> Camera {
-        render_camera(&self.camera, self.perspective, |x, y, z| {
+        let mut first = self.camera;
+        if let Some((yaw, pitch)) = self.mods.freelook.angles() {
+            first.yaw = camera_yaw(yaw);
+            first.pitch = camera_pitch(pitch);
+        }
+        render_camera(&first, self.view_perspective(), |x, y, z| {
             blocks_camera(self.world.block(x, y, z).id())
         })
+    }
+
+    fn open_mod_menu(&mut self) {
+        self.mod_menu.open();
+        self.hud.server_ui.set_tab_down(false);
+        self.set_grab(false);
+    }
+
+    fn freelook_key(&mut self, trigger: LookTrigger, pressed: bool, repeat: bool) -> bool {
+        if !self.mods.active(mako_mods::FREELOOK)
+            || trigger != freelook_trigger(self.mods.config.choice(mako_mods::FREELOOK, "key"))
+        {
+            return false;
+        }
+        if repeat {
+            return true;
+        }
+        let toggle = self.mods.config.choice(mako_mods::FREELOOK, "mode") == 1;
+        if pressed {
+            if toggle && self.mods.freelook.is_active() {
+                self.mods.freelook.end();
+            } else if self.physics_active() && self.grabbed {
+                let player = &self.sim.player;
+                self.mods.freelook.begin(player.yaw, player.pitch);
+            }
+        } else if !toggle {
+            self.mods.freelook.end();
+        }
+        true
+    }
+
+    fn sprint_state(&self) -> SprintState {
+        let player = &self.sim.player;
+        if self.mods.sprint.is_latched() {
+            SprintState::Toggled
+        } else if player.sprinting {
+            SprintState::Sprinting
+        } else if player.sneaking {
+            SprintState::Sneaking
+        } else {
+            SprintState::Idle
+        }
+    }
+
+    fn mod_menu_event(&mut self, event: &WindowEvent) -> bool {
+        let Some(gfx) = &self.gfx else {
+            return false;
+        };
+        let (width, height) = gfx.renderer.size();
+        let view = Viewport::new(width, height, self.gui_scale(width, height));
+        let info = self.hud_info();
+        let keys = self.input.hud_keys(self.attack_held, self.use_held);
+        let sprint = self.sprint_state();
+        let frame = HudFrame {
+            font: &self.font,
+            items: &self.item_icons,
+            inventory: &self.world.inventory,
+            lang: &self.lang,
+            fps: info.fps,
+            cps: (0, 0),
+            keys,
+            position: info.position,
+            yaw: info.yaw,
+            sprint,
+            potions: self.potions.lines(),
+            sample: false,
+        };
+        let outcome = match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                let (x, y) = (position.x as f32, position.y as f32);
+                self.mod_menu.cursor(x, y, view, &mut self.mods, &frame);
+                return true;
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button,
+                ..
+            } => self.mod_menu.press(*button, view, &mut self.mods, &frame),
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button,
+                ..
+            } => {
+                self.mod_menu.release(*button, &mut self.mods);
+                return true;
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                self.mod_menu
+                    .wheel(wheel_notches(*delta), view, &mut self.mods, &frame);
+                return true;
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                let PhysicalKey::Code(code) = event.physical_key else {
+                    return true;
+                };
+                if event.state != ElementState::Pressed
+                    || (event.repeat && code == KeyCode::ShiftRight)
+                {
+                    return true;
+                }
+                self.mod_menu
+                    .key(code, event.text.as_deref(), self.shift, &mut self.mods)
+            }
+            _ => return false,
+        };
+        if outcome.click {
+            self.sounds.ui_click();
+        }
+        if outcome.options {
+            self.options_menu.open(true, self.difficulty);
+        } else if outcome.closed && self.in_game && self.game_focused() {
+            self.set_grab(true);
+        }
+        true
     }
 
     fn boss_in_view(&self, camera: &Camera) -> impl Fn(&Entity) -> bool + use<> {
@@ -1286,26 +1544,33 @@ impl App {
                             sneaking,
                         ),
                     });
-                mesh.player(&PlayerInstance {
-                    position: sample.position,
-                    body_yaw: sample.body_yaw,
-                    pose: PlayerPose {
-                        head_yaw: sample.head_yaw,
-                        head_pitch: sample.pitch,
-                        limb_swing: sample.limb_swing,
-                        limb_amount: sample.limb_amount,
-                        age: sample.age,
-                        swing: sample.swing,
-                        sneaking,
+                let held_item = entity.equipment[SLOT_HELD];
+                let held = held_item.and_then(|worn| self.item_icons.held(&worn));
+                mesh.player_held(
+                    &PlayerInstance {
+                        position: sample.position,
+                        body_yaw: sample.body_yaw,
+                        pose: PlayerPose {
+                            head_yaw: sample.head_yaw,
+                            head_pitch: sample.pitch,
+                            limb_swing: sample.limb_swing,
+                            limb_amount: sample.limb_amount,
+                            age: sample.age,
+                            swing: sample.swing,
+                            sneaking,
+                            arm: gear::arm_pose(held_item.as_ref(), entity.is_using_item()),
+                        },
+                        model: look.model,
+                        textured: self.skins_loaded,
+                        hurt: sample.hurt,
+                        skin: look.skin,
+                        cape,
+                        layers: entity.skin_parts,
+                        local: false,
+                        armour: gear::armour_from(&entity.equipment),
                     },
-                    model: look.model,
-                    textured: self.skins_loaded,
-                    hurt: sample.hurt,
-                    skin: look.skin,
-                    cape,
-                    layers: entity.skin_parts,
-                    local: false,
-                });
+                    held.as_ref(),
+                );
             }
             let Some(info) = info else {
                 continue;
@@ -1354,11 +1619,13 @@ impl App {
                 );
             }
         }
-        if self.perspective.is_third()
+        if self.view_perspective().is_third()
             && self.sim.is_active()
             && let Some(sample) = self.self_model.sample()
         {
-            mesh.player(&self.own_instance(&sample));
+            let equipment = gear::own_equipment(&self.world.inventory);
+            let held = equipment[SLOT_HELD].and_then(|worn| self.item_icons.held(&worn));
+            mesh.player_held(&self.own_instance(&sample, &equipment), held.as_ref());
         }
     }
 
@@ -1383,7 +1650,11 @@ impl App {
         self.skins.look(uuid, profile.as_ref())
     }
 
-    fn own_instance(&self, sample: &Sample) -> PlayerInstance {
+    fn own_instance(
+        &self,
+        sample: &Sample,
+        equipment: &[Option<Worn>; EQUIPMENT_SLOTS],
+    ) -> PlayerInstance {
         let player = &self.sim.player;
         let look = self.own_look();
         PlayerInstance {
@@ -1397,6 +1668,7 @@ impl App {
                 age: sample.age,
                 swing: sample.swing,
                 sneaking: player.sneaking,
+                arm: gear::arm_pose(equipment[SLOT_HELD].as_ref(), self.clicker.is_using()),
             },
             model: look.model,
             textured: self.skins_loaded,
@@ -1414,6 +1686,52 @@ impl App {
             }),
             layers: SKIN_PARTS_ALL,
             local: true,
+            armour: gear::armour_from(equipment),
+        }
+    }
+
+    fn push_hand(&mut self, mesh: &mut EntityMesh, dt: f32) {
+        mesh.clear();
+        if !self.in_game || !self.sim.is_active() {
+            self.hand.reset();
+            return;
+        }
+        let slot = self.world.inventory.selected();
+        let carried = self.world.inventory.held().map(|stack| Carried {
+            slot,
+            worn: Worn::from_stack(stack),
+        });
+        self.hand.advance(dt, carried);
+        if self.perspective.is_third() || self.hud.hidden || self.free_fly {
+            return;
+        }
+        let Some(sample) = self.self_model.sample() else {
+            return;
+        };
+        let ticks = self.clicker.use_ticks();
+        let pose = hand::pose(&self.hand, sample.swing, sample.walked, sample.bob, ticks);
+        let Some(worn) = self.hand.shown().copied() else {
+            let look = self.own_look();
+            mesh.hand_arm(
+                pose.arm(),
+                &HandArm {
+                    model: look.model,
+                    skin: look.skin,
+                    textured: self.skins_loaded,
+                    sleeve: true,
+                },
+            );
+            return;
+        };
+        let held = match pose.using {
+            HandUse::Bow { drawn } if worn.item == ITEM_BOW => {
+                self.item_icons.held_named(hand::bow_model(drawn), &worn)
+            }
+            _ => self.item_icons.held(&worn),
+        };
+        if let Some(held) = held {
+            let matrix = pose.item() * display_matrix(&held.model.first_person);
+            mesh.hand_item(matrix, &held);
         }
     }
 
@@ -1424,11 +1742,14 @@ impl App {
             return;
         }
         if let Some(sample) = self.self_model.sample_at(1.0) {
-            mesh.inventory_player(
-                &self.own_instance(&sample),
+            let equipment = gear::own_equipment(&self.world.inventory);
+            let held = equipment[SLOT_HELD].and_then(|worn| self.item_icons.held(&worn));
+            mesh.inventory_player_held(
+                &self.own_instance(&sample, &equipment),
                 preview.anchor,
                 preview.mouse,
                 INVENTORY_MODEL_SCALE,
+                held.as_ref(),
             );
         }
     }
@@ -1454,6 +1775,20 @@ impl App {
             server: self.net.as_ref().and(self.server.clone()),
             flying: player.abilities.flying,
             score: self.score,
+            saturation: self.saturation,
+            absorption: self.absorption,
+            armor: (ARMOR_START..ARMOR_START + ARMOR_SLOTS)
+                .filter_map(|slot| self.world.inventory.slot(slot))
+                .map(|stack| armor_points(stack.item))
+                .sum(),
+            air: (self.net.is_some()
+                && active
+                && eye_medium(&self.world, player.eye_position()) == Medium::Water)
+                .then_some(self.air),
+            poison: self.world.effects.get(EFFECT_POISON).is_some(),
+            wither: self.world.effects.get(EFFECT_WITHER).is_some(),
+            regeneration: self.world.effects.get(EFFECT_REGENERATION).is_some(),
+            hunger: self.world.effects.get(EFFECT_HUNGER).is_some(),
         }
     }
 
@@ -1477,6 +1812,7 @@ impl App {
             }
             gfx.window.set_cursor_visible(true);
             self.grabbed = false;
+            self.mods.freelook.end();
             self.clicks = 0;
             self.attack_held = false;
             self.use_clicks = 0;
@@ -1586,13 +1922,31 @@ impl App {
             self.camera.translate(self.input.movement(), dt, speed);
         }
 
+        if self.in_game {
+            self.day.advance(dt);
+        }
+        if let Some(gfx) = &mut self.gfx {
+            gfx.renderer.set_sky_state(SkyState {
+                time: self.day.time(),
+                dimension: self.dimension,
+            });
+        }
         self.update_audio();
         let info = self.hud_info();
+        self.hud.advance(dt, &info);
         let render_camera = self.render_camera();
-        let (mut boxes, mut figures) = match &mut self.gfx {
+        let cps = (
+            self.mods.left_clicks.rate(now),
+            self.mods.right_clicks.rate(now),
+        );
+        let keys = self.input.hud_keys(self.attack_held, self.use_held);
+        let sprint = self.sprint_state();
+        self.potions.update(&self.world.effects, now);
+        let (mut boxes, mut figures, mut hand) = match &mut self.gfx {
             Some(gfx) => (
                 std::mem::take(gfx.renderer.boxes_mut()),
                 std::mem::take(gfx.renderer.entities_mut()),
+                std::mem::take(gfx.renderer.hand_entities_mut()),
             ),
             None => return,
         };
@@ -1614,11 +1968,25 @@ impl App {
         }
         self.push_entities(&mut boxes, dt);
         self.push_players(&mut figures, &render_camera);
+        self.push_hand(&mut hand, dt);
         let outline = self.outline_target();
+        let own_crack = if self.in_game {
+            self.clicker.crack()
+        } else {
+            None
+        };
+        collect_cracks(
+            &self.world,
+            own_crack,
+            &mut self.cracks,
+            &mut self.outline_boxes,
+        );
         let Some(gfx) = &mut self.gfx else { return };
         gfx.renderer.set_outline(outline);
+        gfx.renderer.set_cracks(&self.cracks);
         *gfx.renderer.boxes_mut() = boxes;
         *gfx.renderer.entities_mut() = figures;
+        *gfx.renderer.hand_entities_mut() = hand;
         let (width, height) = gfx.renderer.size();
         let ui = gfx.renderer.ui_mut();
         ui.begin(
@@ -1631,16 +1999,40 @@ impl App {
         #[cfg(not(feature = "frame-log"))]
         let draw_hud = true;
         let mut preview = None;
+        let frame = HudFrame {
+            font: &self.font,
+            items: &self.item_icons,
+            inventory: &self.world.inventory,
+            lang: &self.lang,
+            fps: info.fps,
+            cps,
+            keys,
+            position: info.position,
+            yaw: info.yaw,
+            sprint,
+            potions: self.potions.lines(),
+            sample: false,
+        };
         if self.in_game {
             if draw_hud {
                 self.hud.covered = self.options_menu.is_open();
                 self.hud.draw(ui, &info, &self.world.inventory, now);
+                if !self.hud.hidden && !self.hud.debug && !self.mod_menu.editing_hud() {
+                    hud_mods::draw_all(
+                        ui,
+                        &self.mods.config,
+                        |id| self.mods.active(id),
+                        &frame,
+                        &mut self.hud_layout,
+                    );
+                }
                 preview = self.containers.draw(
                     ui,
                     &self.font,
                     &self.world.inventory,
                     &self.item_icons,
                     &self.lang,
+                    &self.world.effects,
                 );
             }
         } else {
@@ -1648,6 +2040,12 @@ impl App {
         }
         self.options_menu
             .draw(ui, &self.font, &self.game_options, self.sounds.volumes());
+        let view = Viewport::new(
+            width,
+            height,
+            scale_for(width, height, self.game_options.gui_scale),
+        );
+        self.mod_menu.draw(ui, view, &self.mods, &frame);
         let mut gui_models = std::mem::take(gfx.renderer.gui_entities_mut());
         self.push_inventory_player(&mut gui_models, preview);
         let Some(gfx) = &mut self.gfx else { return };
@@ -1709,6 +2107,9 @@ impl ApplicationHandler for App {
             return;
         }
         if self.options_menu.is_open() && self.options_event(&event) {
+            return;
+        }
+        if self.mod_menu.is_open() && self.mod_menu_event(&event) {
             return;
         }
         if self.in_game && self.containers.is_open() && self.container_event(&event) {
@@ -1792,6 +2193,9 @@ impl ApplicationHandler for App {
                 if pressed && (!self.grabbed || self.hud.screen != Screen::Playing) {
                     return;
                 }
+                if self.freelook_key(LookTrigger::Mouse(button), pressed, false) {
+                    return;
+                }
                 if let Some(bind) = Bind::mouse(button) {
                     self.bind_event(bind, pressed, false);
                 }
@@ -1853,7 +2257,14 @@ impl ApplicationHandler for App {
                                 self.hud.debug = !self.hud.debug;
                                 return;
                             }
+                            KeyCode::ShiftRight if first => {
+                                self.open_mod_menu();
+                                return;
+                            }
                             _ => {}
+                        }
+                        if self.freelook_key(LookTrigger::Key(code), pressed, event.repeat) {
+                            return;
                         }
                         let bound = Bind::key(code)
                             .is_some_and(|bind| self.bind_event(bind, pressed, event.repeat));
@@ -1913,8 +2324,14 @@ impl ApplicationHandler for App {
             if self.physics_active() {
                 let (dx, dy) = self.game_options.mouse_delta(delta);
                 self.sim.player.sensitivity = self.game_options.sensitivity;
-                self.sim.player.turn(dx, dy);
-                self.sim.sync_angles(&mut self.camera);
+                if !self
+                    .mods
+                    .freelook
+                    .turn(dx, dy, self.game_options.sensitivity)
+                {
+                    self.sim.player.turn(dx, dy);
+                    self.sim.sync_angles(&mut self.camera);
+                }
             } else {
                 self.camera.rotate(delta.0 as f32, delta.1 as f32);
             }
@@ -1956,6 +2373,25 @@ fn refresh_millihertz(window: &Window) -> Option<u32> {
         .current_monitor()
         .or_else(|| window.available_monitors().next())
         .and_then(|monitor| monitor.refresh_rate_millihertz())
+}
+
+pub fn collect_cracks(
+    world: &World,
+    own: Option<([i32; 3], u8)>,
+    out: &mut Vec<Crack>,
+    scratch: &mut Vec<Aabb>,
+) {
+    out.clear();
+    for (block, stage) in own.into_iter().chain(world.breaks.iter()) {
+        if let Some(b) = outline_box(world, block, scratch) {
+            out.push(Crack {
+                block,
+                min: Vec3::new(b.min_x as f32, b.min_y as f32, b.min_z as f32),
+                max: Vec3::new(b.max_x as f32, b.max_y as f32, b.max_z as f32),
+                stage,
+            });
+        }
+    }
 }
 
 pub fn block_outline(

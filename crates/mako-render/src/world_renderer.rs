@@ -8,6 +8,7 @@ use mako_world::blocks::{render_tables, tint};
 use wgpu::util::DeviceExt;
 
 use crate::arena::FreeList;
+use crate::daylight::FogUniform;
 use crate::frustum::Frustum;
 use crate::mesher::{FACE_SLOTS, SectionMesh};
 use crate::occlusion::Occlusion;
@@ -110,6 +111,7 @@ pub struct WorldRenderer {
     pipelines: [wgpu::RenderPipeline; 3],
     bind_group: wgpu::BindGroup,
     frame_buffer: wgpu::Buffer,
+    fog_buffer: wgpu::Buffer,
     origin_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
     pages: Vec<Page>,
@@ -258,6 +260,11 @@ impl WorldRenderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let fog_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("fog"),
+            contents: bytemuck::bytes_of(&FogUniform::disabled()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
         let statics = StaticsUniform {
             tints: tint_table(),
             tiles: tile_table(atlas),
@@ -320,6 +327,16 @@ impl WorldRenderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -345,6 +362,10 @@ impl WorldRenderer {
                 wgpu::BindGroupEntry {
                     binding: 4,
                     resource: origin_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: fog_buffer.as_entire_binding(),
                 },
             ],
         });
@@ -413,6 +434,7 @@ impl WorldRenderer {
             pipelines,
             bind_group,
             frame_buffer,
+            fog_buffer,
             origin_buffer,
             index_buffer,
             pages: Vec::new(),
@@ -502,6 +524,11 @@ impl WorldRenderer {
 
     pub fn set_occlusion_culling(&mut self, enabled: bool) {
         self.occlusion_enabled = enabled;
+    }
+
+    pub fn set_fog(&self, fog: &FogUniform) {
+        self.queue
+            .write_buffer(&self.fog_buffer, 0, bytemuck::bytes_of(fog));
     }
 
     pub fn set_render_distance(&mut self, chunks: Option<u32>) {

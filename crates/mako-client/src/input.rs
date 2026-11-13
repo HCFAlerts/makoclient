@@ -37,6 +37,18 @@ impl Input {
         self.fast
     }
 
+    pub fn hud_keys(&self, attack: bool, use_item: bool) -> crate::hud_mods::Keys {
+        crate::hud_mods::Keys {
+            forward: self.forward,
+            back: self.back,
+            left: self.left,
+            right: self.right,
+            jump: self.up,
+            attack,
+            use_item,
+        }
+    }
+
     pub fn physics(&self) -> mako_physics::Input {
         mako_physics::Input {
             forward: self.forward,

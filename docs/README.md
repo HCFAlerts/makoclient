@@ -21,6 +21,7 @@ Status: 2026-11-09. Planning. No game code yet.
 | [14-peakstone.md](14-peakstone.md) | Peakstone mod marketplace and the Mako ecosystem |
 | [peakstone-api.md](peakstone-api.md) | Contract v1 between Peakstone and the launcher: endpoints, snapshot, `.mpk` packages, permissions, signing |
 | [15-in-game-ui.md](15-in-game-ui.md) | In-game mod menu, HUD editor, profiles and themes |
+| [16-server-mod-control.md](16-server-mod-control.md) | `mako:control`: how servers turn Mako mods off |
 | [wishlist.md](wishlist.md) | What players ask for, with sources and priority |
 | [decisions.md](decisions.md) | Every decision, with date |
 | [risks-and-questions.md](risks-and-questions.md) | Risks and open questions |

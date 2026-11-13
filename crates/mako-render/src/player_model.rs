@@ -1,6 +1,7 @@
 use std::f32::consts::{PI, TAU};
 
 use glam::{Mat4, Vec3};
+use mako_assets::ItemDisplay;
 use mako_world::SkinModel;
 
 pub const PIXEL: f32 = 1.0 / 16.0;
@@ -42,6 +43,7 @@ pub struct SkinBox {
     pub size: Vec3,
     pub inflate: f32,
     pub outer: bool,
+    pub mirror: bool,
 }
 
 const fn skin_box(
@@ -58,6 +60,7 @@ const fn skin_box(
         size: Vec3::new(size[0], size[1], size[2]),
         inflate,
         outer: inflate > 0.0,
+        mirror: false,
     }
 }
 
@@ -144,6 +147,120 @@ pub fn skin_boxes(model: SkinModel) -> [SkinBox; 12] {
     ]
 }
 
+pub const ARMOUR_OUTER: f32 = 1.0;
+pub const ARMOUR_LEGGINGS: f32 = 0.5;
+pub const ARMOUR_OVERLAY_GROW: f32 = 0.01;
+pub const ARMOUR_SLOTS: usize = 4;
+
+const fn armour_box(
+    part: PartKind,
+    uv: [f32; 2],
+    origin: [f32; 3],
+    size: [f32; 3],
+    inflate: f32,
+    mirror: bool,
+) -> SkinBox {
+    let mut b = skin_box(part, uv, origin, size, inflate);
+    b.mirror = mirror;
+    b
+}
+
+const HELMET_BOXES: [SkinBox; 1] = [armour_box(
+    PartKind::Head,
+    [0.0, 0.0],
+    [-4.0, -8.0, -4.0],
+    [8.0, 8.0, 8.0],
+    ARMOUR_OUTER,
+    false,
+)];
+
+const CHESTPLATE_BOXES: [SkinBox; 3] = [
+    armour_box(
+        PartKind::Body,
+        [16.0, 16.0],
+        [-4.0, 0.0, -2.0],
+        [8.0, 12.0, 4.0],
+        ARMOUR_OUTER,
+        false,
+    ),
+    armour_box(
+        PartKind::RightArm,
+        [40.0, 16.0],
+        [-3.0, -2.0, -2.0],
+        [4.0, 12.0, 4.0],
+        ARMOUR_OUTER,
+        false,
+    ),
+    armour_box(
+        PartKind::LeftArm,
+        [40.0, 16.0],
+        [-1.0, -2.0, -2.0],
+        [4.0, 12.0, 4.0],
+        ARMOUR_OUTER,
+        true,
+    ),
+];
+
+const LEGGINGS_BOXES: [SkinBox; 3] = [
+    armour_box(
+        PartKind::Body,
+        [16.0, 16.0],
+        [-4.0, 0.0, -2.0],
+        [8.0, 12.0, 4.0],
+        ARMOUR_LEGGINGS,
+        false,
+    ),
+    armour_box(
+        PartKind::RightLeg,
+        [0.0, 16.0],
+        [-2.0, 0.0, -2.0],
+        [4.0, 12.0, 4.0],
+        ARMOUR_LEGGINGS,
+        false,
+    ),
+    armour_box(
+        PartKind::LeftLeg,
+        [0.0, 16.0],
+        [-2.0, 0.0, -2.0],
+        [4.0, 12.0, 4.0],
+        ARMOUR_LEGGINGS,
+        true,
+    ),
+];
+
+const BOOTS_BOXES: [SkinBox; 2] = [
+    armour_box(
+        PartKind::RightLeg,
+        [0.0, 16.0],
+        [-2.0, 0.0, -2.0],
+        [4.0, 12.0, 4.0],
+        ARMOUR_OUTER,
+        false,
+    ),
+    armour_box(
+        PartKind::LeftLeg,
+        [0.0, 16.0],
+        [-2.0, 0.0, -2.0],
+        [4.0, 12.0, 4.0],
+        ARMOUR_OUTER,
+        true,
+    ),
+];
+
+pub fn armour_boxes(slot: usize) -> &'static [SkinBox] {
+    match slot {
+        0 => &BOOTS_BOXES,
+        1 => &LEGGINGS_BOXES,
+        2 => &CHESTPLATE_BOXES,
+        3 => &HELMET_BOXES,
+        _ => &[],
+    }
+}
+
+pub fn armour_layer(slot: usize) -> u8 {
+    u8::from(slot == 1)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Face {
     pub corners: [Vec3; 4],
@@ -154,10 +271,23 @@ pub struct Face {
 pub fn box_faces(b: &SkinBox) -> [Face; 6] {
     let lo = b.origin - Vec3::splat(b.inflate);
     let hi = b.origin + b.size + Vec3::splat(b.inflate);
+    let mut faces = unmirrored_faces(lo, hi, b.uv, b.size);
+    if b.mirror {
+        for face in &mut faces {
+            face.uv.swap(0, 2);
+        }
+        let west = faces[2].uv;
+        faces[2].uv = faces[3].uv;
+        faces[3].uv = west;
+    }
+    faces
+}
+
+fn unmirrored_faces(lo: Vec3, hi: Vec3, uv: [f32; 2], size: Vec3) -> [Face; 6] {
     let (x0, y0, z0) = (lo.x, lo.y, lo.z);
     let (x1, y1, z1) = (hi.x, hi.y, hi.z);
-    let [u, v] = b.uv;
-    let (w, h, d) = (b.size.x, b.size.y, b.size.z);
+    let [u, v] = uv;
+    let (w, h, d) = (size.x, size.y, size.z);
     let p = Vec3::new;
     [
         Face {
@@ -215,6 +345,21 @@ impl Joint {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ArmPose {
+    #[default]
+    Empty,
+    Holding,
+    Blocking,
+    Bow,
+}
+
+const HOLD_LIFT: f32 = PI / 10.0;
+const BLOCK_TURN: f32 = -PI / 6.0;
+const BOW_YAW: f32 = 0.1;
+const BOW_OFFHAND_YAW: f32 = 0.4;
+const HAND_SHIFT: Vec3 = Vec3::new(-PIXEL, 7.0 * PIXEL, PIXEL);
+
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct PlayerPose {
     pub head_yaw: f32,
@@ -224,6 +369,7 @@ pub struct PlayerPose {
     pub age: f32,
     pub swing: f32,
     pub sneaking: bool,
+    pub arm: ArmPose,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -269,6 +415,19 @@ impl PlayerPose {
         s.joint_mut(PartKind::RightLeg).angles.x = stride.cos() * LEG_SWING * amount;
         s.joint_mut(PartKind::LeftLeg).angles.x = (stride + PI).cos() * LEG_SWING * amount;
 
+        match self.arm {
+            ArmPose::Empty => {}
+            ArmPose::Holding | ArmPose::Bow => {
+                let right = s.joint_mut(PartKind::RightArm);
+                right.angles.x = right.angles.x * 0.5 - HOLD_LIFT;
+            }
+            ArmPose::Blocking => {
+                let right = s.joint_mut(PartKind::RightArm);
+                right.angles.x = right.angles.x * 0.5 - HOLD_LIFT * 3.0;
+                right.angles.y = BLOCK_TURN;
+            }
+        }
+
         if self.swing > 0.0 {
             let progress = self.swing.min(1.0);
             let twist = (progress.sqrt() * TAU).sin() * 0.2;
@@ -306,6 +465,18 @@ impl PlayerPose {
             s.joint_mut(PartKind::Head).pivot.y = 1.0;
         }
 
+        if self.arm == ArmPose::Bow {
+            let yaw = s.joint(PartKind::Head).angles.y;
+            let right = s.joint_mut(PartKind::RightArm);
+            right.angles.z = 0.0;
+            right.angles.y = -BOW_YAW + yaw;
+            right.angles.x = -PI / 2.0 + head_pitch;
+            let left = s.joint_mut(PartKind::LeftArm);
+            left.angles.z = 0.0;
+            left.angles.y = BOW_YAW + yaw + BOW_OFFHAND_YAW;
+            left.angles.x = -PI / 2.0 + head_pitch;
+        }
+
         let sway = (self.age * 0.09).cos() * 0.05 + 0.05;
         let bob = (self.age * 0.067).sin() * 0.05;
         let right = s.joint_mut(PartKind::RightArm);
@@ -327,6 +498,20 @@ pub fn root_matrix(feet: Vec3, body_yaw: f32, sneaking: bool) -> Mat4 {
         m *= Mat4::from_translation(Vec3::new(0.0, SNEAK_MODEL_SHIFT, 0.0));
     }
     m
+}
+
+pub fn display_matrix(display: &ItemDisplay) -> Mat4 {
+    let [rx, ry, rz] = display.rotation;
+    Mat4::from_translation(Vec3::from(display.translation))
+        * Mat4::from_rotation_y(ry.to_radians())
+        * Mat4::from_rotation_x(rx.to_radians())
+        * Mat4::from_rotation_z(rz.to_radians())
+        * Mat4::from_scale(Vec3::from(display.scale))
+        * Mat4::from_translation(Vec3::splat(-0.5))
+}
+
+pub fn hand_matrix(root: Mat4, skeleton: &Skeleton) -> Mat4 {
+    root * skeleton.joint(PartKind::RightArm).matrix() * Mat4::from_translation(HAND_SHIFT)
 }
 
 pub fn render_feet(position: Vec3, sneaking: bool) -> Vec3 {
@@ -653,6 +838,95 @@ mod tests {
         let top = inventory_light() * Vec3::NEG_Y;
         assert!(close(top, Vec3::Y));
         assert_eq!(entity_shade(top), 1.0);
+    }
+
+    #[test]
+    fn a_held_sword_points_forward_from_the_right_hand() {
+        let pose = PlayerPose {
+            arm: ArmPose::Holding,
+            ..PlayerPose::default()
+        };
+        let skeleton = pose.skeleton(SkinModel::Classic);
+        let root = root_matrix(Vec3::ZERO, 180.0, false);
+        let display = ItemDisplay {
+            rotation: [0.0, 90.0, -35.0],
+            translation: [0.0, 1.25 / 16.0, -3.5 / 16.0],
+            scale: [0.85; 3],
+        };
+        let m = hand_matrix(root, &skeleton) * display_matrix(&display);
+        let hilt = m.transform_point3(Vec3::new(0.0, 0.0, 0.5));
+        let tip = m.transform_point3(Vec3::new(1.0, 1.0, 0.5));
+        assert!(tip.z < hilt.z - 0.8, "{hilt} {tip}");
+        assert!(tip.y > hilt.y, "{hilt} {tip}");
+        assert!(hilt.x > 0.3 && hilt.y > 0.6 && hilt.y < 1.2, "{hilt}");
+    }
+
+    #[test]
+    fn holding_lifts_the_right_arm_and_blocking_turns_it_in() {
+        let angles = |arm: ArmPose| {
+            PlayerPose {
+                arm,
+                ..PlayerPose::default()
+            }
+            .skeleton(SkinModel::Classic)
+            .joint(PartKind::RightArm)
+            .angles
+        };
+        assert!((angles(ArmPose::Holding).x + PI / 10.0).abs() < 1e-5);
+        let blocking = angles(ArmPose::Blocking);
+        assert!((blocking.x + 3.0 * PI / 10.0).abs() < 1e-5);
+        assert!((blocking.y + PI / 6.0).abs() < 1e-5);
+        assert_eq!(angles(ArmPose::Empty).x, 0.0);
+        let bow = PlayerPose {
+            arm: ArmPose::Bow,
+            head_pitch: 20.0,
+            ..PlayerPose::default()
+        }
+        .skeleton(SkinModel::Classic);
+        let right = bow.joint(PartKind::RightArm).angles;
+        let left = bow.joint(PartKind::LeftArm).angles;
+        assert!((right.x - (-PI / 2.0 + 20f32.to_radians())).abs() < 1e-5);
+        assert!((left.x - right.x).abs() < 0.2);
+        assert!(left.y > right.y);
+    }
+
+    #[test]
+    fn mirrored_armour_boxes_flip_the_texture_and_swap_the_sides() {
+        let right = armour_boxes(0)[0];
+        let left = armour_boxes(0)[1];
+        assert!(!right.mirror && left.mirror);
+        let r = box_faces(&right);
+        let l = box_faces(&left);
+        assert_eq!(l[0].uv, [r[0].uv[2], r[0].uv[1], r[0].uv[0], r[0].uv[3]]);
+        assert_eq!(l[2].uv, [r[3].uv[2], r[3].uv[1], r[3].uv[0], r[3].uv[3]]);
+        assert_eq!(l[3].uv, [r[2].uv[2], r[2].uv[1], r[2].uv[0], r[2].uv[3]]);
+        for face in l {
+            assert!(face.uv.iter().all(|c| (0.0..=64.0).contains(c)));
+        }
+    }
+
+    #[test]
+    fn armour_boxes_are_inflated_and_leggings_use_the_second_layer() {
+        for slot in 0..ARMOUR_SLOTS {
+            for b in armour_boxes(slot) {
+                let wanted = if slot == 1 {
+                    ARMOUR_LEGGINGS
+                } else {
+                    ARMOUR_OUTER
+                };
+                assert_eq!(b.inflate, wanted);
+                let faces = box_faces(b);
+                let (width, height) = (
+                    (faces[0].uv[2] - faces[0].uv[0]).abs(),
+                    faces[0].uv[3] - faces[0].uv[1],
+                );
+                assert_eq!((width, height), (b.size.x, b.size.y));
+            }
+            assert_eq!(armour_layer(slot), u8::from(slot == 1));
+        }
+        assert!(armour_boxes(4).is_empty());
+        assert_eq!(armour_boxes(3)[0].part, PartKind::Head);
+        assert_eq!(armour_boxes(2).len(), 3);
     }
 
     #[test]
