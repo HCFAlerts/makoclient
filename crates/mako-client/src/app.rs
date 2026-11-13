@@ -56,7 +56,6 @@ use crate::mod_menu::{ModMenu, Viewport};
 use crate::mods::{Mods, Potions, mods_path};
 use crate::net::{NetSession, PlayerUpdate, Target, parse_uuid};
 use crate::options_menu::OptionsMenu;
-use crate::quick_menu::{Action as QuickAction, QuickMenu};
 use crate::screenshot;
 use crate::server_ui::{invisible_to_viewer, name_tag_visible};
 use crate::settings::Settings;
@@ -189,7 +188,6 @@ pub struct App {
     settings: Settings,
     sounds: Sounds,
     options_menu: OptionsMenu,
-    quick_menu: QuickMenu,
     game_options: GameOptions,
     limiter: FrameLimiter,
     difficulty: Option<u8>,
@@ -417,7 +415,6 @@ impl App {
             settings,
             sounds,
             options_menu: OptionsMenu::new(),
-            quick_menu: QuickMenu::default(),
             game_options,
             limiter: FrameLimiter::default(),
             difficulty: None,
@@ -670,7 +667,6 @@ impl App {
 
     fn leave_game(&mut self, page: Page) {
         let was_online = self.net.is_some();
-        self.close_quick_menu_options();
         self.reset_world();
         self.in_game = false;
         self.mod_menu.close();
@@ -795,14 +791,6 @@ impl App {
             self.sim.sync_camera(&mut self.camera);
         }
         self.mesh_queue.push(&changes.dirty);
-        if self.hud.screen == Screen::QuickMenu && (self.containers.is_open() || self.is_dead()) {
-            self.close_quick_menu_options();
-            if self.containers.is_open() {
-                self.hud.screen = Screen::Playing;
-            } else {
-                self.open_screen(Screen::dead(now));
-            }
-        }
         self.sync_container_grab();
         if self.hud.screen == Screen::Playing && !self.containers.is_open() && self.is_dead() {
             self.open_screen(Screen::dead(now));
@@ -1175,8 +1163,7 @@ impl App {
         if outcome.save {
             self.save_options();
         }
-        if outcome.closed && outcome.resume && self.in_game && self.hud.screen != Screen::QuickMenu
-        {
+        if outcome.closed && outcome.resume && self.in_game {
             self.open_screen(Screen::Playing);
         }
         true
@@ -1262,26 +1249,6 @@ impl App {
         }
         self.hud.screen = screen;
         self.set_grab(playing);
-    }
-
-    fn quick_menu_action(&mut self, action: QuickAction) {
-        self.sounds.ui_click();
-        match action {
-            QuickAction::Resume => self.open_screen(Screen::Playing),
-            QuickAction::Options => self.options_menu.open(true, self.difficulty),
-            QuickAction::Screenshot => {
-                self.open_screen(Screen::Playing);
-                self.request_screenshot();
-            }
-            QuickAction::ToggleHud => self.hud.hidden = !self.hud.hidden,
-        }
-    }
-
-    fn close_quick_menu_options(&mut self) {
-        if self.hud.screen == Screen::QuickMenu && self.options_menu.is_open() {
-            self.save_options();
-            self.options_menu = OptionsMenu::new();
-        }
     }
 
     fn menu_action(&mut self, action: MenuAction, event_loop: &ActiveEventLoop) {
@@ -2064,9 +2031,6 @@ impl App {
         } else {
             self.menu.draw(ui, &self.font, now);
         }
-        if self.in_game && self.hud.screen == Screen::QuickMenu && !self.options_menu.is_open() {
-            self.quick_menu.draw(ui, self.hud.cursor(), self.hud.hidden);
-        }
         self.options_menu
             .draw(ui, &self.font, &self.game_options, self.sounds.volumes());
         let view = Viewport::new(
@@ -2113,24 +2077,6 @@ impl App {
     }
 }
 
-fn quick_menu_hotkey(
-    in_game: bool,
-    screen: &Screen,
-    container_open: bool,
-    options_open: bool,
-    code: KeyCode,
-    pressed: bool,
-    repeat: bool,
-) -> bool {
-    in_game
-        && *screen == Screen::Playing
-        && !container_open
-        && !options_open
-        && code == KeyCode::ShiftRight
-        && pressed
-        && !repeat
-}
-
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.gfx.is_some() {
@@ -2150,26 +2096,7 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        if let WindowEvent::KeyboardInput { event: key, .. } = &event
-            && let PhysicalKey::Code(code) = key.physical_key
-            && !self.is_dead()
-            && quick_menu_hotkey(
-                self.in_game,
-                &self.hud.screen,
-                self.containers.is_open(),
-                self.options_menu.is_open(),
-                code,
-                key.state == ElementState::Pressed,
-                key.repeat,
-            )
-        {
-            self.quick_menu = QuickMenu::default();
-            self.open_screen(Screen::QuickMenu);
-            return;
-        }
-        if (self.hud.screen != Screen::QuickMenu || self.options_menu.is_open())
-            && self.global_key(&event)
-        {
+        if self.global_key(&event) {
             return;
         }
         if self.options_menu.is_open() && self.options_event(&event) {
@@ -2225,14 +2152,6 @@ impl ApplicationHandler for App {
                 button: MouseButton::Left,
                 ..
             } => match &self.hud.screen {
-                Screen::QuickMenu => {
-                    if let Some(gfx) = &mut self.gfx {
-                        let size = gfx.renderer.ui_mut().size();
-                        if let Some(action) = self.quick_menu.click(size, self.hud.cursor()) {
-                            self.quick_menu_action(action);
-                        }
-                    }
-                }
                 Screen::Paused
                 | Screen::ConfirmLink(_)
                 | Screen::Dead { .. }
@@ -2264,9 +2183,6 @@ impl ApplicationHandler for App {
             },
             WindowEvent::MouseInput { state, button, .. } if self.in_game => {
                 let pressed = state == ElementState::Pressed;
-                if self.hud.screen == Screen::QuickMenu {
-                    return;
-                }
                 if pressed && (!self.grabbed || self.hud.screen != Screen::Playing) {
                     return;
                 }
@@ -2293,20 +2209,6 @@ impl ApplicationHandler for App {
                 };
                 let pressed = event.state == ElementState::Pressed;
                 match self.hud.screen.clone() {
-                    Screen::QuickMenu => {
-                        if pressed && !event.repeat {
-                            if matches!(code, KeyCode::Escape | KeyCode::ShiftRight) {
-                                self.open_screen(Screen::Playing);
-                            } else if let Some(action) = self.quick_menu.key(code, self.shift) {
-                                self.quick_menu_action(action);
-                            } else if matches!(
-                                code,
-                                KeyCode::Tab | KeyCode::ArrowUp | KeyCode::ArrowDown
-                            ) {
-                                self.sounds.ui_click();
-                            }
-                        }
-                    }
                     Screen::Chat(text) => {
                         if !pressed {
                             return;
@@ -2532,63 +2434,4 @@ fn attack_targets(entities: &Entities) -> impl Iterator<Item = AttackTarget> + '
             player,
         })
     })
-}
-
-#[cfg(test)]
-mod quick_menu_tests {
-    use super::*;
-
-    #[test]
-    fn right_shift_opens_only_on_initial_press_during_uncovered_play() {
-        let cases = [
-            (Screen::Playing, false, false, true),
-            (Screen::Paused, false, false, false),
-            (Screen::Chat(String::new()), false, false, false),
-            (Screen::Playing, true, false, false),
-            (Screen::Playing, false, true, false),
-        ];
-        for (screen, container, options, expected) in cases {
-            assert_eq!(
-                quick_menu_hotkey(
-                    true,
-                    &screen,
-                    container,
-                    options,
-                    KeyCode::ShiftRight,
-                    true,
-                    false
-                ),
-                expected
-            );
-        }
-        assert!(!quick_menu_hotkey(
-            false,
-            &Screen::Playing,
-            false,
-            false,
-            KeyCode::ShiftRight,
-            true,
-            false
-        ));
-        assert!(!quick_menu_hotkey(
-            true,
-            &Screen::Playing,
-            false,
-            false,
-            KeyCode::ShiftLeft,
-            true,
-            false
-        ));
-        for (pressed, repeat) in [(false, false), (true, true)] {
-            assert!(!quick_menu_hotkey(
-                true,
-                &Screen::Playing,
-                false,
-                false,
-                KeyCode::ShiftRight,
-                pressed,
-                repeat
-            ));
-        }
-    }
 }

@@ -25,7 +25,6 @@ const LINK_BUTTON_W: f32 = 98.0;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Screen {
     Playing,
-    QuickMenu,
     Paused,
     Chat(String),
     ConfirmLink(String),
@@ -256,10 +255,6 @@ impl Hud {
         self.chat.click_at(&self.font, self.cursor, height)
     }
 
-    pub fn cursor(&self) -> (f32, f32) {
-        self.cursor
-    }
-
     pub fn set_cursor(&mut self, x: f32, y: f32) {
         self.cursor = (x, y);
     }
@@ -420,7 +415,7 @@ impl Hud {
 
     pub fn draw(&self, ui: &mut Ui, info: &HudInfo, inventory: &Inventory, now: Instant) {
         let size = ui.size();
-        if self.hidden && matches!(self.screen, Screen::Playing | Screen::QuickMenu) {
+        if self.hidden && self.screen == Screen::Playing {
             return;
         }
         if self.screen != Screen::Paused && !self.debug {
