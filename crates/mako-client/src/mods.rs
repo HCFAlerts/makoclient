@@ -270,6 +270,7 @@ mod tests {
         effects.apply(mako_world::Effect {
             id: 1,
             amplifier: 1,
+            duration: 200,
         });
         potions.applied(1, 1, 200, start);
         let later = start + std::time::Duration::from_secs(2);
