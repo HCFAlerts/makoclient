@@ -1,4 +1,4 @@
-use crate::{ColumnPos, World};
+use crate::{ColumnPos, SECTION_SIZE, World};
 
 pub const PLAINS: u8 = 1;
 pub const SNOW_TEMPERATURE: f32 = 0.15;
@@ -70,6 +70,30 @@ fn adjusted_temperature(temperature: f32, y: i32) -> f32 {
 }
 
 impl World {
+    pub fn precipitation_height(
+        &self,
+        x: i32,
+        z: i32,
+        blocks: impl Fn(u16) -> bool,
+    ) -> Option<i32> {
+        let column = self.column(ColumnPos {
+            x: x >> 4,
+            z: z >> 4,
+        })?;
+        let (lx, lz) = ((x & 15) as usize, (z & 15) as usize);
+        for (index, section) in column.sections.iter().enumerate().rev() {
+            let Some(section) = section else {
+                continue;
+            };
+            for ly in (0..SECTION_SIZE).rev() {
+                if blocks(section.get(lx, ly, lz).id()) {
+                    return Some((index * SECTION_SIZE + ly) as i32 + 1);
+                }
+            }
+        }
+        Some(0)
+    }
+
     pub fn biome_at(&self, x: i32, z: i32) -> u8 {
         self.column(ColumnPos {
             x: x >> 4,
@@ -136,5 +160,20 @@ mod tests {
         assert_eq!(world.biome_at(-14, 5), 12);
         assert_eq!(world.biome_at(-14, 4), PLAINS);
         assert_eq!(world.biome_at(2, 5), PLAINS);
+    }
+
+    #[test]
+    fn precipitation_stops_at_the_highest_blocking_block() {
+        let mut world = World::new();
+        assert_eq!(world.precipitation_height(0, 0, |id| id != 0), None);
+        world.insert_column(ColumnPos { x: 0, z: 0 }, Column::empty());
+        assert_eq!(world.precipitation_height(3, 3, |id| id != 0), Some(0));
+        world.set_block(3, 20, 3, crate::BlockState::new(1, 0));
+        world.set_block(3, 70, 3, crate::BlockState::new(18, 0));
+        world.set_block(3, 90, 3, crate::BlockState::new(31, 1));
+        let solid = |id: u16| id == 1 || id == 18;
+        assert_eq!(world.precipitation_height(3, 3, solid), Some(71));
+        assert_eq!(world.precipitation_height(4, 3, solid), Some(0));
+        assert_eq!(world.precipitation_height(3, 3, |id| id == 1), Some(21));
     }
 }

@@ -103,6 +103,16 @@ impl WeatherState {
         };
     }
 
+    pub fn apply_game_state(&mut self, reason: u8, value: f32) {
+        match reason {
+            1 => self.set_raining(true),
+            2 => self.set_raining(false),
+            7 => self.set_rain_strength(value),
+            8 => self.set_thunder_strength(value),
+            _ => {}
+        }
+    }
+
     pub fn strike(&mut self, pos: [f32; 3]) {
         self.next_seed = self
             .next_seed
@@ -563,6 +573,25 @@ mod tests {
         state.set_thunder_strength(f32::NAN);
         let view = state.view();
         assert_eq!((view.rain, view.thunder), (1.0, 0.0));
+    }
+
+    #[test]
+    fn game_state_reasons_map_to_weather() {
+        let mut state = WeatherState::default();
+        state.apply_game_state(1, 0.0);
+        assert_eq!(state.view().rain, 0.0);
+        state.apply_game_state(7, 0.6);
+        assert!(close(state.view().rain, 0.6));
+        state.apply_game_state(8, 0.9);
+        assert!(close(state.view().thunder, 0.9));
+        state.apply_game_state(2, 0.0);
+        assert_eq!(state.view().rain, 1.0);
+        state.apply_game_state(3, 1.0);
+        assert_eq!(state.view().rain, 1.0);
+        for _ in 0..10 {
+            state.advance(1.0);
+        }
+        assert_eq!(state.view().rain, 0.0);
     }
 
     #[test]

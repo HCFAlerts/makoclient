@@ -12,13 +12,13 @@ struct Weather {
 struct StreakIn {
     @builtin(vertex_index) index: u32,
     @location(0) column: vec3<f32>,
-    @location(1) meta: u32,
+    @location(1) flags: u32,
 };
 
 struct StreakOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
-    @location(1) @interpolate(flat) meta: u32,
+    @location(1) @interpolate(flat) flags: u32,
     @location(2) alpha: f32,
 };
 
@@ -44,7 +44,7 @@ fn column_random(x: f32, z: f32) -> f32 {
 @vertex
 fn vs_streak(v: StreakIn) -> StreakOut {
     let c = corner(v.index);
-    let snow = (v.meta & 1u) == 1u;
+    let snow = (v.flags & 1u) == 1u;
     let radius = weather.params.y;
     let center = vec2<f32>(v.column.x + 0.5, v.column.z + 0.5);
     let offset = center - weather.eye.xz;
@@ -69,7 +69,7 @@ fn vs_streak(v: StreakIn) -> StreakOut {
     var out: StreakOut;
     out.clip = weather.view_proj * vec4<f32>(xz.x, y, xz.y, 1.0);
     out.uv = uv;
-    out.meta = v.meta;
+    out.flags = v.flags;
     out.alpha = clamp(falloff, 0.0, 1.0) * weather.params.x;
     return out;
 }
@@ -78,9 +78,9 @@ fn vs_streak(v: StreakIn) -> StreakOut {
 fn fs_streak(v: StreakOut) -> @location(0) vec4<f32> {
     let rain = textureSample(rain_texture, streak_sampler, v.uv);
     let snow = textureSample(snow_texture, streak_sampler, v.uv);
-    let texel = select(rain, snow, (v.meta & 1u) == 1u);
-    let sky = f32((v.meta >> 8u) & 255u) / 15.0;
-    let block = f32((v.meta >> 16u) & 255u) / 15.0;
+    let texel = select(rain, snow, (v.flags & 1u) == 1u);
+    let sky = f32((v.flags >> 8u) & 255u) / 15.0;
+    let block = f32((v.flags >> 16u) & 255u) / 15.0;
     let light = max(sky * weather.params.z, block);
     let shade = 0.15 + 0.85 * clamp(light, 0.0, 1.0);
     return vec4<f32>(texel.rgb * shade, texel.a * v.alpha);

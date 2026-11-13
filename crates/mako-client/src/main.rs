@@ -40,6 +40,7 @@ mod titles;
 mod tooltip;
 mod view;
 mod vitals;
+mod weather;
 mod widgets;
 
 use anyhow::{Context, Result, bail};
