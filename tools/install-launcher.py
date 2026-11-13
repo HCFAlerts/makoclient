@@ -10,6 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 APP_ID = 'eu.makomc.launcher'
+DEV_UPDATE_VARIABLES = ['MAKO_UPDATE_ENDPOINT', 'MAKO_UPDATE_PUBKEY', 'TAURI_SIGNING_PRIVATE_KEY']
 
 
 def desktop_value(value):
@@ -39,6 +40,7 @@ def install_binary(source, destination):
 def main():
     parser = argparse.ArgumentParser(description='Build and install Mako Client in the current Linux user account.')
     parser.add_argument('--release', action='store_true', help='build optimized release binaries instead of the development build')
+    parser.add_argument('--dev', action='store_true', help='install the Dev build (plays offline without sign-in, updater off) next to the normal app')
     args = parser.parse_args()
     if not sys.platform.startswith('linux'):
         parser.error('This installer is for Linux desktops.')
@@ -49,13 +51,23 @@ def main():
     data = Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local/share')
     if not data.is_absolute():
         parser.error('XDG_DATA_HOME must be an absolute path.')
-    directory = Path.home() / '.local/lib/mako-client'
+    app_id = f'{APP_ID}.dev' if args.dev else APP_ID
+    app_name = 'Mako Client Dev' if args.dev else 'Mako Client'
+    directory = Path.home() / ('.local/lib/mako-client-dev' if args.dev else '.local/lib/mako-client')
     executable = directory / 'mako-launcher'
     command = exec_value(executable)
     build = ['cargo', 'build', '-p', 'mako-client', '-p', 'mako-launcher']
     if args.release:
         build.append('--release')
-    subprocess.run(build, cwd=ROOT, check=True)
+    environment = os.environ.copy()
+    if args.dev:
+        build += ['--features', 'mako-client/dev,mako-launcher/dev']
+        config = json.loads((ROOT / 'crates/mako-launcher/tauri.conf.json').read_text(encoding='utf-8'))
+        windows = [{**window, 'title': app_name} for window in config['app']['windows']]
+        environment['TAURI_CONFIG'] = json.dumps({'productName': app_name, 'identifier': app_id, 'app': {'windows': windows}})
+        for variable in DEV_UPDATE_VARIABLES:
+            environment.pop(variable, None)
+    subprocess.run(build, cwd=ROOT, env=environment, check=True)
     metadata = json_metadata()
     binaries = Path(metadata['target_directory']) / ('release' if args.release else 'debug')
     directory.mkdir(parents=True, exist_ok=True)
@@ -66,16 +78,16 @@ def main():
     applications = data / 'applications'
     icons.mkdir(parents=True, exist_ok=True)
     applications.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(ROOT / 'crates/mako-launcher/icons/icon.png', icons / f'{APP_ID}.png')
-    desktop = applications / f'{APP_ID}.desktop'
+    shutil.copyfile(ROOT / 'crates/mako-launcher/icons/icon.png', icons / f'{app_id}.png')
+    desktop = applications / f'{app_id}.desktop'
     desktop.write_text(
         '[Desktop Entry]\n'
         'Type=Application\n'
-        'Name=Mako Client\n'
+        f'Name={app_name}\n'
         'Comment=Launch Mako Client for Minecraft: Java Edition\n'
         f'Exec={command}\n'
         f'TryExec={desktop_value(executable)}\n'
-        f'Icon={APP_ID}\n'
+        f'Icon={app_id}\n'
         'Terminal=false\n'
         'Categories=Game;\n'
         'Keywords=Mako;Minecraft;Launcher;PvP;\n'
@@ -88,9 +100,9 @@ def main():
         subprocess.run(['update-desktop-database', str(applications)], check=False)
     if shutil.which('gtk-update-icon-cache'):
         subprocess.run(['gtk-update-icon-cache', '--force', '--ignore-theme-index', str(data / 'icons/hicolor')], check=False)
-    print(f'Installed Mako Client: {executable}')
+    print(f'Installed {app_name}: {executable}')
     print(f'Desktop entry: {desktop}')
-    print('Open GNOME Activities and search for Mako Client.')
+    print(f'Open GNOME Activities and search for {app_name}.')
 
 
 def json_metadata():
