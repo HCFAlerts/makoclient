@@ -60,6 +60,8 @@ import net.minecraft.network.packet.c2s.play.PlayerInteractBlockC2SPacket;
 import net.minecraft.util.PacketByteBuf;
 import net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket;
+import net.minecraft.network.packet.s2c.play.BlockUpdateS2CPacket;
+import net.minecraft.network.packet.s2c.play.ChunkDeltaUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.CloseScreenS2CPacket;
 import net.minecraft.network.packet.s2c.play.ConfirmGuiActionS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityStatusS2CPacket;
@@ -112,7 +114,7 @@ public final class Oracle {
 	private List<Map<String, Object>> boxes;
 	private boolean combat;
 	private boolean focused;
-	private boolean creativeNow;
+	private LevelInfo.GameMode modeNow = LevelInfo.GameMode.SURVIVAL;
 	private ItemStack lastHeld;
 	private Thread tickThread;
 	private List<Map<String, Object>> received = new ArrayList<>();
@@ -533,12 +535,13 @@ public final class Oracle {
 			for (Scenario.Stack stack : target.armor) {
 				player.inventory.armor[stack.slot] = stack(stack);
 			}
-			if (target.creative != creativeNow) {
-				LevelInfo.GameMode mode = target.creative ? LevelInfo.GameMode.CREATIVE : LevelInfo.GameMode.SURVIVAL;
+			LevelInfo.GameMode mode = target.adventure ? LevelInfo.GameMode.ADVENTURE
+					: target.creative ? LevelInfo.GameMode.CREATIVE : LevelInfo.GameMode.SURVIVAL;
+			if (mode != modeNow) {
 				player.interactionManager.setGameMode(mode);
 				player.networkHandler.sendPacket(new GameStateChangeS2CPacket(3, (float) mode.getId()));
 				player.networkHandler.sendPacket(new PlayerAbilitiesS2CPacket(player.abilities));
-				creativeNow = target.creative;
+				modeNow = mode;
 			}
 			player.networkHandler.requestTeleport(target.start.x, target.start.y, target.start.z,
 					target.start.yaw, target.start.pitch);
@@ -687,6 +690,11 @@ public final class Oracle {
 			Block block = Block.getById(box.id);
 			if (!matches(mc.world.getBlockState(new BlockPos(box.from[0], box.from[1], box.from[2])), block, box.meta)
 					|| !matches(mc.world.getBlockState(new BlockPos(box.to[0], box.to[1], box.to[2])), block, box.meta)) {
+				if (waited == MAX_WAIT_TICKS) {
+					BlockState seen = mc.world.getBlockState(new BlockPos(box.from[0], box.from[1], box.from[2]));
+					log("setup block " + box.id + ":" + box.meta + " at " + Arrays.toString(box.from) + " is "
+							+ Block.getIdByBlock(seen.getBlock()) + ":" + seen.getBlock().getData(seen));
+				}
 				return false;
 			}
 		}
@@ -937,6 +945,29 @@ public final class Oracle {
 		r.put("type", "status");
 		r.put("status", (int) packet.getStatus());
 		received.add(r);
+	}
+
+	private void receivedBlock(BlockPos at, BlockState state) {
+		Map<String, Object> r = new LinkedHashMap<>();
+		Block block = state.getBlock();
+		r.put("type", "block");
+		r.put("pos", Arrays.asList(at.getX(), at.getY(), at.getZ()));
+		r.put("state", Block.getIdByBlock(block) << 4 | block.getData(state));
+		received.add(r);
+	}
+
+	public void receivedBlockUpdate(BlockUpdateS2CPacket packet) {
+		if (receiving()) {
+			receivedBlock(packet.getPos(), packet.getState());
+		}
+	}
+
+	public void receivedChunkDelta(ChunkDeltaUpdateS2CPacket packet) {
+		if (receiving()) {
+			for (ChunkDeltaUpdateS2CPacket.ChunkDeltaRecord record : packet.getRecords()) {
+				receivedBlock(record.getBlockPos(), record.getState());
+			}
+		}
 	}
 
 	public void receivedHealth(HealthUpdateS2CPacket packet) {
