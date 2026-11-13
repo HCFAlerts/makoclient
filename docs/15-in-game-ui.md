@@ -71,3 +71,4 @@ Screenshots (1280x720, GUI scale 3, `mako-client --screenshot out.png --scene <n
 | `mods-settings` | [mod settings](images/mods-settings.png) |
 | `mods-hud` | [HUD mods in game](images/mods-hud.png) |
 | `hud-editor` | [HUD editor](images/mods-hud-editor.png) |
+| `crosshair-editor` | [crosshair editor](images/mods-crosshair.png) |

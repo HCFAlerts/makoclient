@@ -1704,76 +1704,106 @@ impl ModMenu {
     fn draw_crosshair(&mut self, ui: &mut Ui, body: Rect, mods: &Mods) {
         let crosshair = Crosshair::from_config(&mods.config);
         let pixels = crosshair.pixels();
-        let side = body.w - 104.0;
-        let cell = ((body.h - 20.0).min(side) / CROSSHAIR_GRID as f32)
-            .floor()
-            .clamp(2.0, 11.0);
+        let (pad, side) = (8.0, 112.0);
+        let room = (body.h - 2.0 * pad).min(body.w - side - 12.0 - 2.0 * pad);
+        let cell = (room / CROSSHAIR_GRID as f32).floor().clamp(2.0, 13.0);
         let extent = CROSSHAIR_GRID as f32 * cell;
-        let left = (body.x + (body.w - extent - 100.0) / 2.0).round();
-        ui.text(
-            left,
+        let frame = Rect::new(
+            (body.x + (body.w - extent - 2.0 * pad - 12.0 - side) / 2.0).round(),
             body.y,
-            "Left click to paint. Right click to erase.",
-            7.0,
-            Weight::Regular,
-            rgb(TEXT),
+            extent + 2.0 * pad,
+            extent + 2.0 * pad,
         );
-        let grid = Rect::new(left, body.y + 16.0, extent, extent);
+        ui.rect(frame.x, frame.y, frame.w, frame.h, self.palette.well, 8.0);
+        ui.stroke(
+            frame.x,
+            frame.y,
+            frame.w,
+            frame.h,
+            self.palette.divider,
+            8.0,
+            0.6,
+        );
+        let grid = Rect::new(frame.x + pad, frame.y + pad, extent, extent);
         self.paint_grid = Some(grid);
-        ui.rect(
-            grid.x - 1.0,
-            grid.y - 1.0,
-            extent + 2.0,
-            extent + 2.0,
-            rgb(0x4a4a4a),
-            0.0,
-        );
-        ui.rect(grid.x, grid.y, extent, extent, self.palette.well, 0.0);
         let line = (1.0 / ui.scale()).min(0.5);
-        for i in 1..CROSSHAIR_GRID {
+        for i in 0..=CROSSHAIR_GRID {
             let edge = i as f32 * cell;
-            ui.rect(grid.x + edge, grid.y, line, extent, rgb(0x393939), 0.0);
-            ui.rect(grid.x, grid.y + edge, extent, line, rgb(0x393939), 0.0);
+            ui.rect(
+                grid.x + edge,
+                grid.y,
+                line,
+                extent,
+                self.palette.divider,
+                0.0,
+            );
+            ui.rect(
+                grid.x,
+                grid.y + edge,
+                extent,
+                line,
+                self.palette.divider,
+                0.0,
+            );
         }
         let center = CROSSHAIR_GRID as f32 / 2.0 * cell;
         ui.rect(
-            grid.x + center - 0.65,
-            grid.y + center - 0.65,
-            1.3,
-            1.3,
-            rgb(0x818181),
-            0.0,
+            grid.x + center - 1.0,
+            grid.y + center - 1.0,
+            2.0,
+            2.0,
+            self.palette.accent,
+            1.0,
         );
         crate::crosshair::draw_pixels(ui, pixels, (grid.x, grid.y), cell);
 
-        let x = grid.x + extent + 12.0;
-        let preview = Rect::new(x, grid.y, 88.0, 46.0);
+        let x = frame.x + frame.w + 12.0;
+        let preview = Rect::new(x, frame.y, side, 64.0);
         ui.rect(
             preview.x,
             preview.y,
             preview.w,
             preview.h,
             self.palette.well,
-            2.0,
+            8.0,
+        );
+        ui.stroke(
+            preview.x,
+            preview.y,
+            preview.w,
+            preview.h,
+            self.palette.divider,
+            8.0,
+            0.6,
+        );
+        ui.text(
+            preview.x + 8.0,
+            preview.y + 5.0,
+            "Preview",
+            5.0,
+            Weight::Regular,
+            self.palette.muted,
         );
         crosshair.draw(
             ui,
-            (preview.x + preview.w / 2.0, preview.y + preview.h / 2.0),
+            (
+                preview.x + preview.w / 2.0,
+                preview.y + preview.h / 2.0 + 4.0,
+            ),
         );
-        self.button(
-            ui,
-            Rect::new(x, grid.y + 54.0, 88.0, 18.0),
-            Hit::ClearCrosshair,
-            "Clear",
-            false,
-        );
-        self.button(
-            ui,
-            Rect::new(x, grid.y + 77.0, 88.0, 18.0),
-            Hit::ResetCrosshair,
-            "Reset",
-            false,
-        );
+        let mut y = preview.y + preview.h + 10.0;
+        for text in ["Left click paints.", "Right click erases."] {
+            ui.text(x, y, text, 5.5, Weight::Regular, self.palette.muted);
+            y += 9.0;
+        }
+        let mut y = (y + 7.0).max(frame.y + frame.h - 36.0 - GAP);
+        for (hit, label) in [
+            (Hit::ClearCrosshair, "Clear"),
+            (Hit::ResetCrosshair, "Reset"),
+        ] {
+            self.button(ui, Rect::new(x, y, side, 18.0), hit, label, false);
+            y += 18.0 + GAP;
+        }
     }
 
     fn draw_editor(&mut self, ui: &mut Ui, view: Viewport, mods: &Mods, frame: &HudFrame) {
