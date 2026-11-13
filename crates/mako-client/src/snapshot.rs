@@ -7,13 +7,13 @@ use glam::Vec3;
 use mako_render::first_person::HandPose;
 use mako_render::player_model::display_matrix;
 use mako_render::{
-    ARMOUR_SLOTS, Camera, Cape, CapeSwing, Dimension, HandArm, INVENTORY_MODEL_SCALE,
-    PlayerInstance, PlayerPose, Renderer, SkyState, mesh_sections,
+    ARMOUR_SLOTS, Camera, Cape, CapeSwing, CloudSettings, Dimension, HandArm,
+    INVENTORY_MODEL_SCALE, PlayerInstance, PlayerPose, Renderer, SkyState, mesh_sections,
 };
 
 use crate::app::{
-    block_outline, collect_cracks, load_armour, load_atlas, load_gui_atlas, load_skins,
-    load_sky_textures, load_translations,
+    block_outline, collect_cracks, load_armour, load_atlas, load_cloud_texture, load_gui_atlas,
+    load_skins, load_sky_textures, load_translations,
 };
 use crate::chat::Translations;
 use crate::containers::ContainerUi;
@@ -159,6 +159,34 @@ fn options_scene(scene: &Scene) -> Option<OptionsMenu> {
 }
 
 const SKY_RENDER_DISTANCE: u32 = 6;
+const CLOUD_RENDER_DISTANCE: u32 = 16;
+const CLOUD_TICKS: f64 = 4000.0;
+
+struct CloudScene {
+    time: f64,
+    yaw: f32,
+    pitch: f32,
+    lift: f32,
+    fancy: bool,
+}
+
+fn cloud_scene(name: Option<&str>) -> Option<CloudScene> {
+    let scene = |time, yaw, pitch, lift, fancy| CloudScene {
+        time,
+        yaw,
+        pitch,
+        lift,
+        fancy,
+    };
+    match name? {
+        "clouds-fast" => Some(scene(6000.0, 0.0, 0.45, 0.0, false)),
+        "clouds-fancy" => Some(scene(6000.0, 0.0, 0.45, 0.0, true)),
+        "clouds-sunset" => Some(scene(12300.0, std::f32::consts::FRAC_PI_2, 0.3, 0.0, true)),
+        "clouds-night" => Some(scene(18000.0, 0.0, 0.45, 0.0, true)),
+        "clouds-above" => Some(scene(6000.0, 0.0, -0.45, 125.0, true)),
+        _ => None,
+    }
+}
 
 fn sky_scene(name: Option<&str>) -> Option<(f64, f32, f32)> {
     match name? {
@@ -526,6 +554,22 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         renderer.set_render_distance(Some(SKY_RENDER_DISTANCE));
         camera.yaw = yaw;
         camera.pitch = pitch;
+    }
+    if let Some(cloud) = cloud_scene(scene.name) {
+        renderer.set_sky_state(SkyState {
+            time: cloud.time,
+            dimension: Dimension::Overworld,
+        });
+        renderer.set_render_distance(Some(CLOUD_RENDER_DISTANCE));
+        renderer.set_cloud_ticks(CLOUD_TICKS);
+        renderer.set_cloud_settings(CloudSettings {
+            enabled: true,
+            fancy: cloud.fancy,
+        });
+        load_cloud_texture(&mut renderer);
+        camera.yaw = cloud.yaw;
+        camera.pitch = cloud.pitch;
+        camera.position.y += cloud.lift;
     }
     let info = HudInfo {
         health: Some(20.0),
