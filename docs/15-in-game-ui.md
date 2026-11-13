@@ -10,7 +10,9 @@ Planned 2026-11-12 from the founder's review of Lunar and Feather in-game menus.
 
 ## Mod menu
 
-Right Shift opens the HUD editor. Choose Mods on the editor bar to open the mod window: a compact centred window with the Mako Client name, the Mods, Settings and Themes tabs and a close button. A sidebar lists the categories (All, Favorites, HUD, Visual, Server) with a count and ends with Edit HUD. The grid shows one card per mod: the name at the top left, a heart button at the top right, the mod's own line icon in the middle, and at the bottom an Enabled or Disabled bar with a settings gear on its right. A card's edge shows only at its top-left and bottom-right corners and fades along the sides (accent when enabled, grey when disabled); hovering shows the whole edge and the one-line description. Favourite mods come first in the grid and have their own category. Mods disabled by a server stay listed with a Locked bar and the server's reason.
+The brand looks the same as in the launcher everywhere the name appears: the shark mark from `launcher/assets/mark.svg` next to MAKO CLIENT in Tektur (weight 650, 0.16 em letter spacing, CLIENT in `#5aa2ff`). The title screen shows it large and centred, and the mod window shows it at the top left. Brand colours do not change with the theme. Small places can show the mark alone. Code: `crates/mako-client/src/brand.rs`.
+
+Right Shift opens the HUD editor. Choose Mods on the editor bar to open the mod window: a compact centred window with the brand at the top left, the Mods, Settings and Themes tabs and a close button. A sidebar lists the categories (All, Favorites, HUD, Visual, Server) with a count and ends with Edit HUD. The grid shows one card per mod: the name at the top left, a heart button at the top right, the mod's own line icon in the middle, and at the bottom an Enabled or Disabled bar with a settings gear on its right. A card's edge shows only at its top-left and bottom-right corners and fades along the sides (accent when enabled, grey when disabled); hovering shows the whole edge and the one-line description. Favourite mods come first in the grid and have their own category. Mods disabled by a server stay listed with a Locked bar and the server's reason.
 
 ## Profiles
 
@@ -66,6 +68,7 @@ Screenshots (1280x720, GUI scale 3, `mako-client --screenshot out.png --scene <n
 
 | Scene | Picture |
 | --- | --- |
+| `title` | [title screen with the brand](images/title.png) |
 | `mods-menu` | [mod menu](images/mods-menu.png) |
 | `mods-mixed` | [mod menu with some mods off](images/mods-mixed.png) |
 | `mods-server` | [server rules](images/mods-server.png) |

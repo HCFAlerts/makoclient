@@ -3,7 +3,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use mako_mods::MenuTheme;
-use mako_render::{Ui, Weight, rgb};
+use mako_render::{Ui, rgb};
 use serde::{Deserialize, Serialize};
 use winit::keyboard::KeyCode;
 
@@ -629,20 +629,9 @@ impl Menu {
         let blink = (elapsed / 300).is_multiple_of(2);
         match &self.page {
             Page::Title => {
-                let word = 34.0;
-                let a = ui.text_width("mako", word, Weight::SemiBold);
-                let b = ui.text_width("client", word, Weight::SemiBold);
-                let x = (w - (a + 8.0 + b)) / 2.0;
-                let y = h / 4.0 - 16.0;
-                ui.text(x, y, "mako", word, Weight::SemiBold, rgb(0xeef4fa));
-                ui.text(
-                    x + a + 8.0,
-                    y,
-                    "client",
-                    word,
-                    Weight::SemiBold,
-                    palette.accent_text,
-                );
+                let size = 20.0;
+                let (width, height) = crate::brand::lockup_size(ui, size, true);
+                crate::brand::lockup(ui, ((w - width) / 2.0, h / 4.0 - height / 2.0), size, true);
                 font.draw(ui, 4.0, h - 13.0, "Mako Client 1.8.9", rgb(WHITE));
                 let note = "Not affiliated with Mojang";
                 let width = font.rendered_width(ui, note);
