@@ -42,7 +42,7 @@ One Cargo workspace. One job per crate.
 | `mako-render` | wgpu rendering: chunks, entities, particles, sky. |
 | `mako-ui` | In-game UI: menus, HUD, HUD editor, PvP modules. |
 | `mako-audio` | Sound: sound list parser, Ogg decoding, mixer, music streaming and cpal output. |
-| `mako-mods` | Mod API and WASM sandbox. |
+| `mako-mods` | Mods. Today: the built-in mod list, per-player mod settings, the server control channel `mako:control` ([16-server-mod-control.md](16-server-mod-control.md)), toggle sprint, freelook and the click counter. Later: the mod API and WASM sandbox. |
 | `mako-social` | Client for our backend. |
 | `mako-client` | Main binary: window, input, game loop. Ties everything together. |
 | `mako-launcher` | Tauri app. |

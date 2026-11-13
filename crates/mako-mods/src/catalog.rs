@@ -1,0 +1,215 @@
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Category {
+    PvpHud,
+    Performance,
+    Visual,
+}
+
+impl Category {
+    pub const ALL: [Self; 3] = [Self::PvpHud, Self::Performance, Self::Visual];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::PvpHud => "PvP HUD",
+            Self::Performance => "Performance",
+            Self::Visual => "Visual",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SettingKind {
+    Toggle {
+        default: bool,
+    },
+    Range {
+        min: f32,
+        max: f32,
+        step: f32,
+        default: f32,
+    },
+    Choice {
+        options: &'static [&'static str],
+        default: usize,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SettingDef {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub kind: SettingKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ModInfo {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub description: &'static str,
+    pub category: Category,
+    pub new: bool,
+    pub hud: Option<(f32, f32)>,
+    pub settings: &'static [SettingDef],
+}
+
+impl ModInfo {
+    pub fn setting(&self, key: &str) -> Option<(usize, &'static SettingDef)> {
+        self.settings.iter().enumerate().find(|(_, s)| s.key == key)
+    }
+}
+
+const fn toggle(key: &'static str, label: &'static str, default: bool) -> SettingDef {
+    SettingDef {
+        key,
+        label,
+        kind: SettingKind::Toggle { default },
+    }
+}
+
+const BACKGROUND: SettingDef = toggle("background", "Background", true);
+
+pub const FREELOOK_MODES: &[&str] = &["Hold", "Toggle"];
+pub const FREELOOK_KEYS: &[&str] = &["Left Alt", "C", "V", "Mouse 4", "Mouse 5"];
+
+pub const BUILTIN: &[ModInfo] = &[
+    ModInfo {
+        id: crate::KEYSTROKES,
+        name: "Keystrokes",
+        description: "Shows your movement keys and mouse buttons.",
+        category: Category::PvpHud,
+        new: false,
+        hud: Some((1.0, 0.0)),
+        settings: &[
+            BACKGROUND,
+            toggle("mouse", "Show mouse buttons", true),
+            toggle("space", "Show space bar", true),
+            toggle("mouse_cps", "Show CPS on mouse buttons", false),
+        ],
+    },
+    ModInfo {
+        id: crate::CPS,
+        name: "CPS",
+        description: "Shows your clicks per second.",
+        category: Category::PvpHud,
+        new: false,
+        hud: Some((0.0, 0.072)),
+        settings: &[BACKGROUND, toggle("right", "Show right clicks", true)],
+    },
+    ModInfo {
+        id: crate::FPS,
+        name: "FPS",
+        description: "Shows your frames per second.",
+        category: Category::PvpHud,
+        new: false,
+        hud: Some((0.0, 0.0)),
+        settings: &[BACKGROUND],
+    },
+    ModInfo {
+        id: crate::ARMOR_STATUS,
+        name: "Armor status",
+        description: "Shows your armor and its durability.",
+        category: Category::PvpHud,
+        new: false,
+        hud: Some((1.0, 0.92)),
+        settings: &[
+            toggle("durability", "Show durability", true),
+            toggle("held", "Show held item", true),
+        ],
+    },
+    ModInfo {
+        id: crate::POTION_STATUS,
+        name: "Potion status",
+        description: "Shows active potion effects and their time left.",
+        category: Category::PvpHud,
+        new: false,
+        hud: Some((0.0, 0.54)),
+        settings: &[toggle("icons", "Show icons", true)],
+    },
+    ModInfo {
+        id: crate::COORDINATES,
+        name: "Coordinates",
+        description: "Shows your position and facing direction.",
+        category: Category::PvpHud,
+        new: false,
+        hud: Some((0.0, 0.167)),
+        settings: &[BACKGROUND, toggle("facing", "Show facing", true)],
+    },
+    ModInfo {
+        id: crate::TOGGLE_SPRINT,
+        name: "Toggle sprint",
+        description: "Press sprint once to keep sprinting.",
+        category: Category::PvpHud,
+        new: false,
+        hud: Some((0.0, 0.35)),
+        settings: &[toggle("status", "Show status text", true)],
+    },
+    ModInfo {
+        id: crate::FREELOOK,
+        name: "Freelook",
+        description: "Look around without turning your player.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[
+            SettingDef {
+                key: "mode",
+                label: "Key mode",
+                kind: SettingKind::Choice {
+                    options: FREELOOK_MODES,
+                    default: 0,
+                },
+            },
+            SettingDef {
+                key: "key",
+                label: "Key",
+                kind: SettingKind::Choice {
+                    options: FREELOOK_KEYS,
+                    default: 0,
+                },
+            },
+            toggle("third_person", "Third person view", true),
+        ],
+    },
+];
+
+pub fn find(id: &str) -> Option<&'static ModInfo> {
+    BUILTIN.iter().find(|m| m.id == id)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn ids_and_setting_keys_are_unique_and_well_formed() {
+        let ids: HashSet<_> = BUILTIN.iter().map(|m| m.id).collect();
+        assert_eq!(ids.len(), BUILTIN.len());
+        for info in BUILTIN {
+            assert!(crate::control::valid_id(info.id), "{}", info.id);
+            let keys: HashSet<_> = info.settings.iter().map(|s| s.key).collect();
+            assert_eq!(keys.len(), info.settings.len(), "{}", info.id);
+            for setting in info.settings {
+                match setting.kind {
+                    SettingKind::Choice { options, default } => assert!(default < options.len()),
+                    SettingKind::Range {
+                        min,
+                        max,
+                        default,
+                        step,
+                    } => assert!(min < max && (min..=max).contains(&default) && step > 0.0),
+                    SettingKind::Toggle { .. } => {}
+                }
+            }
+            if let Some((x, y)) = info.hud {
+                assert!((0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y));
+            }
+        }
+        assert_eq!(
+            find(crate::FREELOOK).map(|m| m.category),
+            Some(Category::Visual)
+        );
+        assert!(find("reach").is_none());
+    }
+}

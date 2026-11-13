@@ -202,6 +202,8 @@ pub struct Changes {
     pub entity_events: Vec<(i32, EntityEvent)>,
     pub sounds: Vec<NetSound>,
     pub ui: Vec<UiEvent>,
+    pub plugin: Vec<(String, Vec<u8>)>,
+    pub effects: Vec<(u8, i8, i32)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -459,7 +461,14 @@ impl NetSession {
                         amplifier,
                         duration,
                     });
+                    changes.effects.push((effect, amplifier, duration));
                 }
+            }
+            ServerEvent::PluginMessage { channel, data }
+                if channel == mako_mods::control::REGISTER
+                    || channel == mako_mods::control::CHANNEL =>
+            {
+                changes.plugin.push((channel, data));
             }
             ServerEvent::EffectRemoved { id, effect } => {
                 if self.joined && id == self.entity_id {

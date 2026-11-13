@@ -22,7 +22,10 @@ use crate::font::BitmapFont;
 use crate::game_options::GameOptions;
 use crate::gear;
 use crate::hud::{Hud, HudInfo, gui_scale};
+use crate::hud_mods::{self, HudFrame, Keys, PotionLine, SprintState};
 use crate::items::ItemIcons;
+use crate::mod_menu::{ModMenu, Page as ModPage, Viewport};
+use crate::mods::Mods;
 use crate::net::WindowUpdate;
 use crate::options_menu::{OptionsMenu, Page};
 use crate::sim::Sim;
@@ -164,6 +167,57 @@ fn sky_scene(name: Option<&str>) -> Option<(f64, f32, f32)> {
         "sky-night" => Some((18000.0, 0.0, 1.2)),
         _ => None,
     }
+}
+
+const SCENE_POTIONS: [PotionLine; 3] = [
+    PotionLine {
+        id: 1,
+        amplifier: 1,
+        ticks: 1780,
+    },
+    PotionLine {
+        id: 5,
+        amplifier: 0,
+        ticks: 610,
+    },
+    PotionLine {
+        id: 12,
+        amplifier: 0,
+        ticks: 5200,
+    },
+];
+
+const SERVER_RULES: &[u8] = br#"{"v":1,"type":"disable","mods":[{"id":"freelook","reason":"Freelook is not allowed in ranked games."},{"id":"coordinates","reason":"Coordinates are hidden during UHC."}]}"#;
+
+fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
+    let name = scene.name?;
+    let page = match name {
+        "mods-hud" => None,
+        "mods-hub" => Some(ModPage::Hub),
+        "mods-menu" | "mods-server" => Some(ModPage::Mods),
+        "mods-settings" => Some(ModPage::Mod(0)),
+        "mods-general" => Some(ModPage::Settings),
+        "hud-editor" => Some(ModPage::HudEditor),
+        _ => return None,
+    };
+    let mut config = mako_mods::ModConfig::default();
+    for info in mako_mods::BUILTIN {
+        if info.hud.is_some() {
+            config.set_enabled(info.id, true);
+        }
+    }
+    let mut mods = Mods::new(config, None);
+    mods.sprint.press();
+    if name == "mods-server" {
+        mods.receive(mako_mods::control::CHANNEL, SERVER_RULES);
+    }
+    let menu = page.map(|page| {
+        let mut menu = ModMenu::new();
+        menu.open();
+        menu.show(page);
+        menu
+    });
+    Some((mods, menu))
 }
 
 const OUTLINE_LOOK: (f32, f32) = (-20.0, 35.0);
@@ -507,10 +561,47 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         hand_scene(&mut renderer, &icons, name, textured);
     }
     let custom = load_custom(&renderer, scene)?;
+    let mut mod_scene = mods_scene(scene);
+    let scale = gui_scale(width, height);
+    let view = Viewport::new(width, height, scale);
+    let frame = HudFrame {
+        font: &font,
+        items: &icons,
+        inventory: &inventory,
+        lang: &lang,
+        fps: 240,
+        cps: (9, 3),
+        keys: Keys {
+            forward: true,
+            attack: true,
+            ..Keys::default()
+        },
+        position: Some((sim.player.x, sim.player.y, sim.player.z)),
+        yaw: sim.player.yaw,
+        sprint: SprintState::Toggled,
+        potions: &SCENE_POTIONS,
+        sample: false,
+    };
     let ui = renderer.ui_mut();
-    ui.begin(width, height, gui_scale(width, height));
+    if let Some((mods, Some(menu))) = &mut mod_scene {
+        ui.begin(width, height, scale);
+        menu.draw(ui, view, mods, &frame);
+        if let Some((x, y)) = scene.cursor {
+            menu.cursor(x * scale, y * scale, view, mods, &frame);
+        }
+    }
+    ui.begin(width, height, scale);
     if sky.is_none() {
         hud.draw(ui, &info, &inventory, Instant::now());
+    }
+    if let Some((mods, menu)) = &mut mod_scene {
+        if !menu.as_ref().is_some_and(ModMenu::editing_hud) {
+            let mut layout = Vec::new();
+            hud_mods::draw_all(ui, &mods.config, |id| mods.active(id), &frame, &mut layout);
+        }
+        if let Some(menu) = menu {
+            menu.draw(ui, view, mods, &frame);
+        }
     }
     let preview = containers.draw(ui, &font, &inventory, &icons, &lang, &effects);
     if let Some(menu) = menu {

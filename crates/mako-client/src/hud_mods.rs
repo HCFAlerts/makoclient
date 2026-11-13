@@ -1,0 +1,700 @@
+use mako_assets::GUI_INVENTORY;
+use mako_mods::{BUILTIN, ModConfig, Placement};
+use mako_render::{Color, Ui, rgb, rgba};
+use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START};
+use mako_world::item_data::max_damage;
+use mako_world::{Inventory, ItemStack};
+
+use crate::chat::Translations;
+use crate::font::BitmapFont;
+use crate::items::ItemIcons;
+use crate::widgets::Rect;
+
+pub const MARGIN: f32 = 2.0;
+const PAD: f32 = 3.0;
+const TEXT_H: f32 = 8.0;
+const WHITE: u32 = 0xffffff;
+const LABEL: u32 = 0x6fb2ff;
+const DIM: u32 = 0xa9b4c2;
+const PANEL: u32 = 0x0f1217;
+const KEY: f32 = 20.0;
+const GAP: f32 = 2.0;
+const DURATION_MAX: i32 = 32767;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Keys {
+    pub forward: bool,
+    pub back: bool,
+    pub left: bool,
+    pub right: bool,
+    pub jump: bool,
+    pub attack: bool,
+    pub use_item: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SprintState {
+    #[default]
+    Idle,
+    Toggled,
+    Sprinting,
+    Sneaking,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PotionLine {
+    pub id: u8,
+    pub amplifier: i8,
+    pub ticks: i32,
+}
+
+#[derive(Clone, Copy)]
+pub struct HudFrame<'a> {
+    pub font: &'a BitmapFont,
+    pub items: &'a ItemIcons,
+    pub inventory: &'a Inventory,
+    pub lang: &'a Translations,
+    pub fps: u32,
+    pub cps: (usize, usize),
+    pub keys: Keys,
+    pub position: Option<(f64, f64, f64)>,
+    pub yaw: f32,
+    pub sprint: SprintState,
+    pub potions: &'a [PotionLine],
+    pub sample: bool,
+}
+
+struct PotionKind {
+    id: u8,
+    key: &'static str,
+    name: &'static str,
+    icon: Option<u8>,
+}
+
+const fn potion(id: u8, key: &'static str, name: &'static str, icon: Option<u8>) -> PotionKind {
+    PotionKind {
+        id,
+        key,
+        name,
+        icon,
+    }
+}
+
+const POTIONS: [PotionKind; 23] = [
+    potion(1, "potion.moveSpeed", "Speed", Some(0)),
+    potion(2, "potion.moveSlowdown", "Slowness", Some(1)),
+    potion(3, "potion.digSpeed", "Haste", Some(2)),
+    potion(4, "potion.digSlowDown", "Mining Fatigue", Some(3)),
+    potion(5, "potion.damageBoost", "Strength", Some(4)),
+    potion(6, "potion.heal", "Instant Health", None),
+    potion(7, "potion.harm", "Instant Damage", None),
+    potion(8, "potion.jump", "Jump Boost", Some(10)),
+    potion(9, "potion.confusion", "Nausea", Some(11)),
+    potion(10, "potion.regeneration", "Regeneration", Some(7)),
+    potion(11, "potion.resistance", "Resistance", Some(14)),
+    potion(12, "potion.fireResistance", "Fire Resistance", Some(15)),
+    potion(13, "potion.waterBreathing", "Water Breathing", Some(16)),
+    potion(14, "potion.invisibility", "Invisibility", Some(8)),
+    potion(15, "potion.blindness", "Blindness", Some(13)),
+    potion(16, "potion.nightVision", "Night Vision", Some(12)),
+    potion(17, "potion.hunger", "Hunger", Some(9)),
+    potion(18, "potion.weakness", "Weakness", Some(5)),
+    potion(19, "potion.poison", "Poison", Some(6)),
+    potion(20, "potion.wither", "Wither", Some(17)),
+    potion(21, "potion.healthBoost", "Health Boost", Some(23)),
+    potion(22, "potion.absorption", "Absorption", Some(18)),
+    potion(23, "potion.saturation", "Saturation", None),
+];
+
+pub const POTION_IDS: std::ops::RangeInclusive<u8> = 1..=23;
+
+const SAMPLE_POTIONS: [PotionLine; 2] = [
+    PotionLine {
+        id: 1,
+        amplifier: 1,
+        ticks: 1800,
+    },
+    PotionLine {
+        id: 12,
+        amplifier: 0,
+        ticks: 3600,
+    },
+];
+
+struct Painter<'u, 'f> {
+    ui: Option<&'u mut Ui>,
+    font: &'f BitmapFont,
+    items: &'f ItemIcons,
+    origin: (f32, f32),
+    extent: (f32, f32),
+}
+
+impl Painter<'_, '_> {
+    fn grow(&mut self, x: f32, y: f32) {
+        self.extent.0 = self.extent.0.max(x);
+        self.extent.1 = self.extent.1.max(y);
+    }
+
+    fn text(&mut self, x: f32, y: f32, text: &str, color: u32) -> f32 {
+        let width = self.font.width(text);
+        self.grow(x + width, y + TEXT_H);
+        if let Some(ui) = self.ui.as_deref_mut() {
+            self.font
+                .draw(ui, self.origin.0 + x, self.origin.1 + y, text, rgb(color));
+        }
+        width
+    }
+
+    fn centered(&mut self, rect: Rect, text: &str, color: u32) {
+        let width = self.font.width(text) - 1.0;
+        let x = (rect.x + (rect.w - width) / 2.0).round();
+        let y = (rect.y + (rect.h - TEXT_H) / 2.0).round();
+        self.text(x, y, text, color);
+    }
+
+    fn rect(&mut self, rect: Rect, color: Color, radius: f32) {
+        self.grow(rect.x + rect.w, rect.y + rect.h);
+        if let Some(ui) = self.ui.as_deref_mut() {
+            ui.rect(
+                self.origin.0 + rect.x,
+                self.origin.1 + rect.y,
+                rect.w,
+                rect.h,
+                color,
+                radius,
+            );
+        }
+    }
+
+    fn item(&mut self, x: f32, y: f32, stack: &ItemStack) {
+        self.grow(x + 16.0, y + 16.0);
+        if let Some(ui) = self.ui.as_deref_mut() {
+            self.items
+                .draw(ui, self.origin.0 + x, self.origin.1 + y, stack);
+        }
+    }
+
+    fn sprite(&mut self, x: f32, y: f32, size: f32, src: [f32; 4]) {
+        self.grow(x + size, y + size);
+        if let Some(ui) = self.ui.as_deref_mut() {
+            ui.sprite(
+                self.origin.0 + x,
+                self.origin.1 + y,
+                size,
+                size,
+                src,
+                rgb(WHITE),
+            );
+        }
+    }
+}
+
+fn padded(id: &str, config: &ModConfig) -> bool {
+    matches!(id, mako_mods::FPS | mako_mods::CPS | mako_mods::COORDINATES)
+        && config.flag(id, "background")
+}
+
+fn facing(yaw: f32) -> &'static str {
+    match ((yaw.rem_euclid(360.0) + 45.0) / 90.0) as i32 % 4 {
+        0 => "South (+Z)",
+        1 => "West (-X)",
+        2 => "North (-Z)",
+        _ => "East (+X)",
+    }
+}
+
+fn level(lang: &Translations, amplifier: i8) -> String {
+    let level = i32::from(amplifier) + 1;
+    if level <= 1 {
+        return String::new();
+    }
+    let key = format!("enchantment.level.{level}");
+    let roman = match level {
+        2 => "II",
+        3 => "III",
+        4 => "IV",
+        5 => "V",
+        _ => "",
+    };
+    let text = lang.get(&key).unwrap_or(roman);
+    if text.is_empty() {
+        format!(" {level}")
+    } else {
+        format!(" {text}")
+    }
+}
+
+pub fn duration_text(ticks: i32) -> String {
+    if ticks >= DURATION_MAX {
+        return "**:**".to_string();
+    }
+    let seconds = ticks.max(0) / 20;
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+fn durability_color(fraction: f64) -> u32 {
+    if fraction > 0.6 {
+        0x55ff55
+    } else if fraction > 0.3 {
+        0xffff55
+    } else {
+        0xff5555
+    }
+}
+
+fn sample_armor() -> [Option<ItemStack>; 5] {
+    [
+        Some(ItemStack::new(310, 1, 40)),
+        Some(ItemStack::new(311, 1, 12)),
+        Some(ItemStack::new(312, 1, 130)),
+        Some(ItemStack::new(313, 1, 0)),
+        Some(ItemStack::new(276, 1, 300)),
+    ]
+}
+
+fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> Option<()> {
+    match id {
+        mako_mods::FPS => {
+            let fps = if frame.sample && frame.fps == 0 {
+                144
+            } else {
+                frame.fps
+            };
+            let x = p.text(0.0, 0.0, &fps.to_string(), WHITE);
+            p.text(x + 3.0, 0.0, "FPS", LABEL);
+        }
+        mako_mods::CPS => {
+            let (left, right) = if frame.sample { (12, 4) } else { frame.cps };
+            let mut x = p.text(0.0, 0.0, &left.to_string(), WHITE);
+            if config.flag(id, "right") {
+                x += p.text(x + 3.0, 0.0, "|", DIM) + 3.0;
+                x += p.text(x + 3.0, 0.0, &right.to_string(), WHITE) + 3.0;
+            }
+            p.text(x + 3.0, 0.0, "CPS", LABEL);
+        }
+        mako_mods::COORDINATES => {
+            let (x, y, z) = match frame.position {
+                Some(pos) => pos,
+                None if frame.sample => (128.0, 64.0, -256.0),
+                None => return None,
+            };
+            let rows = [
+                ("X", format!("{}", x.floor() as i64)),
+                ("Y", format!("{}", y.floor() as i64)),
+                ("Z", format!("{}", z.floor() as i64)),
+            ];
+            let mut row = 0.0;
+            for (label, value) in &rows {
+                let w = p.text(0.0, row, label, LABEL);
+                p.text(w + 3.0, row, value, WHITE);
+                row += 10.0;
+            }
+            if config.flag(id, "facing") {
+                let w = p.text(0.0, row, "F", LABEL);
+                p.text(w + 3.0, row, facing(frame.yaw), WHITE);
+            }
+        }
+        mako_mods::KEYSTROKES => keystrokes(config, frame, p),
+        mako_mods::ARMOR_STATUS => armor(config, frame, p)?,
+        mako_mods::POTION_STATUS => potions(config, frame, p)?,
+        mako_mods::TOGGLE_SPRINT => {
+            if !config.flag(id, "status") {
+                return None;
+            }
+            let state = if frame.sample {
+                SprintState::Toggled
+            } else {
+                frame.sprint
+            };
+            let text = match state {
+                SprintState::Idle => return None,
+                SprintState::Toggled => "[Sprinting (Toggled)]",
+                SprintState::Sprinting => "[Sprinting (Vanilla)]",
+                SprintState::Sneaking => "[Sneaking]",
+            };
+            p.text(0.0, 0.0, text, WHITE);
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+fn key_box(p: &mut Painter, rect: Rect, label: &str, sub: Option<&str>, down: bool, idle: Color) {
+    let fill = if down { rgba(WHITE, 0.85) } else { idle };
+    p.rect(rect, fill, 2.0);
+    let color = if down { PANEL } else { WHITE };
+    match sub {
+        None => p.centered(rect, label, color),
+        Some(sub) => {
+            p.centered(Rect::new(rect.x, rect.y + 1.0, rect.w, 10.0), label, color);
+            let dim = if down { PANEL } else { DIM };
+            p.centered(Rect::new(rect.x, rect.y + 10.0, rect.w, 10.0), sub, dim);
+        }
+    }
+}
+
+fn keystrokes(config: &ModConfig, frame: &HudFrame, p: &mut Painter) {
+    let keys = if frame.sample {
+        Keys {
+            forward: true,
+            attack: true,
+            ..Keys::default()
+        }
+    } else {
+        frame.keys
+    };
+    let idle = if config.flag(mako_mods::KEYSTROKES, "background") {
+        rgba(PANEL, 0.55)
+    } else {
+        rgba(PANEL, 0.0)
+    };
+    let step = KEY + GAP;
+    key_box(
+        p,
+        Rect::new(step, 0.0, KEY, KEY),
+        "W",
+        None,
+        keys.forward,
+        idle,
+    );
+    key_box(
+        p,
+        Rect::new(0.0, step, KEY, KEY),
+        "A",
+        None,
+        keys.left,
+        idle,
+    );
+    key_box(
+        p,
+        Rect::new(step, step, KEY, KEY),
+        "S",
+        None,
+        keys.back,
+        idle,
+    );
+    key_box(
+        p,
+        Rect::new(step * 2.0, step, KEY, KEY),
+        "D",
+        None,
+        keys.right,
+        idle,
+    );
+    let mut y = step * 2.0;
+    let width = step * 3.0 - GAP;
+    if config.flag(mako_mods::KEYSTROKES, "mouse") {
+        let half = (width - GAP) / 2.0;
+        let with_cps = config.flag(mako_mods::KEYSTROKES, "mouse_cps");
+        let h = if with_cps { KEY } else { 14.0 };
+        let (left, right) = if frame.sample { (12, 4) } else { frame.cps };
+        let buttons = [("LMB", keys.attack, left), ("RMB", keys.use_item, right)];
+        for (i, (label, down, cps)) in buttons.into_iter().enumerate() {
+            let rect = Rect::new(i as f32 * (half + GAP), y, half, h);
+            let count = with_cps.then(|| cps.to_string());
+            key_box(p, rect, label, count.as_deref(), down, idle);
+        }
+        y += h + GAP;
+    }
+    if config.flag(mako_mods::KEYSTROKES, "space") {
+        let rect = Rect::new(0.0, y, width, 10.0);
+        let fill = if keys.jump { rgba(WHITE, 0.85) } else { idle };
+        p.rect(rect, fill, 2.0);
+        let bar = if keys.jump { rgb(PANEL) } else { rgb(WHITE) };
+        p.rect(Rect::new(width / 2.0 - 10.0, y + 4.0, 20.0, 2.0), bar, 1.0);
+    }
+}
+fn armor(config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> Option<()> {
+    let sample = sample_armor();
+    let mut stacks: Vec<&ItemStack> = Vec::with_capacity(5);
+    if frame.sample {
+        stacks.extend(sample.iter().flatten());
+    } else {
+        stacks.extend((0..ARMOR_SLOTS).filter_map(|i| frame.inventory.slot(ARMOR_START + i)));
+        if config.flag(mako_mods::ARMOR_STATUS, "held") {
+            stacks.extend(frame.inventory.held());
+        }
+    }
+    if stacks.is_empty() {
+        return None;
+    }
+    let durability = config.flag(mako_mods::ARMOR_STATUS, "durability");
+    for (row, stack) in stacks.into_iter().enumerate() {
+        let y = row as f32 * 17.0;
+        p.item(0.0, y, stack);
+        let max = max_damage(stack.item);
+        if durability && max > 0 {
+            let left = i32::from(max) - i32::from(stack.damage);
+            let fraction = f64::from(left.max(0)) / f64::from(max);
+            p.text(
+                19.0,
+                y + 4.0,
+                &left.max(0).to_string(),
+                durability_color(fraction),
+            );
+        } else if stack.count > 1 {
+            p.text(19.0, y + 4.0, &stack.count.to_string(), WHITE);
+        }
+    }
+    Some(())
+}
+
+fn potions(config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> Option<()> {
+    let list = if frame.sample {
+        &SAMPLE_POTIONS[..]
+    } else {
+        frame.potions
+    };
+    if list.is_empty() {
+        return None;
+    }
+    let icons = config.flag(mako_mods::POTION_STATUS, "icons");
+    let mut y = 0.0;
+    for line in list {
+        let Some(kind) = POTIONS.iter().find(|k| k.id == line.id) else {
+            continue;
+        };
+        let x = if icons { 21.0 } else { 0.0 };
+        if icons && let Some(icon) = kind.icon {
+            let src = [
+                (GUI_INVENTORY.x + u32::from(icon % 8) * 18) as f32,
+                (GUI_INVENTORY.y + 198 + u32::from(icon / 8) * 18) as f32,
+                18.0,
+                18.0,
+            ];
+            p.sprite(0.0, y, 18.0, src);
+        }
+        let name = frame.lang.get(kind.key).unwrap_or(kind.name);
+        let title = format!("{name}{}", level(frame.lang, line.amplifier));
+        p.text(x, y, &title, WHITE);
+        p.text(x, y + 10.0, &duration_text(line.ticks), DIM);
+        y += 22.0;
+    }
+    Some(())
+}
+
+pub fn hud_ids() -> impl Iterator<Item = &'static str> {
+    BUILTIN.iter().filter(|m| m.hud.is_some()).map(|m| m.id)
+}
+
+pub fn element_size(id: &str, config: &ModConfig, frame: &HudFrame) -> Option<(f32, f32)> {
+    let mut painter = Painter {
+        ui: None,
+        font: frame.font,
+        items: frame.items,
+        origin: (0.0, 0.0),
+        extent: (0.0, 0.0),
+    };
+    content(id, config, frame, &mut painter)?;
+    let pad = if padded(id, config) { PAD * 2.0 } else { 0.0 };
+    let (w, h) = painter.extent;
+    Some(((w + pad).ceil(), (h + pad).ceil()))
+}
+
+pub fn paint(
+    ui: &mut Ui,
+    id: &str,
+    config: &ModConfig,
+    frame: &HudFrame,
+    (x, y): (f32, f32),
+    size: (f32, f32),
+) {
+    let pad = if padded(id, config) {
+        ui.rect(x, y, size.0, size.1, rgba(PANEL, 0.55), 2.0);
+        PAD
+    } else {
+        0.0
+    };
+    let mut painter = Painter {
+        ui: Some(ui),
+        font: frame.font,
+        items: frame.items,
+        origin: (x + pad, y + pad),
+        extent: (0.0, 0.0),
+    };
+    content(id, config, frame, &mut painter);
+}
+
+pub fn element_rect(placement: Placement, size: (f32, f32), screen: (f32, f32)) -> Rect {
+    let (w, h) = (size.0 * placement.scale, size.1 * placement.scale);
+    let room_x = (screen.0 - w - 2.0 * MARGIN).max(0.0);
+    let room_y = (screen.1 - h - 2.0 * MARGIN).max(0.0);
+    Rect::new(
+        (MARGIN + placement.x * room_x).round(),
+        (MARGIN + placement.y * room_y).round(),
+        w,
+        h,
+    )
+}
+
+pub fn placement_at(top_left: (f32, f32), rect: Rect, screen: (f32, f32), scale: f32) -> Placement {
+    let room_x = (screen.0 - rect.w - 2.0 * MARGIN).max(0.0);
+    let room_y = (screen.1 - rect.h - 2.0 * MARGIN).max(0.0);
+    let fraction = |v: f32, room: f32| {
+        if room > 0.0 {
+            ((v - MARGIN) / room).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    };
+    Placement {
+        x: fraction(top_left.0, room_x),
+        y: fraction(top_left.1, room_y),
+        scale,
+    }
+}
+
+pub fn draw_scaled(
+    ui: &mut Ui,
+    id: &str,
+    config: &ModConfig,
+    frame: &HudFrame,
+    rect: Rect,
+    scale: f32,
+) {
+    let Some(size) = element_size(id, config, frame) else {
+        return;
+    };
+    let base = ui.scale();
+    ui.set_scale(base * scale);
+    paint(
+        ui,
+        id,
+        config,
+        frame,
+        (rect.x / scale, rect.y / scale),
+        size,
+    );
+    ui.set_scale(base);
+}
+
+pub fn snapped_scale(scale: f32, base: f32) -> f32 {
+    if base <= 0.0 {
+        return scale;
+    }
+    (base * scale).round().max(1.0) / base
+}
+
+pub fn layout(
+    config: &ModConfig,
+    active: impl Fn(&str) -> bool,
+    frame: &HudFrame,
+    (screen, base): ((f32, f32), f32),
+    out: &mut Vec<(&'static str, Rect, f32)>,
+) {
+    out.clear();
+    for id in hud_ids() {
+        if !active(id) {
+            continue;
+        }
+        let (Some(size), Some(placement)) = (element_size(id, config, frame), config.placement(id))
+        else {
+            continue;
+        };
+        let scale = snapped_scale(placement.scale, base);
+        let placement = Placement { scale, ..placement };
+        out.push((id, element_rect(placement, size, screen), scale));
+    }
+}
+
+pub fn draw_all(
+    ui: &mut Ui,
+    config: &ModConfig,
+    active: impl Fn(&str) -> bool,
+    frame: &HudFrame,
+    scratch: &mut Vec<(&'static str, Rect, f32)>,
+) {
+    layout(config, active, frame, (ui.size(), ui.scale()), scratch);
+    for &(id, rect, scale) in scratch.iter() {
+        draw_scaled(ui, id, config, frame, rect, scale);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame<'a>(
+        font: &'a BitmapFont,
+        items: &'a ItemIcons,
+        inventory: &'a Inventory,
+        lang: &'a Translations,
+        sample: bool,
+    ) -> HudFrame<'a> {
+        HudFrame {
+            font,
+            items,
+            inventory,
+            lang,
+            fps: 0,
+            cps: (3, 1),
+            keys: Keys::default(),
+            position: None,
+            yaw: 0.0,
+            sprint: SprintState::Idle,
+            potions: &[],
+            sample,
+        }
+    }
+
+    #[test]
+    fn empty_elements_hide_and_samples_show() {
+        let font = BitmapFont::from_atlas(&[]);
+        let items = ItemIcons::default();
+        let inventory = Inventory::default();
+        let lang = Translations::default();
+        let config = ModConfig::default();
+        let live = frame(&font, &items, &inventory, &lang, false);
+        for id in [
+            mako_mods::COORDINATES,
+            mako_mods::ARMOR_STATUS,
+            mako_mods::POTION_STATUS,
+            mako_mods::TOGGLE_SPRINT,
+        ] {
+            assert_eq!(element_size(id, &config, &live), None, "{id}");
+        }
+        assert!(element_size(mako_mods::FPS, &config, &live).is_some());
+        let sample = frame(&font, &items, &inventory, &lang, true);
+        for id in hud_ids() {
+            let (w, h) = element_size(id, &config, &sample).unwrap_or_default();
+            assert!(w > 0.0 && h > 0.0, "{id}");
+        }
+        assert_eq!(element_size(mako_mods::FREELOOK, &config, &sample), None);
+    }
+
+    #[test]
+    fn placement_round_trips_through_the_screen() {
+        let screen = (427.0, 240.0);
+        let placement = Placement {
+            x: 0.25,
+            y: 0.75,
+            scale: 1.5,
+        };
+        let rect = element_rect(placement, (40.0, 20.0), screen);
+        assert_eq!((rect.w, rect.h), (60.0, 30.0));
+        let back = placement_at((rect.x, rect.y), rect, screen, 1.5);
+        assert!((back.x - 0.25).abs() < 0.01 && (back.y - 0.75).abs() < 0.01);
+        let corner = element_rect(
+            Placement {
+                x: 1.0,
+                y: 1.0,
+                scale: 1.0,
+            },
+            (40.0, 20.0),
+            screen,
+        );
+        assert_eq!(corner.x + corner.w, screen.0 - MARGIN);
+        assert_eq!(corner.y + corner.h, screen.1 - MARGIN);
+    }
+
+    #[test]
+    fn durations_read_like_vanilla() {
+        assert_eq!(duration_text(0), "0:00");
+        assert_eq!(duration_text(1800), "1:30");
+        assert_eq!(duration_text(20 * 600), "10:00");
+        assert_eq!(duration_text(DURATION_MAX), "**:**");
+        assert_eq!(facing(0.0), "South (+Z)");
+        assert_eq!(facing(-90.0), "East (+X)");
+        assert_eq!(facing(180.0), "North (-Z)");
+    }
+}
