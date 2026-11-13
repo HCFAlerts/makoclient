@@ -147,7 +147,12 @@ impl ParticleSystem {
     pub fn in_range(eye: [f64; 3], at: [f64; 3], long_distance: bool) -> bool {
         let d = [eye[0] - at[0], eye[1] - at[1], eye[2] - at[2]];
         let squared = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-        squared <= if long_distance { FAR_SQUARED } else { NEAR_SQUARED }
+        squared
+            <= if long_distance {
+                FAR_SQUARED
+            } else {
+                NEAR_SQUARED
+            }
     }
 
     pub fn clamp_count(count: i32) -> usize {
@@ -242,9 +247,18 @@ fn move_by(p: &mut Particle, world: &World, boxes: &mut Vec<Aabb>) {
     if p.collides {
         let sweep = bb.add_coord(dx, dy, dz);
         boxes.clear();
-        let (x0, x1) = (sweep.min_x.floor() as i32, (sweep.max_x + 1.0).floor() as i32);
-        let (y0, y1) = (sweep.min_y.floor() as i32 - 1, (sweep.max_y + 1.0).floor() as i32);
-        let (z0, z1) = (sweep.min_z.floor() as i32, (sweep.max_z + 1.0).floor() as i32);
+        let (x0, x1) = (
+            sweep.min_x.floor() as i32,
+            (sweep.max_x + 1.0).floor() as i32,
+        );
+        let (y0, y1) = (
+            sweep.min_y.floor() as i32 - 1,
+            (sweep.max_y + 1.0).floor() as i32,
+        );
+        let (z0, z1) = (
+            sweep.min_z.floor() as i32,
+            (sweep.max_z + 1.0).floor() as i32,
+        );
         for bx in x0..x1 {
             for bz in z0..z1 {
                 for by in y0..y1 {

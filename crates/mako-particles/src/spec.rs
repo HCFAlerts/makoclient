@@ -12,21 +12,40 @@ pub enum Sprite {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Behaviour {
     Falling,
-    Smoke { drag: f32, base: i32, lift: bool },
+    Smoke {
+        drag: f32,
+        base: i32,
+        lift: bool,
+    },
     Crit,
-    Drift { drag: f32, animate: bool },
-    Countdown { drag: f64 },
-    Wake,
+    Drift {
+        drag: f32,
+        animate: bool,
+        lift: bool,
+    },
+    Countdown {
+        drag: f64,
+    },
     Splash,
     Lava,
     Shovel,
     Spark,
-    Portal { origin: [f64; 3] },
-    Enchant { origin: [f64; 3] },
+    Portal {
+        origin: [f64; 3],
+    },
+    Enchant {
+        origin: [f64; 3],
+    },
     Bubble,
     Suspended,
-    Drip { lava: bool, hang: i32 },
-    Fixed { frame: i32, frames: i32 },
+    Drip {
+        lava: bool,
+        hang: i32,
+    },
+    Fixed {
+        frame: i32,
+        frames: i32,
+    },
 }
 
 pub fn sheet_uv(cell: [i32; 2]) -> [f32; 4] {
@@ -75,6 +94,21 @@ fn water_at(world: &World, pos: [f64; 3]) -> bool {
     matches!(id, 8 | 9)
 }
 
+fn below_liquid_surface(world: &World, pos: [f64; 3]) -> bool {
+    let (x, y, z) = (
+        pos[0].floor() as i32,
+        pos[1].floor() as i32,
+        pos[2].floor() as i32,
+    );
+    let state = world.block(x, y, z);
+    if !matches!(state.id(), 8..=11) {
+        return false;
+    }
+    let level = if state.meta() >= 8 { 0 } else { state.meta() };
+    let surface = (y + 1) as f32 - f32::from(level + 1) / 9.0;
+    pos[1] < f64::from(surface)
+}
+
 pub(crate) fn tick(p: &mut Particle, world: &World, boxes: &mut Vec<Aabb>, rng: &mut Rng) -> bool {
     match p.behaviour {
         Behaviour::Falling => {
@@ -100,21 +134,25 @@ pub(crate) fn tick(p: &mut Particle, world: &World, boxes: &mut Vec<Aabb>, rng: 
         }
         Behaviour::Crit => {
             let dead = aged_out(p);
-            p.colour[1] *= 0.96;
-            p.colour[2] *= 0.9;
+            p.colour[1] = (f64::from(p.colour[1]) * 0.96) as f32;
+            p.colour[2] = (f64::from(p.colour[2]) * 0.9) as f32;
             move_by(p, world, boxes);
             scale_velocity(p, f64::from(0.7f32));
             p.vel[1] -= f64::from(0.02f32);
             ground_friction(p);
             !dead
         }
-        Behaviour::Drift { drag, animate } => {
+        Behaviour::Drift {
+            drag,
+            animate,
+            lift,
+        } => {
             let dead = aged_out(p);
             if animate {
                 p.set_index(fade_index(p));
             }
             move_by(p, world, boxes);
-            if p.pos[1] == p.prev[1] {
+            if lift && p.pos[1] == p.prev[1] {
                 p.vel[0] *= 1.1;
                 p.vel[2] *= 1.1;
             }
@@ -125,14 +163,6 @@ pub(crate) fn tick(p: &mut Particle, world: &World, boxes: &mut Vec<Aabb>, rng: 
         Behaviour::Countdown { drag } => {
             move_by(p, world, boxes);
             scale_velocity(p, drag);
-            !counted_out(p)
-        }
-        Behaviour::Wake => {
-            p.vel[1] -= f64::from(p.gravity);
-            move_by(p, world, boxes);
-            scale_velocity(p, f64::from(0.98f32));
-            let left = 60 - p.max_age;
-            p.set_index(19 + left % 4);
             !counted_out(p)
         }
         Behaviour::Splash => {
@@ -191,7 +221,8 @@ pub(crate) fn tick(p: &mut Particle, world: &World, boxes: &mut Vec<Aabb>, rng: 
         Behaviour::Enchant { origin } => {
             let f = 1.0 - p.age as f32 / p.max_age as f32;
             let h = 1.0 - f;
-            let h = h * h * h * h;
+            let h = h * h;
+            let h = h * h;
             p.pos = [
                 origin[0] + p.vel[0] * f64::from(f),
                 origin[1] + p.vel[1] * f64::from(f) - f64::from(h * 1.2),
@@ -213,13 +244,19 @@ pub(crate) fn tick(p: &mut Particle, world: &World, boxes: &mut Vec<Aabb>, rng: 
         }
         Behaviour::Drip { lava, hang } => {
             if lava {
-                p.colour = [1.0, 16.0 / (40 - hang + 16) as f32, 4.0 / (40 - hang + 8) as f32];
+                p.colour = [
+                    1.0,
+                    16.0 / (40 - hang + 16) as f32,
+                    4.0 / (40 - hang + 8) as f32,
+                ];
             } else {
                 p.colour = [0.2, 0.3, 1.0];
             }
             p.vel[1] -= f64::from(p.gravity);
-            let hang = hang - 1;
-            p.behaviour = Behaviour::Drip { lava, hang };
+            p.behaviour = Behaviour::Drip {
+                lava,
+                hang: hang - 1,
+            };
             if hang > 0 {
                 p.vel = [p.vel[0] * 0.02, p.vel[1] * 0.02, p.vel[2] * 0.02];
                 p.set_index(113);
@@ -230,16 +267,19 @@ pub(crate) fn tick(p: &mut Particle, world: &World, boxes: &mut Vec<Aabb>, rng: 
             scale_velocity(p, f64::from(0.98f32));
             let alive = !counted_out(p);
             if p.on_ground {
+                if !lava {
+                    return false;
+                }
+                p.set_index(114);
                 p.vel[0] *= f64::from(0.7f32);
                 p.vel[2] *= f64::from(0.7f32);
-                return false;
             }
-            alive && !water_at(world, p.pos)
+            alive && !below_liquid_surface(world, p.pos)
         }
         Behaviour::Fixed { frame, frames } => {
             let frame = frame + 1;
             p.behaviour = Behaviour::Fixed { frame, frames };
-            frame <= frames
+            frame < frames
         }
     }
 }
