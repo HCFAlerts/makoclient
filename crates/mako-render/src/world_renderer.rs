@@ -22,6 +22,7 @@ pub const PAGE_VERTICES: u32 = 1 << 22;
 pub const PAGE_VERTICES_INTEGRATED: u32 = 1 << 18;
 pub const MAX_QUADS_PER_SECTION: u32 = 4096 * 6;
 const VERTEX_SIZE: u64 = std::mem::size_of::<PackedVertex>() as u64;
+const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SECTION_EXTENT: f32 = 16.0;
 const INDIRECT_STRIDE: u64 = std::mem::size_of::<DrawIndexedIndirect>() as u64;
 
@@ -204,7 +205,6 @@ impl WorldRenderer {
         uniforms: &FrameUniforms,
         atlas: &BlockAtlas,
         color_format: wgpu::TextureFormat,
-        depth_format: wgpu::TextureFormat,
         device_type: wgpu::DeviceType,
         multi_draw: bool,
     ) -> Self {
@@ -390,7 +390,7 @@ impl WorldRenderer {
                     ..Default::default()
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
-                    format: depth_format,
+                    format: DEPTH_FORMAT,
                     depth_write_enabled: Some(depth_write),
                     depth_compare: Some(wgpu::CompareFunction::LessEqual),
                     stencil: Default::default(),
@@ -850,7 +850,6 @@ mod tests {
             &uniforms,
             &crate::checker_atlas(),
             wgpu::TextureFormat::Bgra8UnormSrgb,
-            wgpu::TextureFormat::Depth32Float,
             adapter.get_info().device_type,
             false,
         )

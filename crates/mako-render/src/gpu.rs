@@ -131,9 +131,11 @@ fn create_pacing(
     vsync: bool,
     refresh_millihertz: Option<u32>,
 ) -> Option<Pacing> {
-    let pace_immediate = std::env::var_os("MAKO_PACE_IMMEDIATE").is_some()
-        && config.present_mode == wgpu::PresentMode::Immediate;
-    (!vsync && (config.present_mode == wgpu::PresentMode::Mailbox || pace_immediate)).then(|| {
+    let paced = matches!(
+        config.present_mode,
+        wgpu::PresentMode::Mailbox | wgpu::PresentMode::Immediate
+    );
+    (!vsync && paced).then(|| {
         let pacer = PresentPacer::new(refresh_millihertz);
         log::info!(
             "no tearing mode: presenting at most every {:?}, the frames in between are drawn but not shown",
@@ -293,7 +295,6 @@ impl Renderer {
             &frame_uniforms,
             atlas,
             config.format,
-            DEPTH_FORMAT,
             adapter_info.device_type,
             multi_draw,
         );
