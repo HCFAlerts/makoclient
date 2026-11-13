@@ -3,6 +3,9 @@ use std::collections::HashMap;
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
+use crate::frame_arena::{ArenaSlice, FrameArena};
+use crate::queue_gate::GatedQueue;
+
 const ATLAS_SIZE: u32 = 1024;
 pub const GUI_SIZE: u32 = mako_assets::GUI_ATLAS_SIZE;
 const GLYPH_PADDING: u32 = 1;
@@ -532,6 +535,7 @@ struct ScreenUniform {
 
 pub struct UiRenderer {
     pipeline: wgpu::RenderPipeline,
+    pipeline_in_depth_pass: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     bind_group: wgpu::BindGroup,
     screen: wgpu::Buffer,
@@ -543,12 +547,11 @@ pub struct UiRenderer {
     linear: wgpu::Sampler,
     backdrop: wgpu::TextureView,
     theme: wgpu::TextureView,
-    vertex_buffer: wgpu::Buffer,
-    index_buffer: wgpu::Buffer,
-    vertex_capacity: usize,
-    index_capacity: usize,
+    vertices: Option<ArenaSlice>,
+    indices: Option<ArenaSlice>,
     index_count: u32,
     split: u32,
+    screen_size: [f32; 2],
 }
 
 fn cover(target: f32, image: f32) -> (f32, f32) {
@@ -580,6 +583,7 @@ impl UiRenderer {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         color_format: wgpu::TextureFormat,
+        depth_format: wgpu::TextureFormat,
     ) -> Self {
         let atlas = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("ui glyphs"),
@@ -684,45 +688,55 @@ impl UiRenderer {
             immediate_size: 0,
         });
         let shader = device.create_shader_module(wgpu::include_wgsl!("ui.wgsl"));
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("ui"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<UiVertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x2, 1 => Float32x2, 2 => Float32x4,
-                        3 => Float32x2, 4 => Float32x2, 5 => Float32x2
-                    ],
-                })],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: color_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        let vertex_capacity = 4096;
-        let index_capacity = 6144;
+        let make_pipeline = |depth_stencil: Option<wgpu::DepthStencilState>| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("ui"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<UiVertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![
+                            0 => Float32x2, 1 => Float32x2, 2 => Float32x4,
+                            3 => Float32x2, 4 => Float32x2, 5 => Float32x2
+                        ],
+                    })],
+                },
+                primitive: Default::default(),
+                depth_stencil,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: color_format,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let pipeline = make_pipeline(None);
+        let pipeline_in_depth_pass = make_pipeline(Some(wgpu::DepthStencilState {
+            format: depth_format,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }));
         Self {
             pipeline,
+            pipeline_in_depth_pass,
             layout,
             bind_group,
             screen,
+            screen_size: [1.0, 1.0],
             atlas,
             atlas_view: view,
             gui,
@@ -731,20 +745,8 @@ impl UiRenderer {
             linear,
             backdrop,
             theme,
-            vertex_buffer: Self::buffer(
-                device,
-                "ui vertices",
-                vertex_capacity * std::mem::size_of::<UiVertex>(),
-                wgpu::BufferUsages::VERTEX,
-            ),
-            index_buffer: Self::buffer(
-                device,
-                "ui indices",
-                index_capacity * 4,
-                wgpu::BufferUsages::INDEX,
-            ),
-            vertex_capacity,
-            index_capacity,
+            vertices: None,
+            indices: None,
             index_count: 0,
             split: 0,
         }
@@ -885,21 +887,7 @@ impl UiRenderer {
         true
     }
 
-    fn buffer(
-        device: &wgpu::Device,
-        label: &str,
-        size: usize,
-        usage: wgpu::BufferUsages,
-    ) -> wgpu::Buffer {
-        device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(label),
-            size: size as u64,
-            usage: usage | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        })
-    }
-
-    pub fn set_gui(&self, queue: &wgpu::Queue, rgba: &[u8]) -> bool {
+    pub fn set_gui(&self, queue: &GatedQueue, rgba: &[u8]) -> bool {
         if rgba.len() != (GUI_SIZE * GUI_SIZE * 4) as usize {
             return false;
         }
@@ -920,15 +908,18 @@ impl UiRenderer {
         true
     }
 
-    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, ui: &mut Ui) {
-        queue.write_buffer(
-            &self.screen,
-            0,
-            bytemuck::bytes_of(&ScreenUniform {
-                size: [ui.width, ui.height],
-                pad: [0.0, 0.0],
-            }),
-        );
+    pub fn prepare(&mut self, queue: &GatedQueue, arena: &mut FrameArena, ui: &mut Ui) {
+        if self.screen_size != [ui.width, ui.height] {
+            self.screen_size = [ui.width, ui.height];
+            queue.write_buffer(
+                &self.screen,
+                0,
+                bytemuck::bytes_of(&ScreenUniform {
+                    size: self.screen_size,
+                    pad: [0.0, 0.0],
+                }),
+            );
+        }
         if let Some(dirty) = ui.dirty.take() {
             let start = (dirty.min_y * ATLAS_SIZE) as usize;
             let end = (dirty.max_y.min(ATLAS_SIZE) * ATLAS_SIZE) as usize;
@@ -956,54 +947,54 @@ impl UiRenderer {
                 },
             );
         }
-        if ui.vertices.len() > self.vertex_capacity {
-            self.vertex_capacity = ui.vertices.len().next_power_of_two();
-            self.vertex_buffer = Self::buffer(
-                device,
-                "ui vertices",
-                self.vertex_capacity * std::mem::size_of::<UiVertex>(),
-                wgpu::BufferUsages::VERTEX,
-            );
-        }
-        if ui.indices.len() > self.index_capacity {
-            self.index_capacity = ui.indices.len().next_power_of_two();
-            self.index_buffer = Self::buffer(
-                device,
-                "ui indices",
-                self.index_capacity * 4,
-                wgpu::BufferUsages::INDEX,
-            );
-        }
+        self.vertices = None;
+        self.indices = None;
         if !ui.vertices.is_empty() {
-            queue.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&ui.vertices));
-            queue.write_buffer(&self.index_buffer, 0, bytemuck::cast_slice(&ui.indices));
+            self.vertices = arena.upload(bytemuck::cast_slice(&ui.vertices));
+            self.indices = arena.upload(bytemuck::cast_slice(&ui.indices));
         }
-        self.index_count = ui.indices.len() as u32;
+        self.index_count = if self.vertices.is_some() && self.indices.is_some() {
+            ui.indices.len() as u32
+        } else {
+            0
+        };
         self.split = ui
             .model_split
             .map_or(self.index_count, |s| s.min(self.index_count));
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        self.draw_range(pass, 0..self.index_count);
+        self.draw_range(&self.pipeline, pass, 0..self.index_count);
+    }
+
+    pub fn draw_in_depth_pass(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.draw_range(&self.pipeline_in_depth_pass, pass, 0..self.index_count);
     }
 
     pub fn draw_before_models(&self, pass: &mut wgpu::RenderPass<'_>) {
-        self.draw_range(pass, 0..self.split);
+        self.draw_range(&self.pipeline, pass, 0..self.split);
     }
 
     pub fn draw_after_models(&self, pass: &mut wgpu::RenderPass<'_>) {
-        self.draw_range(pass, self.split..self.index_count);
+        self.draw_range(&self.pipeline, pass, self.split..self.index_count);
     }
 
-    fn draw_range(&self, pass: &mut wgpu::RenderPass<'_>, range: std::ops::Range<u32>) {
+    fn draw_range(
+        &self,
+        pipeline: &wgpu::RenderPipeline,
+        pass: &mut wgpu::RenderPass<'_>,
+        range: std::ops::Range<u32>,
+    ) {
         if range.is_empty() {
             return;
         }
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
-        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-        pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        let (Some(vertices), Some(indices)) = (&self.vertices, &self.indices) else {
+            return;
+        };
+        pass.set_vertex_buffer(0, vertices.slice());
+        pass.set_index_buffer(indices.slice(), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(range, 0, 0..1);
     }
 }

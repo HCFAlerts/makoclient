@@ -7,6 +7,8 @@ pub mod crack;
 pub mod daylight;
 pub mod entities;
 pub mod first_person;
+pub mod frame_arena;
+pub mod frame_uniforms;
 pub mod frustum;
 pub mod gpu;
 pub mod mesh_queue;
@@ -15,6 +17,7 @@ pub mod occlusion;
 pub mod outline;
 pub mod pacing;
 pub mod player_model;
+pub mod queue_gate;
 pub mod sky;
 pub mod ui;
 pub mod vertex;
@@ -29,7 +32,7 @@ pub use entities::{
     Armour, Cape, EntityMesh, HandArm, HeldItem, LEATHER_DEFAULT, PlayerInstance, SKIN_SLOTS,
 };
 pub use frustum::Frustum;
-pub use gpu::{RenderError, Renderer, Screenshot, backend_candidates};
+pub use gpu::{RenderError, RenderTimings, Renderer, Screenshot, backend_candidates};
 pub use mesh_queue::MeshQueue;
 pub use mesher::{Mesher, SectionMesh, mesh_sections, sections_affected_by};
 pub use occlusion::Connectivity;

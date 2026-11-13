@@ -194,6 +194,7 @@ pub struct App {
     options_menu: OptionsMenu,
     game_options: GameOptions,
     limiter: FrameLimiter,
+    frame_stats: Option<crate::framestats::FrameStats>,
     difficulty: Option<u8>,
     music_context: Option<MusicContext>,
     day: DayClock,
@@ -428,6 +429,7 @@ impl App {
             options_menu: OptionsMenu::new(),
             game_options,
             limiter: FrameLimiter::default(),
+            frame_stats: crate::framestats::FrameStats::from_env(),
             difficulty: None,
             music_context: None,
             day: DayClock::default(),
@@ -461,7 +463,14 @@ impl App {
                     Window::default_attributes()
                         .with_title(TITLE)
                         .with_visible(!self.options.smoke)
-                        .with_inner_size(PhysicalSize::new(1280, 720)),
+                        .with_inner_size({
+                            let (w, h) = self
+                                .frame_stats
+                                .as_ref()
+                                .and_then(|s| s.window)
+                                .unwrap_or((1280, 720));
+                            PhysicalSize::new(w, h)
+                        }),
                 )
                 .context("cannot create window")?,
         );
@@ -469,10 +478,13 @@ impl App {
         let mut failure = None;
         let mut opened = None;
         for backends in backend_candidates() {
-            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-                backends,
-                ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window.clone()))
-            });
+            let instance = wgpu::Instance::new(
+                wgpu::InstanceDescriptor {
+                    backends,
+                    ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window.clone()))
+                }
+                .with_env(),
+            );
             let surface = match instance.create_surface(window.clone()) {
                 Ok(surface) => surface,
                 Err(error) => {
@@ -540,9 +552,10 @@ impl App {
         gfx.renderer
             .set_render_distance(Some(u32::from(options.render_distance)));
         gfx.renderer.set_brightness(options.gamma);
-        if !self.options.smoke && gfx.window.fullscreen().is_some() != options.fullscreen {
+        let want_fs = options.fullscreen || self.frame_stats.as_ref().is_some_and(|s| s.fullscreen);
+        if !self.options.smoke && gfx.window.fullscreen().is_some() != want_fs {
             gfx.window
-                .set_fullscreen(options.fullscreen.then_some(Fullscreen::Borderless(None)));
+                .set_fullscreen(want_fs.then_some(Fullscreen::Borderless(None)));
         }
     }
 
@@ -2017,6 +2030,16 @@ impl App {
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
+        if self.frame_stats.as_ref().is_some_and(|s| s.auto_demo)
+            && !self.in_game
+            && self.gfx.is_some()
+        {
+            self.enter_demo();
+        }
+        if let Some(s) = &mut self.frame_stats {
+            s.begin(now);
+        }
+        let mut t_phase = now;
 
         if self.in_game {
             if let Err(error) = self.update_network() {
@@ -2087,6 +2110,10 @@ impl App {
             self.mod_menu.set_wallpaper(view);
             self.menu.set_wallpaper(view);
         }
+        if let Some(s) = &mut self.frame_stats {
+            s.phase(0, t_phase.elapsed());
+            t_phase = Instant::now();
+        }
         self.update_audio();
         let info = self.hud_info();
         let ping = self.hud_ping();
@@ -2145,6 +2172,10 @@ impl App {
         *gfx.renderer.boxes_mut() = boxes;
         *gfx.renderer.entities_mut() = figures;
         *gfx.renderer.hand_entities_mut() = hand;
+        if let Some(s) = &mut self.frame_stats {
+            s.phase(1, t_phase.elapsed());
+            t_phase = Instant::now();
+        }
         let (width, height) = gfx.renderer.size();
         let ui = gfx.renderer.ui_mut();
         ui.begin(
@@ -2156,6 +2187,7 @@ impl App {
         let draw_hud = self.frame_log.is_none();
         #[cfg(not(feature = "frame-log"))]
         let draw_hud = true;
+        let draw_hud = draw_hud && !self.frame_stats.as_ref().is_some_and(|s| s.no_hud);
         let mut preview = None;
         let frame = HudFrame {
             font: &self.font,
@@ -2223,6 +2255,10 @@ impl App {
             && hud_mods::hud_ids()
                 .any(|id| self.mods.active(id) && self.mods.config.flag(id, "blur"));
         gfx.renderer.set_region_blur(glass);
+        if let Some(s) = &mut self.frame_stats {
+            s.phase(2, t_phase.elapsed());
+            t_phase = Instant::now();
+        }
         let mut gui_models = std::mem::take(gfx.renderer.gui_entities_mut());
         self.push_inventory_player(&mut gui_models, preview);
         let Some(gfx) = &mut self.gfx else { return };
@@ -2234,8 +2270,22 @@ impl App {
             self.camera.position,
             MESH_BUDGET,
         );
+        if let Some(s) = &mut self.frame_stats {
+            s.phase(3, t_phase.elapsed());
+            t_phase = Instant::now();
+        }
         if !gfx.renderer.render(&render_camera) {
             return;
+        }
+        if let Some(s) = &mut self.frame_stats {
+            let t = gfx.renderer.last_timings();
+            s.phase(4, t.acquire);
+            s.phase(5, t.prepare);
+            s.phase(6, t.encode);
+            s.phase(7, t.submit);
+            s.phase(8, t.present);
+            s.phase(9, t.wait);
+            t_phase = Instant::now();
         }
         self.frames += 1;
         self.fps_frames += 1;
@@ -2253,6 +2303,12 @@ impl App {
             gfx.window.set_title(&format!("{TITLE} - {} FPS", self.fps));
             self.fps_since = now;
             self.fps_frames = 0;
+        }
+        if let Some(s) = &mut self.frame_stats {
+            s.phase(10, t_phase.elapsed());
+            if s.end(Instant::now(), gfx.renderer.presented_frames()) {
+                event_loop.exit();
+            }
         }
         self.finish_screenshot(event_loop);
         if self.options.smoke && self.frames >= SMOKE_FRAMES {

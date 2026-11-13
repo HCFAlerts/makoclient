@@ -2,6 +2,10 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use mako_assets::BlockAtlas;
 
+use crate::frame_arena::{ArenaSlice, FrameArena};
+use crate::frame_uniforms::{FrameUniforms, Slot};
+use crate::queue_gate::GatedQueue;
+
 pub const STAGES: usize = 10;
 pub const MAX_CRACKS: usize = 256;
 const GROW: f32 = 0.001;
@@ -33,8 +37,7 @@ struct CrackUniform {
 pub struct CrackRenderer {
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
-    uniform: wgpu::Buffer,
-    vertices: wgpu::Buffer,
+    vertices: Option<ArenaSlice>,
     scratch: Vec<CrackVertex>,
     count: u32,
 }
@@ -192,7 +195,8 @@ fn usable(crack: &Crack) -> bool {
 impl CrackRenderer {
     pub fn new(
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        uniforms: &FrameUniforms,
+        queue: &GatedQueue,
         atlas: &BlockAtlas,
         color_format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,
@@ -238,18 +242,6 @@ impl CrackRenderer {
             min_filter: wgpu::FilterMode::Nearest,
             ..Default::default()
         });
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("crack frame"),
-            size: std::mem::size_of::<CrackUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let vertices = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("crack vertices"),
-            size: VERTEX_SIZE * (MAX_CRACKS * VERTICES_PER_CRACK) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("crack"),
             entries: &[
@@ -287,7 +279,8 @@ impl CrackRenderer {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: uniform.as_entire_binding(),
+                    resource: uniforms
+                        .binding(Slot::Cracks, std::mem::size_of::<CrackUniform>() as u64),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -362,15 +355,21 @@ impl CrackRenderer {
         Some(Self {
             pipeline,
             bind_group,
-            uniform,
-            vertices,
+            vertices: None,
             scratch: Vec::with_capacity(MAX_CRACKS * VERTICES_PER_CRACK),
             count: 0,
         })
     }
 
-    pub fn prepare(&mut self, queue: &wgpu::Queue, view_proj: &Mat4, cracks: &[Crack]) {
+    pub fn prepare(
+        &mut self,
+        uniforms: &mut FrameUniforms,
+        arena: &mut FrameArena,
+        view_proj: &Mat4,
+        cracks: &[Crack],
+    ) {
         self.scratch.clear();
+        self.vertices = None;
         for crack in cracks.iter().filter(|crack| usable(crack)).take(MAX_CRACKS) {
             push_box(&mut self.scratch, crack);
         }
@@ -378,23 +377,27 @@ impl CrackRenderer {
         if self.scratch.is_empty() {
             return;
         }
+        self.vertices = arena.upload(bytemuck::cast_slice(&self.scratch));
+        if self.vertices.is_none() {
+            self.count = 0;
+            return;
+        }
         let uniform = CrackUniform {
             view_proj: view_proj.to_cols_array_2d(),
         };
-        queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
-        queue.write_buffer(&self.vertices, 0, bytemuck::cast_slice(&self.scratch));
+        uniforms.set(Slot::Cracks, bytemuck::bytes_of(&uniform));
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let Some(vertices) = &self.vertices else {
+            return;
+        };
         if self.count == 0 {
             return;
         }
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
-        pass.set_vertex_buffer(
-            0,
-            self.vertices.slice(..u64::from(self.count) * VERTEX_SIZE),
-        );
+        pass.set_vertex_buffer(0, vertices.slice());
         pass.draw(0..self.count, 0..1);
     }
 }
