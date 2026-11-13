@@ -416,7 +416,13 @@ fn setting_text(info: &ModInfo, slot: usize, mods: &Mods) -> String {
         (SettingKind::Choice { options, .. }, Some(SettingValue::Choice(i))) => {
             options.get(i).copied().unwrap_or("").to_string()
         }
-        (SettingKind::Range { .. }, Some(SettingValue::Number(v))) => format!("{v:.1}"),
+        (SettingKind::Range { .. }, Some(SettingValue::Number(v))) => {
+            if info.id == mako_mods::ZOOM && def.key == "fov_percent" {
+                format!("{v:.0}%")
+            } else {
+                format!("{v:.1}")
+            }
+        }
         _ => String::new(),
     }
 }
@@ -776,7 +782,11 @@ impl ModMenu {
                 mods.changed();
             }
             Hit::ResetMod(i) => {
-                mods.config.reset(BUILTIN[i].id);
+                let id = BUILTIN[i].id;
+                mods.config.reset(id);
+                if id == mako_mods::ZOOM {
+                    mods.zoom.reset();
+                }
                 mods.changed();
             }
             Hit::Options => {
@@ -1553,6 +1563,10 @@ impl ModMenu {
             120.0,
         );
         ui.rect(well.x, well.y, well.w, well.h, rgb(WELL), 8.0);
+        if info.id == mako_mods::ZOOM {
+            zoom_controls(ui, well, mods);
+            return;
+        }
         if let Some(crosshair) = crosshair {
             for (i, (label, background, text)) in
                 [("Light", 0xe8edf2, 0x475565), ("Dark", 0x202d3d, MUTED)]
@@ -1700,6 +1714,50 @@ impl ModMenu {
         );
         let done = Rect::new(bar.x + bar.w - 56.0, bar.y + 4.0, 50.0, 18.0);
         self.button(ui, done, Hit::EditorDone, "Done", true);
+    }
+}
+
+fn zoom_controls(ui: &mut Ui, well: Rect, mods: &Mods) {
+    let id = mako_mods::ZOOM;
+    let key = mods.config.choice(id, "key");
+    let key_name = mako_mods::FREELOOK_KEYS.get(key).copied().unwrap_or("C");
+    let (x, width) = (well.x + 12.0, well.w - 24.0);
+    search_icon(ui, (x + 8.0, well.y + 19.0), 7.0, rgb(LIGHT_BLUE));
+    ui.text(
+        x + 22.0,
+        well.y + 13.0,
+        "Zoom controls",
+        6.5,
+        Weight::SemiBold,
+        rgb(TEXT),
+    );
+    let scroll = if mods.config.flag(id, "scroll") {
+        "Scroll up to zoom in or down to zoom out."
+    } else {
+        "Scrolling selects hotbar slots."
+    };
+    let hold = format!("Hold {key_name} to zoom.");
+    let conflict =
+        mods.active(mako_mods::FREELOOK) && mods.config.choice(mako_mods::FREELOOK, "key") == key;
+    let lines = [
+        (
+            if conflict {
+                "This key is used by Freelook."
+            } else {
+                &hold
+            },
+            if conflict { DANGER } else { TEXT },
+        ),
+        (scroll, MUTED),
+        ("Gameplay bindings take priority.", MUTED),
+    ];
+    let mut y = well.y + 38.0;
+    for (text, color) in lines {
+        for line in wrap(ui, text, 5.5, width) {
+            ui.text(x, y, &line, 5.5, Weight::Regular, rgb(color));
+            y += 9.0;
+        }
+        y += 5.0;
     }
 }
 
@@ -1973,6 +2031,42 @@ mod tests {
         assert_eq!(menu.page, Page::Hub);
         let outcome = menu.key(KeyCode::ShiftRight, None, false, &mut mods);
         assert!(outcome.closed);
+    }
+
+    #[test]
+    fn zoom_menu_updates_and_resets_the_camera_settings() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        let index = BUILTIN
+            .iter()
+            .position(|info| info.id == mako_mods::ZOOM)
+            .unwrap();
+        let info = &BUILTIN[index];
+        let (fov, _) = info.setting("fov_percent").unwrap();
+        let (smooth, _) = info.setting("smooth").unwrap();
+        menu.open();
+        menu.show(Page::Mod(index));
+        draw(&mut menu, &mods, &fixture);
+        assert!(click(&mut menu, &mut mods, &fixture, Hit::Toggle(index)).click);
+        assert!(click(&mut menu, &mut mods, &fixture, Hit::Setting(index, fov, -1)).click);
+        assert_eq!(setting_text(info, fov, &mods), "30%");
+        assert!(
+            click(
+                &mut menu,
+                &mut mods,
+                &fixture,
+                Hit::Setting(index, smooth, 1)
+            )
+            .click
+        );
+        mods.zoom.set_held(true);
+        assert_eq!(mods.zoom.apply_fov(1.0, 0.0), 0.3);
+
+        assert!(click(&mut menu, &mut mods, &fixture, Hit::ResetMod(index)).click);
+        assert!(mods.active(mako_mods::ZOOM));
+        assert_eq!(mods.zoom.apply_fov(1.0, 0.0), 1.0);
+        assert_eq!(setting_text(info, fov, &mods), "35%");
     }
 
     #[test]

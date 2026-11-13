@@ -1,4 +1,7 @@
-const DEFAULT_FOV_SCALE: f32 = 0.35;
+use crate::{ModConfig, SettingValue, ZOOM};
+
+pub(crate) const DEFAULT_FOV_PERCENT: f32 = 35.0;
+const DEFAULT_FOV_SCALE: f32 = DEFAULT_FOV_PERCENT / 100.0;
 const MIN_FOV_SCALE: f32 = 0.08;
 const MAX_FOV_SCALE: f32 = 0.75;
 const SCROLL_STEP: f32 = 0.05;
@@ -8,6 +11,9 @@ const SNAP_DISTANCE: f32 = 0.001;
 #[derive(Debug)]
 pub struct Zoom {
     held: bool,
+    initial_scale: f32,
+    scroll_enabled: bool,
+    smooth: bool,
     zoom_scale: f32,
     current_scale: f32,
 }
@@ -16,6 +22,9 @@ impl Default for Zoom {
     fn default() -> Self {
         Self {
             held: false,
+            initial_scale: DEFAULT_FOV_SCALE,
+            scroll_enabled: true,
+            smooth: true,
             zoom_scale: DEFAULT_FOV_SCALE,
             current_scale: 1.0,
         }
@@ -23,12 +32,26 @@ impl Default for Zoom {
 }
 
 impl Zoom {
+    pub fn configure(&mut self, config: &ModConfig) {
+        let initial_scale = match config.value(ZOOM, "fov_percent") {
+            Some(SettingValue::Number(percent)) => percent / 100.0,
+            _ => DEFAULT_FOV_SCALE,
+        };
+        let scroll_enabled = config.flag(ZOOM, "scroll");
+        if self.initial_scale != initial_scale || self.scroll_enabled != scroll_enabled {
+            self.initial_scale = initial_scale;
+            self.zoom_scale = initial_scale;
+        }
+        self.scroll_enabled = scroll_enabled;
+        self.smooth = config.flag(ZOOM, "smooth");
+    }
+
     pub fn set_held(&mut self, held: bool) {
         self.held = held;
     }
 
     pub fn scroll(&mut self, lines: f32) -> bool {
-        if !self.held {
+        if !self.held || !self.scroll_enabled {
             return false;
         }
         if lines.is_finite() {
@@ -44,12 +67,15 @@ impl Zoom {
     }
 
     pub fn reset(&mut self) {
-        *self = Self::default();
+        self.cancel();
+        self.zoom_scale = self.initial_scale;
     }
 
     pub fn apply_fov(&mut self, fov: f32, dt: f32) -> f32 {
         let target = if self.held { self.zoom_scale } else { 1.0 };
-        if self.current_scale != target {
+        if !self.smooth {
+            self.current_scale = target;
+        } else if self.current_scale != target {
             let remaining = self.current_scale - target;
             let next = remaining * (-dt * SMOOTHING).exp();
             self.current_scale = if next.abs() < SNAP_DISTANCE {

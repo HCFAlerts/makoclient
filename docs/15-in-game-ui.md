@@ -62,7 +62,7 @@ Built: the Right Shift hub, the mod menu, built-in mods, the HUD editor and the 
 
 ## 1.8.9 mod additions (2026-11-13)
 
-- **Zoom.** Hold C and scroll to adjust magnification. The key can be changed in the mod settings. Existing gameplay and freelook bindings take priority when a key is shared. Releasing the key eases back to the normal field of view. Opening a screen, losing focus or a server lock ends the zoom immediately.
+- **Zoom.** Hold C to zoom, then scroll up to zoom in or down to zoom out. The settings show the selected key and flag conflicts with enabled Freelook bindings. Gameplay bindings and Freelook take priority when keys are shared. Set the starting field of view from 10% to 75% (35% by default), turn off scroll adjustment to keep the wheel on the hotbar, or turn off smoothing for instant zoom. Wheel adjustments carry over between holds and reset to the starting value on disconnect, server lock, or a settings reset. Opening a screen, losing focus or a server lock ends the zoom immediately.
 - **Custom crosshair.** Choose a cross, gapped cross or dot, then set its size, color and optional black outline. Adjust line thickness for either cross and the center gap for the gapped cross. The settings page previews the result on light and dark backgrounds.
 - **Ping.** Shows the latency reported in the server's player list and displays `-- ms` when that value is unavailable.
 - **Direction.** Shows the direction the player is facing and its world axis. Both this HUD and Ping can be moved and scaled in the HUD editor.

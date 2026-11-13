@@ -2558,6 +2558,29 @@ mod tests {
     }
 
     #[test]
+    fn zoom_uses_saved_fov_and_allows_hotbar_scroll_when_configured() {
+        let mut app = zoom_app();
+        for (key, value) in [
+            ("fov_percent", SettingValue::Number(20.0)),
+            ("scroll", SettingValue::Bool(false)),
+            ("smooth", SettingValue::Bool(false)),
+        ] {
+            assert!(app.mods.config.set_value(mako_mods::ZOOM, key, value));
+        }
+        app.mods.changed();
+
+        let c = LookTrigger::Key(KeyCode::KeyC);
+        let normal = app.render_camera(0.0).fov_y;
+        assert!(app.playing_bind(c, true, false, false));
+        assert_eq!(app.render_camera(0.0).fov_y, normal * 0.2);
+        app.scroll_playing(MouseScrollDelta::LineDelta(0.0, 1.0));
+        assert_eq!(app.world.inventory.selected(), 8);
+        assert_eq!(app.render_camera(0.0).fov_y, normal * 0.2);
+        assert!(app.playing_bind(c, false, false, false));
+        assert_eq!(app.render_camera(0.0).fov_y, normal);
+    }
+
+    #[test]
     fn zoom_rebinds_without_stealing_gameplay_or_freelook_keys() {
         let mut app = zoom_app();
         let normal = app.camera.fov_y;

@@ -134,6 +134,7 @@ impl Mods {
         self.crosshair = self
             .active(mako_mods::CUSTOM_CROSSHAIR)
             .then(|| Crosshair::from_config(&self.config));
+        self.zoom.configure(&self.config);
         if !self.active(mako_mods::ZOOM) {
             self.zoom.reset();
         }
@@ -289,11 +290,19 @@ mod tests {
 
     #[test]
     fn server_lock_and_disconnect_reset_zoom_immediately() {
-        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut config = ModConfig::default();
+        assert!(config.set_value(
+            mako_mods::ZOOM,
+            "fov_percent",
+            mako_mods::SettingValue::Number(25.0),
+        ));
+        let mut mods = Mods::new(config, None);
         assert!(!mods.active(mako_mods::ZOOM));
         assert!(mods.toggle(mako_mods::ZOOM));
         mods.zoom.set_held(true);
-        assert!(mods.zoom.apply_fov(1.0, 0.05) < 1.0);
+        assert_eq!(mods.zoom.apply_fov(1.0, 0.5), 0.25);
+        assert!(mods.zoom.scroll(1.0));
+        assert!(mods.zoom.apply_fov(1.0, 0.5) < 0.25);
 
         let replies = mods.receive(
             control::CHANNEL,
@@ -314,10 +323,14 @@ mod tests {
         assert_eq!(mods.zoom.apply_fov(1.0, 0.05), 1.0);
 
         mods.zoom.set_held(true);
-        assert!(mods.zoom.apply_fov(1.0, 0.05) < 1.0);
+        assert_eq!(mods.zoom.apply_fov(1.0, 0.5), 0.25);
+        assert!(mods.zoom.scroll(1.0));
+        assert!(mods.zoom.apply_fov(1.0, 0.5) < 0.25);
         mods.leave_server();
         assert!(mods.active(mako_mods::ZOOM));
         assert_eq!(mods.zoom.apply_fov(1.0, 0.0), 1.0);
+        mods.zoom.set_held(true);
+        assert_eq!(mods.zoom.apply_fov(1.0, 0.5), 0.25);
     }
 
     #[test]

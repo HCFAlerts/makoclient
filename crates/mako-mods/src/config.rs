@@ -365,6 +365,31 @@ mod tests {
     }
 
     #[test]
+    fn old_zoom_settings_keep_the_binding_and_get_new_defaults() {
+        let mut config = ModConfig::from_json(
+            r#"{"version":1,"mods":{"zoom":{"enabled":true,"settings":{"key":"Mouse 4"}}}}"#,
+        )
+        .unwrap();
+        let id = crate::ZOOM;
+        assert!(config.enabled(id));
+        assert_eq!(config.choice(id, "key"), 3);
+        assert_eq!(
+            config.value(id, "fov_percent"),
+            Some(SettingValue::Number(35.0))
+        );
+        assert!(config.flag(id, "scroll"));
+        assert!(config.flag(id, "smooth"));
+        assert!(config.set_value(id, "fov_percent", SettingValue::Number(22.0)));
+        assert_eq!(
+            config.value(id, "fov_percent"),
+            Some(SettingValue::Number(20.0))
+        );
+        assert!(config.set_value(id, "scroll", SettingValue::Bool(false)));
+        assert!(config.set_value(id, "smooth", SettingValue::Bool(false)));
+        assert_eq!(ModConfig::from_json(&config.to_json()).unwrap(), config);
+    }
+
+    #[test]
     fn broken_values_fall_back_to_defaults() {
         let text = r#"{
             "version": 1,

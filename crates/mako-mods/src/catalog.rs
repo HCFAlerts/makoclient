@@ -263,18 +263,32 @@ pub const BUILTIN: &[ModInfo] = &[
     ModInfo {
         id: crate::ZOOM,
         name: "Zoom",
-        description: "Hold the zoom key and scroll to change magnification.",
+        description: "Magnifies your view while you hold the zoom key.",
         category: Category::Visual,
         new: true,
         hud: None,
-        settings: &[SettingDef {
-            key: "key",
-            label: "Key",
-            kind: SettingKind::Choice {
-                options: FREELOOK_KEYS,
-                default: 1,
+        settings: &[
+            SettingDef {
+                key: "key",
+                label: "Zoom key",
+                kind: SettingKind::Choice {
+                    options: FREELOOK_KEYS,
+                    default: 1,
+                },
             },
-        }],
+            SettingDef {
+                key: "fov_percent",
+                label: "Starting field of view",
+                kind: SettingKind::Range {
+                    min: 10.0,
+                    max: 75.0,
+                    step: 5.0,
+                    default: crate::zoom::DEFAULT_FOV_PERCENT,
+                },
+            },
+            toggle("scroll", "Scroll to adjust", true),
+            toggle("smooth", "Smooth transition", true),
+        ],
     },
 ];
 
