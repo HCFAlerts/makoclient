@@ -35,7 +35,6 @@ const FIRE: [u16; 1] = [51];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Survival,
-    #[cfg(test)]
     Creative,
 }
 
@@ -692,15 +691,15 @@ mod tests {
             for _ in 0..100 {
                 survival.tick(&mut world, &mut player, |_| None);
             }
-            assert_eq!(survival.time_of_day(), 100);
+            assert_eq!(survival.time_of_day(), 1100);
             survival.set_paused(true);
             for _ in 0..100 {
                 survival.tick(&mut world, &mut player, |_| None);
             }
-            assert_eq!(survival.time_of_day(), 100);
+            assert_eq!(survival.time_of_day(), 1100);
             survival.set_paused(false);
             survival.tick(&mut world, &mut player, |_| None);
-            assert_eq!(survival.time_of_day(), 101);
+            assert_eq!(survival.time_of_day(), 1101);
         }
     }
 }

@@ -141,6 +141,7 @@ pub struct Options {
     pub checker: bool,
     pub vsync: bool,
     pub singleplayer: bool,
+    pub creative: bool,
     pub connect: Option<Target>,
     pub name: String,
     pub capture: Option<Capture>,
@@ -1221,13 +1222,30 @@ impl App {
         self.server = None;
         self.world = world;
         self.sandbox = Some(session);
-        self.survival = Some(Survival::new(survival::Mode::Survival, spawn));
-        self.health = Some(MAX_HEALTH);
         self.sim.spawn(spawn[0], spawn[1], spawn[2], 0.0, 0.0);
         self.sim.sync_camera(&mut self.camera);
         self.mesh_queue.push(&section_positions(&self.world));
         self.enter_game();
+        let mode = if self.options.creative {
+            survival::Mode::Creative
+        } else {
+            survival::Mode::Survival
+        };
+        self.survival = Some(Survival::new(mode, spawn));
+        self.set_local_gamemode(mode);
         log::info!("entered the in-memory world");
+    }
+
+    fn set_local_gamemode(&mut self, mode: survival::Mode) {
+        let gamemode = match mode {
+            survival::Mode::Survival => 0,
+            survival::Mode::Creative => 1,
+        };
+        self.gamemode = gamemode;
+        self.health = (gamemode == 0).then_some(MAX_HEALTH);
+        self.containers
+            .set_creative(gamemode == 1, &mut self.world.inventory);
+        self.sim.set_gamemode(gamemode);
     }
 
     fn reset_world(&mut self) {
@@ -4662,6 +4680,7 @@ mod tests {
             checker: false,
             vsync: false,
             singleplayer: false,
+            creative: false,
             connect: None,
             name: "ZoomTest".to_string(),
             capture: None,

@@ -173,6 +173,7 @@ fn main() -> Result<()> {
         checker: has("--checker"),
         vsync: !has("--no-vsync"),
         singleplayer: has("--singleplayer") && OFFLINE_ALLOWED,
+        creative: has("--creative"),
         connect,
         name: name.to_string(),
         capture,

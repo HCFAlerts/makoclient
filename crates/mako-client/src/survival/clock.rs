@@ -1,5 +1,5 @@
 const DAY_LENGTH: u64 = 24_000;
-const DAWN: u64 = 0;
+const START: u64 = 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TickClock {
@@ -10,7 +10,7 @@ pub struct TickClock {
 impl Default for TickClock {
     fn default() -> Self {
         Self {
-            ticks: DAWN,
+            ticks: START,
             paused: false,
         }
     }
@@ -39,8 +39,8 @@ mod tests {
     #[test]
     fn one_tick_is_one_time_unit_and_a_day_wraps_at_24000() {
         let mut clock = TickClock::default();
-        assert_eq!(clock.time_of_day(), 0);
-        for _ in 0..23_999 {
+        assert_eq!(clock.time_of_day(), 1000);
+        for _ in 0..22_999 {
             clock.tick();
         }
         assert_eq!(clock.time_of_day(), 23_999);
@@ -60,9 +60,9 @@ mod tests {
         for _ in 0..500 {
             clock.tick();
         }
-        assert_eq!(clock.time_of_day(), 100);
+        assert_eq!(clock.time_of_day(), 1100);
         clock.set_paused(false);
         clock.tick();
-        assert_eq!(clock.time_of_day(), 101);
+        assert_eq!(clock.time_of_day(), 1101);
     }
 }
