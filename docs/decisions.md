@@ -76,6 +76,7 @@ Add every new decision here, with the date.
 | 2026-11-13 | Right Shift opens the HUD editor. The Mods button opens the list from there. The item counter shows the Minecraft icon and a number. | The founder wanted to move HUD widgets immediately after pressing Right Shift and identify the counted item by its icon. |
 | 2026-11-13 | The HUD editor offers Blur, Grid and Snap as separate preferences. Snap uses the screen center and edges. | The founder wanted alignment guides and a blurred background with controls to turn them off. |
 | 2026-11-13 | Use drag-only center and edge guides and save one of six client menu themes per player. | Alignment marks appear when needed and menu appearance is selectable. |
+| 2026-11-14 | The greyed-out Options settings (Skin Customization, Chat Settings, Language, and the Video Settings toggles) behave like vanilla 1.8.9, persist to options.txt with vanilla keys, and the locale, chat mode, chat colors and skin parts are sent in Client Settings on join and on change. Particles and Force Unicode Font are stored only; menus stay English. | Servers and anticheats observe these through packets and rendering, so they must match vanilla; the gaps are tracked in the vanilla checklist. |
 
 ## Proposals (not decided yet)
 

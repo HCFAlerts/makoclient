@@ -12,14 +12,14 @@ use mako_render::{
 };
 
 use crate::app::{
-    block_outline, collect_cracks, load_armour, load_atlas, load_gui_atlas, load_skins,
-    load_sky_textures, load_translations,
+    apply_video_options, block_outline, collect_cracks, load_armour, load_atlas,
+    load_cloud_texture, load_gui_atlas, load_shadow_texture, load_skins, load_sky_textures,
 };
 use crate::chat::Translations;
 use crate::containers::ContainerUi;
 use crate::demo::{LIGHTING_SPAWN, SPAWN, demo_world, lighting_world, section_positions};
 use crate::font::BitmapFont;
-use crate::game_options::GameOptions;
+use crate::game_options::{Clouds, GameOptions, SmoothLighting};
 use crate::gear;
 use crate::hud::{Hud, HudInfo, gui_scale};
 use crate::hud_mods::{self, HudFrame, Keys, PotionLine, SprintState};
@@ -166,6 +166,21 @@ fn options_scene(scene: &Scene) -> Option<OptionsMenu> {
         menu.set_cursor(x, y, (0.0, 0.0), &mut options, &volumes);
     }
     Some(menu)
+}
+
+fn video_scene_options(name: Option<&str>) -> Option<GameOptions> {
+    let mut options = GameOptions::default();
+    match name? {
+        "video-fancy" => {}
+        "video-fast" => {
+            options.fancy_graphics = false;
+            options.smooth_lighting = SmoothLighting::Off;
+            options.clouds = Clouds::Fast;
+            options.mipmap_levels = 0;
+        }
+        _ => return None,
+    }
+    Some(options)
 }
 
 const SKY_RENDER_DISTANCE: u32 = 6;
@@ -558,7 +573,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     if breaking {
         crack_blocks(&mut world);
     }
-    let lang = Arc::new(load_translations());
+    let lang = Arc::new(crate::language::load_translations("en_US"));
     let mut inventory = world.inventory.clone();
     let mut containers = windows(scene, &mut inventory, &lang);
     let effects = snapshot_effects(scene);
@@ -659,6 +674,11 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     load_sky_textures(&mut renderer);
     let textured = load_skins(&renderer);
     load_armour(&renderer);
+    if let Some(options) = video_scene_options(scene.name) {
+        load_cloud_texture(&mut renderer);
+        load_shadow_texture(&mut renderer);
+        apply_video_options(&mut renderer, &options);
+    }
     if matches!(scene.name, Some("players" | "players-slim")) {
         push_players(&mut renderer, scene, textured)?;
     }

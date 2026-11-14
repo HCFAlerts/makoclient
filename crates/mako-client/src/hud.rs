@@ -131,6 +131,7 @@ const DEATH_QUIT_BUTTONS: [DeathButton; 2] = [
 pub struct HudInfo {
     pub fps: u32,
     pub position: Option<(f64, f64, f64)>,
+    pub reduced_debug: bool,
     pub yaw: f32,
     pub pitch: f32,
     pub chunks: usize,
@@ -671,7 +672,7 @@ impl Hud {
             format!("Mako Client 1.8.9 ({} fps)", info.fps),
             format!("C: {} chunks, E: {} entities", info.chunks, info.entities),
         ];
-        if let Some((x, y, z)) = info.position {
+        if let Some((x, y, z)) = info.position.filter(|_| !info.reduced_debug) {
             left.push(String::new());
             left.push(format!("XYZ: {x:.3} / {y:.5} / {z:.3}"));
             left.push(format!(

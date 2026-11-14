@@ -12,19 +12,21 @@ use mako_physics::{
     Aabb, ClickAction, ClickEnv, ClickInput, Clicker, Pick, Target as AttackTarget, entity_box,
     eye_medium, outline_box, pick,
 };
+use mako_protocol::client::ClientSettingsConfig;
 use mako_render::crack::Crack;
 use mako_render::first_person::HandUse;
 use mako_render::player_model::display_matrix;
 use mako_render::sections_affected_by;
 use mako_render::{
     Boxes, Camera, Cape, CapeSwing, DayClock, Dimension, EntityMesh, Frustum, HandArm,
-    INVENTORY_MODEL_SCALE, MeshQueue, PlayerInstance, PlayerPose, Renderer, SkyState,
-    backend_candidates, checker_atlas, mesh_sections, name_tag_anchor, rgba,
+    INVENTORY_MODEL_SCALE, MeshQueue, PlayerInstance, PlayerPose, Renderer, Shadows, SkyState,
+    TerrainSettings, backend_candidates, checker_atlas, mesh_sections, name_tag_anchor, rgba,
 };
+use mako_world::blocks::{RenderKind, block_def};
 use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START};
 use mako_world::{
-    EQUIPMENT_SLOTS, Entities, Entity, EntityKind, Medium, SKIN_PART_CAPE, SKIN_PARTS_ALL,
-    SLOT_HELD, SectionPos, World, Worn, item_data::ITEM_BOW, mob_size,
+    EQUIPMENT_SLOTS, Entities, Entity, EntityKind, Medium, SKIN_PART_CAPE, SLOT_HELD, SectionPos,
+    World, Worn, item_data::ITEM_BOW, mob_size,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -37,10 +39,11 @@ use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use crate::animation::{Animator, Sample};
 use crate::chat::{self, Click, Translations};
+use crate::chat_view::ChatSettings;
 use crate::containers::{ContainerUi, PlayerPreview};
 use crate::demo::{SPAWN, demo_world, section_positions};
 use crate::font::BitmapFont;
-use crate::game_options::GameOptions;
+use crate::game_options::{Clouds, GameOptions};
 use crate::gear;
 use crate::hand::{self, Carried, HandState};
 use crate::heads;
@@ -195,6 +198,7 @@ pub struct App {
     game_options: GameOptions,
     limiter: FrameLimiter,
     difficulty: Option<u8>,
+    server_reduced_debug: bool,
     music_context: Option<MusicContext>,
     day: DayClock,
     dimension: Dimension,
@@ -250,21 +254,6 @@ fn load_real_atlas() -> Result<BlockAtlas> {
     Ok(MinecraftDir::locate()?.version("1.8.9")?.block_atlas()?)
 }
 
-pub fn load_translations() -> Translations {
-    let read = || -> Result<Vec<u8>> {
-        Ok(MinecraftDir::locate()?
-            .version("1.8.9")?
-            .read("assets/minecraft/lang/en_US.lang")?)
-    };
-    match read() {
-        Ok(bytes) => Translations::parse(&String::from_utf8_lossy(&bytes)),
-        Err(error) => {
-            log::warn!("cannot load 1.8.9 translations, chat shows raw keys: {error}");
-            Translations::default()
-        }
-    }
-}
-
 pub fn load_sky_textures(renderer: &mut Renderer) -> bool {
     let load = || -> Result<_> { Ok(MinecraftDir::locate()?.version("1.8.9")?.sky_textures()?) };
     match load() {
@@ -274,6 +263,45 @@ pub fn load_sky_textures(renderer: &mut Renderer) -> bool {
             false
         }
     }
+}
+
+pub fn load_cloud_texture(renderer: &mut Renderer) -> bool {
+    let load = || -> Result<_> { Ok(MinecraftDir::locate()?.version("1.8.9")?.cloud_texture()?) };
+    match load() {
+        Ok(image) => renderer.set_cloud_texture(&image),
+        Err(error) => {
+            log::warn!("cannot load the 1.8.9 cloud texture, clouds are not drawn: {error}");
+            false
+        }
+    }
+}
+
+pub fn load_shadow_texture(renderer: &mut Renderer) -> bool {
+    let load = || -> Result<_> { Ok(MinecraftDir::locate()?.version("1.8.9")?.shadow_texture()?) };
+    match load() {
+        Ok(image) => renderer.set_shadow_texture(&image),
+        Err(error) => {
+            log::warn!("cannot load the 1.8.9 shadow texture, shadows are not drawn: {error}");
+            false
+        }
+    }
+}
+
+pub fn apply_video_options(renderer: &mut Renderer, options: &GameOptions) {
+    renderer.set_terrain_settings(TerrainSettings {
+        smooth_lighting: options.smooth_lighting as u8,
+        fancy: options.fancy_graphics,
+        mipmap_levels: options.mipmap_levels,
+        alternate_blocks: options.alternate_blocks,
+    });
+    let clouds = match options.clouds {
+        Clouds::Off => 0,
+        Clouds::Fast => 1,
+        Clouds::Fancy => u8::from(options.fancy_graphics) + 1,
+    };
+    renderer.set_clouds(clouds);
+    renderer.set_entity_shadows(options.entity_shadows && options.fancy_graphics);
+    renderer.set_view_bobbing(options.view_bobbing);
 }
 
 pub fn load_gui_atlas() -> Option<(Vec<u8>, ItemIcons)> {
@@ -429,6 +457,7 @@ impl App {
             game_options,
             limiter: FrameLimiter::default(),
             difficulty: None,
+            server_reduced_debug: false,
             music_context: None,
             day: DayClock::default(),
             dimension: Dimension::default(),
@@ -454,7 +483,7 @@ impl App {
 
     fn create_gfx(&mut self, event_loop: &ActiveEventLoop) -> Result<Gfx> {
         let atlas = load_atlas(self.options.checker);
-        self.lang = Arc::new(load_translations());
+        self.lang = Arc::new(crate::language::load_translations(&self.game_options.lang));
         let window = Arc::new(
             event_loop
                 .create_window(
@@ -522,7 +551,18 @@ impl App {
         }
         self.skins_loaded = load_skins(&renderer);
         load_sky_textures(&mut renderer);
+        load_cloud_texture(&mut renderer);
+        load_shadow_texture(&mut renderer);
         load_armour(&renderer);
+        self.options_menu.set_languages(
+            crate::language::available_languages()
+                .into_iter()
+                .map(|info| {
+                    let display = info.display();
+                    (info.code, display)
+                })
+                .collect(),
+        );
         if let Some(target) = self.options.connect.clone() {
             self.menu.page = Page::Connecting {
                 target: format!("{}:{}", target.host, target.port),
@@ -540,6 +580,7 @@ impl App {
         gfx.renderer
             .set_render_distance(Some(u32::from(options.render_distance)));
         gfx.renderer.set_brightness(options.gamma);
+        apply_video_options(&mut gfx.renderer, options);
         if !self.options.smoke && gfx.window.fullscreen().is_some() != options.fullscreen {
             gfx.window
                 .set_fullscreen(options.fullscreen.then_some(Fullscreen::Borderless(None)));
@@ -558,10 +599,26 @@ impl App {
         if let Err(error) = self.game_options.save(options_path().as_deref()) {
             log::warn!("cannot save options: {error}");
         }
+        self.send_client_settings();
+    }
+
+    fn send_client_settings(&mut self) {
+        let settings = self.client_settings();
         if let Some(net) = &mut self.net
-            && let Err(error) = net.set_view_distance(self.game_options.render_distance)
+            && let Err(error) = net.set_client_settings(settings)
         {
             log::warn!("{error:#}");
+        }
+    }
+
+    fn client_settings(&self) -> ClientSettingsConfig {
+        let options = &self.game_options;
+        ClientSettingsConfig {
+            locale: options.locale().to_string(),
+            view_distance: i8::try_from(options.render_distance).unwrap_or(i8::MAX),
+            chat_mode: options.chat_mode(),
+            chat_colors: options.chat_colors,
+            skin_parts: options.skin_parts_byte(),
         }
     }
 
@@ -571,6 +628,7 @@ impl App {
 
     fn start_connect(&mut self, mut target: Target) {
         target.view_distance = Some(self.game_options.render_distance);
+        target.client_settings = Some(self.client_settings());
         let target = target.with_session(self.options.session.clone());
         let (sender, receiver) = channel();
         self.server = Some(format!("{}:{}", target.host, target.port));
@@ -631,6 +689,8 @@ impl App {
     fn new_hud(&self) -> Hud {
         let mut hud = Hud::new(self.font.clone());
         hud.items = self.item_icons.clone();
+        hud.set_lang(self.lang.clone());
+        hud.set_chat_settings(ChatSettings::from_options(&self.game_options));
         hud
     }
 
@@ -638,7 +698,6 @@ impl App {
         self.in_game = true;
         self.session_started_at = Instant::now();
         self.hud = self.new_hud();
-        self.hud.set_lang(self.lang.clone());
         self.hud.server_ui.set_local_name(&self.player_name);
         self.perspective = Perspective::First;
         self.game_frames = 0;
@@ -674,6 +733,7 @@ impl App {
         self.net = None;
         self.waiting_for_spawn = None;
         self.difficulty = None;
+        self.server_reduced_debug = false;
         self.containers.reset();
         self.container_shown = false;
         self.world = World::new();
@@ -693,6 +753,7 @@ impl App {
             gfx.renderer.world_mut().clear();
             gfx.renderer.boxes_mut().clear();
             gfx.renderer.entities_mut().clear();
+            gfx.renderer.shadows_mut().clear();
         }
     }
 
@@ -786,6 +847,9 @@ impl App {
         }
         if let Some(difficulty) = changes.difficulty {
             self.difficulty = Some(difficulty);
+        }
+        if let Some(reduced_debug) = changes.reduced_debug {
+            self.server_reduced_debug = reduced_debug;
         }
         if let Some(gamemode) = changes.gamemode {
             self.gamemode = gamemode & 7;
@@ -1209,6 +1273,12 @@ impl App {
         }
         if self.game_options != before {
             self.apply_options();
+            self.hud
+                .set_chat_settings(ChatSettings::from_options(&self.game_options));
+            self.send_client_settings();
+        }
+        if outcome.language {
+            self.reload_language();
         }
         if outcome.save {
             self.save_options();
@@ -1217,6 +1287,11 @@ impl App {
             self.open_screen(Screen::Playing);
         }
         true
+    }
+
+    fn reload_language(&mut self) {
+        self.lang = Arc::new(crate::language::load_translations(&self.game_options.lang));
+        self.hud.set_lang(self.lang.clone());
     }
 
     fn global_key(&mut self, event: &WindowEvent) -> bool {
@@ -1346,7 +1421,11 @@ impl App {
     fn chat_clicked(&mut self, click: &Click) {
         match click {
             Click::OpenUrl(url) if links::is_allowed(url) => {
-                self.open_screen(Screen::ConfirmLink(url.clone()));
+                if self.hud.chat_links_prompt() {
+                    self.open_screen(Screen::ConfirmLink(url.clone()));
+                } else if let Err(error) = links::open(url) {
+                    log::warn!("cannot open {url}: {error}");
+                }
             }
             Click::OpenUrl(url) => log::warn!("refusing to open {url}"),
             Click::RunCommand(command) => self.send_chat(command),
@@ -1564,6 +1643,23 @@ impl App {
         }
     }
 
+    fn send_typed_chat(&mut self, text: &str) {
+        if self.hud.can_send_chat(text) {
+            self.send_chat(text);
+            return;
+        }
+        let message = self
+            .lang
+            .get("chat.cannotSend")
+            .unwrap_or("You cannot send chat messages");
+        let line = format!("\u{a7}c{message}");
+        self.hud.push_chat(
+            chat::legacy(&line, mako_render::rgb(0xffffff)),
+            1,
+            Instant::now(),
+        );
+    }
+
     fn push_entities(&mut self, boxes: &mut Boxes, dt: f32) {
         boxes.clear();
         let k = 1.0 - (-dt * ENTITY_SMOOTHING).exp();
@@ -1727,6 +1823,54 @@ impl App {
         }
     }
 
+    fn push_shadows(&self, shadows: &mut Shadows) {
+        shadows.clear();
+        let options = &self.game_options;
+        if !self.in_game || !(options.entity_shadows && options.fancy_graphics) {
+            return;
+        }
+        let t = self.animator.partial();
+        let own_id = self.net.as_ref().map(NetSession::entity_id);
+        let board = &self.world.scoreboard;
+        let local = self.hud.server_ui.local_name();
+        for (id, entity) in self.world.entities.iter() {
+            if Some(*id) == own_id {
+                continue;
+            }
+            let hidden = match entity.kind {
+                EntityKind::Player { uuid } => match self.world.players.get(uuid) {
+                    Some(info) => {
+                        invisible_to_viewer(board, local, &info.name, entity.is_invisible())
+                    }
+                    None => entity.is_invisible(),
+                },
+                EntityKind::Mob { .. } => entity.is_invisible(),
+                EntityKind::Object { .. } => continue,
+            };
+            if hidden {
+                continue;
+            }
+            let position = self
+                .animator
+                .get(*id)
+                .map(|motion| motion.sample(t).position)
+                .unwrap_or_else(|| {
+                    let (x, y, z) = entity.pos.to_blocks();
+                    Vec3::new(x as f32, y as f32, z as f32)
+                });
+            if let Some(ground_y) = shadow_ground(&self.world, position) {
+                shadows.push(position, ground_y, mako_render::shadows::SHADOW_RADIUS);
+            }
+        }
+        if self.view_perspective().is_third() && self.sim.is_active() {
+            let player = &self.sim.player;
+            let position = Vec3::new(player.x as f32, player.y as f32, player.z as f32);
+            if let Some(ground_y) = shadow_ground(&self.world, position) {
+                shadows.push(position, ground_y, mako_render::shadows::SHADOW_RADIUS);
+            }
+        }
+    }
+
     fn own_look(&self) -> Look {
         let session = self.options.session.as_ref();
         let own = self.net.as_ref().and_then(NetSession::uuid);
@@ -1782,7 +1926,7 @@ impl App {
                     player.sneaking,
                 ),
             }),
-            layers: SKIN_PARTS_ALL,
+            layers: self.game_options.skin_parts_byte(),
             local: true,
             armour: gear::armour_from(equipment),
         }
@@ -1881,12 +2025,17 @@ impl App {
         }
     }
 
+    fn reduced_debug(&self) -> bool {
+        self.game_options.reduced_debug_info || self.server_reduced_debug
+    }
+
     fn hud_info(&self) -> HudInfo {
         let player = &self.sim.player;
         let active = self.sim.is_active();
         HudInfo {
             fps: self.fps,
             position: active.then_some((player.x, player.y, player.z)),
+            reduced_debug: self.reduced_debug(),
             yaw: player.yaw,
             pitch: player.pitch,
             chunks: self.world.columns().count(),
@@ -2100,11 +2249,12 @@ impl App {
         let keys = self.input.hud_keys(self.attack_held, self.use_held);
         let sprint = self.sprint_state();
         self.potions.update(&self.world.effects, now);
-        let (mut boxes, mut figures, mut hand) = match &mut self.gfx {
+        let (mut boxes, mut figures, mut hand, mut shadows) = match &mut self.gfx {
             Some(gfx) => (
                 std::mem::take(gfx.renderer.boxes_mut()),
                 std::mem::take(gfx.renderer.entities_mut()),
                 std::mem::take(gfx.renderer.hand_entities_mut()),
+                std::mem::take(gfx.renderer.shadows_mut()),
             ),
             None => return,
         };
@@ -2127,6 +2277,16 @@ impl App {
         self.push_entities(&mut boxes, dt);
         self.push_players(&mut figures, &render_camera);
         self.push_hand(&mut hand, dt);
+        self.push_shadows(&mut shadows);
+        let (walked, bob) = if self.in_game && !self.view_perspective().is_third() && !self.free_fly
+        {
+            self.self_model
+                .sample()
+                .map(|sample| (sample.walked, sample.bob))
+                .unwrap_or((0.0, 0.0))
+        } else {
+            (0.0, 0.0)
+        };
         let outline = self.outline_target();
         let own_crack = if self.in_game {
             self.clicker.crack()
@@ -2145,6 +2305,8 @@ impl App {
         *gfx.renderer.boxes_mut() = boxes;
         *gfx.renderer.entities_mut() = figures;
         *gfx.renderer.hand_entities_mut() = hand;
+        *gfx.renderer.shadows_mut() = shadows;
+        gfx.renderer.set_view_bob(walked, bob);
         let (width, height) = gfx.renderer.size();
         let ui = gfx.renderer.ui_mut();
         ui.begin(
@@ -2401,7 +2563,7 @@ impl ApplicationHandler for App {
                         match code {
                             KeyCode::Escape => self.open_screen(Screen::Playing),
                             KeyCode::Enter | KeyCode::NumpadEnter => {
-                                self.send_chat(&text);
+                                self.send_typed_chat(&text);
                                 self.open_screen(Screen::Playing);
                             }
                             KeyCode::Backspace => self.hud.backspace(),
@@ -2589,6 +2751,20 @@ pub fn block_outline(
     ))
 }
 
+fn shadow_ground(world: &World, position: Vec3) -> Option<f32> {
+    let x = position.x.floor() as i32;
+    let z = position.z.floor() as i32;
+    let y = position.y.floor() as i32;
+    for dy in 0..=2 {
+        let block_y = y - dy;
+        let def = block_def(world.block(x, block_y, z).id());
+        if def.kind == RenderKind::Solid && def.occludes {
+            return Some((block_y + 1) as f32);
+        }
+    }
+    None
+}
+
 fn attack_targets(entities: &Entities) -> impl Iterator<Item = AttackTarget> + '_ {
     entities.iter().filter_map(|(id, entity)| {
         let (width, height, border, player) = match entity.kind {
@@ -2751,5 +2927,50 @@ mod tests {
         assert!(app.playing_bind(mouse, true, false, false));
         assert!(app.mods.freelook.is_active());
         assert_eq!(app.render_camera(0.5).fov_y, normal);
+    }
+
+    #[test]
+    fn shadow_ground_sits_on_the_highest_solid_block_below_the_feet() {
+        let mut world = World::new();
+        world.insert_column(
+            mako_world::ColumnPos { x: 0, z: 0 },
+            mako_world::Column::empty(),
+        );
+        world.set_block(0, 64, 0, mako_world::BlockState::new(1, 0));
+        assert_eq!(shadow_ground(&world, Vec3::new(0.5, 65.0, 0.5)), Some(65.0));
+        assert_eq!(shadow_ground(&world, Vec3::new(0.5, 66.5, 0.5)), Some(65.0));
+        assert_eq!(shadow_ground(&world, Vec3::new(0.5, 68.0, 0.5)), None);
+        assert_eq!(shadow_ground(&world, Vec3::new(5.5, 65.0, 5.5)), None);
+    }
+
+    #[test]
+    fn reduced_debug_hides_coordinates_when_either_flag_is_set() {
+        let mut app = zoom_app();
+        assert!(!app.reduced_debug());
+        assert!(!app.hud_info().reduced_debug);
+        app.game_options.reduced_debug_info = true;
+        assert!(app.reduced_debug());
+        assert!(app.hud_info().reduced_debug);
+        app.game_options.reduced_debug_info = false;
+        app.server_reduced_debug = true;
+        assert!(app.reduced_debug());
+        assert!(app.hud_info().reduced_debug);
+    }
+
+    #[test]
+    fn client_settings_carry_the_vanilla_fields() {
+        let mut app = zoom_app();
+        app.game_options.lang = "cs_CZ".into();
+        app.game_options.render_distance = 9;
+        app.game_options.chat_visibility = crate::game_options::ChatVisibility::CommandsOnly;
+        app.game_options.chat_colors = false;
+        app.game_options
+            .set_skin_part(crate::game_options::SkinPart::Hat, false);
+        let settings = app.client_settings();
+        assert_eq!(settings.locale, "cs_CZ");
+        assert_eq!(settings.view_distance, 9);
+        assert_eq!(settings.chat_mode, 1);
+        assert!(!settings.chat_colors);
+        assert_eq!(settings.skin_parts, 0x7f & !0x40);
     }
 }

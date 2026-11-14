@@ -21,6 +21,7 @@ mod hud_mods;
 mod input;
 mod items;
 mod keybinds;
+mod language;
 mod limiter;
 mod links;
 mod menu;

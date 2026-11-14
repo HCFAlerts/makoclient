@@ -5,7 +5,8 @@ use mako_auth::{Auth, Endpoints, GameSession};
 use mako_physics::{DigStatus, EntityAction, MovePacket, TickOutput};
 use mako_protocol::chunk::has_sky_light;
 use mako_protocol::client::{
-    ClientConfig, Connection, ServerEvent, connect_offline_with, connect_online_with,
+    ClientConfig, ClientSettingsConfig, Connection, ServerEvent, connect_offline_with,
+    connect_online_with,
 };
 use mako_protocol::codec::Position;
 use mako_protocol::play::ClientPacket;
@@ -36,6 +37,7 @@ pub struct Target {
     pub name: String,
     pub session: Option<GameSession>,
     pub view_distance: Option<u8>,
+    pub client_settings: Option<ClientSettingsConfig>,
 }
 
 impl Target {
@@ -50,6 +52,7 @@ impl Target {
             name: name.to_string(),
             session: None,
             view_distance: None,
+            client_settings: None,
         })
     }
 
@@ -195,6 +198,7 @@ pub struct Changes {
     pub air: Option<i16>,
     pub absorption: Option<f32>,
     pub difficulty: Option<u8>,
+    pub reduced_debug: Option<bool>,
     pub time_of_day: Option<i64>,
     pub dimension: Option<i32>,
     pub respawned: bool,
@@ -240,6 +244,9 @@ impl NetSession {
     pub fn connect(target: &Target) -> Result<Self> {
         let connection =
             open(target).with_context(|| format!("cannot join {}:{}", target.host, target.port))?;
+        if let Some(settings) = &target.client_settings {
+            connection.set_client_settings(settings.clone())?;
+        }
         log::info!(
             "logged in to {}:{} as {}",
             target.host,
@@ -256,10 +263,8 @@ impl NetSession {
         })
     }
 
-    pub fn set_view_distance(&mut self, chunks: u8) -> Result<()> {
-        Ok(self
-            .connection
-            .set_view_distance(i8::try_from(chunks).unwrap_or(i8::MAX))?)
+    pub fn set_client_settings(&mut self, settings: ClientSettingsConfig) -> Result<()> {
+        Ok(self.connection.set_client_settings(settings)?)
     }
 
     pub fn stats(&self) -> NetStats {
@@ -268,6 +273,10 @@ impl NetSession {
 
     pub fn uuid(&self) -> Option<u128> {
         self.uuid
+    }
+
+    pub fn entity_id(&self) -> i32 {
+        self.entity_id
     }
 
     pub fn poll(&mut self, world: &mut World) -> Result<Changes> {
@@ -297,9 +306,11 @@ impl NetSession {
                 gamemode,
                 dimension,
                 difficulty,
+                reduced_debug,
                 ..
             } => {
                 changes.difficulty = Some(difficulty);
+                changes.reduced_debug = Some(reduced_debug);
                 self.joined = true;
                 self.entity_id = entity_id;
                 self.dimension = i32::from(dimension);
