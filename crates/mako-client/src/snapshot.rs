@@ -7,7 +7,7 @@ use glam::Vec3;
 use mako_physics::{ClickEnv, ClickInput, Clicker, Pick, Player};
 use mako_render::first_person::HandPose;
 use mako_render::objects::{arrow_direction, tnt_flash, tnt_swell};
-use mako_render::player_model::display_matrix;
+use mako_render::player_model::first_person_display_matrix;
 use mako_render::{
     ARMOUR_SLOTS, Camera, Cape, CapeSwing, CartTilt, CloudSettings, Dimension, HandArm,
     INVENTORY_MODEL_SCALE, Lighting, MobInstance, MobKind, MobLook, PlayerInstance, PlayerPose,
@@ -897,7 +897,7 @@ fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: 
     };
     if let Some(held) = icons.held(&worn) {
         mesh.hand_item(
-            pose.item() * display_matrix(&held.model.first_person),
+            pose.item() * first_person_display_matrix(&held.model.first_person, held.model.block),
             &held,
         );
     }

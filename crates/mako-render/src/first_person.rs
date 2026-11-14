@@ -5,8 +5,6 @@ use glam::{Mat4, Vec3};
 pub const HAND_FOV_DEGREES: f32 = 70.0;
 pub const HAND_NEAR: f32 = 0.05;
 pub const HAND_FAR: f32 = 100.0;
-const PIXEL: f32 = 1.0 / 16.0;
-const ARM_NUDGE: (f32, f32) = (-0.2, -0.12);
 const BOW_FULL_TICKS: f32 = 20.0;
 const EAT_FADE_START: f32 = 0.8;
 const EAT_EXPONENT: i32 = 27;
@@ -60,10 +58,11 @@ fn shift(x: f32, y: f32, z: f32) -> Mat4 {
 }
 
 pub fn bob_matrix(walked: f32, bob: f32) -> Mat4 {
-    let (sin, cos) = (walked * PI).sin_cos();
+    let phase = -walked * PI;
+    let (sin, cos) = phase.sin_cos();
     shift(sin * bob * 0.5, -(cos * bob).abs(), 0.0)
         * rot_z(sin * bob * 3.0)
-        * rot_x(((walked * PI - 0.2).cos() * bob).abs() * 5.0)
+        * rot_x(((phase - 0.2).cos() * bob).abs() * 5.0)
 }
 
 pub fn camera_bob(enabled: bool, walked: f32, bob: f32) -> Mat4 {
@@ -152,16 +151,16 @@ impl HandPose {
         let (curve, arc, wave) = swing_terms(self.swing);
         self.bob()
             * shift(-0.3 * arc, 0.4 * wave, -0.4 * (self.swing * PI).sin())
-            * shift(0.64 + ARM_NUDGE.0, -0.6 + ARM_NUDGE.1, -0.72)
+            * shift(0.64, -0.6, -0.72)
             * shift(0.0, self.lowered * -0.6, 0.0)
             * rot_y(45.0)
             * rot_y(arc * 70.0)
             * rot_z(curve * -20.0)
-            * shift(-PIXEL, 3.6 * PIXEL, 3.5 * PIXEL)
+            * shift(-1.0, 3.6, 3.5)
             * rot_z(120.0)
             * rot_x(200.0)
             * rot_y(-135.0)
-            * shift(5.6 * PIXEL, 0.0, 0.0)
+            * shift(5.6, 0.0, 0.0)
     }
 
     pub fn item(&self) -> Mat4 {
@@ -345,6 +344,90 @@ mod tests {
         assert_eq!(bow_pull(100.0), 1.0);
         assert_eq!(bow_pull(0.0), 0.0);
         assert!(bow_pull(10.0) > 0.4 && bow_pull(10.0) < 0.5);
+    }
+
+    fn arm_on_screen(pose: &HandPose, aspect: f32, pixel: Vec3) -> Vec3 {
+        use crate::player_model::{PIXEL, PartKind, PlayerPose};
+        use mako_world::SkinModel;
+        let joint = PlayerPose::default()
+            .skeleton(SkinModel::Classic)
+            .joint(PartKind::RightArm)
+            .matrix();
+        hand_projection(aspect).project_point3(at(pose.arm() * joint, pixel * PIXEL))
+    }
+
+    #[test]
+    fn the_empty_arm_rises_from_the_bottom_right_toward_the_centre() {
+        for aspect in [16.0 / 9.0, 4.0 / 3.0, 21.0 / 9.0] {
+            let pose = HandPose::default();
+            let shoulder = arm_on_screen(&pose, aspect, Vec3::new(-1.0, -2.0, 0.0));
+            let hand = arm_on_screen(&pose, aspect, Vec3::new(-1.0, 10.0, 0.0));
+            assert!(shoulder.y < -1.0, "{aspect}: {shoulder}");
+            assert!(shoulder.x > 0.3 && shoulder.x < 1.0, "{aspect}: {shoulder}");
+            assert!(hand.y > -0.8 && hand.y < -0.35, "{aspect}: {hand}");
+            assert!(hand.x > 0.25 && hand.x < 0.8, "{aspect}: {hand}");
+            assert!(hand.x < shoulder.x, "{aspect}: {hand} {shoulder}");
+            assert!(hand.z > 0.0 && hand.z < 1.0, "{aspect}: {hand}");
+        }
+    }
+
+    #[test]
+    fn the_arm_is_as_wide_on_screen_as_in_vanilla() {
+        let pose = HandPose::default();
+        let aspect = 16.0 / 9.0;
+        let a = arm_on_screen(&pose, aspect, Vec3::new(-3.0, 10.0, -2.0));
+        let b = arm_on_screen(&pose, aspect, Vec3::new(1.0, 10.0, -2.0));
+        let width = (a.truncate() - b.truncate()).length() * 0.5;
+        assert!(width > 0.08 && width < 0.2, "{width}");
+    }
+
+    #[test]
+    fn the_held_item_sits_in_the_bottom_right_of_the_hand_view() {
+        let centre =
+            hand_projection(16.0 / 9.0).project_point3(at(HandPose::default().item(), Vec3::ZERO));
+        assert!(centre.x > 0.5 && centre.x < 0.95, "{centre}");
+        assert!(centre.y < -0.7 && centre.y > -1.2, "{centre}");
+    }
+
+    #[test]
+    fn view_bob_stays_small() {
+        let mut most = (0.0f32, 0.0f32, 0.0f32);
+        for step in 0..200 {
+            let walked = step as f32 * 0.01;
+            let m = bob_matrix(walked, 0.1);
+            let moved = m.transform_point3(Vec3::ZERO);
+            most.0 = most.0.max(moved.x.abs());
+            most.1 = most.1.max(moved.y.abs());
+            let up = m.transform_vector3(Vec3::Y);
+            most.2 = most.2.max(up.x.abs().asin().to_degrees());
+        }
+        assert!(most.0 <= 0.05 + 1e-6, "{most:?}");
+        assert!(most.1 <= 0.1 + 1e-6, "{most:?}");
+        assert!(most.2 <= 0.3 + 1e-3, "{most:?}");
+    }
+
+    #[test]
+    fn view_bob_follows_negative_walked_distance() {
+        let moved = bob_matrix(0.5, 0.1).transform_point3(Vec3::ZERO);
+        assert!((moved.x + 0.05).abs() < 1e-6, "{moved}");
+        assert!(moved.y.abs() < 1e-6, "{moved}");
+    }
+
+    #[test]
+    fn view_bob_is_applied_in_view_space_so_far_terrain_barely_moves() {
+        let camera = crate::Camera::new(Vec3::new(0.0, 70.0, 0.0), 0.3, -0.2);
+        let aspect = 16.0 / 9.0;
+        let bob = camera_bob(true, 0.37, 0.1);
+        let plain = camera.view_proj(aspect);
+        let bobbed = camera.view_proj_with(aspect, bob);
+        let far = camera.position + camera.forward() * 200.0;
+        let shift = bobbed.project_point3(far) - plain.project_point3(far);
+        assert!(shift.truncate().length() < 0.02, "{shift}");
+        let near = camera.position + camera.forward() * 0.5 + Vec3::Y * -0.2;
+        let a = plain.project_point3(near);
+        let b = bobbed.project_point3(near);
+        assert!((a.truncate() - b.truncate()).length() < 0.2, "{a} {b}");
+        assert!(b.z > 0.0 && b.z < 1.0, "{b}");
     }
 
     #[test]
