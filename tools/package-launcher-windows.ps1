@@ -26,8 +26,8 @@ if ($Dev) {
   if ($Release) { throw "-Dev cannot be combined with -Release: Dev builds are never published." }
   $name = "MakoClient-Dev-$version-$winFileArch"
   $buildArgs += @("--features", "mako-client/dev,mako-launcher/dev")
-  $devWindows = @($config.app.windows | ForEach-Object { $_.title = "Mako Client Dev"; $_ })
-  $devConfig = @{ productName = "Mako Client Dev"; identifier = "eu.makomc.launcher.dev"; app = @{ windows = $devWindows } }
+  $devWindows = @($config.app.windows | ForEach-Object { $_.title = "Mako Launcher Dev"; $_ })
+  $devConfig = @{ productName = "Mako Launcher Dev"; identifier = "eu.makomc.launcher.dev"; app = @{ windows = $devWindows } }
   $previousTauriConfig = $env:TAURI_CONFIG
   $env:TAURI_CONFIG = $devConfig | ConvertTo-Json -Depth 6 -Compress
   foreach ($variable in @("MAKO_UPDATE_ENDPOINT", "MAKO_UPDATE_PUBKEY", "TAURI_SIGNING_PRIVATE_KEY")) {

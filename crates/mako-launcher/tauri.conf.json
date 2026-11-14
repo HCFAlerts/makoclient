@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Mako Client",
+  "productName": "Mako Launcher",
   "version": "0.1.7",
   "identifier": "eu.makomc.launcher",
   "build": {
@@ -12,7 +12,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Mako Client",
+        "title": "Mako Launcher",
         "width": 1180,
         "height": 780,
         "minWidth": 1024,
@@ -38,7 +38,7 @@
     "active": false,
     "publisher": "Mako Client",
     "copyright": "Copyright © 2026 Mako Client",
-    "shortDescription": "Mako Client launcher",
+    "shortDescription": "Mako Launcher",
     "icon": ["icons/icon.png", "icons/icon.ico"],
     "windows": {
       "nsis": {
