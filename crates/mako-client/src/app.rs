@@ -129,6 +129,8 @@ struct Gfx {
 const MESH_BUDGET: std::time::Duration = std::time::Duration::from_millis(2);
 const DRAW_IN_ABOUT_TO_WAIT: bool = cfg!(windows);
 const LIMITER_SPIN: Duration = Duration::from_micros(1500);
+const PLAYER_CULL_BELOW: Vec3 = Vec3::new(2.0, 1.0, 2.0);
+const PLAYER_CULL_ABOVE: Vec3 = Vec3::new(2.0, 3.5, 2.0);
 
 pub struct App {
     options: Options,
@@ -1539,12 +1541,16 @@ impl App {
         true
     }
 
-    fn boss_in_view(&self, camera: &Camera) -> impl Fn(&Entity) -> bool + use<> {
+    fn view_frustum(&self, camera: &Camera) -> Frustum {
         let aspect = self.gfx.as_ref().map_or(16.0 / 9.0, |gfx| {
             let (w, h) = gfx.renderer.size();
             w as f32 / h.max(1) as f32
         });
-        let frustum = Frustum::from_view_proj(&camera.view_proj(aspect));
+        Frustum::from_view_proj(&camera.view_proj(aspect))
+    }
+
+    fn boss_in_view(&self, camera: &Camera) -> impl Fn(&Entity) -> bool + use<> {
+        let frustum = self.view_frustum(camera);
         move |entity: &Entity| {
             let EntityKind::Mob { kind } = entity.kind else {
                 return false;
@@ -1614,6 +1620,7 @@ impl App {
         let forward = camera.forward();
         let right = forward.cross(Vec3::Y).normalize_or_zero();
         let up = right.cross(forward).normalize_or_zero();
+        let frustum = self.view_frustum(camera);
         let board = &self.world.scoreboard;
         let local = self.hud.server_ui.local_name();
         let tags = &self.hud.server_ui.tags;
@@ -1630,6 +1637,12 @@ impl App {
                 continue;
             };
             let sample = motion.sample(t);
+            if !frustum.intersects_aabb(
+                sample.position - PLAYER_CULL_BELOW,
+                sample.position + PLAYER_CULL_ABOVE,
+            ) {
+                continue;
+            }
             let sneaking = entity.is_sneaking();
             if !hidden_model {
                 let look = self
