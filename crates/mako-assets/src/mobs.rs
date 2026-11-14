@@ -1,7 +1,7 @@
 use crate::{Image, VersionJar, decode_png};
 
 pub const MOB_AREA_WIDTH: u32 = 1024;
-pub const MOB_AREA_HEIGHT: u32 = 1280;
+pub const MOB_AREA_HEIGHT: u32 = 1536;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MobTextureSpec {
@@ -35,7 +35,7 @@ mob_textures! {
     Paintings => "painting/paintings_kristoffer_zetterstrand.png", 256, 256;
     IronGolem => "entity/iron_golem.png", 128, 128;
     Witch => "entity/witch.png", 64, 128;
-    Boat => "entity/boat.png", 128, 64;
+    Boat => "entity/boat.png", 64, 32;
     Zombie => "entity/zombie/zombie.png", 64, 64;
     ZombiePigman => "entity/zombie_pigman.png", 64, 64;
     Villager => "entity/villager/villager.png", 64, 64;
@@ -50,17 +50,17 @@ mob_textures! {
     Snowman => "entity/snowman.png", 64, 64;
     ArmorStand => "entity/armorstand/wood.png", 64, 64;
     ExperienceOrb => "entity/experience_orb.png", 64, 64;
-    HorseWhite => "entity/horse/horse_white.png", 64, 64;
-    HorseCreamy => "entity/horse/horse_creamy.png", 64, 64;
-    HorseChestnut => "entity/horse/horse_chestnut.png", 64, 64;
-    HorseBrown => "entity/horse/horse_brown.png", 64, 64;
-    HorseBlack => "entity/horse/horse_black.png", 64, 64;
-    HorseGray => "entity/horse/horse_gray.png", 64, 64;
-    HorseDarkBrown => "entity/horse/horse_darkbrown.png", 64, 64;
-    Donkey => "entity/horse/donkey.png", 64, 64;
-    Mule => "entity/horse/mule.png", 64, 64;
-    HorseZombie => "entity/horse/horse_zombie.png", 64, 64;
-    HorseSkeleton => "entity/horse/horse_skeleton.png", 64, 64;
+    HorseWhite => "entity/horse/horse_white.png", 128, 128;
+    HorseCreamy => "entity/horse/horse_creamy.png", 128, 128;
+    HorseChestnut => "entity/horse/horse_chestnut.png", 128, 128;
+    HorseBrown => "entity/horse/horse_brown.png", 128, 128;
+    HorseBlack => "entity/horse/horse_black.png", 128, 128;
+    HorseGray => "entity/horse/horse_gray.png", 128, 128;
+    HorseDarkBrown => "entity/horse/horse_darkbrown.png", 128, 128;
+    Donkey => "entity/horse/donkey.png", 128, 128;
+    Mule => "entity/horse/mule.png", 128, 128;
+    HorseZombie => "entity/horse/horse_zombie.png", 128, 128;
+    HorseSkeleton => "entity/horse/horse_skeleton.png", 128, 128;
     Skeleton => "entity/skeleton/skeleton.png", 64, 32;
     WitherSkeleton => "entity/skeleton/wither_skeleton.png", 64, 32;
     Creeper => "entity/creeper/creeper.png", 64, 32;

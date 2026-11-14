@@ -7,12 +7,12 @@ use glam::Vec3;
 use mako_render::first_person::HandPose;
 use mako_render::player_model::display_matrix;
 use mako_render::{
-    ARMOUR_SLOTS, Camera, Cape, CapeSwing, Dimension, HandArm, INVENTORY_MODEL_SCALE,
-    PlayerInstance, PlayerPose, Renderer, SkyState, mesh_sections,
+    ARMOUR_SLOTS, Camera, Cape, CapeSwing, Dimension, HandArm, INVENTORY_MODEL_SCALE, Lighting,
+    MobInstance, MobKind, MobLook, PlayerInstance, PlayerPose, Renderer, SkyState, mesh_sections,
 };
 
 use crate::app::{
-    block_outline, collect_cracks, load_armour, load_atlas, load_gui_atlas, load_skins,
+    block_outline, collect_cracks, load_armour, load_atlas, load_gui_atlas, load_mobs, load_skins,
     load_sky_textures, load_translations,
 };
 use crate::chat::Translations;
@@ -450,6 +450,123 @@ fn push_players(renderer: &mut Renderer, scene: &Scene, textured: bool) -> Resul
     Ok(())
 }
 
+const MOB_SCENES: [&str; 7] = [
+    "mobs-hostile",
+    "mobs-small",
+    "mobs-slimes",
+    "mobs-farm",
+    "mobs-pets",
+    "mobs-misc",
+    "mobs-big",
+];
+const MOB_SCENE_LIFT: f32 = 14.0;
+
+fn mob_row(name: &str) -> (f32, f32, Vec<(MobKind, MobLook)>) {
+    let plain = |kind| (kind, MobLook::default());
+    let with = |kind, f: fn(&mut MobLook)| {
+        let mut look = MobLook::default();
+        f(&mut look);
+        (kind, look)
+    };
+    use MobKind::*;
+    match name {
+        "mobs-hostile" => (
+            5.5,
+            2.0,
+            vec![
+                plain(Zombie),
+                plain(Skeleton),
+                plain(Creeper),
+                plain(Spider),
+                plain(Enderman),
+            ],
+        ),
+        "mobs-small" => (
+            5.0,
+            1.8,
+            vec![
+                plain(Witch),
+                plain(Blaze),
+                plain(CaveSpider),
+                plain(PigZombie),
+                plain(Silverfish),
+                plain(Endermite),
+            ],
+        ),
+        "mobs-slimes" => (
+            7.0,
+            2.6,
+            vec![
+                with(Slime, |l| l.size = 2),
+                with(MagmaCube, |l| l.size = 2),
+                plain(Guardian),
+                with(Skeleton, |l| l.variant = 1),
+                plain(Bat),
+            ],
+        ),
+        "mobs-farm" => (
+            5.5,
+            2.0,
+            vec![
+                plain(Pig),
+                plain(Cow),
+                plain(Sheep),
+                plain(Chicken),
+                plain(Villager),
+            ],
+        ),
+        "mobs-pets" => (
+            5.5,
+            2.0,
+            vec![
+                plain(Wolf),
+                plain(Horse),
+                plain(Rabbit),
+                plain(Ocelot),
+                plain(Squid),
+            ],
+        ),
+        "mobs-misc" => (
+            6.0,
+            1.9,
+            vec![
+                plain(Snowman),
+                plain(IronGolem),
+                plain(Mooshroom),
+                with(Sheep, |l| l.color = 11),
+                with(Pig, |l| l.baby = true),
+                with(Zombie, |l| l.baby = true),
+            ],
+        ),
+        _ => (
+            16.0,
+            8.0,
+            vec![plain(Ghast), plain(Wither), plain(Giant), plain(Dragon)],
+        ),
+    }
+}
+
+fn mobs_scene(renderer: &mut Renderer, name: &str) {
+    let (x, y, z) = (
+        SPAWN.0 as f32,
+        SPAWN.1 as f32 + MOB_SCENE_LIFT,
+        SPAWN.2 as f32,
+    );
+    let light = Lighting::FULL.light(15, 0);
+    let mesh = renderer.entities_mut();
+    mesh.clear();
+    let (distance, spacing, mobs) = mob_row(name);
+    let count = mobs.len() as f32;
+    for (i, (kind, look)) in mobs.into_iter().enumerate() {
+        let dx = (i as f32 - (count - 1.0) / 2.0) * spacing;
+        let mut instance = MobInstance::new(kind, look, Vec3::new(x + dx, y, z + distance));
+        instance.body_yaw = 160.0 + (i % 3) as f32 * 20.0;
+        instance.light = light;
+        instance.age = 10.0;
+        mesh.mob(&instance);
+    }
+}
+
 pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     let atlas = load_atlas(false);
     let instance =
@@ -496,6 +613,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             dimension: Dimension::Overworld,
         });
     }
+    let mob_scene = scene.name.filter(|name| MOB_SCENES.contains(name));
     let mut camera = Camera::new(Vec3::ZERO, 0.0, 0.0);
     if scene.name == Some("outline") {
         sim.player.yaw = OUTLINE_LOOK.0;
@@ -517,6 +635,13 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         renderer.set_cracks(&cracks);
     }
     sim.sync_camera(&mut camera);
+    if mob_scene.is_some() {
+        camera.position = Vec3::new(
+            SPAWN.0 as f32,
+            SPAWN.1 as f32 + MOB_SCENE_LIFT + 1.2,
+            SPAWN.2 as f32,
+        );
+    }
     let sky = sky_scene(scene.name);
     if let Some((time, yaw, pitch)) = sky {
         renderer.set_sky_state(SkyState {
@@ -568,6 +693,10 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     load_sky_textures(&mut renderer);
     let textured = load_skins(&renderer);
     load_armour(&renderer);
+    load_mobs(&renderer);
+    if let Some(name) = mob_scene {
+        mobs_scene(&mut renderer, name);
+    }
     if matches!(scene.name, Some("players" | "players-slim")) {
         push_players(&mut renderer, scene, textured)?;
     }

@@ -10,6 +10,10 @@ const LERP_STEPS: u32 = 3;
 const SWING_TICKS: i32 = 6;
 const HURT_TICKS: i32 = 10;
 const DEATH_TICKS: i32 = 20;
+const FUSE_TICKS: i32 = 30;
+const FUSE_SCALE: f32 = 28.0;
+const CREEPER: u8 = 50;
+const CREEPER_FUSE_INDEX: usize = 16;
 const MAX_CATCH_UP_TICKS: u32 = 10;
 const BODY_TURN: f32 = 0.3;
 const BODY_LIMIT: f32 = 75.0;
@@ -48,6 +52,7 @@ pub struct Sample {
     pub swing: f32,
     pub hurt: bool,
     pub death: f32,
+    pub swell: f32,
     pub chase: [f64; 3],
     pub walked: f32,
     pub bob: f32,
@@ -79,6 +84,8 @@ pub struct Motion {
     prev_swing: f32,
     hurt_time: i32,
     death_time: i32,
+    fuse: i32,
+    prev_fuse: i32,
     age: u32,
     local: bool,
     chase: [f64; 3],
@@ -125,6 +132,8 @@ impl Motion {
             prev_swing: 0.0,
             hurt_time: 0,
             death_time: 0,
+            fuse: 0,
+            prev_fuse: 0,
             age: 0,
             local: false,
             chase: pos,
@@ -214,6 +223,14 @@ impl Motion {
         if self.death_time > 0 {
             self.death_time = (self.death_time + 1).min(DEATH_TICKS);
         }
+        self.prev_fuse = self.fuse;
+        if matches!(entity.kind, EntityKind::Mob { kind: CREEPER })
+            && entity.meta_int(CREEPER_FUSE_INDEX) > 0
+        {
+            self.fuse = (self.fuse + 1).min(FUSE_TICKS);
+        } else {
+            self.fuse = (self.fuse - 1).max(0);
+        }
         self.age = self.age.wrapping_add(1);
     }
 
@@ -283,6 +300,7 @@ impl Motion {
             } else {
                 0.0
             },
+            swell: (self.prev_fuse as f32 + (self.fuse - self.prev_fuse) as f32 * t) / FUSE_SCALE,
             chase: std::array::from_fn(|i| {
                 lerp(self.prev_chase[i], self.chase[i]) - lerp(self.prev_pos[i], self.pos[i])
             }),
@@ -300,7 +318,10 @@ pub struct Animator {
 }
 
 fn animated(entity: &Entity) -> bool {
-    matches!(entity.kind, EntityKind::Player { .. })
+    matches!(
+        entity.kind,
+        EntityKind::Player { .. } | EntityKind::Mob { .. }
+    )
 }
 
 impl Animator {
@@ -510,7 +531,7 @@ mod tests {
         );
         let mut animator = Animator::default();
         animator.track(&entities);
-        assert_eq!(animator.len(), 1);
+        assert_eq!(animator.len(), 2);
         animator.event(1, EntityEvent::Hurt);
         animator.event(9, EntityEvent::Hurt);
         animator.advance(0.125, &entities);
@@ -520,7 +541,7 @@ mod tests {
         assert_eq!(animator.get(1).unwrap().age, 2 + MAX_CATCH_UP_TICKS);
         entities.remove(1);
         animator.track(&entities);
-        assert_eq!(animator.len(), 0);
+        assert_eq!(animator.len(), 1);
         animator.clear();
         assert_eq!(animator.partial(), 0.0);
     }

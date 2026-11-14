@@ -2,7 +2,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Mat4, Vec3};
 use mako_assets::{
     ARMOUR_HEIGHT, ARMOUR_TEXTURES, ARMOUR_WIDTH, GUI_ATLAS_SIZE, GUI_FONT, HeldModel, Image,
-    TINT_NONE,
+    MOB_AREA_HEIGHT, MOB_ORIGINS, MOB_TEXTURE_COUNT, MOB_TEXTURES, TINT_NONE,
 };
 use mako_world::SkinModel;
 use wgpu::util::DeviceExt;
@@ -20,8 +20,9 @@ pub const SHEET_WIDTH: u32 = 1024;
 const SKIN_AREA_HEIGHT: u32 = 1024;
 const ARMOUR_TOP: u32 = SKIN_AREA_HEIGHT;
 const ARMOUR_AREA_HEIGHT: u32 = 64;
-const GUI_TOP: u32 = ARMOUR_TOP + ARMOUR_AREA_HEIGHT;
-pub const SHEET_HEIGHT: u32 = GUI_TOP + GUI_ATLAS_SIZE;
+pub(crate) const GUI_TOP: u32 = ARMOUR_TOP + ARMOUR_AREA_HEIGHT;
+pub(crate) const MOB_TOP: u32 = GUI_TOP + GUI_ATLAS_SIZE;
+pub const SHEET_HEIGHT: u32 = MOB_TOP + MOB_AREA_HEIGHT;
 pub const SKIN_SIZE: u32 = 64;
 const STEVE_ORIGIN: (u32, u32) = (0, 0);
 const ALEX_ORIGIN: (u32, u32) = (64, 0);
@@ -85,7 +86,7 @@ struct EntityVertex {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Layer {
+pub(crate) enum Layer {
     Model = 0,
     SeeThrough = 1,
     DepthOnly = 2,
@@ -159,7 +160,7 @@ pub struct EntityMesh {
     batches: [Batch; LAYERS],
 }
 
-fn sheet_uv(origin: (u32, u32), u: f32, v: f32) -> [f32; 2] {
+pub(crate) fn sheet_uv(origin: (u32, u32), u: f32, v: f32) -> [f32; 2] {
     [
         (origin.0 as f32 + u) / SHEET_WIDTH as f32,
         (origin.1 as f32 + v) / SHEET_HEIGHT as f32,
@@ -178,11 +179,18 @@ impl EntityMesh {
         self.batches.iter().all(|b| b.indices.is_empty())
     }
 
+    #[cfg(test)]
+    pub(crate) fn positions(&self) -> impl Iterator<Item = Vec3> + '_ {
+        self.batches
+            .iter()
+            .flat_map(|b| b.vertices.iter().map(|v| Vec3::from(v.pos)))
+    }
+
     pub fn quad_count(&self) -> usize {
         self.batches.iter().map(|b| b.indices.len() / 6).sum()
     }
 
-    fn quad(
+    pub(crate) fn quad(
         &mut self,
         layer: Layer,
         corners: [Vec3; 4],
@@ -376,7 +384,7 @@ impl EntityMesh {
         }
     }
 
-    fn skin_box(
+    pub(crate) fn skin_box(
         &mut self,
         b: &SkinBox,
         m: Mat4,
@@ -906,6 +914,21 @@ impl EntityRenderer {
         queue.write_buffer(&self.world.fog, 0, bytemuck::bytes_of(fog));
     }
 
+    pub fn set_mob_textures(&self, queue: &wgpu::Queue, textures: &[Option<Image>]) {
+        for (index, image) in textures.iter().take(MOB_TEXTURE_COUNT).enumerate() {
+            let Some(image) = image else { continue };
+            let spec = MOB_TEXTURES[index];
+            let fits = image.width == spec.width
+                && image.height == spec.height
+                && image.rgba.len() == (spec.width * spec.height * 4) as usize;
+            if fits {
+                let (x, y) = MOB_ORIGINS[index];
+                let layout = Region::image(spec.width, spec.height);
+                self.write_region(queue, &image.rgba, (x, MOB_TOP + y), layout);
+            }
+        }
+    }
+
     pub fn set_armour(&self, queue: &wgpu::Queue, textures: &[Option<Image>]) {
         for (index, image) in textures.iter().take(ARMOUR_TEXTURES).enumerate() {
             let Some(image) = image else { continue };
@@ -1225,7 +1248,8 @@ mod tests {
     #[test]
     fn the_sheet_leaves_room_for_armour_and_the_gui_copy() {
         const { assert!(ARMOUR_TOP + 32 <= GUI_TOP) };
-        assert_eq!(SHEET_HEIGHT, GUI_TOP + GUI_ATLAS_SIZE);
+        assert_eq!(MOB_TOP, GUI_TOP + GUI_ATLAS_SIZE);
+        assert_eq!(SHEET_HEIGHT, MOB_TOP + MOB_AREA_HEIGHT);
         assert!(armour_origin(ARMOUR_TEXTURES - 1).0 + ARMOUR_WIDTH <= SHEET_WIDTH);
         assert_eq!(SKIN_SLOTS, 248);
     }

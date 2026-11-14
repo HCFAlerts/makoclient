@@ -45,7 +45,8 @@ fn fs_main(v: VertexOut) -> @location(0) vec4<f32> {
     if (base.a * v.color.a < 0.1) {
         discard;
     }
-    let tinted = mix(base.rgb, vec3<f32>(1.0, 0.0, 0.0), v.extra.y);
+    let flash_color = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0), v.extra.y < 0.0);
+    let tinted = mix(base.rgb, flash_color, abs(v.extra.y));
     let f = clamp(
         (length(v.rel) - fog.eye_start.w) / (fog.color_end.w - fog.eye_start.w),
         0.0,

@@ -18,8 +18,8 @@ use mako_render::player_model::display_matrix;
 use mako_render::sections_affected_by;
 use mako_render::{
     Boxes, Camera, Cape, CapeSwing, DayClock, Dimension, EntityMesh, Frustum, HandArm,
-    INVENTORY_MODEL_SCALE, MeshQueue, PlayerInstance, PlayerPose, Renderer, SkyState,
-    backend_candidates, checker_atlas, mesh_sections, name_tag_anchor, rgba,
+    INVENTORY_MODEL_SCALE, Lighting, MeshQueue, MobInstance, MobLook, PlayerInstance, PlayerPose,
+    Renderer, SkyState, backend_candidates, checker_atlas, mesh_sections, name_tag_anchor, rgba,
 };
 use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START};
 use mako_world::{
@@ -165,6 +165,7 @@ pub struct App {
     entity_view: HashMap<i32, Vec3>,
     animator: Animator,
     skins_loaded: bool,
+    mobs_loaded: bool,
     skins: Skins,
     health: Option<f32>,
     saturation: f32,
@@ -325,6 +326,20 @@ pub fn load_armour(renderer: &Renderer) {
     }
 }
 
+pub fn load_mobs(renderer: &Renderer) -> bool {
+    let load = || -> Result<_> { Ok(MinecraftDir::locate()?.version("1.8.9")?.mob_textures()) };
+    match load() {
+        Ok(textures) => {
+            renderer.set_mob_textures(&textures);
+            textures.iter().any(Option::is_some)
+        }
+        Err(error) => {
+            log::warn!("cannot load 1.8.9 mob textures, mobs are drawn as boxes: {error}");
+            false
+        }
+    }
+}
+
 pub fn load_atlas(checker: bool) -> BlockAtlas {
     if checker {
         return checker_atlas();
@@ -392,6 +407,7 @@ impl App {
             entity_view: HashMap::new(),
             animator: Animator::default(),
             skins_loaded: false,
+            mobs_loaded: false,
             skins: Skins::new(cache_dir()),
             health: None,
             saturation: 5.0,
@@ -512,6 +528,7 @@ impl App {
         self.skins_loaded = load_skins(&renderer);
         load_sky_textures(&mut renderer);
         load_armour(&renderer);
+        self.mobs_loaded = load_mobs(&renderer);
         if let Some(target) = self.options.connect.clone() {
             self.menu.page = Page::Connecting {
                 target: format!("{}:{}", target.host, target.port),
@@ -1472,7 +1489,9 @@ impl App {
         let entities = &self.world.entities;
         self.entity_view.retain(|id, _| entities.get(*id).is_some());
         for (id, entity) in entities.iter() {
-            if matches!(entity.kind, EntityKind::Player { .. }) {
+            if matches!(entity.kind, EntityKind::Player { .. })
+                || (self.mobs_loaded && MobLook::from_entity(entity).is_some())
+            {
                 continue;
             }
             let (x, y, z) = entity.pos.to_blocks();
@@ -1497,6 +1516,51 @@ impl App {
                 *view + Vec3::new(half, height, half),
                 color,
             );
+        }
+    }
+
+    fn push_mobs(&self, mesh: &mut EntityMesh, lighting: Lighting) {
+        if !self.mobs_loaded {
+            return;
+        }
+        let t = self.animator.partial();
+        for (id, entity) in self.world.entities.iter() {
+            let Some((kind, look)) = MobLook::from_entity(entity) else {
+                continue;
+            };
+            let Some(motion) = self.animator.get(*id) else {
+                continue;
+            };
+            let sample = motion.sample(t);
+            let height = mob_size(match entity.kind {
+                EntityKind::Mob { kind } => kind,
+                _ => 0,
+            })
+            .map_or(1.0, |size| size.height);
+            let at = sample.position + Vec3::Y * (height * 0.66);
+            let (bx, by, bz) = (
+                at.x.floor() as i32,
+                at.y.floor() as i32,
+                at.z.floor() as i32,
+            );
+            let light = lighting.light(
+                self.world.sky_light_at(bx, by, bz),
+                self.world.block_light_at(bx, by, bz),
+            );
+            let mut instance = MobInstance::new(kind, look, sample.position);
+            instance.body_yaw = sample.body_yaw;
+            instance.head_yaw = sample.head_yaw;
+            instance.head_pitch = sample.pitch;
+            instance.limb_swing = sample.limb_swing;
+            instance.limb_amount = sample.limb_amount;
+            instance.age = sample.age;
+            instance.swing = sample.swing;
+            instance.on_ground = entity.on_ground;
+            instance.hurt = sample.hurt;
+            instance.death = sample.death;
+            instance.swell = sample.swell;
+            instance.light = light;
+            mesh.mob(&instance);
         }
     }
 
@@ -1970,6 +2034,11 @@ impl App {
         }
         self.push_entities(&mut boxes, dt);
         self.push_players(&mut figures, &render_camera);
+        let lighting = self
+            .gfx
+            .as_ref()
+            .map_or(Lighting::FULL, |gfx| gfx.renderer.world().lighting());
+        self.push_mobs(&mut figures, lighting);
         self.push_hand(&mut hand, dt);
         let outline = self.outline_target();
         let own_crack = if self.in_game {

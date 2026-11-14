@@ -539,6 +539,14 @@ impl WorldRenderer {
         self.sun_brightness = brightness.clamp(0.0, 1.0);
     }
 
+    pub fn lighting(&self) -> crate::daylight::Lighting {
+        crate::daylight::Lighting {
+            sun: self.sun_brightness,
+            gamma: self.gamma,
+            ambient: self.ambient_light,
+        }
+    }
+
     pub fn set_gamma(&mut self, gamma: f32) {
         self.gamma = gamma.clamp(0.0, 1.0);
     }
