@@ -1,0 +1,64 @@
+{
+  "enchanted": {
+    "component": {
+      "color": "aqua",
+      "hoverEvent": {
+        "action": "show_item",
+        "value": "{id:\"minecraft:diamond_sword\",Count:1b,tag:{ench:[0:{lvl:3s,id:16s},1:{lvl:2s,id:34s}],HideFlags:2,display:{Lore:[0:\"Forged by the tide\",1:\"Keep a \\\"steady\\\" hand\"],Name:\"Harbor Blade\"}},Damage:7s}"
+      },
+      "extra": [
+        {
+          "italic": true,
+          "text": "Harbor Blade"
+        },
+        "]"
+      ],
+      "text": "["
+    },
+    "slot": "01140100070a0000090004656e63680a000000020200036c766c000302000269640010000200036c766c0002020002696400220003000948696465466c616773000000020a0007646973706c61790900044c6f726508000000020012466f7267656420627920746865207469646500144b65657020612022737465616479222068616e640800044e616d65000c486172626f7220426c6164650000",
+    "tooltip": [
+      "§oHarbor Blade§r",
+      "Sharpness III",
+      "Unbreaking II",
+      "§5§oForged by the tide",
+      "§5§oKeep a \"steady\" hand"
+    ]
+  },
+  "variant": {
+    "component": {
+      "color": "white",
+      "hoverEvent": {
+        "action": "show_item",
+        "value": "{id:\"minecraft:wool\",Count:2b,Damage:14s}"
+      },
+      "extra": [
+        "Red Wool",
+        "]"
+      ],
+      "text": "["
+    },
+    "slot": "002302000e00",
+    "tooltip": [
+      "Red Wool§r"
+    ]
+  },
+  "book": {
+    "component": {
+      "color": "yellow",
+      "hoverEvent": {
+        "action": "show_item",
+        "value": "{id:\"minecraft:enchanted_book\",Count:1b,tag:{StoredEnchantments:[0:{lvl:3s,id:16s}]},Damage:0s}"
+      },
+      "extra": [
+        "Enchanted Book",
+        "]"
+      ],
+      "text": "["
+    },
+    "slot": "01930100000a000009001253746f726564456e6368616e746d656e74730a000000010200036c766c0003020002696400100000",
+    "tooltip": [
+      "Enchanted Book§r",
+      "Sharpness III"
+    ]
+  }
+}

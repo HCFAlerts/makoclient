@@ -37,6 +37,7 @@ import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.particle.Particle;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityType;
+import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.effect.StatusEffect;
 import net.minecraft.entity.effect.StatusEffectInstance;
 import net.minecraft.entity.passive.PigEntity;
@@ -120,7 +121,7 @@ public final class Oracle {
 	private List<Map<String, Object>> packets = new ArrayList<>();
 	private boolean capturing;
 	private final List<Entity> targets = new ArrayList<>();
-	private final List<Integer> spawned = new ArrayList<>();
+	private final List<Integer> spawnedEntities = new ArrayList<>();
 	private List<Map<String, Object>> boxes;
 	private boolean combat;
 	private boolean focused;
@@ -170,6 +171,7 @@ public final class Oracle {
 				break;
 			case WAIT_WORLD:
 				if (mc.player != null && mc.world != null && serverPlayer(mc) != null) {
+					ChatItemProbe.record(mc);
 					if (outlineOut != null) {
 						OutlineProbe.record(mc, outlineOut);
 					}
@@ -982,7 +984,7 @@ public final class Oracle {
 		}
 		Map<String, Object> r = new LinkedHashMap<>();
 		if (packet instanceof EntitySpawnS2CPacket) {
-			spawned.add(((EntitySpawnS2CPacket) packet).getId());
+			spawnedEntities.add(((EntitySpawnS2CPacket) packet).getId());
 		}
 		r.put("type", "entity");
 		r.put("id", id);
@@ -992,7 +994,7 @@ public final class Oracle {
 
 	private List<Map<String, Object>> projectiles(MinecraftClient mc) {
 		List<Map<String, Object>> out = new ArrayList<>();
-		for (int id : spawned) {
+		for (int id : spawnedEntities) {
 			Entity entity = mc.world.getEntityById(id);
 			if (entity == null) {
 				continue;

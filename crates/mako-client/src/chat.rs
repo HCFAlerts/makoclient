@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use mako_render::{Color, rgb};
+use mako_world::ItemStack;
 use serde_json::Value;
 
 const MAX_DEPTH: usize = 32;
@@ -58,20 +59,21 @@ impl Translations {
         self.map.get(key).map(String::as_str)
     }
 
-    fn format(&self, key: &str, args: &[String]) -> String {
+    fn format(&self, key: &str, args: &[Vec<Styled>], style: &Style, out: &mut Vec<Styled>) {
         let Some(pattern) = self.map.get(key) else {
-            return if args.is_empty() {
-                key.to_string()
-            } else {
-                format!("{key} {}", args.join(" "))
-            };
+            push_legacy(key, style, out);
+            for arg in args {
+                push_legacy(" ", style, out);
+                append_argument(arg, out);
+            }
+            return;
         };
-        let mut out = String::new();
+        let mut text = String::new();
         let mut next = 0;
         let mut chars = pattern.chars().peekable();
         while let Some(c) = chars.next() {
             if c != '%' {
-                out.push(c);
+                text.push(c);
                 continue;
             }
             let mut digits = String::new();
@@ -93,18 +95,20 @@ impl Translations {
                             next - 1
                         });
                     if let Some(arg) = args.get(index) {
-                        out.push_str(arg);
+                        push_legacy(&text, style, out);
+                        text.clear();
+                        append_argument(arg, out);
                     }
                 }
-                Some('%') => out.push('%'),
+                Some('%') => text.push('%'),
                 Some(other) => {
-                    out.push('%');
-                    out.push(other);
+                    text.push('%');
+                    text.push(other);
                 }
-                None => out.push('%'),
+                None => text.push('%'),
             }
         }
-        out
+        push_legacy(&text, style, out);
     }
 }
 
@@ -116,17 +120,23 @@ pub enum Click {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum Hover {
+    Text(Vec<Span>),
+    Item(ItemStack),
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Styled {
     pub span: Span,
     pub click: Option<Arc<Click>>,
-    pub hover: Option<Arc<Vec<Span>>>,
+    pub hover: Option<Arc<Hover>>,
 }
 
 #[derive(Clone)]
 struct Style {
     color: Color,
     click: Option<Arc<Click>>,
-    hover: Option<Arc<Vec<Span>>>,
+    hover: Option<Arc<Hover>>,
 }
 
 pub fn parse(json: &str, lang: &Translations) -> Vec<Span> {
@@ -322,10 +332,15 @@ fn hover_event(
     map: &serde_json::Map<String, Value>,
     lang: &Translations,
     depth: usize,
-) -> Option<Arc<Vec<Span>>> {
+) -> Option<Arc<Hover>> {
     let event = map.get("hoverEvent")?.as_object()?;
-    if event.get("action")?.as_str()? != "show_text" {
-        return None;
+    let value = event.get("value")?;
+    match event.get("action")?.as_str()? {
+        "show_item" => {
+            return crate::chat_item::decode(value).map(|stack| Arc::new(Hover::Item(stack)));
+        }
+        "show_text" => {}
+        _ => return None,
     }
     let mut inner = Vec::new();
     let base = Style {
@@ -333,9 +348,9 @@ fn hover_event(
         click: None,
         hover: None,
     };
-    walk(event.get("value")?, &base, lang, depth + 1, &mut inner);
+    walk(value, &base, lang, depth + 1, &mut inner);
     let spans: Vec<Span> = inner.into_iter().map(|styled| styled.span).collect();
-    (!spans.is_empty()).then(|| Arc::new(spans))
+    (!spans.is_empty()).then(|| Arc::new(Hover::Text(spans)))
 }
 
 fn walk(
@@ -368,7 +383,7 @@ fn walk(
             if let Some(text) = map.get("text").and_then(Value::as_str) {
                 push_legacy(text, &style, out);
             } else if let Some(key) = map.get("translate").and_then(Value::as_str) {
-                let args: Vec<String> = map
+                let args: Vec<Vec<Styled>> = map
                     .get("with")
                     .and_then(Value::as_array)
                     .map(|with| {
@@ -376,12 +391,12 @@ fn walk(
                             .map(|arg| {
                                 let mut inner = Vec::new();
                                 walk(arg, &style, lang, depth + 1, &mut inner);
-                                inner.iter().map(|s| s.span.text.as_str()).collect()
+                                inner
                             })
                             .collect()
                     })
                     .unwrap_or_default();
-                push_legacy(&lang.format(key, &args), &style, out);
+                lang.format(key, &args, &style, out);
             }
             if let Some(extra) = map.get("extra").and_then(Value::as_array) {
                 for item in extra {
@@ -422,6 +437,20 @@ fn push_legacy(text: &str, base: &Style, out: &mut Vec<Styled>) {
         }
     }
     flush(&mut current, color, base, out);
+}
+
+fn append_argument(arg: &[Styled], out: &mut Vec<Styled>) {
+    for piece in arg {
+        if let Some(last) = out.last_mut()
+            && last.span.color == piece.span.color
+            && last.click == piece.click
+            && last.hover == piece.hover
+        {
+            last.span.text.push_str(&piece.span.text);
+        } else if out.len() < MAX_SPANS {
+            out.push(piece.clone());
+        }
+    }
 }
 
 fn flush(current: &mut String, color: Color, style: &Style, out: &mut Vec<Styled>) {
@@ -534,7 +563,10 @@ mod tests {
             spans[0].click.as_deref(),
             Some(&Click::OpenUrl("https://example.com".into()))
         );
-        assert_eq!(plain(spans[0].hover.as_deref().unwrap()), "Open");
+        let Some(Hover::Text(hover)) = spans[0].hover.as_deref() else {
+            panic!("missing text hover");
+        };
+        assert_eq!(plain(hover), "Open");
         assert_eq!(
             spans[1].click.as_deref(),
             Some(&Click::RunCommand("/home".into()))
@@ -557,6 +589,93 @@ mod tests {
             &lang(),
         );
         assert!(other[0].click.is_none() && other[0].hover.is_none());
+    }
+
+    #[test]
+    fn show_item_uses_the_vanilla_payload_and_inventory_tooltip() -> anyhow::Result<()> {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/chat-show-item.json"))?;
+        let lang = Translations::parse(
+            "chat.type.text=<%s> %s\ntile.cloth.red.name=Red Wool\n\
+             enchantment.damage.all=Sharpness\nenchantment.level.3=III\n\
+             enchantment.durability=Unbreaking\nenchantment.level.2=II\n\
+             item.enchantedBook.name=Enchanted Book",
+        );
+        for name in ["enchanted", "variant", "book"] {
+            let sample = &fixture[name];
+            let json = serde_json::json!({
+                "translate": "chat.type.text",
+                "with": ["Harbor", sample["component"]]
+            });
+            let spans = parse_styled(&json.to_string(), &lang);
+            assert_eq!(spans[0].span.text, "<Harbor> ");
+            assert!(spans[0].hover.is_none());
+            let Some(Hover::Item(stack)) = spans[1].hover.as_deref() else {
+                panic!("missing item hover for {name}");
+            };
+            assert!(spans[1..].iter().all(|span| span.hover == spans[1].hover));
+            let slot = sample["slot"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("missing slot"))?;
+            let wire: Vec<_> = (0..slot.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&slot[i..i + 2], 16))
+                .collect::<Result<_, _>>()?;
+            let vanilla = mako_protocol::slot::read_slot(&mut wire.as_slice())?;
+            let vanilla = vanilla.ok_or_else(|| anyhow::anyhow!("empty oracle slot"))?;
+            assert_eq!(
+                (stack.item, stack.count, stack.damage),
+                (vanilla.item, vanilla.count, vanilla.damage)
+            );
+            assert_eq!(stack.enchantments, vanilla.enchantments);
+            assert_eq!(stack.tag_hash, vanilla.tag_hash);
+            let expected: Vec<String> = serde_json::from_value(sample["tooltip"].clone())?;
+            let actual: Vec<_> = crate::tooltip::lines(stack, &lang)
+                .into_iter()
+                .map(|line| line.text)
+                .collect();
+            assert_eq!(
+                actual,
+                expected
+                    .iter()
+                    .map(|line| crate::tooltip::strip_codes(line))
+                    .collect::<Vec<_>>()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_item_hover_keeps_chat_and_click_usable() {
+        let oversized = format!(
+            r#"{{id:"minecraft:stone",tag:{{extra:"{}"}}}}"#,
+            "x".repeat(16 * 1024)
+        );
+        let deep = format!(
+            "{{id:1,tag:{{value:{}}}}}",
+            "{child:".repeat(24) + "1" + &"}".repeat(24)
+        );
+        for payload in [
+            "{id:".to_owned(),
+            r#"{id:"minecraft:unknown"}"#.into(),
+            r#"{id:35,tag:{display:{Lore:[0:"text",1:3]}}}"#.into(),
+            "{id:35} trailing".into(),
+            oversized,
+            deep,
+        ] {
+            let json = serde_json::json!({
+                "text": "inspect",
+                "clickEvent": { "action": "suggest_command", "value": "/msg " },
+                "hoverEvent": { "action": "show_item", "value": {"text": payload} }
+            });
+            let spans = parse_styled(&json.to_string(), &lang());
+            assert_eq!(spans[0].span.text, "inspect");
+            assert_eq!(
+                spans[0].click.as_deref(),
+                Some(&Click::SuggestCommand("/msg ".into()))
+            );
+            assert!(spans[0].hover.is_none());
+        }
     }
 
     #[test]

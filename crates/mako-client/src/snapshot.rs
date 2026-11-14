@@ -2029,6 +2029,23 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     };
     let ui = renderer.ui_mut();
     ui.begin(width, height, scale);
+    #[cfg(feature = "dev")]
+    if scene.name == Some("chat-show-item") {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/chat-show-item.json"))?;
+        hud.set_lang(lang.clone());
+        hud.screen = crate::hud::Screen::Chat(String::new());
+        let message = serde_json::json!({
+            "text": "Harbor found ",
+            "extra": [fixture["enchanted"]["component"]]
+        });
+        let pieces = crate::chat::parse_styled(&message.to_string(), &lang);
+        hud.push_chat_styled(&pieces, 0, Instant::now());
+        hud.set_cursor(
+            1.0 + font.width("Harbor found [Harbor Blade]"),
+            ui.size().1 - 32.0,
+        );
+    }
     if sky.is_none()
         && weather.is_none()
         && !movement_scene

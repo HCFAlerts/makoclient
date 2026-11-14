@@ -50,6 +50,7 @@ public abstract class ClientPlayNetworkHandlerMixin {
 	@Inject(method = "onVelocityUpdate", at = @At("HEAD"))
 	private void makoOracleVelocity(EntityVelocityUpdateS2CPacket packet, CallbackInfo ci) {
 		Oracle.get().receivedVelocity(packet);
+		Oracle.get().receivedEntity(0x12, packet);
 	}
 
 	@Inject(method = "onPlaySound", at = @At("HEAD"))
@@ -105,11 +106,6 @@ public abstract class ClientPlayNetworkHandlerMixin {
 	@Inject(method = "onEntitySpawn", at = @At("HEAD"))
 	private void makoOracleObjectSpawn(EntitySpawnS2CPacket packet, CallbackInfo ci) {
 		Oracle.get().receivedEntity(0x0E, packet);
-	}
-
-	@Inject(method = "onVelocityUpdate", at = @At("HEAD"))
-	private void makoOracleVelocity(EntityVelocityUpdateS2CPacket packet, CallbackInfo ci) {
-		Oracle.get().receivedEntity(0x12, packet);
 	}
 
 	@Inject(method = "onEntitiesDestroy", at = @At("HEAD"))

@@ -4,10 +4,11 @@ use std::time::{Duration, Instant};
 
 use mako_render::{Color, Ui, rgb, rgba};
 
-use crate::chat::{Click, Span, Styled, linkify};
+use crate::chat::{Click, Hover, Span, Styled, Translations, linkify};
 use crate::font::{BitmapFont, LINE};
 use crate::game_options::{ChatVisibility, GameOptions};
 use crate::text::{draw_spans, spans_width, with_alpha, wrap_spans, wrap_styled};
+use crate::tooltip;
 
 pub const CHAT_KEEP: usize = 100;
 const CHAT_SHOW: Duration = Duration::from_secs(10);
@@ -349,7 +350,14 @@ impl ChatView {
             .and_then(|piece| piece.click.clone())
     }
 
-    pub fn draw_hover(&self, ui: &mut Ui, font: &BitmapFont, cursor: (f32, f32), open: bool) {
+    pub fn draw_hover(
+        &self,
+        ui: &mut Ui,
+        font: &BitmapFont,
+        lang: &Translations,
+        cursor: (f32, f32),
+        open: bool,
+    ) {
         if !open {
             return;
         }
@@ -360,7 +368,13 @@ impl ChatView {
         let Some(hover) = &piece.hover else {
             return;
         };
-        draw_tooltip(ui, font, hover, cursor);
+        match hover.as_ref() {
+            Hover::Text(text) => draw_tooltip(ui, font, text, cursor),
+            Hover::Item(stack) => {
+                let lines = tooltip::lines(stack, lang);
+                tooltip::draw_lines(ui, font, &lines, cursor.0, cursor.1);
+            }
+        }
     }
 }
 
@@ -565,7 +579,13 @@ mod tests {
         ui.begin(854, 480, 2.0);
         view.draw(&mut ui, &font(), false, later);
         view.draw(&mut ui, &font(), true, later);
-        view.draw_hover(&mut ui, &font(), (10.0, 10.0), true);
+        view.draw_hover(
+            &mut ui,
+            &font(),
+            &Translations::default(),
+            (10.0, 10.0),
+            true,
+        );
     }
 
     #[test]
@@ -575,6 +595,29 @@ mod tests {
         let text = chat::legacy("§aLine one\nSecond line", rgb(0xffffff));
         draw_tooltip(&mut ui, &font(), &text, (390.0, 295.0));
         draw_tooltip(&mut ui, &font(), &text, (-50.0, -50.0));
+    }
+
+    #[test]
+    fn item_hover_draws_over_open_chat_without_consuming_the_click() {
+        let mut view = ChatView::default();
+        let f = font();
+        let lang = Translations::default();
+        let pieces = chat::parse_styled(
+            r#"{"text":"[Stone]","hoverEvent":{"action":"show_item","value":{"text":"{id:","extra":[{"text":"1,Count:1b,Damage:0s}"}]}},"clickEvent":{"action":"run_command","value":"/inspect"}}"#,
+            &lang,
+        );
+        view.push(&f, &pieces, 0, Instant::now());
+        let cursor = (4.0, bottom_of(240.0) - 4.0);
+        let mut ui = Ui::new();
+        ui.begin(400, 240, 1.0);
+        view.draw_hover(&mut ui, &f, &lang, cursor, false);
+        assert_eq!(ui.vertex_count(), 0);
+        view.draw_hover(&mut ui, &f, &lang, cursor, true);
+        assert!(ui.vertex_count() > 0);
+        assert_eq!(
+            view.click_at(&f, cursor, 240.0).as_deref(),
+            Some(&Click::RunCommand("/inspect".into()))
+        );
     }
 
     #[test]

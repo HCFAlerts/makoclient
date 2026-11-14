@@ -1,14 +1,17 @@
 use mako_inventory::items::language_key;
-use mako_render::{Color, rgb};
-use mako_world::ItemStack;
+use mako_protocol::nbt::{Nbt, read_root};
+use mako_render::{Color, Ui, rgb, rgba};
+use mako_world::{Enchantment, ItemStack};
 
-use crate::chat::Translations;
+use crate::{chat::Translations, font::BitmapFont};
 
-const MAX_DEPTH: usize = 16;
 const MAX_LORE_LINES: usize = 32;
 const WHITE: u32 = 0xffffff;
 const AQUA: u32 = 0x55ffff;
 const GRAY: u32 = 0xaaaaaa;
+const DARK_PURPLE: u32 = 0xaa00aa;
+const ENCHANTED_BOOK: u16 = 403;
+const MAX_STORED_ENCHANTMENTS: usize = 32;
 const COLOR_CODES: [u32; 16] = [
     0x000000, 0x0000aa, 0x00aa00, 0x00aaaa, 0xaa0000, 0xaa00aa, 0xffaa00, 0xaaaaaa, 0x555555,
     0x5555ff, 0x55ff55, 0x55ffff, 0xff5555, 0xff55ff, 0xffff55, 0xffffff,
@@ -51,133 +54,50 @@ pub struct Line {
 struct Display {
     name: Option<String>,
     lore: Vec<String>,
-}
-
-struct Reader<'a> {
-    data: &'a [u8],
-    at: usize,
-}
-
-impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
-        let end = self.at.checked_add(n)?;
-        let out = self.data.get(self.at..end)?;
-        self.at = end;
-        Some(out)
-    }
-
-    fn u8(&mut self) -> Option<u8> {
-        self.take(1).map(|b| b[0])
-    }
-
-    fn u16(&mut self) -> Option<usize> {
-        self.take(2)
-            .map(|b| usize::from(u16::from_be_bytes([b[0], b[1]])))
-    }
-
-    fn i32(&mut self) -> Option<usize> {
-        let b = self.take(4)?;
-        usize::try_from(i32::from_be_bytes([b[0], b[1], b[2], b[3]])).ok()
-    }
-
-    fn string(&mut self) -> Option<String> {
-        let len = self.u16()?;
-        Some(String::from_utf8_lossy(self.take(len)?).into_owned())
-    }
-
-    fn skip(&mut self, tag: u8, depth: usize) -> Option<()> {
-        if depth > MAX_DEPTH {
-            return None;
-        }
-        match tag {
-            1 => self.take(1).map(drop),
-            2 => self.take(2).map(drop),
-            3 | 5 => self.take(4).map(drop),
-            4 | 6 => self.take(8).map(drop),
-            7 => {
-                let n = self.i32()?;
-                self.take(n).map(drop)
-            }
-            8 => self.string().map(drop),
-            9 => {
-                let element = self.u8()?;
-                let n = self.i32()?;
-                for _ in 0..n {
-                    self.skip(element, depth + 1)?;
-                }
-                Some(())
-            }
-            10 => loop {
-                let tag = self.u8()?;
-                if tag == 0 {
-                    return Some(());
-                }
-                self.string()?;
-                self.skip(tag, depth + 1)?;
-            },
-            11 => {
-                let n = self.i32()?;
-                self.take(n.checked_mul(4)?).map(drop)
-            }
-            _ => None,
-        }
-    }
-
-    fn display(&mut self, out: &mut Display) -> Option<()> {
-        loop {
-            let tag = self.u8()?;
-            if tag == 0 {
-                return Some(());
-            }
-            let name = self.string()?;
-            match (name.as_str(), tag) {
-                ("Name", 8) => out.name = Some(self.string()?),
-                ("Lore", 9) => {
-                    let element = self.u8()?;
-                    let n = self.i32()?;
-                    for _ in 0..n {
-                        if element == 8 {
-                            let line = self.string()?;
-                            if out.lore.len() < MAX_LORE_LINES {
-                                out.lore.push(line);
-                            }
-                        } else {
-                            self.skip(element, 1)?;
-                        }
-                    }
-                }
-                _ => self.skip(tag, 1)?,
-            }
-        }
-    }
-
-    fn root(&mut self) -> Option<Display> {
-        let mut out = Display::default();
-        if self.u8()? != 10 {
-            return None;
-        }
-        self.string()?;
-        loop {
-            let tag = self.u8()?;
-            if tag == 0 {
-                return Some(out);
-            }
-            let name = self.string()?;
-            if name == "display" && tag == 10 {
-                self.display(&mut out)?;
-            } else {
-                self.skip(tag, 1)?;
-            }
-        }
-    }
+    hide_flags: i32,
+    stored_enchantments: Vec<Enchantment>,
 }
 
 fn display(stack: &ItemStack) -> Display {
-    stack
-        .raw_tag
-        .as_deref()
-        .and_then(|raw| Reader { data: raw, at: 0 }.root())
-        .unwrap_or_default()
+    let Some(mut raw) = stack.raw_tag.as_deref() else {
+        return Display::default();
+    };
+    let Ok(Some(tag)) = read_root(&mut raw) else {
+        return Display::default();
+    };
+    let display = tag.get("display");
+    let name = display.and_then(|tag| tag.str("Name")).map(str::to_owned);
+    let lore = display
+        .and_then(|tag| tag.get("Lore"))
+        .and_then(Nbt::as_list)
+        .into_iter()
+        .flatten()
+        .filter_map(Nbt::as_str)
+        .take(MAX_LORE_LINES)
+        .map(str::to_owned)
+        .collect();
+    let stored_enchantments = if stack.item == ENCHANTED_BOOK {
+        tag.get("StoredEnchantments")
+            .and_then(Nbt::as_list)
+            .into_iter()
+            .flatten()
+            .filter_map(|tag| {
+                Some(Enchantment {
+                    id: i16::try_from(tag.int("id")?).ok()?,
+                    level: i16::try_from(tag.int("lvl")?).ok()?,
+                })
+            })
+            .take(MAX_STORED_ENCHANTMENTS)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Display {
+        name,
+        lore,
+        hide_flags: tag.int("HideFlags").unwrap_or(0),
+        stored_enchantments,
+    }
 }
 
 fn translate(lang: &Translations, key: &str) -> String {
@@ -239,7 +159,14 @@ pub fn lines(stack: &ItemStack, lang: &Translations) -> Vec<Line> {
         color: rgb(code_color(&name, base)),
         text: strip_codes(&name),
     }];
-    for e in &stack.enchantments {
+    let enchants = if stack.item == ENCHANTED_BOOK && extra.hide_flags & 32 == 0 {
+        extra.stored_enchantments.as_slice()
+    } else if extra.hide_flags & 1 == 0 {
+        stack.enchantments.as_slice()
+    } else {
+        &[]
+    };
+    for e in enchants {
         out.push(Line {
             text: enchantment_name(lang, e.id, e.level),
             color: rgb(GRAY),
@@ -247,17 +174,60 @@ pub fn lines(stack: &ItemStack, lang: &Translations) -> Vec<Line> {
     }
     for lore in &extra.lore {
         out.push(Line {
-            color: rgb(code_color(lore, GRAY)),
+            color: rgb(code_color(lore, DARK_PURPLE)),
             text: strip_codes(lore),
         });
     }
     out
 }
 
+pub fn draw_lines(ui: &mut Ui, font: &BitmapFont, lines: &[Line], x: f32, y: f32) {
+    let (w, h) = ui.size();
+    let width = lines
+        .iter()
+        .map(|l| font.width(&l.text))
+        .fold(0.0, f32::max);
+    let height = 8.0 + (lines.len().saturating_sub(1)) as f32 * 10.0 + 2.0;
+    let mut left = x + 12.0;
+    if left + width + 4.0 > w {
+        left = x - 16.0 - width;
+    }
+    let left = left.max(4.0);
+    let top = (y - 12.0).clamp(4.0, (h - height - 4.0).max(4.0));
+    ui.rect(
+        left - 3.0,
+        top - 4.0,
+        width + 6.0,
+        height + 8.0,
+        rgba(0x100010, 0.94),
+        0.0,
+    );
+    ui.rect(
+        left - 3.0,
+        top - 4.0,
+        width + 6.0,
+        1.0,
+        rgba(0x5000ff, 0.8),
+        0.0,
+    );
+    ui.rect(
+        left - 3.0,
+        top + height + 3.0,
+        width + 6.0,
+        1.0,
+        rgba(0x28007f, 0.8),
+        0.0,
+    );
+    let mut at = top;
+    for (i, line) in lines.iter().enumerate() {
+        font.draw(ui, left, at, &line.text, line.color);
+        at += if i == 0 { 12.0 } else { 10.0 };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mako_world::Enchantment;
 
     fn lang() -> Translations {
         Translations::parse(
@@ -325,7 +295,7 @@ mod tests {
         assert_eq!(out[1].text, "first");
         assert_eq!(out[1].color, rgb(0x5555ff));
         assert_eq!(out[2].text, "second");
-        assert_eq!(out[2].color, rgb(GRAY));
+        assert_eq!(out[2].color, rgb(DARK_PURPLE));
     }
 
     #[test]
