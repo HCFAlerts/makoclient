@@ -177,7 +177,7 @@ The [movement dev scene](images/movement-blocks-189.png) shows collision boxes a
 | Mouse: raw input, sensitivity setting and invert mouse with the vanilla formula; gap: cinematic camera | 🟡 | oracle | |
 | FPS limit (Max Framerate) and VSync from the options; menus without a world are capped to 30 FPS like vanilla | ✅ | unit tests | |
 | Screenshots (F2 in game saves a PNG; offscreen `--screenshot` of the demo scene) | ✅ | | |
-| Crash handler and log file: the log file is done (the launcher sends client output to `client.log` in its log folder); the crash handler (panic hook that writes a crash report) is missing | 🟡 | | |
+| Crash handler and log file: the log file is done (the launcher sends client output to `client.log` in its log folder); the crash handler is a panic hook that writes `crash-reports/crash-YYYY-MM-DD_HH.MM.SS-client.txt` in the config folder (time, version, OS, arch, message, location, thread, backtrace; no environment, arguments or account data) and then calls the previous hook | ✅ | unit tests | |
 | Release build profile benchmarked against vanilla and Lunar | 🟡 | bench (vanilla 1.8.9 done, Lunar not yet) | |
 
 ## How to work on an item

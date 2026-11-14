@@ -8,6 +8,7 @@ mod brand;
 mod chat;
 mod chat_view;
 mod containers;
+mod crash;
 mod crosshair;
 mod debug_screen;
 mod demo;
@@ -86,6 +87,8 @@ fn main() -> Result<()> {
         env_logger::Env::default().default_filter_or("info,wgpu_hal=off,wgpu_core=warn"),
     )
     .init();
+
+    crash::install();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);
