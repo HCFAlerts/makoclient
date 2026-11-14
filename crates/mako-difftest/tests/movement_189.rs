@@ -932,6 +932,7 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
                 pitch: player.pitch,
                 adventure: false,
                 local: false,
+                own_id: None,
             };
             clicker.tick(&mut world, &picked, click_input, &env, &mut actions);
             input.using_item = clicker.is_using();

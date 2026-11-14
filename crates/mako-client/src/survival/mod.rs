@@ -767,6 +767,7 @@ mod tests {
             pitch: 0.0,
             adventure: false,
             local: true,
+            own_id: None,
         };
         let input = ClickInput {
             use_held: true,
