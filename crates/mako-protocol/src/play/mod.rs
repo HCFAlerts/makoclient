@@ -36,6 +36,8 @@ pub enum ClientboundPacket {
     SpawnPlayer(clientbound::SpawnPlayer),
     SpawnObject(clientbound::SpawnObject),
     SpawnMob(clientbound::SpawnMob),
+    SpawnPainting(clientbound::SpawnPainting),
+    SpawnExperienceOrb(clientbound::SpawnExperienceOrb),
     EntityVelocity(clientbound::EntityVelocity),
     EntityEquipment(clientbound::EntityEquipment),
     DestroyEntities(clientbound::DestroyEntities),
@@ -105,6 +107,10 @@ impl ClientboundPacket {
             c::SpawnPlayer::ID => Self::SpawnPlayer(c::SpawnPlayer::decode(payload)?),
             c::SpawnObject::ID => Self::SpawnObject(c::SpawnObject::decode(payload)?),
             c::SpawnMob::ID => Self::SpawnMob(c::SpawnMob::decode(payload)?),
+            c::SpawnPainting::ID => Self::SpawnPainting(c::SpawnPainting::decode(payload)?),
+            c::SpawnExperienceOrb::ID => {
+                Self::SpawnExperienceOrb(c::SpawnExperienceOrb::decode(payload)?)
+            }
             c::EntityVelocity::ID => Self::EntityVelocity(c::EntityVelocity::decode(payload)?),
             c::EntityEquipment::ID => Self::EntityEquipment(c::EntityEquipment::decode(payload)?),
             c::DestroyEntities::ID => Self::DestroyEntities(c::DestroyEntities::decode(payload)?),
@@ -713,6 +719,21 @@ mod tests {
             head_yaw: 4,
             velocity: [0, 0, 0],
             metadata: vec![0x7f],
+        });
+        round_trip(c::SpawnPainting {
+            entity_id: 6,
+            title: "Kebab".into(),
+            position: crate::codec::Position {
+                x: -5,
+                y: 70,
+                z: 12,
+            },
+            direction: 2,
+        });
+        round_trip(c::SpawnExperienceOrb {
+            entity_id: 7,
+            pos,
+            count: 17,
         });
         round_trip(c::EntityVelocity {
             entity_id: 9,

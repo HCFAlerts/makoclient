@@ -115,7 +115,7 @@ pub fn object_size(kind: u8) -> Option<EntitySize> {
 impl crate::EntityKind {
     pub fn target_size(&self) -> Option<EntitySize> {
         let size = match *self {
-            Self::Player { .. } => return None,
+            Self::Player { .. } | Self::Painting { .. } | Self::XpOrb { .. } => return None,
             Self::Mob { kind } => mob_size(kind),
             Self::Object { kind, .. } => object_size(kind),
         };

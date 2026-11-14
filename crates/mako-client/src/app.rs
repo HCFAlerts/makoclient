@@ -1487,7 +1487,9 @@ impl App {
                 EntityKind::Player { .. } | EntityKind::Mob { .. } => {
                     (0.6, 1.8, rgba(0xe5484d, 1.0))
                 }
-                EntityKind::Object { .. } => (0.5, 0.5, rgba(0x8a97a8, 1.0)),
+                EntityKind::Object { .. }
+                | EntityKind::Painting { .. }
+                | EntityKind::XpOrb { .. } => (0.5, 0.5, rgba(0x8a97a8, 1.0)),
             };
             let half = width / 2.0;
             boxes.push(

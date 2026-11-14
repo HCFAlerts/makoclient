@@ -13,8 +13,10 @@ pub mod sound_type;
 
 pub use breaks::BlockBreaks;
 pub use entities::{
-    EQUIPMENT_SLOTS, Entities, Entity, EntityKind, FixedPos, SKIN_PART_CAPE, SKIN_PARTS_ALL,
-    SLOT_BOOTS, SLOT_CHESTPLATE, SLOT_HELD, SLOT_HELMET, SLOT_LEGGINGS, Worn,
+    EQUIPMENT_SLOTS, Entities, Entity, EntityKind, FixedPos, META_SLOTS, MetaValue,
+    OBJECT_ARMOR_STAND, OBJECT_ITEM, OBJECT_ITEM_FRAME, PAINTING_TITLES, SKIN_PART_CAPE,
+    SKIN_PARTS_ALL, SLOT_BOOTS, SLOT_CHESTPLATE, SLOT_HELD, SLOT_HELMET, SLOT_LEGGINGS,
+    STAND_PARTS, Worn, painting_motive,
 };
 pub use inventory::{Effect, Effects, Enchantment, Inventory, ItemStack};
 pub use light::LightData;

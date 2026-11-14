@@ -131,6 +131,7 @@ pub enum PlayerUpdate {
 pub enum EntityEvent {
     Swing,
     Hurt,
+    Death,
 }
 
 #[derive(Debug, Clone)]
@@ -497,6 +498,11 @@ impl NetSession {
             } => world.entities.teleport(id, pos, yaw, pitch, on_ground),
             ServerEvent::EntityHeadLook { id, head_yaw } => world.entities.head_look(id, head_yaw),
             ServerEvent::EntityFlags { id, flags } => world.entities.set_flags(id, flags),
+            ServerEvent::EntityMeta { id, entries } => {
+                for (index, value) in entries {
+                    world.entities.apply_meta(id, index, value);
+                }
+            }
             ServerEvent::EntitySkinParts { id, parts } => world.entities.set_skin_parts(id, parts),
             ServerEvent::EntityEquipment { id, slot, item } => {
                 world
@@ -522,6 +528,9 @@ impl NetSession {
             ServerEvent::EntityStatus { id, status } => {
                 if status == STATUS_HURT {
                     changes.entity_events.push((id, EntityEvent::Hurt));
+                }
+                if status == STATUS_DEATH {
+                    changes.entity_events.push((id, EntityEvent::Death));
                 }
                 let event = match status {
                     STATUS_HURT => Some("game.player.hurt"),

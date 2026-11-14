@@ -15,11 +15,37 @@ pub const SLOT_HELMET: usize = 4;
 pub const SKIN_PART_CAPE: u8 = 0x01;
 pub const SKIN_PARTS_ALL: u8 = 0x7f;
 
+pub const META_SLOTS: usize = 24;
+pub const META_HEALTH: usize = 6;
+pub const STAND_PARTS: usize = 6;
+pub const OBJECT_ITEM: u8 = 2;
+pub const OBJECT_ARMOR_STAND: u8 = 78;
+pub const OBJECT_ITEM_FRAME: u8 = 71;
+pub const DEFAULT_HEALTH: f32 = 20.0;
+pub const STAND_DEFAULT_POSE: [[f32; 3]; STAND_PARTS] = [
+    [0.0, 0.0, 0.0],
+    [0.0, 0.0, 0.0],
+    [-10.0, 0.0, -10.0],
+    [-15.0, 0.0, 10.0],
+    [-1.0, 0.0, -1.0],
+    [1.0, 0.0, 1.0],
+];
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum MetaValue {
+    Int(i32),
+    Float(f32),
+    Slot(Option<ItemStack>),
+    Triple([f32; 3]),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntityKind {
     Player { uuid: u128 },
     Object { kind: u8, data: i32 },
     Mob { kind: u8 },
+    Painting { motive: u8, direction: u8 },
+    XpOrb { count: i16 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,7 +93,7 @@ impl Worn {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Entity {
     pub kind: EntityKind,
     pub pos: FixedPos,
@@ -78,6 +104,8 @@ pub struct Entity {
     pub flags: u8,
     pub skin_parts: u8,
     pub equipment: [Option<Worn>; EQUIPMENT_SLOTS],
+    pub meta: [i32; META_SLOTS],
+    pub pose: [[f32; 3]; STAND_PARTS],
 }
 
 impl Entity {
@@ -92,6 +120,28 @@ impl Entity {
             flags: 0,
             skin_parts: 0,
             equipment: [None; EQUIPMENT_SLOTS],
+            meta: default_meta(),
+            pose: STAND_DEFAULT_POSE,
+        }
+    }
+
+    pub fn meta_int(&self, index: usize) -> i32 {
+        self.meta.get(index).copied().unwrap_or(0)
+    }
+
+    pub fn meta_float(&self, index: usize) -> f32 {
+        f32::from_bits(self.meta_int(index) as u32)
+    }
+
+    pub fn health(&self) -> f32 {
+        self.meta_float(META_HEALTH)
+    }
+
+    pub fn is_baby(&self) -> bool {
+        match self.kind {
+            EntityKind::Mob { kind: 54 | 57 } => self.meta_int(12) & 0xff != 0,
+            EntityKind::Mob { .. } => self.meta_int(12) < 0,
+            _ => false,
         }
     }
 
@@ -118,6 +168,48 @@ impl Entity {
     pub fn is_invisible(&self) -> bool {
         self.flags & FLAG_INVISIBLE != 0
     }
+}
+
+fn default_meta() -> [i32; META_SLOTS] {
+    let mut meta = [0; META_SLOTS];
+    meta[META_HEALTH] = DEFAULT_HEALTH.to_bits() as i32;
+    meta
+}
+
+pub const PAINTING_TITLES: [&str; 26] = [
+    "Kebab",
+    "Aztec",
+    "Alban",
+    "Aztec2",
+    "Bomb",
+    "Plant",
+    "Wasteland",
+    "Pool",
+    "Courbet",
+    "Sea",
+    "Sunset",
+    "Creebet",
+    "Wanderer",
+    "Graham",
+    "Match",
+    "Bust",
+    "Stage",
+    "Void",
+    "SkullAndRoses",
+    "Wither",
+    "Fighters",
+    "Pointer",
+    "Pigscene",
+    "BurningSkull",
+    "Skeleton",
+    "DonkeyKong",
+];
+
+pub fn painting_motive(title: &str) -> Option<u8> {
+    PAINTING_TITLES
+        .iter()
+        .position(|t| *t == title)
+        .map(|i| i as u8)
 }
 
 pub fn angle_degrees(angle: i8) -> f32 {
@@ -197,6 +289,53 @@ impl Entities {
     pub fn set_flags(&mut self, id: i32, flags: u8) {
         if let Some(e) = self.by_id.get_mut(&id) {
             e.flags = flags;
+        }
+    }
+
+    pub fn apply_meta(&mut self, id: i32, index: u8, value: MetaValue) {
+        let Some(e) = self.by_id.get_mut(&id) else {
+            return;
+        };
+        let index = usize::from(index);
+        match value {
+            MetaValue::Int(v) => {
+                if let Some(slot) = e.meta.get_mut(index) {
+                    *slot = v;
+                }
+            }
+            MetaValue::Float(v) => {
+                if let Some(slot) = e.meta.get_mut(index) {
+                    *slot = v.to_bits() as i32;
+                }
+            }
+            MetaValue::Slot(stack) => {
+                let held = match e.kind {
+                    EntityKind::Object {
+                        kind: OBJECT_ITEM, ..
+                    } => index == 10,
+                    EntityKind::Object {
+                        kind: OBJECT_ITEM_FRAME,
+                        ..
+                    } => index == 8,
+                    _ => false,
+                };
+                if held {
+                    e.equipment[SLOT_HELD] = stack.as_ref().map(Worn::from_stack);
+                }
+            }
+            MetaValue::Triple(angles) => {
+                let part = index.wrapping_sub(11);
+                let stand = matches!(
+                    e.kind,
+                    EntityKind::Object {
+                        kind: OBJECT_ARMOR_STAND,
+                        ..
+                    }
+                );
+                if stand && part < STAND_PARTS {
+                    e.pose[part] = angles;
+                }
+            }
         }
     }
 
@@ -338,5 +477,77 @@ mod tests {
         assert!(!entities.spawn(-1, zombie_at(0, 0, 0)));
         assert!(entities.spawn(0, zombie_at(32, 0, 0)));
         assert_eq!(entities.len(), MAX_ENTITIES);
+    }
+}
+
+#[cfg(test)]
+mod meta_tests {
+    use super::*;
+
+    fn at(kind: EntityKind) -> Entity {
+        Entity::new(kind, FixedPos { x: 0, y: 0, z: 0 }, 0, 0)
+    }
+
+    #[test]
+    fn health_defaults_to_twenty_and_follows_metadata() {
+        let mut entities = Entities::default();
+        entities.spawn(1, at(EntityKind::Mob { kind: 50 }));
+        assert_eq!(entities.get(1).unwrap().health(), 20.0);
+        entities.apply_meta(1, 6, MetaValue::Float(0.0));
+        assert_eq!(entities.get(1).unwrap().health(), 0.0);
+        entities.apply_meta(1, 99, MetaValue::Int(5));
+        entities.apply_meta(9, 6, MetaValue::Float(1.0));
+    }
+
+    #[test]
+    fn babies_use_the_age_byte_or_the_zombie_flag() {
+        let mut entities = Entities::default();
+        entities.spawn(1, at(EntityKind::Mob { kind: 90 }));
+        entities.spawn(2, at(EntityKind::Mob { kind: 54 }));
+        entities.apply_meta(1, 12, MetaValue::Int(-1));
+        entities.apply_meta(2, 12, MetaValue::Int(1));
+        assert!(entities.get(1).unwrap().is_baby());
+        assert!(entities.get(2).unwrap().is_baby());
+        entities.apply_meta(1, 12, MetaValue::Int(0));
+        entities.apply_meta(2, 12, MetaValue::Int(0));
+        assert!(!entities.get(1).unwrap().is_baby());
+        assert!(!entities.get(2).unwrap().is_baby());
+    }
+
+    #[test]
+    fn item_slots_and_stand_poses_only_apply_to_their_objects() {
+        let mut entities = Entities::default();
+        entities.spawn(
+            1,
+            at(EntityKind::Object {
+                kind: OBJECT_ITEM,
+                data: 0,
+            }),
+        );
+        entities.spawn(
+            2,
+            at(EntityKind::Object {
+                kind: OBJECT_ARMOR_STAND,
+                data: 0,
+            }),
+        );
+        entities.apply_meta(1, 10, MetaValue::Slot(Some(ItemStack::new(276, 1, 0))));
+        entities.apply_meta(2, 10, MetaValue::Slot(Some(ItemStack::new(276, 1, 0))));
+        assert_eq!(
+            entities.get(1).unwrap().equipment[SLOT_HELD].unwrap().item,
+            276
+        );
+        assert!(entities.get(2).unwrap().equipment[SLOT_HELD].is_none());
+        entities.apply_meta(2, 11, MetaValue::Triple([1.0, 2.0, 3.0]));
+        entities.apply_meta(1, 11, MetaValue::Triple([1.0, 2.0, 3.0]));
+        assert_eq!(entities.get(2).unwrap().pose[0], [1.0, 2.0, 3.0]);
+        assert_eq!(entities.get(1).unwrap().pose, STAND_DEFAULT_POSE);
+    }
+
+    #[test]
+    fn painting_titles_map_to_their_index() {
+        assert_eq!(painting_motive("Kebab"), Some(0));
+        assert_eq!(painting_motive("DonkeyKong"), Some(25));
+        assert_eq!(painting_motive("Nope"), None);
     }
 }

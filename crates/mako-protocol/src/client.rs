@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use mako_world::scoreboard::{ObjectiveMode, TeamAction};
 use mako_world::{
-    BlockState, Column, ColumnPos, Entity, EntityKind, FixedPos, ItemStack, PlayerListUpdate,
-    SKIN_PARTS_ALL, SLOT_HELD, Worn,
+    BlockState, Column, ColumnPos, Entity, EntityKind, FixedPos, ItemStack, MetaValue,
+    PlayerListUpdate, SKIN_PARTS_ALL, SLOT_HELD, Worn, painting_motive,
 };
 
 use crate::chunk::has_sky_light;
@@ -24,7 +24,7 @@ use crate::packet::{
 };
 use crate::play::players::{
     METADATA_ABSORPTION, METADATA_AIR, METADATA_SCORE, METADATA_SKIN_PARTS, metadata_byte,
-    metadata_flags, metadata_float, metadata_int, metadata_short,
+    metadata_entries, metadata_flags, metadata_float, metadata_int, metadata_short,
 };
 use crate::play::server_ui::{TitleAction, boss_metadata};
 use crate::play::serverbound::{self, ClientSettings, PlayerPositionAndLook};
@@ -178,6 +178,10 @@ pub enum ServerEvent {
     EntityFlags {
         id: i32,
         flags: u8,
+    },
+    EntityMeta {
+        id: i32,
+        entries: Vec<(u8, MetaValue)>,
     },
     EntitySkinParts {
         id: i32,
@@ -839,6 +843,31 @@ impl ReadLoop {
                     p.pitch,
                 ),
             })?,
+            ClientboundPacket::SpawnPainting(p) => {
+                if let Some(motive) = painting_motive(&p.title) {
+                    let pos = FixedPos {
+                        x: p.position.x * 32,
+                        y: p.position.y * 32,
+                        z: p.position.z * 32,
+                    };
+                    self.emit(ServerEvent::EntitySpawned {
+                        id: p.entity_id,
+                        entity: Entity::new(
+                            EntityKind::Painting {
+                                motive,
+                                direction: p.direction & 3,
+                            },
+                            pos,
+                            0,
+                            0,
+                        ),
+                    })?;
+                }
+            }
+            ClientboundPacket::SpawnExperienceOrb(p) => self.emit(ServerEvent::EntitySpawned {
+                id: p.entity_id,
+                entity: Entity::new(EntityKind::XpOrb { count: p.count }, p.pos, 0, 0),
+            })?,
             ClientboundPacket::SpawnMob(p) => {
                 let mut entity =
                     Entity::new(EntityKind::Mob { kind: p.kind }, p.pos, p.yaw, p.pitch);
@@ -848,6 +877,14 @@ impl ReadLoop {
                     id: p.entity_id,
                     entity,
                 })?;
+                if let Ok(entries) = metadata_entries(&p.metadata)
+                    && !entries.is_empty()
+                {
+                    self.emit(ServerEvent::EntityMeta {
+                        id: p.entity_id,
+                        entries,
+                    })?;
+                }
                 if matches!(p.kind, MOB_ENDER_DRAGON | MOB_WITHER)
                     && (self.bosses.len() < MAX_BOSSES || self.bosses.contains(&p.entity_id))
                 {
@@ -968,6 +1005,14 @@ impl ReadLoop {
                     self.emit(ServerEvent::EntityScore {
                         id: p.entity_id,
                         score,
+                    })?;
+                }
+                if let Ok(entries) = metadata_entries(&p.metadata)
+                    && !entries.is_empty()
+                {
+                    self.emit(ServerEvent::EntityMeta {
+                        id: p.entity_id,
+                        entries,
                     })?;
                 }
             }
@@ -1519,6 +1564,10 @@ mod tests {
         ));
         assert!(matches!(
             expect_event(&conn),
+            ServerEvent::EntityMeta { id: 2, .. }
+        ));
+        assert!(matches!(
+            expect_event(&conn),
             ServerEvent::EntityAnimation {
                 id: 2,
                 animation: 0
@@ -1701,6 +1750,10 @@ mod tests {
             expect_event(&conn),
             ServerEvent::EntitySpawned { id: 9, .. }
         ));
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::EntityMeta { id: 9, .. }
+        ));
         let ServerEvent::BossData { id, name, health } = expect_event(&conn) else {
             panic!("expected BossData");
         };
@@ -1709,6 +1762,12 @@ mod tests {
             expect_event(&conn),
             ServerEvent::EntitySpawned { id: 10, .. }
         ));
+        for _ in 0..2 {
+            assert!(matches!(
+                expect_event(&conn),
+                ServerEvent::EntityMeta { id: 10, .. }
+            ));
+        }
         let ServerEvent::BossData { id, name, health } = expect_event(&conn) else {
             panic!("expected BossData");
         };

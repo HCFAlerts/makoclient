@@ -9,6 +9,7 @@ use crate::sim::TICK_SECONDS;
 const LERP_STEPS: u32 = 3;
 const SWING_TICKS: i32 = 6;
 const HURT_TICKS: i32 = 10;
+const DEATH_TICKS: i32 = 20;
 const MAX_CATCH_UP_TICKS: u32 = 10;
 const BODY_TURN: f32 = 0.3;
 const BODY_LIMIT: f32 = 75.0;
@@ -46,6 +47,7 @@ pub struct Sample {
     pub age: f32,
     pub swing: f32,
     pub hurt: bool,
+    pub death: f32,
     pub chase: [f64; 3],
     pub walked: f32,
     pub bob: f32,
@@ -76,6 +78,7 @@ pub struct Motion {
     swing: f32,
     prev_swing: f32,
     hurt_time: i32,
+    death_time: i32,
     age: u32,
     local: bool,
     chase: [f64; 3],
@@ -121,6 +124,7 @@ impl Motion {
             swing: 0.0,
             prev_swing: 0.0,
             hurt_time: 0,
+            death_time: 0,
             age: 0,
             local: false,
             chase: pos,
@@ -141,6 +145,7 @@ impl Motion {
                 }
             }
             EntityEvent::Hurt => self.hurt_time = HURT_TICKS,
+            EntityEvent::Death => self.death_time = self.death_time.max(1),
         }
     }
 
@@ -206,6 +211,9 @@ impl Motion {
         if self.hurt_time > 0 {
             self.hurt_time -= 1;
         }
+        if self.death_time > 0 {
+            self.death_time = (self.death_time + 1).min(DEATH_TICKS);
+        }
         self.age = self.age.wrapping_add(1);
     }
 
@@ -269,7 +277,12 @@ impl Motion {
             limb_amount,
             age: self.age as f32 + t,
             swing: self.prev_swing + swing_delta * t,
-            hurt: self.hurt_time > 0,
+            hurt: self.hurt_time > 0 || self.death_time > 0,
+            death: if self.death_time > 0 {
+                ((self.death_time as f32 + t - 1.0) / DEATH_TICKS as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
             chase: std::array::from_fn(|i| {
                 lerp(self.prev_chase[i], self.chase[i]) - lerp(self.prev_pos[i], self.pos[i])
             }),
@@ -453,6 +466,20 @@ mod tests {
         motion.tick(&entity);
         motion.event(EntityEvent::Swing);
         assert_eq!(motion.swing_ticks, -1);
+    }
+
+    #[test]
+    fn death_runs_twenty_ticks_and_tints_red() {
+        let entity = player_at(0, 0, 0, 0);
+        let mut motion = Motion::new(&entity);
+        assert_eq!(motion.sample(0.0).death, 0.0);
+        motion.event(EntityEvent::Death);
+        for _ in 0..30 {
+            motion.tick(&entity);
+        }
+        let s = motion.sample(1.0);
+        assert_eq!(s.death, 1.0);
+        assert!(s.hurt);
     }
 
     #[test]

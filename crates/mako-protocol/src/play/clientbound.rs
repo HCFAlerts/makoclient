@@ -20,6 +20,7 @@ pub const MAX_BLOCK_RECORDS: usize = 1 << 16;
 pub const MAX_PLUGIN_DATA: usize = 1 << 20;
 pub const MAX_WINDOW_SLOTS: usize = 256;
 const MAX_CHANNEL_CHARS: usize = 20;
+const MAX_PAINTING_TITLE_CHARS: usize = 13;
 const MAX_LEVEL_TYPE_CHARS: usize = 16;
 
 fn block_state_from_var_int(value: i32) -> Result<BlockState> {
@@ -945,6 +946,61 @@ impl Packet for SpawnObject {
             yaw,
             data,
             velocity,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpawnPainting {
+    pub entity_id: i32,
+    pub title: String,
+    pub position: Position,
+    pub direction: u8,
+}
+
+impl Packet for SpawnPainting {
+    const ID: i32 = 0x10;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_var_int(out, self.entity_id);
+        write_string(out, &self.title, MAX_PAINTING_TITLE_CHARS)?;
+        write_position(out, self.position);
+        write_u8(out, self.direction);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            entity_id: read_var_int(r)?,
+            title: read_string(r, MAX_PAINTING_TITLE_CHARS)?,
+            position: read_position(r)?,
+            direction: read_u8(r)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpawnExperienceOrb {
+    pub entity_id: i32,
+    pub pos: FixedPos,
+    pub count: i16,
+}
+
+impl Packet for SpawnExperienceOrb {
+    const ID: i32 = 0x11;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_var_int(out, self.entity_id);
+        write_fixed(out, self.pos);
+        write_i16(out, self.count);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            entity_id: read_var_int(r)?,
+            pos: read_fixed(r)?,
+            count: read_i16(r)?,
         })
     }
 }
