@@ -145,11 +145,21 @@ fn options_scene(scene: &Scene) -> Option<OptionsMenu> {
         "options-sound" => (Page::Sound, true),
         "options-video" => (Page::Video, true),
         "options-controls" => (Page::Controls, true),
+        "options-skin" => (Page::Skin, true),
+        "options-chat" => (Page::Chat, true),
+        "options-language" => (Page::Language, true),
         _ => return None,
     };
     let mut menu = OptionsMenu::new();
     menu.open(in_game, Some(2));
     menu.show(page);
+    if page == Page::Language {
+        menu.set_languages(vec![
+            ("en_US".into(), "English (US)".into()),
+            ("cs_CZ".into(), "Cestina (Cesko)".into()),
+            ("de_DE".into(), "Deutsch (Deutschland)".into()),
+        ]);
+    }
     if let Some((x, y)) = scene.cursor {
         let mut options = GameOptions::default();
         let volumes = mako_audio::Volumes::default();
