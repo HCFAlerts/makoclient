@@ -25,12 +25,14 @@ use crate::gear;
 use crate::hud::{Hud, HudInfo, gui_scale};
 use crate::hud_mods::{self, HudFrame, Keys, PotionLine, SprintState};
 use crate::items::ItemIcons;
+use crate::menu::{Menu, Page as MenuPage};
 use crate::mod_menu::{ModMenu, Page as ModPage, Viewport};
 use crate::mods::Mods;
 use crate::net::WindowUpdate;
 use crate::options_menu::{OptionsMenu, Page};
 use crate::sim::Sim;
 use crate::weather::{FANCY_RADIUS, collect_columns};
+use crate::widgets::Field;
 use mako_world::{
     BlockState, ColumnPos, EQUIPMENT_SLOTS, Effect, Effects, Inventory, ItemStack, SKIN_PARTS_ALL,
     SLOT_HELD, SkinModel, World, Worn,
@@ -512,6 +514,85 @@ fn push_players(renderer: &mut Renderer, scene: &Scene, textured: bool) -> Resul
     Ok(())
 }
 
+fn menu_scene(name: &str) -> Option<Menu> {
+    if !matches!(
+        name,
+        "sp-title" | "sp-worlds" | "sp-create" | "sp-eula" | "sp-delete" | "sp-preparing"
+    ) {
+        return None;
+    }
+    let root = std::env::temp_dir().join(format!("mako-scene-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let local = mako_local::Local::official(&root);
+    let samples = [
+        (
+            "Survival Island",
+            mako_local::GameMode::Survival,
+            false,
+            1_763_000_000_000,
+        ),
+        (
+            "Redstone Lab",
+            mako_local::GameMode::Creative,
+            true,
+            1_762_000_000_000,
+        ),
+        (
+            "Hardcore Run",
+            mako_local::GameMode::Hardcore,
+            false,
+            1_761_000_000_000,
+        ),
+    ];
+    let mut first = None;
+    for (title, mode, cheats, played) in samples {
+        let new = mako_local::NewWorld {
+            name: title.into(),
+            mode,
+            allow_cheats: cheats,
+            ..mako_local::NewWorld::default()
+        };
+        if let Ok(info) = local.worlds().create(&new, played) {
+            let _ = local.worlds().mark_played(&info.id, played);
+            first.get_or_insert(info.id);
+        }
+    }
+    let mut menu = Menu::with_local("Player", Some(local));
+    menu.open_worlds();
+    match name {
+        "sp-title" => menu.page = MenuPage::Title,
+        "sp-worlds" => menu.page = MenuPage::Worlds { selected: Some(0) },
+        "sp-create" => {
+            menu.page = MenuPage::Create {
+                name: Field::new("New World", 64),
+                seed: Field::new("", 64),
+                mode: 2,
+                kind: 1,
+                structures: true,
+                cheats: true,
+                focus: 0,
+            }
+        }
+        "sp-eula" => {
+            menu.page = MenuPage::Eula {
+                world: first.unwrap_or_default(),
+            }
+        }
+        "sp-delete" => {
+            menu.page = MenuPage::ConfirmDelete {
+                id: first.unwrap_or_default(),
+                name: "Survival Island".into(),
+            }
+        }
+        _ => {
+            menu.page = MenuPage::Preparing {
+                status: "Downloading Java: 42% (18 of 43 MB)".into(),
+            }
+        }
+    }
+    Some(menu)
+}
+
 fn particle_scene(
     renderer: &mut Renderer,
     atlas: &mako_assets::BlockAtlas,
@@ -575,6 +656,20 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         font = BitmapFont::from_atlas(&gui);
         hud = Hud::new(font.clone());
         hud.items = Arc::new(icons);
+    }
+    if let Some(mut menu) = scene.name.and_then(menu_scene) {
+        if let Some((x, y)) = scene.cursor {
+            menu.set_cursor(x, y);
+        }
+        let scale = gui_scale(width, height);
+        let ui = renderer.ui_mut();
+        ui.begin(width, height, scale);
+        menu.draw(ui, &font, Instant::now());
+        let image = renderer.capture(&Camera::new(Vec3::ZERO, 0.0, 0.0))?;
+        let png = mako_assets::encode_png(&image)?;
+        std::fs::write(path, png).with_context(|| format!("cannot write {}", path.display()))?;
+        println!("screenshot {width}x{height} saved to {}", path.display());
+        return Ok(());
     }
     let lit_scene = matches!(scene.name, Some("lighting" | "lighting-night"));
     let mut world = if lit_scene {

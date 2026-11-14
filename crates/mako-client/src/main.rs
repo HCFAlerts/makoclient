@@ -43,6 +43,7 @@ mod view;
 mod vitals;
 mod weather;
 mod widgets;
+mod worlds_ui;
 
 use anyhow::{Context, Result, bail};
 use app::{App, Capture, Options};

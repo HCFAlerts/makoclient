@@ -119,8 +119,9 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 
 | Item | Status | Parity | Who |
 | --- | --- | --- | --- |
-| Pause menu (Esc): Back to Game, Options..., Disconnect; gaps: Achievements, Statistics, Open to LAN | 🟡 | | |
-| Title screen (Multiplayer, Demo World, Options..., Quit Game) | ✅ | | |
+| Pause menu (Esc): Back to Game, Options..., Disconnect (Save and Quit to Title in singleplayer, with a disabled Open to LAN); gaps: Achievements, Statistics, Open to LAN | 🟡 | | |
+| Title screen (Singleplayer, Multiplayer, Options..., Quit Game; Demo World in dev builds only) | ✅ | | |
+| Singleplayer through the official 1.8.9 server: world list (name, folder, last played in UTC, mode), Create New World (name, seed, game mode, world type, structures, cheats), rename, delete with confirmation, EULA screen with the official link, server and Java downloaded from Mojang at runtime and hash checked, local server on 127.0.0.1 with a free port, stop with save, pause freezes the server process ([worlds](images/sp-worlds.png), [create](images/sp-create.png), [EULA](images/sp-eula.png)); gaps: Open to LAN (the official server cannot rebind, button stays disabled), Re-Create, per-world difficulty, the real end-to-end run is not verified yet | 🟡 | | |
 | Title screen panorama background | ⬜ | visual | |
 | Multiplayer server list: ping, MOTD colours, players, latency bars, version warning, add/edit/delete, refresh, double-click join, saved to `servers.json` | ✅ | server | |
 | Server icons (favicon), drag to reorder, LAN discovery | ⬜ | visual | |
