@@ -1,0 +1,291 @@
+use std::path::PathBuf;
+use std::sync::mpsc::{Sender, channel};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use mako_integrated_server::{
+    ChunkStore, PlayerState, SECTION_BLOCKS, SavedChunk, Terrain, WorldMeta, write_chunks,
+    write_meta,
+};
+use mako_world::{BlockState, Column, Section, World};
+
+use crate::sandbox::column_from_chunk;
+
+pub const AUTOSAVE_EVERY: Duration = Duration::from_secs(45);
+
+pub fn saved_chunk(column: &Column) -> SavedChunk {
+    let mut sections = Vec::new();
+    for (y, section) in column.sections.iter().enumerate() {
+        let Some(section) = section.as_ref().filter(|section| !section.is_empty()) else {
+            continue;
+        };
+        let mut blocks = Box::new([0u16; SECTION_BLOCKS]);
+        for (slot, state) in blocks.iter_mut().zip(section.blocks().iter()) {
+            *slot = state.0;
+        }
+        sections.push((y as u8, blocks));
+    }
+    SavedChunk { sections }
+}
+
+pub fn column_from_saved(chunk: &SavedChunk) -> Column {
+    let mut column = Column::empty();
+    for (y, blocks) in &chunk.sections {
+        let mut states = Box::new([BlockState::AIR; SECTION_BLOCKS]);
+        for (slot, state) in states.iter_mut().zip(blocks.iter()) {
+            *slot = BlockState(*state);
+        }
+        if let Some(slot) = column.sections.get_mut(usize::from(*y)) {
+            *slot = Some(Section::from_states(states));
+        }
+    }
+    column
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlayerSample {
+    pub position: [f64; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub time_of_day: i64,
+}
+
+struct Job {
+    meta: WorldMeta,
+    edits: Vec<(i32, i32, SavedChunk)>,
+}
+
+pub struct WorldSave {
+    meta: WorldMeta,
+    last: Option<PlayerSample>,
+    next_autosave: Instant,
+    sender: Sender<Job>,
+    worker: JoinHandle<()>,
+}
+
+impl WorldSave {
+    pub fn start(
+        dir: PathBuf,
+        meta: WorldMeta,
+        store: ChunkStore,
+        now: Instant,
+    ) -> std::io::Result<Self> {
+        let (sender, receiver) = channel::<Job>();
+        let terrain = Terrain::new(meta.seed);
+        let worker = std::thread::Builder::new()
+            .name("mako-world-save".into())
+            .spawn(move || {
+                let mut store = store;
+                while let Ok(job) = receiver.recv() {
+                    let mut changed = false;
+                    for (cx, cz, chunk) in job.edits {
+                        let generated = saved_chunk(&column_from_chunk(&terrain.chunk(cx, cz)));
+                        changed |= if chunk == generated {
+                            store.remove(cx, cz)
+                        } else {
+                            store.insert(cx, cz, chunk)
+                        };
+                    }
+                    if changed && let Err(error) = write_chunks(&dir, &store) {
+                        log::warn!("cannot save the world chunks: {error}");
+                    }
+                    if let Err(error) = write_meta(&dir, &job.meta) {
+                        log::warn!("cannot save the world file: {error}");
+                    }
+                }
+            })?;
+        Ok(Self {
+            meta,
+            last: None,
+            next_autosave: now + AUTOSAVE_EVERY,
+            sender,
+            worker,
+        })
+    }
+
+    pub fn autosave_due(&self, now: Instant) -> bool {
+        now >= self.next_autosave
+    }
+
+    pub fn capture(
+        &mut self,
+        world: &mut World,
+        sample: PlayerSample,
+        now_ms: i64,
+        now: Instant,
+        force: bool,
+    ) -> bool {
+        self.next_autosave = now + AUTOSAVE_EVERY;
+        let edits: Vec<_> = world
+            .take_edited_columns()
+            .into_iter()
+            .filter_map(|pos| {
+                let column = world.column(pos)?;
+                Some((pos.x, pos.z, saved_chunk(column)))
+            })
+            .collect();
+        if !force && edits.is_empty() && self.last == Some(sample) {
+            return false;
+        }
+        self.last = Some(sample);
+        self.meta.last_played = now_ms;
+        self.meta.time_of_day = sample.time_of_day;
+        self.meta.player = Some(PlayerState {
+            x: sample.position[0],
+            y: sample.position[1],
+            z: sample.position[2],
+            yaw: sample.yaw,
+            pitch: sample.pitch,
+        });
+        self.sender
+            .send(Job {
+                meta: self.meta.clone(),
+                edits,
+            })
+            .is_ok()
+    }
+
+    pub fn finish(self) {
+        drop(self.sender);
+        if self.worker.join().is_err() {
+            log::warn!("the world save thread stopped unexpectedly");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mako_integrated_server::{GameMode, Saves};
+    use mako_world::ColumnPos;
+
+    use super::*;
+    use crate::sandbox;
+
+    const SEED: i64 = 777;
+
+    fn sample() -> PlayerSample {
+        PlayerSample {
+            position: [8.5, 70.0, -3.5],
+            yaw: 45.0,
+            pitch: 10.0,
+            time_of_day: 6000,
+        }
+    }
+
+    fn world_with_saves() -> (tempfile::TempDir, Saves, String, WorldSave, World) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let saves = Saves::new(Some(dir.path().join("singleplayer")));
+        let (folder, meta) = saves
+            .create("Test", SEED, GameMode::Survival, 1_000)
+            .expect("create");
+        let path = saves.dir(&folder).expect("dir");
+        let save =
+            WorldSave::start(path, meta, ChunkStore::default(), Instant::now()).expect("start");
+        let (_, world, _) = sandbox::open(Terrain::new(SEED), ChunkStore::default(), None);
+        (dir, saves, folder, save, world)
+    }
+
+    fn corner(world: &World) -> (i32, i32) {
+        let (pos, _) = world
+            .columns()
+            .min_by_key(|(pos, _)| (pos.x, pos.z))
+            .expect("a column");
+        (pos.x * 16 + 1, pos.z * 16 + 2)
+    }
+
+    #[test]
+    fn edits_survive_a_save_and_load() {
+        let (_guard, saves, folder, mut save, mut world) = world_with_saves();
+        let (x, z) = corner(&world);
+        let stone = BlockState::new(1, 0);
+        let glass = BlockState::new(20, 0);
+        let top = (0..128)
+            .rev()
+            .find(|y| !world.block(x, *y, z).is_air())
+            .expect("ground");
+        world.set_block(x, 120, z, glass);
+        world.set_block(x, top, z, BlockState::AIR);
+        world.set_block(x, 3, z, stone);
+        let before = (
+            world.block(x, 120, z),
+            world.block(x, top, z),
+            world.block(x, 3, z),
+        );
+        assert!(save.capture(&mut world, sample(), 2_000, Instant::now(), false));
+        save.finish();
+
+        let (meta, store) = saves.open(&folder).expect("open");
+        assert_eq!(meta.last_played, 2_000);
+        assert_eq!(meta.time_of_day, 6000);
+        assert_eq!(meta.player.map(|p| p.x), Some(8.5));
+        assert_eq!(store.len(), 1);
+        let (_, loaded, _) = sandbox::open(Terrain::new(meta.seed), store, None);
+        assert_eq!(
+            (
+                loaded.block(x, 120, z),
+                loaded.block(x, top, z),
+                loaded.block(x, 3, z)
+            ),
+            before
+        );
+        assert_eq!(before.0, glass);
+        assert!(before.1.is_air());
+    }
+
+    #[test]
+    fn autosave_writes_nothing_when_nothing_changed() {
+        let (_guard, saves, folder, mut save, mut world) = world_with_saves();
+        let now = Instant::now();
+        assert!(save.capture(&mut world, sample(), 2_000, now, false));
+        assert!(!save.capture(&mut world, sample(), 3_000, now, false));
+        assert!(!save.autosave_due(now));
+        assert!(save.autosave_due(now + AUTOSAVE_EVERY));
+        let mut moved = sample();
+        moved.position[0] += 1.0;
+        assert!(save.capture(&mut world, moved, 4_000, now, false));
+        assert!(!save.capture(&mut world, moved, 5_000, now, false));
+        assert!(save.capture(&mut world, moved, 6_000, now, true));
+        save.finish();
+        let (meta, store) = saves.open(&folder).expect("open");
+        assert_eq!(meta.last_played, 6_000);
+        assert!(store.is_empty());
+        assert!(!saves.dir(&folder).expect("dir").join("chunks.bin").exists());
+    }
+
+    #[test]
+    fn undoing_an_edit_drops_the_chunk_from_the_save() {
+        let (_guard, saves, folder, mut save, mut world) = world_with_saves();
+        let (x, z) = corner(&world);
+        let original = world.block(x, 120, z);
+        world.set_block(x, 120, z, BlockState::new(20, 0));
+        assert!(save.capture(&mut world, sample(), 2_000, Instant::now(), false));
+        world.set_block(x, 120, z, original);
+        assert!(save.capture(&mut world, sample(), 3_000, Instant::now(), false));
+        save.finish();
+        let (_, store) = saves.open(&folder).expect("open");
+        assert!(store.is_empty());
+    }
+
+    #[test]
+    fn a_save_from_a_long_walk_loads_where_the_player_stood() {
+        let terrain = Terrain::new(SEED);
+        let spawn = terrain.spawn_pos();
+        let mut store = ChunkStore::default();
+        let cx = (spawn[0] as i32).div_euclid(16) + 12;
+        let cz = (spawn[2] as i32).div_euclid(16);
+        let mut chunk = saved_chunk(&column_from_chunk(&terrain.chunk(cx, cz)));
+        chunk.sections.clear();
+        store.insert(cx, cz, chunk);
+        let start = [f64::from(cx * 16 + 8), 90.0, f64::from(cz * 16 + 8)];
+        let (_, world, at) = sandbox::open(terrain, store, Some(start));
+        assert_eq!(at, start);
+        assert!(world.column(ColumnPos { x: cx, z: cz }).is_some());
+        assert!(world.block(cx * 16 + 8, 60, cz * 16 + 8).is_air());
+        let (_, _, back) = sandbox::open(
+            terrain,
+            ChunkStore::default(),
+            Some([spawn[0] + 100_000.0, 70.0, spawn[2]]),
+        );
+        assert_eq!(back, spawn);
+    }
+}

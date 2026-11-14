@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 use glam::Vec3;
 use mako_assets::{BlockAtlas, Image, MinecraftDir, ResourcePack, VersionJar};
 use mako_audio::{MusicContext, Volumes};
+use mako_integrated_server::{GameMode, Saves, Terrain, now_ms, random_seed};
 use mako_inventory::{Key, creative::KeyPress, items::armor_points};
 use mako_physics::{
     Aabb, ClickAction, ClickEnv, ClickInput, Clicker, Pick, Target as AttackTarget, entity_box,
@@ -64,16 +65,17 @@ use crate::items::ItemIcons;
 use crate::keybinds::{Action, Bind};
 use crate::limiter::FrameLimiter;
 use crate::links;
-use crate::menu::{DisconnectKind, Menu, MenuEvent, Page, config_dir};
+use crate::menu::{DisconnectKind, Menu, MenuEvent, Page, config_dir, singleplayer_dir};
 use crate::mod_menu::{ModMenu, Viewport};
 use crate::mods::{Mods, Potions, mods_path};
-use crate::net::{NetSession, PlayerUpdate, Target, drop_packets, parse_uuid};
+use crate::net::{EntityEvent, NetSession, PlayerUpdate, Target, drop_packets, parse_uuid};
 use crate::options_menu::OptionsMenu;
 use crate::pack_menu::{PACK_ICON_X, PACK_ICON_Y, PackAction, PackEntry, PackMenu, PackPrompt};
 use crate::packs;
 use crate::particles::Particles;
 use crate::projectiles::{Projectiles, shaken_pitch};
 use crate::sandbox::{self, Practice};
+use crate::saves::{PlayerSample, WorldSave};
 use crate::screenshot;
 use crate::server_ui::{invisible_to_viewer, name_tag_visible};
 use crate::settings::Settings;
@@ -179,7 +181,8 @@ pub struct App {
     world: World,
     net: Option<NetSession>,
     sandbox: Option<Practice>,
-    practice_prewarm: Receiver<sandbox::BakedWorld>,
+    world_save: Option<WorldSave>,
+    world_pause_saved: bool,
     camera: Camera,
     sim: Sim,
     free_fly: bool,
@@ -488,6 +491,7 @@ impl ClientAssets {
         let atlas = if checker {
             checker_atlas()
         } else {
+            mako_render::block_models::install_from_jar(&mut jar);
             jar.block_atlas()?
         };
         let (mut gui, icons) = gui_assets(&mut jar)?;
@@ -711,7 +715,11 @@ pub fn load_atlas(checker: bool) -> BlockAtlas {
     if checker {
         return checker_atlas();
     }
-    match version(Vec::new()).and_then(|mut jar| jar.block_atlas()) {
+    let loaded = version(Vec::new()).and_then(|mut jar| {
+        mako_render::block_models::install_from_jar(&mut jar);
+        jar.block_atlas()
+    });
+    match loaded {
         Ok(atlas) => atlas,
         Err(error) => {
             log::warn!("cannot load Minecraft 1.8.9 textures, using checker atlas: {error}");
@@ -742,7 +750,8 @@ impl App {
             world: World::new(),
             net: None,
             sandbox: None,
-            practice_prewarm: sandbox::prewarm(),
+            world_save: None,
+            world_pause_saved: false,
             camera,
             sim: Sim::new(),
             free_fly: false,
@@ -1219,18 +1228,100 @@ impl App {
         log::info!("entered the demo world");
     }
 
-    fn enter_practice(&mut self) {
-        let ready = self.practice_prewarm.try_recv().ok();
-        let (session, world, spawn) = sandbox::open(ready);
+    fn enter_world(&mut self, folder: &str) {
+        let saves = Saves::new(singleplayer_dir());
+        let opened = saves.open(folder).and_then(|(meta, store)| {
+            let dir = saves.dir(folder)?;
+            Ok((meta, store, dir))
+        });
+        let (meta, store, dir) = match opened {
+            Ok(opened) => opened,
+            Err(error) => {
+                log::warn!("cannot open the world {folder}: {error}");
+                self.menu.show_world_error(error.to_string());
+                return;
+            }
+        };
+        let save = match WorldSave::start(dir, meta.clone(), store.clone(), Instant::now()) {
+            Ok(save) => save,
+            Err(error) => {
+                log::warn!("cannot start saving the world {folder}: {error}");
+                self.menu
+                    .show_world_error("Cannot start the save thread".into());
+                return;
+            }
+        };
+        let (session, world, spawn) = sandbox::open(
+            Terrain::new(meta.seed),
+            store,
+            meta.player.map(|player| [player.x, player.y, player.z]),
+        );
         self.reset_world();
         self.server = None;
         self.world = world;
         self.sandbox = Some(session);
-        self.sim.spawn(spawn[0], spawn[1], spawn[2], 0.0, 0.0);
+        self.world_save = Some(save);
+        self.world_pause_saved = false;
+        let (yaw, pitch) = meta.player.map_or((0.0, 0.0), |p| (p.yaw, p.pitch));
+        self.sim.spawn(spawn[0], spawn[1], spawn[2], yaw, pitch);
         self.sim.sync_camera(&mut self.camera);
         self.mesh_queue.push(&section_positions(&self.world));
         self.enter_game();
-        log::info!("entered the in-memory world");
+        self.gamemode = meta.game_mode.id();
+        let packets = self
+            .containers
+            .set_creative(self.gamemode == 1, &mut self.world.inventory);
+        self.send_window_packets(packets);
+        self.sim.set_gamemode(self.gamemode);
+        if meta.player.is_some() {
+            self.day = DayClock::fixed(meta.time_of_day);
+        }
+        log::info!("entered the world {folder}");
+    }
+
+    fn enter_default_world(&mut self) {
+        let saves = Saves::new(singleplayer_dir());
+        let folder = saves
+            .list()
+            .into_iter()
+            .find(|entry| entry.meta.is_ok())
+            .map(|entry| entry.folder)
+            .or_else(|| {
+                saves
+                    .create("New World", random_seed(), GameMode::Survival, now_ms())
+                    .ok()
+                    .map(|(folder, _)| folder)
+            });
+        match folder {
+            Some(folder) => self.enter_world(&folder),
+            None => self
+                .menu
+                .show_world_error("Cannot create a world: no folder for saves".into()),
+        }
+    }
+
+    fn save_world(&mut self, force: bool) {
+        let Some(save) = &mut self.world_save else {
+            return;
+        };
+        let player = &self.sim.player;
+        let sample = PlayerSample {
+            position: [player.x, player.y, player.z],
+            yaw: player.yaw,
+            pitch: player.pitch,
+            time_of_day: self.day.time() as i64,
+        };
+        save.capture(&mut self.world, sample, now_ms(), Instant::now(), force);
+    }
+
+    fn finish_world_save(&mut self) {
+        if self.world_save.is_none() {
+            return;
+        }
+        self.save_world(true);
+        if let Some(save) = self.world_save.take() {
+            save.finish();
+        }
     }
 
     fn reset_world(&mut self) {
@@ -1287,6 +1378,7 @@ impl App {
     }
 
     fn leave_game(&mut self, page: Page) {
+        self.finish_world_save();
         let was_local = self.sandbox.is_some();
         self.menu
             .set_reconnect_allowed(!was_local && self.mods.reason(mako_mods::RECONNECT).is_none());
@@ -1309,7 +1401,7 @@ impl App {
         match event {
             MenuEvent::Connect(target) => self.start_connect(target),
             MenuEvent::Demo => self.enter_demo(),
-            MenuEvent::Singleplayer => self.enter_practice(),
+            MenuEvent::PlayWorld(folder) => self.enter_world(&folder),
             MenuEvent::Quit => event_loop.exit(),
             MenuEvent::CancelConnect => {
                 self.connecting = None;
@@ -1349,8 +1441,12 @@ impl App {
         }
         self.animator.track(&self.world.entities);
         self.projectiles.sync(&self.world.entities);
+        let own = net.own_entity_id();
         for &(id, event) in &changes.entity_events {
             self.animator.event(id, event);
+            if event == EntityEvent::Hurt {
+                self.mods.combo.hurt(id, own, now);
+            }
         }
         if let Some(dimension) = changes.dimension
             && let Some(gfx) = self.gfx.as_mut()
@@ -1689,6 +1785,7 @@ impl App {
         let ambient = &mut self.ambient;
         let ambient_sounds = &mut self.ambient_sounds;
         let sounds = &mut self.sounds;
+        let combo = &mut self.mods.combo;
         let particles = &mut self.particles;
         let dig_face = &mut self.dig_face;
         let fov_ease = &mut self.fov_ease;
@@ -1793,6 +1890,9 @@ impl App {
                             ClickAction::Attack { id, player: other } => {
                                 if let Some(net) = net {
                                     net.send_attack(id)?;
+                                }
+                                if other {
+                                    combo.attack(id, Instant::now());
                                 }
                                 particles.attack(world, player, id);
                                 player.attack(other);
@@ -2599,6 +2699,9 @@ impl App {
         let ping = self.hud_ping();
         let keys = self.input.hud_keys(self.attack_held, self.use_held);
         let sprint = self.sprint_state();
+        let now = Instant::now();
+        let combo = self.mods.combo.value(now);
+        let memory = self.hud_memory(now);
         let frame = HudFrame {
             font: &self.font,
             items: &self.item_icons,
@@ -2608,6 +2711,9 @@ impl App {
             ping,
             item_count: self.hud_item_count(),
             playtime: self.session_started_at.elapsed().as_secs(),
+            combo,
+            server: self.server.as_deref(),
+            memory,
             cps: (0, 0),
             keys,
             position: info.position,
@@ -3489,6 +3595,13 @@ impl App {
             .then(|| hud_mods::item_count(&self.mods.config, &self.world.inventory))
     }
 
+    fn hud_memory(&mut self, now: Instant) -> Option<u64> {
+        if !self.mods.active(mako_mods::MEMORY) {
+            return None;
+        }
+        self.mods.memory.bytes(now)
+    }
+
     fn scroll_playing(&mut self, delta: MouseScrollDelta) {
         if self.mods.zoom.scroll(wheel_lines(delta)) {
             return;
@@ -3793,6 +3906,21 @@ impl App {
                 self.hud.screen,
                 Screen::Paused | Screen::Achievements | Screen::Statistics
             );
+        if self.world_save.is_some() && self.in_game {
+            if world_paused != self.world_pause_saved {
+                self.world_pause_saved = world_paused;
+                if world_paused {
+                    self.save_world(false);
+                }
+            }
+            if self
+                .world_save
+                .as_ref()
+                .is_some_and(|save| save.autosave_due(Instant::now()))
+            {
+                self.save_world(false);
+            }
+        }
         if self.in_game && self.physics_active() && !world_paused {
             if let Err(error) = self.run_physics(dt) {
                 self.leave_game(Page::Disconnected {
@@ -3864,6 +3992,8 @@ impl App {
         let info = self.hud_info();
         let ping = self.hud_ping();
         let item_count = self.hud_item_count();
+        let combo = self.mods.combo.value(now);
+        let memory = self.hud_memory(now);
         self.hud.advance(dt, &info);
         let render_camera = self.render_camera(dt);
         let cps = (
@@ -3979,6 +4109,9 @@ impl App {
             playtime: now
                 .saturating_duration_since(self.session_started_at)
                 .as_secs(),
+            combo,
+            server: self.server.as_deref(),
+            memory,
             cps,
             keys,
             position: info.position,
@@ -4122,6 +4255,10 @@ impl App {
 }
 
 impl ApplicationHandler for App {
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.finish_world_save();
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.gfx.is_some() {
             return;
@@ -4132,7 +4269,7 @@ impl ApplicationHandler for App {
                 self.last_frame = Instant::now();
                 self.fps_since = self.last_frame;
                 if self.options.singleplayer {
-                    self.enter_practice();
+                    self.enter_default_world();
                 }
             }
             Err(error) => {
@@ -4391,6 +4528,12 @@ impl ApplicationHandler for App {
                     } else if let Some(gfx) = &mut self.gfx {
                         self.hud.stats.scroll(gfx.renderer.ui_mut().size(), notches);
                     }
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } if !self.in_game => {
+                if let Some(gfx) = &mut self.gfx {
+                    let size = gfx.renderer.ui_mut().size();
+                    self.menu.wheel(wheel_notches(delta), size);
                 }
             }
             WindowEvent::MouseWheel { delta, .. }

@@ -10,7 +10,7 @@ use crate::app::block_outline;
 use crate::hud::HudInfo;
 
 pub const VERSION: &str = "Minecraft 1.8.9 (Mako Client)";
-const MEGABYTE: u64 = 1024 * 1024;
+pub const MEGABYTE: u64 = 1024 * 1024;
 const PAGE_BYTES: u64 = 4096;
 const PLAYER_BOX: (f32, f32) = (0.6, 1.8);
 const SMALL_BOX: (f32, f32) = (0.5, 0.5);
@@ -182,7 +182,7 @@ fn total_ram() -> Option<u64> {
     Some(kilobytes * 1024)
 }
 
-fn process_memory() -> Option<u64> {
+pub fn process_memory() -> Option<u64> {
     let text = std::fs::read_to_string("/proc/self/statm").ok()?;
     let resident: u64 = text.split_whitespace().nth(1)?.parse().ok()?;
     Some(resident * PAGE_BYTES)

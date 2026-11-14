@@ -1,5 +1,6 @@
 mod catalog;
 mod clicks;
+mod combo;
 mod config;
 pub mod control;
 mod crosshair;
@@ -14,6 +15,7 @@ pub use catalog::{
     find,
 };
 pub use clicks::ClickRate;
+pub use combo::Combo;
 pub use config::{
     ConfigError, DEFAULT_ACCENT, MAX_CONFIG_BYTES, MenuTheme, ModConfig, Placement, SettingValue,
     WALLPAPERS, Wallpaper, format_color, parse_color,
@@ -42,3 +44,7 @@ pub const ZOOM: &str = "zoom";
 pub const ITEM_COUNTER: &str = "item_counter";
 pub const PLAYTIME: &str = "playtime";
 pub const RECONNECT: &str = "reconnect";
+pub const COMBO: &str = "combo_counter";
+pub const CLOCK: &str = "clock";
+pub const SERVER_ADDRESS: &str = "server_address";
+pub const MEMORY: &str = "memory";

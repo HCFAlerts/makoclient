@@ -171,14 +171,24 @@ fn tile_table(atlas: &BlockAtlas, fancy: bool) -> [[f32; 4]; MAX_TILES] {
         .unwrap_or([0.0, 0.0, 1.0, 1.0]);
     let mut out = [fallback; MAX_TILES];
     let mut missing = Vec::new();
-    for (i, name) in tables.texture_names().iter().enumerate().skip(1) {
+    let (first_extra, extras) = crate::block_models::installed().map_or((0, &[][..]), |set| {
+        (set.first_extra_tile(), set.extra_textures())
+    });
+    let named = tables
+        .texture_names()
+        .iter()
+        .enumerate()
+        .skip(1)
+        .chain(extras.iter().enumerate().map(|(i, n)| (first_extra + i, n)));
+    for (i, name) in named {
         let chosen = if !fancy && name.starts_with("leaves_") {
             rect(&format!("{name}_opaque")).or_else(|| rect(name))
         } else {
             rect(name)
         };
         match chosen {
-            Some(r) => out[i] = r,
+            Some(r) if i < MAX_TILES => out[i] = r,
+            Some(_) => {}
             None => missing.push(name.as_str()),
         }
     }

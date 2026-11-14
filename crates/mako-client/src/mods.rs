@@ -1,19 +1,21 @@
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use mako_mods::{
-    BUILTIN, ClickRate, FreeLook, ModConfig, RECONNECT, ServerPolicy, SneakToggle, SprintToggle,
-    Zoom, control,
+    BUILTIN, ClickRate, Combo, FreeLook, ModConfig, RECONNECT, ServerPolicy, SneakToggle,
+    SprintToggle, Zoom, control,
 };
 use mako_protocol::play::ClientPacket;
 use mako_protocol::play::serverbound::PluginMessage;
 use mako_world::Effects;
 
 use crate::crosshair::Crosshair;
+use crate::debug_screen;
 use crate::hud_mods::{POTION_IDS, PotionLine};
 use crate::menu::config_dir;
 
 const MAX_NAME_CHARS: usize = 16;
+const MEMORY_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy)]
 struct Timer {
@@ -30,8 +32,29 @@ pub struct Mods {
     pub zoom: Zoom,
     pub left_clicks: ClickRate,
     pub right_clicks: ClickRate,
+    pub combo: Combo,
+    pub memory: ProcessMemory,
     pub crosshair: Option<Crosshair>,
     path: Option<PathBuf>,
+}
+
+#[derive(Debug, Default)]
+pub struct ProcessMemory {
+    sampled: Option<Instant>,
+    bytes: Option<u64>,
+}
+
+impl ProcessMemory {
+    pub fn bytes(&mut self, now: Instant) -> Option<u64> {
+        let stale = self
+            .sampled
+            .is_none_or(|at| now.saturating_duration_since(at) >= MEMORY_INTERVAL);
+        if stale {
+            self.sampled = Some(now);
+            self.bytes = debug_screen::process_memory();
+        }
+        self.bytes
+    }
 }
 
 #[derive(Debug, Default)]
@@ -77,6 +100,8 @@ impl Mods {
             zoom: Zoom::default(),
             left_clicks: ClickRate::default(),
             right_clicks: ClickRate::default(),
+            combo: Combo::default(),
+            memory: ProcessMemory::default(),
             crosshair: None,
             path,
         };
@@ -148,6 +173,7 @@ impl Mods {
         self.policy.clear();
         self.left_clicks.clear();
         self.right_clicks.clear();
+        self.combo.reset();
         self.freelook.end();
         self.sneak.release();
         self.zoom.reset();
@@ -309,6 +335,10 @@ mod tests {
             mako_mods::DIRECTION,
             mako_mods::ITEM_COUNTER,
             mako_mods::PLAYTIME,
+            mako_mods::COMBO,
+            mako_mods::CLOCK,
+            mako_mods::SERVER_ADDRESS,
+            mako_mods::MEMORY,
         ];
         for id in ids {
             assert!(!mods.active(id));
@@ -317,7 +347,7 @@ mod tests {
         }
         mods.receive(
             control::CHANNEL,
-            br#"{"v":1,"type":"disable","mods":["ping","direction","item_counter","playtime"]}"#,
+            br#"{"v":1,"type":"disable","mods":["ping","direction","item_counter","playtime","combo_counter","clock","server_address","memory"]}"#,
         );
         assert!(ids.iter().all(|id| !mods.active(id)));
         mods.leave_server();

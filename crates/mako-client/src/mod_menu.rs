@@ -927,6 +927,35 @@ fn mod_icon(ui: &mut Ui, id: &str, (cx, cy): (f32, f32), r: f32, color: Color) {
             ui.line((cx, cy), p(0.0, -0.56), w, color);
             ui.line((cx, cy), p(0.4, 0.2), w, color);
         }
+        mako_mods::COMBO => {
+            ui.line(p(-0.8, 0.5), p(0.0, -0.1), w * 1.4, color);
+            ui.line(p(0.0, -0.1), p(0.8, 0.5), w * 1.4, color);
+            ui.line(p(-0.8, -0.2), p(0.0, -0.8), w * 1.4, color);
+            ui.line(p(0.0, -0.8), p(0.8, -0.2), w * 1.4, color);
+        }
+        mako_mods::CLOCK => {
+            ring(ui, (cx, cy), 0.86 * r, w, 0.0, TAU, color);
+            for (x, y) in [(0.0, -0.66), (0.66, 0.0), (0.0, 0.66), (-0.66, 0.0)] {
+                dot(ui, p(x, y), 0.07 * r);
+            }
+            ui.line((cx, cy), p(0.0, -0.42), w, color);
+            ui.line((cx, cy), p(0.3, 0.1), w, color);
+        }
+        mako_mods::SERVER_ADDRESS => {
+            for row in [-0.78, 0.02] {
+                let (x, y) = p(-0.86, row);
+                ui.stroke(x, y, 1.72 * r, 0.76 * r, color, 0.12 * r, w);
+                dot(ui, p(0.5, row + 0.38), 0.07 * r);
+            }
+        }
+        mako_mods::MEMORY => {
+            let (x, y) = p(-0.6, -0.6);
+            ui.stroke(x, y, 1.2 * r, 1.2 * r, color, 0.12 * r, w);
+            for t in [-0.3, 0.0, 0.3] {
+                ui.line(p(t, -0.6), p(t, -0.86), w, color);
+                ui.line(p(t, 0.6), p(t, 0.86), w, color);
+            }
+        }
         _ => {
             for (x, y) in [(-0.42, -0.42), (0.42, -0.42), (-0.42, 0.42), (0.42, 0.42)] {
                 let (sx, sy) = p(x - 0.28, y - 0.28);
@@ -3577,6 +3606,9 @@ mod tests {
                 ping: None,
                 item_count: None,
                 playtime: 0,
+                combo: 0,
+                server: None,
+                memory: None,
                 cps: (0, 0),
                 keys: Keys::default(),
                 position: Some((1.0, 2.0, 3.0)),
