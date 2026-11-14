@@ -67,7 +67,7 @@ pub struct Local {
     fetch: Arc<dyn Fetch>,
 }
 
-fn valid_player_name(name: &str) -> bool {
+pub(crate) fn valid_player_name(name: &str) -> bool {
     (1..=16).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
@@ -178,6 +178,7 @@ impl Local {
                     if info.allow_cheats && valid_player_name(&request.player_name) {
                         server.send(&format!("op {}", request.player_name))?;
                     }
+                    server.set_world_name(info.name);
                     return Ok(server);
                 }
                 Err(Error::PortInUse) if attempt < PORT_ATTEMPTS => {}

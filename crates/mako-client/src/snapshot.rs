@@ -1524,6 +1524,64 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         survival: true,
         ..HudInfo::default()
     };
+    if let Some(
+        name @ ("pause" | "achievements" | "achievement-toast" | "statistics" | "statistics-blocks"
+        | "statistics-items" | "statistics-mobs" | "open-to-lan"),
+    ) = scene.name
+    {
+        use crate::hud::Screen;
+        use crate::statistics::Tab;
+
+        hud.set_lang(lang.clone());
+        hud.local = true;
+        hud.screen = match name {
+            "pause" => Screen::Paused,
+            "open-to-lan" => Screen::Lan,
+            "achievements" => Screen::Achievements,
+            "achievement-toast" => Screen::Playing,
+            _ => Screen::Statistics,
+        };
+        let now = Instant::now() - std::time::Duration::from_millis(900);
+        let entries = [
+            ("achievement.openInventory", 1),
+            ("achievement.mineWood", 1),
+            ("achievement.buildWorkBench", 1),
+            ("achievement.buildPickaxe", 1),
+            ("stat.playOneMinute", 12345),
+            ("stat.walkOneCm", 28312),
+            ("stat.sprintOneCm", 8240),
+            ("stat.jump", 41),
+            ("stat.mineBlock.minecraft.log", 22),
+            ("stat.mineBlock.minecraft.stone", 90),
+            ("stat.craftItem.minecraft.planks", 32),
+            ("stat.useItem.minecraft.planks", 15),
+            ("stat.craftItem.minecraft.stone_pickaxe", 3),
+            ("stat.useItem.minecraft.stone_pickaxe", 129),
+            ("stat.breakItem.minecraft.stone_pickaxe", 1),
+            ("stat.killEntity.Zombie", 3),
+            ("stat.entityKilledBy.Skeleton", 1),
+        ];
+        hud.stats.apply(
+            entries
+                .into_iter()
+                .map(|(key, value)| (key.into(), value))
+                .collect(),
+            now,
+        );
+        if name == "achievement-toast" {
+            hud.stats
+                .apply(vec![("achievement.buildFurnace".into(), 1)], now);
+        }
+        match name {
+            "statistics-blocks" => hud.stats.select(Tab::Blocks),
+            "statistics-items" => hud.stats.select(Tab::Items),
+            "statistics-mobs" => hud.stats.select(Tab::Mobs),
+            _ => {}
+        }
+        if let Some((x, y)) = scene.cursor {
+            hud.set_cursor(x, y);
+        }
+    }
     let menu = options_scene(scene);
     if menu.is_some() {
         hud.screen = crate::hud::Screen::Paused;

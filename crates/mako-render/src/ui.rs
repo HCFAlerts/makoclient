@@ -7,7 +7,8 @@ use crate::frame_arena::{ArenaSlice, FrameArena};
 use crate::queue_gate::GatedQueue;
 
 const ATLAS_SIZE: u32 = 1024;
-pub const GUI_SIZE: u32 = mako_assets::GUI_ATLAS_SIZE;
+const GUI_WIDTH: u32 = mako_assets::GUI_ATLAS_SIZE;
+const GUI_HEIGHT: u32 = mako_assets::GUI_ATLAS_HEIGHT;
 const GLYPH_PADDING: u32 = 1;
 const MAX_TEXT_PX: f32 = 256.0;
 const REGULAR_TTF: &[u8] = include_bytes!("../assets/fonts/Poppins-Regular.ttf");
@@ -304,12 +305,13 @@ impl Ui {
         }
         let s = self.scale;
         let (x, y, w, h) = (x * s, y * s, w * s, h * s);
-        let g = GUI_SIZE as f32;
+        let gw = GUI_WIDTH as f32;
+        let gh = GUI_HEIGHT as f32;
         let (u0, v0, u1, v1) = (
-            src[0] / g,
-            src[1] / g,
-            (src[0] + src[2]) / g,
-            (src[1] + src[3]) / g,
+            src[0] / gw,
+            src[1] / gh,
+            (src[0] + src[2]) / gw,
+            (src[1] + src[3]) / gh,
         );
         let base = self.vertices.len() as u32;
         for (px, py, u, v) in [
@@ -335,12 +337,13 @@ impl Ui {
             return;
         }
         let s = self.scale;
-        let g = GUI_SIZE as f32;
+        let gw = GUI_WIDTH as f32;
+        let gh = GUI_HEIGHT as f32;
         let base = self.vertices.len() as u32;
         for (p, t) in pos.iter().zip(uv) {
             self.vertices.push(UiVertex {
                 pos: [(x + p[0]) * s, (y + p[1]) * s],
-                uv: [t[0] / g, t[1] / g],
+                uv: [t[0] / gw, t[1] / gh],
                 color: tint,
                 local: [0.0, 0.0],
                 half: [0.0, 0.0],
@@ -603,8 +606,8 @@ impl UiRenderer {
         let gui = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("ui gui sheets"),
             size: wgpu::Extent3d {
-                width: GUI_SIZE,
-                height: GUI_SIZE,
+                width: GUI_WIDTH,
+                height: GUI_HEIGHT,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -766,8 +769,8 @@ impl UiRenderer {
         } = image;
         if *width == 0
             || *height == 0
-            || *width > GUI_SIZE.saturating_sub(x)
-            || *height > GUI_SIZE.saturating_sub(y)
+            || *width > GUI_WIDTH.saturating_sub(x)
+            || *height > GUI_HEIGHT.saturating_sub(y)
             || rgba.len() != (*width * *height * 4) as usize
         {
             return false;
@@ -927,7 +930,7 @@ impl UiRenderer {
     }
 
     pub fn set_gui(&self, queue: &GatedQueue, rgba: &[u8]) -> bool {
-        if rgba.len() != (GUI_SIZE * GUI_SIZE * 4) as usize {
+        if rgba.len() != (GUI_WIDTH * GUI_HEIGHT * 4) as usize {
             return false;
         }
         queue.write_texture(
@@ -935,12 +938,12 @@ impl UiRenderer {
             rgba,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(GUI_SIZE * 4),
-                rows_per_image: Some(GUI_SIZE),
+                bytes_per_row: Some(GUI_WIDTH * 4),
+                rows_per_image: Some(GUI_HEIGHT),
             },
             wgpu::Extent3d {
-                width: GUI_SIZE,
-                height: GUI_SIZE,
+                width: GUI_WIDTH,
+                height: GUI_HEIGHT,
                 depth_or_array_layers: 1,
             },
         );
