@@ -58,6 +58,7 @@ mod tile_view;
 mod titles;
 mod tooltip;
 mod view;
+mod view_bob;
 mod vitals;
 mod wallpaper;
 mod weather;

@@ -17,7 +17,7 @@ use mako_protocol::client::ClientSettingsConfig;
 use mako_protocol::codec::Position;
 use mako_protocol::play::{clientbound::ResourcePackSend, serverbound::ResourcePackResult};
 use mako_render::crack::Crack;
-use mako_render::first_person::HandUse;
+use mako_render::first_person::{HandUse, camera_bob};
 use mako_render::objects::{arrow_direction, tnt_flash, tnt_swell, wobble_degrees};
 use mako_render::player_model::first_person_display_matrix;
 use mako_render::sections_affected_by;
@@ -82,6 +82,7 @@ use crate::tab_complete::TabCompletion;
 use crate::text::{colored_glyphs, spans_width};
 use crate::tile_view::TileView;
 use crate::view::{Perspective, SelfModel, blocks_camera, render_camera};
+use crate::view_bob::ViewBob;
 use crate::weather::{FANCY_RADIUS, RainCache};
 use crate::widgets::Rect;
 
@@ -179,6 +180,7 @@ pub struct App {
     clicker: Clicker,
     hand: HandState,
     fov_ease: FovEase,
+    view_bob: ViewBob,
     clicks: u32,
     attack_held: bool,
     use_clicks: u32,
@@ -738,6 +740,7 @@ impl App {
             clicker: Clicker::default(),
             hand: HandState::default(),
             fov_ease: FovEase::default(),
+            view_bob: ViewBob::default(),
             clicks: 0,
             attack_held: false,
             use_clicks: 0,
@@ -1346,6 +1349,7 @@ impl App {
         self.sounds.reset();
         self.particles.clear();
         self.self_model.clear();
+        self.view_bob.reset();
         self.day = DayClock::default();
         self.dimension = Dimension::default();
         self.weather.clear();
@@ -1781,6 +1785,8 @@ impl App {
         let particles = &mut self.particles;
         let dig_face = &mut self.dig_face;
         let fov_ease = &mut self.fov_ease;
+        let view_bob = &mut self.view_bob;
+        let riding = self.sim.ride.is_some();
         let eye_cell =
             |p: &mako_physics::Player| [p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32];
         let online = net.is_some();
@@ -1950,6 +1956,7 @@ impl App {
                         .filter(|_| world.inventory.held().is_some_and(|s| s.item == ITEM_BOW))
                         .map(|ticks| ticks.max - ticks.remaining);
                     fov_ease.tick(fov::player_target(player, bow_ticks));
+                    view_bob.tick(player, riding);
                     match net {
                         Some(net) => net.send_tick(output),
                         None => Ok(()),
@@ -2756,7 +2763,17 @@ impl App {
             let (w, h) = gfx.renderer.size();
             w as f32 / h.max(1) as f32
         });
-        Frustum::from_view_proj(&camera.view_proj(aspect))
+        let (walked, bob) = self.view_bob_sample();
+        let eye = camera_bob(self.game_options.view_bobbing, walked, bob);
+        Frustum::from_view_proj(&camera.view_proj_with(aspect, eye))
+    }
+
+    fn view_bob_sample(&self) -> (f32, f32) {
+        if self.in_game && self.physics_active() && !self.view_perspective().is_third() {
+            self.view_bob.sample(self.sim.alpha() as f32)
+        } else {
+            (0.0, 0.0)
+        }
     }
 
     fn boss_in_view(&self, camera: &Camera) -> impl Fn(&Entity) -> bool + use<> {
@@ -3515,7 +3532,8 @@ impl App {
             return;
         };
         let ticks = self.clicker.use_ticks();
-        let pose = hand::pose(&self.hand, sample.swing, sample.walked, sample.bob, ticks);
+        let (walked, bob) = self.view_bob_sample();
+        let pose = hand::pose(&self.hand, sample.swing, walked, bob, ticks);
         let Some(worn) = self.hand.shown().copied() else {
             let look = self.own_look();
             mesh.hand_arm(
@@ -3947,15 +3965,7 @@ impl App {
         self.push_fire(&mut figures, &render_camera);
         self.push_hand(&mut hand, dt);
         self.push_shadows(&mut shadows);
-        let (walked, bob) = if self.in_game && !self.view_perspective().is_third() && !self.free_fly
-        {
-            self.self_model
-                .sample()
-                .map(|sample| (sample.walked, sample.bob))
-                .unwrap_or((0.0, 0.0))
-        } else {
-            (0.0, 0.0)
-        };
+        let (walked, bob) = self.view_bob_sample();
         let outline = self.outline_target();
         let own_crack = if self.in_game {
             self.clicker.crack()
