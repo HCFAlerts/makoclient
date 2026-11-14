@@ -161,6 +161,7 @@ const LOCAL_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1
 const MESH_BUDGET: std::time::Duration = std::time::Duration::from_millis(2);
 const DRAW_IN_ABOUT_TO_WAIT: bool = cfg!(windows);
 const LIMITER_SPIN: Duration = Duration::from_micros(1500);
+const PLAYER_LIGHT_HEIGHT: f32 = 1.62;
 const PLAYER_CULL_BELOW: Vec3 = Vec3::new(2.0, 1.0, 2.0);
 const PLAYER_CULL_ABOVE: Vec3 = Vec3::new(2.0, 3.5, 2.0);
 const MOB_CULL_MIN: f32 = 3.0;
@@ -2934,16 +2935,7 @@ impl App {
             ) {
                 continue;
             }
-            let at = sample.position + Vec3::Y * (height * 0.66);
-            let (bx, by, bz) = (
-                at.x.floor() as i32,
-                at.y.floor() as i32,
-                at.z.floor() as i32,
-            );
-            let light = lighting.light(
-                self.world.sky_light_at(bx, by, bz),
-                self.world.block_light_at(bx, by, bz),
-            );
+            let light = lighting.at(&self.world, sample.position + Vec3::Y * (height * 0.66));
             let mut instance = MobInstance::new(kind, look, sample.position);
             instance.body_yaw = sample.body_yaw;
             instance.head_yaw = sample.head_yaw;
@@ -2988,17 +2980,7 @@ impl App {
                 continue;
             };
             let sample = motion.sample(t);
-            let lamp_at = |at: Vec3| {
-                let (x, y, z) = (
-                    at.x.floor() as i32,
-                    at.y.floor() as i32,
-                    at.z.floor() as i32,
-                );
-                lighting.light(
-                    self.world.sky_light_at(x, y, z),
-                    self.world.block_light_at(x, y, z),
-                )
-            };
+            let lamp_at = |at: Vec3| lighting.at(&self.world, at);
             let (bx, by, bz) = entity.pos.to_blocks();
             let block = Vec3::new(bx.floor() as f32, by.floor() as f32, bz.floor() as f32);
             let held = entity.equipment[SLOT_HELD].and_then(|worn| self.item_icons.held(&worn));
@@ -3206,16 +3188,7 @@ impl App {
                 continue;
             };
             let mid = (from + to) * 0.5;
-            let (x, y, z) = (
-                mid.x.floor() as i32,
-                mid.y.floor() as i32,
-                mid.z.floor() as i32,
-            );
-            let lamp = lighting.light(
-                self.world.sky_light_at(x, y, z),
-                self.world.block_light_at(x, y, z),
-            );
-            mesh.leash(from, to, toward, lamp);
+            mesh.leash(from, to, toward, lighting.at(&self.world, mid));
         }
     }
 
@@ -3303,19 +3276,9 @@ impl App {
                     });
                 let held_item = entity.equipment[SLOT_HELD];
                 let held = held_item.and_then(|worn| self.item_icons.held(&worn));
-                let player_lamp = {
-                    let at = sample.position + Vec3::Y;
-                    let (x, y, z) = (
-                        at.x.floor() as i32,
-                        at.y.floor() as i32,
-                        at.z.floor() as i32,
-                    );
-                    lighting.light(
-                        self.world.sky_light_at(x, y, z),
-                        self.world.block_light_at(x, y, z),
-                    )
-                };
-                mesh.set_lamp(player_lamp);
+                mesh.set_lamp(
+                    lighting.at(&self.world, sample.position + Vec3::Y * PLAYER_LIGHT_HEIGHT),
+                );
                 mesh.player_held(
                     &PlayerInstance {
                         position: sample.position,
@@ -3396,7 +3359,9 @@ impl App {
         {
             let equipment = gear::own_equipment(&self.world.inventory);
             let held = equipment[SLOT_HELD].and_then(|worn| self.item_icons.held(&worn));
+            mesh.set_lamp(lighting.at(&self.world, self.sim.eye_position()));
             mesh.player_held(&self.own_instance(&sample, &equipment), held.as_ref());
+            mesh.set_lamp([1.0; 3]);
         }
     }
 
@@ -3511,7 +3476,7 @@ impl App {
         }
     }
 
-    fn push_hand(&mut self, mesh: &mut EntityMesh, dt: f32) {
+    fn push_hand(&mut self, mesh: &mut EntityMesh, lighting: Lighting, dt: f32) {
         mesh.clear();
         if !self.in_game || !self.sim.is_active() {
             self.hand.reset();
@@ -3529,6 +3494,7 @@ impl App {
         let Some(sample) = self.self_model.sample() else {
             return;
         };
+        mesh.set_lamp(lighting.at(&self.world, self.sim.eye_position()));
         let ticks = self.clicker.use_ticks();
         let (walked, bob) = self.view_bob_sample();
         let pose = hand::pose(&self.hand, sample.swing, walked, bob, ticks);
@@ -3966,7 +3932,7 @@ impl App {
         self.push_objects(&mut figures, lighting, &render_camera);
         self.push_leashes(&mut figures, lighting, &render_camera);
         self.push_fire(&mut figures, &render_camera);
-        self.push_hand(&mut hand, dt);
+        self.push_hand(&mut hand, lighting, dt);
         self.push_shadows(&mut shadows);
         let (walked, bob) = self.view_bob_sample();
         let outline = self.outline_target();

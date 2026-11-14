@@ -328,7 +328,9 @@ impl EntityMesh {
         };
         let root = gui * root_matrix(Vec3::ZERO, look.body_yaw, sneaking);
         let cape_root = gui * root_matrix(Vec3::ZERO, look.body_yaw, false);
+        let lamp = std::mem::replace(&mut self.lamp, [1.0; 3]);
         self.model(&player, root, cape_root, inventory_light(), held);
+        self.lamp = lamp;
     }
 
     fn model(
@@ -1431,6 +1433,114 @@ mod tests {
         };
         mesh.hand_arm(Mat4::IDENTITY, &untextured);
         assert_eq!(mesh.quad_count(), 6);
+    }
+
+    fn model_colors(mesh: &EntityMesh) -> Vec<[f32; 4]> {
+        mesh.batches[Layer::Model as usize]
+            .vertices
+            .iter()
+            .map(|v| v.color)
+            .collect()
+    }
+
+    #[test]
+    fn the_lamp_darkens_the_first_person_arm_and_item() {
+        let arm = HandArm {
+            model: SkinModel::Classic,
+            skin: None,
+            textured: true,
+            sleeve: false,
+        };
+        let model = sword();
+        let held = HeldItem {
+            model: &model,
+            enchanted: false,
+            tints: [[1.0; 4]; 5],
+        };
+        let mut lit = EntityMesh::default();
+        lit.hand_arm(Mat4::IDENTITY, &arm);
+        lit.hand_item(Mat4::IDENTITY, &held);
+        let mut dark = EntityMesh::default();
+        dark.set_lamp([0.25, 0.5, 0.125]);
+        dark.hand_arm(Mat4::IDENTITY, &arm);
+        dark.hand_item(Mat4::IDENTITY, &held);
+        let (lit, dark) = (model_colors(&lit), model_colors(&dark));
+        assert_eq!(lit.len(), dark.len());
+        assert!(!lit.is_empty());
+        for (l, d) in lit.iter().zip(&dark) {
+            assert!((d[0] - l[0] * 0.25).abs() < 1e-6);
+            assert!((d[1] - l[1] * 0.5).abs() < 1e-6);
+            assert!((d[2] - l[2] * 0.125).abs() < 1e-6);
+            assert_eq!(d[3], l[3]);
+        }
+    }
+
+    #[test]
+    fn the_lamp_darkens_a_player_with_armour_and_a_held_item() {
+        let model = sword();
+        let held = HeldItem {
+            model: &model,
+            enchanted: false,
+            tints: [[1.0; 4]; 5],
+        };
+        let instance = PlayerInstance {
+            armour: suit(2, None),
+            ..player(SkinModel::Classic, true)
+        };
+        let mut lit = EntityMesh::default();
+        lit.player_held(&instance, Some(&held));
+        let mut dark = EntityMesh::default();
+        dark.set_lamp([0.5; 3]);
+        dark.player_held(&instance, Some(&held));
+        let (lit, dark) = (model_colors(&lit), model_colors(&dark));
+        assert_eq!(lit.len(), dark.len());
+        for (l, d) in lit.iter().zip(&dark) {
+            assert!((d[0] - l[0] * 0.5).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn the_inventory_preview_and_name_tags_ignore_the_lamp() {
+        let instance = player(SkinModel::Classic, true);
+        let mut lit = EntityMesh::default();
+        lit.inventory_player(&instance, (0.0, 0.0), (0.0, 0.0), 1.0);
+        let mut dark = EntityMesh::default();
+        dark.set_lamp([0.1; 3]);
+        dark.inventory_player(&instance, (0.0, 0.0), (0.0, 0.0), 1.0);
+        assert_eq!(model_colors(&lit), model_colors(&dark));
+        let mut tag = EntityMesh::default();
+        tag.set_lamp([0.1; 3]);
+        tag.label(
+            Vec3::ZERO,
+            Vec3::X,
+            Vec3::Y,
+            10.0,
+            std::iter::once((b'a', 0.0)),
+            false,
+        );
+        let mut reference = EntityMesh::default();
+        reference.label(
+            Vec3::ZERO,
+            Vec3::X,
+            Vec3::Y,
+            10.0,
+            std::iter::once((b'a', 0.0)),
+            false,
+        );
+        for layer in 0..LAYERS {
+            assert_eq!(
+                tag.batches[layer]
+                    .vertices
+                    .iter()
+                    .map(|v| v.color)
+                    .collect::<Vec<_>>(),
+                reference.batches[layer]
+                    .vertices
+                    .iter()
+                    .map(|v| v.color)
+                    .collect::<Vec<_>>()
+            );
+        }
     }
 
     #[test]

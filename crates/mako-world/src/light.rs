@@ -310,6 +310,12 @@ impl World {
         self.light_cell(Layer::Block, [x, y, z]).unwrap_or(0)
     }
 
+    pub fn entity_light(&self, x: i32, y: i32, z: i32) -> (u8, u8) {
+        let sky = self.light_cell(Layer::Sky, [x, y, z]);
+        let block = self.light_cell(Layer::Block, [x, y, z]);
+        (sky.unwrap_or(15), block.unwrap_or(0))
+    }
+
     pub fn set_block_lit(
         &mut self,
         x: i32,
@@ -752,6 +758,17 @@ mod tests {
         assert_eq!(world.sky_light_at(3, 200, 3), 15);
         assert_eq!(world.sky_light_at(3, 30, 3), 0);
         assert_eq!(world.block_light_at(3, 61, 3), 0);
+    }
+
+    #[test]
+    fn entity_light_is_full_sky_where_nothing_is_loaded() {
+        let mut world = flat_world(1, 60);
+        assert_eq!(world.entity_light(3, 30, 3), (0, 0));
+        assert_eq!(world.entity_light(3, 61, 3), (15, 0));
+        assert_eq!(world.entity_light(3000, 61, 3000), (15, 0));
+        assert_eq!(world.entity_light(3, -5, 3), (15, 0));
+        lit(&mut world, 3, 62, 3, TORCH);
+        assert_eq!(world.entity_light(3, 62, 3), (15, 14));
     }
 
     #[test]

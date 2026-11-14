@@ -867,10 +867,18 @@ struct Fighter {
 
 fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: bool) {
     let pose = HandPose::default();
+    let lighting = renderer.world().lighting();
+    let lamp = match name {
+        "hand-night" => lighting.light(15, 0),
+        "hand-cave" => lighting.light(0, 0),
+        "hand-torch" => lighting.light(0, 13),
+        _ => Lighting::FULL.light(15, 0),
+    };
     let mesh = renderer.hand_entities_mut();
     mesh.clear();
+    mesh.set_lamp(lamp);
     let worn = match name {
-        "hand-sword" => Some(Worn::plain(276)),
+        "hand-sword" | "hand-night" | "hand-cave" | "hand-torch" => Some(Worn::plain(276)),
         "hand-block" => Some(Worn::plain(1)),
         "hand-chest" => Some(Worn::plain(54)),
         "hand-skull" => Some(Worn {
@@ -1160,7 +1168,8 @@ const OBJECT_SCENES: [&str; 8] = [
     "objects-fire",
     "objects-light",
 ];
-const MOB_SCENES: [&str; 9] = [
+const MOB_SCENES: [&str; 10] = [
+    "mobs-cave",
     "mobs-horses",
     "mobs-layers",
     "mobs-hostile",
@@ -1182,7 +1191,7 @@ fn mob_row(name: &str) -> (f32, f32, Vec<(MobKind, MobLook)>) {
     };
     use MobKind::*;
     match name {
-        "mobs-hostile" => (
+        "mobs-hostile" | "mobs-cave" => (
             5.5,
             2.0,
             vec![
@@ -1562,7 +1571,11 @@ fn mobs_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str) {
         SPAWN.1 as f32 + MOB_SCENE_LIFT,
         SPAWN.2 as f32,
     );
-    let light = Lighting::FULL.light(15, 0);
+    let light = if name == "mobs-cave" {
+        renderer.world().lighting().light(0, 0)
+    } else {
+        Lighting::FULL.light(15, 0)
+    };
     let mesh = renderer.entities_mut();
     mesh.clear();
     let (distance, spacing, mobs) = mob_row(name);
@@ -1660,7 +1673,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         spawn = (4.5, 61.0, 1.5, 0.0, 10.0);
     }
     sim.spawn(spawn.0, spawn.1, spawn.2, spawn.3, spawn.4);
-    if scene.name == Some("lighting-night") {
+    if matches!(scene.name, Some("lighting-night" | "hand-night")) {
         renderer.set_sky_state(SkyState {
             time: 18000.0,
             dimension: Dimension::Overworld,
@@ -1902,7 +1915,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     if let Some(
         name @ ("hand-empty" | "hand-sword" | "hand-block" | "hand-chest" | "hand-skull"
-        | "hand-banner"),
+        | "hand-banner" | "hand-night" | "hand-cave" | "hand-torch"),
     ) = scene.name
     {
         hand_scene(&mut renderer, &icons, name, textured);
