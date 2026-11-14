@@ -135,6 +135,22 @@ struct Slot {
     icon: Option<u16>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisconnectKind {
+    Lost,
+    Failed,
+}
+
+impl DisconnectKind {
+    fn title(self, lang: &Translations) -> String {
+        let (key, fallback) = match self {
+            Self::Lost => ("disconnect.lost", "Connection Lost"),
+            Self::Failed => ("connect.failed", "Failed to connect to the server"),
+        };
+        lang.get(key).unwrap_or(fallback).to_string()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Page {
     Title,
@@ -157,6 +173,7 @@ pub enum Page {
         target: String,
     },
     Disconnected {
+        kind: DisconnectKind,
         reason: String,
     },
     Worlds {
@@ -1435,7 +1452,14 @@ impl Menu {
         }
     }
 
-    pub fn draw(&mut self, ui: &mut Ui, font: &BitmapFont, now: Instant, theme: MenuTheme) {
+    pub fn draw(
+        &mut self,
+        ui: &mut Ui,
+        font: &BitmapFont,
+        now: Instant,
+        theme: MenuTheme,
+        lang: &Arc<Translations>,
+    ) {
         self.sync_slots();
         if self.icons_dirty && matches!(self.page, Page::Servers { .. }) {
             self.refresh_icons();
@@ -1725,8 +1749,10 @@ impl Menu {
                 );
                 font.draw_centered(ui, w / 2.0, h / 2.0 - 15.0, status, rgb(GRAY));
             }
-            Page::Disconnected { reason } => {
-                font.draw_centered(ui, w / 2.0, h / 2.0 - 40.0, "Disconnected", rgb(GRAY));
+            Page::Disconnected { kind, reason } => {
+                background(ui);
+                dim(ui);
+                font.draw_centered(ui, w / 2.0, h / 2.0 - 40.0, &kind.title(lang), rgb(GRAY));
                 let mut y = h / 2.0 - 20.0;
                 for line in wrap(ui, font, reason, w - 40.0).into_iter().take(5) {
                     font.draw_centered(ui, w / 2.0, y, &line, rgb(WHITE));
@@ -2079,13 +2105,20 @@ mod tests {
             Page::Connecting { target: "x".into() },
             Page::LoadingTerrain { target: "x".into() },
             Page::Disconnected {
+                kind: DisconnectKind::Lost,
                 reason: "Kicked for flying ".repeat(20),
             },
         ];
         for page in pages {
             m.page = page;
             ui.begin(854, 480, 2.0);
-            m.draw(&mut ui, &font, Instant::now(), MenuTheme::default());
+            m.draw(
+                &mut ui,
+                &font,
+                Instant::now(),
+                MenuTheme::default(),
+                &Arc::new(Translations::default()),
+            );
         }
         assert!(wrap(&mut ui, &font, "a b c", 1000.0).len() == 1);
     }
@@ -2501,6 +2534,32 @@ mod tests {
         assert_eq!(m.icons.next, allocated);
         m.move_server(0, 1);
         assert_eq!(m.pings[1].icon, Some(0));
+    }
+
+    #[test]
+    fn disconnect_title_falls_back_to_english() {
+        let lang = Translations::default();
+        assert_eq!(DisconnectKind::Lost.title(&lang), "Connection Lost");
+        assert_eq!(
+            DisconnectKind::Failed.title(&lang),
+            "Failed to connect to the server"
+        );
+    }
+
+    #[test]
+    fn disconnect_title_reads_lang_keys() {
+        let lang = Translations::parse(
+            "disconnect.lost=Lost connection\nconnect.failed=Could not connect",
+        );
+        assert_eq!(DisconnectKind::Lost.title(&lang), "Lost connection");
+        assert_eq!(DisconnectKind::Failed.title(&lang), "Could not connect");
+
+        let partial = Translations::parse("disconnect.lost=Lost connection");
+        assert_eq!(DisconnectKind::Lost.title(&partial), "Lost connection");
+        assert_eq!(
+            DisconnectKind::Failed.title(&partial),
+            "Failed to connect to the server"
+        );
     }
 
     #[test]

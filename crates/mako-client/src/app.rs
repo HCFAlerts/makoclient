@@ -62,7 +62,7 @@ use crate::items::ItemIcons;
 use crate::keybinds::{Action, Bind};
 use crate::limiter::FrameLimiter;
 use crate::links;
-use crate::menu::{Menu, MenuEvent, Page, config_dir};
+use crate::menu::{DisconnectKind, Menu, MenuEvent, Page, config_dir};
 use crate::mod_menu::{ModMenu, Viewport};
 use crate::mods::{Mods, Potions, mods_path};
 use crate::net::{NetSession, PlayerUpdate, Target, parse_uuid};
@@ -1209,13 +1209,17 @@ impl App {
                     _ => format!("{error:#}"),
                 };
                 log::info!("connection failed: {reason}");
-                self.menu.page = Page::Disconnected { reason };
+                self.menu.page = Page::Disconnected {
+                    kind: DisconnectKind::Failed,
+                    reason,
+                };
             }
             Err(TryRecvError::Empty) if started.elapsed() >= JOIN_STAGE_TIMEOUT => {
                 self.connecting = None;
                 self.stop_local();
                 log::info!("connection attempt timed out");
                 self.menu.page = Page::Disconnected {
+                    kind: DisconnectKind::Failed,
                     reason: "The server took too long to answer. Check the address and try again."
                         .into(),
                 };
@@ -1225,6 +1229,7 @@ impl App {
                 self.connecting = None;
                 self.stop_local();
                 self.menu.page = Page::Disconnected {
+                    kind: DisconnectKind::Failed,
                     reason: "Connection attempt failed".into(),
                 };
             }
@@ -3648,7 +3653,10 @@ impl App {
                     .to_string();
                 let reason = chat::plain(&chat::parse(&reason, &self.lang));
                 log::info!("disconnected: {reason}");
-                self.leave_game(Page::Disconnected { reason });
+                self.leave_game(Page::Disconnected {
+                    kind: DisconnectKind::Lost,
+                    reason,
+                });
             }
             if self
                 .waiting_for_spawn
@@ -3671,6 +3679,7 @@ impl App {
         if self.in_game && self.physics_active() {
             if let Err(error) = self.run_physics(dt) {
                 self.leave_game(Page::Disconnected {
+                    kind: DisconnectKind::Lost,
                     reason: format!("{error:#}"),
                 });
             }
@@ -3889,8 +3898,13 @@ impl App {
                 );
             }
         } else {
-            self.menu
-                .draw(ui, &self.font, now, self.mods.config.menu_theme);
+            self.menu.draw(
+                ui,
+                &self.font,
+                now,
+                self.mods.config.menu_theme,
+                &self.lang,
+            );
         }
         self.options_menu
             .draw(ui, &self.font, &self.game_options, self.sounds.volumes());
