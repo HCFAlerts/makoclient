@@ -1,4 +1,4 @@
-use mako_assets::{GUI_ATLAS_SIZE, Image};
+use mako_assets::{GUI_ATLAS_HEIGHT, GUI_ATLAS_SIZE, Image};
 use mako_render::{Ui, rgb};
 use mako_world::SkinModel;
 
@@ -17,7 +17,7 @@ fn at(model: SkinModel) -> (u32, u32) {
 
 pub fn paste(gui: &mut [u8], steve: &Image, alex: &Image) -> bool {
     let size = GUI_ATLAS_SIZE as usize;
-    if gui.len() != size * size * 4 {
+    if gui.len() != size * GUI_ATLAS_HEIGHT as usize * 4 {
         return false;
     }
     for (skin, (ox, oy)) in [(steve, STEVE_AT), (alex, ALEX_AT)] {
@@ -65,7 +65,7 @@ mod tests {
 
     #[test]
     fn faces_are_copied_into_the_corner_of_the_atlas() {
-        let mut gui = vec![0u8; (GUI_ATLAS_SIZE * GUI_ATLAS_SIZE * 4) as usize];
+        let mut gui = vec![0u8; (GUI_ATLAS_SIZE * GUI_ATLAS_HEIGHT * 4) as usize];
         assert!(paste(&mut gui, &skin(10), &skin(20)));
         let pixel = |x: u32, y: u32| gui[((y * GUI_ATLAS_SIZE + x) * 4) as usize..][..4].to_vec();
         assert_eq!(pixel(STEVE_AT.0, STEVE_AT.1), [10, 10, 10, 255]);
@@ -77,7 +77,7 @@ mod tests {
     fn bad_inputs_are_refused() {
         let mut gui = vec![0u8; 16];
         assert!(!paste(&mut gui, &skin(1), &skin(1)));
-        let mut gui = vec![0u8; (GUI_ATLAS_SIZE * GUI_ATLAS_SIZE * 4) as usize];
+        let mut gui = vec![0u8; (GUI_ATLAS_SIZE * GUI_ATLAS_HEIGHT * 4) as usize];
         let broken = Image {
             width: 64,
             height: 64,

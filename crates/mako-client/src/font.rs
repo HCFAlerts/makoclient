@@ -1,4 +1,4 @@
-use mako_assets::{GUI_ATLAS_SIZE, GUI_FONT};
+use mako_assets::{GUI_ATLAS_HEIGHT, GUI_ATLAS_SIZE, GUI_FONT};
 use mako_render::{Color, Ui};
 
 const CELL: u32 = 8;
@@ -17,7 +17,7 @@ fn shadow(color: Color) -> Color {
 impl BitmapFont {
     pub fn from_atlas(rgba: &[u8]) -> Self {
         let mut widths = [CELL as u8; 128];
-        if rgba.len() != (GUI_ATLAS_SIZE * GUI_ATLAS_SIZE * 4) as usize {
+        if rgba.len() != (GUI_ATLAS_SIZE * GUI_ATLAS_HEIGHT * 4) as usize {
             return Self { widths };
         }
         for (code, width) in widths.iter_mut().enumerate() {
@@ -122,7 +122,7 @@ mod tests {
     use super::*;
 
     fn atlas_with_glyph(code: u8, columns: u32) -> Vec<u8> {
-        let mut rgba = vec![0u8; (GUI_ATLAS_SIZE * GUI_ATLAS_SIZE * 4) as usize];
+        let mut rgba = vec![0u8; (GUI_ATLAS_SIZE * GUI_ATLAS_HEIGHT * 4) as usize];
         let (cx, cy) = (u32::from(code % 16), u32::from(code / 16));
         for x in 0..columns {
             let px = GUI_FONT.x + cx * CELL + x;

@@ -61,6 +61,7 @@ pub enum ClientboundPacket {
     Teams(server_ui::Teams),
     PlayerListHeaderFooter(server_ui::PlayerListHeaderFooter),
     Title(server_ui::Title),
+    Statistics(clientbound::Statistics),
     Unknown(i32),
 }
 
@@ -150,6 +151,7 @@ impl ClientboundPacket {
                 Self::PlayerListHeaderFooter(server_ui::PlayerListHeaderFooter::decode(payload)?)
             }
             server_ui::Title::ID => Self::Title(server_ui::Title::decode(payload)?),
+            c::Statistics::ID => Self::Statistics(c::Statistics::decode(payload)?),
             other => Self::Unknown(other),
         })
     }
@@ -259,6 +261,33 @@ mod tests {
         assert_eq!(P::decode(&bytes).unwrap(), p);
     }
 
+    #[test]
+    fn protocol_47_statistics_packet() {
+        let payload = b"\x37\x03\x14achievement.mineWood\x01\x09stat.jump\xac\x02\x1cstat.mineBlock.minecraft.log\x04";
+        let statistics = c::Statistics {
+            entries: vec![
+                ("achievement.mineWood".into(), 1),
+                ("stat.jump".into(), 300),
+                ("stat.mineBlock.minecraft.log".into(), 4),
+            ],
+        };
+        assert_eq!(
+            ClientboundPacket::decode(payload).unwrap(),
+            ClientboundPacket::Statistics(statistics.clone()),
+        );
+        assert_eq!(statistics.encode().unwrap(), payload);
+        for invalid in [b"\x37\x81\x20".as_slice(), b"\x37\x01\x09stat.jump"] {
+            assert!(ClientboundPacket::decode(invalid).is_err());
+        }
+        assert_eq!(
+            s::ClientStatus {
+                action: s::ClientStatus::REQUEST_STATS
+            }
+            .encode()
+            .unwrap(),
+            [0x16, 1],
+        );
+    }
     #[test]
     fn clientbound_round_trips() {
         round_trip(c::KeepAlive { id: 300 });

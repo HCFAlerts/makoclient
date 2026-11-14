@@ -592,6 +592,7 @@ impl App {
         };
         let previous = self.stopping.take();
         self.hud.local = false;
+        self.hud.published = false;
         self.stopping = std::thread::Builder::new()
             .name("mako-local-stop".into())
             .spawn(move || {
@@ -652,10 +653,11 @@ impl App {
     }
 
     fn update_local_pause(&mut self) {
-        let paused = self.in_game && self.hud.screen == Screen::Paused;
+        let paused = self.in_game && matches!(self.hud.screen, Screen::Paused | Screen::Lan);
         let Some(server) = &mut self.local_server else {
             return;
         };
+        let paused = paused && server.lan_port().is_none();
         if server.is_paused() != paused
             && let Err(error) = server.set_paused(paused)
         {
@@ -818,7 +820,19 @@ impl App {
         let Some(net) = &mut self.net else {
             return Ok(());
         };
+        let player_list_generation = self.world.players.generation();
         let mut changes = net.poll(&mut self.world)?;
+        let now = Instant::now();
+        for entries in std::mem::take(&mut changes.statistics) {
+            self.hud.stats.apply(entries, now);
+        }
+        if self.world.players.generation() != player_list_generation
+            && let Some(server) = &mut self.local_server
+            && let Err(error) =
+                server.sync_lan_guests(self.world.players.iter().map(|player| player.name.as_str()))
+        {
+            log::warn!("cannot apply LAN guest settings: {error}");
+        }
         let replies = self.containers.apply(
             &mut self.world.inventory,
             std::mem::take(&mut changes.windows),
@@ -1372,6 +1386,7 @@ impl App {
             screen
         };
         let playing = screen == Screen::Playing;
+        self.hud.achievements.release();
         if !matches!(screen, Screen::Chat(_)) {
             self.hud.reset_chat_scroll();
         }
@@ -1386,6 +1401,61 @@ impl App {
         match action {
             MenuAction::Resume | MenuAction::CancelLink => self.open_screen(Screen::Playing),
             MenuAction::Options => self.options_menu.open(true, self.difficulty),
+            MenuAction::Achievements | MenuAction::Statistics => {
+                use mako_protocol::play::{ClientPacket, serverbound::ClientStatus};
+                let mut requested = false;
+                if let Some(net) = &mut self.net {
+                    if let Some(server) = &mut self.local_server
+                        && let Err(error) = server.set_paused(false)
+                    {
+                        log::warn!("cannot resume the local server for statistics: {error}");
+                    }
+                    match net.send_packets(vec![ClientPacket::ClientStatus(ClientStatus {
+                        action: ClientStatus::REQUEST_STATS,
+                    })]) {
+                        Ok(()) => requested = true,
+                        Err(error) => log::warn!("{error:#}"),
+                    }
+                }
+                self.hud.stats.open(requested, Instant::now());
+                if action == MenuAction::Achievements {
+                    self.hud.achievements = Default::default();
+                    self.open_screen(Screen::Achievements);
+                } else {
+                    self.open_screen(Screen::Statistics);
+                }
+            }
+            MenuAction::OpenLan => {
+                self.hud.lan = Default::default();
+                self.open_screen(Screen::Lan);
+            }
+            MenuAction::Pause | MenuAction::Lan(crate::lan_ui::Action::Cancel) => {
+                self.open_screen(Screen::Paused)
+            }
+            MenuAction::StatTab(tab) => self.hud.stats.select(tab),
+            MenuAction::StatSort(column) => self.hud.stats.sort(column),
+            MenuAction::Lan(crate::lan_ui::Action::Start) => {
+                let Some(server) = &mut self.local_server else {
+                    return;
+                };
+                let (mode, cheats) = self.hud.lan.settings();
+                match server.publish(&self.player_name, mode, cheats) {
+                    Ok(port) => {
+                        self.hud.published = true;
+                        let message = format!("Local game hosted on port {port}");
+                        self.hud.push_chat(
+                            crate::chat::legacy(&message, mako_render::rgb(0xffffff)),
+                            Instant::now(),
+                        );
+                        self.open_screen(Screen::Playing);
+                    }
+                    Err(error) => {
+                        log::warn!("cannot open the local world to LAN: {error}");
+                        self.hud.lan.error = Some("Could not open the world to LAN.".into());
+                    }
+                }
+            }
+            MenuAction::Lan(action) => self.hud.lan.toggle(action),
             MenuAction::OpenLink => {
                 if let Screen::ConfirmLink(url) = self.hud.screen.clone()
                     && let Err(error) = links::open(&url)
@@ -2033,6 +2103,7 @@ impl App {
         }
 
         self.update_local_pause();
+        self.hud.stats.advance(Instant::now());
 
         if self.in_game && self.physics_active() {
             if let Err(error) = self.run_physics(dt) {
@@ -2287,6 +2358,9 @@ impl ApplicationHandler for App {
                 ..
             } => match &self.hud.screen {
                 Screen::Paused
+                | Screen::Achievements
+                | Screen::Statistics
+                | Screen::Lan
                 | Screen::ConfirmLink(_)
                 | Screen::Dead { .. }
                 | Screen::ConfirmDeathQuit => {
@@ -2297,6 +2371,8 @@ impl ApplicationHandler for App {
                         }
                         if let Some(action) = self.hud.click(size) {
                             self.menu_action(action, event_loop);
+                        } else if self.hud.screen == Screen::Achievements {
+                            self.hud.press_achievement_map(size);
                         }
                     }
                 }
@@ -2315,6 +2391,13 @@ impl ApplicationHandler for App {
                     }
                 }
             },
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } if self.hud.screen == Screen::Achievements => {
+                self.hud.achievements.release();
+            }
             WindowEvent::MouseInput { state, button, .. } if self.in_game => {
                 let pressed = state == ElementState::Pressed;
                 if pressed && (!self.grabbed || self.hud.screen != Screen::Playing) {
@@ -2363,6 +2446,11 @@ impl ApplicationHandler for App {
                             }
                         }
                     }
+                    Screen::Achievements | Screen::Statistics | Screen::Lan => {
+                        if pressed && code == KeyCode::Escape && !event.repeat {
+                            self.open_screen(Screen::Paused);
+                        }
+                    }
                     Screen::Paused | Screen::ConfirmLink(_) | Screen::ConfirmDeathQuit => {
                         if pressed && code == KeyCode::Escape && !event.repeat {
                             self.open_screen(Screen::Playing);
@@ -2409,6 +2497,22 @@ impl ApplicationHandler for App {
                             }
                             _ => {}
                         }
+                    }
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. }
+                if matches!(self.hud.screen, Screen::Achievements | Screen::Statistics) =>
+            {
+                let lines = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
+                };
+                if lines.abs() >= 0.5 {
+                    let notches = if lines > 0.0 { 1 } else { -1 };
+                    if self.hud.screen == Screen::Achievements {
+                        self.hud.achievements.zoom(notches);
+                    } else if let Some(gfx) = &mut self.gfx {
+                        self.hud.stats.scroll(gfx.renderer.ui_mut().size(), notches);
                     }
                 }
             }

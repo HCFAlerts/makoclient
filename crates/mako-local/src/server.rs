@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -9,7 +9,52 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result};
+use crate::lan::{Lan, validate_host};
 use crate::sys;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LanMode {
+    #[default]
+    Survival,
+    Creative,
+    Adventure,
+    Spectator,
+}
+
+impl LanMode {
+    pub const ALL: [Self; 4] = [
+        Self::Survival,
+        Self::Creative,
+        Self::Adventure,
+        Self::Spectator,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Survival => "Survival",
+            Self::Creative => "Creative",
+            Self::Adventure => "Adventure",
+            Self::Spectator => "Spectator",
+        }
+    }
+
+    fn command_argument(self) -> &'static str {
+        match self {
+            Self::Survival => "survival",
+            Self::Creative => "creative",
+            Self::Adventure => "adventure",
+            Self::Spectator => "spectator",
+        }
+    }
+}
+
+struct Published {
+    lan: Lan,
+    mode: LanMode,
+    cheats: bool,
+    host: String,
+    guests: HashSet<String>,
+}
 
 const TAIL_LINES: usize = 40;
 const REPORT_LINES: usize = 6;
@@ -117,6 +162,8 @@ pub struct LocalServer {
     _keeper: sys::Keeper,
     _active: ActiveWorld,
     port: u16,
+    lan: Option<Published>,
+    world_name: String,
     paused: bool,
     pulsing: bool,
     pause_clock: Option<Instant>,
@@ -177,6 +224,8 @@ impl LocalServer {
             _keeper: keeper,
             _active: active,
             port,
+            lan: None,
+            world_name: String::new(),
             paused: false,
             pulsing: false,
             pause_clock: None,
@@ -243,6 +292,69 @@ impl LocalServer {
 
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    pub(crate) fn set_world_name(&mut self, name: String) {
+        self.world_name = name;
+    }
+
+    pub fn lan_port(&self) -> Option<u16> {
+        self.lan.as_ref().map(|published| published.lan.port())
+    }
+
+    pub fn publish(&mut self, host: &str, mode: LanMode, cheats: bool) -> Result<u16> {
+        validate_host(host)?;
+        if let Some(port) = self.lan_port() {
+            return Ok(port);
+        }
+        if !self.is_running() {
+            return Err(Error::World("The local server has stopped.".into()));
+        }
+        self.set_paused(false)?;
+        let lan = Lan::start(self.port, &self.world_name, host)?;
+        if cheats {
+            self.send(&format!("op {host}"))?;
+        }
+        let port = lan.port();
+        self.lan = Some(Published {
+            lan,
+            mode,
+            cheats,
+            host: host.to_owned(),
+            guests: HashSet::new(),
+        });
+        Ok(port)
+    }
+
+    pub fn sync_lan_guests<'a>(&mut self, names: impl Iterator<Item = &'a str>) -> Result<()> {
+        let Some(published) = &mut self.lan else {
+            return Ok(());
+        };
+        let mode = published.mode.command_argument();
+        let cheats = published.cheats;
+        let guests: HashSet<_> = names
+            .filter(|name| {
+                crate::session::valid_player_name(name)
+                    && !name.eq_ignore_ascii_case(&published.host)
+            })
+            .collect();
+        published
+            .guests
+            .retain(|name| guests.contains(name.as_str()));
+        let newcomers: Vec<_> = guests
+            .into_iter()
+            .filter(|&name| !published.guests.contains(name))
+            .collect();
+        for name in newcomers {
+            self.send(&format!("gamemode {mode} {name}"))?;
+            if cheats {
+                self.send(&format!("op {name}"))?;
+            }
+            if let Some(published) = &mut self.lan {
+                published.guests.insert(name.to_owned());
+            }
+        }
+        Ok(())
     }
 
     pub fn lines_seen(&self) -> u64 {
@@ -336,6 +448,7 @@ impl LocalServer {
             self.pulsing = false;
             self.pause_clock = None;
         }
+        self.lan = None;
         let _ = self.send("stop");
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {

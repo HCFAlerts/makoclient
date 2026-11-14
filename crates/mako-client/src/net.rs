@@ -186,6 +186,7 @@ pub enum UiEvent {
 
 #[derive(Debug, Default)]
 pub struct Changes {
+    pub statistics: Vec<Vec<(String, i32)>>,
     pub windows: Vec<WindowUpdate>,
     pub dirty: Vec<SectionPos>,
     pub player: Vec<PlayerUpdate>,
@@ -295,6 +296,7 @@ impl NetSession {
         changes: &mut Changes,
     ) -> Result<()> {
         match event {
+            ServerEvent::Statistics(entries) => changes.statistics.push(entries),
             ServerEvent::Joined {
                 entity_id,
                 gamemode,

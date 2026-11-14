@@ -183,6 +183,7 @@ impl VersionJar {
 }
 
 pub const GUI_ATLAS_SIZE: u32 = 1024;
+pub const GUI_ATLAS_HEIGHT: u32 = 1280;
 pub const GUI_ICONS_TOP: u32 = 768;
 const GRASS_COLORMAP: &str = "assets/minecraft/textures/colormap/grass.png";
 const FOLIAGE_COLORMAP: &str = "assets/minecraft/textures/colormap/foliage.png";
@@ -279,7 +280,18 @@ pub const GUI_HOPPER: GuiSheet = container_sheet(
     768,
     512,
 );
-pub const GUI_SHEETS: [GuiSheet; 13] = [
+pub const GUI_ACHIEVEMENT_MAP: GuiSheet = container_sheet(
+    "assets/minecraft/textures/gui/achievement/achievement_background.png",
+    0,
+    1024,
+);
+pub const GUI_STATS: GuiSheet = container_sheet(
+    "assets/minecraft/textures/gui/container/stats_icons.png",
+    256,
+    1024,
+);
+
+pub const GUI_SHEETS: [GuiSheet; 15] = [
     GUI_WIDGETS,
     GUI_ICONS,
     GUI_FONT,
@@ -293,6 +305,8 @@ pub const GUI_SHEETS: [GuiSheet; 13] = [
     GUI_ENCHANTING,
     GUI_BREWING,
     GUI_HOPPER,
+    GUI_ACHIEVEMENT_MAP,
+    GUI_STATS,
 ];
 
 fn colormap_center(jar: &mut VersionJar, path: &str, fallback: u32) -> u32 {
@@ -325,7 +339,7 @@ impl VersionJar {
 
     fn gui_sheets(&mut self) -> Result<Image> {
         let size = GUI_ATLAS_SIZE as usize;
-        let mut rgba = vec![0u8; size * size * 4];
+        let mut rgba = vec![0u8; size * GUI_ATLAS_HEIGHT as usize * 4];
         for sheet in GUI_SHEETS {
             let image = decode_png(&self.read(sheet.path)?)?;
             let scale = image.width / sheet.size;
@@ -342,7 +356,7 @@ impl VersionJar {
         }
         Ok(Image {
             width: GUI_ATLAS_SIZE,
-            height: GUI_ATLAS_SIZE,
+            height: GUI_ATLAS_HEIGHT,
             rgba,
         })
     }

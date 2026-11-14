@@ -47,6 +47,7 @@ const CHAT_ACTION_BAR: i8 = 2;
 
 #[derive(Debug, Clone)]
 pub enum ServerEvent {
+    Statistics(Vec<(String, i32)>),
     Joined {
         entity_id: i32,
         gamemode: u8,
@@ -1014,6 +1015,7 @@ impl ReadLoop {
                 })?;
             }
             ClientboundPacket::Title(p) => self.emit(ServerEvent::Title(p.action))?,
+            ClientboundPacket::Statistics(p) => self.emit(ServerEvent::Statistics(p.entries))?,
             ClientboundPacket::Unknown(_) => {
                 self.shared.skipped.fetch_add(1, Ordering::Relaxed);
             }
