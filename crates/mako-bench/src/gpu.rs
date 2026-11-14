@@ -36,6 +36,7 @@ pub struct Settings {
     pub vsync: bool,
     pub scene: crate::terrain::Scene,
     pub occlusion: bool,
+    pub far: Option<u32>,
 }
 
 fn camera_at(frame: usize, total: usize, radius: i32, scene: Scene) -> Camera {
@@ -79,6 +80,9 @@ struct Run<'a> {
     first_frame_ms: Option<f64>,
     presented: (u64, u64),
     setup: Value,
+    lod_drawn: u64,
+    lod_triangles: u64,
+    lod_end: Option<mako_render::LodStats>,
     draw_calls: u64,
     visible: u64,
     occluded: u64,
@@ -150,8 +154,27 @@ impl Run<'_> {
             renderer.world_mut().update_section(pos, mesh);
         }
         let upload_ms = upload_start.elapsed().as_secs_f64() * 1e3;
+        let mut lod_setup = Value::Null;
+        if let Some(chunks) = self.settings.far {
+            renderer.set_lod_source(Some(Arc::new(crate::terrain::Surface)));
+            renderer.set_far_distance(Some(chunks), (self.settings.radius as f32 * 0.4) as u32);
+            let camera = camera_at(
+                0,
+                WARMUP_FRAMES + self.settings.frames,
+                self.settings.radius,
+                self.settings.scene,
+            );
+            let settle_start = Instant::now();
+            let settled = renderer.settle_lod(&camera, std::time::Duration::from_secs(600));
+            lod_setup = json!({
+                "chunks": chunks,
+                "settled": settled,
+                "settle_wall_ms": settle_start.elapsed().as_secs_f64() * 1e3,
+            });
+        }
         let info = renderer.adapter_info();
         self.setup = json!({
+            "lod": lod_setup,
             "gpu_init_ms": gpu_init_ms,
             "mesh_ms": mesh_ms,
             "mesh_us_per_section": mesh_ms * 1e3 / self.positions.len() as f64,
@@ -217,6 +240,10 @@ impl Run<'_> {
             self.occluded += u64::from(stats.occluded_sections);
             self.drawn_quads += stats.drawn_quads;
             self.stats_frames += 1;
+            let lod = gfx.renderer.lod_stats();
+            self.lod_drawn += u64::from(lod.drawn_tiles);
+            self.lod_triangles += lod.drawn_triangles;
+            self.lod_end = Some(lod);
         }
         self.frame_starts.push(start);
         if self.frame_starts.len() == total {
@@ -293,6 +320,9 @@ pub fn run(
         first_frame_ms: None,
         presented: (0, 0),
         setup: Value::Null,
+        lod_drawn: 0,
+        lod_triangles: 0,
+        lod_end: None,
         draw_calls: 0,
         visible: 0,
         occluded: 0,
@@ -352,6 +382,15 @@ pub fn run(
         "avg_occluded_sections": app.occluded as f64 / stats_frames,
         "avg_drawn_quads": app.drawn_quads as f64 / stats_frames,
         "setup": app.setup,
+        "lod": app.lod_end.map(|lod| json!({
+            "resident_tiles": lod.resident_tiles,
+            "gpu_mb": lod.gpu_bytes as f64 / 1048576.0,
+            "vertices": lod.vertices,
+            "avg_drawn_tiles": app.lod_drawn as f64 / stats_frames,
+            "avg_drawn_triangles": app.lod_triangles as f64 / stats_frames,
+            "built_tiles": lod.built_tiles,
+            "build_cpu_ms": lod.build_time.as_secs_f64() * 1e3,
+        })),
     }))
 }
 

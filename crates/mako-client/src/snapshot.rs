@@ -491,6 +491,9 @@ fn worlds_scene(
 
 const PANORAMA_SCENE_SECONDS: f64 = 12.5;
 
+const LOD_SCENE_LIFT: f32 = 60.0;
+const LOD_SCENE_PITCH: f32 = -0.12;
+
 fn sky_scene(name: Option<&str>) -> Option<(f64, f32, f32)> {
     match name? {
         "sky-noon" => Some((6000.0, 0.0, 1.2)),
@@ -2010,13 +2013,19 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         Some(name) if name.starts_with("terrain-") => {
             terrain_scene(name).ok_or_else(|| anyhow::anyhow!("no {name} area found"))?
         }
-        Some(name @ ("singleplayer" | "singleplayer-mobs" | "singleplayer-mobs-night")) => {
+        Some(
+            name @ ("singleplayer"
+            | "singleplayer-mobs"
+            | "singleplayer-mobs-night"
+            | "lod-512"
+            | "lod-4096"),
+        ) => {
             let (_, mut world, spawn) = crate::sandbox::open(
                 mako_integrated_server::Terrain::new(0),
                 mako_integrated_server::ChunkStore::default(),
                 None,
             );
-            if name != "singleplayer" {
+            if name.ends_with("night") || name.ends_with("mobs") {
                 mob_stage(&mut world, spawn, name.ends_with("night"));
             }
             (world, (spawn[0], spawn[1], spawn[2], 0.0, 12.0))
@@ -2174,6 +2183,25 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         camera.yaw = cloud.yaw;
         camera.pitch = cloud.pitch;
         camera.position.y += cloud.lift;
+    }
+    if let Some(chunks) = scene
+        .name
+        .and_then(|name| name.strip_prefix("lod-"))
+        .and_then(|chunks| chunks.parse::<u32>().ok())
+    {
+        let terrain = mako_integrated_server::Terrain::new(0);
+        let source = crate::lod_source::WorldSurface::new(
+            terrain,
+            &mako_integrated_server::ChunkStore::default(),
+        );
+        renderer.set_lod_source(Some(Arc::new(source)));
+        renderer.set_far_distance(Some(chunks), 3);
+        camera.position.y += LOD_SCENE_LIFT;
+        camera.pitch = LOD_SCENE_PITCH;
+        anyhow::ensure!(
+            renderer.settle_lod(&camera, std::time::Duration::from_secs(120)),
+            "the far terrain did not finish building"
+        );
     }
     let mut info = HudInfo {
         health: Some(20.0),

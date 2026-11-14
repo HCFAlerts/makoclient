@@ -13,6 +13,7 @@ const VIEW: i32 = 5;
 const BAKED: i32 = 3;
 const WORLD_LIMIT: i32 = 32;
 const CHUNK_BUDGET: usize = 2;
+const LOD_NEAR_CHUNKS: u32 = 3;
 const MAX_IN_FLIGHT: usize = 8;
 const MAX_DELIVERED: usize = 4;
 
@@ -32,6 +33,12 @@ pub struct Practice {
 impl Practice {
     pub fn spawn(&self) -> [f64; 3] {
         self.terrain.spawn_pos()
+    }
+
+    pub fn lod_near_chunks(&self) -> u32 {
+        let inside = (self.center.0 - self.origin.0).abs() < WORLD_LIMIT - self.view
+            && (self.center.1 - self.origin.1).abs() < WORLD_LIMIT - self.view;
+        if inside { LOD_NEAR_CHUNKS } else { 0 }
     }
 }
 

@@ -233,6 +233,21 @@ pub fn section_positions(world: &World) -> Vec<SectionPos> {
     out
 }
 
+pub struct Surface;
+
+impl mako_render::SurfaceSource for Surface {
+    fn sample(&self, x: i32, z: i32) -> mako_render::SurfaceSample {
+        let top = height(x, z);
+        mako_render::SurfaceSample {
+            height: top,
+            block: if top < SEA { 12 } else { 2 },
+            data: 0,
+            biome: 1,
+            water_level: (top < SEA).then_some(SEA),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

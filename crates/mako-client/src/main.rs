@@ -40,6 +40,7 @@ mod lan;
 mod language;
 mod limiter;
 mod links;
+mod lod_source;
 mod map_view;
 mod menu;
 mod menu_theme;

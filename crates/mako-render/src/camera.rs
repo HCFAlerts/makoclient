@@ -69,6 +69,10 @@ impl Camera {
         Mat4::perspective_rh(self.fov_y, aspect.max(0.01), near, far) * eye * self.orientation()
     }
 
+    pub fn relative_view_proj(&self, eye: Mat4, projection: Mat4) -> Mat4 {
+        projection * eye * self.orientation()
+    }
+
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
         self.view_proj_with(aspect, Mat4::IDENTITY)
     }

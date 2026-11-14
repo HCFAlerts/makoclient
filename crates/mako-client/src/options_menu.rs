@@ -51,6 +51,7 @@ enum Id {
     Particles,
     AlternateBlocks,
     EntityShadows,
+    FarDistance,
     SkinPart(SkinPart),
     ChatVisibility,
     ChatColors,
@@ -87,10 +88,11 @@ enum VideoItem {
     Particles,
     AlternateBlocks,
     EntityShadows,
+    FarDistance,
     Fixed(&'static str),
 }
 
-const VIDEO: [VideoItem; 16] = [
+const VIDEO: [VideoItem; 17] = [
     VideoItem::Graphics,
     VideoItem::Slider(Slider::RenderDistance),
     VideoItem::SmoothLighting,
@@ -107,6 +109,7 @@ const VIDEO: [VideoItem; 16] = [
     VideoItem::AlternateBlocks,
     VideoItem::Fixed("Use VBOs: ON"),
     VideoItem::EntityShadows,
+    VideoItem::FarDistance,
 ];
 
 type Cell = (Id, &'static str);
@@ -398,6 +401,9 @@ impl OptionsMenu {
                         }
                         VideoItem::EntityShadows => {
                             (Id::EntityShadows, options.entity_shadows_label(), true)
+                        }
+                        VideoItem::FarDistance => {
+                            (Id::FarDistance, options.far_distance_label(), true)
                         }
                         VideoItem::Fixed(text) => (Id::Fixed, text.to_string(), false),
                     };
@@ -744,6 +750,10 @@ impl OptionsMenu {
             }
             Id::EntityShadows => {
                 options.toggle_entity_shadows();
+                outcome.video = true;
+            }
+            Id::FarDistance => {
+                options.cycle_far_distance();
                 outcome.video = true;
             }
             Id::SkinPart(part) => {
@@ -1151,14 +1161,14 @@ mod tests {
         menu.open(false, None);
         click(&mut menu, &mut options, Id::Video);
         let list = OptionsMenu::video_list(SIZE);
-        assert_eq!(list.max_scroll(), 28.0);
+        assert_eq!(list.max_scroll(), 53.0);
         let before = find(&menu, &options, Id::Vsync);
         menu.wheel(-1, SIZE);
         assert_eq!(menu.scroll, 12.0);
         menu.wheel(-5, SIZE);
-        assert_eq!(menu.scroll, 28.0);
+        assert_eq!(menu.scroll, 53.0);
         let after = find(&menu, &options, Id::Vsync);
-        assert_eq!(before.y - after.y, 28.0);
+        assert_eq!(before.y - after.y, 53.0);
         let hidden = find(&menu, &options, Id::Slider(Slider::RenderDistance));
         assert!(hidden.y + hidden.h < list.top);
         let volumes = Volumes::default();

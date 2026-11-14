@@ -9,6 +9,7 @@ mod surface;
 pub mod trees;
 
 use crate::chunk::ChunkColumn;
+use crate::overworld::Surface;
 use blocks::{Blocks, DIRT, GRASS, GRAVEL, MYCELIUM, SAND, SANDSTONE, SNOW_LAYER, id_of, is_plant};
 use climate::{EXTREME_HILLS, EXTREME_HILLS_PLUS, Gen, SEA, is_water_biome};
 use features::Ctx;
@@ -26,6 +27,23 @@ impl TerrainV2 {
 
     pub fn biome_at(&self, x: i32, z: i32) -> u8 {
         Gen::new(self.salt).biome(x as f32, z as f32)
+    }
+
+    pub fn surface(&self, x: i32, z: i32) -> Surface {
+        let g = Gen::new(self.salt);
+        let climate = g.climate(x as f32, z as f32);
+        let biome = climate::pick(&climate);
+        let shape = climate::shape_of(biome, &climate);
+        let wobble = g.height.fbm2(x as f32 / 70.0, z as f32 / 70.0, 3) * 1.6;
+        let height = ((shape.base + shape.spread * wobble) as i32).clamp(1, 250);
+        let water_level = (height < SEA).then_some(SEA - 1);
+        Surface {
+            height,
+            block: surface::top_block(&g, biome, height, x, z),
+            data: 0,
+            biome,
+            water_level,
+        }
     }
 
     pub fn biomes(&self, cx: i32, cz: i32) -> Box<[u8; 256]> {

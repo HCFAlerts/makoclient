@@ -269,6 +269,7 @@ impl SkinPart {
 pub struct GameOptions {
     pub fov: f32,
     pub render_distance: u8,
+    pub far_distance: u16,
     pub max_fps: u32,
     pub vsync: bool,
     pub gui_scale: u8,
@@ -308,6 +309,7 @@ impl Default for GameOptions {
         Self {
             fov: 70.0,
             render_distance: 12,
+            far_distance: 0,
             max_fps: 120,
             vsync: true,
             gui_scale: 0,
@@ -342,6 +344,17 @@ impl Default for GameOptions {
             extra: Vec::new(),
         }
     }
+}
+
+pub const FAR_DISTANCES: [u16; 9] = [0, 64, 128, 256, 512, 1024, 2048, 4096, 10_000];
+
+fn clamp_far_distance(chunks: u16) -> u16 {
+    FAR_DISTANCES
+        .iter()
+        .copied()
+        .rev()
+        .find(|step| *step <= chunks)
+        .unwrap_or(0)
 }
 
 fn on_off(value: bool) -> &'static str {
@@ -504,6 +517,25 @@ impl GameOptions {
         format!("Clouds: {}", self.clouds.label())
     }
 
+    pub fn far_distance_label(&self) -> String {
+        match self.far_distance {
+            0 => "Far Distance: Off".into(),
+            chunks => format!("Far Distance: {chunks} chunks"),
+        }
+    }
+
+    pub fn cycle_far_distance(&mut self) {
+        self.far_distance = FAR_DISTANCES
+            .iter()
+            .copied()
+            .find(|steps| *steps > self.far_distance)
+            .unwrap_or(FAR_DISTANCES[0]);
+    }
+
+    pub fn far_chunks(&self) -> Option<u32> {
+        (self.far_distance > 0).then_some(u32::from(self.far_distance))
+    }
+
     pub fn cycle_clouds(&mut self) {
         self.clouds = self.clouds.next();
     }
@@ -647,6 +679,11 @@ impl GameOptions {
             "renderDistance" => {
                 if let Some(v) = parse_float(value, Slider::RenderDistance) {
                     self.render_distance = v as u8;
+                }
+            }
+            "makoFarDistance" => {
+                if let Some(v) = value.trim().parse::<u16>().ok().map(clamp_far_distance) {
+                    self.far_distance = v;
                 }
             }
             "maxFps" => {
@@ -835,6 +872,7 @@ impl GameOptions {
         };
         line("fov", format!("{}", self.fov));
         line("renderDistance", self.render_distance.to_string());
+        line("makoFarDistance", self.far_distance.to_string());
         line("maxFps", self.max_fps.to_string());
         line("enableVsync", self.vsync.to_string());
         line("guiScale", self.gui_scale.to_string());
@@ -1082,6 +1120,29 @@ mod tests {
         assert_eq!(Slider::MaxFps.denormalize(0.51), 140.0);
         options.set(Slider::MaxFps, 133.0);
         assert_eq!(options.max_fps, 130);
+    }
+
+    #[test]
+    fn far_distance_is_off_by_default_cycles_and_survives_a_save() {
+        let mut options = GameOptions::default();
+        assert_eq!(options.far_chunks(), None);
+        assert_eq!(options.far_distance_label(), "Far Distance: Off");
+        options.cycle_far_distance();
+        assert_eq!(options.far_distance_label(), "Far Distance: 64 chunks");
+        for _ in 0..7 {
+            options.cycle_far_distance();
+        }
+        assert_eq!(options.far_chunks(), Some(10_000));
+        let saved = GameOptions::parse(&options.to_text());
+        assert_eq!(saved.far_distance, 10_000);
+        options.cycle_far_distance();
+        assert_eq!(options.far_chunks(), None);
+        assert_eq!(GameOptions::parse("makoFarDistance:500").far_distance, 256);
+        assert_eq!(
+            GameOptions::parse("makoFarDistance:60000").far_distance,
+            10_000
+        );
+        assert_eq!(GameOptions::parse("makoFarDistance:oops").far_distance, 0);
     }
 
     #[test]

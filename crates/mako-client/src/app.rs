@@ -75,6 +75,7 @@ use crate::items::ItemIcons;
 use crate::keybinds::{Action, Bind};
 use crate::limiter::{FrameLimiter, effective_limit};
 use crate::links;
+use crate::lod_source::WorldSurface;
 use crate::map_view::{ITEM_FILLED_MAP, MapSlots};
 use crate::menu::{DisconnectKind, Menu, MenuEvent, PackMode, Page, config_dir, singleplayer_dir};
 use crate::mobs::{self, Mobs};
@@ -1453,12 +1454,17 @@ impl App {
             }
         };
         let resume = meta.player.filter(|_| !player_data.dead);
+        let terrain = Terrain::with_generator(meta.seed, meta.generator);
+        let surface = Arc::new(WorldSurface::new(terrain, &store));
         let (session, world, spawn) = sandbox::open(
-            Terrain::with_generator(meta.seed, meta.generator),
+            terrain,
             store,
             resume.map(|player| [player.x, player.y, player.z]),
         );
         self.reset_world();
+        if let Some(gfx) = &mut self.gfx {
+            gfx.renderer.set_lod_source(Some(surface));
+        }
         self.server = None;
         self.world = world;
         let world_spawn = session.spawn();
@@ -1577,6 +1583,9 @@ impl App {
     fn reset_world(&mut self) {
         self.net = None;
         self.sandbox = None;
+        if let Some(gfx) = &mut self.gfx {
+            gfx.renderer.set_lod_source(None);
+        }
         self.survival = None;
         self.mobs.clear();
         self.block_ticks = None;
@@ -2504,6 +2513,21 @@ impl App {
         }
         self.sim.sync_camera(&mut self.camera);
         Ok(())
+    }
+
+    fn sync_far_distance(&mut self) {
+        let Some(gfx) = &mut self.gfx else {
+            return;
+        };
+        let far = self
+            .sandbox
+            .as_ref()
+            .zip(self.game_options.far_chunks())
+            .map(|(session, chunks)| (chunks, session.lod_near_chunks()));
+        match far {
+            Some((chunks, near)) => gfx.renderer.set_far_distance(Some(chunks), near),
+            None => gfx.renderer.set_far_distance(None, 0),
+        }
     }
 
     fn poll_practice(&mut self) {
@@ -5004,6 +5028,7 @@ impl App {
 
         if self.in_game {
             self.poll_practice();
+            self.sync_far_distance();
         }
         let world_paused = self.sandbox.is_some()
             && matches!(

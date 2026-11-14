@@ -290,6 +290,10 @@ impl ChunkStore {
         self.chunks.remove(&(cx, cz)).is_some()
     }
 
+    pub fn positions(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+        self.chunks.keys().copied()
+    }
+
     pub fn len(&self) -> usize {
         self.chunks.len()
     }

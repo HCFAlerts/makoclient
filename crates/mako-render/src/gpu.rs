@@ -19,6 +19,9 @@ use crate::entities::{EntityMesh, EntityRenderer};
 use crate::first_person::{camera_bob, hand_bob_correction, hand_projection, view_roll};
 use crate::frame_arena::FrameArena;
 use crate::frame_uniforms::FrameUniforms;
+use crate::lod::{LodRenderer, LodStats};
+use crate::lod_layout::{LodConfig, lod_cull_projection, lod_projection};
+use crate::lod_mesh::SurfaceSource;
 use crate::motion_blur::MotionBlur;
 use crate::outline::{OutlineRenderer, OutlineStyle};
 use crate::pacing::{InFlight, MAX_FRAMES_IN_FLIGHT, PresentPacer};
@@ -112,6 +115,7 @@ pub struct Renderer {
     cracks: Option<CrackRenderer>,
     crack_list: Vec<Crack>,
     tiles: TileRenderer,
+    lod: LodRenderer,
     started: Instant,
     depth_view: wgpu::TextureView,
     suspended: bool,
@@ -527,6 +531,7 @@ impl Renderer {
         let mut particles = ParticleRenderer::new(&device, config.format, DEPTH_FORMAT);
         particles.set_atlas(&device, world.atlas_view());
         let tiles = TileRenderer::new(&device, config.format, DEPTH_FORMAT);
+        let lod = LodRenderer::new(&device, config.format, DEPTH_FORMAT);
         let panorama = PanoramaRenderer::new(&device, &queue, config.format);
         let depth_view = create_depth_view(&device, config.width, config.height);
         log::info!("renderer ready, format {:?}", config.format);
@@ -575,6 +580,7 @@ impl Renderer {
             cracks,
             crack_list: Vec::new(),
             tiles,
+            lod,
             started: Instant::now(),
             depth_view,
             suspended: size.0 == 0 || size.1 == 0,
@@ -633,6 +639,25 @@ impl Renderer {
 
     pub fn set_render_distance(&mut self, chunks: Option<u32>) {
         self.world.set_render_distance(chunks);
+    }
+
+    pub fn set_lod_source(&mut self, source: Option<Arc<dyn SurfaceSource>>) {
+        self.lod.set_source(source);
+    }
+
+    pub fn set_far_distance(&mut self, chunks: Option<u32>, near_chunks: u32) {
+        self.lod.set_config(chunks.map(|chunks| LodConfig {
+            chunks,
+            near_chunks,
+        }));
+    }
+
+    pub fn lod_stats(&self) -> LodStats {
+        self.lod.stats()
+    }
+
+    pub fn settle_lod(&mut self, camera: &Camera, timeout: Duration) -> bool {
+        self.lod.settle(&self.device, camera.position, timeout)
     }
 
     pub fn set_brightness(&mut self, gamma: f32) {
@@ -1090,17 +1115,28 @@ impl Renderer {
         let bob = view_roll(self.view_roll)
             * camera_bob(self.view_bobbing, self.view_walked, self.view_bob);
         let view_proj = camera.view_proj_with(aspect, bob);
+        let far_chunks = (self.sky_state.dimension == Dimension::Overworld)
+            .then(|| self.lod.active_chunks())
+            .flatten();
         let sky_state = SkyState {
             look: camera.forward().to_array(),
             ..self.sky_state
         };
-        let environment =
-            Environment::with_weather(sky_state, self.world.render_distance(), self.weather);
+        let environment = Environment::with_weather(
+            sky_state,
+            match far_chunks {
+                Some(_) => Some(self.world.render_distance().unwrap_or(0).max(32)),
+                None => self.world.render_distance(),
+            },
+            self.weather,
+        );
         let sun = weathered_sun_brightness(environment.angle, environment.weather);
         self.world.set_sun_brightness(sun);
-        let fog = environment
-            .fog_uniform(camera.position)
-            .with_hit(self.hit_colour.0, self.hit_colour.1);
+        let fog = match far_chunks {
+            Some(chunks) => environment.fog_uniform_to(camera.position, chunks as f32 * 16.0),
+            None => environment.fog_uniform(camera.position),
+        }
+        .with_hit(self.hit_colour.0, self.hit_colour.1);
         if self
             .last_fog
             .is_none_or(|last| bytemuck::bytes_of(&last) != bytemuck::bytes_of(&fog))
@@ -1110,6 +1146,7 @@ impl Renderer {
             self.box_renderer.set_fog(&self.queue, &fog);
             self.entity_renderer.set_fog(&self.queue, &fog);
             self.tiles.set_fog(&self.queue, &fog);
+            self.lod.set_fog(&self.queue, &fog);
         }
         let [lit, gamma, ambient, _] = self.world.light_params();
         self.water_overlay.prepare(&self.queue);
@@ -1149,6 +1186,22 @@ impl Renderer {
             &view_proj,
             camera.position,
         );
+        let lod_draw = match far_chunks {
+            Some(chunks) => {
+                self.lod.update(&self.device, camera.position);
+                let reach = chunks as f32 * 16.0 * 1.5;
+                self.lod.prepare(
+                    &self.queue,
+                    camera.position,
+                    &camera.relative_view_proj(bob, lod_projection(camera.fov_y, aspect)),
+                    &camera
+                        .relative_view_proj(bob, lod_cull_projection(camera.fov_y, aspect, reach)),
+                    self.world.light_params(),
+                );
+                self.lod.has_tiles()
+            }
+            None => false,
+        };
         self.box_renderer.prepare(
             &mut self.frame_uniforms,
             &mut self.frame_arena,
@@ -1214,6 +1267,12 @@ impl Renderer {
 
         self.last_timings.prepare = t_prepare.elapsed();
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        let clear = wgpu::Color {
+            r: f64::from(environment.fog[0]),
+            g: f64::from(environment.fog[1]),
+            b: f64::from(environment.fog[2]),
+            a: 1.0,
+        };
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("world"),
@@ -1222,19 +1281,14 @@ impl Renderer {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: f64::from(environment.fog[0]),
-                            g: f64::from(environment.fog[1]),
-                            b: f64::from(environment.fog[2]),
-                            a: 1.0,
-                        }),
+                        load: wgpu::LoadOp::Clear(clear),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &self.depth_view,
                     depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
+                        load: wgpu::LoadOp::Clear(if lod_draw { 0.0 } else { 1.0 }),
                         store: wgpu::StoreOp::Discard,
                     }),
                     stencil_ops: None,
@@ -1242,6 +1296,10 @@ impl Renderer {
                 ..Default::default()
             });
             self.sky.draw(&mut pass);
+            if lod_draw {
+                self.lod.draw(&mut pass);
+                self.entity_renderer.reset_depth(&mut pass);
+            }
             self.world.draw_solid(&mut pass);
             self.box_renderer.draw(&mut pass);
             if self.entity_shadows {

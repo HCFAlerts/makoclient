@@ -5,6 +5,15 @@ use crate::worldgen::TerrainV2;
 pub const GENERATOR_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Surface {
+    pub height: i32,
+    pub block: u16,
+    pub data: u8,
+    pub biome: u8,
+    pub water_level: Option<i32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Engine {
     First(LegacyTerrain),
     Second(TerrainV2),
@@ -51,6 +60,13 @@ impl Terrain {
         }
     }
 
+    pub fn surface(&self, x: i32, z: i32) -> Surface {
+        match &self.engine {
+            Engine::First(terrain) => terrain.surface(x, z),
+            Engine::Second(terrain) => terrain.surface(x, z),
+        }
+    }
+
     pub fn biomes(&self, cx: i32, cz: i32) -> Option<Box<[u8; 256]>> {
         match &self.engine {
             Engine::First(_) => None,
@@ -63,5 +79,44 @@ impl Terrain {
             Engine::First(_) => None,
             Engine::Second(terrain) => Some(terrain.biome_at(x, z)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_generator_surface_matches_the_generated_column() {
+        let terrain = Terrain::with_generator(77, 1);
+        for (cx, cz) in [(0, 0), (5, -3), (-9, 12)] {
+            let column = terrain.chunk(cx, cz);
+            for lx in 0..16 {
+                for lz in 0..16 {
+                    let (x, z) = (cx * 16 + lx, cz * 16 + lz);
+                    let surface = terrain.surface(x, z);
+                    let state = column.get(x, surface.height, z);
+                    assert_eq!(state >> 4, surface.block, "block at {x},{z}");
+                    if let Some(level) = surface.water_level {
+                        assert_eq!(column.get(x, level, z) >> 4, 9);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn second_generator_surface_is_deterministic_and_plausible() {
+        let a = Terrain::with_generator(5, 2);
+        let b = Terrain::with_generator(5, 2);
+        let mut land = 0;
+        for i in 0..200 {
+            let (x, z) = (i * 97 - 9000, i * 61 + 400);
+            let surface = a.surface(x, z);
+            assert_eq!(surface, b.surface(x, z));
+            assert!((1..=250).contains(&surface.height));
+            land += usize::from(surface.water_level.is_none());
+        }
+        assert!(land > 0 && land < 200);
     }
 }

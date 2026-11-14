@@ -1,5 +1,6 @@
 use crate::blocks::{BEDROCK, LEAVES, SANDSTONE, STONE, TALLGRASS, encode_state};
 use crate::chunk::ChunkColumn;
+use crate::overworld::Surface;
 use crate::worldgen::trees::{AXIS_Y, TreePart};
 
 const SEA: i32 = 62;
@@ -39,6 +40,27 @@ impl LegacyTerrain {
             + self.noise(x, z, 24, 2) * 0.3
             + self.noise(x, z, 8, 3) * 0.15;
         (BASE + (n - 0.5) * 2.0 * AMPLITUDE) as i32
+    }
+
+    pub fn surface(&self, x: i32, z: i32) -> Surface {
+        let top = self.height(x, z).clamp(1, 128);
+        if self.tree_here(x, z, top) {
+            return Surface {
+                height: top + 5,
+                block: LEAVES,
+                data: 0,
+                biome: 1,
+                water_level: None,
+            };
+        }
+        let shore = top < SEA;
+        Surface {
+            height: top,
+            block: if shore { SAND } else { GRASS },
+            data: 0,
+            biome: 1,
+            water_level: shore.then_some(SEA),
+        }
     }
 
     pub fn spawn_pos(&self) -> [f64; 3] {

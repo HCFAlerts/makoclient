@@ -375,3 +375,18 @@ Change: `push_mobs` skips mobs whose box (size-scaled, generous margin) is outsi
 | avg frame ms | 0.485 | 0.262 / 0.247 |
 | `push_mobs` ms | 0.1915 | 0.0258 / 0.0247 |
 | `push_objects` ms | 0.0161 | 0.0004 / 0.0004 |
+
+## Far LOD terrain (2026-11-15, Linux laptop, AMD Renoir iGPU, release)
+
+`mako-bench --far CHUNKS` (hills scene, 1280x720, no vsync, radius 12 world, camera orbiting; the LOD ring-0 hole is 4 chunks). Tiles are 24x24 cells, 6x6 tiles per ring.
+
+| far distance | rings | resident tiles | GPU memory (tile buffers) | triangles drawn per frame | tiles drawn |
+| --- | --- | --- | --- | --- | --- |
+| 512 chunks | 9 | 244 | 1.6 MB | 107k | 90 |
+| 2,048 chunks | 11 | 304 | 2.0 MB | 133k | 111 |
+| 10,000 chunks | 13 | 364 | 2.3 MB | 157k | 131 |
+
+CPU build time: about 0.55 ms per tile on one worker thread (2 workers are used), so the first full plan takes about 0.13 s (512), 0.17 s (2,048) and 0.2 s (10,000) of CPU, and the bench settled in 70 to 230 ms wall time. Moving the camera across a 24-block boundary rebuilds only the new edge and the cut tiles. LOD CPU cost per frame (update and upload plus prepare) measured at 2,048 chunks: about 75 us.
+
+Frame time: NOT conclusive. The baseline is 1.5 ms per frame on this machine, and other builds were running during most runs (load 4 to 14), so runs of the same setting differed by 2x. Quiet runs gave 1.48 ms without LOD and about 2.0 ms with 2,048 chunks (+35 %, +0.5 ms). The target of +10 % was not shown to be met on this iGPU. Ideas not done: fewer tiles per ring, skirts only on ring borders, one instanced draw for all tiles.
+

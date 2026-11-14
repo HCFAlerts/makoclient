@@ -1,0 +1,435 @@
+use std::sync::{Arc, OnceLock};
+
+use bytemuck::{Pod, Zeroable};
+
+use crate::biome_colors::{self, Kind};
+use crate::lod_layout::{Rect, TILE_CELLS, TileKey};
+
+const GRID: usize = TILE_CELLS as usize + 1;
+const HEIGHT_BIAS: f32 = 64.0;
+const HEIGHT_SCALE: f32 = 16.0;
+const WATER_TOP: f32 = 0.89;
+const WATER_DEEP: f32 = 12.0;
+const SKIRT_MAX: f32 = 96.0;
+const WATER_SHALLOW: [f32; 3] = [58.0, 104.0, 218.0];
+const WATER_DEEP_COLOR: [f32; 3] = [22.0, 44.0, 120.0];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SurfaceSample {
+    pub height: i32,
+    pub block: u16,
+    pub data: u8,
+    pub biome: u8,
+    pub water_level: Option<i32>,
+}
+
+pub trait SurfaceSource: Send + Sync {
+    fn sample(&self, x: i32, z: i32) -> SurfaceSample;
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Pod, Zeroable)]
+pub struct LodVertex {
+    pub grid: [u8; 4],
+    pub color: [u8; 4],
+}
+
+pub const VERTEX_SIZE: u64 = std::mem::size_of::<LodVertex>() as u64;
+
+#[derive(Debug)]
+pub struct TileMesh {
+    pub vertices: Vec<LodVertex>,
+    pub indices: Option<Vec<u16>>,
+    pub min_y: f32,
+    pub max_y: f32,
+}
+
+#[derive(Debug)]
+pub struct TileLayout {
+    pub indices: Vec<u16>,
+    pub skirt_sources: Vec<u16>,
+}
+
+pub fn skirt_drop(ring: u8) -> f32 {
+    (f32::from(1u16 << ring) * 2.0 + 4.0).min(SKIRT_MAX)
+}
+
+fn vertex_index(i: usize, j: usize) -> u16 {
+    (j * GRID + i) as u16
+}
+
+fn cell_included(cut: Option<Rect>, origin: (i32, i32), cell: i32, i: i32, j: i32) -> bool {
+    let Some(cut) = cut else {
+        return true;
+    };
+    let min_x = origin.0 + i * cell;
+    let min_z = origin.1 + j * cell;
+    let cell_rect = Rect {
+        min_x,
+        min_z,
+        max_x: min_x + cell,
+        max_z: min_z + cell,
+    };
+    !cut.contains_rect(&cell_rect)
+}
+
+pub fn build_layout(included: impl Fn(i32, i32) -> bool) -> TileLayout {
+    let cells = TILE_CELLS;
+    let mut indices = Vec::new();
+    let mut skirt_sources: Vec<u16> = Vec::new();
+    let mut skirt_of = vec![u16::MAX; GRID * GRID];
+    let mut skirt_vertex = |grid_vertex: u16, sources: &mut Vec<u16>| -> u16 {
+        let slot = &mut skirt_of[usize::from(grid_vertex)];
+        if *slot == u16::MAX {
+            *slot = (GRID * GRID + sources.len()) as u16;
+            sources.push(grid_vertex);
+        }
+        *slot
+    };
+    let open = |i: i32, j: i32| -> bool {
+        (0..cells).contains(&i) && (0..cells).contains(&j) && included(i, j)
+    };
+    for j in 0..cells {
+        for i in 0..cells {
+            if !included(i, j) {
+                continue;
+            }
+            let (iu, ju) = (i as usize, j as usize);
+            let a = vertex_index(iu, ju);
+            let b = vertex_index(iu + 1, ju);
+            let c = vertex_index(iu, ju + 1);
+            let d = vertex_index(iu + 1, ju + 1);
+            indices.extend_from_slice(&[a, c, b, b, c, d]);
+            let sides = [
+                (open(i, j - 1), a, b),
+                (open(i, j + 1), c, d),
+                (open(i - 1, j), a, c),
+                (open(i + 1, j), b, d),
+            ];
+            for (neighbour, first, second) in sides {
+                if neighbour {
+                    continue;
+                }
+                let low_first = skirt_vertex(first, &mut skirt_sources);
+                let low_second = skirt_vertex(second, &mut skirt_sources);
+                indices
+                    .extend_from_slice(&[first, low_first, second, second, low_first, low_second]);
+            }
+        }
+    }
+    TileLayout {
+        indices,
+        skirt_sources,
+    }
+}
+
+pub fn full_layout() -> &'static Arc<TileLayout> {
+    static FULL: OnceLock<Arc<TileLayout>> = OnceLock::new();
+    FULL.get_or_init(|| Arc::new(build_layout(|_, _| true)))
+}
+
+fn subsamples(ring: u8) -> i32 {
+    match ring {
+        0 => 1,
+        1 => 2,
+        2 => 3,
+        _ => 4,
+    }
+}
+
+fn rgb_f(color: [u8; 3]) -> [f32; 3] {
+    color.map(f32::from)
+}
+
+pub fn block_color(block: u16, data: u8, biome: u8) -> [u8; 3] {
+    let colors = biome_colors::installed();
+    match block {
+        1 => [125, 125, 125],
+        2 => colors.map_or([121, 192, 90], |c| c.color(Kind::Grass, biome)),
+        3 if data == 2 => [91, 63, 24],
+        3 => [134, 96, 67],
+        4 | 48 => [122, 122, 122],
+        5 => [157, 128, 79],
+        7 => [85, 85, 85],
+        10 | 11 => [207, 92, 15],
+        12 if data == 1 => [169, 88, 33],
+        12 => [219, 207, 163],
+        13 => [131, 127, 126],
+        14..=16 | 21 | 56 | 73 | 74 => [125, 125, 125],
+        17 | 162 => [102, 81, 50],
+        18 | 161 => colors.map_or([71, 133, 40], |c| c.color(Kind::Foliage, biome)),
+        24 => [216, 203, 155],
+        78 | 80 => [250, 250, 252],
+        79 | 174 => [145, 183, 253],
+        82 => [160, 166, 179],
+        87 => [111, 54, 53],
+        110 => [111, 99, 105],
+        172 => [152, 94, 67],
+        159 => [209, 177, 161],
+        _ => [128, 128, 128],
+    }
+}
+
+fn water_color(biome: u8, depth: f32) -> [f32; 3] {
+    let tint = biome_colors::installed().map_or([255; 3], |c| c.color(Kind::Water, biome));
+    let shallow = [
+        WATER_SHALLOW[0] * f32::from(tint[0]) / 255.0,
+        WATER_SHALLOW[1] * f32::from(tint[1]) / 255.0,
+        WATER_SHALLOW[2] * f32::from(tint[2]) / 255.0,
+    ];
+    let t = (depth / WATER_DEEP).clamp(0.0, 1.0);
+    [
+        shallow[0] + (WATER_DEEP_COLOR[0] - shallow[0]) * t,
+        shallow[1] + (WATER_DEEP_COLOR[1] - shallow[1]) * t,
+        shallow[2] + (WATER_DEEP_COLOR[2] - shallow[2]) * t,
+    ]
+}
+
+fn surface_height(sample: &SurfaceSample) -> f32 {
+    match sample.water_level {
+        Some(level) => level as f32 + WATER_TOP,
+        None => sample.height as f32 + 1.0,
+    }
+}
+
+fn surface_color(sample: &SurfaceSample) -> [f32; 3] {
+    match sample.water_level {
+        Some(level) => water_color(sample.biome, (level - sample.height) as f32),
+        None => rgb_f(block_color(sample.block, sample.data, sample.biome)),
+    }
+}
+
+fn pack_height(y: f32) -> [u8; 2] {
+    let value = ((y + HEIGHT_BIAS) * HEIGHT_SCALE)
+        .round()
+        .clamp(0.0, f32::from(u16::MAX)) as u16;
+    value.to_le_bytes()
+}
+
+pub fn unpack_height(low: u8, high: u8) -> f32 {
+    f32::from(u16::from_le_bytes([low, high])) / HEIGHT_SCALE - HEIGHT_BIAS
+}
+
+pub fn build_tile(source: &dyn SurfaceSource, key: &TileKey) -> TileMesh {
+    let cell = key.cell();
+    let origin = key.origin();
+    let n = subsamples(key.ring);
+    let weight = 1.0 / (n * n) as f32;
+    let mut vertices = Vec::with_capacity(GRID * GRID + 4 * GRID);
+    let mut min_y = f32::MAX;
+    let mut max_y = f32::MIN;
+    for j in 0..GRID as i32 {
+        for i in 0..GRID as i32 {
+            let x = origin.0 + i * cell;
+            let z = origin.1 + j * cell;
+            let mut height = 0.0;
+            let mut color = [0.0f32; 3];
+            for sz in 0..n {
+                for sx in 0..n {
+                    let offset = |k: i32| (2 * k + 1) * cell / (2 * n) - cell / 2;
+                    let sample = source.sample(x + offset(sx), z + offset(sz));
+                    height += surface_height(&sample) * weight;
+                    let c = surface_color(&sample);
+                    color[0] += c[0] * weight;
+                    color[1] += c[1] * weight;
+                    color[2] += c[2] * weight;
+                }
+            }
+            min_y = min_y.min(height);
+            max_y = max_y.max(height);
+            let [low, high] = pack_height(height);
+            vertices.push(LodVertex {
+                grid: [i as u8, j as u8, low, high],
+                color: [
+                    color[0].round() as u8,
+                    color[1].round() as u8,
+                    color[2].round() as u8,
+                    0,
+                ],
+            });
+        }
+    }
+    let owned;
+    let (layout, indices): (&TileLayout, Option<Vec<u16>>) = match key.cut {
+        None => (full_layout(), None),
+        Some(_) => {
+            owned = build_layout(|i, j| cell_included(key.cut, origin, cell, i, j));
+            (&owned, Some(owned.indices.clone()))
+        }
+    };
+    for &source_vertex in &layout.skirt_sources {
+        let mut vertex = vertices[usize::from(source_vertex)];
+        vertex.color[3] = 255;
+        vertices.push(vertex);
+    }
+    min_y -= skirt_drop(key.ring);
+    TileMesh {
+        vertices,
+        indices,
+        min_y,
+        max_y,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Flat(i32);
+
+    impl SurfaceSource for Flat {
+        fn sample(&self, _: i32, _: i32) -> SurfaceSample {
+            SurfaceSample {
+                height: self.0,
+                block: 2,
+                data: 0,
+                biome: 1,
+                water_level: None,
+            }
+        }
+    }
+
+    struct Slope;
+
+    impl SurfaceSource for Slope {
+        fn sample(&self, x: i32, _: i32) -> SurfaceSample {
+            SurfaceSample {
+                height: 60 + x / 8,
+                block: 1,
+                data: 0,
+                biome: 1,
+                water_level: None,
+            }
+        }
+    }
+
+    fn key(ring: u8, cut: Option<Rect>) -> TileKey {
+        TileKey {
+            ring,
+            x: 3,
+            z: -2,
+            cut,
+        }
+    }
+
+    #[test]
+    fn heights_survive_the_vertex_packing() {
+        for y in [-10.0, 0.0, 62.89, 255.9, 350.0, 1900.0] {
+            let [low, high] = pack_height(y);
+            assert!((unpack_height(low, high) - y).abs() <= 1.0 / HEIGHT_SCALE);
+        }
+    }
+
+    #[test]
+    fn a_flat_tile_has_the_grid_the_skirts_and_the_shared_indices() {
+        let mesh = build_tile(&Flat(70), &key(0, None));
+        let layout = full_layout();
+        assert_eq!(
+            mesh.vertices.len(),
+            GRID * GRID + layout.skirt_sources.len()
+        );
+        assert_eq!(layout.skirt_sources.len(), 4 * (GRID - 1));
+        assert!(mesh.indices.is_none());
+        let side = TILE_CELLS as usize;
+        assert_eq!(layout.indices.len(), side * side * 6 + 4 * side * 6);
+        assert!(mesh.max_y - 71.0 < 1e-3 && mesh.min_y < 71.0 - skirt_drop(0) + 1e-3);
+        let top = mesh.vertices[0];
+        assert_eq!(top.color[3], 0);
+        assert!((unpack_height(top.grid[2], top.grid[3]) - 71.0).abs() < 0.1);
+        assert_eq!(mesh.vertices[GRID * GRID].color[3], 255);
+    }
+
+    #[test]
+    fn every_index_points_at_a_vertex() {
+        let plain = key(1, None);
+        let (ox, oz) = plain.origin();
+        let cut = Rect {
+            min_x: ox,
+            min_z: oz,
+            max_x: ox + plain.size() / 2,
+            max_z: oz + plain.size() / 2,
+        };
+        let tile = key(1, Some(cut));
+        let mesh = build_tile(&Slope, &tile);
+        let indices = mesh.indices.as_ref().unwrap();
+        assert!(
+            indices
+                .iter()
+                .all(|i| usize::from(*i) < mesh.vertices.len())
+        );
+        assert!(indices.len() < full_layout().indices.len());
+        assert_eq!(indices.len() % 3, 0);
+    }
+
+    #[test]
+    fn cut_cells_are_left_out_and_their_edges_get_skirts() {
+        let tile = key(0, None);
+        let origin = tile.origin();
+        let cut = Rect {
+            min_x: origin.0,
+            min_z: origin.1,
+            max_x: origin.0 + TILE_CELLS / 2,
+            max_z: origin.1 + TILE_CELLS,
+        };
+        let layout = build_layout(|i, j| cell_included(Some(cut), origin, 1, i, j));
+        let side = TILE_CELLS as usize;
+        let cells = side / 2 * side;
+        let boundary = side / 2 * 2 + 2 * side;
+        assert_eq!(layout.indices.len(), (cells + boundary) * 6);
+        assert!(!cell_included(Some(cut), origin, 1, 3, 3));
+        assert!(cell_included(Some(cut), origin, 1, TILE_CELLS / 2, 3));
+        assert!(!cell_included(Some(cut), origin, 1, TILE_CELLS / 2 - 1, 3));
+    }
+
+    #[test]
+    fn coarse_cells_average_their_samples() {
+        struct Spiky;
+        impl SurfaceSource for Spiky {
+            fn sample(&self, x: i32, z: i32) -> SurfaceSample {
+                SurfaceSample {
+                    height: if (x.div_euclid(2) + z.div_euclid(2)).rem_euclid(2) == 0 {
+                        40
+                    } else {
+                        80
+                    },
+                    block: 1,
+                    data: 0,
+                    biome: 1,
+                    water_level: None,
+                }
+            }
+        }
+        let mesh = build_tile(&Spiky, &key(3, None));
+        let v = mesh.vertices[GRID * 5 + 5];
+        let height = unpack_height(v.grid[2], v.grid[3]);
+        assert!((height - 61.0).abs() < 8.0, "{height}");
+    }
+
+    #[test]
+    fn water_is_flat_and_blue_and_darker_when_deep() {
+        let shallow = SurfaceSample {
+            height: 60,
+            block: 12,
+            data: 0,
+            biome: 1,
+            water_level: Some(62),
+        };
+        let deep = SurfaceSample {
+            height: 40,
+            ..shallow
+        };
+        assert_eq!(surface_height(&shallow), surface_height(&deep));
+        let (a, b) = (surface_color(&shallow), surface_color(&deep));
+        assert!(a[2] > a[0] && b[2] > b[0]);
+        assert!(b[2] < a[2]);
+    }
+
+    #[test]
+    fn the_sampler_is_called_at_the_vertex_positions() {
+        let mesh = build_tile(&Slope, &key(0, None));
+        let last = mesh.vertices[GRID * GRID - 1];
+        let (ox, _) = key(0, None).origin();
+        let expected = 60.0 + ((ox + TILE_CELLS) / 8) as f32 + 1.0;
+        assert!((unpack_height(last.grid[2], last.grid[3]) - expected).abs() < 0.1);
+    }
+}
