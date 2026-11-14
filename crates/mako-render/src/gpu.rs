@@ -1214,9 +1214,9 @@ impl Renderer {
             b: f64::from(environment.fog[2]),
             a: 1.0,
         };
-        if lod_draw {
+        {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("far terrain"),
+                label: Some("world"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: world_view,
                     depth_slice: None,
@@ -1229,7 +1229,7 @@ impl Renderer {
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &self.depth_view,
                     depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(0.0),
+                        load: wgpu::LoadOp::Clear(if lod_draw { 0.0 } else { 1.0 }),
                         store: wgpu::StoreOp::Discard,
                     }),
                     stencil_ops: None,
@@ -1237,36 +1237,9 @@ impl Renderer {
                 ..Default::default()
             });
             self.sky.draw(&mut pass);
-            self.lod.draw(&mut pass);
-        }
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("world"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: world_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: if lod_draw {
-                            wgpu::LoadOp::Load
-                        } else {
-                            wgpu::LoadOp::Clear(clear)
-                        },
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Discard,
-                    }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            });
-            if !lod_draw {
-                self.sky.draw(&mut pass);
+            if lod_draw {
+                self.lod.draw(&mut pass);
+                self.entity_renderer.reset_depth(&mut pass);
             }
             self.world.draw_solid(&mut pass);
             self.box_renderer.draw(&mut pass);

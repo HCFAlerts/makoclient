@@ -10,9 +10,10 @@ use crate::lod_mesh::{SurfaceSource, TileMesh, build_tile};
 
 #[derive(Debug)]
 pub struct LodCache<T> {
-    ready: HashMap<TileKey, T>,
+    ready: HashMap<TileKey, Arc<T>>,
     active: Vec<TileKey>,
     target: Vec<TileKey>,
+    drawn: Vec<(TileKey, Arc<T>)>,
     settled: bool,
 }
 
@@ -22,6 +23,7 @@ impl<T> Default for LodCache<T> {
             ready: HashMap::new(),
             active: Vec::new(),
             target: Vec::new(),
+            drawn: Vec::new(),
             settled: false,
         }
     }
@@ -34,6 +36,9 @@ impl<T> LodCache<T> {
 
     pub fn retarget(&mut self, plan: Vec<TileKey>) -> Vec<TileKey> {
         self.target = plan;
+        if !self.settled {
+            self.rebuild_drawn();
+        }
         self.target
             .iter()
             .filter(|key| !self.ready.contains_key(key))
@@ -49,7 +54,12 @@ impl<T> LodCache<T> {
         if !self.wants(&key) {
             return false;
         }
-        self.ready.insert(key, tile);
+        let tile = Arc::new(tile);
+        self.ready.insert(key, tile.clone());
+        if !self.settled && self.target.contains(&key) {
+            self.drawn.retain(|(drawn, _)| *drawn != key);
+            self.drawn.push((key, tile));
+        }
         true
     }
 
@@ -59,13 +69,22 @@ impl<T> LodCache<T> {
         }
         self.active = self.target.clone();
         self.settled = true;
-        self.evict();
+        self.rebuild_drawn();
+        let keep: HashSet<&TileKey> = self.active.iter().chain(self.target.iter()).collect();
+        self.ready.retain(|key, _| keep.contains(key));
         true
     }
 
-    fn evict(&mut self) {
-        let keep: HashSet<&TileKey> = self.active.iter().chain(self.target.iter()).collect();
-        self.ready.retain(|key, _| keep.contains(key));
+    fn rebuild_drawn(&mut self) {
+        let keys = if self.settled {
+            &self.active
+        } else {
+            &self.target
+        };
+        self.drawn = keys
+            .iter()
+            .filter_map(|key| self.ready.get(key).map(|tile| (*key, tile.clone())))
+            .collect();
     }
 
     pub fn is_complete(&self) -> bool {
@@ -76,22 +95,12 @@ impl<T> LodCache<T> {
         self.ready.len()
     }
 
-    pub fn drawn(&self) -> impl Iterator<Item = (&TileKey, &T)> {
-        let keys: &[TileKey] = if self.settled {
-            &self.active
-        } else {
-            &self.target
-        };
-        keys.iter()
-            .filter_map(|key| self.ready.get(key).map(|tile| (key, tile)))
-    }
-
-    pub fn get(&self, key: &TileKey) -> Option<&T> {
-        self.ready.get(key)
+    pub fn drawn(&self) -> &[(TileKey, Arc<T>)] {
+        &self.drawn
     }
 
     pub fn tiles(&self) -> impl Iterator<Item = &T> {
-        self.ready.values()
+        self.ready.values().map(Arc::as_ref)
     }
 }
 
@@ -258,11 +267,11 @@ mod tests {
         let mut cache = LodCache::<u32>::default();
         cache.retarget(vec![key(0), key(1)]);
         cache.insert(key(1), 7);
-        assert_eq!(cache.drawn().count(), 1);
+        assert_eq!(cache.drawn().len(), 1);
         assert!(!cache.commit());
         cache.insert(key(0), 8);
         assert!(cache.commit());
-        assert_eq!(cache.drawn().count(), 2);
+        assert_eq!(cache.drawn().len(), 2);
     }
 
     #[test]
@@ -274,11 +283,11 @@ mod tests {
         assert!(cache.commit());
         cache.retarget(vec![key(1), key(2)]);
         assert!(!cache.commit());
-        let drawn: Vec<_> = cache.drawn().map(|(k, _)| k.x).collect();
+        let drawn: Vec<_> = cache.drawn().iter().map(|(k, _)| k.x).collect();
         assert_eq!(drawn, vec![0, 1]);
         cache.insert(key(2), 3);
         assert!(cache.commit());
-        let drawn: Vec<_> = cache.drawn().map(|(k, _)| k.x).collect();
+        let drawn: Vec<_> = cache.drawn().iter().map(|(k, _)| k.x).collect();
         assert_eq!(drawn, vec![1, 2]);
         assert_eq!(cache.resident(), 2);
     }
@@ -343,7 +352,7 @@ mod tests {
             cache.insert(key, mesh);
         }
         assert!(cache.commit());
-        assert_eq!(cache.drawn().count(), moved.len());
+        assert_eq!(cache.drawn().len(), moved.len());
         assert!(workers.build_time() > Duration::ZERO);
     }
 }

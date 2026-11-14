@@ -8,7 +8,7 @@ use wgpu::util::DeviceExt;
 use crate::daylight::FogUniform;
 use crate::frustum::Frustum;
 use crate::lod_cache::{LodCache, LodWorkers};
-use crate::lod_layout::{LodConfig, TileKey, plan, ring_center_tile};
+use crate::lod_layout::{LodConfig, plan, ring_center_tile};
 use crate::lod_mesh::{LodVertex, SurfaceSource, TileMesh, VERTEX_SIZE, full_layout, skirt_drop};
 use crate::queue_gate::GatedQueue;
 
@@ -51,7 +51,7 @@ pub struct LodStats {
 }
 
 struct Visible {
-    key: TileKey,
+    index: usize,
     distance: f32,
 }
 
@@ -220,8 +220,16 @@ impl LodRenderer {
         if self.config == config {
             return;
         }
+        let same_distance = self
+            .config
+            .zip(config)
+            .is_some_and(|(a, b)| a.chunks == b.chunks);
         self.config = config;
-        self.restart();
+        if same_distance {
+            self.anchor = None;
+        } else {
+            self.restart();
+        }
     }
 
     fn restart(&mut self) {
@@ -287,13 +295,24 @@ impl LodRenderer {
             let missing = self.cache.retarget(plan(&config, cam_x, cam_z));
             workers.replace_queue(missing);
         }
+        let mut changed = false;
         for (key, mesh) in workers.take(UPLOADS_PER_FRAME) {
             if self.cache.wants(&key) {
                 let tile = self.upload(device, mesh);
-                self.cache.insert(key, tile);
+                changed |= self.cache.insert(key, tile);
             }
         }
-        self.cache.commit();
+        changed |= self.cache.commit();
+        if changed {
+            let (mut gpu_bytes, mut vertices) = (0, 0);
+            for tile in self.cache.tiles() {
+                gpu_bytes += tile.bytes;
+                vertices += tile.vertex_count;
+            }
+            self.stats.resident_tiles = self.cache.resident();
+            self.stats.gpu_bytes = gpu_bytes;
+            self.stats.vertices = vertices;
+        }
     }
 
     pub fn settle(&mut self, device: &wgpu::Device, camera: Vec3, timeout: Duration) -> bool {
@@ -321,14 +340,8 @@ impl LodRenderer {
         self.visible.clear();
         self.scratch.clear();
         let frustum = Frustum::from_view_proj(cull);
-        let mut gpu_bytes = 0;
-        let mut vertices = 0;
-        for tile in self.cache.tiles() {
-            gpu_bytes += tile.bytes;
-            vertices += tile.vertex_count;
-        }
         let cam = camera.as_dvec3();
-        for (key, tile) in self.cache.drawn() {
+        for (index, (key, tile)) in self.cache.drawn().iter().enumerate() {
             if self.visible.len() >= MAX_DRAWN_TILES {
                 break;
             }
@@ -341,17 +354,17 @@ impl LodRenderer {
             if !frustum.intersects_aabb(min, max) {
                 continue;
             }
-            let center = (min + max) * 0.5;
             self.visible.push(Visible {
-                key: *key,
-                distance: center.length_squared(),
+                index,
+                distance: ((min + max) * 0.5).length_squared(),
             });
         }
         self.visible
             .sort_unstable_by(|a, b| a.distance.total_cmp(&b.distance));
         let mut triangles = 0u64;
         for visible in &self.visible {
-            let (ox, oz) = visible.key.origin();
+            let (key, tile) = &self.cache.drawn()[visible.index];
+            let (ox, oz) = key.origin();
             self.scratch.push(TileData {
                 origin: [
                     (f64::from(ox) - cam.x) as f32,
@@ -359,18 +372,12 @@ impl LodRenderer {
                     (f64::from(oz) - cam.z) as f32,
                     0.0,
                 ],
-                params: [
-                    visible.key.cell() as f32,
-                    skirt_drop(visible.key.ring),
-                    0.0,
-                    0.0,
-                ],
+                params: [key.cell() as f32, skirt_drop(key.ring), 0.0, 0.0],
             });
-            let index_count = self.cache.get(&visible.key).map_or(0, |tile| {
-                tile.indices
-                    .as_ref()
-                    .map_or(self.shared_count, |(_, count)| *count)
-            });
+            let index_count = tile
+                .indices
+                .as_ref()
+                .map_or(self.shared_count, |(_, count)| *count);
             triangles += u64::from(index_count / 3);
         }
         let uniform = LodUniform {
@@ -386,13 +393,11 @@ impl LodRenderer {
             .as_ref()
             .map_or((0, Duration::ZERO), |w| (w.built(), w.build_time()));
         self.stats = LodStats {
-            resident_tiles: self.cache.resident(),
             drawn_tiles: self.visible.len() as u32,
             drawn_triangles: triangles,
-            gpu_bytes,
-            vertices,
             built_tiles,
             build_time,
+            ..self.stats
         };
     }
 
@@ -407,9 +412,7 @@ impl LodRenderer {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
         for (slot, visible) in self.visible.iter().enumerate() {
-            let Some(tile) = self.cache.get(&visible.key) else {
-                continue;
-            };
+            let (_, tile) = &self.cache.drawn()[visible.index];
             pass.set_vertex_buffer(0, tile.vertices.slice(..));
             let slot = slot as u32;
             match &tile.indices {

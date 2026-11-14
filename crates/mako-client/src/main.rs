@@ -34,6 +34,7 @@ mod lan;
 mod language;
 mod limiter;
 mod links;
+mod lod_source;
 mod menu;
 mod menu_theme;
 mod mobs;

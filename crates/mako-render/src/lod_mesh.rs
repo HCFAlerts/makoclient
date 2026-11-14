@@ -11,6 +11,8 @@ const HEIGHT_SCALE: f32 = 16.0;
 const WATER_TOP: f32 = 0.89;
 const WATER_DEEP: f32 = 12.0;
 const SKIRT_MAX: f32 = 96.0;
+const WATER_SHALLOW: [f32; 3] = [58.0, 104.0, 218.0];
+const WATER_DEEP_COLOR: [f32; 3] = [22.0, 44.0, 120.0];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SurfaceSample {
@@ -169,15 +171,17 @@ pub fn block_color(block: u16, data: u8, biome: u8) -> [u8; 3] {
 }
 
 fn water_color(biome: u8, depth: f32) -> [f32; 3] {
-    let shallow = biome_colors::installed()
-        .map_or([63, 118, 228], |c| c.color(Kind::Water, biome))
-        .map(f32::from);
-    let deep = [24.0, 50.0, 130.0];
+    let tint = biome_colors::installed().map_or([255; 3], |c| c.color(Kind::Water, biome));
+    let shallow = [
+        WATER_SHALLOW[0] * f32::from(tint[0]) / 255.0,
+        WATER_SHALLOW[1] * f32::from(tint[1]) / 255.0,
+        WATER_SHALLOW[2] * f32::from(tint[2]) / 255.0,
+    ];
     let t = (depth / WATER_DEEP).clamp(0.0, 1.0);
     [
-        shallow[0] + (deep[0] - shallow[0]) * t,
-        shallow[1] + (deep[1] - shallow[1]) * t,
-        shallow[2] + (deep[2] - shallow[2]) * t,
+        shallow[0] + (WATER_DEEP_COLOR[0] - shallow[0]) * t,
+        shallow[1] + (WATER_DEEP_COLOR[1] - shallow[1]) * t,
+        shallow[2] + (WATER_DEEP_COLOR[2] - shallow[2]) * t,
     ]
 }
 
@@ -326,7 +330,8 @@ mod tests {
         );
         assert_eq!(layout.skirt_sources.len(), 4 * (GRID - 1));
         assert!(mesh.indices.is_none());
-        assert_eq!(layout.indices.len(), (32 * 32 * 6) + 4 * 32 * 6);
+        let side = TILE_CELLS as usize;
+        assert_eq!(layout.indices.len(), side * side * 6 + 4 * side * 6);
         assert!(mesh.max_y - 71.0 < 1e-3 && mesh.min_y < 71.0 - skirt_drop(0) + 1e-3);
         let top = mesh.vertices[0];
         assert_eq!(top.color[3], 0);
@@ -336,11 +341,13 @@ mod tests {
 
     #[test]
     fn every_index_points_at_a_vertex() {
+        let plain = key(1, None);
+        let (ox, oz) = plain.origin();
         let cut = Rect {
-            min_x: 192,
-            min_z: -128,
-            max_x: 224,
-            max_z: -96,
+            min_x: ox,
+            min_z: oz,
+            max_x: ox + plain.size() / 2,
+            max_z: oz + plain.size() / 2,
         };
         let tile = key(1, Some(cut));
         let mesh = build_tile(&Slope, &tile);
@@ -361,16 +368,17 @@ mod tests {
         let cut = Rect {
             min_x: origin.0,
             min_z: origin.1,
-            max_x: origin.0 + 16,
-            max_z: origin.1 + 32,
+            max_x: origin.0 + TILE_CELLS / 2,
+            max_z: origin.1 + TILE_CELLS,
         };
         let layout = build_layout(|i, j| cell_included(Some(cut), origin, 1, i, j));
-        let cells = 16 * 32;
-        let boundary = 32 + 2 * 16 + 32;
+        let side = TILE_CELLS as usize;
+        let cells = side / 2 * side;
+        let boundary = side / 2 * 2 + 2 * side;
         assert_eq!(layout.indices.len(), (cells + boundary) * 6);
         assert!(!cell_included(Some(cut), origin, 1, 3, 3));
-        assert!(cell_included(Some(cut), origin, 1, 16, 3));
-        assert!(cell_included(Some(cut), origin, 1, 15, 33));
+        assert!(cell_included(Some(cut), origin, 1, TILE_CELLS / 2, 3));
+        assert!(!cell_included(Some(cut), origin, 1, TILE_CELLS / 2 - 1, 3));
     }
 
     #[test]
@@ -421,7 +429,7 @@ mod tests {
         let mesh = build_tile(&Slope, &key(0, None));
         let last = mesh.vertices[GRID * GRID - 1];
         let (ox, _) = key(0, None).origin();
-        let expected = 60.0 + ((ox + 32) / 8) as f32 + 1.0;
+        let expected = 60.0 + ((ox + TILE_CELLS) / 8) as f32 + 1.0;
         assert!((unpack_height(last.grid[2], last.grid[3]) - expected).abs() < 0.1);
     }
 }

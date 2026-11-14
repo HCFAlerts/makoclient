@@ -29,33 +29,6 @@ struct VertexOutput {
     @location(1) rel: vec3<f32>,
 };
 
-@vertex
-fn vs_main(in: VertexInput) -> VertexOutput {
-    let tile = tiles[in.tile];
-    var y = f32(in.grid.z | (in.grid.w << 8u)) * (1.0 / 16.0) - 64.0;
-    if in.color.a > 0.5 {
-        y -= tile.params.y;
-    }
-    let local = vec3<f32>(f32(in.grid.x) * tile.params.x, y, f32(in.grid.y) * tile.params.x);
-    let rel = tile.origin.xyz + local;
-    var out: VertexOutput;
-    out.clip = frame.view_proj * vec4<f32>(rel, 1.0);
-    out.color = in.color.rgb;
-    out.rel = rel;
-    return out;
-}
-
-fn fog_factor(distance: f32) -> f32 {
-    if fog.eye_start.w < 0.0 {
-        return 1.0 - exp(-fog.color_end.w * distance);
-    }
-    return clamp(
-        (distance - fog.eye_start.w) / (fog.color_end.w - fog.eye_start.w),
-        0.0,
-        1.0,
-    );
-}
-
 fn level_brightness(level: f32) -> f32 {
     let b = clamp(level, 0.0, 15.0) / 15.0;
     let ambient = frame.light.z;
@@ -75,6 +48,33 @@ fn sky_lightmap() -> vec3<f32> {
     return clamp(c * 0.96 + 0.03, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+@vertex
+fn vs_main(in: VertexInput) -> VertexOutput {
+    let tile = tiles[in.tile];
+    var y = f32(in.grid.z | (in.grid.w << 8u)) * (1.0 / 16.0) - 64.0;
+    if in.color.a > 0.5 {
+        y -= tile.params.y;
+    }
+    let local = vec3<f32>(f32(in.grid.x) * tile.params.x, y, f32(in.grid.y) * tile.params.x);
+    let rel = tile.origin.xyz + local;
+    var out: VertexOutput;
+    out.clip = frame.view_proj * vec4<f32>(rel, 1.0);
+    out.color = in.color.rgb * sky_lightmap();
+    out.rel = rel;
+    return out;
+}
+
+fn fog_factor(distance: f32) -> f32 {
+    if fog.eye_start.w < 0.0 {
+        return 1.0 - exp(-fog.color_end.w * distance);
+    }
+    return clamp(
+        (distance - fog.eye_start.w) / (fog.color_end.w - fog.eye_start.w),
+        0.0,
+        1.0,
+    );
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var normal = normalize(cross(dpdx(in.rel), dpdy(in.rel)));
@@ -84,7 +84,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let sun_dir = normalize(vec3<f32>(0.35, 0.85, 0.4));
     let slope = clamp(dot(normal, sun_dir) / 0.85, 0.0, 1.0);
     let shade = 0.6 + 0.4 * slope;
-    let rgb = in.color.rgb * shade * sky_lightmap();
+    let rgb = in.color * shade;
     let fogged = mix(rgb, fog.color_end.rgb, fog_factor(length(in.rel)));
     return vec4<f32>(fogged, 1.0);
 }

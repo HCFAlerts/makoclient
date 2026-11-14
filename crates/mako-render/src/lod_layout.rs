@@ -1,7 +1,7 @@
 use glam::Mat4;
 
-pub const TILE_CELLS: i32 = 32;
-pub const RING_HALF_TILES: i32 = 6;
+pub const TILE_CELLS: i32 = 24;
+pub const RING_HALF_TILES: i32 = 3;
 pub const MAX_RING: u8 = 13;
 pub const LOD_NEAR: f32 = 2.0;
 const TRIM_MARGIN: f64 = 1.2;
@@ -210,10 +210,10 @@ mod tests {
 
     #[test]
     fn ring_count_grows_with_the_logarithm_of_the_distance() {
-        assert_eq!(ring_count(16 * 16), 2);
-        assert_eq!(ring_count(512 * 16), 7);
-        assert_eq!(ring_count(2048 * 16), 9);
-        assert_eq!(ring_count(10_000 * 16), 11);
+        assert_eq!(ring_count(16 * 16), 4);
+        assert_eq!(ring_count(512 * 16), 9);
+        assert_eq!(ring_count(2048 * 16), 11);
+        assert_eq!(ring_count(10_000 * 16), 13);
         assert!(ring_count(i32::MAX) <= MAX_RING + 1);
     }
 
@@ -224,7 +224,7 @@ mod tests {
         for key in &keys {
             per_ring[usize::from(key.ring)] += 1;
             assert_eq!(key.cell(), 1 << key.ring);
-            assert_eq!(key.size(), 32 << key.ring);
+            assert_eq!(key.size(), TILE_CELLS << key.ring);
         }
         let rings = usize::from(ring_count(160_000));
         for count in &per_ring[..rings] {
@@ -234,7 +234,7 @@ mod tests {
             );
         }
         assert!(per_ring[rings..].iter().all(|count| *count == 0));
-        assert!(keys.len() < 1500, "{}", keys.len());
+        assert!(keys.len() < 600, "{}", keys.len());
     }
 
     #[test]
@@ -274,7 +274,7 @@ mod tests {
     #[test]
     fn the_hole_stays_inside_the_loaded_chunks_for_any_camera_in_the_tile() {
         let near = 3;
-        for cam in [0, 1, 15, 16, 31, 32, -1, -16, -33, 4097] {
+        for cam in [0, 1, 11, 12, 23, 24, -1, -12, -25, 4097] {
             let hole = near_hole(near, cam, cam).unwrap();
             let loaded_min = (cam.div_euclid(16) - near as i32) * 16;
             let loaded_max = (cam.div_euclid(16) + near as i32 + 1) * 16;
@@ -296,8 +296,8 @@ mod tests {
     fn the_plan_only_changes_when_the_camera_crosses_a_ring_zero_tile() {
         let cfg = config(2048);
         let base = plan(&cfg, 100, 100);
-        assert_eq!(base, plan(&cfg, 127, 96));
-        assert_ne!(base, plan(&cfg, 128, 100));
+        assert_eq!(base, plan(&cfg, 119, 96));
+        assert_ne!(base, plan(&cfg, 120, 100));
         assert_ne!(base, plan(&cfg, 100, 95));
     }
 
@@ -305,7 +305,7 @@ mod tests {
     fn crossing_a_coarse_tile_boundary_leaves_far_rings_alone() {
         let cfg = config(2048);
         let before = plan(&cfg, 100, 100);
-        let after = plan(&cfg, 130, 100);
+        let after = plan(&cfg, 125, 100);
         let far = |keys: &[TileKey]| {
             keys.iter()
                 .filter(|key| key.ring >= 3)
