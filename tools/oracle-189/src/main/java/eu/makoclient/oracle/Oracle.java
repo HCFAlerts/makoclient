@@ -155,6 +155,9 @@ public final class Oracle {
 				break;
 			case WAIT_WORLD:
 				if (mc.player != null && mc.world != null && serverPlayer(mc) != null) {
+					if (Dump.target() != null) {
+						Dump.run(mc);
+					}
 					next(mc);
 				}
 				break;
@@ -402,6 +405,10 @@ public final class Oracle {
 		}
 		lastScreen = screen;
 		return ui;
+	}
+
+	static String wire(ItemStack stack) {
+		return stackWire(stack);
 	}
 
 	private static String stackWire(ItemStack stack) {
