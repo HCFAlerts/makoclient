@@ -1099,13 +1099,7 @@ impl App {
     fn update_audio(&mut self) {
         let yaw = (std::f32::consts::PI - self.camera.yaw).to_degrees();
         self.sounds.set_listener(self.camera.position, yaw);
-        let context = if !self.in_game {
-            Some(MusicContext::Menu)
-        } else if self.gamemode == 1 {
-            Some(MusicContext::Creative)
-        } else {
-            Some(MusicContext::Game)
-        };
+        let context = Some(music_context(self.in_game, self.gamemode, self.dimension));
         if context != self.music_context {
             self.music_context = context;
             self.sounds.set_music(context);
@@ -2375,6 +2369,18 @@ impl ApplicationHandler for App {
     }
 }
 
+fn music_context(in_game: bool, gamemode: u8, dimension: Dimension) -> MusicContext {
+    if !in_game {
+        return MusicContext::Menu;
+    }
+    match dimension {
+        Dimension::Nether => MusicContext::Nether,
+        Dimension::End => MusicContext::End,
+        Dimension::Overworld if gamemode == 1 => MusicContext::Creative,
+        Dimension::Overworld => MusicContext::Game,
+    }
+}
+
 fn refresh_millihertz(window: &Window) -> Option<u32> {
     window
         .current_monitor()
@@ -2448,4 +2454,30 @@ fn attack_targets(entities: &Entities) -> impl Iterator<Item = AttackTarget> + '
             player,
         })
     })
+}
+
+#[cfg(test)]
+mod music_tests {
+    use super::*;
+
+    #[test]
+    fn music_follows_the_dimension_before_the_game_mode() {
+        assert_eq!(
+            music_context(false, 0, Dimension::Nether),
+            MusicContext::Menu
+        );
+        assert_eq!(
+            music_context(true, 0, Dimension::Overworld),
+            MusicContext::Game
+        );
+        assert_eq!(
+            music_context(true, 1, Dimension::Overworld),
+            MusicContext::Creative
+        );
+        assert_eq!(
+            music_context(true, 1, Dimension::Nether),
+            MusicContext::Nether
+        );
+        assert_eq!(music_context(true, 0, Dimension::End), MusicContext::End);
+    }
 }

@@ -9,6 +9,7 @@ use mako_physics::{
 use mako_world::World;
 
 use crate::net::NetSound;
+use crate::world_sounds;
 
 const ASSET_INDEX: &str = "1.8";
 const UI_CLICK_VOLUME: f32 = 0.25;
@@ -32,6 +33,10 @@ impl Rng {
     pub fn spread(&mut self, width: f32) -> f32 {
         (self.next_f32() - self.next_f32()) * width
     }
+}
+
+fn centre(at: [i32; 3]) -> [f64; 3] {
+    at.map(|v| f64::from(v) + 0.5)
 }
 
 pub struct Sounds {
@@ -123,7 +128,50 @@ impl Sounds {
                 let pitch = 1.0 + self.rng.spread(0.2);
                 self.named(event, at.unwrap_or(own), 1.0, pitch);
             }
+            NetSound::Effect { id, at, data } => self.effect(*id, *at, *data),
+            NetSound::Note {
+                at,
+                instrument,
+                pitch,
+            } => self.named(
+                world_sounds::note_event(*instrument),
+                centre(*at),
+                world_sounds::NOTE_VOLUME,
+                world_sounds::note_pitch(*pitch),
+            ),
+            NetSound::Piston { at, block, action } => {
+                if let Some(event) = world_sounds::piston_event(*block, *action) {
+                    let pitch = world_sounds::piston_pitch(self.rng.next_f32());
+                    self.named(event, centre(*at), world_sounds::PISTON_VOLUME, pitch);
+                }
+            }
+            NetSound::Chest { at, opened } => {
+                let pitch = world_sounds::chest_pitch(self.rng.next_f32());
+                self.named(
+                    world_sounds::chest_event(*opened),
+                    centre(*at),
+                    world_sounds::CHEST_VOLUME,
+                    pitch,
+                );
+            }
         }
+    }
+
+    fn effect(&mut self, id: i32, at: [i32; 3], data: i32) {
+        if id == world_sounds::EFFECT_RECORD {
+            match world_sounds::record_event(data) {
+                Some(event) => self.audio.play_record(event, at),
+                None => self.audio.stop_record(at),
+            }
+            return;
+        }
+        let coin = self.rng.next_f32();
+        let Some(effect) = world_sounds::world_effect(id, coin) else {
+            return;
+        };
+        let rng = &mut self.rng;
+        let pitch = effect.pitch.roll(&mut || rng.next_f32());
+        self.named(effect.event, centre(at), effect.volume, pitch);
     }
 
     pub fn clicker(&mut self, sound: ClickSound, own: [f64; 3], online: bool) {

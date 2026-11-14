@@ -42,6 +42,7 @@ mod tooltip;
 mod view;
 mod vitals;
 mod widgets;
+mod world_sounds;
 
 use anyhow::{Context, Result, bail};
 use app::{App, Capture, Options};
