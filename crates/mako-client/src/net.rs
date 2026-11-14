@@ -351,7 +351,7 @@ impl NetSession {
                 self.stats.chunks_loaded += 1;
             }
             ServerEvent::ChunkUpdated(pos, update) => {
-                let column = merge(world.remove_column(pos), update);
+                let column = merge(world.take_column(pos), update);
                 world.insert_column(pos, column);
                 mark_column(pos, &mut changes.dirty);
             }
