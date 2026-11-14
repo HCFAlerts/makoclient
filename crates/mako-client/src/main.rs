@@ -3,6 +3,7 @@ mod ambient;
 mod animation;
 mod app;
 mod block_ticks;
+mod book;
 mod border_view;
 mod boss;
 mod bot;

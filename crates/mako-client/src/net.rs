@@ -240,6 +240,7 @@ pub struct Changes {
     pub lightning: Vec<[f32; 3]>,
     pub particles: Vec<ParticleEvent>,
     pub sign_editor: Option<[i32; 3]>,
+    pub book_open: bool,
     pub camera: Option<i32>,
     pub bed: Option<Option<[i32; 3]>>,
 }
@@ -594,6 +595,8 @@ impl NetSession {
                 if channel == mako_mods::control::REGISTER || channel == mako_mods::control::CHANNEL
                 {
                     changes.plugin.push((channel, data));
+                } else if channel == "MC|BOpen" {
+                    changes.book_open = true;
                 } else if channel != crate::plugin_channels::UNREGISTER
                     && !self.channels.contains(&channel)
                 {

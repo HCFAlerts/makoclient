@@ -7,6 +7,7 @@ use mako_world::Inventory;
 use mako_world::inventory::{HOTBAR_START, POP_TICKS};
 
 use crate::achievements::Map;
+use crate::book::{Book, BookAction};
 use crate::border_view;
 use crate::chat::{Click, Span, Styled, Translations};
 use crate::chat_view::{ChatSettings, ChatView};
@@ -19,6 +20,7 @@ use crate::sign_editor::SignEdit;
 use crate::statistics::{self, Stats};
 use crate::vitals::{Tick as VitalsTick, Vitals};
 use crate::widgets::{self, BUTTON_H, Rect};
+use mako_protocol::play::ClientPacket;
 
 const WHITE: u32 = 0xffffff;
 const XP_GREEN: u32 = 0x80ff20;
@@ -39,6 +41,7 @@ pub enum Screen {
     Dead { buttons_at: Instant },
     ConfirmDeathQuit,
     Sign(SignEdit),
+    Book(Book),
 }
 
 impl Screen {
@@ -65,6 +68,7 @@ pub enum MenuAction {
     ConfirmDeathQuit,
     QuitToTitle,
     SignDone,
+    Book(BookAction),
 }
 
 const DEATH_BUTTON_DELAY: Duration = Duration::from_secs(1);
@@ -376,6 +380,7 @@ impl Hud {
                 }
             }
             Screen::Sign(edit) => edit.type_text(&self.font, text),
+            Screen::Book(book) => book.type_text(&self.font, text),
             _ => {}
         }
     }
@@ -386,7 +391,22 @@ impl Hud {
                 line.pop();
             }
             Screen::Sign(edit) => edit.backspace(),
+            Screen::Book(book) => book.backspace(),
             _ => {}
+        }
+    }
+
+    pub fn book_act(&mut self, action: BookAction) -> Option<Option<ClientPacket>> {
+        match &mut self.screen {
+            Screen::Book(book) => book.act(action),
+            _ => None,
+        }
+    }
+
+    pub fn book_enter(&mut self) -> Option<Option<ClientPacket>> {
+        match &mut self.screen {
+            Screen::Book(book) => book.enter(&self.font),
+            _ => None,
         }
     }
 
@@ -470,6 +490,7 @@ impl Hud {
                 .into_iter()
                 .find(|(rect, _)| rect.contains(self.cursor))
                 .map(|(_, button)| button.action),
+            Screen::Book(book) => book.click(size, self.cursor).map(MenuAction::Book),
             Screen::Sign(_) => SignEdit::done_button(size)
                 .contains(self.cursor)
                 .then_some(MenuAction::SignDone),
@@ -631,6 +652,7 @@ impl Hud {
             }
             Screen::ConfirmDeathQuit => self.death_quit(ui, size),
             Screen::Sign(edit) => self.sign_screen(ui, size, edit, now),
+            Screen::Book(book) => book.draw(ui, &self.font, &self.lang, size, self.cursor, now),
             _ => {}
         }
         self.stats
