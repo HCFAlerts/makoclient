@@ -36,6 +36,13 @@ import net.minecraft.client.option.GameOptions;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.particle.Particle;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.FallingBlockEntity;
+import net.minecraft.entity.boss.dragon.EnderDragonEntity;
+import net.minecraft.entity.decoration.ItemFrameEntity;
+import net.minecraft.entity.decoration.LeashKnotEntity;
+import net.minecraft.entity.decoration.painting.PaintingEntity;
+import net.minecraft.entity.mob.GuardianEntity;
+import net.minecraft.util.math.Direction;
 import net.minecraft.entity.EntityType;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.attribute.AttributeModifier;
@@ -1060,22 +1067,57 @@ public final class Oracle {
 		for (int i = 0; i < scenario.entities.size(); i++) {
 			Scenario.Target t = scenario.entities.get(i);
 			Entity entity;
+			boolean hanging = false;
 			if ("pig".equals(t.type)) {
 				entity = new PigEntity(mc.world);
 			} else if ("mob".equals(t.type)) {
 				entity = EntityType.createInstanceFromRawId(t.id, mc.world);
+				if (t.elder && entity instanceof GuardianEntity) {
+					((GuardianEntity) entity).setElder(true);
+				}
+				if (t.saddled && entity instanceof HorseBaseEntity) {
+					((HorseBaseEntity) entity).setSaddled(true);
+				}
 			} else if ("object".equals(t.type)) {
-				entity = EntityType.createInstanceFromName(t.name, mc.world);
+				BlockPos cell = new BlockPos((int) Math.floor(t.x), (int) Math.floor(t.y), (int) Math.floor(t.z));
+				if ("Painting".equals(t.name)) {
+					entity = new PaintingEntity(mc.world, cell, Direction.getById(t.facing), t.motive);
+					hanging = true;
+				} else if ("ItemFrame".equals(t.name)) {
+					entity = new ItemFrameEntity(mc.world, cell, Direction.getById(t.facing));
+					hanging = true;
+				} else if ("LeashKnot".equals(t.name)) {
+					entity = new LeashKnotEntity(mc.world, cell);
+					hanging = true;
+				} else if ("FallingSand".equals(t.name)) {
+					int[] block = t.block == null ? new int[] {12, 0} : t.block;
+					entity = new FallingBlockEntity(mc.world, t.x, t.y, t.z, Block.getById(block[0]).stateFromData(block[1]));
+				} else {
+					entity = EntityType.createInstanceFromName(t.name, mc.world);
+				}
 			} else {
 				entity = new OtherClientPlayerEntity(mc.world, new GameProfile(new UUID(0L, i + 1L), "target" + i));
 			}
 			if (entity == null) {
 				throw new IllegalStateException("cannot create entity " + t.type + " " + t.id + " " + t.name);
 			}
-			entity.refreshPositionAndAngles(t.x, t.y, t.z, 0.0F, 0.0F);
+			if (!hanging) {
+				entity.refreshPositionAndAngles(t.x, t.y, t.z, 0.0F, 0.0F);
+			}
 			mc.world.addEntity(FIRST_ENTITY_ID + i, entity);
 			targets.add(entity);
 		}
+	}
+
+	private List<Entity> flat() {
+		List<Entity> list = new ArrayList<>();
+		for (Entity entity : targets) {
+			list.add(entity);
+			if (entity instanceof EnderDragonEntity) {
+				list.addAll(Arrays.asList(((EnderDragonEntity) entity).getParts()));
+			}
+		}
+		return list;
 	}
 
 	private void spawnMount(MinecraftClient mc) {
@@ -1142,7 +1184,7 @@ public final class Oracle {
 
 	private List<Map<String, Object>> targetBoxes() {
 		List<Map<String, Object>> list = new ArrayList<>();
-		for (Entity entity : targets) {
+		for (Entity entity : flat()) {
 			Box box = entity.getBoundingBox();
 			Map<String, Object> e = new LinkedHashMap<>();
 			e.put("box", Arrays.asList(bits(box.minX), bits(box.minY), bits(box.minZ),
@@ -1164,7 +1206,7 @@ public final class Oracle {
 		}
 		t.put("type", result.type.name());
 		if (result.entity != null) {
-			t.put("entity", targets.indexOf(result.entity));
+			t.put("entity", flat().indexOf(result.entity));
 		}
 		if (result.type == BlockHitResult.Type.BLOCK && result.getBlockPos() != null) {
 			BlockPos block = result.getBlockPos();
@@ -1497,7 +1539,7 @@ public final class Oracle {
 			PlayerInteractEntityC2SPacket use = (PlayerInteractEntityC2SPacket) packet;
 			p.put("type", "use_entity");
 			p.put("action", use.getType().name());
-			p.put("entity", targets.indexOf(use.getEntity(MinecraftClient.getInstance().world)));
+			p.put("entity", flat().indexOf(use.getEntity(MinecraftClient.getInstance().world)));
 			if (use.getType() == PlayerInteractEntityC2SPacket.Type.INTERACT_AT) {
 				p.put("hit", Arrays.asList(
 						Integer.toHexString(Float.floatToRawIntBits((float) use.getHitPosition().x)),
