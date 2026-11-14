@@ -88,6 +88,10 @@ Built: the Right Shift mod menu, built-in mods, the HUD editor and the server co
 - **Clock.** Shows the local time in 24-hour or 12-hour format, with optional seconds.
 - **Server address.** Shows the address you joined. It stays hidden in singleplayer unless "Show Singleplayer" is on, which shows the word "Singleplayer" instead.
 - **Memory.** Shows the game process's resident memory in MB, refreshed once per second. Only Linux reads it; elsewhere it shows `--`.
+- **Hurt cam.** Scales the camera roll shown when you take damage. 100% (the default) is the vanilla tilt, 0% turns it off. Off or server-locked keeps the vanilla tilt.
+- **Block outline.** Sets the colour (with alpha) and line thickness of the block selection outline. Off or server-locked keeps the vanilla dark translucent outline.
+- **FOV changer.** Two toggles, both on by default: hide the field of view change from sprinting, and hide the change from speed and slowness effects. Only the camera changes; movement and packets are untouched. Off or server-locked keeps the vanilla field of view.
+- **Hit colour.** Sets the colour and strength of the red flash on hurt entities. The default red at 30% is the vanilla flash. Off or server-locked keeps the vanilla flash.
 
 The built-in catalog, per-player settings, HUD drawing and server controls cover these native Rust mods. Third-party mods require a separate sandbox and API.
 

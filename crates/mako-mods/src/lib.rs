@@ -48,3 +48,7 @@ pub const COMBO: &str = "combo_counter";
 pub const CLOCK: &str = "clock";
 pub const SERVER_ADDRESS: &str = "server_address";
 pub const MEMORY: &str = "memory";
+pub const HURT_CAM: &str = "hurt_cam";
+pub const BLOCK_OUTLINE: &str = "block_outline";
+pub const FOV_CHANGER: &str = "fov_changer";
+pub const HIT_COLOUR: &str = "hit_colour";

@@ -5,6 +5,7 @@ struct Frame {
 struct Fog {
     color_end: vec4<f32>,
     eye_start: vec4<f32>,
+    hit: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -56,8 +57,10 @@ fn fs_main(v: VertexOut) -> @location(0) vec4<f32> {
     if (base.a * v.color.a < 0.1) {
         discard;
     }
-    let flash_color = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0), v.extra.y < 0.0);
-    let tinted = mix(base.rgb, flash_color, abs(v.extra.y));
+    let hurt = v.extra.y > 0.0;
+    let flash_color = select(fog.hit.rgb, vec3<f32>(1.0, 1.0, 1.0), !hurt);
+    let flash = clamp(abs(v.extra.y) * select(1.0, fog.hit.w, hurt), 0.0, 1.0);
+    let tinted = mix(base.rgb, flash_color, flash);
     let f = fog_factor(length(v.rel));
     return vec4<f32>(mix(tinted * v.color.rgb, fog.color_end.rgb, f), base.a * v.color.a);
 }

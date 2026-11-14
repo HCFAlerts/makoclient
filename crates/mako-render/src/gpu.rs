@@ -12,14 +12,14 @@ use crate::camera::Camera;
 use crate::clouds::{CloudRenderer, CloudSettings, Weather};
 use crate::crack::{Crack, CrackRenderer};
 use crate::daylight::{
-    Dimension, Environment, FogUniform, SkyState, WeatherView, celestial_angle,
+    Dimension, Environment, FogUniform, SkyState, VANILLA_HURT_FLASH, WeatherView, celestial_angle,
     weathered_sun_brightness,
 };
 use crate::entities::{EntityMesh, EntityRenderer};
 use crate::first_person::{camera_bob, hand_bob_correction, hand_projection, view_roll};
 use crate::frame_arena::FrameArena;
 use crate::frame_uniforms::FrameUniforms;
-use crate::outline::OutlineRenderer;
+use crate::outline::{OutlineRenderer, OutlineStyle};
 use crate::pacing::{InFlight, MAX_FRAMES_IN_FLIGHT, PresentPacer};
 use crate::panorama::{self, PanoramaRenderer};
 use crate::particles::{ParticleBatch, ParticleRenderer};
@@ -119,6 +119,7 @@ pub struct Renderer {
     vsync: bool,
     fullscreen: bool,
     last_fog: Option<FogUniform>,
+    hit_colour: ([f32; 3], f32),
     frame_uniforms: FrameUniforms,
     frame_arena: FrameArena,
     gate: Arc<Gate>,
@@ -575,6 +576,7 @@ impl Renderer {
             present_modes: Vec::new(),
             last_timings: RenderTimings::default(),
             last_fog: None,
+            hit_colour: ([1.0, 0.0, 0.0], VANILLA_HURT_FLASH),
             frame_uniforms,
             frame_arena,
             gate,
@@ -875,6 +877,14 @@ impl Renderer {
         self.outline_target = target;
     }
 
+    pub fn set_outline_style(&mut self, style: OutlineStyle) {
+        self.outline.set_style(style);
+    }
+
+    pub fn set_hit_colour(&mut self, rgb: [f32; 3], strength: f32) {
+        self.hit_colour = (rgb, strength);
+    }
+
     pub fn set_cracks(&mut self, cracks: &[Crack]) {
         self.crack_list.clear();
         self.crack_list.extend_from_slice(cracks);
@@ -1031,7 +1041,9 @@ impl Renderer {
             Environment::with_weather(self.sky_state, self.world.render_distance(), self.weather);
         let sun = weathered_sun_brightness(environment.angle, environment.weather);
         self.world.set_sun_brightness(sun);
-        let fog = environment.fog_uniform(camera.position);
+        let fog = environment
+            .fog_uniform(camera.position)
+            .with_hit(self.hit_colour.0, self.hit_colour.1);
         if self
             .last_fog
             .is_none_or(|last| bytemuck::bytes_of(&last) != bytemuck::bytes_of(&fog))

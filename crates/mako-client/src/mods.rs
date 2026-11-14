@@ -13,6 +13,7 @@ use crate::crosshair::Crosshair;
 use crate::debug_screen;
 use crate::hud_mods::{POTION_IDS, PotionLine};
 use crate::menu::config_dir;
+use crate::visual::Visual;
 
 const MAX_NAME_CHARS: usize = 16;
 const MEMORY_INTERVAL: Duration = Duration::from_secs(1);
@@ -35,6 +36,7 @@ pub struct Mods {
     pub combo: Combo,
     pub memory: ProcessMemory,
     pub crosshair: Option<Crosshair>,
+    pub visual: Visual,
     path: Option<PathBuf>,
 }
 
@@ -103,6 +105,7 @@ impl Mods {
             combo: Combo::default(),
             memory: ProcessMemory::default(),
             crosshair: None,
+            visual: Visual::default(),
             path,
         };
         mods.sync();
@@ -167,6 +170,8 @@ impl Mods {
         if !self.active(mako_mods::ZOOM) {
             self.zoom.reset();
         }
+        let visual = Visual::from_config(&self.config, |id| self.active(id));
+        self.visual = visual;
     }
 
     pub fn leave_server(&mut self) {
@@ -423,6 +428,42 @@ mod tests {
         assert!(!mods.toggle(mako_mods::CUSTOM_CROSSHAIR));
         mods.leave_server();
         assert_eq!(mods.crosshair, chosen);
+    }
+
+    #[test]
+    fn visual_mods_fall_back_to_vanilla_when_the_server_locks_them() {
+        let mut mods = Mods::new(ModConfig::default(), None);
+        assert_eq!(mods.visual, Visual::default());
+        for id in [
+            mako_mods::HURT_CAM,
+            mako_mods::BLOCK_OUTLINE,
+            mako_mods::FOV_CHANGER,
+            mako_mods::HIT_COLOUR,
+        ] {
+            assert!(mods.toggle(id));
+        }
+        assert!(mods.config.set_value(
+            mako_mods::HURT_CAM,
+            "strength",
+            mako_mods::SettingValue::Number(0.0),
+        ));
+        mods.sync();
+        assert_eq!(mods.visual.hurt_scale, 0.0);
+        assert!(mods.visual.no_sprint_fov && mods.visual.no_effects_fov);
+        assert_ne!(mods.visual, Visual::default());
+
+        mods.receive(
+            control::CHANNEL,
+            br#"{"v":1,"type":"disable","mods":["hurt_cam","block_outline","fov_changer","hit_colour"]}"#,
+        );
+        assert_eq!(mods.visual, Visual::default());
+        mods.leave_server();
+        assert_ne!(mods.visual, Visual::default());
+        mods.receive(
+            control::CHANNEL,
+            br#"{"v":1,"type":"disable","mods":[{"id":"*","reason":"Locked."}]}"#,
+        );
+        assert_eq!(mods.visual, Visual::default());
     }
 
     #[test]
