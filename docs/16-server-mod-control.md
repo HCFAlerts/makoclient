@@ -87,6 +87,7 @@ Sent once, right after the client's `REGISTER`:
 | `nick_hider` | Nick hider | No. It changes only the name and skin the client draws for the player. |
 | `glint_color` | Glint color | No. It only changes the color of the drawn enchantment glint and, with "Shiny potions", draws it on potions. |
 | `motion_blur` | Motion blur | No. It blends the drawn frames. Off by default. |
+| `old_animations` | 1.7 animations | No. It changes how the hand, held items, eating and armor tint are drawn. The "swing while blocking" toggle starts only the local swing animation: it sends no swing or attack packet that vanilla would not send. |
 
 `reconnect` is not a mod menu entry. It switches the Reconnect button on the disconnect screens (Connection Lost and Failed to connect) off for the player. The client lists it in `hello` like the ids above. Only the server turns it off or on; the player has no setting for it.
 

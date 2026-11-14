@@ -25,8 +25,18 @@ pub enum HandUse {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HandStyle {
+    pub block_swing: bool,
+    pub old_block: bool,
+    pub old_bow: bool,
+    pub old_rod: bool,
+    pub old_eat: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct HandPose {
+    pub style: HandStyle,
     pub lowered: f32,
     pub swing: f32,
     pub walked: f32,
@@ -114,13 +124,20 @@ fn item_base(lowered: f32, swing: f32) -> Mat4 {
         * Mat4::from_scale(Vec3::splat(0.4))
 }
 
-fn eat_shake(remaining: f32, total: f32) -> Mat4 {
+fn eat_shake(remaining: f32, total: f32, old: bool) -> Mat4 {
     let fraction = remaining / total.max(1.0);
     let mut bounce = ((remaining / 4.0) * PI).cos().abs() * 0.1;
     if fraction >= EAT_FADE_START {
         bounce = 0.0;
     }
     let tuck = 1.0 - fraction.powi(EAT_EXPONENT);
+    if old {
+        return shift(0.0, bounce, 0.0)
+            * shift(tuck * OLD_EAT_PULL.0, tuck * OLD_EAT_PULL.1, 0.0)
+            * rot_y(tuck * 60.0)
+            * rot_x(tuck * 20.0)
+            * rot_z(tuck * 20.0);
+    }
     shift(0.0, bounce, 0.0)
         * shift(tuck * 0.6, tuck * -0.5, 0.0)
         * rot_y(tuck * 90.0)
@@ -128,8 +145,18 @@ fn eat_shake(remaining: f32, total: f32) -> Mat4 {
         * rot_z(tuck * 30.0)
 }
 
-fn block_pose() -> Mat4 {
-    shift(-0.5, 0.2, 0.0) * rot_y(30.0) * rot_x(-80.0) * rot_y(60.0)
+const OLD_EAT_PULL: (f32, f32) = (0.4, -0.3);
+
+fn block_pose(old: bool) -> Mat4 {
+    if old {
+        shift(-0.2, -0.05, 0.0) * rot_y(20.0) * rot_x(-70.0) * rot_y(50.0)
+    } else {
+        shift(-0.5, 0.2, 0.0) * rot_y(30.0) * rot_x(-80.0) * rot_y(60.0)
+    }
+}
+
+fn rod_pose() -> Mat4 {
+    shift(0.12, 0.04, 0.0) * rot_y(10.0) * rot_z(-8.0)
 }
 
 pub fn bow_pull(drawn: f32) -> f32 {
@@ -137,9 +164,13 @@ pub fn bow_pull(drawn: f32) -> f32 {
     ((f * f + f * 2.0) / 3.0).min(1.0)
 }
 
-fn bow_pose(drawn: f32) -> Mat4 {
+fn bow_pose(drawn: f32, old: bool) -> Mat4 {
     let pull = bow_pull(drawn);
-    let mut m = rot_z(-18.0) * rot_y(-12.0) * rot_x(-8.0) * shift(-0.9, 0.2, 0.0);
+    let mut m = if old {
+        rot_z(-10.0) * rot_y(-8.0) * shift(-0.55, 0.0, 0.0)
+    } else {
+        rot_z(-18.0) * rot_y(-12.0) * rot_x(-8.0) * shift(-0.9, 0.2, 0.0)
+    };
     if pull > 0.1 {
         m *= shift(0.0, ((drawn - 0.1) * 1.3).sin() * 0.01 * (pull - 0.1), 0.0);
     }
@@ -189,13 +220,18 @@ impl HandPose {
     pub fn item(&self) -> Mat4 {
         let (_, arc, wave) = swing_terms(self.swing);
         let carried = shift(-arc * 0.4, wave * 0.2, -(self.swing * PI).sin() * 0.2);
+        let style = self.style;
         let held = match self.using {
+            HandUse::None if style.old_rod => item_base(self.lowered, self.swing) * rod_pose(),
             HandUse::None => item_base(self.lowered, self.swing),
-            HandUse::Block => item_base(self.lowered, 0.0) * block_pose(),
-            HandUse::Eat { remaining, total } => {
-                item_base(self.lowered, 0.0) * eat_shake(remaining, total)
+            HandUse::Block => {
+                let swing = if style.block_swing { self.swing } else { 0.0 };
+                item_base(self.lowered, swing) * block_pose(style.old_block)
             }
-            HandUse::Bow { drawn } => item_base(self.lowered, 0.0) * bow_pose(drawn),
+            HandUse::Eat { remaining, total } => {
+                item_base(self.lowered, 0.0) * eat_shake(remaining, total, style.old_eat)
+            }
+            HandUse::Bow { drawn } => item_base(self.lowered, 0.0) * bow_pose(drawn, style.old_bow),
         };
         self.bob() * carried * held
     }
@@ -278,6 +314,109 @@ mod tests {
         );
         assert!((mid - rest).length() > 0.2, "{mid} {rest}");
         assert!((end - rest).length() < 1e-3, "{end} {rest}");
+    }
+
+    fn blocking(style: HandStyle, swing: f32) -> HandPose {
+        HandPose {
+            style,
+            swing,
+            using: HandUse::Block,
+            ..HandPose::default()
+        }
+    }
+
+    #[test]
+    fn the_default_style_keeps_the_vanilla_poses() {
+        let plain = HandStyle::default();
+        let tip = Vec3::new(0.0, 1.0, 0.0);
+        let held = |using| HandPose {
+            using,
+            swing: 0.5,
+            ..HandPose::default()
+        };
+        let styled = |using| HandPose {
+            style: plain,
+            ..held(using)
+        };
+        for using in [
+            HandUse::None,
+            HandUse::Block,
+            HandUse::Bow { drawn: 10.0 },
+            HandUse::Eat {
+                remaining: 10.0,
+                total: 32.0,
+            },
+        ] {
+            assert_eq!(at(held(using).item(), tip), at(styled(using).item(), tip));
+        }
+    }
+
+    #[test]
+    fn blocking_ignores_the_swing_unless_block_hit_is_on() {
+        let tip = Vec3::new(0.0, 1.0, 0.0);
+        let off = HandStyle::default();
+        let on = HandStyle {
+            block_swing: true,
+            ..off
+        };
+        let rest = at(blocking(on, 0.0).item(), tip);
+        assert_eq!(at(blocking(off, 0.0).item(), tip), rest);
+        let carried_only = at(blocking(off, 0.5).item(), tip);
+        assert!((at(blocking(on, 0.5).item(), tip) - carried_only).length() > 0.1);
+        assert!((at(blocking(on, 0.5).item(), tip) - rest).length() > 0.1);
+        assert!((at(blocking(on, 1.0).item(), tip) - rest).length() < 1e-3);
+    }
+
+    #[test]
+    fn the_old_block_pose_sits_lower_and_further_right() {
+        let new = at(blocking(HandStyle::default(), 0.0).item(), Vec3::ZERO);
+        let old = at(
+            blocking(
+                HandStyle {
+                    old_block: true,
+                    ..HandStyle::default()
+                },
+                0.0,
+            )
+            .item(),
+            Vec3::ZERO,
+        );
+        assert!(old.y < new.y && old.x > new.x, "{old} {new}");
+    }
+
+    #[test]
+    fn old_bow_eating_and_rod_poses_differ_only_with_their_own_flag() {
+        let tip = Vec3::new(0.0, 1.0, 0.0);
+        let pose = |style, using| HandPose {
+            style,
+            using,
+            ..HandPose::default()
+        };
+        let bow = HandUse::Bow { drawn: 12.0 };
+        let eat = HandUse::Eat {
+            remaining: 8.0,
+            total: 32.0,
+        };
+        let vanilla = HandStyle::default();
+        let old_bow = HandStyle {
+            old_bow: true,
+            ..vanilla
+        };
+        let old_eat = HandStyle {
+            old_eat: true,
+            ..vanilla
+        };
+        let old_rod = HandStyle {
+            old_rod: true,
+            ..vanilla
+        };
+        let moved = |a: HandPose, b: HandPose| (at(a.item(), tip) - at(b.item(), tip)).length();
+        assert!(moved(pose(old_bow, bow), pose(vanilla, bow)) > 0.05);
+        assert_eq!(moved(pose(old_bow, eat), pose(vanilla, eat)), 0.0);
+        assert!(moved(pose(old_eat, eat), pose(vanilla, eat)) > 0.05);
+        assert_eq!(moved(pose(old_eat, bow), pose(vanilla, bow)), 0.0);
+        assert!(moved(pose(old_rod, HandUse::None), pose(vanilla, HandUse::None)) > 0.02);
+        assert_eq!(moved(pose(old_rod, bow), pose(vanilla, bow)), 0.0);
     }
 
     #[test]

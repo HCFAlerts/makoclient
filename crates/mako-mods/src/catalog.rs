@@ -711,6 +711,25 @@ pub const BUILTIN: &[ModInfo] = &[
             },
         }],
     },
+    ModInfo {
+        id: crate::OLD_ANIMATIONS,
+        name: "1.7 animations",
+        description: "Brings back the 1.7 look of blocking, held items and eating. Drawing only.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[
+            toggle("block_hit", "Swing while blocking", true),
+            toggle(
+                "first_person_items",
+                "1.7 item positions (first person)",
+                true,
+            ),
+            toggle("third_person_item", "1.7 held item (third person)", true),
+            toggle("armour_tint", "Red armor when hurt", true),
+            toggle("eating", "1.7 eating and drinking", true),
+        ],
+    },
 ];
 
 pub fn find(id: &str) -> Option<&'static ModInfo> {

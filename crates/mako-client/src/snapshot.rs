@@ -5,7 +5,7 @@ use std::time::Instant;
 use anyhow::{Context, Result};
 use glam::Vec3;
 use mako_physics::{ClickEnv, ClickInput, Clicker, Pick, Player};
-use mako_render::first_person::HandPose;
+use mako_render::first_person::{HandPose, HandStyle, HandUse};
 use mako_render::objects::{arrow_direction, tnt_flash, tnt_swell};
 use mako_render::player_model::first_person_display_matrix;
 use mako_render::{
@@ -987,7 +987,26 @@ struct Fighter {
 }
 
 fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: bool) {
-    let pose = HandPose::default();
+    let old = HandStyle {
+        old_block: name == "hand-block-old",
+        old_bow: name == "hand-bow-old",
+        old_eat: name == "hand-eat-old",
+        ..HandStyle::default()
+    };
+    let using = match name {
+        "hand-block-old" | "hand-block-new" => HandUse::Block,
+        "hand-bow-old" | "hand-bow-new" => HandUse::Bow { drawn: 14.0 },
+        "hand-eat-old" | "hand-eat-new" => HandUse::Eat {
+            remaining: 12.0,
+            total: 32.0,
+        },
+        _ => HandUse::None,
+    };
+    let pose = HandPose {
+        style: old,
+        using,
+        ..HandPose::default()
+    };
     let lighting = renderer.world().lighting();
     let lamp = match name {
         "hand-night" => lighting.light(15, 0),
@@ -1053,7 +1072,10 @@ fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: 
         mesh.set_glint_tint(GREEN_GLINT);
     }
     let worn = match name {
-        "hand-sword" | "hand-night" | "hand-cave" | "hand-torch" => Some(Worn::plain(276)),
+        "hand-sword" | "hand-night" | "hand-cave" | "hand-torch" | "hand-block-old"
+        | "hand-block-new" => Some(Worn::plain(276)),
+        "hand-bow-old" | "hand-bow-new" => Some(Worn::plain(261)),
+        "hand-eat-old" | "hand-eat-new" => Some(Worn::plain(260)),
         "hand-glint" | "hand-glint-green" => Some(Worn {
             enchanted: true,
             ..Worn::plain(276)
@@ -2193,7 +2215,8 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     if let Some(
         name @ ("hand-empty" | "hand-sword" | "hand-block" | "hand-chest" | "hand-skull"
         | "hand-banner" | "hand-night" | "hand-cave" | "hand-torch" | "hand-glint"
-        | "hand-map" | "hand-glint-green"),
+        | "hand-map" | "hand-glint-green" | "hand-block-old" | "hand-block-new"
+        | "hand-bow-old" | "hand-bow-new" | "hand-eat-old" | "hand-eat-new"),
     ) = scene.name
     {
         hand_scene(&mut renderer, &icons, name, textured);
@@ -2483,7 +2506,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     if scene.name == Some("motion-blur") {
         renderer.set_motion_blur(Some(mako_mods::blend_weight(8.0, 1.0 / 60.0)));
-        let mut before = camera.clone();
+        let mut before = camera;
         before.yaw += 0.12;
         renderer.capture(&before)?;
     }
