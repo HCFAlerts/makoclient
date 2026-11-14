@@ -87,11 +87,13 @@ pub fn decode(key: &str) -> Option<Picture> {
     let mut rgba = if alpha {
         data
     } else {
-        data.chunks_exact(3)
+        data.as_chunks::<3>()
+            .0
+            .iter()
             .flat_map(|p| [p[0], p[1], p[2], 255])
             .collect()
     };
-    while width > MAX_WIDTH && width >= 2 && height >= 2 {
+    while width > MAX_WIDTH && height >= 2 {
         (rgba, width, height) = halve(&rgba, width, height);
     }
     Some(Picture {
