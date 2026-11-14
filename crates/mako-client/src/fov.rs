@@ -8,6 +8,8 @@ const MAX_FACTOR: f32 = 1.5;
 const FLYING_FACTOR: f32 = 1.1;
 const BOW_FULL_TICKS: f32 = 20.0;
 const BOW_NARROWING: f32 = 0.15;
+const WATER_FOV_RATIO: f32 = 60.0 / 70.0;
+const DEATH_FOV_DIVISOR: f32 = 500.0;
 
 pub fn target(flying: bool, speed: f64, walk_speed: f32, bow_ticks: Option<i32>) -> f32 {
     let mut factor = 1.0f32;
@@ -28,6 +30,17 @@ pub fn target(flying: bool, speed: f64, walk_speed: f32, bow_ticks: Option<i32>)
         factor *= 1.0 - pull * BOW_NARROWING;
     }
     factor
+}
+
+pub fn view_scale(in_water: bool, death_ticks: Option<f32>) -> f32 {
+    let mut scale = 1.0;
+    if let Some(ticks) = death_ticks {
+        scale /= (1.0 - DEATH_FOV_DIVISOR / (ticks + DEATH_FOV_DIVISOR)) * 2.0 + 1.0;
+    }
+    if in_water {
+        scale *= WATER_FOV_RATIO;
+    }
+    scale
 }
 
 pub fn player_target(player: &Player, bow_ticks: Option<i32>, visual: &Visual) -> f32 {
@@ -82,6 +95,19 @@ mod tests {
         assert!((sprint - 1.15).abs() < 1e-6, "{sprint}");
         let flying = target(true, BASE_SPEED, WALK, None);
         assert!((flying - 1.1).abs() < 1e-6, "{flying}");
+    }
+
+    #[test]
+    fn water_narrows_the_view_and_death_widens_the_divisor() {
+        assert_eq!(view_scale(false, None), 1.0);
+        assert!((view_scale(true, None) - 60.0 / 70.0).abs() < 1e-6);
+        assert!((view_scale(false, Some(0.0)) - 1.0).abs() < 1e-6);
+        let late = view_scale(false, Some(20.0));
+        assert!(
+            (late - 1.0 / (1.0 + 2.0 * 20.0 / 520.0)).abs() < 1e-6,
+            "{late}"
+        );
+        assert!(view_scale(true, Some(20.0)) < late);
     }
 
     #[test]

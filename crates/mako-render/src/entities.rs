@@ -33,6 +33,7 @@ pub const SHEET_HEIGHT: u32 = MAP_TOP + MAP_AREA_HEIGHT;
 pub const MAP_SLOTS: u16 = 8;
 pub const MAP_PIXELS: u32 = 128;
 const SNEAK_HELD_DROP: f32 = 0.203_125;
+const GHOST_ALPHA: f32 = 0.15;
 const BLOCK_ON_HEAD: f32 = 0.625;
 const SKULL_ON_HEAD: f32 = 0.593_75;
 const MAP_ART_TOP: u32 = MAP_TOP + MAP_PIXELS;
@@ -242,6 +243,7 @@ pub struct EntityMesh {
     glint_tint: [f32; 3],
     old_held: bool,
     armour_hurt: bool,
+    ghost: bool,
 }
 
 impl Default for EntityMesh {
@@ -254,6 +256,7 @@ impl Default for EntityMesh {
             glint_tint: GLINT_VANILLA_TINT,
             old_held: false,
             armour_hurt: false,
+            ghost: false,
         }
     }
 }
@@ -272,6 +275,10 @@ impl EntityMesh {
 
     pub fn set_glint_time(&mut self, seconds: f32) {
         self.glint_time = seconds;
+    }
+
+    pub fn set_ghost(&mut self, ghost: bool) {
+        self.ghost = ghost;
     }
 
     pub fn set_old_look(&mut self, old_held: bool, armour_hurt: bool) {
@@ -548,7 +555,10 @@ impl EntityMesh {
         let textured = player.textured || player.skin.is_some();
         let hurt = if player.hurt { HURT_TINT } else { 0.0 };
         let extra = [if textured { 1.0 } else { 0.0 }, hurt];
-        let base = if textured { [1.0; 4] } else { PLAIN_COLOR };
+        let mut base = if textured { [1.0; 4] } else { PLAIN_COLOR };
+        if self.ghost {
+            base[3] *= GHOST_ALPHA;
+        }
         for b in skin_boxes(player.model) {
             if b.outer && (!textured || player.layers & layer_bit(b.part) == 0) {
                 continue;
