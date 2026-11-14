@@ -15,8 +15,8 @@ use mako_render::{
 
 use crate::app::{
     apply_video_options, block_outline, collect_cracks, load_armour, load_atlas,
-    load_cloud_texture, load_gui_atlas, load_mobs, load_shadow_texture, load_skins, load_sky_textures,
-    load_weather_textures,
+    load_cloud_texture, load_gui_atlas, load_mobs, load_shadow_texture, load_skins,
+    load_sky_textures, load_weather_textures,
 };
 use crate::chat::Translations;
 use crate::containers::ContainerUi;

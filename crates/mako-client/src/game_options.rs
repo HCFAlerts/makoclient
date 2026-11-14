@@ -455,7 +455,6 @@ impl GameOptions {
         format!("GUI Scale: {name}")
     }
 
-
     pub fn vsync_label(&self) -> String {
         format!("Use VSync: {}", on_off(self.vsync))
     }
