@@ -119,6 +119,8 @@ fn snapshot_effects(scene: &Scene) -> Effects {
     effects
 }
 
+const GREEN_GLINT: [f32; 3] = [0.1, 0.9, 0.3];
+
 type GlintRow = (u16, i16, &'static [(i16, i16)]);
 
 fn windows(scene: &Scene, inv: &mut Inventory, lang: &Translations) -> ContainerUi {
@@ -145,7 +147,7 @@ fn windows(scene: &Scene, inv: &mut Inventory, lang: &Translations) -> Container
             player[9 + slot] = stack(item, 1, damage, &[]);
         }
     }
-    if scene.name == Some("item-glint") {
+    if matches!(scene.name, Some("item-glint" | "item-glint-green")) {
         let rows: [GlintRow; 19] = [
             (276, 0, &[(16, 5)]),
             (403, 0, &[]),
@@ -191,7 +193,9 @@ fn windows(scene: &Scene, inv: &mut Inventory, lang: &Translations) -> Container
                 items: chest(&player),
             });
         }
-        Some("inventory" | "inventory-effects" | "tile-items" | "item-glint") => {
+        Some(
+            "inventory" | "inventory-effects" | "tile-items" | "item-glint" | "item-glint-green",
+        ) => {
             ui.open_inventory(inv);
         }
         Some("creative" | "creative-search" | "creative-inventory") => {
@@ -1045,9 +1049,12 @@ fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: 
     let mesh = renderer.hand_entities_mut();
     mesh.clear();
     mesh.set_lamp(lamp);
+    if name == "hand-glint-green" {
+        mesh.set_glint_tint(GREEN_GLINT);
+    }
     let worn = match name {
         "hand-sword" | "hand-night" | "hand-cave" | "hand-torch" => Some(Worn::plain(276)),
-        "hand-glint" => Some(Worn {
+        "hand-glint" | "hand-glint-green" => Some(Worn {
             enchanted: true,
             ..Worn::plain(276)
         }),
@@ -2186,7 +2193,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     if let Some(
         name @ ("hand-empty" | "hand-sword" | "hand-block" | "hand-chest" | "hand-skull"
         | "hand-banner" | "hand-night" | "hand-cave" | "hand-torch" | "hand-glint"
-        | "hand-map"),
+        | "hand-map" | "hand-glint-green"),
     ) = scene.name
     {
         hand_scene(&mut renderer, &icons, name, textured);
@@ -2388,7 +2395,11 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             menu.draw(ui, view, mods, &frame);
         }
     }
-    if scene.name == Some("item-glint") {
+    if scene.name == Some("item-glint-green") {
+        icons.set_shiny_potions(true);
+        ui.set_glint_tint(GREEN_GLINT);
+    }
+    if matches!(scene.name, Some("item-glint" | "item-glint-green")) {
         icons.set_needles(0.25, 0.5);
     }
     let preview = containers.draw(ui, &font, &inventory, &icons, &lang, &effects);

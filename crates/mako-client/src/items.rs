@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use mako_assets::{GuiAtlas, ICON, ItemModel, ItemModels, frame_key};
 use mako_render::tile_mesh::dye_color;
@@ -64,6 +64,7 @@ fn egg_colour(entity: i16, layer: u8) -> u32 {
 struct Turns {
     compass: AtomicU32,
     clock: AtomicU32,
+    shiny_potions: AtomicBool,
 }
 
 impl Clone for Turns {
@@ -71,6 +72,7 @@ impl Clone for Turns {
         Self {
             compass: AtomicU32::new(self.compass.load(Ordering::Relaxed)),
             clock: AtomicU32::new(self.clock.load(Ordering::Relaxed)),
+            shiny_potions: AtomicBool::new(self.shiny_potions.load(Ordering::Relaxed)),
         }
     }
 }
@@ -142,6 +144,14 @@ impl ItemIcons {
         self.turns.clock.store(clock.to_bits(), Ordering::Relaxed);
     }
 
+    pub fn set_shiny_potions(&self, on: bool) {
+        self.turns.shiny_potions.store(on, Ordering::Relaxed);
+    }
+
+    fn shiny(&self, item: u16) -> bool {
+        mako_mods::is_shiny_potion(item) && self.turns.shiny_potions.load(Ordering::Relaxed)
+    }
+
     fn needle_icon(&self, item: u16, base: [f32; 2]) -> [f32; 2] {
         let (frames, turns) = match item {
             ITEM_COMPASS => (&self.compass, &self.turns.compass),
@@ -176,7 +186,7 @@ impl ItemIcons {
         };
         Some(HeldItem {
             model,
-            enchanted: worn.enchanted,
+            enchanted: worn.enchanted || self.shiny(worn.item),
             uv_shift,
             tints,
         })
@@ -213,7 +223,7 @@ impl ItemIcons {
         else {
             return;
         };
-        let glint = stack.glints();
+        let glint = stack.glints() || self.shiny(stack.item);
         match model {
             ItemModel::Flat(layers) => {
                 for layer in layers {
@@ -301,6 +311,16 @@ mod tests {
         assert_eq!(format_count(0, &mut buf), "0");
         assert_eq!(format_count(-128, &mut buf), "-128");
         assert_eq!(format_count(i32::MIN, &mut buf), "-2147483648");
+    }
+
+    #[test]
+    fn shiny_potions_only_affect_potions_when_on() {
+        let icons = ItemIcons::default();
+        assert!(!icons.shiny(373));
+        icons.set_shiny_potions(true);
+        assert!(icons.shiny(373));
+        assert!(!icons.shiny(276));
+        assert!(icons.clone().shiny(373));
     }
 
     #[test]

@@ -671,6 +671,28 @@ pub const BUILTIN: &[ModInfo] = &[
         hud: None,
         settings: &[toggle("skin", "Hide skin (show Steve or Alex)", false)],
     },
+    ModInfo {
+        id: crate::GLINT_COLOR,
+        name: "Glint color",
+        description: "Changes the color of the enchantment glint.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[
+            color("color", "Color", crate::glint::DEFAULT_COLOR, false),
+            SettingDef {
+                key: "strength",
+                label: "Strength",
+                kind: SettingKind::Range {
+                    min: 20.0,
+                    max: 200.0,
+                    step: 10.0,
+                    default: crate::glint::DEFAULT_STRENGTH,
+                },
+            },
+            toggle("shiny_potions", "Shiny potions", false),
+        ],
+    },
 ];
 
 pub fn find(id: &str) -> Option<&'static ModInfo> {

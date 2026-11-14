@@ -112,6 +112,7 @@ pub(crate) enum Layer {
 
 const LAYERS: usize = 7;
 const GLINT_SCALE: f32 = 3.0;
+const GLINT_VANILLA_TINT: [f32; 3] = [0.5, 0.25, 0.8];
 const GLINT_SCROLL: [f32; 2] = [0.07, 0.025];
 
 #[derive(Debug, Default)]
@@ -217,6 +218,7 @@ pub struct EntityMesh {
     lamp: [f32; 3],
     glint_on: bool,
     glint_time: f32,
+    glint_tint: [f32; 3],
 }
 
 impl Default for EntityMesh {
@@ -226,6 +228,7 @@ impl Default for EntityMesh {
             lamp: [1.0; 3],
             glint_on: false,
             glint_time: 0.0,
+            glint_tint: GLINT_VANILLA_TINT,
         }
     }
 }
@@ -246,11 +249,20 @@ impl EntityMesh {
         self.glint_time = seconds;
     }
 
+    pub fn set_glint_tint(&mut self, tint: [f32; 3]) {
+        self.glint_tint = if tint.iter().all(|c| c.is_finite()) {
+            tint
+        } else {
+            GLINT_VANILLA_TINT
+        };
+    }
+
     pub(crate) fn glint_quad(&mut self, corners: [Vec3; 4], local: [Vec3; 4], base: [[f32; 2]; 4]) {
         if !corners.iter().all(|c| c.is_finite()) {
             return;
         }
         let t = self.glint_time;
+        let [tr, tg, tb] = self.glint_tint;
         let batch = &mut self.batches[Layer::Glint as usize];
         let first = batch.vertices.len() as u32;
         for ((pos, l), base) in corners.iter().zip(local).zip(base) {
@@ -259,7 +271,7 @@ impl EntityMesh {
             batch.vertices.push(EntityVertex {
                 pos: pos.to_array(),
                 uv: [u, v],
-                color: [1.0; 4],
+                color: [tr, tg, tb, 1.0],
                 extra: base,
             });
         }
@@ -1828,6 +1840,22 @@ mod tests {
         let glow = &mesh.batches[Layer::Emissive as usize].vertices;
         assert!(!glow.is_empty());
         assert!(glow.iter().all(|v| v.color == [1.0, 1.0, 1.0, 1.0]));
+    }
+
+    #[test]
+    fn glint_quads_carry_the_tint_and_fall_back_to_vanilla() {
+        let corners = [Vec3::ZERO, Vec3::X, Vec3::X + Vec3::Y, Vec3::Y];
+        let mut mesh = EntityMesh::default();
+        mesh.glint_quad(corners, corners, [[0.0; 2]; 4]);
+        let vertices = &mesh.batches[Layer::Glint as usize].vertices;
+        assert!(vertices.iter().all(|v| v.color == [0.5, 0.25, 0.8, 1.0]));
+        mesh.clear();
+        mesh.set_glint_tint([0.1, 0.9, 0.3]);
+        mesh.glint_quad(corners, corners, [[0.0; 2]; 4]);
+        let vertices = &mesh.batches[Layer::Glint as usize].vertices;
+        assert!(vertices.iter().all(|v| v.color == [0.1, 0.9, 0.3, 1.0]));
+        mesh.set_glint_tint([f32::NAN, 0.0, 0.0]);
+        assert_eq!(mesh.glint_tint, GLINT_VANILLA_TINT);
     }
 
     fn in_cell(vertices: &[EntityVertex], origin: (u32, u32), width: f32, height: f32) -> bool {

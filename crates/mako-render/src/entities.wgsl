@@ -78,7 +78,7 @@ fn fs_glint(v: VertexOut) -> @location(0) vec4<f32> {
     let pixel = GLINT_ORIGIN + t * 64.0;
     let g = textureSample(sheet, sheet_sampler, pixel / SHEET_SIZE);
     let f = fog_factor(length(v.rel));
-    return vec4<f32>(g.rgb * vec3<f32>(0.5, 0.25, 0.8) * 0.8 * (1.0 - f), 1.0);
+    return vec4<f32>(g.rgb * v.color.rgb * 0.8 * (1.0 - f), 1.0);
 }
 
 const EMISSIVE_CELL: vec2<f32> = vec2<f32>(64.0, 32.0);

@@ -4652,7 +4652,11 @@ impl App {
         self.item_icons
             .set_needles(self.needles.compass_turn(), self.needles.clock_turn());
         figures.set_glint_time(self.glint_clock);
+        figures.set_glint_tint(self.mods.visual.glint.tint);
         hand.set_glint_time(self.glint_clock);
+        hand.set_glint_tint(self.mods.visual.glint.tint);
+        self.item_icons
+            .set_shiny_potions(self.mods.visual.glint.shiny_potions);
         self.push_entities(&mut boxes, dt);
         self.push_debug_boxes(&mut boxes);
         let lighting = self
@@ -4721,6 +4725,7 @@ impl App {
         let ui = gfx.renderer.ui_mut();
         ui.begin(width, height, scale);
         ui.set_glint_time(self.glint_clock);
+        ui.set_glint_tint(self.mods.visual.glint.tint);
         #[cfg(feature = "frame-log")]
         let draw_hud = self.frame_log.is_none();
         #[cfg(not(feature = "frame-log"))]
