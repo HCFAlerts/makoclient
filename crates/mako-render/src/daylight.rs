@@ -98,6 +98,85 @@ pub fn sun_brightness(angle: f32) -> f32 {
     (1.0 - dark) * 0.8 + 0.2
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct WeatherView {
+    pub rain: f32,
+    pub thunder: f32,
+    pub flash: f32,
+    pub time: f32,
+}
+
+impl WeatherView {
+    pub fn is_calm(&self) -> bool {
+        self.rain <= 0.0 && self.thunder <= 0.0 && self.flash <= 0.0
+    }
+
+    pub fn clamped(self) -> Self {
+        Self {
+            rain: self.rain.clamp(0.0, 1.0),
+            thunder: self.thunder.clamp(0.0, 1.0),
+            flash: self.flash.clamp(0.0, 1.0),
+            time: self.time,
+        }
+    }
+}
+
+pub fn weathered_sun_brightness(angle: f32, weather: WeatherView) -> f32 {
+    if weather.flash > 0.0 {
+        return 1.0;
+    }
+    let dark = (1.0 - ((angle * 2.0 * PI).cos() * 2.0 + 0.2)).clamp(0.0, 1.0);
+    let day =
+        (1.0 - dark) * (1.0 - weather.rain * 5.0 / 16.0) * (1.0 - weather.thunder * 5.0 / 16.0);
+    day * 0.8 + 0.2
+}
+
+fn luminance(color: [f32; 3]) -> f32 {
+    color[0] * 0.3 + color[1] * 0.59 + color[2] * 0.11
+}
+
+fn desaturate(color: [f32; 3], gray: f32, strength: f32) -> [f32; 3] {
+    let keep = 1.0 - strength * 0.75;
+    color.map(|c| c * keep + gray * (1.0 - keep))
+}
+
+pub fn weathered_sky_color(color: [f32; 3], weather: WeatherView) -> [f32; 3] {
+    let mut out = color;
+    if weather.rain > 0.0 {
+        out = desaturate(out, luminance(out) * 0.6, weather.rain);
+    }
+    if weather.thunder > 0.0 {
+        out = desaturate(out, luminance(out) * 0.2, weather.thunder);
+    }
+    if weather.flash > 0.0 {
+        let f = weather.flash * 0.45;
+        let flash = [0.8, 0.8, 1.0];
+        out = [
+            out[0] * (1.0 - f) + flash[0] * f,
+            out[1] * (1.0 - f) + flash[1] * f,
+            out[2] * (1.0 - f) + flash[2] * f,
+        ];
+    }
+    out
+}
+
+pub fn weathered_fog_color(color: [f32; 3], weather: WeatherView) -> [f32; 3] {
+    let mut out = color;
+    if weather.rain > 0.0 {
+        let k = 1.0 - weather.rain * 0.5;
+        out = [out[0] * k, out[1] * k, out[2] * (1.0 - weather.rain * 0.4)];
+    }
+    if weather.thunder > 0.0 {
+        let k = 1.0 - weather.thunder * 0.5;
+        out = out.map(|c| c * k);
+    }
+    out
+}
+
+pub fn sky_body_alpha(weather: WeatherView) -> f32 {
+    1.0 - weather.rain.clamp(0.0, 1.0)
+}
+
 pub fn star_brightness(angle: f32) -> f32 {
     let b = 1.0 - ((angle * 2.0 * PI).cos() * 2.0 + 0.25).clamp(0.0, 1.0);
     b * b * 0.5
@@ -176,17 +255,25 @@ pub struct Environment {
     pub sky: [f32; 3],
     pub fog: [f32; 3],
     pub far: f32,
+    pub weather: WeatherView,
 }
 
 impl Environment {
     pub fn new(state: SkyState, render_chunks: Option<u32>) -> Self {
+        Self::with_weather(state, render_chunks, WeatherView::default())
+    }
+
+    pub fn with_weather(state: SkyState, render_chunks: Option<u32>, weather: WeatherView) -> Self {
         let chunks = render_chunks.unwrap_or(UNLIMITED_FOG_CHUNKS).max(1);
         let far = chunks as f32 * 16.0;
         let angle = celestial_angle(state.time);
         let (sky, fog) = match state.dimension {
             Dimension::Overworld => {
-                let sky = sky_color(angle, PLAINS_TEMPERATURE);
-                (sky, fog_color(angle, sky, chunks))
+                let sky = weathered_sky_color(sky_color(angle, PLAINS_TEMPERATURE), weather);
+                (
+                    sky,
+                    weathered_fog_color(fog_color(angle, sky, chunks), weather),
+                )
             }
             Dimension::Nether => (NETHER_FOG, NETHER_FOG),
             Dimension::End => (END_FOG, END_FOG),
@@ -197,6 +284,11 @@ impl Environment {
             sky,
             fog,
             far,
+            weather: if state.dimension == Dimension::Overworld {
+                weather
+            } else {
+                WeatherView::default()
+            },
         }
     }
 
@@ -355,5 +447,122 @@ mod tests {
         assert_eq!(Dimension::from_id(-1), Dimension::Nether);
         assert_eq!(Dimension::from_id(0), Dimension::Overworld);
         assert_eq!(Dimension::from_id(1), Dimension::End);
+    }
+
+    fn storm(rain: f32, thunder: f32, flash: f32) -> WeatherView {
+        WeatherView {
+            rain,
+            thunder,
+            flash,
+            time: 0.0,
+        }
+    }
+
+    #[test]
+    fn clear_weather_changes_nothing() {
+        let angle = celestial_angle(6000.0);
+        let calm = WeatherView::default();
+        assert!(calm.is_calm());
+        assert!(close(
+            weathered_sun_brightness(angle, calm),
+            sun_brightness(angle)
+        ));
+        let sky = sky_color(angle, PLAINS_TEMPERATURE);
+        assert_eq!(weathered_sky_color(sky, calm), sky);
+        assert_eq!(weathered_fog_color(sky, calm), sky);
+        assert_eq!(sky_body_alpha(calm), 1.0);
+    }
+
+    #[test]
+    fn rain_and_thunder_scale_the_sun_by_five_sixteenths() {
+        let noon = celestial_angle(6000.0);
+        assert!(close(
+            weathered_sun_brightness(noon, storm(1.0, 0.0, 0.0)),
+            0.6875 * 0.8 + 0.2
+        ));
+        assert!(close(
+            weathered_sun_brightness(noon, storm(1.0, 1.0, 0.0)),
+            0.6875 * 0.6875 * 0.8 + 0.2
+        ));
+        assert!(close(
+            weathered_sun_brightness(noon, storm(0.5, 0.0, 0.0)),
+            (1.0 - 5.0 / 32.0) * 0.8 + 0.2
+        ));
+        let night = celestial_angle(18000.0);
+        assert!(close(
+            weathered_sun_brightness(night, storm(1.0, 1.0, 0.0)),
+            0.2
+        ));
+    }
+
+    #[test]
+    fn a_lightning_flash_lights_the_world_fully() {
+        let night = celestial_angle(18000.0);
+        assert_eq!(weathered_sun_brightness(night, storm(1.0, 1.0, 0.3)), 1.0);
+    }
+
+    #[test]
+    fn rain_pulls_the_sky_toward_a_dark_gray() {
+        let sky = [0.5, 0.7, 1.0];
+        let gray = luminance(sky) * 0.6;
+        let wet = weathered_sky_color(sky, storm(1.0, 0.0, 0.0));
+        for i in 0..3 {
+            assert!(close(wet[i], sky[i] * 0.25 + gray * 0.75));
+        }
+        let half = weathered_sky_color(sky, storm(0.5, 0.0, 0.0));
+        assert!(close(half[2], 1.0 * 0.625 + gray * 0.375));
+        assert!(wet[2] < half[2] && half[2] < sky[2]);
+    }
+
+    #[test]
+    fn thunder_darkens_the_sky_further() {
+        let sky = [0.5, 0.7, 1.0];
+        let wet = weathered_sky_color(sky, storm(1.0, 0.0, 0.0));
+        let thunder = weathered_sky_color(sky, storm(1.0, 1.0, 0.0));
+        assert!(thunder.iter().zip(wet).all(|(t, w)| *t < w));
+        let gray = luminance(wet) * 0.2;
+        assert!(close(thunder[0], wet[0] * 0.25 + gray * 0.75));
+    }
+
+    #[test]
+    fn a_flash_blends_the_sky_toward_a_pale_blue() {
+        let night = [0.0, 0.0, 0.0];
+        let lit = weathered_sky_color(night, storm(0.0, 0.0, 1.0));
+        assert!(close(lit[0], 0.8 * 0.45) && close(lit[2], 0.45));
+        let half = weathered_sky_color(night, storm(0.0, 0.0, 0.5));
+        assert!(close(half[2], 0.225));
+    }
+
+    #[test]
+    fn rain_and_thunder_dim_the_fog() {
+        let fog = [0.8, 0.8, 0.8];
+        let rain = weathered_fog_color(fog, storm(1.0, 0.0, 0.0));
+        assert!(close(rain[0], 0.4) && close(rain[1], 0.4) && close(rain[2], 0.48));
+        let both = weathered_fog_color(fog, storm(1.0, 1.0, 0.0));
+        assert!(close(both[0], 0.2) && close(both[2], 0.24));
+    }
+
+    #[test]
+    fn rain_hides_the_sun_moon_and_stars() {
+        assert!(close(sky_body_alpha(storm(0.25, 0.0, 0.0)), 0.75));
+        assert_eq!(sky_body_alpha(storm(1.0, 0.0, 0.0)), 0.0);
+    }
+
+    #[test]
+    fn weather_is_clamped_and_skips_other_dimensions() {
+        let wild = storm(3.0, -1.0, 2.0).clamped();
+        assert_eq!((wild.rain, wild.thunder, wild.flash), (1.0, 0.0, 1.0));
+        let state = SkyState {
+            time: 6000.0,
+            dimension: Dimension::Nether,
+        };
+        let env = Environment::with_weather(state, Some(8), storm(1.0, 1.0, 1.0));
+        assert_eq!(env.fog, NETHER_FOG);
+        assert!(env.weather.is_calm());
+        let overworld =
+            Environment::with_weather(SkyState::default(), Some(8), storm(1.0, 0.0, 0.0));
+        let clear = Environment::new(SkyState::default(), Some(8));
+        assert!(overworld.sky[2] < clear.sky[2]);
+        assert!(overworld.fog[0] < clear.fog[0]);
     }
 }

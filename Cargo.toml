@@ -18,6 +18,7 @@ mako-local = { path = "crates/mako-local" }
 mako-mods = { path = "crates/mako-mods" }
 mako-physics = { path = "crates/mako-physics" }
 mako-protocol = { path = "crates/mako-protocol" }
+mako-particles = { path = "crates/mako-particles" }
 mako-render = { path = "crates/mako-render" }
 mako-world = { path = "crates/mako-world" }
 anyhow = "1"

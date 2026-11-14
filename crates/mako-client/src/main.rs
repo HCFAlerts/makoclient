@@ -29,6 +29,7 @@ mod mods;
 mod net;
 mod options;
 mod options_menu;
+mod particles;
 mod scoreboard_ui;
 mod screenshot;
 mod server_ui;
@@ -44,6 +45,7 @@ mod titles;
 mod tooltip;
 mod view;
 mod vitals;
+mod weather;
 mod widgets;
 mod worlds_ui;
 
