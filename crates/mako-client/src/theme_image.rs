@@ -13,6 +13,7 @@ fn candidates(theme: MenuTheme) -> Vec<PathBuf> {
     {
         out.push(dir.join("themes").join(&file));
     }
+    #[cfg(feature = "dev")]
     out.push(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("assets")
@@ -23,10 +24,10 @@ fn candidates(theme: MenuTheme) -> Vec<PathBuf> {
 }
 
 fn key_out_white(rgba: &mut [u8]) {
-    if rgba.chunks_exact(4).any(|p| p[3] < 250) {
+    if rgba.as_chunks::<4>().0.iter().any(|p| p[3] < 250) {
         return;
     }
-    for p in rgba.chunks_exact_mut(4) {
+    for p in rgba.as_chunks_mut::<4>().0 {
         let min = p[0].min(p[1]).min(p[2]);
         let alpha = 255 - min;
         if alpha == 0 {
@@ -78,5 +79,14 @@ mod tests {
         let mut keyed = vec![255, 255, 255, 255, 0, 0, 0, 0];
         key_out_white(&mut keyed);
         assert_eq!(keyed[3], 255);
+    }
+
+    #[test]
+    fn the_source_folder_is_searched_only_in_dev_builds() {
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let searched = candidates(MenuTheme::Sakura)
+            .iter()
+            .any(|path| path.starts_with(source));
+        assert_eq!(searched, cfg!(feature = "dev"));
     }
 }
