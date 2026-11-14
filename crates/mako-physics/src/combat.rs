@@ -1,6 +1,8 @@
+use mako_world::inventory::{HOTBAR_SIZE, HOTBAR_START, MAIN_START};
 use mako_world::{BlockState, ItemStack, Medium, World};
 
-use crate::placing::{Placement, is_block_item, place};
+use crate::activate::activate;
+use crate::placing::{Placement, View, flint_durability, place};
 use crate::using::{
     CONTINUOUS_USE, ENCHANTMENT_INFINITY, ENCHANTMENT_UNBREAKING, FINITE_USE, FOOD_FULL,
     ITEM_ARROW, UseKind, bow_releases_arrow, use_kind,
@@ -9,7 +11,7 @@ use crate::using::{
 use crate::aabb::Aabb;
 use crate::dig::{crack_stage, damage_per_tick, same_held_item};
 use crate::math::{cos, floor_double, sin};
-use crate::shapes::{collision_boxes, is_lava, is_water, selection_boxes};
+use crate::shapes::{blocks_movement, collision_boxes, is_lava, is_water, selection_boxes};
 
 pub type Point = [f64; 3];
 
@@ -23,6 +25,22 @@ const USE_DELAY: i32 = 4;
 const HIT_DELAY: i32 = 5;
 const FACES: [[u8; 2]; 3] = [[4, 5], [0, 1], [2, 3]];
 const MAX_CELL_STEPS: usize = 201;
+const FIRE: u16 = 51;
+const SNOW_LAYER: u16 = 78;
+const ITEM_BUCKET: u16 = 325;
+const ITEM_WATER_BUCKET: u16 = 326;
+const ITEM_LAVA_BUCKET: u16 = 327;
+const BOAT_REACH: f64 = 5.0;
+const BOAT_WIDTH: f32 = 1.5;
+const BOAT_HEIGHT: f32 = 0.6;
+const FACE_STEPS: [[i32; 3]; 6] = [
+    [0, -1, 0],
+    [0, 1, 0],
+    [0, 0, -1],
+    [0, 0, 1],
+    [-1, 0, 0],
+    [1, 0, 0],
+];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Target {
@@ -122,6 +140,10 @@ pub struct ClickEnv<'a> {
     pub food: i32,
     pub player_box: Aabb,
     pub blockers: &'a [Aabb],
+    pub sneaking: bool,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub adventure: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -317,16 +339,37 @@ impl Clicker {
                 out.push(ClickAction::Interact { id });
             }
             Pick::Block { pos, block, face } => {
-                if world.block(block[0], block[1], block[2]).id() != 0 {
-                    let cursor = [0, 1, 2].map(|axis| {
-                        let offset = (pos[axis] - f64::from(block[axis])) as f32;
-                        (offset * 16.0f32) as i32 as u8
-                    });
+                let state = world.block(block[0], block[1], block[2]);
+                if state.id() != 0 {
+                    let offsets = [0, 1, 2].map(|axis| (pos[axis] - f64::from(block[axis])) as f32);
+                    let cursor = offsets.map(|offset| (offset * 16.0f32) as i32 as u8);
                     let stack = world.inventory.held().cloned();
-                    let placement = stack
-                        .as_ref()
-                        .filter(|s| is_block_item(s.item))
-                        .map(|s| place(world, s, block, face, &env.player_box, env.blockers));
+                    if !(env.sneaking && stack.is_some()) {
+                        let activation = activate(state, env.yaw);
+                        if let Some(changed) = activation.change {
+                            world.set_block(block[0], block[1], block[2], changed);
+                            out.push(ClickAction::Changed { block });
+                        }
+                        if activation.swing {
+                            out.push(ClickAction::UseOnBlock {
+                                block,
+                                face,
+                                cursor,
+                                stack,
+                            });
+                            out.push(ClickAction::Swing);
+                            return;
+                        }
+                    }
+                    let view = View {
+                        eye: env.eye,
+                        yaw: env.yaw,
+                        cursor: offsets,
+                        adventure: env.adventure,
+                    };
+                    let placement = stack.as_ref().map(|s| {
+                        place(world, s, block, face, &view, &env.player_box, env.blockers)
+                    });
                     if placement != Some(Placement::Refused) {
                         out.push(ClickAction::UseOnBlock {
                             block,
@@ -358,15 +401,28 @@ impl Clicker {
         out: &mut Vec<ClickAction>,
     ) -> bool {
         match placement {
-            Placement::Refused => return false,
+            Placement::Refused | Placement::Declined => return false,
+            Placement::Swing => return true,
             Placement::Assumed => {}
-            Placement::Placed { at, state } => {
-                world.set_block(at[0], at[1], at[2], state);
+            Placement::Placed { first, second } => {
+                for ([x, y, z], state) in std::iter::once(first).chain(second) {
+                    world.set_block(x, y, z, state);
+                    out.push(ClickAction::Changed { block: [x, y, z] });
+                }
                 self.sounds.push(ClickSound::Placed {
-                    block: at,
-                    id: state.id(),
+                    block: first.0,
+                    id: first.1.id(),
                 });
-                out.push(ClickAction::Changed { block: at });
+            }
+            Placement::Ignite { at } => {
+                if world.block(at[0], at[1], at[2]).id() == 0 {
+                    world.set_block(at[0], at[1], at[2], BlockState::new(FIRE, 0));
+                    out.push(ClickAction::Changed { block: at });
+                }
+                if !env.creative {
+                    self.wear_held(world, flint_durability());
+                }
+                return true;
             }
         }
         if !env.creative {
@@ -403,7 +459,128 @@ impl Clicker {
                 }
             }
             UseKind::Rod => out.push(ClickAction::Swing),
+            UseKind::Bucket { holds } => self.use_bucket(world, env, holds, out),
+            UseKind::Boat => self.use_boat(world, env),
             UseKind::Nothing => {}
+        }
+    }
+
+    fn use_bucket(
+        &mut self,
+        world: &mut World,
+        env: &ClickEnv,
+        holds: u16,
+        out: &mut Vec<ClickAction>,
+    ) {
+        let reach = if env.creative {
+            CREATIVE_BLOCK_REACH
+        } else {
+            SURVIVAL_BLOCK_REACH
+        };
+        let mode = if holds == 0 {
+            TraceMode::Liquids
+        } else {
+            TraceMode::Solid
+        };
+        let Some((cell, face)) = use_trace(world, env, reach, mode) else {
+            return;
+        };
+        if env.adventure {
+            return;
+        }
+        if holds == 0 {
+            let state = world.block(cell[0], cell[1], cell[2]);
+            let filled = match state.id() {
+                8 | 9 if state.meta() == 0 => ITEM_WATER_BUCKET,
+                10 | 11 if state.meta() == 0 => ITEM_LAVA_BUCKET,
+                _ => return,
+            };
+            world.set_block(cell[0], cell[1], cell[2], BlockState::AIR);
+            out.push(ClickAction::Changed { block: cell });
+            if !env.creative {
+                self.fill_bucket(world, filled);
+            }
+            return;
+        }
+        let offset = FACE_STEPS[usize::from(face.min(5))];
+        let at = [
+            cell[0] + offset[0],
+            cell[1] + offset[1],
+            cell[2] + offset[2],
+        ];
+        let id = world.block(at[0], at[1], at[2]).id();
+        if id != 0 && blocks_movement(id) {
+            return;
+        }
+        world.set_block(at[0], at[1], at[2], BlockState::new(holds, 0));
+        out.push(ClickAction::Changed { block: at });
+        if !env.creative {
+            let slot = HOTBAR_START + usize::from(world.inventory.selected());
+            world
+                .inventory
+                .set_slot(slot, Some(ItemStack::new(ITEM_BUCKET, 1, 0)));
+        }
+    }
+
+    fn fill_bucket(&mut self, world: &mut World, item: u16) {
+        let filled = ItemStack::new(item, 1, 0);
+        let slot = HOTBAR_START + usize::from(world.inventory.selected());
+        let last = world.inventory.held_mut().is_none_or(|stack| {
+            stack.count = stack.count.saturating_sub(1);
+            stack.count == 0
+        });
+        if last {
+            world.inventory.set_slot(slot, Some(filled));
+            return;
+        }
+        let free = (HOTBAR_START..HOTBAR_START + usize::from(HOTBAR_SIZE))
+            .chain(MAIN_START..HOTBAR_START)
+            .find(|&index| world.inventory.slot(index).is_none());
+        if let Some(index) = free {
+            world.inventory.set_slot(index, Some(filled));
+        }
+    }
+
+    fn use_boat(&mut self, world: &mut World, env: &ClickEnv) {
+        let Some((cell, _)) = use_trace(world, env, BOAT_REACH, TraceMode::Liquids) else {
+            return;
+        };
+        let base = if world.block(cell[0], cell[1], cell[2]).id() == SNOW_LAYER {
+            cell[1] - 1
+        } else {
+            cell[1]
+        };
+        let hull = entity_box(
+            f64::from(cell[0]) + 0.5,
+            f64::from(base) + 1.0,
+            f64::from(cell[2]) + 0.5,
+            BOAT_WIDTH,
+            BOAT_HEIGHT,
+        )
+        .contract(0.1, 0.1, 0.1);
+        if world_collides(world, &hull) {
+            return;
+        }
+        if !env.creative {
+            self.take_one(world);
+        }
+    }
+
+    fn wear_held(&mut self, world: &mut World, durability: i16) {
+        let broke = world.inventory.held_mut().is_some_and(|stack| {
+            if stack.enchantment_level(ENCHANTMENT_UNBREAKING) > 0 {
+                return false;
+            }
+            stack.damage = stack.damage.saturating_add(1);
+            if stack.damage <= durability {
+                return false;
+            }
+            stack.count = stack.count.saturating_sub(1);
+            stack.damage = 0;
+            stack.count == 0
+        });
+        if broke {
+            world.inventory.clear_held();
         }
     }
 
@@ -701,6 +878,49 @@ fn contains(bb: &Aabb, p: Point) -> bool {
         && p[2] < bb.max_z
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TraceMode {
+    Blocks,
+    Liquids,
+    Solid,
+}
+
+fn world_collides(world: &World, hull: &Aabb) -> bool {
+    let mut boxes = Vec::new();
+    for x in floor_double(hull.min_x)..=floor_double(hull.max_x) {
+        for y in floor_double(hull.min_y)..=floor_double(hull.max_y) {
+            for z in floor_double(hull.min_z)..=floor_double(hull.max_z) {
+                let state = world.block(x, y, z);
+                if state.id() != 0 {
+                    collision_boxes(world, x, y, z, state, hull, &mut boxes);
+                }
+            }
+        }
+    }
+    !boxes.is_empty()
+}
+
+fn has_collision(world: &World, cell: [i32; 3], state: BlockState) -> bool {
+    let [x, y, z] = cell.map(f64::from);
+    let mask = Aabb::new(x, y, z, x + 1.0, y + 1.0, z + 1.0);
+    let mut boxes = Vec::new();
+    collision_boxes(world, cell[0], cell[1], cell[2], state, &mask, &mut boxes);
+    !boxes.is_empty()
+}
+
+fn use_trace(world: &World, env: &ClickEnv, reach: f64, mode: TraceMode) -> Option<([i32; 3], u8)> {
+    let look = look_vector(env.yaw, env.pitch);
+    let mut scratch = Vec::new();
+    let trace = trace_blocks(
+        world,
+        env.eye,
+        along(env.eye, look, reach),
+        mode,
+        &mut scratch,
+    );
+    trace.hit.map(|(_, block, face)| (block, face))
+}
+
 struct BlockTrace {
     hit: Option<(Point, [i32; 3], u8)>,
     passed: Option<Point>,
@@ -756,15 +976,34 @@ fn hit_block(
     cell: [i32; 3],
     from: Point,
     to: Point,
+    mode: TraceMode,
     boxes: &mut Vec<Aabb>,
 ) -> Result<Option<(Point, u8)>, ()> {
     let state = world.block(cell[0], cell[1], cell[2]);
     let id = state.id();
-    if id == 0 || is_water(id) || is_lava(id) {
+    if id == 0 {
         return Err(());
     }
     let origin = [f64::from(cell[0]), f64::from(cell[1]), f64::from(cell[2])];
-    target_boxes(world, cell, state, boxes);
+    if is_water(id) || is_lava(id) {
+        if mode != TraceMode::Liquids || state.meta() != 0 {
+            return Err(());
+        }
+        boxes.clear();
+        boxes.push(Aabb::new(
+            origin[0],
+            origin[1],
+            origin[2],
+            origin[0] + 1.0,
+            origin[1] + 1.0,
+            origin[2] + 1.0,
+        ));
+    } else {
+        target_boxes(world, cell, state, boxes);
+        if mode == TraceMode::Solid && !has_collision(world, cell, state) {
+            return Err(());
+        }
+    }
     let local = |p: Point| [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]];
     let (a, b) = (local(from), local(to));
     let mut best: Option<(Point, u8, f64)> = None;
@@ -783,7 +1022,13 @@ fn hit_block(
     Ok(best.map(|(p, face, _)| ([p[0] + origin[0], p[1] + origin[1], p[2] + origin[2]], face)))
 }
 
-fn trace_blocks(world: &World, from: Point, to: Point, boxes: &mut Vec<Aabb>) -> BlockTrace {
+fn trace_blocks(
+    world: &World,
+    from: Point,
+    to: Point,
+    mode: TraceMode,
+    boxes: &mut Vec<Aabb>,
+) -> BlockTrace {
     let mut trace = BlockTrace {
         hit: None,
         passed: None,
@@ -794,7 +1039,7 @@ fn trace_blocks(world: &World, from: Point, to: Point, boxes: &mut Vec<Aabb>) ->
     let goal = to.map(floor_double);
     let mut cell = from.map(floor_double);
     let mut at = from;
-    if let Ok(Some((pos, face))) = hit_block(world, cell, at, to, boxes) {
+    if let Ok(Some((pos, face))) = hit_block(world, cell, at, to, mode, boxes) {
         trace.hit = Some((pos, cell, face));
         return trace;
     }
@@ -839,7 +1084,7 @@ fn trace_blocks(world: &World, from: Point, to: Point, boxes: &mut Vec<Aabb>) ->
         if backwards {
             cell[axis] -= 1;
         }
-        match hit_block(world, cell, at, to, boxes) {
+        match hit_block(world, cell, at, to, mode, boxes) {
             Ok(Some((pos, face))) => {
                 trace.hit = Some((pos, cell, face));
                 return trace;
@@ -866,7 +1111,13 @@ pub fn pick(
     } else {
         SURVIVAL_BLOCK_REACH
     };
-    let trace = trace_blocks(world, eye, along(eye, look, block_reach), scratch);
+    let trace = trace_blocks(
+        world,
+        eye,
+        along(eye, look, block_reach),
+        TraceMode::Blocks,
+        scratch,
+    );
     let behind = match (trace.hit, trace.passed) {
         (Some((pos, block, face)), _) => Pick::Block { pos, block, face },
         (None, Some(pos)) => Pick::Miss { pos },
@@ -959,6 +1210,10 @@ mod sound_tests {
             food: 20,
             player_box: Aabb::new(10.0, 70.0, 10.0, 11.0, 72.0, 11.0),
             blockers: &[],
+            sneaking: false,
+            yaw: 0.0,
+            pitch: 0.0,
+            adventure: false,
         }
     }
 
@@ -1132,6 +1387,241 @@ mod sound_tests {
             assert_eq!(heard.len(), 7, "{heard:?}");
             assert!(heard.windows(2).all(|w| w[1].0 - w[0].0 == 4));
         }
+    }
+
+    fn held_stack(world: &World) -> Option<(u16, u8, i16)> {
+        world.inventory.held().map(|s| (s.item, s.count, s.damage))
+    }
+
+    fn right_click(world: &mut World, pick: &Pick, env: &ClickEnv) -> Vec<ClickAction> {
+        let mut env = *env;
+        env.eye = [0.5, 62.0, 0.5];
+        let env = &env;
+        let mut clicker = Clicker::default();
+        let mut out = Vec::new();
+        let input = ClickInput {
+            use_clicks: 1,
+            ..ClickInput::default()
+        };
+        clicker.tick(world, pick, input, env, &mut out);
+        out
+    }
+
+    #[test]
+    fn flint_and_steel_lights_fire_and_wears_out() {
+        let mut world = world_with(DIRT);
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(259, 1, 10)))
+        );
+        let out = right_click(&mut world, &aim(), &env(false));
+        assert_eq!(world.block(1, 61, 1), BlockState::new(51, 0));
+        assert_eq!(held_stack(&world), Some((259, 1, 11)));
+        assert!(matches!(out[0], ClickAction::UseOnBlock { .. }));
+        assert!(out.contains(&ClickAction::Swing));
+        assert!(!out.iter().any(|a| matches!(a, ClickAction::UseItem { .. })));
+
+        let mut world = world_with(DIRT);
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(259, 1, 64)))
+        );
+        right_click(&mut world, &aim(), &env(false));
+        assert_eq!(held_stack(&world), None);
+
+        let mut world = world_with(DIRT);
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(259, 1, 10)))
+        );
+        right_click(&mut world, &aim(), &env(true));
+        assert_eq!(held_stack(&world), Some((259, 1, 10)));
+    }
+
+    #[test]
+    fn adventure_mode_places_nothing_but_still_sends_the_packets() {
+        let mut world = world_with(DIRT);
+        assert!(world.inventory.set_slot(36, Some(stack(1))));
+        let mut env = env(false);
+        env.adventure = true;
+        let out = right_click(&mut world, &aim(), &env);
+        assert_eq!(world.block(1, 61, 1), BlockState::AIR);
+        assert_eq!(held_stack(&world), Some((1, 5, 0)));
+        assert!(matches!(out[0], ClickAction::UseOnBlock { .. }));
+        assert!(!out.contains(&ClickAction::Swing));
+        assert!(matches!(out[1], ClickAction::UseItem { .. }));
+    }
+
+    #[test]
+    fn a_refused_placement_sends_no_block_packet() {
+        let mut world = world_with(DIRT);
+        assert!(world.inventory.set_slot(36, Some(stack(65))));
+        let out = right_click(&mut world, &aim(), &env(false));
+        assert!(
+            out.iter()
+                .all(|a| !matches!(a, ClickAction::UseOnBlock { .. }))
+        );
+        assert!(matches!(out[0], ClickAction::UseItem { .. }));
+        assert_eq!(held_stack(&world), Some((65, 5, 0)));
+    }
+
+    #[test]
+    fn a_door_changes_two_cells() {
+        let mut world = world_with(DIRT);
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(324, 2, 0)))
+        );
+        let out = right_click(&mut world, &aim(), &env(false));
+        assert_eq!(world.block(1, 61, 1).id(), 64);
+        assert_eq!(world.block(1, 62, 1).id(), 64);
+        assert_eq!(world.block(1, 62, 1).meta() & 8, 8);
+        assert_eq!(held_stack(&world), Some((324, 1, 0)));
+        let changed = out
+            .iter()
+            .filter(|a| matches!(a, ClickAction::Changed { .. }))
+            .count();
+        assert_eq!(changed, 2);
+    }
+
+    #[test]
+    fn an_empty_bucket_takes_a_source_block() {
+        let mut world = world_with(DIRT);
+        world.set_block(0, 62, 2, BlockState::new(9, 0));
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(325, 1, 0)))
+        );
+        let out = right_click(&mut world, &Pick::None, &env(false));
+        assert_eq!(world.block(0, 62, 2), BlockState::AIR);
+        assert_eq!(held_stack(&world), Some((326, 1, 0)));
+        assert!(out.contains(&ClickAction::Changed { block: [0, 62, 2] }));
+
+        let mut world = world_with(DIRT);
+        world.set_block(0, 62, 2, BlockState::new(9, 3));
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(325, 1, 0)))
+        );
+        right_click(&mut world, &Pick::None, &env(false));
+        assert_eq!(world.block(0, 62, 2), BlockState::new(9, 3));
+        assert_eq!(held_stack(&world), Some((325, 1, 0)));
+
+        let mut world = world_with(DIRT);
+        world.set_block(0, 62, 2, BlockState::new(11, 0));
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(325, 1, 0)))
+        );
+        right_click(&mut world, &Pick::None, &env(true));
+        assert_eq!(world.block(0, 62, 2), BlockState::AIR);
+        assert_eq!(held_stack(&world), Some((325, 1, 0)));
+    }
+
+    #[test]
+    fn a_stack_of_buckets_puts_the_full_one_in_the_next_free_slot() {
+        let mut world = world_with(DIRT);
+        world.set_block(0, 62, 2, BlockState::new(9, 0));
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(325, 3, 0)))
+        );
+        assert!(world.inventory.set_slot(37, Some(ItemStack::new(1, 1, 0))));
+        right_click(&mut world, &Pick::None, &env(false));
+        assert_eq!(held_stack(&world), Some((325, 2, 0)));
+        assert_eq!(
+            world.inventory.slot(38).map(|s| (s.item, s.count)),
+            Some((326, 1))
+        );
+    }
+
+    #[test]
+    fn a_full_bucket_empties_next_to_the_hit_face_and_ignores_liquids() {
+        let mut world = world_with(DIRT);
+        world.set_block(0, 62, 2, BlockState::new(1, 0));
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(326, 1, 0)))
+        );
+        let out = right_click(&mut world, &Pick::None, &env(false));
+        assert_eq!(world.block(0, 62, 1), BlockState::new(8, 0));
+        assert_eq!(held_stack(&world), Some((325, 1, 0)));
+        assert!(out.contains(&ClickAction::Changed { block: [0, 62, 1] }));
+
+        let mut world = world_with(DIRT);
+        world.set_block(0, 62, 1, BlockState::new(9, 0));
+        world.set_block(0, 62, 2, BlockState::new(1, 0));
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(327, 1, 0)))
+        );
+        right_click(&mut world, &Pick::None, &env(false));
+        assert_eq!(world.block(0, 62, 1), BlockState::new(10, 0));
+
+        let mut world = world_with(DIRT);
+        world.set_block(0, 62, 1, BlockState::new(1, 0));
+        world.set_block(0, 62, 2, BlockState::new(1, 0));
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(326, 1, 0)))
+        );
+        right_click(&mut world, &Pick::None, &env(false));
+        assert_eq!(held_stack(&world), Some((325, 1, 0)));
+        assert_eq!(world.block(0, 62, 0), BlockState::new(8, 0));
+    }
+
+    #[test]
+    fn a_boat_needs_water_in_reach_and_room_above_it() {
+        let mut world = world_with(DIRT);
+        world.set_block(0, 62, 2, BlockState::new(9, 0));
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(333, 5, 0)))
+        );
+        right_click(&mut world, &Pick::None, &env(false));
+        assert_eq!(held_stack(&world), Some((333, 4, 0)));
+
+        let mut world = world_with(DIRT);
+        world.set_block(0, 62, 2, BlockState::new(9, 0));
+        world.set_block(0, 63, 2, BlockState::new(1, 0));
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(333, 5, 0)))
+        );
+        right_click(&mut world, &Pick::None, &env(false));
+        assert_eq!(held_stack(&world), Some((333, 5, 0)));
+
+        let mut world = world_with(DIRT);
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(333, 5, 0)))
+        );
+        right_click(&mut world, &Pick::None, &env(false));
+        assert_eq!(held_stack(&world), Some((333, 5, 0)));
+
+        let mut world = world_with(DIRT);
+        world.set_block(0, 62, 2, BlockState::new(9, 0));
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(333, 5, 0)))
+        );
+        right_click(&mut world, &Pick::None, &env(true));
+        assert_eq!(held_stack(&world), Some((333, 5, 0)));
     }
 }
 
