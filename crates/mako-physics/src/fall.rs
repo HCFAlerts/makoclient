@@ -1,12 +1,9 @@
 const SAFE_FALL_DISTANCE: f32 = 3.0;
 const SLIME: u16 = 165;
-const HAY_BALE: u16 = 170;
-const HAY_MULTIPLIER: f32 = 0.2;
 
 pub fn landing_multiplier(block: u16, sneaking: bool) -> f32 {
     match block {
         SLIME if !sneaking => 0.0,
-        HAY_BALE => HAY_MULTIPLIER,
         _ => 1.0,
     }
 }
@@ -40,9 +37,8 @@ mod tests {
     }
 
     #[test]
-    fn hay_takes_a_fifth_and_slime_takes_nothing_unless_sneaking() {
-        assert_eq!(landing_multiplier(HAY_BALE, false), 0.2);
-        assert_eq!(fall_damage(13.0, 0, landing_multiplier(HAY_BALE, false)), 2);
+    fn hay_takes_full_damage_and_slime_takes_none_unless_sneaking() {
+        assert_eq!(landing_multiplier(170, false), 1.0);
         assert_eq!(fall_damage(40.0, 0, landing_multiplier(SLIME, false)), 0);
         assert_eq!(landing_multiplier(SLIME, true), 1.0);
         assert_eq!(landing_multiplier(1, false), 1.0);

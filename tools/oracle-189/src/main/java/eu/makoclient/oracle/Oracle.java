@@ -66,6 +66,7 @@ import net.minecraft.network.packet.s2c.play.ChunkDeltaUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.CloseScreenS2CPacket;
 import net.minecraft.network.packet.s2c.play.ConfirmGuiActionS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityStatusS2CPacket;
+import net.minecraft.network.packet.s2c.play.EntityVelocityUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.GameStateChangeS2CPacket;
 import net.minecraft.network.packet.s2c.play.HealthUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.InventoryS2CPacket;
@@ -124,6 +125,7 @@ public final class Oracle {
 	private Boolean controlNow;
 	private Screen lastScreen;
 	private List<Map<String, Object>> sounds = new ArrayList<>();
+	private List<List<Integer>> velocityUpdates = new ArrayList<>();
 	private boolean inSoundPacket;
 	private final List<Particle> spawned = new ArrayList<>();
 	private List<Map<String, Object>> births = new ArrayList<>();
@@ -209,7 +211,10 @@ public final class Oracle {
 			case SETTLE:
 				if (++settled >= scenario.settle) {
 					trace = new ArrayList<>();
-					Map<String, Object> initial = snapshot(mc.player, -1);
+					Map<String, Object> initial = snapshot(mc.player, -1, scenario.fall);
+					Box bounds = mc.player.getBoundingBox();
+					initial.put("bounds", Arrays.asList(bits(bounds.minX), bits(bounds.minY), bits(bounds.minZ),
+							bits(bounds.maxX), bits(bounds.maxY), bits(bounds.maxZ)));
 					ClientPlayerEntityAccessor sent = (ClientPlayerEntityAccessor) mc.player;
 					Map<String, Object> last = new LinkedHashMap<>();
 					last.put("x", bits(sent.makoLastX()));
@@ -239,6 +244,7 @@ public final class Oracle {
 					spawned.clear();
 					births = new ArrayList<>();
 					received = new ArrayList<>();
+					velocityUpdates = new ArrayList<>();
 					packets = new ArrayList<>();
 					capturing = true;
 					phase = Phase.RUN;
@@ -250,10 +256,14 @@ public final class Oracle {
 					break;
 				}
 				capturing = false;
-				Map<String, Object> state = snapshot(mc.player, tick);
+				Map<String, Object> state = snapshot(mc.player, tick, scenario.fall);
 				state.put("packets", packets);
 				if (scenario.sounds) {
 					state.put("sounds", sounds);
+				}
+				if (scenario.fall) {
+					state.put("velocity_updates", velocityUpdates);
+					velocityUpdates = new ArrayList<>();
 				}
 				if (scenario.probe.length > 0) {
 					List<Integer> probed = new ArrayList<>();
@@ -504,6 +514,9 @@ public final class Oracle {
 			mc.player.closeHandledScreen();
 		}
 		mc.player.inventory.setCursorStack(null);
+		if (target.fall) {
+			mc.player.fallDistance = 0.0F;
+		}
 		((ScreenHandlerAccessor) mc.player.playerScreenHandler).makoSetActionId((short) 0);
 		server.submit(() -> {
 			ServerWorld world = server.getWorld(0);
@@ -524,6 +537,9 @@ public final class Oracle {
 			ServerPlayerEntity player = server.getPlayerManager().getPlayers().get(0);
 			player.getHungerManager().setFoodLevel(target.food);
 			player.setHealth(20.0F);
+			if (target.fall) {
+				player.fallDistance = 0.0F;
+			}
 			player.extinguish();
 			player.clearStatusEffects();
 			player.addStatusEffect(new StatusEffectInstance(StatusEffect.FIRE_RESISTANCE.getId(), 1000000, 0, false, false));
@@ -1016,6 +1032,12 @@ public final class Oracle {
 		received.add(r);
 	}
 
+	public void receivedVelocity(EntityVelocityUpdateS2CPacket packet) {
+		if (receiving() && scenario.fall && packet.getId() == MinecraftClient.getInstance().player.getEntityId()) {
+			velocityUpdates.add(Arrays.asList(packet.getVelocityX(), packet.getVelocityY(), packet.getVelocityZ()));
+		}
+	}
+
 	private void receivedBlock(BlockPos at, BlockState state) {
 		Map<String, Object> r = new LinkedHashMap<>();
 		Block block = state.getBlock();
@@ -1134,7 +1156,7 @@ public final class Oracle {
 		packets.add(p);
 	}
 
-	private static Map<String, Object> snapshot(ClientPlayerEntity p, int tick) {
+	private static Map<String, Object> snapshot(ClientPlayerEntity p, int tick, boolean fall) {
 		Map<String, Object> s = new LinkedHashMap<>();
 		s.put("tick", tick);
 		s.put("x", bits(p.x));
@@ -1149,6 +1171,10 @@ public final class Oracle {
 		s.put("sprinting", p.isSprinting());
 		s.put("sneaking", p.isSneaking());
 		s.put("collided_horizontally", p.horizontalCollision);
+		if (fall) {
+			s.put("fall_distance", Integer.toHexString(Float.floatToRawIntBits(p.fallDistance)));
+			s.put("health", p.getHealth());
+		}
 		return s;
 	}
 

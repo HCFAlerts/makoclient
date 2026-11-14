@@ -17,12 +17,14 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Movement and sprint/sneak packets | ✅ | oracle | |
 | Potion effects: speed, slowness, jump boost, blindness (no sprint) read from the effect list every tick, negative amplifiers, removal; unit tested, NOT validated against the real client (no oracle scenario) | 🟡 | oracle | |
 | Potion effects on the local player (entity effect and remove packets; haste and mining fatigue used for digging) | 🟡 | oracle | |
-| Flowing water push, vines, beds, doors, trapdoors, glass panes (join own kind, glass, solid blocks), walls: unit tested, NOT validated against the real client | 🟡 | oracle | |
+| Flowing water push (shallow current and waterfall), climbing and sneaking on ladders and vines, stepping onto beds, collision with closed doors and both open hinge states, trapdoor halves and open panels, isolated panes and connections to stained panes, bars, glass and stone, straight and corner walls | ✅ | oracle (movement traces 501–514 and 520–522) | |
 | Using an item while moving (eat, drink, bow, sword block): 0.2 input slowdown, sprint ends when use starts and restarts on release, jumping and strafing while blocking | ✅ | oracle | |
 | Sprint-hit slowdown and sprint reset (W-tap) | ✅ | oracle | |
 | Creative flying (double-tap jump within 6 ticks, Player Abilities both ways, landing ends flight) and spectator (noclip, forced flight, no ladders): unit tested, NOT validated; gaps: walk speed attribute modifiers from Entity Properties | 🟡 | oracle | |
-| Fall damage hand-off (damage formula, jump boost, hay 0.2, slime 0 unless sneaking, used for the landing sound); unit tested, NOT validated; the server still applies the damage | 🟡 | server | |
+| Fall distance and damage hand-off, including Jump Boost, full damage on hay bales, and slime bounce or full damage when sneaking. The server applies damage after the client's landing packet. | ✅ | oracle + integrated server health (movement traces 515–519 and 523 for landing in shallow water); gap: the water splash sound on entering water is not modelled | |
 | Riding: Attach Entity, player follows the vehicle (boat, minecart, horse offsets), look and Steer Vehicle packets each tick, sneak unmounts; unit tested, NOT validated; gaps: horse jump charge, client-side boat prediction | 🟡 | oracle | |
+
+The [movement dev scene](images/movement-blocks-189.png) shows collision boxes and marks the climbable vine face. Render it with `cargo run -p mako-client --features mako-client/dev -- --scene movement-blocks --screenshot movement.png`.
 
 ## 2. Combat
 
