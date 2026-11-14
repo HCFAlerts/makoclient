@@ -861,7 +861,9 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
                     let state = u16::try_from(int(&message["state"])?)?;
                     world.set_block(int(&at[0])?, int(&at[1])?, int(&at[2])?, BlockState(state));
                 }
-                Some("status") if int(&message["status"])? == 9 => clicker.finish_use(),
+                Some("status") if int(&message["status"])? == 9 => {
+                    clicker.complete_use(&mut world, creative)
+                }
                 Some("health") => player.food_level = int(&message["food"])?,
                 _ => {}
             }
@@ -1081,12 +1083,39 @@ fn movement_matches_vanilla_1_8_9_tick_for_tick() -> Result {
 }
 
 fn scenario_paths() -> Result<Vec<PathBuf>> {
-    let mut scenarios: Vec<PathBuf> = fs::read_dir(dir("scenarios"))?
+    json_files(&dir("scenarios"))
+}
+
+fn json_files(folder: &Path) -> Result<Vec<PathBuf>> {
+    let mut scenarios: Vec<PathBuf> = fs::read_dir(folder)?
         .map(|e| e.map(|e| e.path()))
         .collect::<std::io::Result<_>>()?;
     scenarios.retain(|p| p.extension().is_some_and(|e| e == "json"));
     scenarios.sort();
     Ok(scenarios)
+}
+
+#[test]
+fn pending_scenarios_load_and_wait_for_a_recording() -> Result {
+    let pending = json_files(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("scenarios")
+            .join("1.8.9-pending"),
+    )?;
+    let recorded: Vec<PathBuf> = scenario_paths()?;
+    for path in &pending {
+        let scenario: Value = serde_json::from_str(&fs::read_to_string(path)?)?;
+        let mut world = build_world(&scenario)?;
+        load_loadout(&mut world, &scenario)?;
+        assert!(!steps(&scenario)?.is_empty());
+        let name = path.file_name().ok_or("file name")?;
+        assert!(
+            !recorded.iter().any(|done| done.file_name() == Some(name)),
+            "{} is recorded; remove it from 1.8.9-pending",
+            path.display()
+        );
+    }
+    Ok(())
 }
 
 #[test]
