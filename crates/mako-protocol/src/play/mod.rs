@@ -219,6 +219,7 @@ pub enum ClientPacket {
     SteerVehicle(serverbound::SteerVehicle),
     CreativeInventory(serverbound::CreativeInventoryAction),
     EnchantItem(serverbound::EnchantItem),
+    CreativeInventoryAction(window::CreativeInventoryAction),
 }
 
 impl ClientPacket {
@@ -248,6 +249,7 @@ impl ClientPacket {
             Self::SteerVehicle(p) => p.encode(),
             Self::CreativeInventory(p) => p.encode(),
             Self::EnchantItem(p) => p.encode(),
+            Self::CreativeInventoryAction(p) => p.encode(),
         }
     }
 }

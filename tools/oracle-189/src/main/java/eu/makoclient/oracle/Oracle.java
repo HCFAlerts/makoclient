@@ -54,6 +54,7 @@ import net.minecraft.network.packet.c2s.play.ClickWindowC2SPacket;
 import net.minecraft.network.packet.c2s.play.ClientCommandC2SPacket;
 import net.minecraft.network.packet.c2s.play.ClientStatusC2SPacket;
 import net.minecraft.network.packet.c2s.play.ConfirmGuiActionC2SPacket;
+import net.minecraft.network.packet.c2s.play.CreativeInventoryActionC2SPacket;
 import net.minecraft.network.packet.c2s.play.GuiCloseC2SPacket;
 import net.minecraft.network.packet.c2s.play.HandSwingC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerInteractEntityC2SPacket;
@@ -170,6 +171,9 @@ public final class Oracle {
 					if (outlineOut != null) {
 						OutlineProbe.record(mc, outlineOut);
 					}
+					if (Dump.target() != null) {
+						Dump.run(mc);
+					}
 					next(mc);
 				}
 				break;
@@ -208,6 +212,7 @@ public final class Oracle {
 				if (++waited > MAX_WAIT_TICKS) {
 					fail(mc, "scenario setup did not reach the client");
 				} else if (setupVisible(mc)) {
+					Creative.reset(mc);
 					phase = Phase.SETTLE;
 					settled = 0;
 					yaw = scenario.start.yaw;
@@ -387,8 +392,12 @@ public final class Oracle {
 		shiftNow = action.shift;
 		controlNow = action.ctrl;
 		try {
-			if (action.mouse != null) {
-				int[] at = slotPosition(screen, action.slot);
+			if (action.scroll != null) {
+				Creative.scroll(screen, action.scroll);
+			} else if (action.mouse != null) {
+				int[] at = action.at != null
+						? new int[] {accessor.makoX() + action.at[0], accessor.makoY() + action.at[1]}
+						: slotPosition(screen, action.slot);
 				if ("press".equals(action.mouse)) {
 					accessor.makoClicked(at[0], at[1], action.button);
 				} else if ("drag".equals(action.mouse)) {
@@ -433,6 +442,7 @@ public final class Oracle {
 			slots.add(stackWire(slot.getStack()));
 		}
 		ui.put("slots", slots);
+		Creative.state(screen, ui);
 		if (screen instanceof HandledScreen && screen != lastScreen) {
 			HandledScreenAccessor accessor = (HandledScreenAccessor) screen;
 			Map<String, Object> gui = new LinkedHashMap<>();
@@ -447,6 +457,10 @@ public final class Oracle {
 		}
 		lastScreen = screen;
 		return ui;
+	}
+
+	static String wire(ItemStack stack) {
+		return stackWire(stack);
 	}
 
 	private static String stackWire(ItemStack stack) {
@@ -852,6 +866,9 @@ public final class Oracle {
 		if (input.click) {
 			KeyBinding.onKeyPressed(o.attackKey.getCode());
 		}
+		if (input.pick) {
+			KeyBinding.onKeyPressed(o.pickItemKey.getCode());
+		}
 		if (input.yaw != null) {
 			yaw = input.yaw;
 		}
@@ -1174,6 +1191,10 @@ public final class Oracle {
 			p.put("mode", click.getActionType());
 			p.put("action", (int) click.getTransactionId());
 			p.put("wire", packetWire(click));
+		} else if (packet instanceof CreativeInventoryActionC2SPacket) {
+			p.put("type", "creative_action");
+			p.put("slot", ((CreativeInventoryActionC2SPacket) packet).getSlot());
+			p.put("wire", packetWire(packet));
 		} else if (packet instanceof GuiCloseC2SPacket) {
 			p.put("type", "close_window");
 			p.put("wire", packetWire(packet));

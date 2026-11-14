@@ -54,6 +54,9 @@ loom {
 				}
 				vmArg "-Dmako.oracle.scenarios=${project.findProperty('oracleScenarios') ?: file('../../crates/mako-difftest/scenarios/1.8.9').absolutePath}"
 				vmArg "-Dmako.oracle.out=${project.findProperty('oracleOut') ?: file('../../crates/mako-difftest/traces/1.8.9').absolutePath}"
+				if (project.hasProperty("oracleDump")) {
+					vmArg "-Dmako.oracle.dump=${project.oracleDump}"
+				}
 			}
 		}
 	}

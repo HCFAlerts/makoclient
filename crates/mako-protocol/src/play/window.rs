@@ -157,6 +157,29 @@ impl Packet for CloseWindowRequest {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreativeInventoryAction {
+    pub slot: i16,
+    pub item: Option<ItemStack>,
+}
+
+impl Packet for CreativeInventoryAction {
+    const ID: i32 = 0x10;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_i16(out, self.slot);
+        write_slot(out, self.item.as_ref());
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            slot: read_i16(r)?,
+            item: read_slot(r)?,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,6 +219,32 @@ mod tests {
             mode: 0,
             clicked: None,
         });
+        round_trip(CreativeInventoryAction {
+            slot: 36,
+            item: Some(ItemStack::new(1, 1, 0)),
+        });
+        round_trip(CreativeInventoryAction {
+            slot: -1,
+            item: None,
+        });
+    }
+
+    #[test]
+    fn creative_inventory_action_wire_matches_the_protocol() {
+        let action = CreativeInventoryAction {
+            slot: 36,
+            item: Some(ItemStack::new(1, 1, 0)),
+        };
+        assert_eq!(
+            action.encode().unwrap(),
+            vec![0x10, 0x00, 0x24, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00]
+        );
+        let drop = CreativeInventoryAction {
+            slot: -1,
+            item: None,
+        };
+        assert_eq!(drop.encode().unwrap(), vec![0x10, 0xff, 0xff, 0xff, 0xff]);
+        assert!(CreativeInventoryAction::decode(&[0x10, 0x00, 0x24]).is_err());
     }
 
     #[test]

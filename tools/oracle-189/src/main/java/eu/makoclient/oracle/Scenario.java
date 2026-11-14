@@ -96,6 +96,8 @@ final class Scenario {
 		Integer key;
 		String ch;
 		Integer hover;
+		int[] at;
+		Float scroll;
 	}
 
 	static final class Box {
@@ -173,8 +175,8 @@ final class Scenario {
 			}
 		}
 		for (Step step : steps) {
-			if (step.ticks <= 0 || !step.keys.matches("[WASDJNRLCUV]*")) {
-				throw new IllegalStateException(file + ": steps need ticks > 0 and keys from WASDJNRLCUV");
+			if (step.ticks <= 0 || !step.keys.matches("[WASDJNRLCUVM]*")) {
+				throw new IllegalStateException(file + ": steps need ticks > 0 and keys from WASDJNRLCUVM");
 			}
 			if (step.slot != null && (step.slot < 0 || step.slot > 8)) {
 				throw new IllegalStateException(file + ": step slot needs 0..8");

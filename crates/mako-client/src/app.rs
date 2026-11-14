@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 use glam::Vec3;
 use mako_assets::{BlockAtlas, Image, MinecraftDir, ResourcePack, VersionJar};
 use mako_audio::{MusicContext, Volumes};
-use mako_inventory::{Key, items::armor_points};
+use mako_inventory::{Key, creative::KeyPress, items::armor_points};
 use mako_physics::{
     Aabb, ClickAction, ClickEnv, ClickInput, Clicker, Pick, Target as AttackTarget, entity_box,
     eye_medium, outline_box, pick,
@@ -1483,7 +1483,10 @@ impl App {
         }
         if let Some(gamemode) = changes.gamemode {
             self.gamemode = gamemode & 7;
-            self.containers.set_creative(self.gamemode == 1);
+            let packets = self
+                .containers
+                .set_creative(self.gamemode == 1, &mut self.world.inventory);
+            self.send_window_packets(packets);
             self.sim.set_gamemode(gamemode);
         }
         if let Some(base) = changes.movement_speed {
@@ -1612,7 +1615,10 @@ impl App {
                 self.send_window_packets(packets);
                 true
             }
-            WindowEvent::MouseWheel { .. } => true,
+            WindowEvent::MouseWheel { delta, .. } => {
+                self.containers.wheel(wheel_notches(*delta));
+                true
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return true;
@@ -1625,7 +1631,7 @@ impl App {
                     }
                     _ => {}
                 }
-                if !pressed || event.repeat {
+                if !pressed || (event.repeat && !self.containers.wants_text()) {
                     return true;
                 }
                 let action = Bind::key(code).and_then(|b| self.game_options.keys.action_for(b));
@@ -1636,7 +1642,16 @@ impl App {
                     (_, Some(Action::Hotbar(slot))) => Key::Hotbar(slot),
                     _ => Key::Other,
                 };
-                let packets = self.containers.key(&mut self.world.inventory, key);
+                let press = KeyPress {
+                    key,
+                    text: event.text.as_ref().and_then(|t| t.chars().next()),
+                    backspace: code == KeyCode::Backspace,
+                    chat: action == Some(Action::Chat),
+                    ctrl: false,
+                };
+                let packets = self
+                    .containers
+                    .key(&mut self.world.inventory, press, &self.lang);
                 self.send_window_packets(packets);
                 true
             }
@@ -1645,7 +1660,34 @@ impl App {
     }
 
     fn open_container(&mut self) {
-        let packets = self.containers.open_inventory();
+        let packets = self.containers.open_inventory(&self.world.inventory);
+        self.send_window_packets(packets);
+    }
+
+    fn pick_block(&mut self) {
+        let creative = self.gamemode == 1;
+        let eye = self.sim.player.eye_position();
+        let (yaw, pitch) = (self.sim.player.head_yaw, self.sim.player.pitch);
+        let mut scratch = Vec::new();
+        let picked = pick(
+            &self.world,
+            eye,
+            yaw,
+            pitch,
+            creative,
+            attack_targets(&self.world.entities),
+            &mut scratch,
+        );
+        let Pick::Block { block, .. } = picked else {
+            return;
+        };
+        let state = self.world.block(block[0], block[1], block[2]);
+        let Some((item, damage)) = mako_inventory::items::pick_block_item(state.id(), state.meta())
+        else {
+            return;
+        };
+        let packets =
+            mako_inventory::creative::pick_block(&mut self.world.inventory, creative, item, damage);
         self.send_window_packets(packets);
     }
 
@@ -2315,6 +2357,7 @@ impl App {
                 self.open_screen(Screen::Chat("/".to_string()));
             }
             Action::Inventory if first => self.open_container(),
+            Action::PickBlock if first => self.pick_block(),
             Action::TogglePerspective if first => self.perspective = self.perspective.next(),
             Action::Hotbar(slot) if first => self.select_slot(slot),
             Action::Drop if pressed => self.drops += 1,

@@ -157,7 +157,21 @@ fn windows(scene: &Scene, inv: &mut Inventory, lang: &Translations) -> Container
             });
         }
         Some("inventory" | "inventory-effects" | "tile-items") => {
-            ui.open_inventory();
+            ui.open_inventory(inv);
+        }
+        Some("creative" | "creative-search" | "creative-inventory") => {
+            ui.set_creative(true, inv);
+            ui.open_inventory(inv);
+            match scene.name {
+                Some("creative-search") => {
+                    ui.set_creative_tab(mako_inventory::creative::SEARCH_TAB);
+                    ui.set_creative_search("wool".into(), lang);
+                }
+                Some("creative-inventory") => {
+                    ui.set_creative_tab(mako_inventory::creative::INVENTORY_TAB);
+                }
+                _ => {}
+            }
         }
         Some(
             name @ ("furnace-progress" | "brewing-progress" | "anvil-cost" | "enchant-levels"),
