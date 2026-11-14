@@ -18,7 +18,7 @@ use mako_protocol::client::ClientSettingsConfig;
 use mako_protocol::codec::Position;
 use mako_protocol::play::{clientbound::ResourcePackSend, serverbound::ResourcePackResult};
 use mako_render::crack::Crack;
-use mako_render::first_person::{HandUse, camera_bob};
+use mako_render::first_person::{HandUse, camera_bob, view_roll};
 use mako_render::objects::{arrow_direction, tnt_flash, tnt_swell, wobble_degrees};
 use mako_render::player_model::first_person_display_matrix;
 use mako_render::sections_affected_by;
@@ -88,6 +88,7 @@ use crate::text::{colored_glyphs, spans_width};
 use crate::tile_view::TileView;
 use crate::view::{Perspective, SelfModel, blocks_camera, render_camera};
 use crate::view_bob::ViewBob;
+use crate::view_hurt::ViewHurt;
 use crate::weather::{FANCY_RADIUS, RainCache};
 use crate::widgets::Rect;
 
@@ -198,6 +199,7 @@ pub struct App {
     hand: HandState,
     fov_ease: FovEase,
     view_bob: ViewBob,
+    view_hurt: ViewHurt,
     clicks: u32,
     attack_held: bool,
     use_clicks: u32,
@@ -768,6 +770,7 @@ impl App {
             hand: HandState::default(),
             fov_ease: FovEase::default(),
             view_bob: ViewBob::default(),
+            view_hurt: ViewHurt::default(),
             clicks: 0,
             attack_held: false,
             use_clicks: 0,
@@ -1383,6 +1386,7 @@ impl App {
         self.particles.clear();
         self.self_model.clear();
         self.view_bob.reset();
+        self.view_hurt.reset();
         self.day = DayClock::default();
         self.dimension = Dimension::default();
         self.weather.clear();
@@ -1467,6 +1471,9 @@ impl App {
         for &(id, event) in &changes.entity_events {
             self.animator.event(id, event);
             if event == EntityEvent::Hurt {
+                if own == Some(id) {
+                    self.view_hurt.hurt();
+                }
                 self.mods.combo.hurt(id, own, now);
             }
         }
@@ -1627,6 +1634,9 @@ impl App {
             return;
         };
         let vitals = survival.vitals();
+        if self.health.is_some_and(|before| vitals.health() < before) {
+            self.view_hurt.hurt();
+        }
         self.health = Some(vitals.health());
         self.saturation = vitals.saturation();
         self.air = vitals.air() as i16;
@@ -1809,6 +1819,7 @@ impl App {
         let mut input = self.input.physics();
         input.sprint = self.game_focused() && self.mods.sprint.key_down(input.sprint);
         input.sneak = self.sneak_input(input.sneak);
+        let dead = self.has_vitals() && self.health.is_some_and(|health| health <= 0.0);
         let net = &mut self.net;
         let clicker = &mut self.clicker;
         let clicks = &mut self.clicks;
@@ -1849,6 +1860,7 @@ impl App {
         let dig_face = &mut self.dig_face;
         let fov_ease = &mut self.fov_ease;
         let view_bob = &mut self.view_bob;
+        let view_hurt = &mut self.view_hurt;
         let riding = self.sim.ride.is_some();
         let eye_cell =
             |p: &mako_physics::Player| [p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32];
@@ -2055,6 +2067,7 @@ impl App {
                         .map(|ticks| ticks.max - ticks.remaining);
                     fov_ease.tick(fov::player_target(player, bow_ticks));
                     view_bob.tick(player, riding);
+                    view_hurt.tick(dead);
                     match net {
                         Some(net) => net.send_tick(output),
                         None => Ok(()),
@@ -2894,8 +2907,17 @@ impl App {
             w as f32 / h.max(1) as f32
         });
         let (walked, bob) = self.view_bob_sample();
-        let eye = camera_bob(self.game_options.view_bobbing, walked, bob);
+        let eye = view_roll(self.view_roll_sample())
+            * camera_bob(self.game_options.view_bobbing, walked, bob);
         Frustum::from_view_proj(&camera.view_proj_with(aspect, eye))
+    }
+
+    fn view_roll_sample(&self) -> f32 {
+        if self.in_game && self.physics_active() {
+            self.view_hurt.roll(self.sim.alpha() as f32)
+        } else {
+            0.0
+        }
     }
 
     fn view_bob_sample(&self) -> (f32, f32) {
@@ -4153,6 +4175,7 @@ impl App {
         self.push_hand(&mut hand, lighting, dt);
         self.push_shadows(&mut shadows);
         let (walked, bob) = self.view_bob_sample();
+        let roll = self.view_roll_sample();
         let outline = self.outline_target();
         let own_crack = if self.in_game {
             self.clicker.crack()
@@ -4187,6 +4210,7 @@ impl App {
         }
         *gfx.renderer.shadows_mut() = shadows;
         gfx.renderer.set_view_bob(walked, bob);
+        gfx.renderer.set_view_roll(roll);
         let (width, height) = gfx.renderer.size();
         let scale = scale_for(width, height, self.game_options.gui_scale);
         if self.pack_icons_dirty

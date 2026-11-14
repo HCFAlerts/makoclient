@@ -16,7 +16,7 @@ use crate::daylight::{
     weathered_sun_brightness,
 };
 use crate::entities::{EntityMesh, EntityRenderer};
-use crate::first_person::{camera_bob, hand_bob_correction, hand_projection};
+use crate::first_person::{camera_bob, hand_bob_correction, hand_projection, view_roll};
 use crate::frame_arena::FrameArena;
 use crate::frame_uniforms::FrameUniforms;
 use crate::outline::OutlineRenderer;
@@ -100,6 +100,7 @@ pub struct Renderer {
     view_bobbing: bool,
     view_walked: f32,
     view_bob: f32,
+    view_roll: f32,
     panorama: PanoramaRenderer,
     panorama_active: bool,
     panorama_time: f64,
@@ -557,6 +558,7 @@ impl Renderer {
             view_bobbing: true,
             view_walked: 0.0,
             view_bob: 0.0,
+            view_roll: 0.0,
             panorama,
             panorama_active: false,
             panorama_time: 0.0,
@@ -791,6 +793,10 @@ impl Renderer {
         self.view_bobbing = enabled;
     }
 
+    pub fn set_view_roll(&mut self, degrees: f32) {
+        self.view_roll = degrees;
+    }
+
     pub fn set_view_bob(&mut self, walked: f32, bob: f32) {
         self.view_walked = walked;
         self.view_bob = bob;
@@ -1012,7 +1018,8 @@ impl Renderer {
         };
         let world_view = blur.map_or(view, |blur| &blur.scene);
         let aspect = self.config.width as f32 / self.config.height as f32;
-        let bob = camera_bob(self.view_bobbing, self.view_walked, self.view_bob);
+        let bob = view_roll(self.view_roll)
+            * camera_bob(self.view_bobbing, self.view_walked, self.view_bob);
         let view_proj = camera.view_proj_with(aspect, bob);
         let environment =
             Environment::with_weather(self.sky_state, self.world.render_distance(), self.weather);
@@ -1118,6 +1125,7 @@ impl Renderer {
             &mut self.frame_uniforms,
             &mut self.frame_arena,
             &(hand_projection(aspect)
+                * view_roll(self.view_roll)
                 * hand_bob_correction(self.view_bobbing, self.view_walked, self.view_bob)),
             &self.hand_entities,
         );

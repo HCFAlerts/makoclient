@@ -62,6 +62,7 @@ mod titles;
 mod tooltip;
 mod view;
 mod view_bob;
+mod view_hurt;
 mod vitals;
 mod wallpaper;
 mod weather;
