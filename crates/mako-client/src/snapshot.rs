@@ -1006,6 +1006,7 @@ fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: 
     let pose = HandPose {
         style: old,
         using,
+        pitch: if name == "hand-map" { 60.0 } else { 0.0 },
         ..HandPose::default()
     };
     let lighting = renderer.world().lighting();

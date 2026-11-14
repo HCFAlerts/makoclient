@@ -2067,7 +2067,7 @@ impl App {
     }
 
     fn run_physics(&mut self, dt: f32) -> Result<()> {
-        let mut input = if self.sleeping.is_some() {
+        let mut input = if self.sleeping.is_some() || self.camera_entity.is_some() {
             mako_physics::Input::default()
         } else {
             self.input.physics()
@@ -4847,6 +4847,9 @@ impl App {
     }
 
     fn mouse_motion(&mut self, delta: (f64, f64)) {
+        if self.camera_entity.is_some() && self.physics_active() {
+            return;
+        }
         if self.physics_active() {
             if self.cinematic.buffers_motion() && !self.mods.freelook.is_active() {
                 self.cinematic_sample_pending = true;
@@ -6141,6 +6144,19 @@ mod tests {
         assert!((view.yaw - camera_yaw(0.0)).abs() < 0.01);
         app.camera_entity = None;
         assert_eq!(app.render_camera(0.0).position, own);
+    }
+
+    #[test]
+    fn a_camera_entity_takes_mouse_look_from_the_own_player() {
+        let mut app = zoom_app();
+        assert!(app.physics_active());
+        let yaw = app.sim.player.yaw;
+        app.mouse_motion((40.0, 0.0));
+        assert_ne!(app.sim.player.yaw, yaw);
+        let turned = app.sim.player.yaw;
+        app.camera_entity = Some(7);
+        app.mouse_motion((40.0, 0.0));
+        assert_eq!(app.sim.player.yaw, turned);
     }
 
     #[test]
