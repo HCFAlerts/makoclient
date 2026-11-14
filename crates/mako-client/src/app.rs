@@ -74,7 +74,7 @@ use crate::keybinds::{Action, Bind};
 use crate::limiter::{FrameLimiter, effective_limit};
 use crate::links;
 use crate::map_view::{ITEM_FILLED_MAP, MapSlots};
-use crate::menu::{DisconnectKind, Menu, MenuEvent, Page, config_dir, singleplayer_dir};
+use crate::menu::{DisconnectKind, Menu, MenuEvent, PackMode, Page, config_dir, singleplayer_dir};
 use crate::mobs::{self, Mobs};
 use crate::mod_menu::{ModMenu, Viewport};
 use crate::mods::{Mods, Potions, mods_path};
@@ -1797,10 +1797,18 @@ impl App {
         }
         self.mesh_queue.push(&changes.dirty);
         for request in changes.resource_packs {
-            if self.pack_requests.len() < packs::MAX_PENDING {
-                self.pack_requests.push_back(request);
-            } else {
-                self.send_pack_status(request.hash, ResourcePackResult::Declined);
+            let saves = singleplayer_dir();
+            match packs::source(&request.url, saves.as_deref()) {
+                packs::Source::Invalid => {
+                    self.send_pack_status(request.hash, ResourcePackResult::FailedDownload);
+                }
+                packs::Source::Level(path) => self.load_level_pack(request.hash, &path),
+                packs::Source::Remote if self.pack_requests.len() < packs::MAX_PENDING => {
+                    self.pack_requests.push_back(request);
+                }
+                packs::Source::Remote => {
+                    self.send_pack_status(request.hash, ResourcePackResult::Declined);
+                }
             }
         }
         self.sync_container_grab();
@@ -2657,6 +2665,41 @@ impl App {
         let Some((request, _)) = self.pack_prompt.take() else {
             return;
         };
+        self.menu.remember_pack_mode(if accept {
+            PackMode::Enabled
+        } else {
+            PackMode::Disabled
+        });
+        self.begin_pack(request, accept);
+        self.poll_resource_packs();
+        if self.in_game && self.game_focused() {
+            self.set_grab(true);
+        }
+    }
+
+    fn load_level_pack(&mut self, hash: String, path: &std::path::Path) {
+        if !path.is_file() {
+            self.send_pack_status(hash, ResourcePackResult::FailedDownload);
+            return;
+        }
+        if !self.send_pack_status(hash.clone(), ResourcePackResult::Accepted) {
+            return;
+        }
+        let status = match packs::load_level(path).and_then(|pack| {
+            self.reload_packs(pack_stack(&self.local_packs, Some(&pack)))?;
+            self.server_pack = Some(pack);
+            Ok(())
+        }) {
+            Ok(()) => ResourcePackResult::SuccessfullyLoaded,
+            Err(error) => {
+                log::warn!("world resource pack failed: {error:#}");
+                ResourcePackResult::FailedDownload
+            }
+        };
+        self.send_pack_status(hash, status);
+    }
+
+    fn begin_pack(&mut self, request: ResourcePackSend, accept: bool) {
         if !accept {
             self.send_pack_status(request.hash, ResourcePackResult::Declined);
         } else if self.send_pack_status(request.hash.clone(), ResourcePackResult::Accepted) {
@@ -2689,10 +2732,6 @@ impl App {
                 }
             }
         }
-        self.poll_resource_packs();
-        if self.in_game && self.game_focused() {
-            self.set_grab(true);
-        }
     }
 
     fn poll_resource_packs(&mut self) {
@@ -2718,7 +2757,15 @@ impl App {
             };
             self.send_pack_status(hash, status);
         }
+        let mode = self.menu.pack_mode();
         if self.pack_prompt.is_none()
+            && mode != PackMode::Prompt
+            && self.pack_download.is_none()
+            && let Some(request) = self.pack_requests.pop_front()
+        {
+            self.begin_pack(request, mode == PackMode::Enabled);
+        } else if self.pack_prompt.is_none()
+            && mode == PackMode::Prompt
             && let Some(request) = self.pack_requests.pop_front()
         {
             self.pack_prompt = Some((request, PackPrompt::new()));

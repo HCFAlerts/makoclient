@@ -426,6 +426,7 @@ fn servers_scene(
         name: name.into(),
         address: address.into(),
         icon,
+        packs: Default::default(),
     };
     let icon = crate::favicon::data_url(&scene_icon()).unwrap_or_default();
     let mut servers = vec![

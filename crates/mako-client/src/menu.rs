@@ -39,12 +39,45 @@ const RED: u32 = 0xff5555;
 const WHITE: u32 = 0xffffff;
 const DEV_WORLD: bool = cfg!(any(debug_assertions, feature = "dev"));
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PackMode {
+    #[default]
+    Prompt,
+    Enabled,
+    Disabled,
+}
+
+impl PackMode {
+    fn next(self) -> Self {
+        match self {
+            Self::Prompt => Self::Enabled,
+            Self::Enabled => Self::Disabled,
+            Self::Disabled => Self::Prompt,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Prompt => "Prompt",
+            Self::Enabled => "Enabled",
+            Self::Disabled => "Disabled",
+        }
+    }
+
+    fn is_prompt(&self) -> bool {
+        *self == Self::Prompt
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerEntry {
     pub name: String,
     pub address: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "PackMode::is_prompt")]
+    pub packs: PackMode,
 }
 
 pub fn config_dir() -> Option<PathBuf> {
@@ -153,6 +186,7 @@ pub enum Page {
         name: Field,
         address: Field,
         focus: usize,
+        packs: PackMode,
     },
     Direct {
         address: Field,
@@ -314,6 +348,7 @@ enum Action {
     Edit,
     Delete,
     ConfirmDelete,
+    Packs,
     Refresh,
     Back,
     Done,
@@ -385,6 +420,24 @@ impl Menu {
             icons: Icons::default(),
             icons_dirty: true,
             default_icon: None,
+        }
+    }
+
+    fn connected_entry(&mut self) -> Option<&mut ServerEntry> {
+        let address = self.last_server.as_deref()?;
+        self.servers.iter_mut().find(|e| e.address == address)
+    }
+
+    pub fn pack_mode(&mut self) -> PackMode {
+        self.connected_entry().map_or(PackMode::Prompt, |e| e.packs)
+    }
+
+    pub fn remember_pack_mode(&mut self, mode: PackMode) {
+        if let Some(entry) = self.connected_entry()
+            && entry.packs != mode
+        {
+            entry.packs = mode;
+            self.save();
         }
     }
 
@@ -783,7 +836,13 @@ impl Menu {
                     item(cx + 80.0, row2, 75.0, "Cancel", true, Action::Back),
                 ]
             }
-            Page::Edit { address, .. } => vec![
+            Page::Edit { address, packs, .. } => vec![
+                Item {
+                    rect: Rect::new(cx - 100.0, h / 4.0 + 72.0, 200.0, BUTTON_H),
+                    label: Cow::Owned(format!("Server Resource Packs: {}", packs.label())),
+                    enabled: true,
+                    id: Action::Packs,
+                },
                 item(
                     cx - 100.0,
                     h / 4.0 + 96.0 + 18.0,
@@ -927,6 +986,12 @@ impl Menu {
                     name: Field::new("Minecraft Server", MAX_NAME),
                     address: Field::new("", MAX_ADDRESS),
                     focus: 1,
+                    packs: PackMode::Prompt,
+                }
+            }
+            (Action::Packs, Page::Edit { packs, .. }) => {
+                if let Page::Edit { packs: current, .. } = &mut self.page {
+                    *current = packs.next();
                 }
             }
             (Action::Edit, Page::Servers { selected: Some(i) }) => {
@@ -936,6 +1001,7 @@ impl Menu {
                         name: Field::new(&entry.name, MAX_NAME),
                         address: Field::new(&entry.address, MAX_ADDRESS),
                         focus: 1,
+                        packs: entry.packs,
                     };
                 }
             }
@@ -962,10 +1028,12 @@ impl Menu {
                     index,
                     name,
                     address,
+                    packs,
                     ..
                 },
             ) => {
                 let entry = ServerEntry {
+                    packs,
                     name: if name.text.trim().is_empty() {
                         "Minecraft Server".into()
                     } else {
@@ -1332,6 +1400,7 @@ impl Menu {
                 address,
                 focus,
                 index,
+                ..
             } => {
                 let title = if index.is_some() {
                     "Edit Server Info"
@@ -1629,6 +1698,7 @@ mod tests {
             name: name.into(),
             address: address.into(),
             icon: None,
+            packs: PackMode::Prompt,
         }
     }
 
@@ -1833,6 +1903,7 @@ mod tests {
                 name: Field::new("A", 32),
                 address: Field::new("b", 64),
                 focus: 0,
+                packs: PackMode::Prompt,
             },
             Page::ConfirmDelete { index: 0 },
             Page::Direct {
@@ -2215,6 +2286,41 @@ mod tests {
         assert_eq!(m.page, Page::Servers { selected: Some(19) });
         m.wheel(100, size);
         assert_eq!(m.scroll, 0.0);
+    }
+
+    #[test]
+    fn resource_pack_mode_cycles_saves_and_follows_the_connected_server() {
+        let size = (427.0, 240.0);
+        let lang = Arc::new(Translations::default());
+        let mut m = list_menu(&["A"]);
+        m.page = Page::Servers { selected: Some(0) };
+        click_label(&mut m, size, "Edit");
+        click_label(&mut m, size, "Server Resource Packs: Prompt");
+        click_label(&mut m, size, "Server Resource Packs: Enabled");
+        assert!(has_label(&m, size, "Server Resource Packs: Disabled"));
+        click_label(&mut m, size, "Server Resource Packs: Disabled");
+        click_label(&mut m, size, "Server Resource Packs: Prompt");
+        click_label(&mut m, size, "Done");
+        assert_eq!(m.servers[0].packs, PackMode::Enabled);
+        m.page = Page::Servers { selected: Some(0) };
+        m.act(Action::Join, &lang);
+        assert_eq!(m.pack_mode(), PackMode::Enabled);
+        m.remember_pack_mode(PackMode::Disabled);
+        assert_eq!(m.servers[0].packs, PackMode::Disabled);
+        m.last_server = Some("elsewhere".into());
+        assert_eq!(m.pack_mode(), PackMode::Prompt);
+        m.remember_pack_mode(PackMode::Enabled);
+        assert_eq!(m.servers[0].packs, PackMode::Disabled);
+    }
+
+    #[test]
+    fn resource_pack_mode_round_trips_and_old_files_default_to_prompt() {
+        let text = r#"[{"name":"A","address":"a"},{"name":"B","address":"b","packs":"disabled"}]"#;
+        let list: Vec<ServerEntry> = serde_json::from_str(text).expect("list");
+        assert_eq!(list[0].packs, PackMode::Prompt);
+        assert_eq!(list[1].packs, PackMode::Disabled);
+        let saved = serde_json::to_string(&list).expect("json");
+        assert!(saved.matches("packs").count() == 1);
     }
 
     #[test]
