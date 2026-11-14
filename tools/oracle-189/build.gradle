@@ -21,7 +21,10 @@ tasks.withType(JavaCompile).configureEach {
 loom {
 	runs {
 		client {
-			if (project.hasProperty("shotPort")) {
+			if (project.hasProperty("particlePort")) {
+				vmArg "-Dmako.particles.out=${project.particleOut}"
+				programArgs "--server", "127.0.0.1", "--port", "${project.particlePort}", "--width", "854", "--height", "480"
+			} else if (project.hasProperty("shotPort")) {
 				if (project.hasProperty("shotDir")) {
 					vmArg "-Dmako.shot.dir=${project.shotDir}"
 				}

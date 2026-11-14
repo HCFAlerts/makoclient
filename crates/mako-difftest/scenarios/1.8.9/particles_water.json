@@ -1,0 +1,19 @@
+{"name": "particles_water", "start": {"x": 0.5, "y": 4.0, "z": 0.5, "yaw": 0.0, "pitch": 0.0},
+ "blocks": [{"from": [-6, 3, -6], "to": [6, 3, 8], "id": 1, "meta": 0}, {"from": [-2, 4, 1], "to": [4, 7, 1], "id": 1, "meta": 0}, {"from": [-2, 4, 7], "to": [4, 7, 7], "id": 1, "meta": 0}, {"from": [-2, 4, 2], "to": [-2, 7, 6], "id": 1, "meta": 0}, {"from": [4, 4, 2], "to": [4, 7, 6], "id": 1, "meta": 0}, {"from": [-1, 4, 2], "to": [3, 6, 6], "id": 9, "meta": 0}],
+ "events": [
+  {"tick": 0, "particle": {"id": 4, "at": [0.5, 5.0, 3.5], "velocity": [0.02, 0.05, 0.01], "data": []}},
+  {"tick": 0, "particle": {"id": 5, "at": [0.5, 5.0, 3.5], "velocity": [0.02, 0.05, 0.01], "data": []}},
+  {"tick": 0, "particle": {"id": 6, "at": [0.5, 5.0, 3.5], "velocity": [0.02, 0.05, 0.01], "data": []}},
+  {"tick": 0, "particle": {"id": 7, "at": [0.5, 5.0, 3.5], "velocity": [0.02, 0.05, 0.01], "data": []}},
+  {"tick": 0, "particle": {"id": 8, "at": [0.5, 5.0, 3.5], "velocity": [0.02, 0.05, 0.01], "data": []}},
+  {"tick": 0, "particle": {"id": 9, "at": [0.5, 5.0, 3.5], "velocity": [0.02, 0.05, 0.01], "data": []}},
+  {"tick": 0, "particle": {"id": 11, "at": [0.5, 5.0, 3.5], "velocity": [0.02, 0.05, 0.01], "data": []}},
+  {"tick": 0, "particle": {"id": 18, "at": [0.5, 5.0, 3.5], "velocity": [0.02, 0.05, 0.01], "data": []}},
+  {"tick": 0, "particle": {"id": 19, "at": [0.5, 5.0, 3.5], "velocity": [0.02, 0.05, 0.01], "data": []}},
+  {"tick": 0, "particle": {"id": 39, "at": [0.5, 5.0, 3.5], "velocity": [0.02, 0.05, 0.01], "data": []}},
+  {"tick": 0, "particle": {"id": 4, "at": [0.5, 6.6, 4.5], "velocity": [0.0, 0.1, 0.0], "data": []}},
+  {"tick": 0, "particle": {"id": 18, "at": [0.5, 6.6, 4.5], "velocity": [0.0, 0.1, 0.0], "data": []}},
+  {"tick": 0, "particle": {"id": 19, "at": [0.5, 6.6, 4.5], "velocity": [0.0, 0.1, 0.0], "data": []}},
+  {"tick": 0, "particle": {"id": 39, "at": [0.5, 6.6, 4.5], "velocity": [0.0, 0.1, 0.0], "data": []}}
+ ],
+ "steps": [{"ticks": 120, "keys": ""}]}

@@ -2,6 +2,7 @@ pub mod arena;
 pub mod atlas;
 pub mod boxes;
 pub mod camera;
+pub mod clouds;
 pub mod crack;
 pub mod daylight;
 pub mod entities;
@@ -13,6 +14,7 @@ pub mod mesher;
 pub mod occlusion;
 pub mod outline;
 pub mod pacing;
+pub mod particles;
 pub mod player_model;
 pub mod sky;
 pub mod ui;
@@ -24,6 +26,7 @@ pub mod world_renderer;
 pub use atlas::checker_atlas;
 pub use boxes::Boxes;
 pub use camera::{Camera, MoveInput};
+pub use clouds::{CloudSettings, Weather};
 pub use daylight::{DayClock, Dimension, SkyState, WeatherView};
 pub use entities::{
     Armour, Cape, EntityMesh, HandArm, HeldItem, LEATHER_DEFAULT, PlayerInstance, SKIN_SLOTS,
@@ -33,6 +36,7 @@ pub use gpu::{RenderError, Renderer, Screenshot, backend_candidates};
 pub use mesh_queue::MeshQueue;
 pub use mesher::{Mesher, SectionMesh, mesh_sections, sections_affected_by};
 pub use occlusion::Connectivity;
+pub use particles::{BlockTiles, MAX_PARTICLES, ParticleBatch, ParticleInstance};
 pub use player_model::{
     ARMOUR_SLOTS, ArmPose, CapeSwing, INVENTORY_MODEL_SCALE, PlayerPose, name_tag_anchor,
 };

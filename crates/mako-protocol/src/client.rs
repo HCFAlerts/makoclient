@@ -230,7 +230,9 @@ pub enum ServerEvent {
         level: i32,
         total: i32,
     },
+    Particle(crate::play::particle::Particle),
     Explosion {
+        radius: f32,
         center: [f32; 3],
         blocks: Vec<(i32, i32, i32)>,
         player_motion: [f32; 3],
@@ -923,7 +925,9 @@ impl ReadLoop {
                 id: p.entity_id,
                 head_yaw: p.head_yaw,
             })?,
+            ClientboundPacket::Particle(p) => self.emit(ServerEvent::Particle(p))?,
             ClientboundPacket::Explosion(p) => self.emit(ServerEvent::Explosion {
+                radius: p.radius,
                 center: [p.x, p.y, p.z],
                 blocks: p.affected_blocks().collect(),
                 player_motion: p.player_motion,
@@ -1576,6 +1580,7 @@ mod tests {
         ));
         let ServerEvent::Explosion {
             center,
+            radius,
             blocks,
             player_motion,
         } = expect_event(&conn)
@@ -1583,6 +1588,7 @@ mod tests {
             panic!("expected Explosion");
         };
         assert_eq!(center, [0.5, 64.5, 0.5]);
+        assert_eq!(radius, 2.0);
         assert_eq!(blocks, vec![(0, 63, 0)]);
         assert_eq!(player_motion, [0.25, 0.0, 0.0]);
         let ServerEvent::EntitiesDestroyed(ids) = expect_event(&conn) else {

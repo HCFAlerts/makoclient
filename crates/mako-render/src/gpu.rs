@@ -5,6 +5,7 @@ use mako_assets::{BlockAtlas, Image};
 
 use crate::boxes::{BoxRenderer, Boxes};
 use crate::camera::Camera;
+use crate::clouds::{CloudRenderer, CloudSettings, Weather};
 use crate::crack::{Crack, CrackRenderer};
 use crate::daylight::{
     Dimension, Environment, SkyState, WeatherView, celestial_angle, weathered_sun_brightness,
@@ -13,6 +14,7 @@ use crate::entities::{EntityMesh, EntityRenderer};
 use crate::first_person::hand_projection;
 use crate::outline::OutlineRenderer;
 use crate::pacing::{InFlight, MAX_FRAMES_IN_FLIGHT, PresentPacer};
+use crate::particles::{ParticleBatch, ParticleRenderer};
 use crate::sky::SkyRenderer;
 use crate::ui::{Ui, UiRenderer};
 use crate::weather::{Bolt, RainColumn, WeatherRenderer};
@@ -71,6 +73,12 @@ pub struct Renderer {
     sky_state: SkyState,
     weather: WeatherView,
     weather_renderer: WeatherRenderer,
+    clouds: CloudRenderer,
+    cloud_settings: CloudSettings,
+    cloud_ticks: f64,
+    cloud_weather: Weather,
+    particles: ParticleRenderer,
+    particle_batch: ParticleBatch,
     cracks: Option<CrackRenderer>,
     crack_list: Vec<Crack>,
     depth_view: wgpu::TextureView,
@@ -287,6 +295,9 @@ impl Renderer {
         let outline = OutlineRenderer::new(&device, config.format, DEPTH_FORMAT);
         let sky = SkyRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
         let weather_renderer = WeatherRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
+        let clouds = CloudRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
+        let mut particles = ParticleRenderer::new(&device, config.format, DEPTH_FORMAT);
+        particles.set_atlas(&device, world.atlas_view());
         let cracks = CrackRenderer::new(&device, &queue, atlas, config.format, DEPTH_FORMAT);
         let depth_view = create_depth_view(&device, config.width, config.height);
         log::info!("renderer ready, format {:?}", config.format);
@@ -310,6 +321,12 @@ impl Renderer {
             sky_state: SkyState::default(),
             weather: WeatherView::default(),
             weather_renderer,
+            clouds,
+            cloud_settings: CloudSettings::default(),
+            cloud_ticks: 0.0,
+            cloud_weather: Weather::default(),
+            particles,
+            particle_batch: ParticleBatch::default(),
             cracks,
             crack_list: Vec::new(),
             depth_view,
@@ -408,6 +425,22 @@ impl Renderer {
         self.sky.set_textures(sun, moon_phases)
     }
 
+    pub fn set_cloud_texture(&mut self, image: &Image) -> bool {
+        self.clouds.set_mask(image)
+    }
+
+    pub fn set_cloud_settings(&mut self, settings: CloudSettings) {
+        self.cloud_settings = settings;
+    }
+
+    pub fn set_cloud_ticks(&mut self, ticks: f64) {
+        self.cloud_ticks = ticks;
+    }
+
+    pub fn set_cloud_weather(&mut self, rain: f32, thunder: f32) {
+        self.cloud_weather = Weather { rain, thunder };
+    }
+
     pub fn set_armour_textures(&self, textures: &[Option<Image>]) {
         self.entity_renderer.set_armour(&self.queue, textures);
     }
@@ -430,6 +463,22 @@ impl Renderer {
 
     pub fn hand_entities_mut(&mut self) -> &mut EntityMesh {
         &mut self.hand_entities
+    }
+
+    pub fn set_particle_sheet(&mut self, image: &Image) -> bool {
+        self.particles.set_sheet(&self.device, &self.queue, image)
+    }
+
+    pub fn particle_batch_mut(&mut self) -> &mut ParticleBatch {
+        &mut self.particle_batch
+    }
+
+    pub fn set_block_animations(&mut self, animator: mako_assets::Animator) {
+        self.world.set_animations(animator);
+    }
+
+    pub fn tick_block_animations(&mut self) {
+        self.world.tick_animations();
     }
 
     pub fn set_outline(&mut self, target: Option<(Vec3, Vec3)>) {
@@ -566,6 +615,14 @@ impl Renderer {
             &environment,
             self.sky_state.time,
         );
+        self.clouds.prepare(
+            &view_proj,
+            camera.position,
+            &environment,
+            self.cloud_ticks,
+            self.cloud_settings,
+            self.cloud_weather,
+        );
         self.world.prepare(&view_proj, camera.position);
         self.weather_renderer.prepare(
             &view_proj,
@@ -578,6 +635,14 @@ impl Renderer {
             .prepare(&self.device, &self.queue, &view_proj, &self.boxes);
         self.entity_renderer
             .prepare(&self.device, &self.queue, &view_proj, &self.entities);
+        self.particles.prepare(
+            &self.queue,
+            camera,
+            &view_proj,
+            self.world.light_params(),
+            &fog,
+            &self.particle_batch,
+        );
         if let Some(cracks) = &mut self.cracks {
             cracks.prepare(&self.queue, &view_proj, &self.crack_list);
         }
@@ -649,6 +714,8 @@ impl Renderer {
             self.outline.draw(&mut pass);
             self.world.draw_translucent(&mut pass);
             self.weather_renderer.draw(&mut pass);
+            self.clouds.draw(&mut pass);
+            self.particles.draw(&mut pass);
         }
         if self.entity_renderer.has_hand() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

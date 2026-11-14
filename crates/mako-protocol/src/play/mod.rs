@@ -1,4 +1,5 @@
 pub mod clientbound;
+pub mod particle;
 pub mod players;
 pub mod server_ui;
 pub mod serverbound;
@@ -46,6 +47,7 @@ pub enum ClientboundPacket {
     EntityTeleport(clientbound::EntityTeleport),
     EntityHeadLook(clientbound::EntityHeadLook),
     Explosion(clientbound::Explosion),
+    Particle(particle::Particle),
     SetExperience(clientbound::SetExperience),
     PlayerListItem(players::PlayerListItem),
     Animation(players::Animation),
@@ -122,6 +124,7 @@ impl ClientboundPacket {
             c::EntityTeleport::ID => Self::EntityTeleport(c::EntityTeleport::decode(payload)?),
             c::EntityHeadLook::ID => Self::EntityHeadLook(c::EntityHeadLook::decode(payload)?),
             c::Explosion::ID => Self::Explosion(c::Explosion::decode(payload)?),
+            particle::Particle::ID => Self::Particle(particle::Particle::decode(payload)?),
             c::SetExperience::ID => Self::SetExperience(c::SetExperience::decode(payload)?),
             players::PlayerListItem::ID => {
                 Self::PlayerListItem(players::PlayerListItem::decode(payload)?)

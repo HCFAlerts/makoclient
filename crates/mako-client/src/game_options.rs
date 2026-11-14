@@ -56,7 +56,10 @@ pub struct GameOptions {
     pub max_fps: u32,
     pub vsync: bool,
     pub gui_scale: u8,
+    pub particles: u8,
     pub fullscreen: bool,
+    pub fancy_graphics: bool,
+    pub clouds: bool,
     pub gamma: f32,
     pub sensitivity: f32,
     pub invert_mouse: bool,
@@ -72,7 +75,10 @@ impl Default for GameOptions {
             max_fps: 120,
             vsync: true,
             gui_scale: 0,
+            particles: 0,
             fullscreen: false,
+            fancy_graphics: true,
+            clouds: true,
             gamma: 0.0,
             sensitivity: 0.5,
             invert_mouse: false,
@@ -152,12 +158,36 @@ impl GameOptions {
         format!("GUI Scale: {name}")
     }
 
+    pub fn particles_label(&self) -> String {
+        let name = match self.particles {
+            1 => "Decreased",
+            2 => "Minimal",
+            _ => "All",
+        };
+        format!("Particles: {name}")
+    }
+
+    pub fn cycle_particles(&mut self) {
+        self.particles = (self.particles + 1) % 3;
+    }
+
     pub fn vsync_label(&self) -> String {
         format!("Use VSync: {}", on_off(self.vsync))
     }
 
     pub fn fullscreen_label(&self) -> String {
         format!("Fullscreen: {}", on_off(self.fullscreen))
+    }
+
+    pub fn graphics_label(&self) -> String {
+        format!(
+            "Graphics: {}",
+            if self.fancy_graphics { "Fancy" } else { "Fast" }
+        )
+    }
+
+    pub fn clouds_label(&self) -> String {
+        format!("Clouds: {}", on_off(self.clouds))
     }
 
     pub fn invert_label(&self) -> String {
@@ -225,6 +255,11 @@ impl GameOptions {
                     self.gui_scale = v;
                 }
             }
+            "particles" => {
+                if let Some(v) = value.trim().parse::<u8>().ok().filter(|v| *v < 3) {
+                    self.particles = v;
+                }
+            }
             "enableVsync" => {
                 if let Some(v) = parse_bool(value) {
                     self.vsync = v;
@@ -233,6 +268,16 @@ impl GameOptions {
             "fullscreen" => {
                 if let Some(v) = parse_bool(value) {
                     self.fullscreen = v;
+                }
+            }
+            "fancyGraphics" => {
+                if let Some(v) = parse_bool(value) {
+                    self.fancy_graphics = v;
+                }
+            }
+            "clouds" => {
+                if let Some(v) = parse_bool(value) {
+                    self.clouds = v;
                 }
             }
             "invertYMouse" => {
@@ -268,7 +313,10 @@ impl GameOptions {
         line("maxFps", self.max_fps.to_string());
         line("enableVsync", self.vsync.to_string());
         line("guiScale", self.gui_scale.to_string());
+        line("particles", self.particles.to_string());
         line("fullscreen", self.fullscreen.to_string());
+        line("fancyGraphics", self.fancy_graphics.to_string());
+        line("clouds", self.clouds.to_string());
         line("gamma", format!("{}", self.gamma));
         line("mouseSensitivity", format!("{}", self.sensitivity));
         line("invertYMouse", self.invert_mouse.to_string());
@@ -336,6 +384,8 @@ mod tests {
             vsync: false,
             gui_scale: 2,
             fullscreen: true,
+            fancy_graphics: false,
+            clouds: false,
             gamma: 0.25,
             sensitivity: 0.75,
             invert_mouse: true,
@@ -349,12 +399,27 @@ mod tests {
         options.save(Some(&path)).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("fov:95\n"));
+        assert!(text.contains("fancyGraphics:false\n"));
+        assert!(text.contains("clouds:false\n"));
         assert!(text.contains("key_key.jump:45\n"));
         assert!(text.contains("key_key.attack:-96\n"));
         assert!(text.contains("key_key.hotbar.9:10\n"));
         assert_eq!(GameOptions::load(Some(&path)), options);
         assert_eq!(GameOptions::load(None), GameOptions::default());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn graphics_and_cloud_labels_follow_the_options() {
+        let mut options = GameOptions::default();
+        assert_eq!(options.graphics_label(), "Graphics: Fancy");
+        assert_eq!(options.clouds_label(), "Clouds: ON");
+        options.fancy_graphics = false;
+        options.clouds = false;
+        assert_eq!(options.graphics_label(), "Graphics: Fast");
+        assert_eq!(options.clouds_label(), "Clouds: OFF");
+        let bad = GameOptions::parse("fancyGraphics:2\nclouds:fast\n");
+        assert!(bad.fancy_graphics && bad.clouds);
     }
 
     #[test]
@@ -382,6 +447,7 @@ mod tests {
         assert_eq!(options.sensitivity, 1.0);
         assert!(!options.invert_mouse);
         assert!(options.fullscreen);
+        assert!(options.fancy_graphics && options.clouds);
         assert_eq!(options.keys, KeyBinds::default());
         let binary = String::from_utf8_lossy(&[0xff, 0xfe, b':', 0x80, b'\n']).into_owned();
         assert_eq!(
