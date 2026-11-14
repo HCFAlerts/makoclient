@@ -13,6 +13,7 @@ const VERTEX_SIZE: u64 = std::mem::size_of::<TileVertex>() as u64;
 struct FrameUniform {
     view_proj: [[f32; 4]; 4],
     light: [f32; 4],
+    extra: [f32; 4],
 }
 
 struct Stream {
@@ -292,10 +293,11 @@ impl TileRenderer {
             .upload(device, queue, "animated tile entities", vertices);
     }
 
-    pub fn prepare(&self, queue: &GatedQueue, view_proj: &Mat4, light: [f32; 4]) {
+    pub fn prepare(&self, queue: &GatedQueue, view_proj: &Mat4, light: [f32; 4], extra: [f32; 4]) {
         let uniform = FrameUniform {
             view_proj: view_proj.to_cols_array_2d(),
             light,
+            extra,
         };
         queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(&uniform));
     }

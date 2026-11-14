@@ -86,6 +86,7 @@ struct FrameUniform {
     up: [f32; 4],
     light: [f32; 4],
     fog: FogUniform,
+    extra: [f32; 4],
 }
 
 pub struct ParticleRenderer {
@@ -282,7 +283,7 @@ impl ParticleRenderer {
         queue: &GatedQueue,
         camera: &crate::Camera,
         view_proj: &Mat4,
-        light: [f32; 4],
+        [light, extra]: [[f32; 4]; 2],
         fog: &FogUniform,
         batch: &ParticleBatch,
     ) {
@@ -302,6 +303,7 @@ impl ParticleRenderer {
             up: up.extend(0.0).to_array(),
             light,
             fog: *fog,
+            extra,
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
         if !sheet.is_empty() {
