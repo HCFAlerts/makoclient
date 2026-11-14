@@ -221,33 +221,23 @@ body[data-frame="custom"] .topbar {
 nav {
   display: flex;
   align-items: center;
-  gap: 0.375rem;
-  padding: 0.25rem;
-  background: rgba(238, 244, 250, 0.03);
-  border: 1px solid var(--edge);
-  border-radius: 999px;
+  gap: 0.5rem;
 }
 .nav-item {
   position: relative;
-  padding: 0 1.25rem;
-  border-radius: 999px;
+  padding: 0 0.875rem;
   color: var(--muted);
   font-size: 0.9375rem;
   font-weight: 600;
   line-height: 2.25rem;
   white-space: nowrap;
-  transition:
-    color 0.18s var(--ease),
-    background-color 0.18s var(--ease);
+  transition: color 0.18s var(--ease);
 }
 .nav-item:hover {
   color: var(--text);
-  background: rgba(238, 244, 250, 0.05);
 }
 .nav-item.active {
   color: #fff;
-  background: rgba(22, 136, 255, 0.16);
-  box-shadow: inset 0 0 0 1px rgba(22, 136, 255, 0.4);
 }
 .topbar-end {
   display: flex;
@@ -259,9 +249,7 @@ nav {
 }
 .env-badge {
   flex: none;
-  padding: 0.125rem 0.5rem;
-  border: 1px solid currentColor;
-  border-radius: 4px;
+  padding: 0;
   color: var(--accent-bright);
   font-family: var(--brand-font);
   font-size: 0.6875rem;
@@ -439,15 +427,9 @@ nav {
   gap: 0.625rem;
   min-width: 0;
   height: 2.5rem;
-  padding: 0 0.75rem 0 0.375rem;
-  background: rgba(238, 244, 250, 0.04);
-  border: 1px solid var(--edge);
-  border-radius: 999px;
+  padding: 0 0.25rem;
   color: var(--soft);
-  transition:
-    color 0.16s,
-    background-color 0.16s,
-    border-color 0.16s;
+  transition: color 0.16s;
 }
 .profile [data-icon="chevron"] {
   margin-left: -0.125rem;
@@ -456,8 +438,11 @@ nav {
 .profile:hover,
 .profile[aria-expanded="true"] {
   color: var(--text);
-  background: rgba(238, 244, 250, 0.08);
-  border-color: rgba(238, 244, 250, 0.14);
+}
+.profile .ms-logo {
+  flex: none;
+  width: 1.125rem;
+  height: 1.125rem;
 }
 .account-head {
   flex: none;
@@ -469,25 +454,6 @@ nav {
 .profile .account-head {
   border-radius: 6px;
 }
-.account-head.silhouette {
-  display: grid;
-  place-items: center;
-  background: linear-gradient(180deg, #1d3d68, #102340);
-  box-shadow: inset 0 0 0 1px rgba(90, 162, 255, 0.35);
-  color: #8ec0ff;
-}
-.account-head.silhouette svg {
-  width: 1.125rem;
-  height: 1.125rem;
-  stroke: none;
-  fill: currentColor;
-  shape-rendering: crispEdges;
-}
-.account-head.large {
-  width: 2.75rem;
-  height: 2.75rem;
-  border-radius: 6px;
-}
 .profile-name {
   max-width: 10rem;
   overflow: hidden;
@@ -497,13 +463,45 @@ nav {
   right: 0;
   width: 17rem;
 }
-.account-menu-head {
+.account-list {
+  display: grid;
+  gap: 0.125rem;
+}
+.account-entry {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
-  margin-bottom: 0.25rem;
-  padding: 0.625rem 0.625rem 0.875rem;
-  border-bottom: 1px solid var(--edge);
+  gap: 0.25rem;
+}
+.account-entry .menu-item {
+  flex: 1;
+  min-width: 0;
+  justify-content: space-between;
+}
+.account-entry .menu-item[aria-current="true"] {
+  color: var(--text);
+}
+.account-entry-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.account-remove {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 6px;
+  color: var(--muted);
+  outline: none;
+  transition: color 0.14s;
+}
+.account-remove svg {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+.account-remove:hover,
+.account-remove:focus {
+  color: #ffc4ca;
 }
 .account-menu .menu-item svg {
   width: 1rem;

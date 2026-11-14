@@ -60,46 +60,38 @@
             aria-expanded="false"
             hidden
           >
-            <img class="account-head" id="account-head" alt="" hidden /><span
-              class="account-head silhouette"
-              id="account-head-empty"
-              data-icon="skin"
+            <svg
+              class="ms-logo"
+              id="account-logo"
+              viewBox="0 0 21 21"
               aria-hidden="true"
-            ></span>
-            <span class="profile-name" id="account-name">Sign in</span
-            ><span data-icon="chevron"></span>
+            >
+              <rect x="1" y="1" width="9" height="9" fill="#f25022" />
+              <rect x="11" y="1" width="9" height="9" fill="#7fba00" />
+              <rect x="1" y="11" width="9" height="9" fill="#00a4ef" />
+              <rect x="11" y="11" width="9" height="9" fill="#ffb900" /></svg
+            ><img class="account-head" id="account-head" alt="" hidden /><span
+              class="profile-name"
+              id="account-name"
+              >Sign in</span
+            ><span data-icon="chevron" id="account-chevron" hidden></span>
           </button>
           <div
             class="menu account-menu"
             id="account-menu"
             role="menu"
-            aria-label="Account"
+            aria-label="Accounts"
             hidden
           >
-            <div class="account-menu-head">
-              <img class="account-head large" id="account-menu-head" alt="" />
-              <div class="account-row-text">
-                <strong id="account-menu-name"></strong
-                ><small>Microsoft account</small>
-              </div>
-            </div>
+            <div class="account-list" id="account-list"></div>
             <button
               class="menu-item"
-              id="account-switch"
+              id="account-add"
               type="button"
               role="menuitem"
               tabindex="-1"
             >
-              <span data-icon="swap"></span>Use another account
-            </button>
-            <button
-              class="menu-item danger"
-              id="account-sign-out"
-              type="button"
-              role="menuitem"
-              tabindex="-1"
-            >
-              <span data-icon="logout"></span>Sign out
+              <span data-icon="swap"></span>Add account
             </button>
           </div>
         </div>

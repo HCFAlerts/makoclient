@@ -505,6 +505,14 @@ function account() {
   );
 }
 
+function accountList() {
+  return account().accounts ?? [];
+}
+
+function hasAccounts() {
+  return accountList().length > 0;
+}
+
 function signedIn() {
   return account().phase === "signed_in";
 }
@@ -519,12 +527,55 @@ function needsSignIn() {
   return !current.dev_build && current.available && !signedIn();
 }
 
-const accountMenu = popover($("#account-button"), $("#account-menu"), signedIn);
+const accountMenu = popover(
+  $("#account-button"),
+  $("#account-menu"),
+  hasAccounts,
+);
 
-function setHead(image, empty, url) {
+function setHead(image, url) {
   image.hidden = !url;
   if (url && image.getAttribute("src") !== url) image.src = url;
-  if (empty) empty.hidden = !image.hidden;
+}
+
+function renderAccountList() {
+  const rows = accountList().map((entry) => {
+    const row = document.createElement("div");
+    row.className = "account-entry";
+    const pick = document.createElement("button");
+    pick.type = "button";
+    pick.className = "menu-item";
+    pick.setAttribute("role", "menuitem");
+    pick.tabIndex = -1;
+    pick.dataset.uuid = entry.uuid;
+    pick.dataset.action = "switch";
+    if (entry.active) pick.setAttribute("aria-current", "true");
+    const name = document.createElement("span");
+    name.className = "account-entry-name";
+    name.textContent = entry.name;
+    pick.append(name);
+    if (entry.active) {
+      const mark = document.createElement("span");
+      mark.dataset.icon = "check";
+      pick.append(mark);
+    }
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "account-remove";
+    remove.setAttribute("role", "menuitem");
+    remove.tabIndex = -1;
+    remove.dataset.uuid = entry.uuid;
+    remove.dataset.action = "remove";
+    remove.setAttribute("aria-label", `Remove ${entry.name}`);
+    remove.title = "Remove account";
+    const cross = document.createElement("span");
+    cross.dataset.icon = "close";
+    remove.append(cross);
+    row.append(pick, remove);
+    decorate(row);
+    return row;
+  });
+  $("#account-list").replaceChildren(...rows);
 }
 
 function accountLabel(current) {
@@ -574,13 +625,13 @@ function renderAccount() {
   );
   button.setAttribute(
     "aria-haspopup",
-    isSignedIn ? "menu" : offlineOnly() ? "false" : "dialog",
+    hasAccounts() ? "menu" : offlineOnly() ? "false" : "dialog",
   );
-  const head = isSignedIn ? current.head : null;
-  setHead($("#account-head"), $("#account-head-empty"), head);
-  setHead($("#account-menu-head"), null, head);
-  $("#account-menu-name").textContent = isSignedIn ? current.name : "";
-  if (!isSignedIn) accountMenu.close(false);
+  $("#account-logo").hidden = isSignedIn || offlineOnly();
+  $("#account-chevron").hidden = !hasAccounts();
+  setHead($("#account-head"), isSignedIn ? current.head : null);
+  renderAccountList();
+  if (!hasAccounts()) accountMenu.close(false);
 
   $("#account").hidden = !current.available;
   $("#account-empty").hidden = waiting;
@@ -628,7 +679,7 @@ accountDrawer.addEventListener("click", (event) => {
   if (event.target === accountDrawer) accountDrawer.close();
 });
 $("#account-button").addEventListener("click", () => {
-  if (signedIn()) return;
+  if (hasAccounts()) return;
   if (offlineOnly()) page("settings");
   else openAccountDrawer();
 });
@@ -670,27 +721,35 @@ function previewHead() {
 
 function previewAccount(command) {
   if (command === "sign_in")
-    return { phase: "signed_in", name: "MakoPlayer", head: previewHead() };
+    return {
+      phase: "signed_in",
+      name: "MakoPlayer",
+      head: previewHead(),
+      accounts: [{ uuid: "preview", name: "MakoPlayer", active: true }],
+    };
   if (command === "waiting")
     return {
       phase: "waiting",
       user_code: "ABCD-1234",
       verification_uri: "https://www.microsoft.com/link",
     };
-  return { phase: "signed_out" };
+  return { phase: "signed_out", accounts: [] };
 }
 
 const accountNotes = {
   cancel_sign_in: "Sign-in canceled.",
-  sign_out: "Signed out.",
+  switch_account: "Account changed.",
+  remove_account: "Account removed.",
 };
 
-async function accountAction(command, viaLink = false) {
+async function accountAction(command, viaLink = false, uuid = null) {
   if (actionBusy()) return;
   if (preview) {
     state.account = {
       ...state.account,
-      ...previewAccount(viaLink ? "waiting" : command),
+      ...previewAccount(
+        viaLink ? "waiting" : command === "remove_account" ? "" : "sign_in",
+      ),
     };
     renderAccount();
     updateSession();
@@ -699,7 +758,11 @@ async function accountAction(command, viaLink = false) {
   await run(
     command,
     command,
-    command === "sign_in" ? { viaLink } : undefined,
+    command === "sign_in"
+      ? { viaLink }
+      : uuid
+        ? { uuid }
+        : undefined,
     () => accountNotes[command] && notify(accountNotes[command]),
   );
 }
@@ -711,16 +774,19 @@ $("#account-sign-in-link").addEventListener("click", () =>
 $("#account-cancel").addEventListener("click", () =>
   accountAction("cancel_sign_in"),
 );
-$("#account-sign-out").addEventListener("click", () => {
+$("#account-list").addEventListener("click", (event) => {
+  const target = event.target.closest("[data-action]");
+  if (!target) return;
   accountMenu.close(false);
-  accountAction("sign_out");
+  if (target.dataset.action === "remove")
+    accountAction("remove_account", false, target.dataset.uuid);
+  else if (target.getAttribute("aria-current") !== "true")
+    accountAction("switch_account", false, target.dataset.uuid);
 });
-$("#account-switch").addEventListener("click", async () => {
+$("#account-add").addEventListener("click", async () => {
   accountMenu.close(false);
-  await accountAction("sign_out");
-  if (signedIn()) return;
-  openAccountDrawer();
   await accountAction("sign_in");
+  openAccountDrawer();
 });
 
 function renderPreferences() {
