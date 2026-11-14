@@ -1544,7 +1544,8 @@ impl App {
             self.score = score;
         }
         if changes.finished_use {
-            self.clicker.finish_use();
+            self.clicker
+                .complete_use(&mut self.world, self.gamemode == 1);
         }
         if let Some(difficulty) = changes.difficulty {
             self.difficulty = Some(difficulty);
