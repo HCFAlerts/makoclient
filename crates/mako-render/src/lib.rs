@@ -20,12 +20,13 @@ pub mod tiles;
 pub mod ui;
 pub mod vertex;
 pub mod visibility;
+pub mod weather;
 pub mod world_renderer;
 
 pub use atlas::checker_atlas;
 pub use boxes::Boxes;
 pub use camera::{Camera, MoveInput};
-pub use daylight::{DayClock, Dimension, SkyState};
+pub use daylight::{DayClock, Dimension, SkyState, WeatherView};
 pub use entities::{
     Armour, Cape, EntityMesh, HandArm, HeldItem, LEATHER_DEFAULT, PlayerInstance, SKIN_SLOTS,
 };
@@ -40,4 +41,5 @@ pub use player_model::{
 pub use tile_mesh::{StaticMesh, TileBuilder, TileVertex};
 pub use ui::{Color, Ui, Weight, rgb, rgba};
 pub use vertex::PackedVertex;
+pub use weather::{Bolt, RainColumn, WeatherState};
 pub use world_renderer::{WorldRenderer, WorldStats};

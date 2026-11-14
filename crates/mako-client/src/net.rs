@@ -207,6 +207,8 @@ pub struct Changes {
     pub ui: Vec<UiEvent>,
     pub plugin: Vec<(String, Vec<u8>)>,
     pub effects: Vec<(u8, i8, i32)>,
+    pub weather: Vec<(u8, f32)>,
+    pub lightning: Vec<[f32; 3]>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -363,6 +365,14 @@ impl NetSession {
             }
             ServerEvent::GameState { reason: 3, value } => {
                 changes.gamemode = Some(value as u8);
+            }
+            ServerEvent::GameState {
+                reason: reason @ (1 | 2 | 7 | 8),
+                value,
+            } => changes.weather.push((reason, value)),
+            ServerEvent::LightningSpawned { pos, .. } => {
+                let (x, y, z) = pos.to_blocks();
+                changes.lightning.push([x as f32, y as f32, z as f32]);
             }
             ServerEvent::ChunkLoaded(pos, column) => {
                 world.insert_column(pos, column);
