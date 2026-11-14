@@ -60,14 +60,14 @@ pub fn glyph_location(point: u16) -> (u8, u32, u32) {
 pub fn page_alpha(page: &Image) -> Option<Vec<u8>> {
     let valid = page.width == page.height
         && page.width >= GLYPH_CELL
-        && page.width % 16 == 0
+        && page.width.is_multiple_of(16)
         && page.rgba.len() == (page.width * page.height * 4) as usize;
-    valid.then(|| page.rgba.chunks_exact(4).map(|px| px[3]).collect())
+    valid.then(|| page.rgba.as_chunks::<4>().0.iter().map(|px| px[3]).collect())
 }
 
 pub fn glyph_cell(alpha: &[u8], page_size: u32, point: u16) -> Option<[u8; GLYPH_CELL_BYTES]> {
     if page_size < GLYPH_CELL
-        || page_size % 16 != 0
+        || !page_size.is_multiple_of(16)
         || alpha.len() != (page_size * page_size) as usize
     {
         return None;

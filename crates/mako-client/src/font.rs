@@ -59,6 +59,32 @@ pub struct BitmapFont {
     unicode: Option<Arc<UnicodeFont>>,
 }
 
+fn shear(italic: bool, scale: f32) -> f32 {
+    if italic { scale } else { 0.0 }
+}
+
+fn draw_cell(
+    ui: &mut Ui,
+    (x, y): (f32, f32),
+    (w, h): (f32, f32),
+    src: [f32; 4],
+    color: Color,
+    shear: f32,
+) {
+    if shear == 0.0 {
+        ui.sprite(x, y, w, h, src, color);
+        return;
+    }
+    let pos = [[shear, 0.0], [w + shear, 0.0], [w - shear, h], [-shear, h]];
+    let uv = [
+        [src[0], src[1]],
+        [src[0] + src[2], src[1]],
+        [src[0] + src[2], src[1] + src[3]],
+        [src[0], src[1] + src[3]],
+    ];
+    ui.quad(x, y, &pos, &uv, color);
+}
+
 fn shadow(color: Color) -> Color {
     [color[0] * 0.25, color[1] * 0.25, color[2] * 0.25, color[3]]
 }
@@ -174,6 +200,7 @@ impl BitmapFont {
         point: u16,
         color: Color,
         scale: f32,
+        italic: bool,
     ) {
         let Some(unicode) = &self.unicode else {
             return;
@@ -190,10 +217,25 @@ impl BitmapFont {
             ink,
             PAGE_CELL - 0.02,
         ];
-        ui.sprite(x, y, ink / 2.0 * scale, PAGE_HEIGHT * scale, src, color);
+        draw_cell(
+            ui,
+            (x, y),
+            (ink / 2.0 * scale, PAGE_HEIGHT * scale),
+            src,
+            color,
+            shear(italic, scale),
+        );
     }
 
-    fn glyphs(&self, ui: &mut Ui, x: f32, y: f32, text: &str, color: Color, scale: f32) -> f32 {
+    fn glyphs(
+        &self,
+        ui: &mut Ui,
+        (x, y): (f32, f32),
+        text: &str,
+        color: Color,
+        scale: f32,
+        italic: bool,
+    ) -> f32 {
         if !self.loaded {
             let size = 7.5 * scale;
             return ui.text(x, y, text, size, Weight::Regular, color);
@@ -209,9 +251,12 @@ impl BitmapFont {
                         CELL as f32,
                         CELL as f32,
                     ];
-                    ui.sprite(pen, y, CELL as f32 * scale, CELL as f32 * scale, src, color);
+                    let size = (CELL as f32 * scale, CELL as f32 * scale);
+                    draw_cell(ui, (pen, y), size, src, color, shear(italic, scale));
                 }
-                Glyph::Page(point) => self.draw_page_glyph(ui, (pen, y), point, color, scale),
+                Glyph::Page(point) => {
+                    self.draw_page_glyph(ui, (pen, y), point, color, scale, italic)
+                }
                 Glyph::Space | Glyph::Empty => {}
             }
             pen += self.advance(glyph) * scale;
@@ -234,20 +279,41 @@ impl BitmapFont {
     pub fn draw_scaled(
         &self,
         ui: &mut Ui,
-        (x, y): (f32, f32),
+        origin: (f32, f32),
         text: &str,
         color: Color,
         scale: f32,
         with_shadow: bool,
     ) -> f32 {
+        self.draw_styled(ui, origin, text, color, scale, with_shadow, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_styled(
+        &self,
+        ui: &mut Ui,
+        (x, y): (f32, f32),
+        text: &str,
+        color: Color,
+        scale: f32,
+        with_shadow: bool,
+        italic: bool,
+    ) -> f32 {
         if with_shadow {
-            self.glyphs(ui, x + scale, y + scale, text, shadow(color), scale);
+            self.glyphs(
+                ui,
+                (x + scale, y + scale),
+                text,
+                shadow(color),
+                scale,
+                italic,
+            );
         }
-        self.glyphs(ui, x, y, text, color, scale)
+        self.glyphs(ui, (x, y), text, color, scale, italic)
     }
 
     pub fn draw_flat(&self, ui: &mut Ui, x: f32, y: f32, text: &str, color: Color) -> f32 {
-        self.glyphs(ui, x, y, text, color, 1.0)
+        self.glyphs(ui, (x, y), text, color, 1.0, false)
     }
 
     pub fn draw_centered(&self, ui: &mut Ui, cx: f32, y: f32, text: &str, color: Color) {
@@ -400,5 +466,12 @@ mod tests {
         let font = BitmapFont::from_atlas(&atlas_with_glyph(b'i', 1))
             .with_unicode(Some(unicode_font(&[(0x0041, 0x0f)])));
         assert_eq!(font.glyph('😀'), Glyph::Sheet(b'?'));
+    }
+
+    #[test]
+    fn italic_shears_one_pixel_per_scale_step() {
+        assert_eq!(shear(false, 2.0), 0.0);
+        assert_eq!(shear(true, 1.0), 1.0);
+        assert_eq!(shear(true, 3.0), 3.0);
     }
 }

@@ -303,13 +303,14 @@ impl ChatView {
             );
             let mut pen = TEXT_LEFT;
             for piece in &line.pieces {
-                pen += font.draw_scaled(
+                pen += font.draw_styled(
                     ui,
                     (pen, y + scale),
                     &piece.span.text,
                     with_alpha(self.display_color(piece.span.color), alpha),
                     scale,
                     true,
+                    piece.span.italic,
                 );
             }
         }

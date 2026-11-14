@@ -117,6 +117,7 @@ impl Sidebar {
             let score = [Span {
                 text: line.score.clone(),
                 color: rgb(RED),
+                italic: false,
             }];
             draw_spans(font, ui, (right - line.score_width, y), &score, 1.0, false);
             if index + 1 == count {
@@ -388,6 +389,7 @@ impl TabList {
                 let text = [Span {
                     text: format!("{}", score as f32 / 2.0),
                     color: white(),
+                    italic: false,
                 }];
                 let tw = spans_width(font, &text);
                 draw_spans(font, ui, (x2 - tw, y), &text, 1.0, true);
@@ -396,6 +398,7 @@ impl TabList {
             let text = [Span {
                 text: score.to_string(),
                 color: rgb(YELLOW),
+                italic: false,
             }];
             let tw = spans_width(font, &text);
             draw_spans(font, ui, (x2 - tw, y), &text, 1.0, true);
