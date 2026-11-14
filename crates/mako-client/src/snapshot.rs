@@ -133,6 +133,52 @@ fn windows(scene: &Scene, inv: &mut Inventory, lang: &Translations) -> Container
         Some("inventory" | "inventory-effects") => {
             ui.open_inventory();
         }
+        Some(
+            name @ ("furnace-progress" | "brewing-progress" | "anvil-cost" | "enchant-levels"),
+        ) => {
+            let (kind, title, slots, properties): (&str, &str, u8, &[i16]) = match name {
+                "furnace-progress" => ("minecraft:furnace", "Furnace", 3, &[900, 1600, 120, 200]),
+                "brewing-progress" => ("minecraft:brewing_stand", "Brewing Stand", 4, &[150]),
+                "anvil-cost" => ("minecraft:anvil", "Repair & Name", 3, &[7]),
+                _ => ("minecraft:enchanting_table", "Enchant", 2, &[8, 20, 30]),
+            };
+            updates.push(WindowUpdate::Open {
+                id: 1,
+                kind: kind.into(),
+                title: format!("{{\"text\":\"{title}\"}}"),
+                slots,
+            });
+            let mut items = vec![None; usize::from(slots)];
+            match name {
+                "furnace-progress" => {
+                    items[0] = stack(4, 8, 0, &[]);
+                    items[1] = stack(263, 3, 0, &[]);
+                }
+                "enchant-levels" => {
+                    items[0] = stack(276, 1, 0, &[]);
+                    items[1] = stack(351, 3, 4, &[]);
+                }
+                "anvil-cost" => {
+                    items[0] = stack(276, 1, 0, &[]);
+                    items[1] = stack(276, 1, 0, &[]);
+                    items[2] = stack(276, 1, 0, &[(16, 2)]);
+                }
+                _ => {}
+            }
+            items.extend_from_slice(&player[9..45]);
+            updates.push(WindowUpdate::Items {
+                window_id: 1,
+                items,
+            });
+            for (property, &value) in properties.iter().enumerate() {
+                updates.push(WindowUpdate::Property {
+                    window_id: 1,
+                    property: property as i16,
+                    value,
+                });
+            }
+            ui.set_level(12);
+        }
         _ => {}
     }
     ui.apply(inv, updates, lang);

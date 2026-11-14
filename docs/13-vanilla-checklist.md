@@ -15,14 +15,14 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Stairs, slabs, snow, fences (step-up, collision) | ✅ | oracle | |
 | Knockback (ground, air), explosions | ✅ | oracle + server | |
 | Movement and sprint/sneak packets | ✅ | oracle | |
-| Potion effects: speed, slowness, jump boost | 🟡 | oracle | |
+| Potion effects: speed, slowness, jump boost, blindness (no sprint) read from the effect list every tick, negative amplifiers, removal; unit tested, NOT validated against the real client (no oracle scenario) | 🟡 | oracle | |
 | Potion effects on the local player (entity effect and remove packets; haste and mining fatigue used for digging) | 🟡 | oracle | |
-| Flowing water push, vines, beds, doors, trapdoors, glass panes, walls | ⬜ | oracle | |
+| Flowing water push, vines, beds, doors, trapdoors, glass panes (join own kind, glass, solid blocks), walls: unit tested, NOT validated against the real client | 🟡 | oracle | |
 | Using an item while moving (eat, drink, bow, sword block): 0.2 input slowdown, sprint ends when use starts and restarts on release, jumping and strafing while blocking | ✅ | oracle | |
 | Sprint-hit slowdown and sprint reset (W-tap) | ✅ | oracle | |
-| Creative flying, spectator | 🟡 | oracle | |
-| Fall damage hand-off, landing on slime/hay | ⬜ | server | |
-| Riding (horse, boat, minecart) | ⬜ | oracle | |
+| Creative flying (double-tap jump within 6 ticks, Player Abilities both ways, landing ends flight) and spectator (noclip, forced flight, no ladders): unit tested, NOT validated; gaps: walk speed attribute modifiers from Entity Properties | 🟡 | oracle | |
+| Fall damage hand-off (damage formula, jump boost, hay 0.2, slime 0 unless sneaking, used for the landing sound); unit tested, NOT validated; the server still applies the damage | 🟡 | server | |
+| Riding: Attach Entity, player follows the vehicle (boat, minecart, horse offsets), look and Steer Vehicle packets each tick, sneak unmounts; unit tested, NOT validated; gaps: horse jump charge, client-side boat prediction | 🟡 | oracle | |
 
 ## 2. Combat
 
@@ -90,7 +90,7 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Containers: chest (single and double), ender chest, hopper, dispenser, dropper, furnace, crafting table, anvil, enchanting table, brewing stand: layout, slot rules, shift-click, clicks, rejected clicks, close ([screenshot](images/inventory-chest-tooltip.png); live check: `cargo run -p mako-client --example window_fixture`) | ✅ | oracle | |
 | Click modes: pick up and place (left, right), shift-click, number keys, drop (Q, Ctrl+Q, outside), drag (left and right paint), double click, middle click; action counter, clicked item, client prediction, Confirm Transaction and the answer to a rejected click (94 scenarios, byte for byte) | ✅ | oracle | |
 | Client-side crafting recipes and anvil result prediction (result slots are refreshed by the server only) | ⬜ | oracle | |
-| Furnace flame and arrow, enchanting levels and book, anvil cost, brewing progress (window properties are decoded, not drawn) | ⬜ | visual | |
+| Furnace flame and arrow, brewing arrow and bubbles, anvil cost text, enchanting level rows with the Enchant Item click (scenes `furnace-progress`, `brewing-progress`, `anvil-cost`, `enchant-levels`); gaps: enchanting book and glyph hints, anvil name field | 🟡 | visual | |
 | Item tooltips (name from the language file, enchantment names with numerals, custom name, lore, colour codes, [screenshot](images/inventory-chest-tooltip.png)); gaps: potion and spawn egg names, banners | 🟡 | visual | |
 | Creative inventory | ⬜ | server | |
 

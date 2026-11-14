@@ -2,6 +2,7 @@ use mako_world::World;
 use mako_world::blocks::block_def;
 use mako_world::sound_type::{self, SoundType};
 
+use crate::fall::{fall_damage, landing_multiplier};
 use crate::math::floor_double;
 use crate::player::Player;
 
@@ -11,7 +12,6 @@ const LANDING_STEP_PITCH: f32 = 0.75;
 const HIT_VOLUME_DIVISOR: f32 = 8.0;
 const HIT_PITCH: f32 = 0.5;
 const BREAK_PITCH: f32 = 0.8;
-const SAFE_FALL_DISTANCE: f32 = 3.0;
 const BIG_FALL: i32 = 4;
 const STEP_DISTANCE_SCALE: f64 = 0.6;
 const FEET_PROBE: f64 = 0.20000000298023224;
@@ -186,12 +186,16 @@ impl Walker {
         if !end.on_ground || start.fall_distance <= 0.0 || end.can_fly {
             return;
         }
-        let excess = (start.fall_distance - SAFE_FALL_DISTANCE - end.jump_boost as f32).ceil();
-        if excess < 1.0 {
+        let excess = fall_damage(
+            start.fall_distance,
+            end.jump_boost,
+            landing_multiplier(end.floor, end.sneaking),
+        );
+        if excess < 1 {
             return;
         }
         out.push(Cue {
-            event: if excess as i32 > BIG_FALL {
+            event: if excess > BIG_FALL {
                 "game.player.hurt.fall.big"
             } else {
                 "game.player.hurt.fall.small"

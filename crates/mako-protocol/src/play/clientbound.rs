@@ -1315,3 +1315,164 @@ impl Packet for SetExperience {
         })
     }
 }
+
+pub const ABILITY_INVULNERABLE: u8 = 0x01;
+pub const ABILITY_FLYING: u8 = 0x02;
+pub const ABILITY_ALLOW_FLYING: u8 = 0x04;
+pub const ABILITY_CREATIVE_MODE: u8 = 0x08;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlayerAbilities {
+    pub flags: u8,
+    pub fly_speed: f32,
+    pub walk_speed: f32,
+}
+
+impl Packet for PlayerAbilities {
+    const ID: i32 = 0x39;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_u8(out, self.flags);
+        write_f32(out, self.fly_speed);
+        write_f32(out, self.walk_speed);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            flags: read_u8(r)?,
+            fly_speed: read_f32(r)?,
+            walk_speed: read_f32(r)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AttachEntity {
+    pub entity_id: i32,
+    pub vehicle_id: i32,
+    pub leash: bool,
+}
+
+impl Packet for AttachEntity {
+    const ID: i32 = 0x1b;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_i32(out, self.entity_id);
+        write_i32(out, self.vehicle_id);
+        write_bool(out, self.leash);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            entity_id: read_i32(r)?,
+            vehicle_id: read_i32(r)?,
+            leash: read_bool(r)?,
+        })
+    }
+}
+
+const MAX_PROPERTIES: usize = 64;
+const MAX_MODIFIERS: usize = 256;
+const MAX_PROPERTY_KEY_CHARS: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AttributeModifier {
+    pub uuid: u128,
+    pub amount: f64,
+    pub operation: i8,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EntityProperty {
+    pub key: String,
+    pub value: f64,
+    pub modifiers: Vec<AttributeModifier>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EntityProperties {
+    pub entity_id: i32,
+    pub properties: Vec<EntityProperty>,
+}
+
+impl Packet for EntityProperties {
+    const ID: i32 = 0x20;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        if self.properties.len() > MAX_PROPERTIES {
+            return Err(Error::TooManyEntries {
+                len: self.properties.len(),
+                max: MAX_PROPERTIES,
+            });
+        }
+        write_var_int(out, self.entity_id);
+        write_i32(out, self.properties.len() as i32);
+        for property in &self.properties {
+            if property.modifiers.len() > MAX_MODIFIERS {
+                return Err(Error::TooManyEntries {
+                    len: property.modifiers.len(),
+                    max: MAX_MODIFIERS,
+                });
+            }
+            write_string(out, &property.key, MAX_PROPERTY_KEY_CHARS)?;
+            write_f64(out, property.value);
+            write_var_int(out, property.modifiers.len() as i32);
+            for modifier in &property.modifiers {
+                write_uuid(out, modifier.uuid);
+                write_f64(out, modifier.amount);
+                write_i8(out, modifier.operation);
+            }
+        }
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        let entity_id = read_var_int(r)?;
+        let count = read_i32(r)?;
+        let count = usize::try_from(count).map_err(|_| Error::TooManyEntries {
+            len: 0,
+            max: MAX_PROPERTIES,
+        })?;
+        if count > MAX_PROPERTIES {
+            return Err(Error::TooManyEntries {
+                len: count,
+                max: MAX_PROPERTIES,
+            });
+        }
+        let mut properties = Vec::with_capacity(count);
+        for _ in 0..count {
+            let key = read_string(r, MAX_PROPERTY_KEY_CHARS)?;
+            let value = read_f64(r)?;
+            let modifier_count =
+                usize::try_from(read_var_int(r)?).map_err(|_| Error::TooManyEntries {
+                    len: 0,
+                    max: MAX_MODIFIERS,
+                })?;
+            if modifier_count > MAX_MODIFIERS {
+                return Err(Error::TooManyEntries {
+                    len: modifier_count,
+                    max: MAX_MODIFIERS,
+                });
+            }
+            let mut modifiers = Vec::with_capacity(modifier_count);
+            for _ in 0..modifier_count {
+                modifiers.push(AttributeModifier {
+                    uuid: read_uuid(r)?,
+                    amount: read_f64(r)?,
+                    operation: read_i8(r)?,
+                });
+            }
+            properties.push(EntityProperty {
+                key,
+                value,
+                modifiers,
+            });
+        }
+        Ok(Self {
+            entity_id,
+            properties,
+        })
+    }
+}
