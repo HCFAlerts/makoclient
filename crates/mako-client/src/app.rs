@@ -207,6 +207,7 @@ pub struct App {
     glint_clock: f32,
     skins: Skins,
     health: Option<f32>,
+    max_health: f32,
     saturation: f32,
     air: i16,
     absorption: f32,
@@ -721,6 +722,7 @@ impl App {
             glint_clock: 0.0,
             skins: Skins::new(cache_dir()),
             health: None,
+            max_health: MAX_HEALTH,
             saturation: 5.0,
             air: MAX_AIR,
             absorption: 0.0,
@@ -1171,6 +1173,7 @@ impl App {
             self.perspective = capture.perspective;
         }
         self.health = None;
+        self.max_health = MAX_HEALTH;
         self.saturation = 5.0;
         self.air = MAX_AIR;
         self.absorption = 0.0;
@@ -1329,7 +1332,9 @@ impl App {
             self.credits = false;
             self.ambient.clear();
             self.mods.zoom.cancel();
-            self.sim.deactivate();
+            self.sim.respawn();
+            self.vehicle = None;
+            self.max_health = MAX_HEALTH;
             self.health = Some(MAX_HEALTH);
             self.air = MAX_AIR;
             self.absorption = 0.0;
@@ -1376,8 +1381,11 @@ impl App {
             self.containers.set_creative(self.gamemode == 1);
             self.sim.set_gamemode(gamemode);
         }
-        if let Some(base) = changes.movement_speed {
-            self.sim.player.speed_base = base;
+        if let Some((base, modifiers)) = changes.movement_speed.take() {
+            self.sim.player.movement_speed.replace(base, modifiers);
+        }
+        if let Some(max_health) = changes.max_health {
+            self.max_health = max_health;
         }
         if let Some(vehicle) = changes.vehicle {
             self.vehicle = (vehicle >= 0).then_some(vehicle);
@@ -3149,6 +3157,7 @@ impl App {
             chunks: self.world.columns().count(),
             entities: self.world.entities.len(),
             health: self.net.as_ref().and(self.health),
+            max_health: Some(self.max_health),
             experience: self.net.as_ref().and(self.experience),
             survival: self.net.is_some() && (self.gamemode == 0 || self.gamemode == 2),
             food: self.net.as_ref().map(|_| player.food_level),

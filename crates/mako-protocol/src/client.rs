@@ -24,6 +24,7 @@ use crate::packet::{
 };
 use crate::play::clientbound::{
     ABILITY_ALLOW_FLYING, ABILITY_CREATIVE_MODE, ABILITY_FLYING, ABILITY_INVULNERABLE,
+    EntityProperty,
 };
 use crate::play::players::{
     METADATA_ABSORPTION, METADATA_AIR, METADATA_SCORE, METADATA_SKIN_PARTS, metadata_byte,
@@ -145,10 +146,15 @@ pub enum ServerEvent {
         reason: u8,
         value: f32,
     },
-    MovementSpeed {
+    Attributes {
         id: i32,
-        base: f64,
+        properties: Vec<EntityProperty>,
     },
+    ItemCollected {
+        collected: i32,
+        collector: i32,
+    },
+    Difficulty(u8),
     EntityAttached {
         id: i32,
         vehicle: i32,
@@ -847,17 +853,28 @@ impl ReadLoop {
                 reason: p.reason,
                 value: p.value,
             })?,
-            ClientboundPacket::EntityProperties(p) => {
-                if let Some(speed) = p
-                    .properties
-                    .iter()
-                    .find(|property| property.key == "generic.movementSpeed")
-                {
-                    self.emit(ServerEvent::MovementSpeed {
-                        id: p.entity_id,
-                        base: speed.value,
-                    })?;
-                }
+            ClientboundPacket::EntityProperties(p) => self.emit(ServerEvent::Attributes {
+                id: p.entity_id,
+                properties: p.properties,
+            })?,
+            ClientboundPacket::CollectItem(p) => self.emit(ServerEvent::ItemCollected {
+                collected: p.collected_id,
+                collector: p.collector_id,
+            })?,
+            ClientboundPacket::ServerDifficulty(p) => {
+                self.emit(ServerEvent::Difficulty(p.difficulty))?
+            }
+            ClientboundPacket::EntityIdle(_)
+            | ClientboundPacket::CombatEvent(_)
+            | ClientboundPacket::UpdateEntityNbt(_) => {}
+            ClientboundPacket::UseBed(_)
+            | ClientboundPacket::Map(_)
+            | ClientboundPacket::SignEditorOpen(_)
+            | ClientboundPacket::Statistics(_)
+            | ClientboundPacket::TabComplete(_)
+            | ClientboundPacket::Camera(_)
+            | ClientboundPacket::WorldBorder(_) => {
+                self.shared.skipped.fetch_add(1, Ordering::Relaxed);
             }
             ClientboundPacket::AttachEntity(p) => self.emit(ServerEvent::EntityAttached {
                 id: p.entity_id,
@@ -1403,7 +1420,7 @@ mod tests {
                     .unwrap(),
                 );
                 s.codec
-                    .write_frame(&mut s.stream, &[0x49, 9, 9, 9])
+                    .write_frame(&mut s.stream, &[0x4a, 9, 9, 9])
                     .unwrap();
                 s.send(&cb::BlockChange {
                     position: Position {

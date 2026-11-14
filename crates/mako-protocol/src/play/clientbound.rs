@@ -17,6 +17,7 @@ use crate::slot::{read_slot, write_slot};
 
 pub const MAX_BULK_COLUMNS: usize = 1024;
 pub const MAX_BLOCK_RECORDS: usize = 1 << 16;
+pub const MAX_EXPLOSION_RECORDS: usize = MAX_DECOMPRESSED_LEN / 3;
 pub const MAX_PLUGIN_DATA: usize = 1 << 20;
 pub const MAX_WINDOW_SLOTS: usize = 256;
 const MAX_CHANNEL_CHARS: usize = 20;
@@ -1324,10 +1325,10 @@ impl Packet for Explosion {
     const ID: i32 = 0x27;
 
     fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
-        if self.records.len() > MAX_BLOCK_RECORDS {
+        if self.records.len() > MAX_EXPLOSION_RECORDS {
             return Err(Error::TooManyEntries {
                 len: self.records.len(),
-                max: MAX_BLOCK_RECORDS,
+                max: MAX_EXPLOSION_RECORDS,
             });
         }
         write_f32(out, self.x);
@@ -1351,10 +1352,10 @@ impl Packet for Explosion {
         let radius = read_f32(r)?;
         let count = read_i32(r)?;
         let count = usize::try_from(count).map_err(|_| Error::NegativeLength(i64::from(count)))?;
-        if count > MAX_BLOCK_RECORDS {
+        if count > MAX_EXPLOSION_RECORDS {
             return Err(Error::TooManyEntries {
                 len: count,
-                max: MAX_BLOCK_RECORDS,
+                max: MAX_EXPLOSION_RECORDS,
             });
         }
         let mut records = Vec::with_capacity(count.min(1024));

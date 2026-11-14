@@ -1,4 +1,5 @@
 pub mod clientbound;
+pub mod misc;
 pub mod particle;
 pub mod players;
 pub mod server_ui;
@@ -74,6 +75,18 @@ pub enum ClientboundPacket {
     PlayerListHeaderFooter(server_ui::PlayerListHeaderFooter),
     Title(server_ui::Title),
     ResourcePackSend(clientbound::ResourcePackSend),
+    UseBed(misc::UseBed),
+    CollectItem(misc::CollectItem),
+    EntityIdle(misc::EntityIdle),
+    Map(misc::Map),
+    SignEditorOpen(misc::SignEditorOpen),
+    Statistics(misc::Statistics),
+    TabComplete(misc::TabCompleteResponse),
+    ServerDifficulty(misc::ServerDifficulty),
+    CombatEvent(misc::CombatEvent),
+    Camera(misc::Camera),
+    WorldBorder(misc::WorldBorder),
+    UpdateEntityNbt(misc::UpdateEntityNbt),
     Unknown(i32),
 }
 
@@ -183,6 +196,26 @@ impl ClientboundPacket {
             server_ui::Title::ID => Self::Title(server_ui::Title::decode(payload)?),
             c::ResourcePackSend::ID => {
                 Self::ResourcePackSend(c::ResourcePackSend::decode(payload)?)
+            }
+            misc::UseBed::ID => Self::UseBed(misc::UseBed::decode(payload)?),
+            misc::CollectItem::ID => Self::CollectItem(misc::CollectItem::decode(payload)?),
+            misc::EntityIdle::ID => Self::EntityIdle(misc::EntityIdle::decode(payload)?),
+            misc::Map::ID => Self::Map(misc::Map::decode(payload)?),
+            misc::SignEditorOpen::ID => {
+                Self::SignEditorOpen(misc::SignEditorOpen::decode(payload)?)
+            }
+            misc::Statistics::ID => Self::Statistics(misc::Statistics::decode(payload)?),
+            misc::TabCompleteResponse::ID => {
+                Self::TabComplete(misc::TabCompleteResponse::decode(payload)?)
+            }
+            misc::ServerDifficulty::ID => {
+                Self::ServerDifficulty(misc::ServerDifficulty::decode(payload)?)
+            }
+            misc::CombatEvent::ID => Self::CombatEvent(misc::CombatEvent::decode(payload)?),
+            misc::Camera::ID => Self::Camera(misc::Camera::decode(payload)?),
+            misc::WorldBorder::ID => Self::WorldBorder(misc::WorldBorder::decode(payload)?),
+            misc::UpdateEntityNbt::ID => {
+                Self::UpdateEntityNbt(misc::UpdateEntityNbt::decode(payload)?)
             }
             other => Self::Unknown(other),
         })

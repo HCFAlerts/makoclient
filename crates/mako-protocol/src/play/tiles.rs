@@ -8,7 +8,7 @@ use crate::error::Result;
 use crate::nbt::{self, Nbt};
 use crate::packet::Packet;
 
-pub const MAX_SIGN_LINE_CHARS: usize = 384;
+pub const MAX_SIGN_LINE_CHARS: usize = crate::codec::MAX_STRING_CHARS;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct UpdateBlockEntity {

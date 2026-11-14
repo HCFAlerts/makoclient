@@ -4,7 +4,10 @@ use crate::chat::{self, Translations};
 use crate::particles::ParticleEvent;
 use anyhow::{Context, Result, anyhow};
 use mako_auth::{Auth, Endpoints, GameSession};
-use mako_physics::{Abilities, DigStatus, EntityAction, MovePacket, TickOutput};
+use mako_physics::{
+    Abilities, Attribute, DigStatus, EntityAction, MAX_HEALTH_KEY, MOVEMENT_SPEED_KEY, Modifier,
+    MovePacket, TickOutput,
+};
 use mako_protocol::chunk::has_sky_light;
 use mako_protocol::client::{
     ClientConfig, Connection, ServerEvent, connect_offline_with, connect_online_with,
@@ -14,6 +17,7 @@ use mako_protocol::nbt::Nbt;
 use mako_protocol::play::ClientPacket;
 use mako_protocol::play::clientbound::{
     ABILITY_ALLOW_FLYING, ABILITY_CREATIVE_MODE, ABILITY_FLYING, ABILITY_INVULNERABLE,
+    EntityProperty,
 };
 use mako_protocol::play::players::{
     ANIMATION_CRITICAL_EFFECT, ANIMATION_MAGIC_CRITICAL_EFFECT, ANIMATION_SWING_ARM,
@@ -196,6 +200,10 @@ pub enum UiEvent {
         name: Option<String>,
         health: Option<f32>,
     },
+    BossMaxHealth {
+        id: i32,
+        max: f32,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -209,7 +217,8 @@ pub struct Changes {
     pub experience: Option<(f32, i32)>,
     pub gamemode: Option<u8>,
     pub vehicle: Option<i32>,
-    pub movement_speed: Option<f64>,
+    pub movement_speed: Option<(f64, Vec<Modifier>)>,
+    pub max_health: Option<f32>,
     pub hardcore: Option<bool>,
     pub score: Option<i32>,
     pub saturation: Option<f32>,
@@ -265,6 +274,10 @@ pub enum NetSound {
         at: [i32; 3],
         block: i32,
         action: u8,
+    },
+    Pickup {
+        at: [f64; 3],
+        orb: bool,
     },
 }
 
@@ -390,8 +403,24 @@ impl NetSession {
             ServerEvent::GameState { reason: 3, value } => {
                 changes.gamemode = Some(value as u8);
             }
-            ServerEvent::MovementSpeed { id, base } if id == self.entity_id => {
-                changes.movement_speed = Some(base);
+            ServerEvent::Attributes { id, properties } => {
+                apply_attributes(
+                    self.joined && id == self.entity_id,
+                    id,
+                    &properties,
+                    changes,
+                );
+            }
+            ServerEvent::Difficulty(difficulty) => changes.difficulty = Some(difficulty),
+            ServerEvent::ItemCollected { collected, .. } => {
+                if let Some(entity) = world.entities.get(collected) {
+                    let (x, y, z) = entity.pos.to_blocks();
+                    changes.sounds.push(NetSound::Pickup {
+                        at: [x, y, z],
+                        orb: matches!(entity.kind, EntityKind::XpOrb { .. }),
+                    });
+                    world.entities.remove(collected);
+                }
             }
             ServerEvent::EntityAttached { id, vehicle, .. } if id == self.entity_id => {
                 changes.vehicle = Some(vehicle);
@@ -456,26 +485,23 @@ impl NetSession {
             }
             ServerEvent::Respawn {
                 dimension,
+                difficulty,
                 gamemode,
                 ..
             } => {
                 log::info!("respawn in dimension {dimension}");
                 if dimension != self.dimension {
-                    world.scoreboard.clear();
+                    unload_world(world, &mut changes.dirty);
+                    changes.dimension = Some(dimension);
                 }
                 self.dimension = dimension;
                 world.set_has_sky_light(has_sky_light(dimension));
-                changes.dimension = Some(dimension);
                 changes.respawned = true;
-                world.effects.clear();
+                changes.difficulty = Some(difficulty);
                 changes.gamemode = Some(gamemode);
-                world.entities.clear();
-                world.breaks.clear();
-                let loaded: Vec<ColumnPos> = world.columns().map(|(pos, _)| *pos).collect();
-                for pos in loaded {
-                    world.remove_column(pos);
-                    mark_column(pos, &mut changes.dirty);
-                }
+                world.effects.clear();
+                world.inventory = Inventory::default();
+                changes.windows.push(WindowUpdate::Joined);
             }
             ServerEvent::TimeUpdate { time_of_day, .. } => {
                 changes.time_of_day = Some(time_of_day);
@@ -1075,6 +1101,45 @@ fn apply_sign(world: &mut World, position: [i32; 3], lines: [String; 4]) {
 fn sign_line(json: &str) -> String {
     let translations = Translations::default();
     chat::plain(&chat::parse(json, &translations))
+}
+
+fn unload_world(world: &mut World, dirty: &mut Vec<SectionPos>) {
+    world.entities.clear();
+    world.breaks.clear();
+    let loaded: Vec<ColumnPos> = world.columns().map(|(pos, _)| *pos).collect();
+    for pos in loaded {
+        world.remove_column(pos);
+        mark_column(pos, dirty);
+    }
+}
+
+fn modifiers(property: &EntityProperty) -> impl Iterator<Item = Modifier> + '_ {
+    property.modifiers.iter().map(|m| Modifier {
+        uuid: m.uuid,
+        amount: m.amount,
+        operation: m.operation as u8,
+    })
+}
+
+fn apply_attributes(own: bool, id: i32, properties: &[EntityProperty], changes: &mut Changes) {
+    for property in properties {
+        match property.key.as_str() {
+            MOVEMENT_SPEED_KEY if own => {
+                changes.movement_speed = Some((property.value, modifiers(property).collect()));
+            }
+            MAX_HEALTH_KEY => {
+                let mut health = Attribute::max_health();
+                health.replace(property.value, modifiers(property));
+                let max = health.value() as f32;
+                if own {
+                    changes.max_health = Some(max);
+                } else {
+                    changes.ui.push(UiEvent::BossMaxHealth { id, max });
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 fn merge(existing: Option<Column>, update: Column) -> Column {

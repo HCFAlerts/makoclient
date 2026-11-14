@@ -142,6 +142,7 @@ pub struct HudInfo {
     pub chunks: usize,
     pub entities: usize,
     pub health: Option<f32>,
+    pub max_health: Option<f32>,
     pub food: Option<i32>,
     pub experience: Option<(f32, i32)>,
     pub survival: bool,
@@ -183,7 +184,7 @@ fn widget(u: f32, v: f32, w: f32, h: f32) -> [f32; 4] {
     [GUI_WIDGETS.x as f32 + u, GUI_WIDGETS.y as f32 + v, w, h]
 }
 
-const HEARTS: u32 = 10;
+const DEFAULT_MAX_HEALTH: f32 = 20.0;
 const HEARTS_PER_ROW: u32 = 10;
 const MAX_HEARTS: u32 = 40;
 
@@ -193,6 +194,14 @@ fn health_points(health: f32) -> i32 {
 
 fn absorption_points(absorption: f32) -> i32 {
     absorption.max(0.0).ceil().min(60.0) as i32
+}
+
+fn heart_layout(info: &HudInfo) -> (u32, u32) {
+    let max_health = info.max_health.unwrap_or(DEFAULT_MAX_HEALTH).max(0.0);
+    let absorption = absorption_points(info.absorption);
+    let hearts = (((max_health + absorption as f32) / 2.0).ceil() as u32).min(MAX_HEARTS);
+    let health_hearts = hearts - (absorption as u32).div_ceil(2).min(hearts);
+    (hearts, health_hearts)
 }
 
 const AUTO_SCALE_LIMIT: u32 = 4;
@@ -519,7 +528,7 @@ impl Hud {
         (left, top, row_height): (f32, f32, f32),
         info: &HudInfo,
         health: i32,
-        hearts: u32,
+        (hearts, health_hearts): (u32, u32),
     ) {
         let vitals = &self.vitals;
         let blink = vitals.blinking();
@@ -546,8 +555,8 @@ impl Hud {
             };
             heart(ui, background);
             let slot = i as i32;
-            if slot >= HEARTS as i32 {
-                let points = (slot - HEARTS as i32) * 2 + 1;
+            if slot >= health_hearts as i32 {
+                let points = (slot - health_hearts as i32) * 2 + 1;
                 match points.cmp(&absorption) {
                     std::cmp::Ordering::Less => heart(ui, 160.0),
                     std::cmp::Ordering::Equal => heart(ui, 169.0),
@@ -575,8 +584,7 @@ impl Hud {
         let left = (w / 2.0 - 91.0).floor();
         let right = (w / 2.0 + 91.0).floor();
         let top = h - 39.0;
-        let absorption = absorption_points(info.absorption);
-        let hearts = (HEARTS + (absorption as u32).div_ceil(2)).min(MAX_HEARTS);
+        let (hearts, health_hearts) = heart_layout(info);
         let rows = hearts.div_ceil(HEARTS_PER_ROW) as i32;
         let row_height = (10 - (rows - 2)).max(3) as f32;
         if let Some(health) = info.health {
@@ -585,7 +593,7 @@ impl Hud {
                 (left, top, row_height),
                 info,
                 health_points(health),
-                hearts,
+                (hearts, health_hearts),
             );
         }
         if info.armor > 0 {
@@ -832,6 +840,24 @@ mod tests {
 
     fn hud() -> Hud {
         Hud::new(BitmapFont::from_atlas(&[]))
+    }
+
+    #[test]
+    fn heart_count_follows_max_health_and_absorption() {
+        let layout = |max_health: Option<f32>, absorption: f32| {
+            heart_layout(&HudInfo {
+                max_health,
+                absorption,
+                ..HudInfo::default()
+            })
+        };
+        assert_eq!(layout(None, 0.0), (10, 10));
+        assert_eq!(layout(Some(20.0), 4.0), (12, 10));
+        assert_eq!(layout(Some(40.0), 0.0), (20, 20));
+        assert_eq!(layout(Some(21.0), 0.0), (11, 11));
+        assert_eq!(layout(Some(6.0), 3.0), (5, 3));
+        assert_eq!(layout(Some(1024.0), 0.0), (MAX_HEARTS, MAX_HEARTS));
+        assert_eq!(layout(Some(f32::NAN), 0.0), (0, 0));
     }
 
     #[test]
