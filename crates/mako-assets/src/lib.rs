@@ -11,6 +11,7 @@ mod skin;
 mod store;
 mod tile_items;
 mod tiles;
+mod unicode_font;
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -39,6 +40,10 @@ pub use tiles::{
     BANNER_PATTERNS, SheetRect, TILE_SHEET_HEIGHT, TILE_SHEET_WIDTH, TileSheet, font_widths,
     pack_sheet,
 };
+pub use unicode_font::{
+    GLYPH_CELL, GLYPH_CELL_BYTES, GLYPH_COUNT, GLYPH_SIZES_PATH, GlyphSizes, glyph_cell,
+    glyph_location, glyph_page_path, page_alpha,
+};
 
 const PARTICLE_TEXTURE: &str = "assets/minecraft/textures/particle/particles.png";
 pub const MAX_IMAGE_SIZE: u32 = 4096;
@@ -58,6 +63,8 @@ pub enum Error {
     MissingFile(String),
     #[error("invalid resource pack: {0}")]
     InvalidResourcePack(&'static str),
+    #[error("glyph_sizes.bin has {0} bytes, expected 65536")]
+    InvalidGlyphSizes(usize),
     #[error("asset {0} is too large")]
     AssetTooLarge(String),
     #[error("pack.mcmeta: {0}")]
@@ -288,7 +295,9 @@ impl VersionJar {
 }
 
 pub const GUI_ATLAS_SIZE: u32 = 1024;
-pub const GUI_ATLAS_HEIGHT: u32 = 1280;
+pub const GUI_GLYPH_TOP: u32 = 1280;
+pub const GUI_GLYPH_ROWS: u32 = 64;
+pub const GUI_ATLAS_HEIGHT: u32 = GUI_GLYPH_TOP + GUI_GLYPH_ROWS * 16;
 pub const GUI_ICONS_TOP: u32 = 768;
 const GRASS_COLORMAP: &str = "assets/minecraft/textures/colormap/grass.png";
 const FOLIAGE_COLORMAP: &str = "assets/minecraft/textures/colormap/foliage.png";

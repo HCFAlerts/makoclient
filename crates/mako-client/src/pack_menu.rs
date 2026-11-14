@@ -583,6 +583,7 @@ impl PackMenu {
             let spans = [Span {
                 text: error.clone(),
                 color: rgb(0xff5555),
+                italic: false,
             }];
             for (i, line) in wrap_spans(font, &spans, (size.0 - 12.0).max(1.0))
                 .iter()

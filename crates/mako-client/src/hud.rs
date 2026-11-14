@@ -1183,6 +1183,7 @@ mod tests {
                 vec![Span {
                     text: i.to_string(),
                     color: rgb(WHITE),
+                    italic: false,
                 }],
                 0,
                 now,
@@ -1233,6 +1234,7 @@ mod tests {
             vec![Span {
                 text: "hello".into(),
                 color: rgb(WHITE),
+                italic: false,
             }],
             0,
             now,

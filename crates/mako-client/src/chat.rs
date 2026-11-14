@@ -32,6 +32,7 @@ const NAMED: [(&str, char, u32); 16] = [
 pub struct Span {
     pub text: String,
     pub color: Color,
+    pub italic: bool,
 }
 
 #[derive(Debug, Default)]
@@ -57,6 +58,17 @@ impl Translations {
 
     pub fn get(&self, key: &str) -> Option<&str> {
         self.map.get(key).map(String::as_str)
+    }
+
+    pub fn needs_unicode_font(&self) -> bool {
+        let (mut wide, mut total) = (0usize, 0usize);
+        for value in self.map.values() {
+            for c in value.chars() {
+                total += 1;
+                wide += usize::from(u32::from(c) >= 256);
+            }
+        }
+        total > 0 && wide as f32 / total as f32 > 0.1
     }
 
     fn format(&self, key: &str, args: &[Vec<Styled>], style: &Style, out: &mut Vec<Styled>) {
@@ -135,6 +147,7 @@ pub struct Styled {
 #[derive(Clone)]
 struct Style {
     color: Color,
+    italic: bool,
     click: Option<Arc<Click>>,
     hover: Option<Arc<Hover>>,
 }
@@ -151,6 +164,7 @@ pub fn parse_styled(json: &str, lang: &Translations) -> Vec<Styled> {
     let mut spans = Vec::new();
     let base = Style {
         color: rgb(WHITE),
+        italic: false,
         click: None,
         hover: None,
     };
@@ -162,6 +176,7 @@ pub fn parse_styled(json: &str, lang: &Translations) -> Vec<Styled> {
 pub fn legacy(text: &str, base: Color) -> Vec<Span> {
     let style = Style {
         color: base,
+        italic: false,
         click: None,
         hover: None,
     };
@@ -204,6 +219,7 @@ pub fn linkify(pieces: &[Styled]) -> Vec<Styled> {
                 span: Span {
                     text: url.to_string(),
                     color: piece.span.color,
+                    italic: piece.span.italic,
                 },
                 click: Some(Arc::new(Click::OpenUrl(url.to_string()))),
                 hover: piece.hover.clone(),
@@ -222,6 +238,7 @@ fn push_plain(text: &str, piece: &Styled, out: &mut Vec<Styled>) {
         Some(last)
             if last.click.is_none()
                 && last.span.color == piece.span.color
+                && last.span.italic == piece.span.italic
                 && last.hover == piece.hover =>
         {
             last.span.text.push_str(text);
@@ -230,6 +247,7 @@ fn push_plain(text: &str, piece: &Styled, out: &mut Vec<Styled>) {
             span: Span {
                 text: text.to_string(),
                 color: piece.span.color,
+                italic: piece.span.italic,
             },
             click: None,
             hover: piece.hover.clone(),
@@ -345,6 +363,7 @@ fn hover_event(
     let mut inner = Vec::new();
     let base = Style {
         color: rgb(WHITE),
+        italic: false,
         click: None,
         hover: None,
     };
@@ -377,6 +396,10 @@ fn walk(
                     .and_then(Value::as_str)
                     .and_then(named)
                     .unwrap_or(inherited.color),
+                italic: map
+                    .get("italic")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(inherited.italic),
                 click: click_event(map).or_else(|| inherited.click.clone()),
                 hover: hover_event(map, lang, depth).or_else(|| inherited.hover.clone()),
             };
@@ -419,6 +442,7 @@ fn named(name: &str) -> Option<Color> {
 
 fn push_legacy(text: &str, base: &Style, out: &mut Vec<Styled>) {
     let mut color = base.color;
+    let mut italic = base.italic;
     let mut current = String::new();
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
@@ -429,20 +453,26 @@ fn push_legacy(text: &str, base: &Style, out: &mut Vec<Styled>) {
         let Some(code) = chars.next() else { break };
         let code = code.to_ascii_lowercase();
         if let Some((_, _, hex)) = NAMED.iter().find(|(_, k, _)| *k == code) {
-            flush(&mut current, color, base, out);
+            flush(&mut current, (color, italic), base, out);
             color = rgb(*hex);
+            italic = false;
+        } else if code == 'o' {
+            flush(&mut current, (color, italic), base, out);
+            italic = true;
         } else if code == 'r' {
-            flush(&mut current, color, base, out);
+            flush(&mut current, (color, italic), base, out);
             color = base.color;
+            italic = base.italic;
         }
     }
-    flush(&mut current, color, base, out);
+    flush(&mut current, (color, italic), base, out);
 }
 
 fn append_argument(arg: &[Styled], out: &mut Vec<Styled>) {
     for piece in arg {
         if let Some(last) = out.last_mut()
             && last.span.color == piece.span.color
+            && last.span.italic == piece.span.italic
             && last.click == piece.click
             && last.hover == piece.hover
         {
@@ -453,7 +483,12 @@ fn append_argument(arg: &[Styled], out: &mut Vec<Styled>) {
     }
 }
 
-fn flush(current: &mut String, color: Color, style: &Style, out: &mut Vec<Styled>) {
+fn flush(
+    current: &mut String,
+    (color, italic): (Color, bool),
+    style: &Style,
+    out: &mut Vec<Styled>,
+) {
     if current.is_empty() || out.len() >= MAX_SPANS {
         current.clear();
         return;
@@ -461,6 +496,7 @@ fn flush(current: &mut String, color: Color, style: &Style, out: &mut Vec<Styled
     match out.last_mut() {
         Some(last)
             if last.span.color == color
+                && last.span.italic == italic
                 && last.click == style.click
                 && last.hover == style.hover =>
         {
@@ -470,6 +506,7 @@ fn flush(current: &mut String, color: Color, style: &Style, out: &mut Vec<Styled
             span: Span {
                 text: std::mem::take(current),
                 color,
+                italic,
             },
             click: style.click.clone(),
             hover: style.hover.clone(),
@@ -498,6 +535,19 @@ mod tests {
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].text, "Height limit for building is 256");
         assert_eq!(spans[0].color, rgb(0xff5555));
+    }
+
+    #[test]
+    fn italic_comes_from_json_and_legacy_codes() {
+        let spans = parse(
+            r#"{"text":"a ","italic":true,"extra":[{"text":"b"},{"text":"c","italic":false}]}"#,
+            &lang(),
+        );
+        let flags: Vec<bool> = spans.iter().map(|s| s.italic).collect();
+        assert_eq!(flags, [true, false]);
+        let spans = legacy("x§oy§cz§oq§rw", rgb(WHITE));
+        let flags: Vec<bool> = spans.iter().map(|s| s.italic).collect();
+        assert_eq!(flags, [false, true, false, true, false]);
     }
 
     #[test]

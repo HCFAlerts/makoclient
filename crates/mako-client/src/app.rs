@@ -558,6 +558,7 @@ struct ClientAssets {
     sky: (Image, Image),
     armour: Vec<Option<Image>>,
     lang: Translations,
+    unicode: Option<crate::unicode_font::UnicodeFont>,
     weather: Option<(Image, Image)>,
     cloud: Option<Image>,
     particles: Option<(Image, Vec<mako_assets::TileAnimation>)>,
@@ -565,7 +566,8 @@ struct ClientAssets {
 
 impl ClientAssets {
     fn load(packs: Vec<ResourcePack>, checker: bool, code: &str) -> mako_assets::Result<Self> {
-        let mut jar = version(packs)?;
+        let mut jar = version(packs.clone())?;
+        let unicode = crate::unicode_font::UnicodeFont::open(packs);
         let atlas = if checker {
             checker_atlas()
         } else {
@@ -607,6 +609,7 @@ impl ClientAssets {
             sky,
             armour,
             lang,
+            unicode,
             weather,
             cloud,
             particles,
@@ -637,7 +640,7 @@ impl ClientAssets {
             renderer.set_block_animations(mako_assets::Animator::new(animations));
         }
         (
-            BitmapFont::from_atlas(&self.gui),
+            BitmapFont::from_atlas(&self.gui).with_unicode(self.unicode),
             Arc::new(self.icons),
             Arc::new(self.lang),
             skins,
@@ -1098,12 +1101,14 @@ impl App {
             Err(_) => {
                 if let Some((gui, icons)) = load_gui_atlas() {
                     renderer.set_gui_atlas(&gui);
-                    self.font = BitmapFont::from_atlas(&gui);
+                    self.font = BitmapFont::from_atlas(&gui)
+                        .with_unicode(crate::unicode_font::UnicodeFont::open(Vec::new()));
                     self.item_icons = Arc::new(icons);
                     self.hud = self.new_hud();
                     self.hud.local = self.sandbox.is_some();
                 }
                 self.lang = Arc::new(crate::language::load_translations(&self.game_options.lang));
+                self.sync_font_mode();
                 self.skins_loaded = load_skins(&renderer);
                 load_sky_textures(&mut renderer);
                 load_weather_textures(&mut renderer);
@@ -1142,6 +1147,7 @@ impl App {
         self.hud.set_font(self.font.clone());
         self.hud.items = self.item_icons.clone();
         self.hud.set_lang(self.lang.clone());
+        self.sync_font_mode();
         self.pack_icons_dirty = true;
     }
 
@@ -1189,7 +1195,14 @@ impl App {
         gfx.renderer.set_fullscreen(want_fs);
     }
 
+    fn sync_font_mode(&self) {
+        self.font.set_unicode_forced(
+            self.game_options.force_unicode_font || self.lang.needs_unicode_font(),
+        );
+    }
+
     fn apply_options(&mut self) {
+        self.sync_font_mode();
         self.camera.fov_y = self.game_options.fov_radians();
         if let Some(mut gfx) = self.gfx.take() {
             self.apply_options_to(&mut gfx);
@@ -2814,6 +2827,7 @@ impl App {
             .unwrap_or_else(|_| crate::language::load_translations(code));
         self.lang = Arc::new(lang);
         self.hud.set_lang(self.lang.clone());
+        self.sync_font_mode();
     }
 
     fn global_key(&mut self, event: &WindowEvent) -> bool {
