@@ -1,5 +1,6 @@
 use rustc_hash::FxHashMap;
 
+use crate::dragon::{DragonTrail, MOB_ENDER_DRAGON, wrap_degrees_f32};
 use crate::inventory::ItemStack;
 use crate::smoothing::Smoothed;
 
@@ -247,6 +248,7 @@ pub fn angle_degrees(angle: i8) -> f32 {
 #[derive(Debug, Default)]
 pub struct Entities {
     by_id: FxHashMap<i32, Entity>,
+    trails: FxHashMap<i32, DragonTrail>,
 }
 
 impl Entities {
@@ -255,15 +257,18 @@ impl Entities {
             return false;
         }
         entity.smooth = Smoothed::at(entity.pos, entity.yaw);
+        self.trails.remove(&id);
         self.by_id.insert(id, entity);
         true
     }
 
     pub fn remove(&mut self, id: i32) -> Option<Entity> {
+        self.trails.remove(&id);
         self.by_id.remove(&id)
     }
 
     pub fn clear(&mut self) {
+        self.trails.clear();
         self.by_id.clear();
     }
 
@@ -316,9 +321,25 @@ impl Entities {
     }
 
     pub fn tick_smoothing(&mut self) {
-        for e in self.by_id.values_mut() {
+        for (id, e) in &mut self.by_id {
+            if e.kind
+                == (EntityKind::Mob {
+                    kind: MOB_ENDER_DRAGON,
+                })
+                && e.health() > 0.0
+            {
+                e.smooth.yaw = wrap_degrees_f32(e.smooth.yaw);
+                self.trails
+                    .entry(*id)
+                    .or_default()
+                    .record(e.smooth.yaw, e.smooth.pos[1]);
+            }
             e.tick_smoothing();
         }
+    }
+
+    pub fn dragon_trail(&self, id: i32) -> Option<&DragonTrail> {
+        self.trails.get(&id)
     }
 
     pub fn head_look(&mut self, id: i32, head_yaw: i8) {

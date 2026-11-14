@@ -4,6 +4,7 @@ mod attribute;
 mod cinematic;
 mod combat;
 mod dig;
+mod dragon;
 mod dropped;
 mod fall;
 mod liquid;
@@ -31,6 +32,7 @@ pub use combat::{
     UseTicks, distance, entity_box, eye_medium, intercept, look_vector, outline_box, pick,
 };
 pub use dig::{can_harvest_with, hardness, is_diggable, tool_wear};
+pub use dragon::{DragonPart, dragon_parts};
 pub use dropped::DroppedItem;
 pub use fall::{fall_damage, landing_multiplier};
 pub use math::{cos, floor_double, sin, sqrt_float};

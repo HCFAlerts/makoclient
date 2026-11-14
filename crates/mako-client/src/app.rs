@@ -13,8 +13,8 @@ use mako_integrated_server::{
 };
 use mako_inventory::{Key, creative::KeyPress, items::armor_points};
 use mako_physics::{
-    Aabb, ClickAction, ClickEnv, ClickInput, Clicker, Pick, Target as AttackTarget, entity_box,
-    eye_medium, outline_box, pick,
+    Aabb, ClickAction, ClickEnv, ClickInput, Clicker, Pick, Target as AttackTarget, dragon_parts,
+    entity_box, eye_medium, outline_box, pick,
 };
 use mako_protocol::client::ClientSettingsConfig;
 use mako_protocol::codec::Position;
@@ -5399,7 +5399,7 @@ fn attack_targets(
     entities: &Entities,
     vehicle: Option<i32>,
 ) -> impl Iterator<Item = AttackTarget> + '_ {
-    entities.iter().filter_map(move |(id, entity)| {
+    let plain = entities.iter().filter_map(move |(id, entity)| {
         let (width, height, border, player) = match entity.kind {
             EntityKind::Player { .. } => (PLAYER_WIDTH, PLAYER_HEIGHT, PLAYER_BORDER, true),
             _ => {
@@ -5425,7 +5425,23 @@ fn attack_targets(
             player,
             vehicle: vehicle == Some(*id),
         })
-    })
+    });
+    let parts = entities.iter().flat_map(|(id, entity)| {
+        entities
+            .dragon_trail(*id)
+            .map(|trail| dragon_parts(*id, entity, trail))
+            .into_iter()
+            .flatten()
+            .map(|part| AttackTarget {
+                id: part.id,
+                origin: part.origin,
+                bb: part.bb,
+                border: part.border,
+                player: false,
+                vehicle: false,
+            })
+    });
+    plain.chain(parts)
 }
 
 #[cfg(test)]

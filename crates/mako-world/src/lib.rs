@@ -4,6 +4,7 @@ pub mod biome;
 pub mod blocks;
 pub mod border;
 pub mod breaks;
+pub mod dragon;
 pub mod entities;
 pub mod flow;
 pub mod hanging;
@@ -21,6 +22,7 @@ pub mod tiles;
 
 pub use border::{Border, BorderMotion};
 pub use breaks::BlockBreaks;
+pub use dragon::{DragonTrail, MOB_ENDER_DRAGON};
 pub use entities::{
     EQUIPMENT_SLOTS, Entities, Entity, EntityKind, FLAG_BURNING, FixedPos, META_SLOTS, MetaValue,
     OBJECT_ARMOR_STAND, OBJECT_ITEM, OBJECT_ITEM_FRAME, PAINTING_TITLES, SKIN_PART_CAPE,
