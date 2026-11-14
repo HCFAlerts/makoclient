@@ -28,7 +28,7 @@ These three are the targets. No other versions are planned. **Release (early acc
 
 ## Multiplayer only
 
-No singleplayer, no world generation, no integrated server.
+Singleplayer is an in-memory Rust overworld. It is not a full copy of the official world.
 We still need exact movement, interaction, rendering and server state.
 
 ## PvP features (MVP)

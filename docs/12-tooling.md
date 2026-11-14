@@ -19,6 +19,7 @@ We use modern Rust: stable 1.96+, edition 2024, Cargo resolver 3. Rule: measure 
 | `divan` | `cargo bench -p mako-protocol` (VarInt, frame encode/decode) |
 | Release profile | `lto = "fat"`, `codegen-units = 1`, `panic = "abort"` |
 | `profiling` profile | Release speed + line tables for `samply` and Tracy |
+| Dev profile | Dependencies and `mako-integrated-server` build with `opt-level = 2`, so singleplayer runs at real speed in dev builds and its time-budget tests measure optimized code |
 
 ## Add next (cheap, low risk)
 

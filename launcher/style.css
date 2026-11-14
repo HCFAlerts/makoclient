@@ -711,6 +711,39 @@ main {
   outline-offset: 3px;
   border-radius: 0 0 10px 10px;
 }
+.singleplayer-button {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  width: 100%;
+  height: 2.75rem;
+  padding: 0 1rem;
+  background: rgba(10, 18, 32, 0.92);
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--soft);
+  font-size: 0.875rem;
+  font-weight: 600;
+  transition:
+    background-color 0.16s,
+    color 0.16s;
+}
+.singleplayer-button[hidden] {
+  display: none;
+}
+.singleplayer-button:hover:not(:disabled) {
+  background: rgba(18, 30, 50, 0.96);
+  color: var(--text);
+}
+.singleplayer-button:disabled {
+  color: var(--muted);
+}
+.singleplayer-button [data-icon="play"] {
+  color: var(--accent-bright);
+}
+.singleplayer-button [data-icon="play"] svg {
+  width: 1.125rem;
+  height: 1.125rem;
+}
 .version-bar [data-icon="cube"] {
   color: var(--accent-bright);
 }

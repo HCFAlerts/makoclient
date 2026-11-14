@@ -126,6 +126,25 @@ fn client_running(app: &tauri::AppHandle) -> bool {
 
 #[tauri::command]
 async fn launch_client(app: tauri::AppHandle, state: State<'_, Mutex<Launcher>>) -> CommandResult {
+    start_client(app, state, false).await
+}
+
+#[tauri::command]
+async fn launch_singleplayer(
+    app: tauri::AppHandle,
+    state: State<'_, Mutex<Launcher>>,
+) -> CommandResult {
+    if !account::DEV_BUILD {
+        return Err("Singleplayer is only in the Dev build.".into());
+    }
+    start_client(app, state, true).await
+}
+
+async fn start_client(
+    app: tauri::AppHandle,
+    state: State<'_, Mutex<Launcher>>,
+    singleplayer: bool,
+) -> CommandResult {
     let accounts = with_launcher(state.clone(), |launcher| {
         if launcher.updates.installing() {
             anyhow::bail!("Wait for the launcher update to finish.");
@@ -143,7 +162,7 @@ async fn launch_client(app: tauri::AppHandle, state: State<'_, Mutex<Launcher>>)
     let snapshot = with_launcher(state, |launcher| {
         launcher.launch_in_progress = false;
         let session = session.map_err(anyhow::Error::msg)?;
-        let args = process::arguments(&launcher.preferences, session.as_ref())?;
+        let args = process::arguments(&launcher.preferences, session.as_ref(), singleplayer)?;
         launcher.process.launch(
             &launcher.client_path,
             &launcher.log_path,
@@ -422,7 +441,7 @@ fn main() -> Result<()> {
             accounts.restore();
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, sign_in, cancel_sign_in, sign_out, switch_account, remove_account, stop_client, read_client_log, check_for_updates, install_update])
+        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, launch_singleplayer, sign_in, cancel_sign_in, sign_out, switch_account, remove_account, stop_client, read_client_log, check_for_updates, install_update])
         .run(tauri::generate_context!())
         .context("Could not run Mako launcher.")
 }

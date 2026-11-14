@@ -43,6 +43,7 @@ One Cargo workspace. One job per crate.
 | `mako-render` | wgpu rendering: chunks, entities, particles, sky. |
 | `mako-ui` | In-game UI: menus, HUD, HUD editor, PvP modules. |
 | `mako-audio` | Sound: sound list parser, Ogg decoding, mixer, music streaming and cpal output. |
+| `mako-integrated-server` | In-memory server for singleplayer and tests. `overworld` generates hills, water, trees, ores and caves chunk by chunk from a fixed seed; `chunk` and `blocks` hold the section format (same id-and-meta packing as `mako-world`); the practice arena (`arena`, `server`, `combat`, `physics`, `kits`, `messages`) runs as a thread behind crossbeam channels with an LZ4 + rkyv world template and copy-on-write reset. `mako-client::sandbox` calls the overworld generator directly in the client process and streams chunks around the player (5 chunk view, 64 chunk limit, 2 columns per frame); nothing leaves the process and nothing is written to disk. |
 | `mako-mods` | Mods. Today: the built-in mod list, per-player mod settings, the server control channel `mako:control` ([16-server-mod-control.md](16-server-mod-control.md)), toggle sprint, freelook and the click counter. Later: the mod API and WASM sandbox. |
 | `mako-social` | Client for our backend. |
 | `mako-client` | Main binary: window, input, game loop. Ties everything together. |
