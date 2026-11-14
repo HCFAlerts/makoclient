@@ -1013,7 +1013,7 @@ impl Renderer {
         let world_view = blur.map_or(view, |blur| &blur.scene);
         let aspect = self.config.width as f32 / self.config.height as f32;
         let bob = camera_bob(self.view_bobbing, self.view_walked, self.view_bob);
-        let view_proj = bob * camera.view_proj(aspect);
+        let view_proj = camera.view_proj_with(aspect, bob);
         let environment =
             Environment::with_weather(self.sky_state, self.world.render_distance(), self.weather);
         let sun = weathered_sun_brightness(environment.angle, environment.weather);
@@ -1037,7 +1037,7 @@ impl Renderer {
         );
         self.sky.prepare(
             &mut self.frame_uniforms,
-            &(bob * camera.sky_view_proj(aspect, SKY_NEAR, SKY_FAR)),
+            &camera.sky_view_proj_with(aspect, SKY_NEAR, SKY_FAR, bob),
             &environment,
             self.sky_state.time,
         );

@@ -181,6 +181,71 @@ impl Bind {
     }
 }
 
+fn key_label(key: KeyCode) -> String {
+    let fixed = match key {
+        KeyCode::AltLeft => "Left Alt",
+        KeyCode::AltRight => "Right Alt",
+        KeyCode::ControlLeft => "Left Ctrl",
+        KeyCode::ControlRight => "Right Ctrl",
+        KeyCode::ShiftLeft => "Left Shift",
+        KeyCode::ShiftRight => "Right Shift",
+        KeyCode::SuperLeft => "Left Super",
+        KeyCode::SuperRight => "Right Super",
+        KeyCode::CapsLock => "Caps Lock",
+        KeyCode::Backquote => "`",
+        KeyCode::Minus => "-",
+        KeyCode::Equal => "=",
+        KeyCode::BracketLeft => "[",
+        KeyCode::BracketRight => "]",
+        KeyCode::Backslash => "\\",
+        KeyCode::Semicolon => ";",
+        KeyCode::Quote => "'",
+        KeyCode::Comma => ",",
+        KeyCode::Period => ".",
+        KeyCode::Slash => "/",
+        KeyCode::PageUp => "Page Up",
+        KeyCode::PageDown => "Page Down",
+        _ => "",
+    };
+    if !fixed.is_empty() {
+        return fixed.to_string();
+    }
+    let name = format!("{key:?}");
+    for prefix in ["Key", "Digit", "Arrow"] {
+        if let Some(rest) = name.strip_prefix(prefix) {
+            return rest.to_string();
+        }
+    }
+    if let Some(rest) = name.strip_prefix("Numpad") {
+        return format!("Numpad {rest}");
+    }
+    name
+}
+
+pub fn code_label(code: i32) -> String {
+    match Bind::from_code(code) {
+        Some(Bind::Mouse(index)) => format!("Mouse {}", u32::from(index) + 1),
+        Some(Bind::Key(key)) => key_label(key),
+        _ => "None".to_string(),
+    }
+}
+
+pub fn bind_label(bind: mako_mods::KeyBind) -> String {
+    if bind.is_empty() {
+        return "None".to_string();
+    }
+    bind.codes().map(code_label).collect::<Vec<_>>().join(" + ")
+}
+
+pub fn input_code(key: Option<KeyCode>, mouse: Option<MouseButton>) -> Option<i32> {
+    let bind = match (key, mouse) {
+        (Some(key), _) => Bind::key(key)?,
+        (None, Some(button)) => Bind::mouse(button)?,
+        (None, None) => return None,
+    };
+    Some(bind.code())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Category {
     Gameplay,
@@ -542,6 +607,23 @@ mod tests {
         assert!(!binds.all_default());
         binds.reset_all();
         assert!(binds.all_default());
+    }
+
+    #[test]
+    fn mod_bind_labels_read_like_other_clients() {
+        use mako_mods::KeyBind;
+        assert_eq!(bind_label(KeyBind::NONE), "None");
+        assert_eq!(bind_label(KeyBind::single(56)), "Left Alt");
+        assert_eq!(bind_label(KeyBind::single(46)), "C");
+        assert_eq!(bind_label(KeyBind::single(-97)), "Mouse 4");
+        assert_eq!(bind_label(KeyBind::combo(29, 46)), "Left Ctrl + C");
+        assert_eq!(code_label(2), "1");
+        assert_eq!(code_label(200), "Up");
+        assert_eq!(code_label(75), "Numpad 4");
+        assert_eq!(code_label(59), "F1");
+        assert_eq!(input_code(Some(KeyCode::KeyV), None), Some(47));
+        assert_eq!(input_code(None, Some(MouseButton::Forward)), Some(-96));
+        assert_eq!(input_code(Some(KeyCode::Fn), None), None);
     }
 
     #[test]

@@ -266,7 +266,7 @@ impl FrameStats {
         let presented = self.presented_end - self.presented_start.unwrap_or(self.presented_end);
         let shown = presented as f64 * 1000.0 / total;
         eprintln!(
-            "frame stats ({}): {frames} frames in {:.2} s, {drawn:.0} fps drawn, {shown:.0} fps shown on screen",
+            "frame stats ({}): {frames} frames in {:.2} s, {drawn:.0} fps (all drawn frames); presented to the screen: {shown:.0} per second",
             self.scene.name(),
             total / 1000.0,
         );
@@ -291,7 +291,7 @@ impl FrameStats {
             (sum / n as f64, p99)
         };
         eprintln!(
-            "summary scene={} drawn={drawn:.0} shown={shown:.0} low1={low_1:.0} low01={low_01:.0} avg_ms={average:.4} worst_ms={:.3} over2x={stutters} shown_p99_ms={shown_p99:.3} shown_worst_ms={shown_worst:.3} shown_over2x={shown_over} input_avg_ms={input_avg:.3} input_p99_ms={input_p99:.3}",
+            "summary scene={} fps={drawn:.0} presented={shown:.0} low1={low_1:.0} low01={low_01:.0} avg_ms={average:.4} worst_ms={:.3} over2x={stutters} shown_p99_ms={shown_p99:.3} shown_worst_ms={shown_worst:.3} shown_over2x={shown_over} input_avg_ms={input_avg:.3} input_p99_ms={input_p99:.3}",
             self.scene.name(),
             self.intervals[0],
         );

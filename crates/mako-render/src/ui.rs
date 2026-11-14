@@ -278,6 +278,20 @@ impl Ui {
     }
 
     pub fn image(&mut self, x: f32, y: f32, w: f32, h: f32, aspect: f32, tint: Color) {
+        self.rounded_image(x, y, w, h, aspect, tint, 0.0);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn rounded_image(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        aspect: f32,
+        tint: Color,
+        radius: f32,
+    ) {
         if w <= 0.0 || h <= 0.0 || tint[3] <= 0.0 {
             return;
         }
@@ -285,6 +299,9 @@ impl Ui {
         let (u0, u1, v0, v1) = (0.5 - u_half, 0.5 + u_half, 0.5 - v_half, 0.5 + v_half);
         let s = self.scale;
         let (x, y, w, h) = (x * s, y * s, w * s, h * s);
+        let half = [w / 2.0, h / 2.0];
+        let radius = (radius * s).clamp(0.0, half[0].min(half[1]));
+        let center = (x + half[0], y + half[1]);
         let base = self.vertices.len() as u32;
         for (px, py, u, v) in [
             (x, y, u0, v0),
@@ -296,9 +313,9 @@ impl Ui {
                 pos: [px, py],
                 uv: [u, v],
                 color: tint,
-                local: [0.0, 0.0],
-                half: [0.0, 0.0],
-                shape: [0.0, 4.0],
+                local: [px - center.0, py - center.1],
+                half: [half[0] + 0.5, half[1] + 0.5],
+                shape: [radius, 4.0],
             });
         }
         self.push_quad(base);

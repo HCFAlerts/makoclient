@@ -1,3 +1,5 @@
+use crate::KeyBind;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Category {
     PvpHud,
@@ -31,6 +33,13 @@ pub enum SettingKind {
     Choice {
         options: &'static [&'static str],
         default: usize,
+    },
+    Key {
+        default: KeyBind,
+    },
+    Color {
+        default: u32,
+        alpha: bool,
     },
 }
 
@@ -66,11 +75,45 @@ const fn toggle(key: &'static str, label: &'static str, default: bool) -> Settin
     }
 }
 
+const fn color(key: &'static str, label: &'static str, default: u32, alpha: bool) -> SettingDef {
+    SettingDef {
+        key,
+        label,
+        kind: SettingKind::Color { default, alpha },
+    }
+}
+
+const fn key(label: &'static str, default: i32) -> SettingDef {
+    SettingDef {
+        key: "key",
+        label,
+        kind: SettingKind::Key {
+            default: KeyBind::single(default),
+        },
+    }
+}
+
 const BACKGROUND: SettingDef = toggle("background", "Background", true);
+const NO_BACKGROUND: SettingDef = toggle("background", "Background", false);
 const BLUR: SettingDef = toggle("blur", "Blur behind", false);
+const BACKGROUND_COLOR: SettingDef =
+    color("background_color", "Background color", 0x0f121799, true);
+const TEXT_COLOR: SettingDef = color("text_color", "Text color", 0xffffffff, false);
+const BORDER: SettingDef = toggle("border", "Border", false);
+const BORDER_COLOR: SettingDef = color("border_color", "Border color", 0xffffff66, true);
+const MATCH_THEME: SettingDef = toggle("match_theme", "Match theme", false);
+
+pub const STYLE_KEYS: &[&str] = &[
+    "background",
+    "blur",
+    "background_color",
+    "text_color",
+    "border",
+    "border_color",
+    "match_theme",
+];
 
 pub const FREELOOK_MODES: &[&str] = &["Hold", "Toggle"];
-pub const FREELOOK_KEYS: &[&str] = &["Left Alt", "C", "V", "Mouse 4", "Mouse 5"];
 pub const COUNTER_ITEMS: &[&str] = &[
     "Arrows",
     "Golden apples",
@@ -88,11 +131,16 @@ pub const BUILTIN: &[ModInfo] = &[
         new: false,
         hud: Some((1.0, 0.0)),
         settings: &[
-            BACKGROUND,
-            BLUR,
             toggle("mouse", "Show mouse buttons", true),
             toggle("space", "Show space bar", true),
             toggle("mouse_cps", "Show CPS on mouse buttons", false),
+            BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
         ],
     },
     ModInfo {
@@ -102,7 +150,16 @@ pub const BUILTIN: &[ModInfo] = &[
         category: Category::PvpHud,
         new: false,
         hud: Some((0.0, 0.072)),
-        settings: &[BACKGROUND, BLUR, toggle("right", "Show right clicks", true)],
+        settings: &[
+            toggle("right", "Show right clicks", true),
+            BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
+        ],
     },
     ModInfo {
         id: crate::FPS,
@@ -111,7 +168,15 @@ pub const BUILTIN: &[ModInfo] = &[
         category: Category::PvpHud,
         new: false,
         hud: Some((0.0, 0.0)),
-        settings: &[BACKGROUND, BLUR],
+        settings: &[
+            BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
+        ],
     },
     ModInfo {
         id: crate::ARMOR_STATUS,
@@ -123,6 +188,13 @@ pub const BUILTIN: &[ModInfo] = &[
         settings: &[
             toggle("durability", "Show durability", true),
             toggle("held", "Show held item", true),
+            NO_BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
         ],
     },
     ModInfo {
@@ -132,7 +204,16 @@ pub const BUILTIN: &[ModInfo] = &[
         category: Category::PvpHud,
         new: false,
         hud: Some((0.0, 0.7)),
-        settings: &[toggle("icons", "Show icons", true)],
+        settings: &[
+            toggle("icons", "Show icons", true),
+            NO_BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
+        ],
     },
     ModInfo {
         id: crate::COORDINATES,
@@ -141,7 +222,16 @@ pub const BUILTIN: &[ModInfo] = &[
         category: Category::PvpHud,
         new: false,
         hud: Some((0.0, 0.25)),
-        settings: &[BACKGROUND, BLUR, toggle("facing", "Show facing", true)],
+        settings: &[
+            toggle("facing", "Show facing", true),
+            BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
+        ],
     },
     ModInfo {
         id: crate::TOGGLE_SPRINT,
@@ -150,7 +240,16 @@ pub const BUILTIN: &[ModInfo] = &[
         category: Category::PvpHud,
         new: false,
         hud: Some((0.0, 0.4825)),
-        settings: &[toggle("status", "Show status text", true)],
+        settings: &[
+            toggle("status", "Show status text", true),
+            NO_BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
+        ],
     },
     ModInfo {
         id: crate::FREELOOK,
@@ -168,14 +267,7 @@ pub const BUILTIN: &[ModInfo] = &[
                     default: 0,
                 },
             },
-            SettingDef {
-                key: "key",
-                label: "Key",
-                kind: SettingKind::Choice {
-                    options: FREELOOK_KEYS,
-                    default: 0,
-                },
-            },
+            key("Key", crate::keys::LEFT_ALT),
             toggle("third_person", "Third person view", true),
         ],
     },
@@ -187,11 +279,16 @@ pub const BUILTIN: &[ModInfo] = &[
         new: true,
         hud: Some((0.0, 0.1441)),
         settings: &[
-            BACKGROUND,
-            BLUR,
             toggle("label", "Show ping label", false),
             toggle("latency_colors", "Color by latency", false),
             toggle("hide_unavailable", "Hide when unavailable", false),
+            BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
         ],
     },
     ModInfo {
@@ -202,8 +299,6 @@ pub const BUILTIN: &[ModInfo] = &[
         new: true,
         hud: Some((0.0, 0.4234)),
         settings: &[
-            BACKGROUND,
-            BLUR,
             SettingDef {
                 key: "format",
                 label: "Display",
@@ -212,6 +307,13 @@ pub const BUILTIN: &[ModInfo] = &[
                     default: 0,
                 },
             },
+            BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
         ],
     },
     ModInfo {
@@ -279,14 +381,7 @@ pub const BUILTIN: &[ModInfo] = &[
         new: true,
         hud: None,
         settings: &[
-            SettingDef {
-                key: "key",
-                label: "Zoom key",
-                kind: SettingKind::Choice {
-                    options: FREELOOK_KEYS,
-                    default: 1,
-                },
-            },
+            key("Zoom key", crate::keys::KEY_C),
             SettingDef {
                 key: "fov_percent",
                 label: "Starting field of view",
@@ -319,6 +414,11 @@ pub const BUILTIN: &[ModInfo] = &[
             },
             BACKGROUND,
             BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
         ],
     },
     ModInfo {
@@ -328,7 +428,15 @@ pub const BUILTIN: &[ModInfo] = &[
         category: Category::PvpHud,
         new: true,
         hud: Some((1.0, 0.4324)),
-        settings: &[BACKGROUND, BLUR],
+        settings: &[
+            BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
+        ],
     },
 ];
 
@@ -360,6 +468,17 @@ mod tests {
                         step,
                     } => assert!(min < max && (min..=max).contains(&default) && step > 0.0),
                     SettingKind::Toggle { .. } => {}
+                    SettingKind::Key { default } => {
+                        assert!(default.codes().all(crate::keys::valid_code))
+                    }
+                    SettingKind::Color { default, alpha } => {
+                        assert!(alpha || default & 0xff == 0xff)
+                    }
+                }
+            }
+            if info.hud.is_some() {
+                for style in STYLE_KEYS {
+                    assert!(info.setting(style).is_some(), "{} {style}", info.id);
                 }
             }
             if let Some((x, y)) = info.hud {

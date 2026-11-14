@@ -1,5 +1,4 @@
-use mako_mods::MenuTheme;
-use mako_render::{Color, Ui, rgb};
+use mako_render::{Color, Ui, rgb, rgba};
 
 use crate::widgets::Rect;
 
@@ -9,6 +8,7 @@ pub struct Palette {
     pub border: Color,
     pub card: Color,
     pub card_hover: Color,
+    pub card_edge: Color,
     pub well: Color,
     pub control: Color,
     pub control_hover: Color,
@@ -28,50 +28,27 @@ fn blend(a: Color, b: Color, amount: f32) -> Color {
 }
 
 impl Palette {
-    pub fn new(theme: MenuTheme) -> Self {
-        let (surface, tint, accent, opacity, highlight, hover_text) = match theme {
-            MenuTheme::Default => (0x181818, 0x878787, 0x0772fe, 0.72, 0xffffff, 0xffffa0),
-            MenuTheme::Sakura => (0x2c1424, 0xae497b, 0xffb6d4, 0.62, 0xffb6d4, 0xffe0ee),
-        };
-        let surface = rgb(surface);
-        let tint = rgb(tint);
-        let accent = rgb(accent);
-        let luminance = 0.2126 * accent[0] + 0.7152 * accent[1] + 0.0722 * accent[2];
-        let translucent = |amount, alpha| {
-            let [r, g, b, _] = blend(surface, tint, amount);
-            [r, g, b, alpha]
-        };
+    pub fn new(accent: u32) -> Self {
+        let accent = rgb(accent & 0xff_ffff);
+        let white = rgb(0xffffff);
         Self {
-            panel: [surface[0], surface[1], surface[2], opacity],
-            border: translucent(0.5, 0.9),
-            card: translucent(0.10, 0.5),
-            card_hover: translucent(0.21, 0.7),
-            well: {
-                let [r, g, b, _] = blend(surface, rgb(0), 0.35);
-                [r, g, b, 0.62]
-            },
-            control: translucent(0.22, 0.7),
-            control_hover: translucent(0.36, 0.9),
-            selected: blend(surface, tint, 0.54),
+            panel: rgba(0x111317, 0.72),
+            border: rgba(0xffffff, 0.16),
+            card: rgba(0xffffff, 0.035),
+            card_hover: rgba(0xffffff, 0.09),
+            card_edge: rgba(0xffffff, 0.055),
+            well: rgba(0x000000, 0.28),
+            control: rgba(0xffffff, 0.08),
+            control_hover: rgba(0xffffff, 0.15),
+            selected: rgba(0x2a2e35, 1.0),
             accent,
-            accent_soft: [accent[0], accent[1], accent[2], 0.14],
-            divider: translucent(0.5, 0.32),
-            muted: blend(rgb(0xbcbcbc), accent, 0.22),
-            accent_text: if luminance > 0.5 {
-                accent
-            } else {
-                blend(accent, rgb(0xffffff), 0.32)
-            },
-            highlight: rgb(highlight),
-            hover_text: rgb(hover_text),
-            brand: match theme {
-                MenuTheme::Default => crate::brand::Colors::default(),
-                MenuTheme::Sakura => crate::brand::Colors {
-                    body: rgb(0xfff3f8),
-                    shade: rgb(0xf0609f),
-                    word: rgb(0xffb6d4),
-                },
-            },
+            accent_soft: [accent[0], accent[1], accent[2], 0.16],
+            divider: rgba(0xffffff, 0.1),
+            muted: rgba(0xffffff, 0.62),
+            accent_text: blend(accent, white, 0.25),
+            highlight: white,
+            hover_text: rgb(0xffffa0),
+            brand: crate::brand::Colors::default(),
         }
     }
 

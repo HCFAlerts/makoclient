@@ -19,7 +19,7 @@ use mako_protocol::play::{clientbound::ResourcePackSend, serverbound::ResourcePa
 use mako_render::crack::Crack;
 use mako_render::first_person::HandUse;
 use mako_render::objects::{arrow_direction, tnt_flash, tnt_swell, wobble_degrees};
-use mako_render::player_model::display_matrix;
+use mako_render::player_model::first_person_display_matrix;
 use mako_render::sections_affected_by;
 use mako_render::{
     Boxes, Camera, Cape, CapeSwing, CartTilt, CloudSettings, DayClock, Dimension, EntityMesh,
@@ -50,6 +50,7 @@ use crate::chat_view::ChatSettings;
 use crate::containers::{ContainerUi, PlayerPreview};
 use crate::demo::{SPAWN, demo_world, section_positions};
 use crate::font::BitmapFont;
+use crate::fov::{self, FovEase};
 use crate::framestats::{MOUSE_COUNTS_PER_EVENT, Scene, spawn_heavy, tick_heavy};
 use crate::game_options::{Clouds, GameOptions};
 use crate::gear;
@@ -177,6 +178,7 @@ pub struct App {
     grabbed: bool,
     clicker: Clicker,
     hand: HandState,
+    fov_ease: FovEase,
     clicks: u32,
     attack_held: bool,
     use_clicks: u32,
@@ -237,6 +239,8 @@ pub struct App {
     wallpaper: crate::wallpaper::Loader,
     panorama_loaded: bool,
     fps: u32,
+    fps_shown: u32,
+    fps_frames: u32,
     fps_presented: u64,
     last_frame: Instant,
     fps_since: Instant,
@@ -270,6 +274,7 @@ pub struct App {
     mod_menu: ModMenu,
     potions: Potions,
     hud_layout: Vec<(&'static str, Rect, f32)>,
+    held_codes: Vec<i32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -278,13 +283,10 @@ enum LookTrigger {
     Mouse(MouseButton),
 }
 
-fn camera_trigger(choice: usize) -> LookTrigger {
-    match choice {
-        0 => LookTrigger::Key(KeyCode::AltLeft),
-        1 => LookTrigger::Key(KeyCode::KeyC),
-        2 => LookTrigger::Key(KeyCode::KeyV),
-        3 => LookTrigger::Mouse(MouseButton::Back),
-        _ => LookTrigger::Mouse(MouseButton::Forward),
+fn trigger_code(trigger: LookTrigger) -> Option<i32> {
+    match trigger {
+        LookTrigger::Key(key) => crate::keybinds::input_code(Some(key), None),
+        LookTrigger::Mouse(button) => crate::keybinds::input_code(None, Some(button)),
     }
 }
 
@@ -735,6 +737,7 @@ impl App {
             grabbed: false,
             clicker: Clicker::default(),
             hand: HandState::default(),
+            fov_ease: FovEase::default(),
             clicks: 0,
             attack_held: false,
             use_clicks: 0,
@@ -795,6 +798,8 @@ impl App {
             wallpaper: crate::wallpaper::Loader::default(),
             panorama_loaded: false,
             fps: 0,
+            fps_shown: 0,
+            fps_frames: 0,
             fps_presented: 0,
             last_frame: now,
             fps_since: now,
@@ -828,6 +833,7 @@ impl App {
             mod_menu: ModMenu::new(),
             potions: Potions::default(),
             hud_layout: Vec::new(),
+            held_codes: Vec::new(),
         }
     }
 
@@ -1774,6 +1780,7 @@ impl App {
         let sounds = &mut self.sounds;
         let particles = &mut self.particles;
         let dig_face = &mut self.dig_face;
+        let fov_ease = &mut self.fov_ease;
         let eye_cell =
             |p: &mako_physics::Player| [p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32];
         let online = net.is_some();
@@ -1938,6 +1945,11 @@ impl App {
                         );
                     }
                     sounds.end_tick(player, world);
+                    let bow_ticks = clicker
+                        .use_ticks()
+                        .filter(|_| world.inventory.held().is_some_and(|s| s.item == ITEM_BOW))
+                        .map(|ticks| ticks.max - ticks.remaining);
+                    fov_ease.tick(fov::player_target(player, bow_ticks));
                     match net {
                         Some(net) => net.send_tick(output),
                         None => Ok(()),
@@ -2387,6 +2399,8 @@ impl App {
     }
 
     fn focus_lost(&mut self) {
+        self.held_codes.clear();
+        self.mod_menu.cancel_capture();
         if let Some(menu) = &mut self.pack_menu {
             menu.release();
         }
@@ -2536,6 +2550,9 @@ impl App {
 
     fn render_camera(&mut self, dt: f32) -> Camera {
         let mut first = self.camera;
+        if self.physics_active() {
+            first.fov_y *= self.fov_ease.factor(self.sim.alpha() as f32);
+        }
         first.fov_y = self.mods.zoom.apply_fov(first.fov_y, dt);
         if let Some((yaw, pitch)) = self.mods.freelook.angles() {
             first.yaw = camera_yaw(yaw);
@@ -2552,9 +2569,18 @@ impl App {
         self.set_grab(false);
     }
 
-    fn freelook_key(&mut self, trigger: LookTrigger, pressed: bool, repeat: bool) -> bool {
+    fn mod_key(&self, id: &str, code: Option<i32>, pressed: bool) -> bool {
+        let bind = self.mods.config.key(id, "key");
+        match code {
+            Some(code) if pressed => bind.pressed(code, |held| self.held_codes.contains(&held)),
+            Some(code) => !bind.is_empty() && code == bind.trigger(),
+            None => false,
+        }
+    }
+
+    fn freelook_key(&mut self, code: Option<i32>, pressed: bool, repeat: bool) -> bool {
         if !self.mods.active(mako_mods::FREELOOK)
-            || trigger != camera_trigger(self.mods.config.choice(mako_mods::FREELOOK, "key"))
+            || !self.mod_key(mako_mods::FREELOOK, code, pressed)
         {
             return false;
         }
@@ -2582,13 +2608,21 @@ impl App {
         repeat: bool,
         synthetic: bool,
     ) -> bool {
+        let code = trigger_code(trigger);
+        if let Some(code) = code.filter(|_| !synthetic) {
+            if !pressed {
+                self.held_codes.retain(|&held| held != code);
+            } else if !self.held_codes.contains(&code) && self.held_codes.len() < 16 {
+                self.held_codes.push(code);
+            }
+        }
         let zoom_key = !synthetic
             && self.mods.active(mako_mods::ZOOM)
-            && trigger == camera_trigger(self.mods.config.choice(mako_mods::ZOOM, "key"));
+            && self.mod_key(mako_mods::ZOOM, code, pressed);
         if zoom_key && !pressed {
             self.mods.zoom.set_held(false);
         }
-        if self.freelook_key(trigger, pressed, repeat) {
+        if self.freelook_key(code, pressed, repeat) {
             return true;
         }
         let bind = match trigger {
@@ -2648,6 +2682,22 @@ impl App {
             sample: false,
         };
         let outcome = match event {
+            WindowEvent::MouseInput { state, button, .. } if self.mod_menu.capturing() => {
+                let code = crate::keybinds::input_code(None, Some(*button));
+                self.mod_menu
+                    .capture(code, *state == ElementState::Pressed, &mut self.mods)
+            }
+            WindowEvent::KeyboardInput { event, .. } if self.mod_menu.capturing() => {
+                let PhysicalKey::Code(code) = event.physical_key else {
+                    return true;
+                };
+                if event.repeat {
+                    return true;
+                }
+                let code = crate::keybinds::input_code(Some(code), None);
+                self.mod_menu
+                    .capture(code, event.state == ElementState::Pressed, &mut self.mods)
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 let (x, y) = (position.x as f32, position.y as f32);
                 self.mod_menu.cursor(x, y, view, &mut self.mods, &frame);
@@ -3486,7 +3536,8 @@ impl App {
             _ => self.item_icons.held(&worn),
         };
         if let Some(held) = held {
-            let matrix = pose.item() * display_matrix(&held.model.first_person);
+            let matrix = pose.item()
+                * first_person_display_matrix(&held.model.first_person, held.model.block);
             mesh.hand_item(matrix, &held);
         }
     }
@@ -3548,6 +3599,7 @@ impl App {
         let active = self.sim.is_active();
         HudInfo {
             fps: self.fps,
+            fps_shown: self.fps_shown,
             position: active.then_some((player.x, player.y, player.z)),
             reduced_debug: self.reduced_debug(),
             yaw: player.yaw,
@@ -3804,11 +3856,13 @@ impl App {
             gfx.renderer.set_cloud_ticks(self.cloud_ticks);
             gfx.renderer
                 .set_cloud_settings(cloud_settings(&self.game_options));
+            let blurred = self.in_game;
             let wanted = self
                 .mods
                 .config
                 .wallpaper
-                .picture(self.mods.config.menu_theme);
+                .picture(self.mods.config.menu_theme)
+                .map(|key| crate::wallpaper::Wanted { key, blurred });
             match self.wallpaper.poll(wanted) {
                 Some(crate::wallpaper::Change::Show(picture)) => {
                     let shown = gfx.renderer.set_theme_image(picture.size, &picture.rgba);
@@ -3999,7 +4053,7 @@ impl App {
             }
         } else {
             self.menu
-                .draw(ui, &self.font, now, self.mods.config.menu_theme, &self.lang);
+                .draw(ui, &self.font, now, self.mods.config.accent, &self.lang);
         }
         self.options_menu
             .draw(ui, &self.font, &self.game_options, self.sounds.volumes());
@@ -4068,6 +4122,7 @@ impl App {
             t_phase = Instant::now();
         }
         self.frames += 1;
+        self.fps_frames += 1;
         #[cfg(feature = "frame-log")]
         if let Some(log) = &mut self.frame_log {
             let chunks = self.net.as_ref().map_or(0, |n| n.stats().chunks_loaded);
@@ -4077,10 +4132,13 @@ impl App {
         }
         let elapsed = now.duration_since(self.fps_since);
         if elapsed >= Duration::from_secs(1) {
+            let seconds = elapsed.as_secs_f32();
             let presented = gfx.renderer.presented_frames();
-            let shown = presented.saturating_sub(self.fps_presented) as f32 / elapsed.as_secs_f32();
+            let shown = presented.saturating_sub(self.fps_presented) as f32 / seconds;
             self.fps_presented = presented;
-            self.fps = shown.round() as u32;
+            self.fps_shown = shown.round() as u32;
+            self.fps = (self.fps_frames as f32 / seconds).round() as u32;
+            self.fps_frames = 0;
             gfx.window.set_title(&format!("{TITLE} - {} FPS", self.fps));
             self.fps_since = now;
         }
@@ -4618,6 +4676,11 @@ mod music_tests {
 mod tests {
     use super::*;
     use mako_mods::{ModConfig, SettingValue};
+    use mako_render::first_person::hand_projection;
+
+    fn back_button() -> mako_mods::KeyBind {
+        mako_mods::KeyBind::single(mako_mods::keys::MOUSE_BASE + 3)
+    }
 
     fn zoom_app() -> App {
         let mut app = App::new(Options {
@@ -4675,6 +4738,19 @@ mod tests {
     }
 
     #[test]
+    fn zoom_narrows_the_world_but_not_the_first_person_hand() {
+        let mut app = zoom_app();
+        let c = LookTrigger::Key(KeyCode::KeyC);
+        let aspect = 16.0 / 9.0;
+        let hand = hand_projection(aspect);
+        assert!(app.playing_bind(c, true, false, false));
+        let zoomed = app.render_camera(0.5);
+        assert!(zoomed.fov_y < app.camera.fov_y);
+        assert_ne!(zoomed.view_proj(aspect), app.camera.view_proj(aspect));
+        assert_eq!(hand_projection(aspect), hand);
+    }
+
+    #[test]
     fn zoom_uses_saved_fov_and_allows_hotbar_scroll_when_configured() {
         let mut app = zoom_app();
         for (key, value) in [
@@ -4718,11 +4794,11 @@ mod tests {
         let normal = app.camera.fov_y;
         let c = LookTrigger::Key(KeyCode::KeyC);
         let mouse = LookTrigger::Mouse(MouseButton::Back);
-        assert!(
-            app.mods
-                .config
-                .set_value(mako_mods::ZOOM, "key", SettingValue::Choice(3))
-        );
+        assert!(app.mods.config.set_value(
+            mako_mods::ZOOM,
+            "key",
+            SettingValue::Key(back_button())
+        ));
         assert!(!app.playing_bind(c, true, false, false));
         assert!(app.playing_bind(mouse, true, false, false));
         assert!(app.render_camera(0.5).fov_y < normal);
@@ -4746,11 +4822,11 @@ mod tests {
         assert!(app.playing_bind(mouse, true, false, false));
         assert!(app.render_camera(0.5).fov_y < normal);
         app.mods.toggle(mako_mods::FREELOOK);
-        assert!(
-            app.mods
-                .config
-                .set_value(mako_mods::FREELOOK, "key", SettingValue::Choice(3))
-        );
+        assert!(app.mods.config.set_value(
+            mako_mods::FREELOOK,
+            "key",
+            SettingValue::Key(back_button())
+        ));
         assert!(app.playing_bind(mouse, false, false, false));
         assert_eq!(app.render_camera(0.5).fov_y, normal);
         assert!(app.playing_bind(mouse, true, false, false));

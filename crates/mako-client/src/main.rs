@@ -12,6 +12,7 @@ mod crosshair;
 mod demo;
 mod favicon;
 mod font;
+mod fov;
 #[cfg(feature = "frame-log")]
 mod framelog;
 mod framestats;

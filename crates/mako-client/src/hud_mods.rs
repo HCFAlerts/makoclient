@@ -16,7 +16,6 @@ pub const MARGIN: f32 = 2.0;
 const PAD: f32 = 3.0;
 const TEXT_H: f32 = 8.0;
 const WHITE: u32 = 0xffffff;
-const LABEL: u32 = WHITE;
 const DIM: u32 = 0xa9b4c2;
 const PANEL: u32 = 0x0f1217;
 const KEY: f32 = 20.0;
@@ -133,6 +132,9 @@ struct Painter<'u, 'f> {
     origin: (f32, f32),
     extent: (f32, f32),
     glass: bool,
+    ink: u32,
+    label: u32,
+    edge: Option<Color>,
 }
 
 impl Painter<'_, '_> {
@@ -198,6 +200,23 @@ impl Painter<'_, '_> {
         }
     }
 
+    fn edge(&mut self, rect: Rect, radius: f32) {
+        let Some(color) = self.edge else {
+            return;
+        };
+        if let Some(ui) = self.ui.as_deref_mut() {
+            ui.stroke(
+                self.origin.0 + rect.x,
+                self.origin.1 + rect.y,
+                rect.w,
+                rect.h,
+                color,
+                radius,
+                1.0,
+            );
+        }
+    }
+
     fn item(&mut self, x: f32, y: f32, stack: &ItemStack) {
         self.grow(x + 16.0, y + 16.0);
         if let Some(ui) = self.ui.as_deref_mut() {
@@ -221,17 +240,44 @@ impl Painter<'_, '_> {
     }
 }
 
+fn rgba_color(rgba: u32) -> Color {
+    mako_render::rgba(rgba >> 8, (rgba & 0xff) as f32 / 255.0)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Style {
+    pub ink: u32,
+    pub label: u32,
+    pub background: Option<Color>,
+    pub border: Option<Color>,
+}
+
+pub fn style(id: &str, config: &ModConfig) -> Style {
+    let ink = config.color(id, "text_color") >> 8;
+    let themed = config.flag(id, "match_theme");
+    let accent = config.accent & 0xff_ffff;
+    let border = config.flag(id, "border").then(|| {
+        let mut color = rgba_color(config.color(id, "border_color"));
+        if themed {
+            let [r, g, b, _] = rgb(accent);
+            color = [r, g, b, color[3].max(0.6)];
+        }
+        color
+    });
+    Style {
+        ink,
+        label: if themed { accent } else { ink },
+        background: config
+            .flag(id, "background")
+            .then(|| rgba_color(config.color(id, "background_color"))),
+        border,
+    }
+}
+
 fn padded(id: &str, config: &ModConfig) -> bool {
-    matches!(
-        id,
-        mako_mods::FPS
-            | mako_mods::CPS
-            | mako_mods::COORDINATES
-            | mako_mods::PING
-            | mako_mods::DIRECTION
-            | ITEM_COUNTER
-            | PLAYTIME
-    ) && config.flag(id, "background")
+    id != mako_mods::KEYSTROKES
+        && BUILTIN.iter().any(|m| m.id == id && m.hud.is_some())
+        && config.flag(id, "background")
 }
 
 fn counter_item(config: &ModConfig) -> (u16, i16) {
@@ -343,8 +389,8 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
             } else {
                 frame.fps
             };
-            let x = p.text(0.0, 0.0, &fps.to_string(), WHITE);
-            p.text(x + 3.0, 0.0, "FPS", LABEL);
+            let x = p.text(0.0, 0.0, &fps.to_string(), p.ink);
+            p.text(x + 3.0, 0.0, "FPS", p.label);
         }
         mako_mods::PING => {
             let ping = frame.ping.filter(|ping| *ping >= 0);
@@ -358,17 +404,17 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
                 None => "--",
             };
             let left = if config.flag(id, "label") {
-                p.text(0.0, 0.0, "Ping", LABEL) + 4.0
+                p.text(0.0, 0.0, "Ping", p.label) + 4.0
             } else {
                 0.0
             };
             let color = if config.flag(id, "latency_colors") {
                 latency_color(ping)
             } else {
-                WHITE
+                p.ink
             };
             let x = left + p.text(left, 0.0, text, color);
-            p.text(x + 3.0, 0.0, "ms", LABEL);
+            p.text(x + 3.0, 0.0, "ms", p.label);
         }
         mako_mods::DIRECTION => {
             if frame.position.is_none() && !frame.sample {
@@ -376,15 +422,15 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
             }
             match config.choice(id, "format") {
                 1 => {
-                    p.text(0.0, 0.0, compass_point(frame.yaw), WHITE);
+                    p.text(0.0, 0.0, compass_point(frame.yaw), p.ink);
                 }
                 2 => {
                     let mut buffer = itoa::Buffer::new();
-                    let x = p.text(0.0, 0.0, buffer.format(compass_degrees(frame.yaw)), WHITE);
-                    p.text(x, 0.0, "°", WHITE);
+                    let x = p.text(0.0, 0.0, buffer.format(compass_degrees(frame.yaw)), p.ink);
+                    p.text(x, 0.0, "°", p.ink);
                 }
                 _ => {
-                    p.text(0.0, 0.0, facing(frame.yaw), WHITE);
+                    p.text(0.0, 0.0, facing(frame.yaw), p.ink);
                 }
             }
         }
@@ -392,7 +438,7 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
             let count = frame.item_count.or(frame.sample.then_some(16))?;
             let (item, damage) = counter_item(config);
             p.item(0.0, 0.0, &ItemStack::new(item, 1, damage));
-            p.text(19.0, 4.0, itoa::Buffer::new().format(count), WHITE);
+            p.text(19.0, 4.0, itoa::Buffer::new().format(count), p.ink);
         }
         PLAYTIME => {
             let seconds = if frame.sample && frame.playtime == 0 {
@@ -402,16 +448,16 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
             };
             let mut buffer = [0; 24];
             let time = playtime_text(&mut buffer, seconds)?;
-            p.text(0.0, 0.0, time, WHITE);
+            p.text(0.0, 0.0, time, p.ink);
         }
         mako_mods::CPS => {
             let (left, right) = if frame.sample { (12, 4) } else { frame.cps };
-            let mut x = p.text(0.0, 0.0, &left.to_string(), WHITE);
+            let mut x = p.text(0.0, 0.0, &left.to_string(), p.ink);
             if config.flag(id, "right") {
                 x += p.text(x + 3.0, 0.0, "|", DIM) + 3.0;
-                x += p.text(x + 3.0, 0.0, &right.to_string(), WHITE) + 3.0;
+                x += p.text(x + 3.0, 0.0, &right.to_string(), p.ink) + 3.0;
             }
-            p.text(x + 3.0, 0.0, "CPS", LABEL);
+            p.text(x + 3.0, 0.0, "CPS", p.label);
         }
         mako_mods::COORDINATES => {
             let (x, y, z) = match frame.position {
@@ -426,13 +472,13 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
             ];
             let mut row = 0.0;
             for (label, value) in &rows {
-                let w = p.text(0.0, row, label, LABEL);
-                p.text(w + 3.0, row, value, WHITE);
+                let w = p.text(0.0, row, label, p.label);
+                p.text(w + 3.0, row, value, p.ink);
                 row += 10.0;
             }
             if config.flag(id, "facing") {
-                let w = p.text(0.0, row, "F", LABEL);
-                p.text(w + 3.0, row, facing(frame.yaw), WHITE);
+                let w = p.text(0.0, row, "F", p.label);
+                p.text(w + 3.0, row, facing(frame.yaw), p.ink);
             }
         }
         mako_mods::KEYSTROKES => keystrokes(config, frame, p),
@@ -453,7 +499,7 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
                 SprintState::Sprinting => "[Sprinting (Vanilla)]",
                 SprintState::Sneaking => "[Sneaking]",
             };
-            p.text(0.0, 0.0, text, WHITE);
+            p.text(0.0, 0.0, text, p.ink);
         }
         _ => return None,
     }
@@ -461,9 +507,10 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
 }
 
 fn key_box(p: &mut Painter, rect: Rect, label: &str, sub: Option<&str>, down: bool, idle: Color) {
-    let fill = if down { rgba(WHITE, 0.85) } else { idle };
+    let fill = if down { rgba(p.ink, 0.85) } else { idle };
     p.panel(rect, fill, 2.0);
-    let color = if down { PANEL } else { WHITE };
+    p.edge(rect, 2.0);
+    let color = if down { PANEL } else { p.ink };
     match sub {
         None => p.centered(rect, label, color, !down),
         Some(sub) => {
@@ -486,11 +533,9 @@ fn keystrokes(config: &ModConfig, frame: &HudFrame, p: &mut Painter) {
     } else {
         frame.keys
     };
-    let idle = if config.flag(mako_mods::KEYSTROKES, "background") {
-        rgba(PANEL, 0.55)
-    } else {
-        rgba(PANEL, 0.0)
-    };
+    let idle = style(mako_mods::KEYSTROKES, config)
+        .background
+        .unwrap_or(rgba(PANEL, 0.0));
     let step = KEY + GAP;
     key_box(
         p,
@@ -541,9 +586,10 @@ fn keystrokes(config: &ModConfig, frame: &HudFrame, p: &mut Painter) {
     }
     if config.flag(mako_mods::KEYSTROKES, "space") {
         let rect = Rect::new(0.0, y, width, 10.0);
-        let fill = if keys.jump { rgba(WHITE, 0.85) } else { idle };
+        let fill = if keys.jump { rgba(p.ink, 0.85) } else { idle };
         p.panel(rect, fill, 2.0);
-        let bar = if keys.jump { rgb(PANEL) } else { rgb(WHITE) };
+        p.edge(rect, 2.0);
+        let bar = if keys.jump { rgb(PANEL) } else { rgb(p.ink) };
         p.rect(Rect::new(width / 2.0 - 10.0, y + 4.0, 20.0, 2.0), bar, 1.0);
     }
 }
@@ -576,7 +622,7 @@ fn armor(config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> Option<()> {
                 durability_color(fraction),
             );
         } else if stack.count > 1 {
-            p.text(19.0, y + 4.0, &stack.count.to_string(), WHITE);
+            p.text(19.0, y + 4.0, &stack.count.to_string(), p.ink);
         }
     }
     Some(())
@@ -609,7 +655,7 @@ fn potions(config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> Option<()> 
         }
         let name = frame.lang.get(kind.key).unwrap_or(kind.name);
         let title = format!("{name}{}", level(frame.lang, line.amplifier));
-        p.text(x, y, &title, WHITE);
+        p.text(x, y, &title, p.ink);
         p.text(x, y + 10.0, &duration_text(line.ticks), DIM);
         y += 22.0;
     }
@@ -628,6 +674,9 @@ pub fn element_size(id: &str, config: &ModConfig, frame: &HudFrame) -> Option<(f
         origin: (0.0, 0.0),
         extent: (0.0, 0.0),
         glass: false,
+        ink: WHITE,
+        label: WHITE,
+        edge: None,
     };
     content(id, config, frame, &mut painter)?;
     let pad = if padded(id, config) { PAD * 2.0 } else { 0.0 };
@@ -643,16 +692,23 @@ pub fn paint(
     (x, y): (f32, f32),
     size: (f32, f32),
 ) {
-    let pad = if padded(id, config) {
-        if config.flag(id, "blur") {
-            ui.blur_rect(x, y, size.0, size.1, rgba(PANEL, 0.45), 2.0);
-        } else {
-            ui.rect(x, y, size.0, size.1, rgb(PANEL), 1.0);
+    let look = style(id, config);
+    let keystrokes = id == mako_mods::KEYSTROKES;
+    let pad = match look.background {
+        Some(fill) if padded(id, config) => {
+            if config.flag(id, "blur") {
+                let tint = [fill[0], fill[1], fill[2], fill[3] * 0.75];
+                ui.blur_rect(x, y, size.0, size.1, tint, 2.0);
+            } else {
+                ui.rect(x, y, size.0, size.1, fill, 1.0);
+            }
+            PAD
         }
-        PAD
-    } else {
-        0.0
+        _ => 0.0,
     };
+    if let Some(edge) = look.border.filter(|_| !keystrokes) {
+        ui.stroke(x, y, size.0, size.1, edge, 1.0, 1.0);
+    }
     let mut painter = Painter {
         ui: Some(ui),
         font: frame.font,
@@ -660,6 +716,9 @@ pub fn paint(
         origin: (x + pad, y + pad),
         extent: (0.0, 0.0),
         glass: config.flag(id, "blur"),
+        ink: look.ink,
+        label: look.label,
+        edge: look.border.filter(|_| keystrokes),
     };
     content(id, config, frame, &mut painter);
 }
@@ -839,6 +898,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn style_follows_colors_border_and_match_theme() {
+        use mako_mods::SettingValue;
+        let mut config = ModConfig::default();
+        let id = mako_mods::FPS;
+        let plain = style(id, &config);
+        assert_eq!((plain.ink, plain.label), (WHITE, WHITE));
+        assert!(plain.background.is_some() && plain.border.is_none());
+        config.set_value(id, "text_color", SettingValue::Color(0x112233ff));
+        config.set_value(id, "border", SettingValue::Bool(true));
+        config.set_value(id, "background", SettingValue::Bool(false));
+        let custom = style(id, &config);
+        assert_eq!((custom.ink, custom.label), (0x112233, 0x112233));
+        assert!(custom.background.is_none() && custom.border.is_some());
+        config.set_value(id, "match_theme", SettingValue::Bool(true));
+        config.accent = 0x3b82f6;
+        let themed = style(id, &config);
+        assert_eq!((themed.ink, themed.label), (0x112233, 0x3b82f6));
+        assert_eq!(themed.border.map(|c| c[2]), Some(rgb(0x3b82f6)[2]));
+        assert!(!padded(mako_mods::ARMOR_STATUS, &ModConfig::default()));
+        assert!(!padded(mako_mods::KEYSTROKES, &ModConfig::default()));
+        assert!(padded(mako_mods::PLAYTIME, &ModConfig::default()));
     }
 
     #[test]
