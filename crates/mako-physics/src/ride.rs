@@ -50,7 +50,7 @@ impl<R: Ruleset> Player<R> {
             forward *= SNEAK_INPUT_SCALE;
         }
         self.sneaking = input.sneak;
-        self.sprinting = false;
+        self.set_sprinting(false);
         self.fall_distance = 0.0;
         TickOutput {
             abilities: None,

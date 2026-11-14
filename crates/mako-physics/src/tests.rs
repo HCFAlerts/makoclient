@@ -1034,9 +1034,73 @@ fn mount_offsets_by_vehicle() {
 fn server_movement_speed_base_replaces_the_default() {
     let world = flat_world();
     let mut p = settled(&world);
-    p.speed_base = 0.2;
+    p.movement_speed.base = 0.2;
     p.tick(&world, &walk());
     assert!((f64::from(p.ai_move_speed()) - 0.2).abs() < 1e-6);
+}
+
+fn speed_modifier(uuid: u128, amount: f64, operation: u8) -> crate::Modifier {
+    crate::Modifier {
+        uuid,
+        amount,
+        operation,
+    }
+}
+
+#[test]
+fn server_speed_modifiers_add_to_the_walk_speed() {
+    let world = flat_world();
+    let mut p = settled(&world);
+    p.movement_speed.replace(
+        0.10000000149011612,
+        [
+            speed_modifier(1, 0.05, 0),
+            speed_modifier(2, 0.5, 1),
+            speed_modifier(3, 0.25, 2),
+        ],
+    );
+    p.tick(&world, &walk());
+    let base = 0.10000000149011612 + 0.05;
+    let expected = ((base + base * 0.5) * (1.0 + 0.25)) as f32;
+    assert_eq!(p.ai_move_speed(), expected);
+}
+
+#[test]
+fn sprint_modifier_follows_the_sprint_flag() {
+    let world = flat_world();
+    let mut p = settled(&world);
+    run(&mut p, &world, &sprint(), 3);
+    assert!(p.sprinting);
+    assert!(
+        p.movement_speed
+            .get(crate::attribute::SPRINT_UUID)
+            .is_some()
+    );
+    run(&mut p, &world, &Input::default(), 1);
+    assert!(!p.sprinting);
+    assert!(
+        p.movement_speed
+            .get(crate::attribute::SPRINT_UUID)
+            .is_none()
+    );
+}
+
+#[test]
+fn a_server_snapshot_replaces_the_sprint_and_potion_modifiers() {
+    let mut world = flat_world();
+    with_effect(&mut world, 1, 0);
+    let mut p = settled(&world);
+    run(&mut p, &world, &sprint(), 3);
+    assert!(p.sprinting);
+    p.movement_speed.replace(0.10000000149011612, []);
+    run(&mut p, &world, &sprint(), 1);
+    assert!(p.sprinting);
+    assert_eq!(p.ai_move_speed(), 0.1f32);
+    world.effects.remove(1);
+    with_effect(&mut world, 1, 1);
+    run(&mut p, &world, &sprint(), 1);
+    let expected = (0.10000000149011612 * (1.0 + 0.20000000298023224 * 2.0)) as f32;
+    assert_eq!(p.ai_move_speed(), expected);
 }
 
 #[test]

@@ -20,7 +20,8 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Flowing water push (shallow current and waterfall), climbing and sneaking on ladders and vines, stepping onto beds, collision with closed doors and both open hinge states, trapdoor halves and open panels, isolated panes and connections to stained panes, bars, glass and stone, straight and corner walls | ✅ | oracle (movement traces 501–514 and 520–522) | |
 | Using an item while moving (eat, drink, bow, sword block): 0.2 input slowdown, sprint ends when use starts and restarts on release, jumping and strafing while blocking | ✅ | oracle | |
 | Sprint-hit slowdown and sprint reset (W-tap) | ✅ | oracle | |
-| Creative flying (double-tap jump within 6 ticks, Player Abilities both ways, landing ends flight) and spectator (noclip, forced flight, no ladders): unit tested, NOT validated; gaps: walk speed attribute modifiers from Entity Properties | 🟡 | oracle | |
+| Creative flying (double-tap jump within 6 ticks, Player Abilities both ways, landing ends flight) and spectator (noclip, forced flight, no ladders): unit tested, NOT validated; walk speed attribute modifiers from Entity Properties are applied (see below) | 🟡 | oracle | |
+| Entity Properties: movement speed and max health snapshots replace the base and all modifiers; value computed in f64 like Java (operation 0 adds to the base, 1 adds base times amount, 2 multiplies the total, then the range clamp), modifiers iterated in Java HashSet order by UUID hash; sprint and the local Speed and Slowness modifiers use the vanilla UUIDs; max health drives the heart rows and the boss bar | 🟡 | unit tests; existing movement traces unchanged | |
 | Fall distance and damage hand-off, including Jump Boost, full damage on hay bales, and slime bounce or full damage when sneaking. The server applies damage after the client's landing packet. | ✅ | oracle + integrated server health (movement traces 515–519 and 523 for landing in shallow water); gap: the water splash sound on entering water is not modelled | |
 | Riding: Attach Entity, player follows the vehicle (boat, minecart, horse offsets), look and Steer Vehicle packets each tick, sneak unmounts; unit tested, NOT validated; gaps: horse jump charge, client-side boat prediction | 🟡 | oracle | |
 
@@ -110,7 +111,7 @@ The [movement dev scene](images/movement-blocks-189.png) shows collision boxes a
 | Chat: wrapping at 320 px, scroll (wheel 7 lines, shift 1, Page Up and Down), click events (open URL only after a confirmation screen, run and suggest command) and hover text ([screenshot](images/server-ui-chat.png)); gap: unicode font, show_item hover | 🟡 | visual | |
 | Debug screen F3 (basic left/right text) | 🟡 | visual | |
 | Titles and action bar (measured): title, subtitle, times, clear, reset, fade in, stay, fade out, 4x and 2x scale, action bar above the hotbar with fade ([screenshot](images/server-ui-hud.png)) | ✅ | visual | |
-| Boss bar from a nearby wither or ender dragon (custom name, health, 100-frame linger after leaving view); gap: max health from the entity properties packet | 🟡 | visual | |
+| Boss bar from a nearby wither or ender dragon (custom name, health, 100-frame linger after leaving view); max health from the Entity Properties packet | 🟡 | visual | |
 | Scoreboard sidebar (measured): objectives, scores, display slots, teams; sorted score descending then name, 15 lines, red scores, team prefix and suffix, team colour slots ([screenshot](images/server-ui-hud.png)) | ✅ | visual | |
 | Tab list (measured): columns of 20 rows, 80 players, ping bars, skin heads with the hat layer, default face until the skin loads (code ready, off like vanilla on unencrypted connections; measured), spectators faded, team and name sort, list objective values and hearts ([screenshot](images/server-ui-tab-list.png)) | ✅ | visual | |
 | Potion effect icons (inventory): effect list left of the player inventory (moved GUI when effects are active, names with levels, durations counting down, `**:**` for infinite) ([screenshot](images/inventory-effects.png)) | ✅ | visual | |
@@ -160,11 +161,11 @@ The [movement dev scene](images/movement-blocks-189.png) shows collision boxes a
 | --- | --- | --- | --- |
 | Offline login, compression, keep-alive | ✅ | server | |
 | Online mode: Microsoft login, encryption, session join | ⬜ | | |
-| All remaining play packets (≈70 left in 1.8.9) | 🟡 | server | |
+| Every protocol 47 play packet id decodes: clientbound 0x00–0x49 (none fall back to Unknown) and serverbound 0x00–0x19 (Update Sign 0x12 and Spectate 0x18 added). Lists are bounded, NBT is limited to depth 512 like vanilla, and a malformed body disconnects like vanilla. Handled: Collect Item (pickup sound, entity removed), Server Difficulty, Entity Properties. Decoded and skipped: Use Bed, Map, Sign Editor Open, Camera, World Border, Entity, Combat Event, Update Entity NBT. Gaps: sleeping pose, map rendering, sign editor, spectator camera, world border rendering. | 🟡 | unit tests (wire bytes, truncation, limits) | |
 | Server Resource Pack Send (0x48) and Resource Pack Status (0x19). Prompt for consent, echo the request hash, and report acceptance, decline, success or failure. Accepted HTTP(S) packs download in the background with a 50 MiB limit and SHA-1 verification for full hex digests. Clear the server layer on disconnect ([screenshot](images/server-resource-pack.png)). Gaps: server preference persistence and local-world level:// URLs. | 🟡 | Java packet bodies, loopback protocol and HTTP tests, dev scene | |
 | Plugin channels (`MC|Brand`, BungeeCord) | 🟡 | server | |
 | Mako server control channel `mako:control` (silent until the server registers or uses it; [16-server-mod-control.md](16-server-mod-control.md)) | ✅ | unit tests | |
-| Respawn, dimension change (nether, end) | 🟡 | server | |
+| Respawn and dimension change (overworld, nether, end): the same dimension keeps chunks, entities and scoreboard like vanilla; a new dimension unloads chunks, entities and block breaks and keeps the scoreboard; both reset the player (new physics state, effects, inventory, vehicle, max health) and drop attribute and vehicle changes received before the Respawn packet; the sky light follows the new dimension. Not yet checked against a live server. | 🟡 | unit tests | |
 
 ## 10. Client basics
 

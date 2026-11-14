@@ -17,6 +17,7 @@ use crate::slot::{read_slot, write_slot};
 
 pub const MAX_BULK_COLUMNS: usize = 1024;
 pub const MAX_BLOCK_RECORDS: usize = 1 << 16;
+pub const MAX_EXPLOSION_RECORDS: usize = MAX_DECOMPRESSED_LEN / 3;
 pub const MAX_PLUGIN_DATA: usize = 1 << 20;
 pub const MAX_WINDOW_SLOTS: usize = 256;
 const MAX_CHANNEL_CHARS: usize = 20;
@@ -1360,10 +1361,10 @@ impl Packet for Explosion {
     const ID: i32 = 0x27;
 
     fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
-        if self.records.len() > MAX_BLOCK_RECORDS {
+        if self.records.len() > MAX_EXPLOSION_RECORDS {
             return Err(Error::TooManyEntries {
                 len: self.records.len(),
-                max: MAX_BLOCK_RECORDS,
+                max: MAX_EXPLOSION_RECORDS,
             });
         }
         write_f32(out, self.x);
@@ -1387,10 +1388,10 @@ impl Packet for Explosion {
         let radius = read_f32(r)?;
         let count = read_i32(r)?;
         let count = usize::try_from(count).map_err(|_| Error::NegativeLength(i64::from(count)))?;
-        if count > MAX_BLOCK_RECORDS {
+        if count > MAX_EXPLOSION_RECORDS {
             return Err(Error::TooManyEntries {
                 len: count,
-                max: MAX_BLOCK_RECORDS,
+                max: MAX_EXPLOSION_RECORDS,
             });
         }
         let mut records = Vec::with_capacity(count.min(1024));
@@ -1487,8 +1488,8 @@ impl Packet for PlayerAbilities {
     }
 }
 
-const MAX_PROPERTIES: usize = 64;
-const MAX_MODIFIERS: usize = 256;
+const MAX_PROPERTIES: usize = 1 << 16;
+const MAX_MODIFIERS: usize = 1 << 16;
 const MAX_PROPERTY_KEY_CHARS: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1555,7 +1556,7 @@ impl Packet for EntityProperties {
                 max: MAX_PROPERTIES,
             });
         }
-        let mut properties = Vec::with_capacity(count);
+        let mut properties = Vec::with_capacity(count.min(16));
         for _ in 0..count {
             let key = read_string(r, MAX_PROPERTY_KEY_CHARS)?;
             let value = read_f64(r)?;
@@ -1570,7 +1571,7 @@ impl Packet for EntityProperties {
                     max: MAX_MODIFIERS,
                 });
             }
-            let mut modifiers = Vec::with_capacity(modifier_count);
+            let mut modifiers = Vec::with_capacity(modifier_count.min(16));
             for _ in 0..modifier_count {
                 modifiers.push(AttributeModifier {
                     uuid: read_uuid(r)?,
