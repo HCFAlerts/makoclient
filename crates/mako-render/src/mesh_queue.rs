@@ -7,15 +7,27 @@ use std::time::{Duration, Instant};
 use glam::Vec3;
 use mako_world::{SectionPos, World};
 
-use crate::mesher::{Mesher, SectionMesh, SectionSnapshot, snapshot_section};
+use crate::mesher::{Mesher, SectionMesh, SectionSnapshot, TerrainSettings, snapshot_section};
 use crate::world_renderer::WorldRenderer;
 
 const WINDOW: usize = 96;
 const IN_FLIGHT_PER_WORKER: usize = 2;
 
 enum Job {
-    Mesh { epoch: u64, snap: SectionSnapshot },
+    Mesh {
+        epoch: u64,
+        snap: SectionSnapshot,
+        settings: TerrainSettings,
+    },
     Stop,
+}
+
+fn meshing_part(settings: TerrainSettings) -> (u8, bool, bool) {
+    (
+        settings.smooth_lighting,
+        settings.fancy,
+        settings.alternate_blocks,
+    )
 }
 
 struct Outcome {
@@ -36,6 +48,7 @@ pub struct MeshQueue {
     scratch: Vec<(f32, SectionPos)>,
     taken: Vec<SectionPos>,
     epoch: u64,
+    settings: TerrainSettings,
     jobs: Option<Sender<Job>>,
     done: Option<Receiver<Outcome>>,
     workers: Vec<JoinHandle<()>>,
@@ -111,8 +124,13 @@ impl MeshQueue {
                             lock.recv()
                         };
                         match job {
-                            Ok(Job::Mesh { epoch, snap }) => {
+                            Ok(Job::Mesh {
+                                epoch,
+                                snap,
+                                settings,
+                            }) => {
                                 let pos = snap.pos;
+                                mesher.set_settings(settings);
                                 let mesh = mesher.mesh_snapshot(&snap);
                                 if done_tx.send(Outcome { epoch, pos, mesh }).is_err() {
                                     break;
@@ -184,7 +202,14 @@ impl MeshQueue {
                 renderer.update_section(pos, SectionMesh::default());
                 continue;
             };
-            if jobs.send(Job::Mesh { epoch, snap }).is_err() {
+            if jobs
+                .send(Job::Mesh {
+                    epoch,
+                    snap,
+                    settings: self.settings,
+                })
+                .is_err()
+            {
                 self.pending.insert(pos);
                 break;
             }
@@ -200,6 +225,13 @@ impl MeshQueue {
         eye: Vec3,
         budget: Duration,
     ) -> usize {
+        let current = renderer.terrain_settings();
+        if meshing_part(current) != meshing_part(self.settings) {
+            self.epoch = self.epoch.wrapping_add(1);
+            let resident: Vec<SectionPos> = renderer.resident_positions().collect();
+            self.pending.extend(resident);
+        }
+        self.settings = current;
         if self.pending.is_empty() && self.in_flight.is_empty() {
             return 0;
         }
@@ -289,5 +321,89 @@ mod tests {
         let direct = Mesher::new().mesh_section(&world, pos);
         assert_eq!(from_snap, direct);
         assert!(!from_snap.is_empty());
+    }
+
+    fn noop_renderer() -> WorldRenderer {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::NOOP,
+            backend_options: wgpu::BackendOptions {
+                noop: wgpu::NoopBackendOptions {
+                    enable: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        WorldRenderer::new(
+            &device,
+            &queue,
+            &crate::checker_atlas(),
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            wgpu::TextureFormat::Depth32Float,
+            adapter.get_info().device_type,
+            false,
+        )
+    }
+
+    fn drain(queue: &mut MeshQueue, world: &World, renderer: &mut WorldRenderer) {
+        let eye = Vec3::new(8.0, 8.0, 8.0);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            queue.pump(world, renderer, eye, Duration::from_millis(20));
+            if queue.is_empty() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("mesh queue did not drain");
+    }
+
+    #[test]
+    fn changing_meshing_settings_remeshes_resident_sections() {
+        let world = stone_world();
+        let mut renderer = noop_renderer();
+        let pos = SectionPos { x: 0, y: 0, z: 0 };
+        let mut queue = MeshQueue::default();
+        queue.push(&[pos]);
+        drain(&mut queue, &world, &mut renderer);
+        assert!(renderer.contains_section(pos));
+
+        renderer.set_terrain_settings(TerrainSettings {
+            smooth_lighting: 0,
+            ..TerrainSettings::default()
+        });
+        queue.pump(
+            &world,
+            &mut renderer,
+            Vec3::new(8.0, 8.0, 8.0),
+            Duration::ZERO,
+        );
+        assert!(!queue.is_empty());
+    }
+
+    #[test]
+    fn mipmap_only_change_does_not_remesh() {
+        let world = stone_world();
+        let mut renderer = noop_renderer();
+        let pos = SectionPos { x: 0, y: 0, z: 0 };
+        let mut queue = MeshQueue::default();
+        queue.push(&[pos]);
+        drain(&mut queue, &world, &mut renderer);
+
+        renderer.set_terrain_settings(TerrainSettings {
+            mipmap_levels: 0,
+            ..TerrainSettings::default()
+        });
+        queue.pump(
+            &world,
+            &mut renderer,
+            Vec3::new(8.0, 8.0, 8.0),
+            Duration::ZERO,
+        );
+        assert!(queue.is_empty());
     }
 }

@@ -66,6 +66,24 @@ pub fn bob_matrix(walked: f32, bob: f32) -> Mat4 {
         * rot_x(((walked * PI - 0.2).cos() * bob).abs() * 5.0)
 }
 
+pub fn camera_bob(enabled: bool, walked: f32, bob: f32) -> Mat4 {
+    if enabled {
+        bob_matrix(walked, bob)
+    } else {
+        Mat4::IDENTITY
+    }
+}
+
+// The hand mesh already bakes bob_matrix in, so with bobbing off the hand view
+// is pre-multiplied by its inverse to keep the hand still.
+pub fn hand_bob_correction(enabled: bool, walked: f32, bob: f32) -> Mat4 {
+    if enabled {
+        Mat4::IDENTITY
+    } else {
+        bob_matrix(walked, bob).inverse()
+    }
+}
+
 fn swing_terms(swing: f32) -> (f32, f32, f32) {
     let root = swing.max(0.0).sqrt();
     (
@@ -245,6 +263,28 @@ mod tests {
         );
         assert!((still - walking).length() > 0.01);
         assert_eq!(bob_matrix(1.0, 0.0), Mat4::IDENTITY);
+    }
+
+    #[test]
+    fn view_bobbing_off_is_identity_and_on_moves_the_view() {
+        assert_eq!(camera_bob(false, 0.25, 0.1), Mat4::IDENTITY);
+        assert_eq!(camera_bob(true, 0.25, 0.0), Mat4::IDENTITY);
+        let moved = camera_bob(true, 0.25, 0.1).transform_point3(Vec3::ZERO);
+        assert!(moved.length() > 0.01, "{moved}");
+    }
+
+    #[test]
+    fn the_hand_correction_cancels_the_baked_bob_when_off() {
+        let (walked, bob) = (0.25, 0.1);
+        let cancelled = bob_matrix(walked, bob) * hand_bob_correction(false, walked, bob);
+        for (a, b) in cancelled
+            .to_cols_array()
+            .iter()
+            .zip(Mat4::IDENTITY.to_cols_array())
+        {
+            assert!((a - b).abs() < 1e-5, "{cancelled}");
+        }
+        assert_eq!(hand_bob_correction(true, walked, bob), Mat4::IDENTITY);
     }
 
     #[test]

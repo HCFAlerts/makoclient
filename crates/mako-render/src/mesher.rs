@@ -6,6 +6,25 @@ use rayon::prelude::*;
 use crate::occlusion::Connectivity;
 use crate::vertex::{FACE_CROSS, PackedVertex, VertexFields};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerrainSettings {
+    pub smooth_lighting: u8,
+    pub fancy: bool,
+    pub mipmap_levels: u8,
+    pub alternate_blocks: bool,
+}
+
+impl Default for TerrainSettings {
+    fn default() -> Self {
+        Self {
+            smooth_lighting: 2,
+            fancy: true,
+            mipmap_levels: 4,
+            alternate_blocks: true,
+        }
+    }
+}
+
 const PAD: usize = SECTION_SIZE + 2;
 const PAD_LAYER: usize = PAD * PAD;
 const PAD_VOLUME: usize = PAD * PAD * PAD;
@@ -71,7 +90,9 @@ const fn face_corner_slots() -> [[[usize; 2]; 4]; 6] {
 
 const FLAG_OCCLUDES: u32 = 1;
 const FLAG_NEIGHBOUR_LIGHT: u32 = 2;
-const GROUP_SHIFT: u32 = 2;
+const FLAG_LEAVES: u32 = 4;
+const FLAG_ROTATE_TOP: u32 = 8;
+const GROUP_SHIFT: u32 = 4;
 
 fn neighbour_flags() -> &'static [u32] {
     static FLAGS: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
@@ -83,12 +104,27 @@ fn neighbour_flags() -> &'static [u32] {
                 let state = BlockState(id);
                 let info = tables.state(state);
                 let neighbour_light = !info.occludes && light.opacity(state) >= MAX_LIGHT;
+                let leaves = matches!(state.id(), 18 | 161);
+                let rotate_top = matches!(state.id(), 2 | 3 | 12);
                 (u32::from(info.occludes) * FLAG_OCCLUDES)
                     | (u32::from(neighbour_light) * FLAG_NEIGHBOUR_LIGHT)
+                    | (u32::from(leaves) * FLAG_LEAVES)
+                    | (u32::from(rotate_top) * FLAG_ROTATE_TOP)
                     | (u32::from(info.group) << GROUP_SHIFT)
             })
             .collect()
     })
+}
+
+fn position_random(x: i32, y: i32, z: i32) -> i64 {
+    let a = i64::from(x.wrapping_mul(3129871));
+    let b = (z as i64).wrapping_mul(6129871);
+    let c = i64::from(y.wrapping_mul(42317861));
+    let h = a ^ b ^ c;
+    h.wrapping_mul(h)
+        .wrapping_mul(42317861)
+        .wrapping_add(h.wrapping_mul(11))
+        >> 16
 }
 
 #[derive(Clone, Copy)]
@@ -137,7 +173,10 @@ impl Cells<'_> {
         self.cell(i).0
     }
 
-    fn face_lights(&self, n: usize, face: usize) -> [VertexLight; 4] {
+    fn face_lights(&self, n: usize, face: usize, smooth: u8) -> [VertexLight; 4] {
+        if smooth == 0 {
+            return [VertexLight::flat(self.cell_light(n)); 4];
+        }
         let [t1, t2] = FACE_TANGENTS[face];
         let mut light = [[0u8; 3]; 3];
         let mut solid = [[false; 3]; 3];
@@ -168,13 +207,18 @@ impl Cells<'_> {
                 sky += u32::from(l >> 4);
                 block += u32::from(l & 15);
             }
+            let ao = if smooth >= 2 {
+                u32::from(solid[1][1])
+                    + u32::from(solid1)
+                    + u32::from(solid2)
+                    + u32::from(corner_solid)
+            } else {
+                0
+            };
             VertexLight {
                 sky: sky * 4,
                 block: block * 4,
-                ao: u32::from(solid[1][1])
-                    + u32::from(solid1)
-                    + u32::from(solid2)
-                    + u32::from(corner_solid),
+                ao,
             }
         })
     }
@@ -327,6 +371,7 @@ pub struct Mesher {
     tables: &'static RenderTables,
     flags: &'static [u32],
     flood_stack: Vec<u16>,
+    settings: TerrainSettings,
 }
 
 impl Default for Mesher {
@@ -337,6 +382,10 @@ impl Default for Mesher {
 
 impl Mesher {
     pub fn new() -> Self {
+        Self::with_settings(TerrainSettings::default())
+    }
+
+    pub fn with_settings(settings: TerrainSettings) -> Self {
         Self {
             padded: Box::new([BlockState::AIR; PAD_VOLUME]),
             light: Box::new([0; PAD_VOLUME]),
@@ -344,7 +393,12 @@ impl Mesher {
             tables: render_tables(),
             flags: neighbour_flags(),
             flood_stack: Vec::new(),
+            settings,
         }
+    }
+
+    pub fn set_settings(&mut self, settings: TerrainSettings) {
+        self.settings = settings;
     }
 
     pub fn mesh_section(&mut self, world: &World, pos: SectionPos) -> SectionMesh {
@@ -361,12 +415,13 @@ impl Mesher {
             list.clear();
         }
         let connectivity = self.connectivity();
-        self.build();
+        self.build(snap.pos);
         self.finish(connectivity)
     }
 
     fn connectivity(&mut self) -> Connectivity {
         let flags = self.flags;
+        let fancy = self.settings.fancy;
         let mut rows = [0u16; 256];
         let mut open_cells = 0;
         for y in 0..SECTION_SIZE {
@@ -374,7 +429,9 @@ impl Mesher {
                 let base = pad_index(0, y, z);
                 let mut row = 0u16;
                 for (x, state) in self.padded[base..base + SECTION_SIZE].iter().enumerate() {
-                    if state.0 < 16 || flags[usize::from(state.0)] & FLAG_OCCLUDES == 0 {
+                    let f = flags[usize::from(state.0)];
+                    let occludes = f & FLAG_OCCLUDES != 0 || (!fancy && f & FLAG_LEAVES != 0);
+                    if state.0 < 16 || !occludes {
                         row |= 1 << x;
                     }
                 }
@@ -389,9 +446,10 @@ impl Mesher {
         }
     }
 
-    fn build(&mut self) {
+    fn build(&mut self, section: SectionPos) {
         let tables = self.tables;
         let flags = self.flags;
+        let settings = self.settings;
         let cells = Cells {
             padded: &self.padded,
             light: &self.light,
@@ -409,8 +467,11 @@ impl Mesher {
                         continue;
                     }
                     let info = tables.state(state);
+                    let state_flags = flags[usize::from(state.0)];
+                    let fast_leaves = !settings.fancy && state_flags & FLAG_LEAVES != 0;
                     let pass = match info.kind {
                         RenderKind::Solid => PASS_OPAQUE,
+                        RenderKind::Cutout if fast_leaves => PASS_OPAQUE,
                         RenderKind::Cutout | RenderKind::Cross => PASS_CUTOUT,
                         RenderKind::Translucent => PASS_TRANSLUCENT,
                         RenderKind::Air | RenderKind::Unsupported => continue,
@@ -429,6 +490,15 @@ impl Mesher {
                         );
                         continue;
                     }
+                    let top_rotation =
+                        if settings.alternate_blocks && state_flags & FLAG_ROTATE_TOP != 0 {
+                            let wx = section.x * SECTION_SIZE as i32 + x as i32;
+                            let wy = section.y * SECTION_SIZE as i32 + y as i32;
+                            let wz = section.z * SECTION_SIZE as i32 + z as i32;
+                            (position_random(wx, wy, wz) & 3) as u32
+                        } else {
+                            0
+                        };
                     let top =
                         if info.liquid && tables.state(padded[i + PAD_LAYER]).group != info.group {
                             LIQUID_TOP
@@ -440,14 +510,17 @@ impl Mesher {
                         let neighbour = padded[n];
                         if neighbour.0 >= 16 {
                             let nf = flags[usize::from(neighbour.0)];
-                            if nf & FLAG_OCCLUDES != 0
+                            let neighbour_occludes = nf & FLAG_OCCLUDES != 0
+                                || (!settings.fancy && nf & FLAG_LEAVES != 0);
+                            if neighbour_occludes
                                 || (info.group != 0 && u32::from(info.group) == nf >> GROUP_SHIFT)
                             {
                                 continue;
                             }
                         }
-                        let lights = cells.face_lights(n, face);
-                        emit_face(&mut lists[face], info, face, origin, top, &lights);
+                        let lights = cells.face_lights(n, face, settings.smooth_lighting);
+                        let rotation = if face == 0 { top_rotation } else { 0 };
+                        emit_face(&mut lists[face], info, face, origin, top, &lights, rotation);
                     }
                 }
             }
@@ -491,6 +564,7 @@ fn emit_face(
     origin: [u32; 3],
     top: u32,
     lights: &[VertexLight; 4],
+    rotation: u32,
 ) {
     let tile = u32::from(info.tex[face]);
     let overlay = u32::from(info.overlay[face]);
@@ -506,6 +580,7 @@ fn emit_face(
             tile,
             overlay,
             tint,
+            rotation,
             sky: light.sky,
             block: light.block,
             ao: light.ao,
@@ -538,6 +613,7 @@ fn emit_cross(
                 tile: u32::from(tile),
                 overlay: 0,
                 tint: u32::from(tint),
+                rotation: 0,
                 sky: light.sky,
                 block: light.block,
                 ao: light.ao,
@@ -585,6 +661,10 @@ mod tests {
 
     fn mesh(w: &World, x: i32, y: i32, z: i32) -> SectionMesh {
         Mesher::new().mesh_section(w, SectionPos { x, y, z })
+    }
+
+    fn mesh_with(w: &World, x: i32, y: i32, z: i32, settings: TerrainSettings) -> SectionMesh {
+        Mesher::with_settings(settings).mesh_section(w, SectionPos { x, y, z })
     }
 
     fn fields(m: &SectionMesh) -> Vec<VertexFields> {
@@ -1064,5 +1144,166 @@ mod tests {
         for f in fields(&mesh(&w, 0, 0, 0)).iter().filter(|f| f.face == 6) {
             assert_eq!((f.sky, f.ao), (240, 0));
         }
+    }
+
+    fn smooth(mode: u8) -> TerrainSettings {
+        TerrainSettings {
+            smooth_lighting: mode,
+            ..TerrainSettings::default()
+        }
+    }
+
+    #[test]
+    fn smooth_lighting_off_is_flat_and_minimum_has_no_ao() {
+        let mut w = world();
+        w.set_block(3, 3, 3, STONE);
+        w.set_block(6, 5, 3, GLOWSTONE);
+        w.compute_light();
+        let east = |mode| -> Vec<VertexFields> {
+            face_fields(&mesh_with(&w, 0, 0, 0, smooth(mode)), 4)
+                .into_iter()
+                .filter(|f| f.x == 4 * 16)
+                .collect()
+        };
+        let off = east(0);
+        let min = east(1);
+        let max = east(2);
+        assert_eq!(off.len(), 4);
+        assert!(off.iter().all(|f| f.ao == 0));
+        assert!(
+            off.windows(2)
+                .all(|p| p[0].sky == p[1].sky && p[0].block == p[1].block)
+        );
+        assert!(min.iter().all(|f| f.ao == 0));
+        assert!(min.windows(2).any(|p| p[0].block != p[1].block));
+        for (a, b) in min.iter().zip(&max) {
+            assert_eq!((a.sky, a.block), (b.sky, b.block));
+        }
+    }
+
+    #[test]
+    fn smooth_lighting_maximum_keeps_ambient_occlusion() {
+        let mut w = world();
+        w.set_block(3, 3, 3, STONE);
+        w.set_block(4, 4, 3, STONE);
+        w.compute_light();
+        let top = |mode| -> Vec<VertexFields> {
+            face_fields(&mesh_with(&w, 0, 0, 0, smooth(mode)), 0)
+                .into_iter()
+                .filter(|f| f.y == 4 * 16)
+                .collect()
+        };
+        assert!(top(0).iter().all(|f| f.ao == 0));
+        assert!(top(1).iter().all(|f| f.ao == 0));
+        assert!(top(2).iter().any(|f| f.ao >= 1));
+    }
+
+    #[test]
+    fn fast_leaves_cull_like_solids_and_render_opaque() {
+        let mut w = world();
+        w.set_block(3, 3, 3, LEAVES);
+        w.set_block(4, 3, 3, LEAVES);
+        let fancy = mesh_with(
+            &w,
+            0,
+            0,
+            0,
+            TerrainSettings {
+                fancy: true,
+                ..TerrainSettings::default()
+            },
+        );
+        let fast = mesh_with(
+            &w,
+            0,
+            0,
+            0,
+            TerrainSettings {
+                fancy: false,
+                ..TerrainSettings::default()
+            },
+        );
+        assert_eq!(fancy.quad_count(), 12);
+        assert_eq!(fancy.counts, [0, 48, 0]);
+        assert_eq!(fast.quad_count(), 10);
+        assert_eq!(fast.counts, [40, 0, 0]);
+    }
+
+    #[test]
+    fn fast_leaves_hide_solid_faces() {
+        let mut w = world();
+        w.set_block(3, 3, 3, STONE);
+        w.set_block(4, 3, 3, LEAVES);
+        let settings = TerrainSettings {
+            fancy: false,
+            ..TerrainSettings::default()
+        };
+        assert_eq!(mesh_with(&w, 0, 0, 0, settings).quad_count(), 10);
+        let fancy = TerrainSettings {
+            fancy: true,
+            ..TerrainSettings::default()
+        };
+        assert_eq!(mesh_with(&w, 0, 0, 0, fancy).quad_count(), 11);
+    }
+
+    #[test]
+    fn alternate_blocks_off_gives_no_rotation() {
+        let mut w = world();
+        for x in 0..16 {
+            w.set_block(x, 4, 0, GRASS);
+        }
+        let off = TerrainSettings {
+            alternate_blocks: false,
+            ..TerrainSettings::default()
+        };
+        let m = mesh_with(&w, 0, 0, 0, off);
+        assert!(fields(&m).iter().all(|f| f.rotation == 0));
+    }
+
+    #[test]
+    fn alternate_blocks_rotate_only_top_faces_and_are_deterministic() {
+        let mut w = world();
+        for x in 0..16 {
+            w.set_block(x, 4, 0, GRASS);
+        }
+        let on = TerrainSettings {
+            alternate_blocks: true,
+            ..TerrainSettings::default()
+        };
+        let m = mesh_with(&w, 0, 0, 0, on);
+        let f = fields(&m);
+        assert!(f.iter().filter(|v| v.face == 0).any(|v| v.rotation != 0));
+        assert!(f.iter().filter(|v| v.face != 0).all(|v| v.rotation == 0));
+        assert!(f.iter().all(|v| v.rotation < 4));
+        assert_eq!(m, mesh_with(&w, 0, 0, 0, on));
+    }
+
+    #[test]
+    fn alternate_blocks_rotation_matches_the_position_hash() {
+        let mut w = world();
+        w.set_block(5, 4, 2, GRASS);
+        let on = TerrainSettings {
+            alternate_blocks: true,
+            ..TerrainSettings::default()
+        };
+        let m = mesh_with(&w, 0, 0, 0, on);
+        let expected = (position_random(5, 4, 2) & 3) as u32;
+        let top: Vec<_> = fields(&m).into_iter().filter(|f| f.face == 0).collect();
+        assert_eq!(top.len(), 4);
+        assert!(top.iter().all(|f| f.rotation == expected));
+        let off = TerrainSettings {
+            alternate_blocks: false,
+            ..TerrainSettings::default()
+        };
+        let m = mesh_with(&w, 0, 0, 0, off);
+        assert!(fields(&m).iter().all(|f| f.rotation == 0));
+    }
+
+    #[test]
+    fn position_random_is_deterministic_and_wraps() {
+        assert_eq!(position_random(1, 2, 3), position_random(1, 2, 3));
+        assert_ne!(position_random(1, 2, 3), position_random(3, 2, 1));
+        let _ = position_random(i32::MAX, i32::MIN, i32::MAX);
+        let _ = position_random(-1, -1, -1);
     }
 }

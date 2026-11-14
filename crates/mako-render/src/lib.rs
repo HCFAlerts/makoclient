@@ -3,6 +3,7 @@ pub mod atlas;
 mod blur;
 pub mod boxes;
 pub mod camera;
+pub mod clouds;
 pub mod crack;
 pub mod daylight;
 pub mod entities;
@@ -15,6 +16,7 @@ pub mod occlusion;
 pub mod outline;
 pub mod pacing;
 pub mod player_model;
+pub mod shadows;
 pub mod sky;
 pub mod ui;
 pub mod vertex;
@@ -24,6 +26,7 @@ pub mod world_renderer;
 pub use atlas::checker_atlas;
 pub use boxes::Boxes;
 pub use camera::{Camera, MoveInput};
+pub use clouds::{CloudMode, CloudRenderer};
 pub use daylight::{DayClock, Dimension, SkyState};
 pub use entities::{
     Armour, Cape, EntityMesh, HandArm, HeldItem, LEATHER_DEFAULT, PlayerInstance, SKIN_SLOTS,
@@ -31,11 +34,12 @@ pub use entities::{
 pub use frustum::Frustum;
 pub use gpu::{RenderError, Renderer, Screenshot, backend_candidates};
 pub use mesh_queue::MeshQueue;
-pub use mesher::{Mesher, SectionMesh, mesh_sections, sections_affected_by};
+pub use mesher::{Mesher, SectionMesh, TerrainSettings, mesh_sections, sections_affected_by};
 pub use occlusion::Connectivity;
 pub use player_model::{
     ARMOUR_SLOTS, ArmPose, CapeSwing, INVENTORY_MODEL_SCALE, PlayerPose, name_tag_anchor,
 };
+pub use shadows::{ShadowCaster, ShadowRenderer, Shadows};
 pub use ui::{Color, Ui, Weight, rgb, rgba};
 pub use vertex::PackedVertex;
 pub use world_renderer::{WorldRenderer, WorldStats};

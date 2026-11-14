@@ -372,12 +372,22 @@ impl VersionJar {
 
 pub const SUN_TEXTURE: &str = "assets/minecraft/textures/environment/sun.png";
 pub const MOON_PHASES_TEXTURE: &str = "assets/minecraft/textures/environment/moon_phases.png";
+pub const CLOUDS_TEXTURE: &str = "assets/minecraft/textures/environment/clouds.png";
+pub const SHADOW_TEXTURE: &str = "assets/minecraft/textures/misc/shadow.png";
 
 impl VersionJar {
     pub fn sky_textures(&mut self) -> Result<(Image, Image)> {
         let sun = decode_png(&self.read(SUN_TEXTURE)?)?;
         let moon = decode_png(&self.read(MOON_PHASES_TEXTURE)?)?;
         Ok((sun, moon))
+    }
+
+    pub fn cloud_texture(&mut self) -> Result<Image> {
+        decode_png(&self.read(CLOUDS_TEXTURE)?)
+    }
+
+    pub fn shadow_texture(&mut self) -> Result<Image> {
+        decode_png(&self.read(SHADOW_TEXTURE)?)
     }
 }
 

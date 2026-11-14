@@ -2,15 +2,16 @@ use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
-use mako_assets::BlockAtlas;
+use mako_assets::{BlockAtlas, Image};
 use mako_world::SectionPos;
 use mako_world::blocks::{render_tables, tint};
 use wgpu::util::DeviceExt;
 
 use crate::arena::FreeList;
+use crate::atlas::mip_chain;
 use crate::daylight::FogUniform;
 use crate::frustum::Frustum;
-use crate::mesher::{FACE_SLOTS, SectionMesh};
+use crate::mesher::{FACE_SLOTS, SectionMesh, TerrainSettings};
 use crate::occlusion::Occlusion;
 use crate::vertex::PackedVertex;
 use crate::visibility::{ALL_FACES, facing_mask, for_each_run};
@@ -110,10 +111,14 @@ pub struct WorldRenderer {
     queue: wgpu::Queue,
     pipelines: [wgpu::RenderPipeline; 3],
     bind_group: wgpu::BindGroup,
+    world_layout: wgpu::BindGroupLayout,
     frame_buffer: wgpu::Buffer,
     fog_buffer: wgpu::Buffer,
+    statics_buffer: wgpu::Buffer,
     origin_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
+    atlas: BlockAtlas,
+    terrain: TerrainSettings,
     pages: Vec<Page>,
     slots: Vec<Option<GpuSection>>,
     free_slots: Vec<u32>,
@@ -145,7 +150,7 @@ pub fn within_render_distance(pos: SectionPos, eye: Vec3, chunks: Option<u32>) -
     dx.max(dz) <= u64::from(chunks)
 }
 
-fn tile_table(atlas: &BlockAtlas) -> [[f32; 4]; MAX_TILES] {
+fn tile_table(atlas: &BlockAtlas, fancy: bool) -> [[f32; 4]; MAX_TILES] {
     let tables = render_tables();
     let rect = |name: &str| atlas.tiles.get(name).map(|r| [r.u0, r.v0, r.u1, r.v1]);
     let fallback = rect("stone")
@@ -160,7 +165,12 @@ fn tile_table(atlas: &BlockAtlas) -> [[f32; 4]; MAX_TILES] {
     let mut out = [fallback; MAX_TILES];
     let mut missing = Vec::new();
     for (i, name) in tables.texture_names().iter().enumerate().skip(1) {
-        match rect(name) {
+        let chosen = if !fancy && name.starts_with("leaves_") {
+            rect(&format!("{name}_opaque")).or_else(|| rect(name))
+        } else {
+            rect(name)
+        };
+        match chosen {
             Some(r) => out[i] = r,
             None => missing.push(name.as_str()),
         }
@@ -173,6 +183,102 @@ fn tile_table(atlas: &BlockAtlas) -> [[f32; 4]; MAX_TILES] {
         );
     }
     out
+}
+
+fn atlas_view_and_sampler(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    image: &Image,
+    levels: u8,
+) -> (wgpu::TextureView, wgpu::Sampler) {
+    let chain = mip_chain(image, levels);
+    let mip_level_count = chain.len() as u32;
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("block atlas"),
+        size: wgpu::Extent3d {
+            width: image.width,
+            height: image.height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    for (level, img) in chain.iter().enumerate() {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: level as u32,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &img.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(img.width * 4),
+                rows_per_image: Some(img.height),
+            },
+            wgpu::Extent3d {
+                width: img.width,
+                height: img.height,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+    let view = texture.create_view(&Default::default());
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("block atlas"),
+        address_mode_u: wgpu::AddressMode::ClampToEdge,
+        address_mode_v: wgpu::AddressMode::ClampToEdge,
+        mag_filter: wgpu::FilterMode::Nearest,
+        min_filter: wgpu::FilterMode::Nearest,
+        mipmap_filter: if mip_level_count > 1 {
+            wgpu::MipmapFilterMode::Linear
+        } else {
+            wgpu::MipmapFilterMode::Nearest
+        },
+        ..Default::default()
+    });
+    (view, sampler)
+}
+
+fn world_bind_entries<'a>(
+    frame: &'a wgpu::Buffer,
+    statics: &'a wgpu::Buffer,
+    origins: &'a wgpu::Buffer,
+    fog: &'a wgpu::Buffer,
+    atlas_view: &'a wgpu::TextureView,
+    sampler: &'a wgpu::Sampler,
+) -> [wgpu::BindGroupEntry<'a>; 6] {
+    [
+        wgpu::BindGroupEntry {
+            binding: 0,
+            resource: frame.as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 1,
+            resource: statics.as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 2,
+            resource: wgpu::BindingResource::TextureView(atlas_view),
+        },
+        wgpu::BindGroupEntry {
+            binding: 3,
+            resource: wgpu::BindingResource::Sampler(sampler),
+        },
+        wgpu::BindGroupEntry {
+            binding: 4,
+            resource: origins.as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 5,
+            resource: fog.as_entire_binding(),
+        },
+    ]
 }
 
 fn tint_table() -> [[f32; 4]; tint::COUNT] {
@@ -218,41 +324,9 @@ impl WorldRenderer {
             page_vertices,
             u64::from(page_vertices) * VERTEX_SIZE / (1024 * 1024)
         );
-        let image = &atlas.image;
-        let extent = wgpu::Extent3d {
-            width: image.width,
-            height: image.height,
-            depth_or_array_layers: 1,
-        };
-        let atlas_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("block atlas"),
-            size: extent,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        queue.write_texture(
-            atlas_texture.as_image_copy(),
-            &image.rgba,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(image.width * 4),
-                rows_per_image: Some(image.height),
-            },
-            extent,
-        );
-        let atlas_view = atlas_texture.create_view(&Default::default());
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("nearest"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
-            ..Default::default()
-        });
+        let terrain = TerrainSettings::default();
+        let (atlas_view, sampler) =
+            atlas_view_and_sampler(device, queue, &atlas.image, terrain.mipmap_levels);
 
         let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("frame"),
@@ -267,12 +341,12 @@ impl WorldRenderer {
         });
         let statics = StaticsUniform {
             tints: tint_table(),
-            tiles: tile_table(atlas),
+            tiles: tile_table(atlas, terrain.fancy),
         };
         let statics_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("statics"),
             contents: bytemuck::bytes_of(&statics),
-            usage: wgpu::BufferUsages::UNIFORM,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let origin_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("section origins"),
@@ -342,32 +416,14 @@ impl WorldRenderer {
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("world"),
             layout: &layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: frame_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: statics_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&atlas_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: origin_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: fog_buffer.as_entire_binding(),
-                },
-            ],
+            entries: &world_bind_entries(
+                &frame_buffer,
+                &statics_buffer,
+                &origin_buffer,
+                &fog_buffer,
+                &atlas_view,
+                &sampler,
+            ),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("world"),
@@ -433,10 +489,14 @@ impl WorldRenderer {
             queue: queue.clone(),
             pipelines,
             bind_group,
+            world_layout: layout,
             frame_buffer,
             fog_buffer,
+            statics_buffer,
             origin_buffer,
             index_buffer,
+            atlas: atlas.clone(),
+            terrain,
             pages: Vec::new(),
             slots: Vec::new(),
             free_slots: Vec::new(),
@@ -547,6 +607,59 @@ impl WorldRenderer {
         self.ambient_light = ambient.clamp(0.0, 1.0);
     }
 
+    pub fn terrain_settings(&self) -> TerrainSettings {
+        self.terrain
+    }
+
+    pub fn set_terrain_settings(&mut self, settings: TerrainSettings) {
+        let settings = TerrainSettings {
+            smooth_lighting: settings.smooth_lighting.min(2),
+            mipmap_levels: settings.mipmap_levels.min(4),
+            ..settings
+        };
+        if settings == self.terrain {
+            return;
+        }
+        let old = self.terrain;
+        self.terrain = settings;
+        if settings.mipmap_levels != old.mipmap_levels {
+            self.rebuild_atlas();
+        }
+        if settings.fancy != old.fancy {
+            self.update_tiles();
+        }
+    }
+
+    fn rebuild_atlas(&mut self) {
+        let (view, sampler) = atlas_view_and_sampler(
+            &self.device,
+            &self.queue,
+            &self.atlas.image,
+            self.terrain.mipmap_levels,
+        );
+        self.bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("world"),
+            layout: &self.world_layout,
+            entries: &world_bind_entries(
+                &self.frame_buffer,
+                &self.statics_buffer,
+                &self.origin_buffer,
+                &self.fog_buffer,
+                &view,
+                &sampler,
+            ),
+        });
+    }
+
+    fn update_tiles(&mut self) {
+        let statics = StaticsUniform {
+            tints: tint_table(),
+            tiles: tile_table(&self.atlas, self.terrain.fancy),
+        };
+        self.queue
+            .write_buffer(&self.statics_buffer, 0, bytemuck::bytes_of(&statics));
+    }
+
     pub fn render_distance(&self) -> Option<u32> {
         self.render_distance
     }
@@ -651,9 +764,9 @@ impl WorldRenderer {
         let mut quads = 0u64;
         for v in &self.visible {
             if let Some(s) = &self.slots[v.slot as usize] {
-                for kind in 0..3 {
+                for (kind, counts) in s.face_counts.iter().enumerate() {
                     let mask = if kind == 1 { ALL_FACES } else { v.faces };
-                    for_each_run(&s.face_counts[kind], mask, |_, len| {
+                    for_each_run(counts, mask, |_, len| {
                         draw_calls += 1;
                         quads += u64::from(len / 4);
                     });
@@ -980,5 +1093,45 @@ mod tests {
         assert_eq!(r.render_distance(), Some(2));
         r.prepare(&view, Vec3::new(-8.0, 8.0, 8.0));
         assert_eq!(r.stats().visible_sections, 2);
+    }
+
+    #[test]
+    fn terrain_settings_clamp_and_rebuild_without_panicking() {
+        let mut r = renderer();
+        assert_eq!(r.terrain_settings(), TerrainSettings::default());
+        r.set_terrain_settings(TerrainSettings {
+            smooth_lighting: 9,
+            mipmap_levels: 9,
+            fancy: false,
+            alternate_blocks: false,
+        });
+        let s = r.terrain_settings();
+        assert_eq!(s.smooth_lighting, 2);
+        assert_eq!(s.mipmap_levels, 4);
+        assert!(!s.fancy);
+        r.set_terrain_settings(TerrainSettings {
+            mipmap_levels: 0,
+            ..s
+        });
+        r.set_terrain_settings(TerrainSettings {
+            mipmap_levels: 4,
+            fancy: true,
+            ..s
+        });
+        r.set_terrain_settings(r.terrain_settings());
+    }
+
+    #[test]
+    fn fast_mode_points_leaves_at_the_opaque_tiles() {
+        let atlas = crate::checker_atlas();
+        let tables = render_tables();
+        let leaf = tables.texture_id("leaves_oak").unwrap() as usize;
+        let fancy = tile_table(&atlas, true);
+        let fast = tile_table(&atlas, false);
+        let cutout = atlas.tiles["leaves_oak"];
+        let opaque = atlas.tiles["leaves_oak_opaque"];
+        assert_eq!(fancy[leaf], [cutout.u0, cutout.v0, cutout.u1, cutout.v1]);
+        assert_eq!(fast[leaf], [opaque.u0, opaque.v0, opaque.u1, opaque.v1]);
+        assert_ne!(fancy[leaf], fast[leaf]);
     }
 }

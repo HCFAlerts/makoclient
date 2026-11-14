@@ -57,6 +57,19 @@ fn corner_uv(face: u32, corner: u32) -> vec2<f32> {
     return vec2<f32>(hi, lo);
 }
 
+fn rotate_uv(uv: vec2<f32>, rotation: u32) -> vec2<f32> {
+    if rotation == 1u {
+        return vec2<f32>(uv.y, 1.0 - uv.x);
+    }
+    if rotation == 2u {
+        return vec2<f32>(1.0 - uv.x, 1.0 - uv.y);
+    }
+    if rotation == 3u {
+        return vec2<f32>(1.0 - uv.y, uv.x);
+    }
+    return uv;
+}
+
 fn face_shade(face: u32) -> f32 {
     switch face {
         case 1u: {
@@ -108,8 +121,9 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     let tile = w1 & 0xFFFu;
     let overlay_tile = (w1 >> 12u) & 0xFFFu;
     let tint_index = (w1 >> 24u) & 0xFu;
+    let rotation = (w1 >> 28u) & 3u;
 
-    let cuv = corner_uv(face, corner);
+    let cuv = rotate_uv(corner_uv(face, corner), rotation);
     let r0 = statics.tiles[tile];
     let r1 = statics.tiles[overlay_tile];
 
@@ -129,8 +143,8 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 }
 
 fn surface(uv0: vec2<f32>, uv1: vec2<f32>, tint: vec3<f32>, overlay: f32, shade: vec3<f32>) -> vec4<f32> {
-    let base = textureSampleLevel(atlas, atlas_sampler, uv0, 0.0);
-    let over = textureSampleLevel(atlas, atlas_sampler, uv1, 0.0);
+    let base = textureSample(atlas, atlas_sampler, uv0);
+    let over = textureSample(atlas, atlas_sampler, uv1);
     let base_rgb = base.rgb * mix(tint, vec3<f32>(1.0), overlay);
     let rgb = mix(base_rgb, over.rgb * tint, over.a * overlay);
     return vec4<f32>(rgb * shade, base.a);

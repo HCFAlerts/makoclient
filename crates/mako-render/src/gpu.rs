@@ -6,12 +6,14 @@ use mako_assets::{BlockAtlas, Image};
 use crate::blur::BackgroundBlur;
 use crate::boxes::{BoxRenderer, Boxes};
 use crate::camera::Camera;
+use crate::clouds::{CloudMode, CloudRenderer};
 use crate::crack::{Crack, CrackRenderer};
 use crate::daylight::{Environment, SkyState, celestial_angle, sun_brightness};
 use crate::entities::{EntityMesh, EntityRenderer};
-use crate::first_person::hand_projection;
+use crate::first_person::{camera_bob, hand_bob_correction, hand_projection};
 use crate::outline::OutlineRenderer;
 use crate::pacing::{InFlight, MAX_FRAMES_IN_FLIGHT, PresentPacer};
+use crate::shadows::{ShadowRenderer, Shadows};
 use crate::sky::SkyRenderer;
 use crate::ui::{Ui, UiRenderer};
 use crate::world_renderer::WorldRenderer;
@@ -70,6 +72,13 @@ pub struct Renderer {
     outline_target: Option<(Vec3, Vec3)>,
     sky: SkyRenderer,
     sky_state: SkyState,
+    clouds: CloudRenderer,
+    shadows: Shadows,
+    shadow_renderer: ShadowRenderer,
+    entity_shadows: bool,
+    view_bobbing: bool,
+    view_walked: f32,
+    view_bob: f32,
     cracks: Option<CrackRenderer>,
     crack_list: Vec<Crack>,
     depth_view: wgpu::TextureView,
@@ -285,6 +294,8 @@ impl Renderer {
         let entity_renderer = EntityRenderer::new(&device, config.format, DEPTH_FORMAT);
         let outline = OutlineRenderer::new(&device, config.format, DEPTH_FORMAT);
         let sky = SkyRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
+        let clouds = CloudRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
+        let shadow_renderer = ShadowRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
         let cracks = CrackRenderer::new(&device, &queue, atlas, config.format, DEPTH_FORMAT);
         let depth_view = create_depth_view(&device, config.width, config.height);
         log::info!("renderer ready, format {:?}", config.format);
@@ -309,6 +320,13 @@ impl Renderer {
             outline_target: None,
             sky,
             sky_state: SkyState::default(),
+            clouds,
+            shadows: Shadows::default(),
+            shadow_renderer,
+            entity_shadows: true,
+            view_bobbing: true,
+            view_walked: 0.0,
+            view_bob: 0.0,
             cracks,
             crack_list: Vec::new(),
             depth_view,
@@ -348,6 +366,10 @@ impl Renderer {
 
     pub fn set_ambient_light(&mut self, ambient: f32) {
         self.world.set_ambient_light(ambient);
+    }
+
+    pub fn set_terrain_settings(&mut self, settings: crate::mesher::TerrainSettings) {
+        self.world.set_terrain_settings(settings);
     }
 
     pub fn adapter_info(&self) -> &wgpu::AdapterInfo {
@@ -400,6 +422,35 @@ impl Renderer {
 
     pub fn set_sky_textures(&mut self, sun: &Image, moon_phases: &Image) -> bool {
         self.sky.set_textures(sun, moon_phases)
+    }
+
+    pub fn set_clouds(&mut self, mode: u8) {
+        self.clouds.set_mode(CloudMode::from_u8(mode));
+    }
+
+    pub fn set_cloud_texture(&mut self, image: &Image) -> bool {
+        self.clouds.set_texture(image)
+    }
+
+    pub fn set_entity_shadows(&mut self, enabled: bool) {
+        self.entity_shadows = enabled;
+    }
+
+    pub fn set_shadow_texture(&mut self, image: &Image) -> bool {
+        self.shadow_renderer.set_texture(image)
+    }
+
+    pub fn shadows_mut(&mut self) -> &mut Shadows {
+        &mut self.shadows
+    }
+
+    pub fn set_view_bobbing(&mut self, enabled: bool) {
+        self.view_bobbing = enabled;
+    }
+
+    pub fn set_view_bob(&mut self, walked: f32, bob: f32) {
+        self.view_walked = walked;
+        self.view_bob = bob;
     }
 
     pub fn set_armour_textures(&self, textures: &[Option<Image>]) {
@@ -563,17 +614,28 @@ impl Renderer {
         };
         let world_view = blur.map_or(view, |blur| &blur.scene);
         let aspect = self.config.width as f32 / self.config.height as f32;
-        let view_proj = camera.view_proj(aspect);
+        let bob = camera_bob(self.view_bobbing, self.view_walked, self.view_bob);
+        let view_proj = bob * camera.view_proj(aspect);
         let environment = Environment::new(self.sky_state, self.world.render_distance());
         let fog = environment.fog_uniform(camera.position);
         self.world.set_fog(&fog);
         self.box_renderer.set_fog(&self.queue, &fog);
         self.entity_renderer.set_fog(&self.queue, &fog);
         self.sky.prepare(
-            &camera.sky_view_proj(aspect, SKY_NEAR, SKY_FAR),
+            &(bob * camera.sky_view_proj(aspect, SKY_NEAR, SKY_FAR)),
             &environment,
             self.sky_state.time,
         );
+        self.clouds.prepare(
+            &view_proj,
+            &environment,
+            camera.position,
+            self.sky_state.time,
+            self.world.render_distance(),
+        );
+        if self.entity_shadows {
+            self.shadow_renderer.prepare(&view_proj, &self.shadows);
+        }
         self.world.prepare(&view_proj, camera.position);
         self.box_renderer
             .prepare(&self.device, &self.queue, &view_proj, &self.boxes);
@@ -606,7 +668,8 @@ impl Renderer {
         self.entity_renderer.prepare_hand(
             &self.device,
             &self.queue,
-            &hand_projection(aspect),
+            &(hand_projection(aspect)
+                * hand_bob_correction(self.view_bobbing, self.view_walked, self.view_bob)),
             &self.hand_entities,
         );
         self.ui_renderer
@@ -643,11 +706,15 @@ impl Renderer {
             self.sky.draw(&mut pass);
             self.world.draw_solid(&mut pass);
             self.box_renderer.draw(&mut pass);
+            if self.entity_shadows {
+                self.shadow_renderer.draw(&mut pass);
+            }
             self.entity_renderer.draw(&mut pass);
             if let Some(cracks) = &self.cracks {
                 cracks.draw(&mut pass);
             }
             self.outline.draw(&mut pass);
+            self.clouds.draw(&mut pass);
             self.world.draw_translucent(&mut pass);
         }
         if self.entity_renderer.has_hand() {
