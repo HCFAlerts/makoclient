@@ -1,0 +1,814 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+pub const FORMAT_VERSION: u32 = 1;
+pub const MAX_NAME_CHARS: usize = 32;
+pub const SECTION_BLOCKS: usize = 4096;
+pub const SECTIONS_PER_CHUNK: usize = 16;
+
+const META_FILE: &str = "world.json";
+const CHUNK_FILE: &str = "chunks.bin";
+const MAGIC: &[u8; 4] = b"MSVC";
+const MAX_META_BYTES: u64 = 64 * 1024;
+const MAX_CHUNK_COUNT: usize = 70_000;
+const MAX_WORLDS: usize = 256;
+const MAX_COORD: f64 = 3.0e7;
+const MAX_FOLDER_CHARS: usize = 32;
+const FOLDER_ATTEMPTS: u32 = 1000;
+const RESERVED: [&str; 22] = [
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
+#[derive(Debug, Error)]
+pub enum SaveError {
+    #[error("cannot access {what}: {source}")]
+    Io {
+        what: &'static str,
+        #[source]
+        source: io::Error,
+    },
+    #[error("the {what} is damaged: {reason}")]
+    Damaged {
+        what: &'static str,
+        reason: &'static str,
+    },
+    #[error("the {what} was written by a newer version of the game (format {found})")]
+    Newer { what: &'static str, found: u32 },
+    #[error("the {what} has an unknown format ({found})")]
+    Unknown { what: &'static str, found: u32 },
+    #[error("the world name is not valid")]
+    InvalidName,
+    #[error("the world folder is not valid")]
+    InvalidFolder,
+    #[error("there is no folder for new worlds")]
+    NoRoot,
+}
+
+impl SaveError {
+    fn io(what: &'static str) -> impl FnOnce(io::Error) -> Self {
+        move |source| Self::Io { what, source }
+    }
+
+    fn damaged(what: &'static str, reason: &'static str) -> Self {
+        Self::Damaged { what, reason }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GameMode {
+    Survival,
+    Creative,
+}
+
+impl GameMode {
+    pub fn id(self) -> u8 {
+        match self {
+            Self::Survival => 0,
+            Self::Creative => 1,
+        }
+    }
+
+    pub fn from_id(id: u8) -> Self {
+        if id == 1 {
+            Self::Creative
+        } else {
+            Self::Survival
+        }
+    }
+
+    pub fn toggled(self) -> Self {
+        match self {
+            Self::Survival => Self::Creative,
+            Self::Creative => Self::Survival,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PlayerState {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+impl PlayerState {
+    fn is_valid(&self) -> bool {
+        [self.x, self.y, self.z]
+            .iter()
+            .all(|v| v.is_finite() && v.abs() <= MAX_COORD)
+            && self.yaw.is_finite()
+            && self.pitch.is_finite()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorldMeta {
+    pub format: u32,
+    pub name: String,
+    pub seed: i64,
+    pub created: i64,
+    pub last_played: i64,
+    pub game_mode: GameMode,
+    #[serde(default)]
+    pub player: Option<PlayerState>,
+    #[serde(default)]
+    pub time_of_day: i64,
+}
+
+impl WorldMeta {
+    pub fn new(name: &str, seed: i64, game_mode: GameMode, now_ms: i64) -> Result<Self, SaveError> {
+        Ok(Self {
+            format: FORMAT_VERSION,
+            name: clean_name(name)?,
+            seed,
+            created: now_ms,
+            last_played: now_ms,
+            game_mode,
+            player: None,
+            time_of_day: 0,
+        })
+    }
+
+    fn validate(&self) -> Result<(), SaveError> {
+        if clean_name(&self.name).is_err() {
+            return Err(SaveError::damaged("world file", "the name is not valid"));
+        }
+        if self.player.is_some_and(|player| !player.is_valid()) {
+            return Err(SaveError::damaged(
+                "world file",
+                "the player position is not valid",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn clean_name(name: &str) -> Result<String, SaveError> {
+    let name: String = name.chars().filter(|c| !c.is_control()).collect();
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
+        return Err(SaveError::InvalidName);
+    }
+    Ok(name.to_string())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedChunk {
+    pub sections: Vec<(u8, Box<[u16; SECTION_BLOCKS]>)>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChunkStore {
+    chunks: BTreeMap<(i32, i32), SavedChunk>,
+}
+
+impl ChunkStore {
+    pub fn get(&self, cx: i32, cz: i32) -> Option<&SavedChunk> {
+        self.chunks.get(&(cx, cz))
+    }
+
+    pub fn insert(&mut self, cx: i32, cz: i32, chunk: SavedChunk) -> bool {
+        let changed = self.chunks.get(&(cx, cz)) != Some(&chunk);
+        self.chunks.insert((cx, cz), chunk);
+        changed
+    }
+
+    pub fn remove(&mut self, cx: i32, cz: i32) -> bool {
+        self.chunks.remove(&(cx, cz)).is_some()
+    }
+
+    pub fn len(&self) -> usize {
+        self.chunks.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.chunks.is_empty()
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&(self.chunks.len() as u32).to_le_bytes());
+        for ((cx, cz), chunk) in &self.chunks {
+            raw.extend_from_slice(&cx.to_le_bytes());
+            raw.extend_from_slice(&cz.to_le_bytes());
+            raw.push(chunk.sections.len() as u8);
+            for (y, blocks) in &chunk.sections {
+                raw.push(*y);
+                for state in blocks.iter() {
+                    raw.extend_from_slice(&state.to_le_bytes());
+                }
+            }
+        }
+        let mut out = Vec::with_capacity(raw.len() / 4 + 8);
+        out.extend_from_slice(MAGIC);
+        out.extend_from_slice(&(FORMAT_VERSION as u16).to_le_bytes());
+        out.extend_from_slice(&lz4_flex::block::compress_prepend_size(&raw));
+        out
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, SaveError> {
+        const WHAT: &str = "chunk file";
+        if bytes.len() < 10 || &bytes[..4] != MAGIC {
+            return Err(SaveError::damaged(WHAT, "it is not a world chunk file"));
+        }
+        let version = u32::from(u16::from_le_bytes([bytes[4], bytes[5]]));
+        if version > FORMAT_VERSION {
+            return Err(SaveError::Newer {
+                what: WHAT,
+                found: version,
+            });
+        }
+        if version != FORMAT_VERSION {
+            return Err(SaveError::Unknown {
+                what: WHAT,
+                found: version,
+            });
+        }
+        let packed = &bytes[6..];
+        let claimed = u32::from_le_bytes([packed[0], packed[1], packed[2], packed[3]]) as u64;
+        let limit = (packed.len() as u64).saturating_mul(255).saturating_add(64);
+        let most = 4 + MAX_CHUNK_COUNT as u64 * (9 + 16 * (1 + 2 * SECTION_BLOCKS as u64));
+        if claimed > limit || claimed > most {
+            return Err(SaveError::damaged(WHAT, "the size is not possible"));
+        }
+        let raw = lz4_flex::block::decompress_size_prepended(packed)
+            .map_err(|_| SaveError::damaged(WHAT, "it cannot be unpacked"))?;
+        Self::parse(&raw)
+    }
+
+    fn parse(raw: &[u8]) -> Result<Self, SaveError> {
+        const WHAT: &str = "chunk file";
+        let mut cursor = Cursor { bytes: raw, at: 0 };
+        let count = cursor.u32()? as usize;
+        if count > MAX_CHUNK_COUNT {
+            return Err(SaveError::damaged(WHAT, "too many chunks"));
+        }
+        let mut store = Self::default();
+        for _ in 0..count {
+            let cx = cursor.u32()? as i32;
+            let cz = cursor.u32()? as i32;
+            let section_count = usize::from(cursor.u8()?);
+            if section_count > SECTIONS_PER_CHUNK {
+                return Err(SaveError::damaged(WHAT, "too many sections"));
+            }
+            let mut sections = Vec::with_capacity(section_count);
+            let mut previous = None;
+            for _ in 0..section_count {
+                let y = cursor.u8()?;
+                if usize::from(y) >= SECTIONS_PER_CHUNK || previous.is_some_and(|p| p >= y) {
+                    return Err(SaveError::damaged(WHAT, "the sections are out of order"));
+                }
+                previous = Some(y);
+                let data = cursor.take(SECTION_BLOCKS * 2)?;
+                let mut blocks = Box::new([0u16; SECTION_BLOCKS]);
+                for (slot, pair) in blocks.iter_mut().zip(data.chunks_exact(2)) {
+                    *slot = u16::from_le_bytes([pair[0], pair[1]]);
+                }
+                sections.push((y, blocks));
+            }
+            if store
+                .chunks
+                .insert((cx, cz), SavedChunk { sections })
+                .is_some()
+            {
+                return Err(SaveError::damaged(WHAT, "a chunk is listed twice"));
+            }
+        }
+        if cursor.at != raw.len() {
+            return Err(SaveError::damaged(WHAT, "there is extra data at the end"));
+        }
+        Ok(store)
+    }
+}
+
+struct Cursor<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Cursor<'a> {
+    fn take(&mut self, len: usize) -> Result<&'a [u8], SaveError> {
+        let end = self
+            .at
+            .checked_add(len)
+            .filter(|end| *end <= self.bytes.len())
+            .ok_or(SaveError::damaged("chunk file", "it is cut short"))?;
+        let slice = &self.bytes[self.at..end];
+        self.at = end;
+        Ok(slice)
+    }
+
+    fn u8(&mut self) -> Result<u8, SaveError> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn u32(&mut self) -> Result<u32, SaveError> {
+        let b = self.take(4)?;
+        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+}
+
+#[derive(Debug)]
+pub struct WorldEntry {
+    pub folder: String,
+    pub meta: Result<WorldMeta, String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Saves {
+    root: Option<PathBuf>,
+}
+
+impl Saves {
+    pub fn new(root: Option<PathBuf>) -> Self {
+        Self { root }
+    }
+
+    pub fn dir(&self, folder: &str) -> Result<PathBuf, SaveError> {
+        let root = self.root.as_ref().ok_or(SaveError::NoRoot)?;
+        if !valid_folder(folder) {
+            return Err(SaveError::InvalidFolder);
+        }
+        Ok(root.join(folder))
+    }
+
+    pub fn list(&self) -> Vec<WorldEntry> {
+        let Some(root) = &self.root else {
+            return Vec::new();
+        };
+        let Ok(read) = fs::read_dir(root) else {
+            return Vec::new();
+        };
+        let mut entries = Vec::new();
+        for item in read.flatten() {
+            let Ok(kind) = item.file_type() else {
+                continue;
+            };
+            let Some(folder) = item.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            if !kind.is_dir() || !valid_folder(&folder) {
+                continue;
+            }
+            let meta = read_meta(&item.path()).map_err(|error| error.to_string());
+            entries.push(WorldEntry { folder, meta });
+            if entries.len() >= MAX_WORLDS {
+                break;
+            }
+        }
+        entries.sort_by(|a, b| match (&a.meta, &b.meta) {
+            (Ok(x), Ok(y)) => y
+                .last_played
+                .cmp(&x.last_played)
+                .then_with(|| a.folder.cmp(&b.folder)),
+            (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+            (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+            (Err(_), Err(_)) => a.folder.cmp(&b.folder),
+        });
+        entries
+    }
+
+    pub fn create(
+        &self,
+        name: &str,
+        seed: i64,
+        game_mode: GameMode,
+        now_ms: i64,
+    ) -> Result<(String, WorldMeta), SaveError> {
+        let root = self.root.as_ref().ok_or(SaveError::NoRoot)?;
+        let meta = WorldMeta::new(name, seed, game_mode, now_ms)?;
+        fs::create_dir_all(root).map_err(SaveError::io("worlds folder"))?;
+        let base = folder_name(&meta.name);
+        for attempt in 0..FOLDER_ATTEMPTS {
+            let folder = if attempt == 0 {
+                base.clone()
+            } else {
+                format!("{base}-{attempt}")
+            };
+            match fs::create_dir(root.join(&folder)) {
+                Ok(()) => {
+                    if let Err(error) = write_meta(&root.join(&folder), &meta) {
+                        let _ = fs::remove_dir_all(root.join(&folder));
+                        return Err(error);
+                    }
+                    return Ok((folder, meta));
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(SaveError::io("world folder")(error)),
+            }
+        }
+        Err(SaveError::InvalidFolder)
+    }
+
+    pub fn folder_for(&self, name: &str) -> String {
+        let base = folder_name(name.trim());
+        let Some(root) = &self.root else {
+            return base;
+        };
+        (0..FOLDER_ATTEMPTS)
+            .map(|attempt| {
+                if attempt == 0 {
+                    base.clone()
+                } else {
+                    format!("{base}-{attempt}")
+                }
+            })
+            .find(|folder| !root.join(folder).exists())
+            .unwrap_or(base)
+    }
+
+    pub fn rename(&self, folder: &str, name: &str) -> Result<(), SaveError> {
+        let dir = self.dir(folder)?;
+        let mut meta = read_meta(&dir)?;
+        meta.name = clean_name(name)?;
+        write_meta(&dir, &meta)
+    }
+
+    pub fn delete(&self, folder: &str) -> Result<(), SaveError> {
+        let dir = self.dir(folder)?;
+        fs::remove_dir_all(dir).map_err(SaveError::io("world folder"))
+    }
+
+    pub fn open(&self, folder: &str) -> Result<(WorldMeta, ChunkStore), SaveError> {
+        let dir = self.dir(folder)?;
+        let meta = read_meta(&dir)?;
+        let chunks = read_chunks(&dir)?;
+        Ok((meta, chunks))
+    }
+}
+
+fn valid_folder(folder: &str) -> bool {
+    !folder.is_empty()
+        && folder.chars().count() <= 64
+        && folder != "."
+        && folder != ".."
+        && !folder.starts_with('.')
+        && !folder.chars().any(|c| {
+            c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
+}
+
+fn folder_name(name: &str) -> String {
+    let mut folder: String = name
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .take(MAX_FOLDER_CHARS)
+        .collect();
+    folder = folder
+        .trim_matches(|c: char| c == '.' || c == ' ')
+        .to_string();
+    if folder.is_empty() {
+        folder = "New World".into();
+    }
+    if RESERVED.contains(&folder.to_lowercase().as_str()) {
+        folder.insert(0, '_');
+    }
+    folder
+}
+
+pub fn read_meta(dir: &Path) -> Result<WorldMeta, SaveError> {
+    const WHAT: &str = "world file";
+    let path = dir.join(META_FILE);
+    let file = fs::File::open(&path).map_err(SaveError::io(WHAT))?;
+    let mut text = String::new();
+    file.take(MAX_META_BYTES + 1)
+        .read_to_string(&mut text)
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::InvalidData => SaveError::damaged(WHAT, "it is not text"),
+            _ => SaveError::Io {
+                what: WHAT,
+                source: error,
+            },
+        })?;
+    if text.len() as u64 > MAX_META_BYTES {
+        return Err(SaveError::damaged(WHAT, "it is too large"));
+    }
+    #[derive(Deserialize)]
+    struct Header {
+        format: u32,
+    }
+    let header: Header =
+        serde_json::from_str(&text).map_err(|_| SaveError::damaged(WHAT, "it cannot be read"))?;
+    if header.format > FORMAT_VERSION {
+        return Err(SaveError::Newer {
+            what: WHAT,
+            found: header.format,
+        });
+    }
+    if header.format != FORMAT_VERSION {
+        return Err(SaveError::Unknown {
+            what: WHAT,
+            found: header.format,
+        });
+    }
+    let meta: WorldMeta =
+        serde_json::from_str(&text).map_err(|_| SaveError::damaged(WHAT, "it cannot be read"))?;
+    meta.validate()?;
+    Ok(meta)
+}
+
+pub fn write_meta(dir: &Path, meta: &WorldMeta) -> Result<(), SaveError> {
+    let text = serde_json::to_vec_pretty(meta)
+        .map_err(|_| SaveError::damaged("world file", "it cannot be written"))?;
+    write_atomic(&dir.join(META_FILE), &text, "world file")
+}
+
+pub fn read_chunks(dir: &Path) -> Result<ChunkStore, SaveError> {
+    let path = dir.join(CHUNK_FILE);
+    match fs::read(&path) {
+        Ok(bytes) => ChunkStore::decode(&bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(ChunkStore::default()),
+        Err(error) => Err(SaveError::io("chunk file")(error)),
+    }
+}
+
+pub fn write_chunks(dir: &Path, store: &ChunkStore) -> Result<(), SaveError> {
+    let path = dir.join(CHUNK_FILE);
+    if store.is_empty() {
+        return match fs::remove_file(&path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                Err(SaveError::io("chunk file")(error))
+            }
+            _ => Ok(()),
+        };
+    }
+    write_atomic(&path, &store.encode(), "chunk file")
+}
+
+fn write_atomic(path: &Path, bytes: &[u8], what: &'static str) -> Result<(), SaveError> {
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(".tmp");
+    let temp = PathBuf::from(temp);
+    let result = (|| {
+        let mut file = fs::File::create(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        fs::rename(&temp, path)
+    })();
+    if let Err(source) = result {
+        let _ = fs::remove_file(&temp);
+        return Err(SaveError::Io { what, source });
+    }
+    Ok(())
+}
+
+pub fn seed_from_text(text: &str) -> Option<i64> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    Some(text.parse::<i64>().unwrap_or_else(|_| {
+        let mut hash: i32 = 0;
+        for unit in text.encode_utf16() {
+            hash = hash.wrapping_mul(31).wrapping_add(i32::from(unit));
+        }
+        i64::from(hash)
+    }))
+}
+
+pub fn random_seed() -> i64 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    let mut z = nanos ^ (u64::from(std::process::id()) << 32);
+    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    (z ^ (z >> 31)) as i64
+}
+
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chunk(fill: u16) -> SavedChunk {
+        let mut blocks = Box::new([0u16; SECTION_BLOCKS]);
+        blocks[7] = fill;
+        blocks[4095] = fill + 1;
+        SavedChunk {
+            sections: vec![(0, blocks.clone()), (5, blocks)],
+        }
+    }
+
+    fn store() -> ChunkStore {
+        let mut store = ChunkStore::default();
+        store.insert(0, 0, chunk(16));
+        store.insert(-3, 9, chunk(32));
+        store
+    }
+
+    fn saves() -> (tempfile::TempDir, Saves) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let saves = Saves::new(Some(dir.path().join("singleplayer")));
+        (dir, saves)
+    }
+
+    #[test]
+    fn chunks_round_trip() {
+        let store = store();
+        let bytes = store.encode();
+        assert_eq!(ChunkStore::decode(&bytes).expect("decode"), store);
+        assert_eq!(store.encode(), bytes);
+    }
+
+    #[test]
+    fn truncated_and_flipped_chunk_files_are_errors() {
+        let bytes = store().encode();
+        for cut in [0, 3, 9, 12, bytes.len() / 2, bytes.len() - 1] {
+            assert!(ChunkStore::decode(&bytes[..cut]).is_err(), "cut {cut}");
+        }
+        let mut bad_magic = bytes.clone();
+        bad_magic[0] ^= 0xff;
+        assert!(ChunkStore::decode(&bad_magic).is_err());
+        let mut lying = bytes.clone();
+        lying[6..10].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(ChunkStore::decode(&lying).is_err());
+        for position in (6..bytes.len()).step_by(7) {
+            let mut flipped = bytes.clone();
+            flipped[position] ^= 0x5a;
+            let _ = ChunkStore::decode(&flipped);
+        }
+    }
+
+    #[test]
+    fn newer_chunk_format_is_named() {
+        let mut bytes = store().encode();
+        bytes[4..6].copy_from_slice(&9u16.to_le_bytes());
+        assert!(matches!(
+            ChunkStore::decode(&bytes),
+            Err(SaveError::Newer { found: 9, .. })
+        ));
+    }
+
+    #[test]
+    fn duplicate_and_unordered_sections_are_rejected() {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&1u32.to_le_bytes());
+        raw.extend_from_slice(&0i32.to_le_bytes());
+        raw.extend_from_slice(&0i32.to_le_bytes());
+        raw.push(2);
+        for y in [3u8, 3] {
+            raw.push(y);
+            raw.extend_from_slice(&[0u8; SECTION_BLOCKS * 2]);
+        }
+        assert!(ChunkStore::parse(&raw).is_err());
+    }
+
+    #[test]
+    fn create_list_rename_delete() {
+        let (_guard, saves) = saves();
+        let (folder, meta) = saves
+            .create("My World", 42, GameMode::Creative, 1000)
+            .expect("create");
+        assert_eq!(folder, "My World");
+        assert_eq!(meta.seed, 42);
+        let (second, _) = saves
+            .create("My World", 1, GameMode::Survival, 2000)
+            .expect("second");
+        assert_eq!(second, "My World-1");
+        let listed = saves.list();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].folder, "My World-1");
+        saves.rename(&folder, "Renamed").expect("rename");
+        let (opened, chunks) = saves.open(&folder).expect("open");
+        assert_eq!(opened.name, "Renamed");
+        assert!(chunks.is_empty());
+        saves.delete(&folder).expect("delete");
+        assert_eq!(saves.list().len(), 1);
+    }
+
+    #[test]
+    fn meta_and_chunks_survive_a_write() {
+        let (_guard, saves) = saves();
+        let (folder, mut meta) = saves
+            .create("Round", -7, GameMode::Survival, 5)
+            .expect("create");
+        meta.player = Some(PlayerState {
+            x: 1.5,
+            y: 70.0,
+            z: -3.25,
+            yaw: 90.0,
+            pitch: -10.0,
+        });
+        meta.time_of_day = 6000;
+        let dir = saves.dir(&folder).expect("dir");
+        write_meta(&dir, &meta).expect("meta");
+        write_chunks(&dir, &store()).expect("chunks");
+        let (read, chunks) = saves.open(&folder).expect("open");
+        assert_eq!(read, meta);
+        assert_eq!(chunks, store());
+        assert!(!dir.join("world.json.tmp").exists());
+        assert!(!dir.join("chunks.bin.tmp").exists());
+    }
+
+    #[test]
+    fn damaged_world_files_show_an_error_in_the_list() {
+        let (_guard, saves) = saves();
+        let (folder, _) = saves
+            .create("Bad", 1, GameMode::Survival, 5)
+            .expect("create");
+        let dir = saves.dir(&folder).expect("dir");
+        for text in [
+            "",
+            "{",
+            "not json",
+            "{\"format\":1}",
+            "{\"format\":1,\"name\":\"\",\"seed\":1,\"created\":0,\"last_played\":0,\"game_mode\":\"survival\"}",
+            "{\"format\":1,\"name\":\"x\",\"seed\":1,\"created\":0,\"last_played\":0,\"game_mode\":\"survival\",\"player\":{\"x\":1e300,\"y\":0,\"z\":0,\"yaw\":0,\"pitch\":0}}",
+        ] {
+            fs::write(dir.join("world.json"), text).expect("write");
+            let listed = saves.list();
+            assert!(listed[0].meta.is_err(), "{text}");
+            assert!(saves.open(&folder).is_err());
+        }
+        fs::write(dir.join("world.json"), vec![b' '; 70_000]).expect("write");
+        assert!(saves.list()[0].meta.is_err());
+        fs::write(dir.join("world.json"), [0xff, 0xfe, 0x00]).expect("write");
+        assert!(saves.list()[0].meta.is_err());
+    }
+
+    #[test]
+    fn a_newer_world_file_is_named_and_not_opened() {
+        let (_guard, saves) = saves();
+        let (folder, meta) = saves
+            .create("Future", 1, GameMode::Survival, 5)
+            .expect("create");
+        let dir = saves.dir(&folder).expect("dir");
+        let text = serde_json::to_string(&WorldMeta { format: 2, ..meta }).expect("json");
+        fs::write(dir.join("world.json"), text).expect("write");
+        let error = saves.open(&folder).expect_err("newer");
+        assert!(matches!(error, SaveError::Newer { found: 2, .. }));
+        assert!(error.to_string().contains("newer version"));
+        let text = r#"{"format":0,"name":"x","seed":1,"created":0,"last_played":0,"game_mode":"survival"}"#;
+        fs::write(dir.join("world.json"), text).expect("write");
+        assert!(matches!(
+            saves.open(&folder),
+            Err(SaveError::Unknown { .. })
+        ));
+    }
+
+    #[test]
+    fn a_damaged_chunk_file_blocks_only_that_world() {
+        let (_guard, saves) = saves();
+        let (folder, _) = saves
+            .create("Cut", 1, GameMode::Survival, 5)
+            .expect("create");
+        let dir = saves.dir(&folder).expect("dir");
+        write_chunks(&dir, &store()).expect("chunks");
+        let bytes = fs::read(dir.join("chunks.bin")).expect("read");
+        fs::write(dir.join("chunks.bin"), &bytes[..bytes.len() / 2]).expect("cut");
+        assert!(saves.list()[0].meta.is_ok());
+        assert!(saves.open(&folder).is_err());
+    }
+
+    #[test]
+    fn names_and_folders_are_cleaned() {
+        assert!(WorldMeta::new("   ", 1, GameMode::Survival, 0).is_err());
+        assert!(WorldMeta::new(&"x".repeat(33), 1, GameMode::Survival, 0).is_err());
+        assert_eq!(folder_name("a/b:c"), "a_b_c");
+        assert_eq!(folder_name("..."), "New World");
+        assert_eq!(folder_name("CON"), "_CON");
+        let (_guard, saves) = saves();
+        for bad in ["", ".", "..", "../x", "a/b", ".hidden"] {
+            assert!(saves.dir(bad).is_err(), "{bad}");
+        }
+        assert!(
+            Saves::new(None)
+                .create("x", 1, GameMode::Survival, 0)
+                .is_err()
+        );
+        assert!(Saves::new(None).list().is_empty());
+    }
+
+    #[test]
+    fn seed_text_matches_java_string_hash() {
+        assert_eq!(seed_from_text(""), None);
+        assert_eq!(seed_from_text("  "), None);
+        assert_eq!(seed_from_text("12345"), Some(12345));
+        assert_eq!(seed_from_text("-42"), Some(-42));
+        assert_eq!(seed_from_text("hello"), Some(99_162_322));
+        assert_eq!(seed_from_text("Mako Client"), Some(1_897_513_715));
+        assert_eq!(seed_from_text("a"), Some(97));
+    }
+}
