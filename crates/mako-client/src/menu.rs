@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 
 use mako_assets::{Image, MinecraftDir};
 use mako_local::{Acceptance, GameMode, Local, NewWorld, WorldInfo, WorldType};
-use mako_mods::MenuTheme;
 use mako_render::ui::ICON_SLOTS;
 use mako_render::{Renderer, Ui, rgb};
 use serde::{Deserialize, Serialize};
@@ -1460,7 +1459,7 @@ impl Menu {
         ui: &mut Ui,
         font: &BitmapFont,
         now: Instant,
-        theme: MenuTheme,
+        accent: u32,
         lang: &Arc<Translations>,
     ) {
         self.sync_slots();
@@ -1469,7 +1468,7 @@ impl Menu {
         }
         let size = ui.size();
         let (w, h) = size;
-        let palette = Palette::new(theme);
+        let palette = Palette::new(accent);
         let title = self.page == Page::Title;
         // The renderer draws the panorama behind the UI on these pages.
         let panorama = self.panorama && matches!(self.page, Page::Title | Page::Servers { .. });
@@ -2119,7 +2118,7 @@ mod tests {
                 &mut ui,
                 &font,
                 Instant::now(),
-                MenuTheme::default(),
+                mako_mods::DEFAULT_ACCENT,
                 &Arc::new(Translations::default()),
             );
         }
@@ -2285,7 +2284,7 @@ mod tests {
                 &mut ui,
                 &font,
                 Instant::now(),
-                MenuTheme::default(),
+                mako_mods::DEFAULT_ACCENT,
                 &Arc::new(Translations::default()),
             );
         }

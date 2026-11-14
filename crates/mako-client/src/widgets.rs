@@ -50,7 +50,7 @@ pub fn button(
 ) {
     let hover = enabled && rect.contains(cursor);
     if !font.has_atlas() {
-        let palette = crate::menu_theme::Palette::new(mako_mods::MenuTheme::default());
+        let palette = crate::menu_theme::Palette::new(mako_mods::DEFAULT_ACCENT);
         title_button(ui, font, rect, label, enabled, hover, palette);
         return;
     }

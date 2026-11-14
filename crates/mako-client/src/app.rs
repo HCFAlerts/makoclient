@@ -234,6 +234,8 @@ pub struct App {
     wallpaper: crate::wallpaper::Loader,
     panorama_loaded: bool,
     fps: u32,
+    fps_shown: u32,
+    fps_frames: u32,
     fps_presented: u64,
     last_frame: Instant,
     fps_since: Instant,
@@ -267,6 +269,7 @@ pub struct App {
     mod_menu: ModMenu,
     potions: Potions,
     hud_layout: Vec<(&'static str, Rect, f32)>,
+    held_codes: Vec<i32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -275,13 +278,10 @@ enum LookTrigger {
     Mouse(MouseButton),
 }
 
-fn camera_trigger(choice: usize) -> LookTrigger {
-    match choice {
-        0 => LookTrigger::Key(KeyCode::AltLeft),
-        1 => LookTrigger::Key(KeyCode::KeyC),
-        2 => LookTrigger::Key(KeyCode::KeyV),
-        3 => LookTrigger::Mouse(MouseButton::Back),
-        _ => LookTrigger::Mouse(MouseButton::Forward),
+fn trigger_code(trigger: LookTrigger) -> Option<i32> {
+    match trigger {
+        LookTrigger::Key(key) => crate::keybinds::input_code(Some(key), None),
+        LookTrigger::Mouse(button) => crate::keybinds::input_code(None, Some(button)),
     }
 }
 
@@ -792,6 +792,8 @@ impl App {
             wallpaper: crate::wallpaper::Loader::default(),
             panorama_loaded: false,
             fps: 0,
+            fps_shown: 0,
+            fps_frames: 0,
             fps_presented: 0,
             last_frame: now,
             fps_since: now,
@@ -825,6 +827,7 @@ impl App {
             mod_menu: ModMenu::new(),
             potions: Potions::default(),
             hud_layout: Vec::new(),
+            held_codes: Vec::new(),
         }
     }
 
@@ -2384,6 +2387,8 @@ impl App {
     }
 
     fn focus_lost(&mut self) {
+        self.held_codes.clear();
+        self.mod_menu.cancel_capture();
         if let Some(menu) = &mut self.pack_menu {
             menu.release();
         }
@@ -2549,9 +2554,18 @@ impl App {
         self.set_grab(false);
     }
 
-    fn freelook_key(&mut self, trigger: LookTrigger, pressed: bool, repeat: bool) -> bool {
+    fn mod_key(&self, id: &str, code: Option<i32>, pressed: bool) -> bool {
+        let bind = self.mods.config.key(id, "key");
+        match code {
+            Some(code) if pressed => bind.pressed(code, |held| self.held_codes.contains(&held)),
+            Some(code) => !bind.is_empty() && code == bind.trigger(),
+            None => false,
+        }
+    }
+
+    fn freelook_key(&mut self, code: Option<i32>, pressed: bool, repeat: bool) -> bool {
         if !self.mods.active(mako_mods::FREELOOK)
-            || trigger != camera_trigger(self.mods.config.choice(mako_mods::FREELOOK, "key"))
+            || !self.mod_key(mako_mods::FREELOOK, code, pressed)
         {
             return false;
         }
@@ -2579,13 +2593,21 @@ impl App {
         repeat: bool,
         synthetic: bool,
     ) -> bool {
+        let code = trigger_code(trigger);
+        if let Some(code) = code.filter(|_| !synthetic) {
+            if !pressed {
+                self.held_codes.retain(|&held| held != code);
+            } else if !self.held_codes.contains(&code) && self.held_codes.len() < 16 {
+                self.held_codes.push(code);
+            }
+        }
         let zoom_key = !synthetic
             && self.mods.active(mako_mods::ZOOM)
-            && trigger == camera_trigger(self.mods.config.choice(mako_mods::ZOOM, "key"));
+            && self.mod_key(mako_mods::ZOOM, code, pressed);
         if zoom_key && !pressed {
             self.mods.zoom.set_held(false);
         }
-        if self.freelook_key(trigger, pressed, repeat) {
+        if self.freelook_key(code, pressed, repeat) {
             return true;
         }
         let bind = match trigger {
@@ -2645,6 +2667,22 @@ impl App {
             sample: false,
         };
         let outcome = match event {
+            WindowEvent::MouseInput { state, button, .. } if self.mod_menu.capturing() => {
+                let code = crate::keybinds::input_code(None, Some(*button));
+                self.mod_menu
+                    .capture(code, *state == ElementState::Pressed, &mut self.mods)
+            }
+            WindowEvent::KeyboardInput { event, .. } if self.mod_menu.capturing() => {
+                let PhysicalKey::Code(code) = event.physical_key else {
+                    return true;
+                };
+                if event.repeat {
+                    return true;
+                }
+                let code = crate::keybinds::input_code(Some(code), None);
+                self.mod_menu
+                    .capture(code, event.state == ElementState::Pressed, &mut self.mods)
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 let (x, y) = (position.x as f32, position.y as f32);
                 self.mod_menu.cursor(x, y, view, &mut self.mods, &frame);
@@ -3528,6 +3566,7 @@ impl App {
         let active = self.sim.is_active();
         HudInfo {
             fps: self.fps,
+            fps_shown: self.fps_shown,
             position: active.then_some((player.x, player.y, player.z)),
             reduced_debug: self.reduced_debug(),
             yaw: player.yaw,
@@ -3783,11 +3822,13 @@ impl App {
             gfx.renderer.set_cloud_ticks(self.cloud_ticks);
             gfx.renderer
                 .set_cloud_settings(cloud_settings(&self.game_options));
+            let blurred = self.in_game;
             let wanted = self
                 .mods
                 .config
                 .wallpaper
-                .picture(self.mods.config.menu_theme);
+                .picture(self.mods.config.menu_theme)
+                .map(|key| crate::wallpaper::Wanted { key, blurred });
             match self.wallpaper.poll(wanted) {
                 Some(crate::wallpaper::Change::Show(picture)) => {
                     let shown = gfx.renderer.set_theme_image(picture.size, &picture.rgba);
@@ -3978,7 +4019,7 @@ impl App {
             }
         } else {
             self.menu
-                .draw(ui, &self.font, now, self.mods.config.menu_theme, &self.lang);
+                .draw(ui, &self.font, now, self.mods.config.accent, &self.lang);
         }
         self.options_menu
             .draw(ui, &self.font, &self.game_options, self.sounds.volumes());
@@ -4047,6 +4088,7 @@ impl App {
             t_phase = Instant::now();
         }
         self.frames += 1;
+        self.fps_frames += 1;
         #[cfg(feature = "frame-log")]
         if let Some(log) = &mut self.frame_log {
             let chunks = self.net.as_ref().map_or(0, |n| n.stats().chunks_loaded);
@@ -4056,10 +4098,13 @@ impl App {
         }
         let elapsed = now.duration_since(self.fps_since);
         if elapsed >= Duration::from_secs(1) {
+            let seconds = elapsed.as_secs_f32();
             let presented = gfx.renderer.presented_frames();
-            let shown = presented.saturating_sub(self.fps_presented) as f32 / elapsed.as_secs_f32();
+            let shown = presented.saturating_sub(self.fps_presented) as f32 / seconds;
             self.fps_presented = presented;
-            self.fps = shown.round() as u32;
+            self.fps_shown = shown.round() as u32;
+            self.fps = (self.fps_frames as f32 / seconds).round() as u32;
+            self.fps_frames = 0;
             gfx.window.set_title(&format!("{TITLE} - {} FPS", self.fps));
             self.fps_since = now;
         }
@@ -4598,6 +4643,10 @@ mod tests {
     use super::*;
     use mako_mods::{ModConfig, SettingValue};
 
+    fn back_button() -> mako_mods::KeyBind {
+        mako_mods::KeyBind::single(mako_mods::keys::MOUSE_BASE + 3)
+    }
+
     fn zoom_app() -> App {
         let mut app = App::new(Options {
             smoke: true,
@@ -4697,11 +4746,11 @@ mod tests {
         let normal = app.camera.fov_y;
         let c = LookTrigger::Key(KeyCode::KeyC);
         let mouse = LookTrigger::Mouse(MouseButton::Back);
-        assert!(
-            app.mods
-                .config
-                .set_value(mako_mods::ZOOM, "key", SettingValue::Choice(3))
-        );
+        assert!(app.mods.config.set_value(
+            mako_mods::ZOOM,
+            "key",
+            SettingValue::Key(back_button())
+        ));
         assert!(!app.playing_bind(c, true, false, false));
         assert!(app.playing_bind(mouse, true, false, false));
         assert!(app.render_camera(0.5).fov_y < normal);
@@ -4725,11 +4774,11 @@ mod tests {
         assert!(app.playing_bind(mouse, true, false, false));
         assert!(app.render_camera(0.5).fov_y < normal);
         app.mods.toggle(mako_mods::FREELOOK);
-        assert!(
-            app.mods
-                .config
-                .set_value(mako_mods::FREELOOK, "key", SettingValue::Choice(3))
-        );
+        assert!(app.mods.config.set_value(
+            mako_mods::FREELOOK,
+            "key",
+            SettingValue::Key(back_button())
+        ));
         assert!(app.playing_bind(mouse, false, false, false));
         assert_eq!(app.render_camera(0.5).fov_y, normal);
         assert!(app.playing_bind(mouse, true, false, false));
