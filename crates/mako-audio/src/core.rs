@@ -16,11 +16,25 @@ const SOUND_PREFIX: &str = "minecraft/sounds/";
 
 pub trait SoundFiles: Send + 'static {
     fn read(&self, path: &str) -> Option<Vec<u8>>;
+
+    fn read_layers(&self, path: &str) -> Vec<Vec<u8>> {
+        self.read(path).into_iter().collect()
+    }
 }
 
 impl SoundFiles for mako_assets::AssetStore {
     fn read(&self, path: &str) -> Option<Vec<u8>> {
         mako_assets::AssetStore::read(self, path).ok()
+    }
+
+    fn read_layers(&self, path: &str) -> Vec<Vec<u8>> {
+        match mako_assets::AssetStore::read_layers(self, path) {
+            Ok(layers) => layers,
+            Err(error) => {
+                log::warn!("cannot read {path}: {error}");
+                self.read(path).into_iter().collect()
+            }
+        }
     }
 }
 

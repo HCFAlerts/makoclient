@@ -28,6 +28,8 @@ mod mods;
 mod net;
 mod options;
 mod options_menu;
+mod pack_menu;
+mod packs;
 mod particles;
 mod scoreboard_ui;
 mod screenshot;

@@ -225,6 +225,7 @@ pub struct Changes {
     pub ui: Vec<UiEvent>,
     pub plugin: Vec<(String, Vec<u8>)>,
     pub effects: Vec<(u8, i8, i32)>,
+    pub resource_packs: Vec<mako_protocol::play::clientbound::ResourcePackSend>,
     pub weather: Vec<(u8, f32)>,
     pub credits: bool,
     pub lightning: Vec<[f32; 3]>,
@@ -755,6 +756,7 @@ impl NetSession {
             ServerEvent::TabHeaderFooter { header, footer } => {
                 changes.ui.push(UiEvent::TabHeaderFooter { header, footer });
             }
+            ServerEvent::ResourcePack(pack) => changes.resource_packs.push(pack),
             ServerEvent::Title(action) => changes.ui.push(UiEvent::Title(action)),
             ServerEvent::ActionBar(json) => changes.ui.push(UiEvent::ActionBar(json)),
             ServerEvent::BossData { id, name, health } => {
@@ -764,6 +766,18 @@ impl NetSession {
             _ => {}
         }
         Ok(())
+    }
+
+    pub fn send_resource_pack_status(
+        &mut self,
+        hash: String,
+        status: mako_protocol::play::serverbound::ResourcePackResult,
+    ) -> Result<()> {
+        self.connection
+            .send(ClientPacket::ResourcePackStatus(
+                mako_protocol::play::serverbound::ResourcePackStatus { hash, status },
+            ))
+            .context("cannot send resource pack status")
     }
 
     pub fn send_packets(&mut self, packets: Vec<ClientPacket>) -> Result<()> {

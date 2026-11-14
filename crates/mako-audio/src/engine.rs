@@ -67,20 +67,18 @@ impl Audio {
     }
 
     pub fn start<F: SoundFiles>(files: F, volumes: Arc<Volumes>) -> Self {
-        let Some(catalog) =
-            files
-                .read(CATALOG_PATH)
-                .and_then(|bytes| match Catalog::parse(&bytes) {
-                    Ok(catalog) => Some(catalog),
-                    Err(error) => {
-                        log::warn!("audio disabled: {error}");
-                        None
-                    }
-                })
-        else {
+        let mut catalog = Catalog::default();
+        let mut loaded = false;
+        for layer in files.read_layers(CATALOG_PATH) {
+            match catalog.overlay(&layer) {
+                Ok(()) => loaded = true,
+                Err(error) => log::warn!("skipping sound list: {error}"),
+            }
+        }
+        if !loaded {
             log::warn!("audio disabled: no sound list in the Minecraft assets");
             return Self::silent(volumes);
-        };
+        }
         let listener = Arc::new(SharedListener::default());
         let active = Arc::new(AtomicBool::new(false));
         let (tx, rx) = channel();

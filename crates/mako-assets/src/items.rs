@@ -157,13 +157,6 @@ fn blit_padded(dst: &mut [u8], size: u32, src: &Image, x0: u32, y0: u32) {
 }
 
 impl VersionJar {
-    fn entry_names(&self) -> Vec<String> {
-        self.archive
-            .file_names()
-            .filter_map(|n| n.ok().map(|n| n.into_owned()))
-            .collect()
-    }
-
     pub fn item_models(
         &mut self,
         icons: &HashMap<String, [f32; 2]>,

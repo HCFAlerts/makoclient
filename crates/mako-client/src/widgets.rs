@@ -174,7 +174,11 @@ fn dirt(ui: &mut Ui, from: f32, to: f32, offset: f32, tint: u32) {
 
 pub fn background(ui: &mut Ui) {
     let h = ui.size().1;
-    dirt(ui, 0.0, h, 0.0, 0x404040);
+    background_band(ui, 0.0, h);
+}
+
+pub fn background_band(ui: &mut Ui, from: f32, to: f32) {
+    dirt(ui, from, to, 0.0, 0x404040);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -220,14 +224,25 @@ impl List {
             ui.rect(0.0, self.top + i, w, 1.0, rgba(0, *alpha), 0.0);
             ui.rect(0.0, self.bottom - 1.0 - i, w, 1.0, rgba(0, *alpha), 0.0);
         }
-        let max = self.max_scroll();
-        if max <= 0.0 {
-            return;
-        }
+        self.draw_scrollbar(ui, scroll);
+    }
+
+    pub fn scrollbar_thumb(&self) -> Option<f32> {
         let span = self.bottom - self.top;
-        let content = self.rows as f32 * self.slot;
-        let thumb = (span * span / content).floor().clamp(32.0, span - 8.0);
-        let y = (scroll.trunc() * (span - thumb) / max + self.top)
+        (self.max_scroll() > 0.0 && span > 8.0).then(|| {
+            let content = self.rows as f32 * self.slot;
+            (span * span / content)
+                .floor()
+                .clamp(32.0_f32.min(span - 8.0), span - 8.0)
+        })
+    }
+
+    pub fn draw_scrollbar(&self, ui: &mut Ui, scroll: f32) {
+        let Some(thumb) = self.scrollbar_thumb() else {
+            return;
+        };
+        let span = self.bottom - self.top;
+        let y = (scroll.trunc() * (span - thumb) / self.max_scroll() + self.top)
             .floor()
             .max(self.top);
         ui.rect(self.bar_x, self.top, SCROLLBAR_W, span, rgb(0), 0.0);

@@ -110,6 +110,9 @@ pub struct WorldRenderer {
     queue: wgpu::Queue,
     pipelines: [wgpu::RenderPipeline; 3],
     bind_group: wgpu::BindGroup,
+    statics_buffer: wgpu::Buffer,
+    atlas_sampler: wgpu::Sampler,
+    layout: wgpu::BindGroupLayout,
     frame_buffer: wgpu::Buffer,
     fog_buffer: wgpu::Buffer,
     origin_buffer: wgpu::Buffer,
@@ -200,6 +203,81 @@ fn index_data() -> Vec<u32> {
     out
 }
 
+fn atlas_texture_view(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    atlas: &BlockAtlas,
+) -> (wgpu::Texture, wgpu::TextureView) {
+    let image = &atlas.image;
+    let extent = wgpu::Extent3d {
+        width: image.width,
+        height: image.height,
+        depth_or_array_layers: 1,
+    };
+    let atlas_texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("block atlas"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        atlas_texture.as_image_copy(),
+        &image.rgba,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(image.width * 4),
+            rows_per_image: Some(image.height),
+        },
+        extent,
+    );
+    let view = atlas_texture.create_view(&Default::default());
+    (atlas_texture, view)
+}
+
+fn world_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    view: &wgpu::TextureView,
+    sampler: &wgpu::Sampler,
+    buffers: [&wgpu::Buffer; 4],
+) -> wgpu::BindGroup {
+    let [frame, statics, origins, fog] = buffers;
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("world"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: frame.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: statics.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: origins.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: fog.as_entire_binding(),
+            },
+        ],
+    })
+}
+
 impl WorldRenderer {
     pub fn new(
         device: &wgpu::Device,
@@ -221,33 +299,7 @@ impl WorldRenderer {
             page_vertices,
             u64::from(page_vertices) * VERTEX_SIZE / (1024 * 1024)
         );
-        let image = &atlas.image;
-        let extent = wgpu::Extent3d {
-            width: image.width,
-            height: image.height,
-            depth_or_array_layers: 1,
-        };
-        let atlas_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("block atlas"),
-            size: extent,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        queue.write_texture(
-            atlas_texture.as_image_copy(),
-            &image.rgba,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(image.width * 4),
-                rows_per_image: Some(image.height),
-            },
-            extent,
-        );
-        let atlas_view = atlas_texture.create_view(&Default::default());
+        let (atlas_texture, atlas_view) = atlas_texture_view(device, queue, atlas);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("nearest"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -275,7 +327,7 @@ impl WorldRenderer {
         let statics_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("statics"),
             contents: bytemuck::bytes_of(&statics),
-            usage: wgpu::BufferUsages::UNIFORM,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let origin_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("section origins"),
@@ -342,36 +394,13 @@ impl WorldRenderer {
                 },
             ],
         });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("world"),
-            layout: &layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: frame_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: statics_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&atlas_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: origin_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: fog_buffer.as_entire_binding(),
-                },
-            ],
-        });
+        let bind_group = world_bind_group(
+            device,
+            &layout,
+            &atlas_view,
+            &sampler,
+            [&frame_buffer, &statics_buffer, &origin_buffer, &fog_buffer],
+        );
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("world"),
             bind_group_layouts: &[Some(&layout)],
@@ -436,6 +465,9 @@ impl WorldRenderer {
             queue: queue.clone(),
             pipelines,
             bind_group,
+            statics_buffer,
+            atlas_sampler: sampler,
+            layout,
             frame_buffer,
             fog_buffer,
             origin_buffer,
@@ -572,6 +604,32 @@ impl WorldRenderer {
             counts: mesh.counts,
             face_counts: mesh.face_counts,
         });
+    }
+
+    pub(crate) fn set_atlas(&mut self, atlas: &BlockAtlas) {
+        let (texture, view) = atlas_texture_view(&self.device, &self.queue, atlas);
+        self.bind_group = world_bind_group(
+            &self.device,
+            &self.layout,
+            &view,
+            &self.atlas_sampler,
+            [
+                &self.frame_buffer,
+                &self.statics_buffer,
+                &self.origin_buffer,
+                &self.fog_buffer,
+            ],
+        );
+        self.atlas_texture = texture;
+        self.atlas_view = view;
+        self.queue.write_buffer(
+            &self.statics_buffer,
+            0,
+            bytemuck::bytes_of(&StaticsUniform {
+                tints: tint_table(),
+                tiles: tile_table(atlas),
+            }),
+        );
     }
 
     pub fn set_occlusion_culling(&mut self, enabled: bool) {

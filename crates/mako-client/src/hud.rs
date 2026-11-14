@@ -243,6 +243,10 @@ impl Hud {
         }
     }
 
+    pub fn set_font(&mut self, font: BitmapFont) {
+        self.font = font;
+    }
+
     pub fn set_lang(&mut self, lang: Arc<Translations>) {
         self.lang = lang;
     }

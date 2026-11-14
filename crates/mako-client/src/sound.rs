@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use glam::Vec3;
-use mako_assets::MinecraftDir;
+use mako_assets::{MinecraftDir, ResourcePack};
 use mako_audio::{Audio, Listener, MusicContext, Volumes};
 use mako_physics::{
     ClickSound, Cue, Player, TickEnd, TickStart, Walker, break_cue, hit_cue, place_cue,
@@ -94,10 +94,10 @@ pub struct Sounds {
 }
 
 impl Sounds {
-    pub fn new(volumes: Arc<Volumes>, enabled: bool) -> Self {
+    pub fn new(volumes: Arc<Volumes>, enabled: bool, packs: Vec<ResourcePack>) -> Self {
         let audio = if enabled {
             match MinecraftDir::locate().and_then(|dir| dir.asset_store(ASSET_INDEX)) {
-                Ok(store) => Audio::start(store, volumes),
+                Ok(store) => Audio::start(store.with_packs(packs), volumes),
                 Err(error) => {
                     log::warn!("sound is off: {error}");
                     Audio::silent(volumes)
@@ -340,7 +340,7 @@ mod tests {
     fn plays_every_hook_on_the_real_device() {
         let volumes = Arc::new(Volumes::default());
         volumes.set(mako_audio::Category::Master, 0.15);
-        let mut sounds = Sounds::new(volumes, true);
+        let mut sounds = Sounds::new(volumes, true, Vec::new());
         std::thread::sleep(std::time::Duration::from_millis(500));
         let own = [0.0, 0.0, 0.0];
         sounds.set_listener(Vec3::new(0.0, 1.6, 0.0), 0.0);

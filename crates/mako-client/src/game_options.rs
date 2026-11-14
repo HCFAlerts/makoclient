@@ -63,6 +63,7 @@ pub struct GameOptions {
     pub gamma: f32,
     pub sensitivity: f32,
     pub invert_mouse: bool,
+    pub resource_packs: Vec<String>,
     pub keys: KeyBinds,
     extra: Vec<(String, String)>,
 }
@@ -82,6 +83,7 @@ impl Default for GameOptions {
             gamma: 0.0,
             sensitivity: 0.5,
             invert_mouse: false,
+            resource_packs: Vec::new(),
             keys: KeyBinds::default(),
             extra: Vec::new(),
         }
@@ -270,6 +272,11 @@ impl GameOptions {
                     self.fullscreen = v;
                 }
             }
+            "resourcePacks" => {
+                if let Ok(names) = serde_json::from_str::<Vec<String>>(value) {
+                    self.resource_packs = names;
+                }
+            }
             "fancyGraphics" => {
                 if let Some(v) = parse_bool(value) {
                     self.fancy_graphics = v;
@@ -320,6 +327,9 @@ impl GameOptions {
         line("gamma", format!("{}", self.gamma));
         line("mouseSensitivity", format!("{}", self.sensitivity));
         line("invertYMouse", self.invert_mouse.to_string());
+        if let Ok(packs) = serde_json::to_string(&self.resource_packs) {
+            line("resourcePacks", packs);
+        }
         for action in Action::ALL {
             line(
                 &format!("{KEY_PREFIX}{}", action.id()),
@@ -560,5 +570,25 @@ mod tests {
         assert_eq!(options.vsync_label(), "Use VSync: ON");
         assert_eq!(options.fullscreen_label(), "Fullscreen: OFF");
         assert_eq!(options.invert_label(), "Invert Mouse: OFF");
+    }
+}
+
+#[cfg(test)]
+mod resource_pack_tests {
+    use super::GameOptions;
+
+    #[test]
+    fn resource_pack_order_and_special_characters_survive_save() {
+        let configured = GameOptions::parse(r#"resourcePacks:["A: ZIP.zip","Another Pack"]"#);
+        assert_eq!(configured.resource_packs, ["A: ZIP.zip", "Another Pack"]);
+        assert_eq!(
+            GameOptions::parse(&configured.to_text()).resource_packs,
+            configured.resource_packs
+        );
+        assert!(
+            GameOptions::parse("resourcePacks:no")
+                .resource_packs
+                .is_empty()
+        );
     }
 }

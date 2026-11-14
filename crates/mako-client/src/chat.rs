@@ -39,14 +39,20 @@ pub struct Translations {
 }
 
 impl Translations {
+    #[cfg(test)]
     pub fn parse(lang: &str) -> Self {
-        let map = lang
-            .lines()
-            .filter(|l| !l.starts_with('#'))
-            .filter_map(|l| l.split_once('='))
-            .map(|(k, v)| (k.trim().to_string(), v.to_string()))
-            .collect();
-        Self { map }
+        let mut translations = Self::default();
+        translations.extend(lang);
+        translations
+    }
+
+    pub fn extend(&mut self, lang: &str) {
+        self.map.extend(
+            lang.lines()
+                .filter(|l| !l.starts_with('#'))
+                .filter_map(|l| l.split_once('='))
+                .map(|(k, v)| (k.trim().to_string(), v.to_string())),
+        );
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {
