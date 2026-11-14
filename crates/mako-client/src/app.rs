@@ -4607,8 +4607,8 @@ fn attack_targets(entities: &Entities) -> impl Iterator<Item = AttackTarget> + '
     entities.iter().filter_map(|(id, entity)| {
         let (width, height, border, player) = match entity.kind {
             EntityKind::Player { .. } => (PLAYER_WIDTH, PLAYER_HEIGHT, PLAYER_BORDER, true),
-            kind => {
-                let size = kind.target_size()?;
+            _ => {
+                let size = entity.target_size()?;
                 (size.width, size.height, size.border, false)
             }
         };
