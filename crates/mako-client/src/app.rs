@@ -72,6 +72,7 @@ use crate::pack_menu::{PACK_ICON_X, PACK_ICON_Y, PackAction, PackEntry, PackMenu
 use crate::packs;
 use crate::particles::Particles;
 use crate::projectiles::{Projectiles, shaken_pitch};
+use crate::sandbox::{self, Practice};
 use crate::screenshot;
 use crate::server_ui::{invisible_to_viewer, name_tag_visible};
 use crate::settings::Settings;
@@ -134,6 +135,7 @@ pub struct Options {
     pub smoke: bool,
     pub checker: bool,
     pub vsync: bool,
+    pub singleplayer: bool,
     pub connect: Option<Target>,
     pub name: String,
     pub capture: Option<Capture>,
@@ -157,7 +159,6 @@ impl Drop for PackDownload {
     }
 }
 
-const LOCAL_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 const MESH_BUDGET: std::time::Duration = std::time::Duration::from_millis(2);
 const DRAW_IN_ABOUT_TO_WAIT: bool = cfg!(windows);
 const LIMITER_SPIN: Duration = Duration::from_micros(1500);
@@ -173,6 +174,8 @@ pub struct App {
     gfx: Option<Gfx>,
     world: World,
     net: Option<NetSession>,
+    sandbox: Option<Practice>,
+    practice_prewarm: Receiver<sandbox::BakedWorld>,
     camera: Camera,
     sim: Sim,
     free_fly: bool,
@@ -211,9 +214,6 @@ pub struct App {
     session_started_at: Instant,
     connecting: Option<(Instant, Receiver<Result<NetSession>>)>,
     waiting_for_spawn: Option<Instant>,
-    launch: Option<mako_local::Launch>,
-    local_server: Option<mako_local::LocalServer>,
-    stopping: Option<std::thread::JoinHandle<()>>,
     server: Option<String>,
     lang: Arc<Translations>,
     entity_view: HashMap<i32, Vec3>,
@@ -733,6 +733,8 @@ impl App {
             gfx: None,
             world: World::new(),
             net: None,
+            sandbox: None,
+            practice_prewarm: sandbox::prewarm(),
             camera,
             sim: Sim::new(),
             free_fly: false,
@@ -771,9 +773,6 @@ impl App {
             session_started_at: now,
             connecting: None,
             waiting_for_spawn: None,
-            launch: None,
-            local_server: None,
-            stopping: None,
             server: None,
             lang: Arc::new(Translations::default()),
             entity_view: HashMap::new(),
@@ -841,11 +840,7 @@ impl App {
         }
     }
 
-    pub fn finish(mut self) -> Result<()> {
-        self.stop_local();
-        if let Some(stopping) = self.stopping.take() {
-            let _ = stopping.join();
-        }
+    pub fn finish(self) -> Result<()> {
         if let Some(error) = self.error {
             return Err(error);
         }
@@ -970,6 +965,7 @@ impl App {
                     self.font = BitmapFont::from_atlas(&gui);
                     self.item_icons = Arc::new(icons);
                     self.hud = self.new_hud();
+                    self.hud.local = self.sandbox.is_some();
                 }
                 self.lang = Arc::new(crate::language::load_translations(&self.game_options.lang));
                 self.skins_loaded = load_skins(&renderer);
@@ -1092,106 +1088,6 @@ impl App {
         scale_for(width, height, self.game_options.gui_scale)
     }
 
-    fn abandon_launch(&mut self) {
-        let Some(handle) = self.launch.take().and_then(mako_local::Launch::abandon) else {
-            return;
-        };
-        let previous = self.stopping.take();
-        self.stopping = std::thread::Builder::new()
-            .name("mako-local-cancel".into())
-            .spawn(move || {
-                if let Some(previous) = previous {
-                    let _ = previous.join();
-                }
-                let _ = handle.join();
-            })
-            .ok();
-    }
-
-    fn stop_local(&mut self) {
-        self.abandon_launch();
-        let Some(server) = self.local_server.take() else {
-            return;
-        };
-        let previous = self.stopping.take();
-        self.hud.local = false;
-        self.hud.published = false;
-        self.stopping = std::thread::Builder::new()
-            .name("mako-local-stop".into())
-            .spawn(move || {
-                if let Some(previous) = previous {
-                    let _ = previous.join();
-                }
-                if server.stop() == mako_local::StopOutcome::Killed {
-                    log::warn!("the local server did not stop in time and was ended");
-                }
-            })
-            .ok();
-    }
-
-    fn start_launch(&mut self, id: String, proof: mako_local::Acceptance) {
-        let Some(local) = self.menu.local().cloned() else {
-            return;
-        };
-        let request = mako_local::LaunchRequest {
-            world_id: id,
-            player_name: self.options.name.clone(),
-            proof,
-        };
-        self.launch = Some(local.launch(request, self.stopping.take()));
-    }
-
-    fn poll_launch(&mut self) {
-        while let Some(event) = self.launch.as_ref().and_then(mako_local::Launch::poll) {
-            match event {
-                mako_local::Event::Progress(progress) => {
-                    self.menu
-                        .set_status(crate::worlds_ui::status_text(progress));
-                }
-                mako_local::Event::Ready(server) => {
-                    self.launch = None;
-                    let port = server.port();
-                    self.local_server = Some(*server);
-                    self.menu.page = Page::Connecting {
-                        target: "Local world".into(),
-                    };
-                    let target = Target {
-                        host: "127.0.0.1".into(),
-                        port,
-                        name: self.options.name.clone(),
-                        session: None,
-                        view_distance: None,
-                        read_timeout: Some(LOCAL_READ_TIMEOUT),
-                        client_settings: None,
-                    };
-                    self.start_connect(target);
-                    return;
-                }
-                mako_local::Event::Failed(reason) => {
-                    self.launch = None;
-                    self.menu.fail(reason);
-                    return;
-                }
-            }
-        }
-    }
-
-    fn update_local_pause(&mut self) {
-        let paused = self.in_game && matches!(self.hud.screen, Screen::Paused | Screen::Lan);
-        let Some(server) = &mut self.local_server else {
-            return;
-        };
-        let paused = paused && server.lan_port().is_none();
-        if server.is_paused() != paused
-            && let Err(error) = server.set_paused(paused)
-        {
-            log::warn!("cannot change the local server pause: {error}");
-        }
-        if let Err(error) = server.service_pause() {
-            log::warn!("cannot keep the paused local server alive: {error}");
-        }
-    }
-
     fn start_connect(&mut self, mut target: Target) {
         target.view_distance = Some(self.game_options.render_distance);
         target.client_settings = Some(self.client_settings());
@@ -1222,7 +1118,6 @@ impl App {
             }
             Ok(Err(error)) => {
                 self.connecting = None;
-                self.stop_local();
                 let reason = match error.downcast_ref::<mako_protocol::Error>() {
                     Some(mako_protocol::Error::LoginDisconnected(reason)) => {
                         chat::plain(&chat::parse(reason, &self.lang))
@@ -1240,7 +1135,6 @@ impl App {
             }
             Err(TryRecvError::Empty) if started.elapsed() >= JOIN_STAGE_TIMEOUT => {
                 self.connecting = None;
-                self.stop_local();
                 log::info!("connection attempt timed out");
                 self.menu.page = Page::Disconnected {
                     kind: DisconnectKind::Failed,
@@ -1251,7 +1145,6 @@ impl App {
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => {
                 self.connecting = None;
-                self.stop_local();
                 self.menu.page = Page::Disconnected {
                     kind: DisconnectKind::Failed,
                     reason: "Connection attempt failed".into(),
@@ -1272,7 +1165,6 @@ impl App {
         self.in_game = true;
         self.session_started_at = Instant::now();
         self.hud = self.new_hud();
-        self.hud.local = self.local_server.is_some();
         self.hud.set_lang(self.lang.clone());
         self.hud.server_ui.set_local_name(&self.player_name);
         self.perspective = Perspective::First;
@@ -1315,8 +1207,23 @@ impl App {
         log::info!("entered the demo world");
     }
 
+    fn enter_practice(&mut self) {
+        let ready = self.practice_prewarm.try_recv().ok();
+        let (session, world, spawn) = sandbox::open(ready);
+        self.reset_world();
+        self.server = None;
+        self.world = world;
+        self.sandbox = Some(session);
+        self.sim.spawn(spawn[0], spawn[1], spawn[2], 0.0, 0.0);
+        self.sim.sync_camera(&mut self.camera);
+        self.mesh_queue.push(&section_positions(&self.world));
+        self.enter_game();
+        log::info!("entered the in-memory world");
+    }
+
     fn reset_world(&mut self) {
         self.net = None;
+        self.sandbox = None;
         self.pack_prompt = None;
         self.pack_download = None;
         self.pack_requests.clear();
@@ -1368,10 +1275,9 @@ impl App {
     }
 
     fn leave_game(&mut self, page: Page) {
+        let was_local = self.sandbox.is_some();
         self.menu
-            .set_reconnect_allowed(self.mods.reason(mako_mods::RECONNECT).is_none());
-        let was_local = self.local_server.is_some();
-        self.stop_local();
+            .set_reconnect_allowed(!was_local && self.mods.reason(mako_mods::RECONNECT).is_none());
         let was_online = self.net.is_some();
         self.mod_menu.finish_edit(&self.mods);
         self.reset_world();
@@ -1391,19 +1297,12 @@ impl App {
         match event {
             MenuEvent::Connect(target) => self.start_connect(target),
             MenuEvent::Demo => self.enter_demo(),
+            MenuEvent::Singleplayer => self.enter_practice(),
             MenuEvent::Quit => event_loop.exit(),
             MenuEvent::CancelConnect => {
                 self.connecting = None;
-                self.stop_local();
                 if self.waiting_for_spawn.is_some() {
                     self.leave_game(Page::Servers { selected: None });
-                }
-            }
-            MenuEvent::Launch(id, proof) => self.start_launch(id, proof),
-            MenuEvent::CancelLaunch => self.abandon_launch(),
-            MenuEvent::OpenUrl(url) => {
-                if let Err(error) = links::open(&url) {
-                    log::warn!("cannot open {url}: {error}");
                 }
             }
             MenuEvent::Options => self.options_menu.open(false, None),
@@ -1415,18 +1314,10 @@ impl App {
         let Some(net) = &mut self.net else {
             return Ok(());
         };
-        let player_list_generation = self.world.players.generation();
         let mut changes = net.poll(&mut self.world)?;
         let now = Instant::now();
         for entries in std::mem::take(&mut changes.statistics) {
             self.hud.stats.apply(entries, now);
-        }
-        if self.world.players.generation() != player_list_generation
-            && let Some(server) = &mut self.local_server
-            && let Err(error) =
-                server.sync_lan_guests(self.world.players.iter().map(|player| player.name.as_str()))
-        {
-            log::warn!("cannot apply LAN guest settings: {error}");
         }
         let replies = self.containers.apply(
             &mut self.world.inventory,
@@ -1980,6 +1871,38 @@ impl App {
         Ok(())
     }
 
+    fn poll_practice(&mut self) {
+        let x = self.sim.player.x;
+        let z = self.sim.player.z;
+        let added = self
+            .sandbox
+            .as_mut()
+            .map(|session| session.grow(x, z))
+            .unwrap_or_default();
+        for (cx, cz, column) in added {
+            self.world
+                .insert_column(mako_world::ColumnPos { x: cx, z: cz }, column);
+            self.queue_column(cx, cz);
+        }
+    }
+
+    fn queue_column(&mut self, cx: i32, cz: i32) {
+        let Some(column) = self.world.column(mako_world::ColumnPos { x: cx, z: cz }) else {
+            return;
+        };
+        let mut positions = Vec::new();
+        for (y, section) in column.sections.iter().enumerate() {
+            if section.is_some() {
+                positions.push(SectionPos {
+                    x: cx,
+                    y: y as i32,
+                    z: cz,
+                });
+            }
+        }
+        self.mesh_queue.push(&positions);
+    }
+
     fn outline_target(&mut self) -> Option<(Vec3, Vec3)> {
         if !self.in_game || !self.physics_active() || self.gamemode >= 2 || self.hud.hidden {
             return None;
@@ -2453,11 +2376,6 @@ impl App {
                 use mako_protocol::play::{ClientPacket, serverbound::ClientStatus};
                 let mut requested = false;
                 if let Some(net) = &mut self.net {
-                    if let Some(server) = &mut self.local_server
-                        && let Err(error) = server.set_paused(false)
-                    {
-                        log::warn!("cannot resume the local server for statistics: {error}");
-                    }
                     match net.send_packets(vec![ClientPacket::ClientStatus(ClientStatus {
                         action: ClientStatus::REQUEST_STATS,
                     })]) {
@@ -2473,38 +2391,9 @@ impl App {
                     self.open_screen(Screen::Statistics);
                 }
             }
-            MenuAction::OpenLan => {
-                self.hud.lan = Default::default();
-                self.open_screen(Screen::Lan);
-            }
-            MenuAction::Pause | MenuAction::Lan(crate::lan_ui::Action::Cancel) => {
-                self.open_screen(Screen::Paused)
-            }
+            MenuAction::Pause => self.open_screen(Screen::Paused),
             MenuAction::StatTab(tab) => self.hud.stats.select(tab),
             MenuAction::StatSort(column) => self.hud.stats.sort(column),
-            MenuAction::Lan(crate::lan_ui::Action::Start) => {
-                let Some(server) = &mut self.local_server else {
-                    return;
-                };
-                let (mode, cheats) = self.hud.lan.settings();
-                match server.publish(&self.player_name, mode, cheats) {
-                    Ok(port) => {
-                        self.hud.published = true;
-                        let message = format!("Local game hosted on port {port}");
-                        self.hud.push_chat(
-                            crate::chat::legacy(&message, mako_render::rgb(0xffffff)),
-                            1,
-                            Instant::now(),
-                        );
-                        self.open_screen(Screen::Playing);
-                    }
-                    Err(error) => {
-                        log::warn!("cannot open the local world to LAN: {error}");
-                        self.hud.lan.error = Some("Could not open the world to LAN.".into());
-                    }
-                }
-            }
-            MenuAction::Lan(action) => self.hud.lan.toggle(action),
             MenuAction::OpenLink => {
                 if let Screen::ConfirmLink(url) = self.hud.screen.clone()
                     && let Err(error) = links::open(&url)
@@ -3785,12 +3674,7 @@ impl App {
                     .strip_prefix("disconnected: ")
                     .unwrap_or(&reason)
                     .to_string();
-                let mut reason = chat::plain(&chat::parse(&reason, &self.lang));
-                if let Some(server) = &mut self.local_server
-                    && !server.is_running()
-                {
-                    reason = "The local server has stopped.".into();
-                }
+                let reason = chat::plain(&chat::parse(&reason, &self.lang));
                 log::info!("disconnected: {reason}");
                 self.leave_game(Page::Disconnected {
                     kind: DisconnectKind::Lost,
@@ -3810,13 +3694,19 @@ impl App {
         } else {
             self.menu.poll(now);
             self.poll_connect();
-            self.poll_launch();
         }
 
-        self.update_local_pause();
         self.hud.stats.advance(Instant::now());
 
-        if self.in_game && self.physics_active() {
+        if self.in_game {
+            self.poll_practice();
+        }
+        let world_paused = self.sandbox.is_some()
+            && matches!(
+                self.hud.screen,
+                Screen::Paused | Screen::Achievements | Screen::Statistics
+            );
+        if self.in_game && self.physics_active() && !world_paused {
             if let Err(error) = self.run_physics(dt) {
                 self.leave_game(Page::Disconnected {
                     kind: DisconnectKind::Lost,
@@ -3832,7 +3722,7 @@ impl App {
             self.camera.translate(self.input.movement(), dt, speed);
         }
 
-        if self.in_game {
+        if self.in_game && !world_paused {
             self.day.advance(dt);
             self.weather.advance(dt);
             self.cloud_ticks += f64::from(dt) * mako_render::daylight::TICKS_PER_SECOND;
@@ -4151,6 +4041,9 @@ impl ApplicationHandler for App {
                 self.gfx = Some(gfx);
                 self.last_frame = Instant::now();
                 self.fps_since = self.last_frame;
+                if self.options.singleplayer {
+                    self.enter_practice();
+                }
             }
             Err(error) => {
                 self.error = Some(error);
@@ -4240,7 +4133,6 @@ impl ApplicationHandler for App {
                 Screen::Paused
                 | Screen::Achievements
                 | Screen::Statistics
-                | Screen::Lan
                 | Screen::ConfirmLink(_)
                 | Screen::Dead { .. }
                 | Screen::ConfirmDeathQuit => {
@@ -4333,7 +4225,7 @@ impl ApplicationHandler for App {
                             }
                         }
                     }
-                    Screen::Achievements | Screen::Statistics | Screen::Lan => {
+                    Screen::Achievements | Screen::Statistics => {
                         if pressed && code == KeyCode::Escape && !event.repeat {
                             self.open_screen(Screen::Paused);
                         }
@@ -4429,7 +4321,6 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        self.update_local_pause();
         if self.options.smoke {
             self.redraw(event_loop);
             return;
@@ -4662,6 +4553,7 @@ mod music_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::demo::SPAWN;
     use mako_mods::{ModConfig, SettingValue};
     use mako_render::first_person::hand_projection;
 
@@ -4674,6 +4566,7 @@ mod tests {
             smoke: true,
             checker: false,
             vsync: false,
+            singleplayer: false,
             connect: None,
             name: "ZoomTest".to_string(),
             capture: None,

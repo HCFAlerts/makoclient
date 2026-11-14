@@ -6,7 +6,6 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use mako_assets::{Image, MinecraftDir};
-use mako_local::{Acceptance, GameMode, Local, NewWorld, WorldInfo, WorldType};
 use mako_render::ui::ICON_SLOTS;
 use mako_render::{Renderer, Ui, rgb};
 use serde::{Deserialize, Serialize};
@@ -19,7 +18,6 @@ use crate::lan::{self, Discovery};
 use crate::menu_theme::Palette;
 use crate::net::Target;
 use crate::widgets::{self, BUTTON_H, FIELD_H, Field, Rect, background, dim};
-use crate::worlds_ui;
 
 const PING_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_SERVERS: usize = 64;
@@ -38,10 +36,6 @@ const DARK_GRAY: u32 = 0x808080;
 const RED: u32 = 0xff5555;
 const WHITE: u32 = 0xffffff;
 const DEV_WORLD: bool = cfg!(any(debug_assertions, feature = "dev"));
-
-fn on_off(value: bool) -> &'static str {
-    if value { "ON" } else { "OFF" }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerEntry {
@@ -67,14 +61,6 @@ pub fn config_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| home.map(|h| h.join(".config")))
         .map(|d| d.join("mako-client"))
-}
-
-fn default_servers() -> Vec<ServerEntry> {
-    vec![ServerEntry {
-        name: "Local test server".into(),
-        address: "127.0.0.1:25570".into(),
-        icon: None,
-    }]
 }
 
 pub fn load_servers(path: Option<&Path>) -> Vec<ServerEntry> {
@@ -175,44 +161,16 @@ pub enum Page {
         kind: DisconnectKind,
         reason: String,
     },
-    Worlds {
-        selected: Option<usize>,
-    },
-    Create {
-        name: Field,
-        seed: Field,
-        mode: usize,
-        kind: usize,
-        structures: bool,
-        cheats: bool,
-        focus: usize,
-    },
-    Rename {
-        id: String,
-        name: Field,
-    },
-    ConfirmDelete {
-        id: String,
-        name: String,
-    },
-    Eula {
-        world: String,
-    },
-    Preparing {
-        status: String,
-    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MenuEvent {
     Connect(Target),
+    Singleplayer,
     Demo,
     Quit,
     CancelConnect,
     Options,
-    Launch(String, Acceptance),
-    CancelLaunch,
-    OpenUrl(String),
     Themes,
 }
 
@@ -229,9 +187,6 @@ pub struct Menu {
     cursor: (f32, f32),
     last_click: Option<(usize, Instant)>,
     direct_address: String,
-    local: Option<Local>,
-    worlds: Vec<WorldInfo>,
-    from_local: bool,
     last_server: Option<String>,
     reconnect_allowed: bool,
     started_at: Instant,
@@ -334,19 +289,6 @@ struct Item {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Action {
     Singleplayer,
-    Play,
-    CreatePage,
-    RenamePage,
-    DeleteAsk,
-    CreateDone,
-    RenameDone,
-    CycleMode,
-    CycleKind,
-    ToggleStructures,
-    ToggleCheats,
-    Agree,
-    OpenEula,
-    CancelLaunch,
     Multiplayer,
     Demo,
     Options,
@@ -411,9 +353,6 @@ impl Menu {
             cursor: (-1.0, -1.0),
             last_click: None,
             direct_address: String::new(),
-            local: config_dir().map(|dir| Local::official(dir.join("singleplayer"))),
-            worlds: Vec::new(),
-            from_local: false,
             last_server: None,
             reconnect_allowed: true,
             started_at: Instant::now(),
@@ -429,39 +368,12 @@ impl Menu {
         }
     }
 
-    pub fn with_local(username: &str, local: Option<Local>) -> Self {
-        let mut menu = Self::new(username);
-        menu.path = None;
-        menu.servers = default_servers();
-        menu.pings.clear();
-        menu.sync_slots();
-        menu.local = local;
-        menu
-    }
-
-    pub fn local(&self) -> Option<&Local> {
-        self.local.as_ref()
-    }
-
-    pub fn set_status(&mut self, text: String) {
-        if let Page::Preparing { status } = &mut self.page {
-            *status = text;
-        }
-    }
-
-    pub fn fail(&mut self, reason: String) {
-        self.page = Page::Disconnected {
-            kind: DisconnectKind::Failed,
-            reason,
-        };
-    }
-
     pub fn set_reconnect_allowed(&mut self, allowed: bool) {
         self.reconnect_allowed = allowed;
     }
 
     fn reconnect_shown(&self) -> bool {
-        !self.from_local && self.reconnect_allowed && self.last_server.is_some()
+        self.reconnect_allowed && self.last_server.is_some()
     }
 
     fn connect_to(&mut self, address: String) -> Option<MenuEvent> {
@@ -470,16 +382,6 @@ impl Menu {
         self.reconnect_allowed = true;
         self.page = Page::Connecting { target: address };
         Some(MenuEvent::Connect(target))
-    }
-
-    pub fn open_worlds(&mut self) {
-        self.from_local = true;
-        self.worlds = self
-            .local
-            .as_ref()
-            .map(|local| local.worlds().list())
-            .unwrap_or_default();
-        self.page = Page::Worlds { selected: None };
     }
 
     pub fn set_wallpaper(&mut self, view: Option<(f32, f32)>) {
@@ -678,19 +580,6 @@ impl Menu {
         save_servers(self.path.as_deref(), &self.servers);
     }
 
-    fn begin_play(&mut self, id: String) -> Option<MenuEvent> {
-        let local = self.local.as_ref()?;
-        if let Some(proof) = local.eula().acceptance() {
-            self.page = Page::Preparing {
-                status: "Checking files...".into(),
-            };
-            Some(MenuEvent::Launch(id, proof))
-        } else {
-            self.page = Page::Eula { world: id };
-            None
-        }
-    }
-
     fn target(&self, address: &str) -> Option<Target> {
         Target::parse(address.trim(), &self.username).ok()
     }
@@ -703,12 +592,6 @@ impl Menu {
             enabled,
             id,
         };
-        let owned = |x: f32, y: f32, width: f32, label: String, id| Item {
-            rect: Rect::new(x, y, width, BUTTON_H),
-            label: Cow::Owned(label),
-            enabled: true,
-            id,
-        };
         match &self.page {
             Page::Title => {
                 let top = (h / 4.0 + 48.0).min(h - 141.0).max(42.0);
@@ -718,7 +601,7 @@ impl Menu {
                         top,
                         200.0,
                         "Singleplayer",
-                        self.local.is_some(),
+                        true,
                         Action::Singleplayer,
                     ),
                     item(
@@ -841,11 +724,6 @@ impl Menu {
             )],
             Page::Disconnected { .. } => {
                 let back = h / 2.0 + 30.0;
-                let label = if self.from_local {
-                    "Back to world list"
-                } else {
-                    "Back to server list"
-                };
                 let mut buttons = Vec::new();
                 if self.reconnect_shown() {
                     buttons.push(item(
@@ -857,149 +735,16 @@ impl Menu {
                         Action::Reconnect,
                     ));
                 }
-                buttons.push(item(cx - 100.0, back, 200.0, label, true, Action::Back));
+                buttons.push(item(
+                    cx - 100.0,
+                    back,
+                    200.0,
+                    "Back to server list",
+                    true,
+                    Action::Back,
+                ));
                 buttons
             }
-            Page::Worlds { selected } => {
-                let selected = selected.is_some();
-                let row1 = h - 52.0;
-                let row2 = h - 28.0;
-                vec![
-                    item(
-                        cx - 154.0,
-                        row1,
-                        150.0,
-                        "Play Selected World",
-                        selected,
-                        Action::Play,
-                    ),
-                    item(
-                        cx + 4.0,
-                        row1,
-                        150.0,
-                        "Create New World",
-                        self.worlds.len() < mako_local::MAX_WORLDS,
-                        Action::CreatePage,
-                    ),
-                    item(
-                        cx - 154.0,
-                        row2,
-                        72.0,
-                        "Rename",
-                        selected,
-                        Action::RenamePage,
-                    ),
-                    item(cx - 76.0, row2, 72.0, "Delete", selected, Action::DeleteAsk),
-                    item(cx + 4.0, row2, 150.0, "Cancel", true, Action::Back),
-                ]
-            }
-            Page::Create {
-                mode,
-                kind,
-                structures,
-                cheats,
-                ..
-            } => vec![
-                owned(
-                    cx - 100.0,
-                    116.0,
-                    200.0,
-                    format!(
-                        "Game Mode: {}",
-                        GameMode::ALL[*mode % GameMode::ALL.len()].label()
-                    ),
-                    Action::CycleMode,
-                ),
-                owned(
-                    cx - 100.0,
-                    138.0,
-                    200.0,
-                    format!(
-                        "World Type: {}",
-                        WorldType::ALL[*kind % WorldType::ALL.len()].label()
-                    ),
-                    Action::CycleKind,
-                ),
-                owned(
-                    cx - 100.0,
-                    160.0,
-                    200.0,
-                    format!("Generate Structures: {}", on_off(*structures)),
-                    Action::ToggleStructures,
-                ),
-                owned(
-                    cx - 100.0,
-                    182.0,
-                    200.0,
-                    format!("Allow Cheats: {}", on_off(*cheats)),
-                    Action::ToggleCheats,
-                ),
-                item(
-                    cx - 155.0,
-                    h - 28.0,
-                    150.0,
-                    "Create New World",
-                    true,
-                    Action::CreateDone,
-                ),
-                item(cx + 5.0, h - 28.0, 150.0, "Cancel", true, Action::Back),
-            ],
-            Page::Rename { name, .. } => vec![
-                item(
-                    cx - 100.0,
-                    h / 4.0 + 96.0 + 18.0,
-                    200.0,
-                    "Done",
-                    !name.text.trim().is_empty(),
-                    Action::RenameDone,
-                ),
-                item(
-                    cx - 100.0,
-                    h / 4.0 + 120.0 + 18.0,
-                    200.0,
-                    "Cancel",
-                    true,
-                    Action::Back,
-                ),
-            ],
-            Page::ConfirmDelete { .. } => vec![
-                item(
-                    cx - 155.0,
-                    h / 6.0 + 96.0,
-                    150.0,
-                    "Delete",
-                    true,
-                    Action::DeleteAsk,
-                ),
-                item(
-                    cx + 5.0,
-                    h / 6.0 + 96.0,
-                    150.0,
-                    "Cancel",
-                    true,
-                    Action::Back,
-                ),
-            ],
-            Page::Eula { .. } => vec![
-                item(cx - 100.0, h - 76.0, 200.0, "I Agree", true, Action::Agree),
-                item(
-                    cx - 100.0,
-                    h - 52.0,
-                    200.0,
-                    "Read the EULA",
-                    true,
-                    Action::OpenEula,
-                ),
-                item(cx - 100.0, h - 28.0, 200.0, "Cancel", true, Action::Back),
-            ],
-            Page::Preparing { .. } => vec![item(
-                cx - 100.0,
-                h / 4.0 + 120.0 + 12.0,
-                200.0,
-                "Cancel",
-                true,
-                Action::CancelLaunch,
-            )],
         }
     }
 
@@ -1019,17 +764,11 @@ impl Menu {
                 Rect::new(w / 2.0 - 100.0, 106.0, 200.0, FIELD_H),
             ],
             Page::Direct { .. } => vec![Rect::new(w / 2.0 - 100.0, 116.0, 200.0, FIELD_H)],
-            Page::Create { .. } => vec![
-                Rect::new(w / 2.0 - 100.0, 44.0, 200.0, FIELD_H),
-                Rect::new(w / 2.0 - 100.0, 82.0, 200.0, FIELD_H),
-            ],
-            Page::Rename { .. } => vec![Rect::new(w / 2.0 - 100.0, 66.0, 200.0, FIELD_H)],
             _ => Vec::new(),
         }
     }
 
     pub fn open_servers(&mut self, lang: &Arc<Translations>) {
-        self.from_local = false;
         self.page = Page::Servers { selected: None };
         self.drag = None;
         self.refresh(lang);
@@ -1037,141 +776,8 @@ impl Menu {
 
     fn act(&mut self, action: Action, lang: &Arc<Translations>) -> Option<MenuEvent> {
         match (action, self.page.clone()) {
-            (Action::Singleplayer, _) => self.open_worlds(),
-            (Action::Play, Page::Worlds { selected: Some(i) }) => {
-                if let Some(world) = self.worlds.get(i) {
-                    return self.begin_play(world.id.clone());
-                }
-            }
-            (Action::CreatePage, _) => {
-                self.page = Page::Create {
-                    name: Field::new("New World", mako_local::MAX_NAME_CHARS),
-                    seed: Field::new("", mako_local::MAX_SEED_CHARS),
-                    mode: 0,
-                    kind: 0,
-                    structures: true,
-                    cheats: false,
-                    focus: 0,
-                }
-            }
-            (Action::RenamePage, Page::Worlds { selected: Some(i) }) => {
-                if let Some(world) = self.worlds.get(i) {
-                    self.page = Page::Rename {
-                        id: world.id.clone(),
-                        name: Field::new(&world.name, mako_local::MAX_NAME_CHARS),
-                    };
-                }
-            }
-            (Action::DeleteAsk, Page::Worlds { selected: Some(i) }) => {
-                if let Some(world) = self.worlds.get(i) {
-                    self.page = Page::ConfirmDelete {
-                        id: world.id.clone(),
-                        name: world.name.clone(),
-                    };
-                }
-            }
-            (Action::DeleteAsk, Page::ConfirmDelete { id, .. }) => {
-                let result = match &self.local {
-                    Some(local) => local.worlds().delete(&id),
-                    None => Ok(()),
-                };
-                match result {
-                    Ok(()) => self.open_worlds(),
-                    Err(error) => self.fail(error.to_string()),
-                }
-            }
-            (Action::CycleMode, _) => {
-                if let Page::Create { mode, .. } = &mut self.page {
-                    *mode = (*mode + 1) % GameMode::ALL.len();
-                }
-            }
-            (Action::CycleKind, _) => {
-                if let Page::Create { kind, .. } = &mut self.page {
-                    *kind = (*kind + 1) % WorldType::ALL.len();
-                }
-            }
-            (Action::ToggleStructures, _) => {
-                if let Page::Create { structures, .. } = &mut self.page {
-                    *structures = !*structures;
-                }
-            }
-            (Action::ToggleCheats, _) => {
-                if let Page::Create { cheats, .. } = &mut self.page {
-                    *cheats = !*cheats;
-                }
-            }
-            (
-                Action::CreateDone,
-                Page::Create {
-                    name,
-                    seed,
-                    mode,
-                    kind,
-                    structures,
-                    cheats,
-                    ..
-                },
-            ) => {
-                let new = NewWorld {
-                    name: name.text,
-                    seed: seed.text,
-                    mode: GameMode::ALL[mode % GameMode::ALL.len()],
-                    world_type: WorldType::ALL[kind % WorldType::ALL.len()],
-                    generate_structures: structures,
-                    allow_cheats: cheats,
-                };
-                let created = match &self.local {
-                    Some(local) => local
-                        .worlds()
-                        .create(&new, mako_local::now_ms())
-                        .map_err(|error| error.to_string()),
-                    None => Err("Singleplayer is not available.".into()),
-                };
-                match created {
-                    Ok(info) => return self.begin_play(info.id),
-                    Err(reason) => self.fail(reason),
-                }
-            }
-            (Action::RenameDone, Page::Rename { id, name }) => {
-                let result = match &self.local {
-                    Some(local) => local.worlds().rename(&id, &name.text).map(|_| ()),
-                    None => Ok(()),
-                };
-                match result {
-                    Ok(()) => self.open_worlds(),
-                    Err(error) => self.fail(error.to_string()),
-                }
-            }
-            (Action::Agree, Page::Eula { world }) => {
-                let accepted = match &self.local {
-                    Some(local) => local.eula().accept().map_err(|error| error.to_string()),
-                    None => Err("Singleplayer is not available.".into()),
-                };
-                match accepted {
-                    Ok(proof) => {
-                        self.page = Page::Preparing {
-                            status: "Checking files...".into(),
-                        };
-                        return Some(MenuEvent::Launch(world, proof));
-                    }
-                    Err(reason) => self.fail(reason),
-                }
-            }
-            (Action::OpenEula, _) => return Some(MenuEvent::OpenUrl(mako_local::EULA_URL.into())),
-            (Action::CancelLaunch, _) => {
-                self.open_worlds();
-                return Some(MenuEvent::CancelLaunch);
-            }
-            (Action::Back, Page::Worlds { .. }) => self.page = Page::Title,
-            (
-                Action::Back,
-                Page::Create { .. }
-                | Page::Rename { .. }
-                | Page::ConfirmDelete { .. }
-                | Page::Eula { .. },
-            ) => self.open_worlds(),
-            (Action::Back, Page::Disconnected { .. }) if self.from_local => self.open_worlds(),
             (Action::Multiplayer, _) => self.open_servers(lang),
+            (Action::Singleplayer, _) => return Some(MenuEvent::Singleplayer),
             (Action::Demo, _) => return Some(MenuEvent::Demo),
             (Action::Quit, _) => return Some(MenuEvent::Quit),
             (Action::Options, _) => return Some(MenuEvent::Options),
@@ -1284,26 +890,6 @@ impl Menu {
         {
             *focus = i;
         }
-        if let Page::Create { focus, .. } = &mut self.page
-            && let Some(i) = fields.iter().position(|r| r.contains(cursor))
-        {
-            *focus = i;
-        }
-        if let Page::Worlds { selected } = &mut self.page {
-            let area = Self::list_area(size);
-            if area.contains(cursor) {
-                let row = ((cursor.1 - area.y) / ROW_H) as usize;
-                if row < self.worlds.len() {
-                    let now = Instant::now();
-                    let double = matches!(self.last_click, Some((r, t)) if r == row && now.duration_since(t) < Duration::from_millis(400));
-                    *selected = Some(row);
-                    self.last_click = Some((row, now));
-                    if double {
-                        return self.act(Action::Play, lang);
-                    }
-                }
-            }
-        }
         if !matches!(self.page, Page::Servers { .. }) {
             return None;
         }
@@ -1397,7 +983,6 @@ impl Menu {
                 let back = match self.page {
                     Page::Title => return None,
                     Page::Connecting { .. } | Page::LoadingTerrain { .. } => Action::CancelConnect,
-                    Page::Preparing { .. } => Action::CancelLaunch,
                     _ => Action::Back,
                 };
                 return self.act(back, lang);
@@ -1405,30 +990,14 @@ impl Menu {
             KeyCode::Enter | KeyCode::NumpadEnter => match &self.page {
                 Page::Edit { .. } | Page::Direct { .. } => return self.act(Action::Done, lang),
                 Page::Servers { selected: Some(_) } => return self.act(Action::Join, lang),
-                Page::Worlds { selected: Some(_) } => return self.act(Action::Play, lang),
-                Page::Create { .. } => return self.act(Action::CreateDone, lang),
-                Page::Rename { .. } => return self.act(Action::RenameDone, lang),
                 _ => {}
             },
             KeyCode::Tab => {
                 if let Page::Edit { focus, .. } = &mut self.page {
                     *focus = (*focus + 1) % 2;
                 }
-                if let Page::Create { focus, .. } = &mut self.page {
-                    *focus = (*focus + 1) % 2;
-                }
             }
             KeyCode::ArrowUp | KeyCode::ArrowDown => {
-                if let Page::Worlds { selected } = &mut self.page
-                    && !self.worlds.is_empty()
-                {
-                    let last = self.worlds.len() - 1;
-                    *selected = Some(match (*selected, code) {
-                        (None, _) => 0,
-                        (Some(i), KeyCode::ArrowUp) => i.saturating_sub(1),
-                        (Some(i), _) => (i + 1).min(last),
-                    });
-                }
                 if let Page::Servers { selected } = self.page {
                     let up = code == KeyCode::ArrowUp;
                     if shift {
@@ -1443,9 +1012,6 @@ impl Menu {
                 }
             }
             KeyCode::Delete => {
-                if matches!(self.page, Page::Worlds { selected: Some(_) }) {
-                    return self.act(Action::DeleteAsk, lang);
-                }
                 if matches!(self.page, Page::Servers { selected: Some(_) }) {
                     return self.act(Action::Delete, lang);
                 }
@@ -1473,10 +1039,6 @@ impl Menu {
                 ..
             } => Some(if *focus == 0 { name } else { address }),
             Page::Direct { address } => Some(address),
-            Page::Create {
-                name, seed, focus, ..
-            } => Some(if *focus == 0 { name } else { seed }),
-            Page::Rename { name, .. } => Some(name),
             _ => None,
         }
     }
@@ -1645,138 +1207,6 @@ impl Menu {
                     rgb(WHITE),
                 );
                 font.draw_centered(ui, w / 2.0, h / 2.0 - 15.0, target, rgb(GRAY));
-            }
-            Page::Worlds { selected } => {
-                background(ui);
-                let area = Self::list_area(size);
-                ui.rect(
-                    0.0,
-                    area.y - 4.0,
-                    w,
-                    area.h + 8.0,
-                    mako_render::rgba(0, 0.45),
-                    0.0,
-                );
-                font.draw_centered(ui, w / 2.0, 12.0, "Select World", rgb(WHITE));
-                for (i, world) in self.worlds.iter().enumerate() {
-                    let y = area.y + i as f32 * ROW_H;
-                    if y + ROW_H > area.y + area.h {
-                        break;
-                    }
-                    if *selected == Some(i) {
-                        ui.rect(
-                            area.x - 2.0,
-                            y - 2.0,
-                            area.w + 4.0,
-                            ROW_H,
-                            rgb(DARK_GRAY),
-                            0.0,
-                        );
-                        ui.rect(
-                            area.x - 1.0,
-                            y - 1.0,
-                            area.w + 2.0,
-                            ROW_H - 2.0,
-                            rgb(0),
-                            0.0,
-                        );
-                    }
-                    let x = area.x + 4.0;
-                    font.draw(ui, x, y + 1.0, &world.name, rgb(WHITE));
-                    font.draw(ui, x, y + 12.0, &worlds_ui::detail(world), rgb(GRAY));
-                    font.draw(ui, x, y + 23.0, &worlds_ui::mode_line(world), rgb(GRAY));
-                }
-                if self.worlds.is_empty() {
-                    font.draw_centered(
-                        ui,
-                        w / 2.0,
-                        area.y + 20.0,
-                        "No worlds yet. Create one!",
-                        rgb(GRAY),
-                    );
-                }
-            }
-            Page::Create {
-                name, seed, focus, ..
-            } => {
-                background(ui);
-                font.draw_centered(ui, w / 2.0, 12.0, "Create New World", rgb(WHITE));
-                let fields = Self::fields(size, &self.page);
-                font.draw(ui, fields[0].x, fields[0].y - 12.0, "World Name", rgb(GRAY));
-                name.draw(ui, font, fields[0], *focus == 0, blink);
-                font.draw(
-                    ui,
-                    fields[1].x,
-                    fields[1].y - 12.0,
-                    "Seed for the World Generator",
-                    rgb(GRAY),
-                );
-                seed.draw(ui, font, fields[1], *focus == 1, blink);
-                font.draw(
-                    ui,
-                    fields[1].x,
-                    fields[1].y + 23.0,
-                    "Leave blank for a random seed",
-                    rgb(DARK_GRAY),
-                );
-            }
-            Page::Rename { name, .. } => {
-                background(ui);
-                font.draw_centered(ui, w / 2.0, 20.0, "Rename World", rgb(WHITE));
-                let fields = Self::fields(size, &self.page);
-                font.draw(ui, fields[0].x, fields[0].y - 12.0, "World Name", rgb(GRAY));
-                name.draw(ui, font, fields[0], true, blink);
-            }
-            Page::ConfirmDelete { name, .. } => {
-                background(ui);
-                dim(ui);
-                font.draw_centered(
-                    ui,
-                    w / 2.0,
-                    h / 6.0 + 20.0,
-                    "Are you sure you want to delete this world?",
-                    rgb(WHITE),
-                );
-                let shown: String = name.chars().take(40).collect();
-                font.draw_centered(
-                    ui,
-                    w / 2.0,
-                    h / 6.0 + 44.0,
-                    &format!("'{shown}' will be lost forever."),
-                    rgb(RED),
-                );
-                font.draw_centered(
-                    ui,
-                    w / 2.0,
-                    h / 6.0 + 58.0,
-                    "This cannot be undone.",
-                    rgb(GRAY),
-                );
-            }
-            Page::Eula { .. } => {
-                background(ui);
-                font.draw_centered(ui, w / 2.0, 14.0, "Minecraft EULA", rgb(WHITE));
-                let mut y = 36.0;
-                for paragraph in worlds_ui::EULA_TEXT {
-                    for line in wrap(ui, font, paragraph, w - 60.0) {
-                        font.draw_centered(ui, w / 2.0, y, &line, rgb(GRAY));
-                        y += LINE;
-                    }
-                    y += 6.0;
-                }
-                font.draw_centered(ui, w / 2.0, y, mako_local::EULA_URL, rgb(0x5555ff));
-            }
-            Page::Preparing { status } => {
-                background(ui);
-                let dots = ".".repeat((now.elapsed().as_millis() / 400 % 4) as usize);
-                font.draw_centered(
-                    ui,
-                    w / 2.0,
-                    h / 2.0 - 30.0,
-                    &format!("Preparing the world{dots}"),
-                    rgb(WHITE),
-                );
-                font.draw_centered(ui, w / 2.0, h / 2.0 - 15.0, status, rgb(GRAY));
             }
             Page::Disconnected { kind, reason } => {
                 background(ui);
@@ -2050,6 +1480,77 @@ mod tests {
         m.click(size, &Arc::new(Translations::default()))
     }
 
+    fn has_label(m: &Menu, size: (f32, f32), label: &str) -> bool {
+        m.items(size).iter().any(|i| i.label == label)
+    }
+
+    fn lost_from_server(address_entry: usize) -> Menu {
+        let lang = Arc::new(Translations::default());
+        let mut m = menu();
+        m.page = Page::Servers {
+            selected: Some(address_entry),
+        };
+        assert!(matches!(
+            m.act(Action::Join, &lang),
+            Some(MenuEvent::Connect(_))
+        ));
+        m.page = Page::Disconnected {
+            kind: DisconnectKind::Lost,
+            reason: "Kicked for flying".into(),
+        };
+        m
+    }
+
+    #[test]
+    fn reconnect_sits_above_back_and_rejoins_the_same_address_once() {
+        let size = (427.0, 240.0);
+        let lang = Arc::new(Translations::default());
+        let mut m = lost_from_server(0);
+        let items = m.items(size);
+        let reconnect = items
+            .iter()
+            .find(|i| i.label == "Reconnect")
+            .expect("reconnect");
+        let back = items
+            .iter()
+            .find(|i| i.label == "Back to server list")
+            .expect("back");
+        assert_eq!(
+            (reconnect.rect.w, reconnect.rect.h),
+            (back.rect.w, back.rect.h)
+        );
+        assert_eq!(reconnect.rect.x, back.rect.x);
+        assert_eq!(reconnect.rect.y + reconnect.rect.h + 4.0, back.rect.y);
+
+        let Some(MenuEvent::Connect(target)) = click_label(&mut m, size, "Reconnect") else {
+            panic!("expected connect");
+        };
+        assert_eq!((target.host.as_str(), target.port), ("127.0.0.1", 25570));
+        assert!(matches!(m.page, Page::Connecting { ref target } if target == "127.0.0.1:25570"));
+        assert_eq!(m.act(Action::Reconnect, &lang), None);
+    }
+
+    #[test]
+    fn reconnect_is_hidden_without_a_server_and_when_the_server_disabled_it() {
+        let size = (427.0, 240.0);
+        let mut fresh = menu();
+        fresh.page = Page::Disconnected {
+            kind: DisconnectKind::Failed,
+            reason: "Nope".into(),
+        };
+        assert!(!has_label(&fresh, size, "Reconnect"));
+
+        let mut m = lost_from_server(0);
+        assert!(has_label(&m, size, "Reconnect"));
+        m.set_reconnect_allowed(false);
+        assert!(!has_label(&m, size, "Reconnect"));
+        assert!(has_label(&m, size, "Back to server list"));
+        assert_eq!(
+            m.act(Action::Reconnect, &Arc::new(Translations::default())),
+            None
+        );
+    }
+
     #[test]
     fn server_list_round_trips_and_survives_bad_files() {
         let dir = std::env::temp_dir().join(format!("mako-menu-test-{}", std::process::id()));
@@ -2159,193 +1660,6 @@ mod tests {
         assert!(wrap(&mut ui, &font, "a b c", 1000.0).len() == 1);
     }
 
-    fn local_menu(name: &str) -> (Menu, std::path::PathBuf) {
-        let dir = std::env::temp_dir().join(format!("mako-menu-sp-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let local = Local::official(&dir);
-        (Menu::with_local("Tester", Some(local)), dir)
-    }
-
-    fn has_label(m: &Menu, size: (f32, f32), label: &str) -> bool {
-        m.items(size).iter().any(|i| i.label == label)
-    }
-
-    fn lost_from_server(address_entry: usize) -> Menu {
-        let lang = Arc::new(Translations::default());
-        let mut m = menu();
-        m.page = Page::Servers {
-            selected: Some(address_entry),
-        };
-        assert!(matches!(
-            m.act(Action::Join, &lang),
-            Some(MenuEvent::Connect(_))
-        ));
-        m.page = Page::Disconnected {
-            kind: DisconnectKind::Lost,
-            reason: "Kicked for flying".into(),
-        };
-        m
-    }
-
-    #[test]
-    fn reconnect_sits_above_back_and_rejoins_the_same_address_once() {
-        let size = (427.0, 240.0);
-        let lang = Arc::new(Translations::default());
-        let mut m = lost_from_server(0);
-        let items = m.items(size);
-        let reconnect = items
-            .iter()
-            .find(|i| i.label == "Reconnect")
-            .expect("reconnect");
-        let back = items
-            .iter()
-            .find(|i| i.label == "Back to server list")
-            .expect("back");
-        assert_eq!(
-            (reconnect.rect.w, reconnect.rect.h),
-            (back.rect.w, back.rect.h)
-        );
-        assert_eq!(reconnect.rect.x, back.rect.x);
-        assert_eq!(reconnect.rect.y + reconnect.rect.h + 4.0, back.rect.y);
-
-        let Some(MenuEvent::Connect(target)) = click_label(&mut m, size, "Reconnect") else {
-            panic!("expected connect");
-        };
-        assert_eq!((target.host.as_str(), target.port), ("127.0.0.1", 25570));
-        assert!(matches!(m.page, Page::Connecting { ref target } if target == "127.0.0.1:25570"));
-        assert_eq!(m.act(Action::Reconnect, &lang), None);
-    }
-
-    #[test]
-    fn reconnect_is_hidden_in_singleplayer_without_a_server_and_when_the_server_disabled_it() {
-        let size = (427.0, 240.0);
-        let mut fresh = menu();
-        fresh.page = Page::Disconnected {
-            kind: DisconnectKind::Failed,
-            reason: "Nope".into(),
-        };
-        assert!(!has_label(&fresh, size, "Reconnect"));
-
-        let mut m = lost_from_server(0);
-        assert!(has_label(&m, size, "Reconnect"));
-        m.set_reconnect_allowed(false);
-        assert!(!has_label(&m, size, "Reconnect"));
-        assert!(has_label(&m, size, "Back to server list"));
-        assert_eq!(
-            m.act(Action::Reconnect, &Arc::new(Translations::default())),
-            None
-        );
-
-        m.set_reconnect_allowed(true);
-        m.from_local = true;
-        assert!(!has_label(&m, size, "Reconnect"));
-        assert!(has_label(&m, size, "Back to world list"));
-    }
-
-    #[test]
-    fn creating_a_world_asks_for_the_eula_and_writes_nothing_before_the_click() {
-        let size = (427.0, 240.0);
-        let (mut m, dir) = local_menu("eula");
-        click_label(&mut m, size, "Singleplayer");
-        assert!(matches!(m.page, Page::Worlds { .. }));
-        click_label(&mut m, size, "Create New World");
-        assert!(matches!(m.page, Page::Create { .. }));
-        click_label(&mut m, size, "Game Mode: Survival");
-        click_label(&mut m, size, "Allow Cheats: OFF");
-        assert_eq!(click_label(&mut m, size, "Create New World"), None);
-        let Page::Eula { world } = m.page.clone() else {
-            panic!("expected the EULA page");
-        };
-        let local = m.local().expect("local").clone();
-        assert!(!local.eula().is_accepted());
-        let info = local.worlds().get(&world).expect("world");
-        assert_eq!(info.mode, GameMode::Hardcore);
-        assert!(info.allow_cheats);
-        assert!(!dir.join("worlds").join(&world).join("eula.txt").exists());
-        assert_eq!(
-            click_label(&mut m, size, "Read the EULA"),
-            Some(MenuEvent::OpenUrl(mako_local::EULA_URL.into()))
-        );
-        assert!(!local.eula().is_accepted());
-        click_label(&mut m, size, "Cancel");
-        assert!(matches!(m.page, Page::Worlds { .. }));
-        assert!(!local.eula().is_accepted());
-        m.key(
-            KeyCode::ArrowDown,
-            None,
-            false,
-            &Arc::new(Translations::default()),
-        );
-        click_label(&mut m, size, "Play Selected World");
-        let Some(MenuEvent::Launch(id, _)) = click_label(&mut m, size, "I Agree") else {
-            panic!("expected a launch");
-        };
-        assert_eq!(id, world);
-        assert!(local.eula().is_accepted());
-        assert!(matches!(m.page, Page::Preparing { .. }));
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn an_accepted_eula_goes_straight_to_the_launch_and_cancel_backs_out() {
-        let size = (427.0, 240.0);
-        let (mut m, dir) = local_menu("launch");
-        m.local().expect("local").eula().accept().expect("accept");
-        click_label(&mut m, size, "Singleplayer");
-        click_label(&mut m, size, "Create New World");
-        let Some(MenuEvent::Launch(..)) = click_label(&mut m, size, "Create New World") else {
-            panic!("expected a launch");
-        };
-        m.set_status("Downloading Java: 5%".into());
-        assert!(matches!(&m.page, Page::Preparing { status } if status.contains("5%")));
-        let lang = Arc::new(Translations::default());
-        assert_eq!(
-            m.key(KeyCode::Escape, None, false, &lang),
-            Some(MenuEvent::CancelLaunch)
-        );
-        assert!(matches!(m.page, Page::Worlds { .. }));
-        assert_eq!(m.worlds.len(), 1);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn worlds_can_be_renamed_and_deleted_only_after_confirming() {
-        let size = (427.0, 240.0);
-        let (mut m, dir) = local_menu("manage");
-        let local = m.local().expect("local").clone();
-        for name in ["One", "Two"] {
-            let new = NewWorld {
-                name: name.into(),
-                ..NewWorld::default()
-            };
-            local.worlds().create(&new, 10).expect("create");
-        }
-        let lang = Arc::new(Translations::default());
-        click_label(&mut m, size, "Singleplayer");
-        assert_eq!(click_label(&mut m, size, "Delete"), None);
-        assert!(matches!(m.page, Page::Worlds { selected: None }));
-        m.key(KeyCode::ArrowDown, None, false, &lang);
-        click_label(&mut m, size, "Rename");
-        for _ in 0..3 {
-            m.key(KeyCode::Backspace, None, false, &lang);
-        }
-        m.key(KeyCode::KeyA, Some("Renamed"), false, &lang);
-        m.key(KeyCode::Enter, None, false, &lang);
-        assert!(m.worlds.iter().any(|w| w.name == "Renamed"));
-        m.key(KeyCode::ArrowDown, None, false, &lang);
-        click_label(&mut m, size, "Delete");
-        assert!(matches!(m.page, Page::ConfirmDelete { .. }));
-        click_label(&mut m, size, "Cancel");
-        assert_eq!(local.worlds().list().len(), 2);
-        m.key(KeyCode::ArrowDown, None, false, &lang);
-        click_label(&mut m, size, "Delete");
-        assert_eq!(local.worlds().list().len(), 2);
-        click_label(&mut m, size, "Delete");
-        assert_eq!(local.worlds().list().len(), 1);
-        assert!(matches!(m.page, Page::Worlds { .. }));
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
     #[test]
     fn the_demo_world_is_a_dev_option_and_singleplayer_comes_first() {
         let m = menu();
@@ -2360,45 +1674,12 @@ mod tests {
     }
 
     #[test]
-    fn singleplayer_pages_draw() {
-        let mut ui = Ui::new();
-        let font = BitmapFont::from_atlas(&[]);
-        let (mut m, dir) = local_menu("draw");
-        m.open_worlds();
-        let pages = [
-            Page::Worlds { selected: None },
-            Page::Create {
-                name: Field::new("A", 64),
-                seed: Field::new("", 64),
-                mode: 1,
-                kind: 2,
-                structures: false,
-                cheats: true,
-                focus: 1,
-            },
-            Page::Rename {
-                id: "a".into(),
-                name: Field::new("A", 64),
-            },
-            Page::ConfirmDelete {
-                id: "a".into(),
-                name: "A".into(),
-            },
-            Page::Eula { world: "a".into() },
-            Page::Preparing { status: "x".into() },
-        ];
-        for page in pages {
-            m.page = page;
-            ui.begin(854, 480, 2.0);
-            m.draw(
-                &mut ui,
-                &font,
-                Instant::now(),
-                mako_mods::DEFAULT_ACCENT,
-                &Arc::new(Translations::default()),
-            );
-        }
-        let _ = std::fs::remove_dir_all(dir);
+    fn the_singleplayer_button_asks_for_the_in_memory_world() {
+        let mut m = menu();
+        assert_eq!(
+            click_label(&mut m, (427.0, 240.0), "Singleplayer"),
+            Some(MenuEvent::Singleplayer)
+        );
     }
 
     #[test]

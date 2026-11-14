@@ -51,7 +51,6 @@ pub struct Target {
     pub name: String,
     pub session: Option<GameSession>,
     pub view_distance: Option<u8>,
-    pub read_timeout: Option<std::time::Duration>,
     pub client_settings: Option<ClientSettingsConfig>,
 }
 
@@ -67,7 +66,6 @@ impl Target {
             name: name.to_string(),
             session: None,
             view_distance: None,
-            read_timeout: None,
             client_settings: None,
         })
     }
@@ -85,9 +83,6 @@ fn open(target: &Target) -> Result<Connection> {
     let mut config = ClientConfig::default();
     if let Some(chunks) = target.view_distance {
         config.view_distance = i8::try_from(chunks).unwrap_or(i8::MAX);
-    }
-    if let Some(timeout) = target.read_timeout {
-        config.read_timeout = timeout;
     }
     let Some(session) = &target.session else {
         return Ok(connect_offline_with(

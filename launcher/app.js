@@ -224,6 +224,11 @@ function updateSession() {
   $("#servers-launch").disabled = launch.disabled;
   $("#launch-status").hidden = !session.running;
   $("#session-status").textContent = `Running • ${state.preferences.game_version}`;
+  const singleplayer = $("#singleplayer");
+  if (singleplayer) {
+    singleplayer.hidden = !state.account?.dev_build;
+    singleplayer.disabled = launch.disabled;
+  }
   $("#stop").disabled = busy;
   $("#game-version").disabled = busy || session.running;
   renderSessionNotice(session);
@@ -806,7 +811,7 @@ async function save(preferences) {
   if (!state.warning && !preview) notice(null);
 }
 
-async function launch() {
+async function launch(singleplayer = false) {
   if (state.session.running) return;
   if (needsSignIn()) {
     launchAfterSignIn = true;
@@ -822,11 +827,17 @@ async function launch() {
     updateSession();
     return;
   }
-  await run("launch", "launch_client", undefined, () => notice(null));
+  await run(
+    "launch",
+    singleplayer ? "launch_singleplayer" : "launch_client",
+    undefined,
+    () => notice(null),
+  );
 }
 
-$("#launch").addEventListener("click", launch);
-$("#servers-launch").addEventListener("click", launch);
+$("#launch").addEventListener("click", () => launch(false));
+$("#servers-launch").addEventListener("click", () => launch(false));
+$("#singleplayer").addEventListener("click", () => launch(true));
 
 $("#stop").addEventListener("click", async () => {
   if (preview) {
