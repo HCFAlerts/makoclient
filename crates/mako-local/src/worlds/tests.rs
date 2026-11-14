@@ -168,3 +168,20 @@ fn damaged_world_folders_are_skipped() {
     assert!(store.get("broken").is_err());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_running_world_cannot_be_deleted_or_renamed() {
+    let (store, dir) = store("worlds-running");
+    let info = store.create(&world("Busy"), 1).expect("create");
+    let path = store.world_dir(&info.id).expect("dir");
+    let running = crate::server::ActiveWorld::claim(&path);
+    assert!(store.delete(&info.id).is_err());
+    assert!(store.rename(&info.id, "Other").is_err());
+    assert!(path.is_dir());
+    assert_eq!(store.get(&info.id).expect("get").name, "Busy");
+    drop(running);
+    store.rename(&info.id, "Other").expect("rename");
+    store.delete(&info.id).expect("delete");
+    assert!(!path.exists());
+    let _ = std::fs::remove_dir_all(dir);
+}

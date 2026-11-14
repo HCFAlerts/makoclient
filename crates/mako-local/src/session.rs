@@ -31,6 +31,7 @@ pub struct LaunchRequest {
 pub struct Launch {
     events: Receiver<Event>,
     cancel: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
 }
 
 impl Launch {
@@ -44,6 +45,11 @@ impl Launch {
 
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    pub fn abandon(mut self) -> Option<JoinHandle<()>> {
+        self.cancel();
+        self.handle.take()
     }
 }
 
@@ -117,9 +123,17 @@ impl Local {
         if spawned.is_err() {
             let (failed, events) = channel();
             let _ = failed.send(Event::Failed("Could not start the launch.".into()));
-            return Launch { events, cancel };
+            return Launch {
+                events,
+                cancel,
+                handle: None,
+            };
         }
-        Launch { events, cancel }
+        Launch {
+            events,
+            cancel,
+            handle: spawned.ok(),
+        }
     }
 
     fn run(
@@ -175,6 +189,8 @@ impl Local {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
     use crate::eula::EULA_URL;
 
@@ -186,5 +202,48 @@ mod tests {
         assert!(!valid_player_name("bad name"));
         assert!(!valid_player_name("x\nstop"));
         assert!(EULA_URL.starts_with("https://"));
+    }
+
+    struct Blocking {
+        entered: Mutex<Sender<()>>,
+        release: Mutex<Receiver<()>>,
+    }
+
+    impl Fetch for Blocking {
+        fn fetch(&self, _: &str, _: &mut dyn std::io::Write) -> Result<()> {
+            if let Ok(entered) = self.entered.lock() {
+                let _ = entered.send(());
+            }
+            if let Ok(release) = self.release.lock() {
+                let _ = release.recv();
+            }
+            Err(Error::Network("blocked".into()))
+        }
+    }
+
+    #[test]
+    fn an_abandoned_launch_hands_back_its_thread() {
+        let root = crate::testing::temp_dir("abandon");
+        let (entered_tx, entered) = channel();
+        let (release_tx, release) = channel();
+        let fetch = Blocking {
+            entered: Mutex::new(entered_tx),
+            release: Mutex::new(release),
+        };
+        let local = Local::new(&root, Arc::new(fetch));
+        let request = LaunchRequest {
+            world_id: "one".into(),
+            player_name: "Steve".into(),
+            proof: local.eula().accept().expect("accept"),
+        };
+        let launch = local.launch(request, None);
+        entered
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the launch reaches the download");
+        let handle = launch.abandon().expect("a handle");
+        assert!(!handle.is_finished());
+        let _ = release_tx.send(());
+        handle.join().expect("the launch thread ends");
+        let _ = std::fs::remove_dir_all(root);
     }
 }

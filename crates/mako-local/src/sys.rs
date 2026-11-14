@@ -1,5 +1,5 @@
 use std::io;
-use std::process::Child;
+use std::process::{Child, Command};
 
 #[cfg(windows)]
 mod imp {
@@ -136,7 +136,68 @@ mod imp {
     }
 }
 
+#[cfg(target_os = "linux")]
+mod tie {
+    use std::io;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, Command};
+    use std::sync::mpsc::{Sender, channel};
+
+    pub struct Keeper(#[allow(dead_code)] Sender<()>);
+
+    pub fn spawn_tied(mut command: Command) -> io::Result<(Child, Keeper)> {
+        let (spawned_tx, spawned_rx) = channel();
+        let (hold_tx, hold_rx) = channel::<()>();
+        std::thread::Builder::new()
+            .name("mako-local-parent".into())
+            .spawn(move || {
+                let parent = std::process::id() as libc::pid_t;
+                // SAFETY: the closure runs between fork and exec and only calls prctl and
+                // getppid, which are async-signal-safe and allocate nothing.
+                unsafe {
+                    command.pre_exec(move || {
+                        if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) != 0
+                        {
+                            return Err(io::Error::last_os_error());
+                        }
+                        if libc::getppid() != parent {
+                            return Err(io::Error::other("the client has already ended"));
+                        }
+                        Ok(())
+                    });
+                }
+                let spawned = command.spawn();
+                let started = spawned.is_ok();
+                let _ = spawned_tx.send(spawned);
+                if started {
+                    let _ = hold_rx.recv();
+                }
+            })?;
+        let child = spawned_rx
+            .recv()
+            .map_err(|_| io::Error::other("cannot start the process"))??;
+        Ok((child, Keeper(hold_tx)))
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+mod tie {
+    use std::io;
+    use std::process::{Child, Command};
+
+    pub struct Keeper;
+
+    pub fn spawn_tied(mut command: Command) -> io::Result<(Child, Keeper)> {
+        Ok((command.spawn()?, Keeper))
+    }
+}
+
 pub use imp::Job;
+pub use tie::Keeper;
+
+pub fn spawn_tied(command: Command) -> io::Result<(Child, Keeper)> {
+    tie::spawn_tied(command)
+}
 
 pub fn suspend(child: &Child) -> io::Result<()> {
     imp::suspend(child)

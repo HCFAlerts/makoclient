@@ -6,6 +6,7 @@ use crate::error::{Error, Result};
 use crate::eula::{Acceptance, write_eula_file};
 use crate::fsutil::write_atomic;
 use crate::properties::Properties;
+use crate::server::world_in_use;
 
 const META_FILE: &str = "mako-world.json";
 const PROPERTIES_FILE: &str = "server.properties";
@@ -287,7 +288,17 @@ impl WorldStore {
         Ok(info)
     }
 
+    fn ensure_idle(&self, id: &str) -> Result<()> {
+        if world_in_use(&self.world_dir(id)?) {
+            return Err(Error::World(
+                "That world is still running. Wait until it has stopped.".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub fn rename(&self, id: &str, name: &str) -> Result<WorldInfo> {
+        self.ensure_idle(id)?;
         let mut info = self.get(id)?;
         info.name = clean_name(name)?;
         self.write(&info)?;
@@ -296,6 +307,7 @@ impl WorldStore {
 
     pub fn delete(&self, id: &str) -> Result<()> {
         let dir = self.world_dir(id)?;
+        self.ensure_idle(id)?;
         std::fs::remove_dir_all(dir)?;
         Ok(())
     }

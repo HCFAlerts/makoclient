@@ -569,8 +569,24 @@ impl App {
         scale_for(width, height, self.game_options.gui_scale)
     }
 
+    fn abandon_launch(&mut self) {
+        let Some(handle) = self.launch.take().and_then(mako_local::Launch::abandon) else {
+            return;
+        };
+        let previous = self.stopping.take();
+        self.stopping = std::thread::Builder::new()
+            .name("mako-local-cancel".into())
+            .spawn(move || {
+                if let Some(previous) = previous {
+                    let _ = previous.join();
+                }
+                let _ = handle.join();
+            })
+            .ok();
+    }
+
     fn stop_local(&mut self) {
-        self.launch = None;
+        self.abandon_launch();
         let Some(server) = self.local_server.take() else {
             return;
         };
@@ -788,7 +804,7 @@ impl App {
                 self.stop_local();
             }
             MenuEvent::Launch(id, proof) => self.start_launch(id, proof),
-            MenuEvent::CancelLaunch => self.launch = None,
+            MenuEvent::CancelLaunch => self.abandon_launch(),
             MenuEvent::OpenUrl(url) => {
                 if let Err(error) = links::open(&url) {
                     log::warn!("cannot open {url}: {error}");

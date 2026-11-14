@@ -114,6 +114,8 @@ pub struct LocalServer {
     child: Child,
     stdin: Option<ChildStdin>,
     _job: Option<sys::Job>,
+    _keeper: sys::Keeper,
+    _active: ActiveWorld,
     port: u16,
     paused: bool,
     pulsing: bool,
@@ -141,12 +143,12 @@ impl LocalServer {
         timeouts: Timeouts,
         cancel: &AtomicBool,
     ) -> Result<Self> {
+        let active = ActiveWorld::claim(world_dir);
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = command
-            .spawn()
+        let (mut child, keeper) = sys::spawn_tied(command)
             .map_err(|error| Error::Server(format!("cannot start Java: {error}")))?;
         let job = match sys::Job::new().and_then(|job| job.assign(&child).map(|()| job)) {
             Ok(job) => Some(job),
@@ -172,6 +174,8 @@ impl LocalServer {
             child,
             stdin,
             _job: job,
+            _keeper: keeper,
+            _active: active,
             port,
             paused: false,
             pulsing: false,
@@ -357,6 +361,73 @@ impl Drop for LocalServer {
     }
 }
 
+static ACTIVE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+pub(crate) struct ActiveWorld(PathBuf);
+
+impl ActiveWorld {
+    pub(crate) fn claim(dir: &Path) -> Self {
+        if let Ok(mut active) = ACTIVE.lock() {
+            active.push(dir.to_path_buf());
+        }
+        Self(dir.to_path_buf())
+    }
+}
+
+impl Drop for ActiveWorld {
+    fn drop(&mut self) {
+        if let Ok(mut active) = ACTIVE.lock()
+            && let Some(index) = active.iter().position(|dir| *dir == self.0)
+        {
+            active.swap_remove(index);
+        }
+    }
+}
+
+pub fn world_in_use(dir: &Path) -> bool {
+    ACTIVE
+        .lock()
+        .map_or(true, |active| active.iter().any(|active| active == dir))
+        || left_running(dir)
+}
+
+#[cfg(any(unix, test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PidRecord {
+    server_pid: u32,
+    client_pid: u32,
+    client_marker: String,
+    server_marker: String,
+}
+
+#[cfg(any(unix, test))]
+impl PidRecord {
+    fn render(&self) -> String {
+        format!(
+            "{}\n{}\n{}\n{}\n",
+            self.server_pid, self.client_pid, self.client_marker, self.server_marker
+        )
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let mut lines = text.splitn(4, '\n');
+        Some(Self {
+            server_pid: lines.next()?.trim().parse().ok()?,
+            client_pid: lines.next()?.trim().parse().ok()?,
+            client_marker: lines.next()?.to_string(),
+            server_marker: lines.next()?.trim_end().to_string(),
+        })
+    }
+
+    fn client_alive(&self, marker_of: &dyn Fn(u32) -> Option<String>) -> bool {
+        marker_of(self.client_pid).as_deref() == Some(self.client_marker.as_str())
+    }
+
+    fn server_alive(&self, marker_of: &dyn Fn(u32) -> Option<String>) -> bool {
+        marker_of(self.server_pid).as_deref() == Some(self.server_marker.as_str())
+    }
+}
+
 #[cfg(unix)]
 fn process_marker(pid: u32) -> Option<String> {
     let output = Command::new("ps")
@@ -371,15 +442,50 @@ fn process_marker(pid: u32) -> Option<String> {
 
 #[cfg(unix)]
 fn write_pid_file(world_dir: &Path, child: &Child) -> Option<PathBuf> {
-    let marker = process_marker(child.id())?;
+    let client_pid = std::process::id();
+    let record = PidRecord {
+        server_pid: child.id(),
+        client_pid,
+        client_marker: process_marker(client_pid)?,
+        server_marker: process_marker(child.id())?,
+    };
+    store_record(world_dir, &record)
+}
+
+#[cfg(unix)]
+fn store_record(world_dir: &Path, record: &PidRecord) -> Option<PathBuf> {
     let path = world_dir.join(PID_FILE);
-    crate::fsutil::write_atomic(&path, format!("{}\n{marker}\n", child.id()).as_bytes()).ok()?;
+    crate::fsutil::write_atomic(&path, record.render().as_bytes()).ok()?;
     Some(path)
 }
 
 #[cfg(not(unix))]
 fn write_pid_file(_: &Path, _: &Child) -> Option<PathBuf> {
     None
+}
+
+#[cfg(unix)]
+fn left_running(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join(PID_FILE))
+        .ok()
+        .and_then(|text| PidRecord::parse(&text))
+        .is_some_and(|record| record.server_alive(&process_marker))
+}
+
+#[cfg(not(unix))]
+fn left_running(_: &Path) -> bool {
+    false
+}
+
+#[cfg(unix)]
+fn kill_process(pid: u32) -> bool {
+    Command::new("kill")
+        .args(["-KILL", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 #[cfg(unix)]
@@ -393,22 +499,15 @@ pub fn reap_orphans(worlds_root: &Path) -> usize {
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
+        let Some(record) = PidRecord::parse(&text) else {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        };
+        if record.client_alive(&process_marker) {
+            continue;
+        }
         let _ = std::fs::remove_file(&path);
-        let Some((pid, marker)) = text.split_once('\n') else {
-            continue;
-        };
-        let Ok(pid) = pid.trim().parse::<u32>() else {
-            continue;
-        };
-        if process_marker(pid).as_deref() == Some(marker.trim_end())
-            && Command::new("kill")
-                .args(["-KILL", &pid.to_string()])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success())
-        {
+        if record.server_alive(&process_marker) && kill_process(record.server_pid) {
             reaped += 1;
         }
     }
@@ -619,24 +718,124 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn spawn_silent() -> std::process::Child {
+        fixture("silent")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn")
+    }
+
+    #[cfg(unix)]
     #[test]
     fn reaps_a_server_left_behind_by_a_dead_client() {
         let root = temp("reap");
         let world = root.join("one");
         std::fs::create_dir_all(&world).unwrap_or_default();
-        let mut child = fixture("silent")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn");
-        let file = write_pid_file(&world, &child).expect("pid file");
-        assert!(file.is_file());
+        let mut child = spawn_silent();
+        let mut gone = Command::new("true").spawn().expect("spawn");
+        let dead_pid = gone.id();
+        gone.wait().expect("wait");
+        let record = PidRecord {
+            server_pid: child.id(),
+            client_pid: dead_pid,
+            client_marker: "Thu Jan  1 00:00:00 1970 gone".into(),
+            server_marker: process_marker(child.id()).expect("marker"),
+        };
+        let file = store_record(&world, &record).expect("pid file");
         assert_eq!(reap_orphans(&root), 1);
         assert!(!file.exists());
         let status = child.wait().expect("wait");
         assert!(!status.success());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn leaves_a_server_alone_while_its_client_is_alive() {
+        let root = temp("reap-live");
+        let world = root.join("one");
+        std::fs::create_dir_all(&world).unwrap_or_default();
+        let mut child = spawn_silent();
+        let file = write_pid_file(&world, &child).expect("pid file");
+        assert_eq!(reap_orphans(&root), 0);
+        assert!(file.is_file());
+        assert!(child.try_wait().expect("poll").is_none());
+        assert!(left_running(&world));
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(!left_running(&world));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn sample() -> PidRecord {
+        PidRecord {
+            server_pid: 200,
+            client_pid: 100,
+            client_marker: "Mon Nov  2 10:00:00 2026 mako-client".into(),
+            server_marker: "Mon Nov  2 10:00:05 2026 java -jar server.jar".into(),
+        }
+    }
+
+    #[test]
+    fn the_pid_record_round_trips_and_rejects_garbage() {
+        let record = sample();
+        assert_eq!(PidRecord::parse(&record.render()), Some(record));
+        assert_eq!(PidRecord::parse("200\nMon Nov 2 java\n"), None);
+        assert_eq!(PidRecord::parse("x\n1\na\nb\n"), None);
+        assert_eq!(PidRecord::parse(""), None);
+    }
+
+    #[test]
+    fn a_server_is_reaped_only_when_its_client_is_dead() {
+        let record = sample();
+        let client_ok = |pid: u32| (pid == 100).then(|| record.client_marker.clone());
+        assert!(record.client_alive(&client_ok));
+        let reused = |pid: u32| (pid == 100).then(|| "Tue Nov  3 09:00:00 2026 other".to_string());
+        assert!(!record.client_alive(&reused));
+        assert!(!record.client_alive(&|_| None));
+        let server_ok = |pid: u32| (pid == 200).then(|| record.server_marker.clone());
+        assert!(record.server_alive(&server_ok));
+        assert!(!record.server_alive(&reused));
+    }
+
+    #[test]
+    fn a_running_server_marks_its_world_as_in_use_until_it_is_gone() {
+        let dir = temp("in-use");
+        assert!(!world_in_use(&dir));
+        let server = start("normal", &dir).expect("server starts");
+        assert!(world_in_use(&dir));
+        assert!(!world_in_use(&dir.join("other")));
+        assert_eq!(server.stop(), StopOutcome::Clean);
+        assert!(!world_in_use(&dir));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_failed_start_releases_the_world() {
+        let dir = temp("in-use-fail");
+        assert!(start("crash", &dir).is_err());
+        assert!(!world_in_use(&dir));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_tied_child_outlives_the_thread_that_started_it() {
+        let (mut child, _keeper) = std::thread::spawn(|| {
+            let mut command = fixture("silent");
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            sys::spawn_tied(command).expect("spawn")
+        })
+        .join()
+        .expect("thread");
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(matches!(child.try_wait(), Ok(None)));
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
     #[test]
