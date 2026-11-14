@@ -1785,6 +1785,10 @@ mod tests {
         let wgsl = include_str!("entities.wgsl");
         assert!(wgsl.contains(&format!("vec2<f32>(1024.0, {}.0)", SHEET_HEIGHT)));
         assert!(wgsl.contains(&format!("vec2<f32>(0.0, {}.0)", GLINT_TOP)));
+        assert!(wgsl.contains(&format!(
+            "BORDER_ORIGIN: vec2<f32> = vec2<f32>(0.0, {}.0)",
+            BORDER_ORIGIN.1
+        )));
         assert_eq!(SHEET_WIDTH, 1024);
     }
 
@@ -1793,7 +1797,10 @@ mod tests {
         const { assert!(ARMOUR_TOP + 32 <= GUI_TOP) };
         assert_eq!(MOB_TOP, GUI_TOP + GUI_ATLAS_SIZE);
         assert_eq!(GLINT_TOP, MOB_TOP + MOB_AREA_HEIGHT);
-        assert_eq!(SHEET_HEIGHT, GLINT_TOP + GLINT_SIZE);
+        assert_eq!(MAP_TOP, GLINT_TOP + GLINT_SIZE);
+        assert_eq!(SHEET_HEIGHT, MAP_TOP + MAP_AREA_HEIGHT);
+        assert!(BORDER_ORIGIN.1 + BORDER_TEXTURE_SIZE <= SHEET_HEIGHT);
+        assert!(MAP_ICONS_ORIGIN.0 + MAP_PIXELS <= SHEET_WIDTH);
         assert!(armour_origin(ARMOUR_TEXTURES - 1).0 + ARMOUR_WIDTH <= SHEET_WIDTH);
         assert_eq!(SKIN_SLOTS, 248);
     }

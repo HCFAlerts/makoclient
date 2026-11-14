@@ -7,6 +7,7 @@ use mako_world::Inventory;
 use mako_world::inventory::{HOTBAR_START, POP_TICKS};
 
 use crate::achievements::Map;
+use crate::border_view;
 use crate::chat::{Click, Span, Styled, Translations};
 use crate::chat_view::{ChatSettings, ChatView};
 use crate::crosshair::Crosshair;
@@ -199,6 +200,7 @@ pub struct Hud {
     pub covered: bool,
     pub editing_layout: bool,
     pub hardcore: bool,
+    pub border_warning: f32,
     pub local: bool,
     pub stats: Stats,
     pub achievements: Map,
@@ -272,6 +274,7 @@ impl Hud {
             covered: false,
             editing_layout: false,
             hardcore: false,
+            border_warning: 0.0,
             local: false,
             stats: Stats::default(),
             achievements: Map::default(),
@@ -525,6 +528,15 @@ impl Hud {
         }
     }
 
+    fn border_vignette(&self, ui: &mut Ui, size: (f32, f32)) {
+        if self.border_warning <= 0.0 || !matches!(self.screen, Screen::Playing | Screen::Chat(_)) {
+            return;
+        }
+        for (x, y, w, h, color, alpha) in border_view::vignette_rects(size, self.border_warning) {
+            ui.rect(x, y, w, h, rgba(color, alpha), 0.0);
+        }
+    }
+
     fn sign_screen(&self, ui: &mut Ui, size: (f32, f32), edit: &SignEdit, now: Instant) {
         widgets::dim(ui);
         let title = self.text("sign.edit", "Edit sign message:");
@@ -575,6 +587,7 @@ impl Hud {
                 Self::crosshair(ui, size);
             }
         }
+        self.border_vignette(ui, size);
         self.hotbar(ui, size, inventory);
         if info.survival {
             self.vitals(ui, size, info);

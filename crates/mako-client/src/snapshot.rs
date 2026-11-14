@@ -2151,6 +2151,20 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     ) {
         push_players(&mut renderer, scene, textured)?;
     }
+    if scene.name == Some("world-border") {
+        let mut border = mako_world::Border::default();
+        border.set_center(SPAWN.0, SPAWN.2 + 3.0 - 50.0);
+        border.set_size(100.0);
+        let now = Instant::now();
+        let eye = [SPAWN.0, SPAWN.2];
+        let mesh = renderer.entities_mut();
+        mesh.clear();
+        let walls = crate::border_view::walls(&border, eye, 16.0, now, 0.0);
+        for wall in walls.into_iter().flatten() {
+            mesh.border_wall(wall.corners.map(Vec3::from), wall.tile, wall.color);
+        }
+        hud.border_warning = 0.8;
+    }
     if scene.name == Some("players-armour") {
         armour_scene(&mut renderer, &icons, textured);
     }

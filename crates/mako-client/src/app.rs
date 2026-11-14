@@ -51,6 +51,7 @@ use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 use crate::ambient::{Ambient, AmbientSound};
 use crate::animation::{Animator, Sample};
 use crate::block_ticks::{self, BlockTicks};
+use crate::border_view;
 use crate::chat::{self, Click, Translations};
 use crate::chat_view::ChatSettings;
 use crate::containers::{ContainerUi, PlayerPreview};
@@ -4052,6 +4053,28 @@ impl App {
         }
     }
 
+    fn push_border(&self, mesh: &mut EntityMesh, camera: &Camera) {
+        if !self.in_game {
+            return;
+        }
+        let now = Instant::now();
+        let reach = f64::from(self.game_options.render_distance) * 16.0;
+        let eye = [f64::from(camera.position.x), f64::from(camera.position.z)];
+        let scroll = border_view::scroll(now, self.session_started_at);
+        let walls = border_view::walls(&self.world.border, eye, reach, now, scroll);
+        for wall in walls.into_iter().flatten() {
+            mesh.border_wall(wall.corners.map(Vec3::from), wall.tile, wall.color);
+        }
+    }
+
+    fn border_warning(&self, now: Instant) -> f32 {
+        if !self.in_game || !self.sim.is_active() {
+            return 0.0;
+        }
+        let player = &self.sim.player;
+        self.world.border.warning_strength(player.x, player.z, now)
+    }
+
     fn push_map_card(&mut self, mesh: &mut EntityMesh, id: i32, matrix: Mat4) {
         let Some(map) = self.world.maps.get(id) else {
             return;
@@ -4530,6 +4553,7 @@ impl App {
         let combo = self.mods.combo.value(now);
         let memory = self.hud_memory(now);
         self.hud.advance(dt, &info);
+        self.hud.border_warning = self.border_warning(now);
         let render_camera = self.render_camera(dt);
         let cps = (
             self.mods.left_clicks.rate(now),
@@ -4585,6 +4609,7 @@ impl App {
         self.push_objects(&mut figures, lighting, &render_camera);
         self.push_leashes(&mut figures, lighting, &render_camera);
         self.push_fire(&mut figures, &render_camera);
+        self.push_border(&mut figures, &render_camera);
         self.push_hand(&mut hand, lighting, dt);
         self.push_shadows(&mut shadows);
         let (walked, bob) = self.view_bob_sample();

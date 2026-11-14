@@ -1336,6 +1336,62 @@ mod tests {
     }
 
     #[test]
+    fn map_packets_fill_the_map_and_replace_its_icons() {
+        use mako_protocol::play::misc::{MapIcon as WireIcon, MapPatch as WirePatch};
+        let mut world = World::new();
+        apply_map(
+            &mut world,
+            Map {
+                item_damage: 4,
+                scale: 2,
+                icons: vec![WireIcon {
+                    direction_and_type: 0x35,
+                    x: 6,
+                    z: -7,
+                }],
+                patch: Some(WirePatch {
+                    columns: 2,
+                    rows: 2,
+                    x: 3,
+                    z: 1,
+                    data: vec![9, 10, 11, 12],
+                }),
+            },
+        );
+        let map = world.maps.get(4).unwrap();
+        assert_eq!(map.scale, 2);
+        assert_eq!((map.icons[0].kind, map.icons[0].rotation), (3, 5));
+        assert_eq!(map.colors()[128 + 3..128 + 5], [9, 10]);
+        assert_eq!(map.colors()[256 + 3..256 + 5], [11, 12]);
+    }
+
+    #[test]
+    fn border_packets_move_the_wall() {
+        let mut border = Border::default();
+        apply_border(
+            &mut border,
+            WorldBorder::Initialize {
+                x: 10.0,
+                z: -4.0,
+                old_diameter: 100.0,
+                new_diameter: 100.0,
+                speed: 0,
+                portal_teleport_boundary: 29_999_984,
+                warning_time: 20,
+                warning_blocks: 9,
+            },
+        );
+        let now = Instant::now();
+        assert_eq!(border.bounds(now), [-40.0, -54.0, 60.0, 46.0]);
+        assert_eq!((border.warning_time, border.warning_blocks), (20, 9));
+        apply_border(&mut border, WorldBorder::SetSize { diameter: 20.0 });
+        apply_border(&mut border, WorldBorder::SetCenter { x: 0.0, z: 0.0 });
+        apply_border(&mut border, WorldBorder::SetWarningBlocks(3));
+        assert_eq!(border.bounds(now), [-10.0, -10.0, 10.0, 10.0]);
+        assert_eq!(border.warning_blocks, 3);
+    }
+
+    #[test]
     fn sign_text_and_block_entities_reach_the_tiles() {
         let mut world = World::new();
         let at = [3, 64, 3];
