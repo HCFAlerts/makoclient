@@ -35,6 +35,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
+use crate::ambient::{Ambient, AmbientSound};
 use crate::animation::{Animator, Sample};
 use crate::chat::{self, Click, Translations};
 use crate::containers::{ContainerUi, PlayerPreview};
@@ -152,6 +153,9 @@ pub struct App {
     pick_boxes: Vec<Aabb>,
     outline_boxes: Vec<Aabb>,
     cracks: Vec<Crack>,
+    ambient: Ambient,
+    ambient_sounds: Vec<AmbientSound>,
+    credits: bool,
     tile_view: TileView,
     broken: Vec<SectionPos>,
     mesh_queue: MeshQueue,
@@ -442,6 +446,9 @@ impl App {
             pick_boxes: Vec::new(),
             outline_boxes: Vec::new(),
             cracks: Vec::new(),
+            ambient: Ambient::default(),
+            ambient_sounds: Vec::new(),
+            credits: false,
             tile_view: TileView::default(),
             broken: Vec::new(),
             mesh_queue: MeshQueue::default(),
@@ -849,6 +856,8 @@ impl App {
         self.day = DayClock::default();
         self.dimension = Dimension::default();
         self.weather.clear();
+        self.credits = false;
+        self.ambient.clear();
         self.rain_cache.clear();
         self.mods.leave_server();
         self.potions.clear();
@@ -927,7 +936,12 @@ impl App {
             gfx.renderer
                 .set_ambient_light(if dimension == -1 { 0.1 } else { 0.0 });
         }
+        if changes.credits {
+            self.credits = true;
+        }
         if changes.respawned {
+            self.credits = false;
+            self.ambient.clear();
             self.sim.deactivate();
             self.health = Some(MAX_HEALTH);
             self.air = MAX_AIR;
@@ -945,9 +959,18 @@ impl App {
         }
         for pos in std::mem::take(&mut changes.lightning) {
             self.weather.strike(pos);
+            self.sounds.thunder(pos.map(f64::from));
         }
         if let Some(dimension) = changes.dimension {
-            self.dimension = Dimension::from_id(dimension);
+            let next = Dimension::from_id(dimension);
+            if change_dimension(
+                &mut self.dimension,
+                next,
+                &mut self.weather,
+                &mut self.rain_cache,
+            ) {
+                self.sounds.stop_records();
+            }
         }
         if let Some(hardcore) = changes.hardcore {
             self.hud.hardcore = hardcore;
@@ -1165,6 +1188,10 @@ impl App {
         });
         let creative = self.gamemode == 1;
         let spectator = self.gamemode == 3;
+        let rain = self.weather.view().rain;
+        let in_game = self.in_game;
+        let ambient = &mut self.ambient;
+        let ambient_sounds = &mut self.ambient_sounds;
         let sounds = &mut self.sounds;
         let particles = &mut self.particles;
         let dig_face = &mut self.dig_face;
@@ -1179,6 +1206,23 @@ impl App {
                     particles.system.tick(world);
                     mako_particles::ambient(&mut particles.system, world, eye_cell(player));
                     world.tiles.tick();
+                    for chest in world.tiles.drain_sounds() {
+                        sounds.chest(chest.at, chest.opened);
+                    }
+                    ambient_sounds.clear();
+                    if in_game {
+                        let mut roll = || sounds.roll();
+                        ambient.tick(
+                            world,
+                            [player.x, player.y, player.z],
+                            rain,
+                            &mut roll,
+                            ambient_sounds,
+                        );
+                    }
+                    for sound in ambient_sounds.iter() {
+                        sounds.named(sound.event, sound.at, sound.volume, sound.pitch);
+                    }
                     sounds.begin_tick(player);
                     let pending = std::mem::take(clicks);
                     let pending_use = std::mem::take(use_clicks);
@@ -1379,13 +1423,13 @@ impl App {
     fn update_audio(&mut self) {
         let yaw = (std::f32::consts::PI - self.camera.yaw).to_degrees();
         self.sounds.set_listener(self.camera.position, yaw);
-        let context = if !self.in_game {
-            Some(MusicContext::Menu)
-        } else if self.gamemode == 1 {
-            Some(MusicContext::Creative)
-        } else {
-            Some(MusicContext::Game)
-        };
+        let context = Some(music_context(
+            self.in_game,
+            self.gamemode,
+            self.dimension,
+            self.hud.server_ui.boss.is_showing(),
+            self.credits,
+        ));
         if context != self.music_context {
             self.music_context = context;
             self.sounds.set_music(context);
@@ -2670,6 +2714,43 @@ impl ApplicationHandler for App {
     }
 }
 
+fn change_dimension(
+    current: &mut Dimension,
+    next: Dimension,
+    weather: &mut WeatherState,
+    rain_cache: &mut RainCache,
+) -> bool {
+    let changed = *current != next;
+    *current = next;
+    if changed {
+        weather.clear();
+        rain_cache.clear();
+    }
+    changed
+}
+
+fn music_context(
+    in_game: bool,
+    gamemode: u8,
+    dimension: Dimension,
+    boss: bool,
+    credits: bool,
+) -> MusicContext {
+    if !in_game {
+        return MusicContext::Menu;
+    }
+    if credits {
+        return MusicContext::Credits;
+    }
+    match dimension {
+        Dimension::Nether => MusicContext::Nether,
+        Dimension::End if boss => MusicContext::EndBoss,
+        Dimension::End => MusicContext::End,
+        Dimension::Overworld if gamemode == 1 => MusicContext::Creative,
+        Dimension::Overworld => MusicContext::Game,
+    }
+}
+
 fn refresh_millihertz(window: &Window) -> Option<u32> {
     window
         .current_monitor()
@@ -2743,4 +2824,69 @@ fn attack_targets(entities: &Entities) -> impl Iterator<Item = AttackTarget> + '
             player,
         })
     })
+}
+
+#[cfg(test)]
+mod music_tests {
+    use super::*;
+
+    #[test]
+    fn music_follows_the_dimension_before_the_game_mode() {
+        assert_eq!(
+            music_context(false, 0, Dimension::Nether, false, false),
+            MusicContext::Menu
+        );
+        assert_eq!(
+            music_context(true, 0, Dimension::Overworld, false, false),
+            MusicContext::Game
+        );
+        assert_eq!(
+            music_context(true, 1, Dimension::Overworld, false, false),
+            MusicContext::Creative
+        );
+        assert_eq!(
+            music_context(true, 1, Dimension::Nether, false, false),
+            MusicContext::Nether
+        );
+        assert_eq!(
+            music_context(true, 0, Dimension::End, false, false),
+            MusicContext::End
+        );
+        assert_eq!(
+            music_context(true, 0, Dimension::End, true, false),
+            MusicContext::EndBoss
+        );
+        assert_eq!(
+            music_context(true, 0, Dimension::Overworld, true, true),
+            MusicContext::Credits
+        );
+        assert_eq!(
+            music_context(false, 0, Dimension::End, true, true),
+            MusicContext::Menu
+        );
+    }
+
+    #[test]
+    fn a_dimension_change_clears_weather_and_rain() {
+        let mut weather = WeatherState::default();
+        weather.set_raining(true);
+        weather.set_thunder_strength(1.0);
+        let mut rain = RainCache::default();
+        let mut current = Dimension::Overworld;
+        assert!(!change_dimension(
+            &mut current,
+            Dimension::Overworld,
+            &mut weather,
+            &mut rain
+        ));
+        assert!(!weather.view().is_calm());
+        assert!(change_dimension(
+            &mut current,
+            Dimension::Nether,
+            &mut weather,
+            &mut rain
+        ));
+        assert_eq!(current, Dimension::Nether);
+        assert!(weather.view().is_calm());
+    }
 }

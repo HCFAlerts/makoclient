@@ -20,6 +20,9 @@ const SCRATCH_VALUES: usize = 16_384;
 enum Request {
     Play(PlayRequest),
     Music(Option<MusicContext>),
+    Record { event: String, at: [i32; 3] },
+    StopRecord([i32; 3]),
+    StopAllRecords,
 }
 
 #[derive(Default)]
@@ -129,6 +132,21 @@ impl Audio {
         }));
     }
 
+    pub fn play_record(&self, event: &str, at: [i32; 3]) {
+        self.send(Request::Record {
+            event: event.to_string(),
+            at,
+        });
+    }
+
+    pub fn stop_record(&self, at: [i32; 3]) {
+        self.send(Request::StopRecord(at));
+    }
+
+    pub fn stop_all_records(&self) {
+        self.send(Request::StopAllRecords);
+    }
+
     pub fn set_music(&self, context: Option<MusicContext>) {
         self.send(Request::Music(context));
     }
@@ -233,6 +251,9 @@ fn worker<F: SoundFiles>(
             Ok(Request::Music(context)) => {
                 core.set_music(context, started.elapsed().as_secs_f64());
             }
+            Ok(Request::Record { event, at }) => core.play_record(&event, at),
+            Ok(Request::StopRecord(at)) => core.stop_record(at),
+            Ok(Request::StopAllRecords) => core.stop_all_records(),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }

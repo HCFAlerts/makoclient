@@ -223,6 +223,7 @@ pub struct Changes {
     pub plugin: Vec<(String, Vec<u8>)>,
     pub effects: Vec<(u8, i8, i32)>,
     pub weather: Vec<(u8, f32)>,
+    pub credits: bool,
     pub lightning: Vec<[f32; 3]>,
     pub particles: Vec<ParticleEvent>,
 }
@@ -245,6 +246,21 @@ pub enum NetSound {
     },
     Explosion {
         at: [f64; 3],
+    },
+    Effect {
+        id: i32,
+        at: [i32; 3],
+        data: i32,
+    },
+    Note {
+        at: [i32; 3],
+        instrument: u8,
+        pitch: u8,
+    },
+    Piston {
+        at: [i32; 3],
+        block: i32,
+        action: u8,
     },
 }
 
@@ -360,6 +376,7 @@ impl NetSession {
                 changes.health = Some(health);
                 changes.saturation = Some(saturation);
             }
+            ServerEvent::GameState { reason: 4, .. } => changes.credits = true,
             ServerEvent::GameState { reason: 3, value } => {
                 changes.gamemode = Some(value as u8);
             }
@@ -630,6 +647,12 @@ impl NetSession {
                         at: position,
                         block: (data & 0xfff) as u16,
                     });
+                } else {
+                    changes.sounds.push(NetSound::Effect {
+                        id,
+                        at: position,
+                        data,
+                    });
                 }
             }
             ServerEvent::BlockEntity {
@@ -644,12 +667,10 @@ impl NetSession {
             }
             ServerEvent::BlockAction {
                 position,
-                byte1: 1,
+                byte1,
                 byte2,
-                ..
-            } => {
-                world.tiles.open_lid(position, byte2);
-            }
+                block,
+            } => block_action(world, changes, position, byte1, byte2, block),
             ServerEvent::PlayerList(update) => world.players.apply(update),
             ServerEvent::EntitiesDestroyed(ids) => {
                 for id in ids {
@@ -971,6 +992,32 @@ fn ability_flags(abilities: &Abilities) -> u8 {
     flags
 }
 
+fn block_action(
+    world: &mut World,
+    changes: &mut Changes,
+    at: [i32; 3],
+    byte1: u8,
+    byte2: u8,
+    block: i32,
+) {
+    match block {
+        54 | 130 | 146 if byte1 == 1 => {
+            world.tiles.open_lid(at, byte2);
+        }
+        25 => changes.sounds.push(NetSound::Note {
+            at,
+            instrument: byte1,
+            pitch: byte2,
+        }),
+        29 | 33 => changes.sounds.push(NetSound::Piston {
+            at,
+            block,
+            action: byte1,
+        }),
+        _ => {}
+    }
+}
+
 fn apply_tile_entity(world: &mut World, position: [i32; 3], data: &Nbt) {
     if let Some(kind) = world.tiles.get(position).map(|tile| tile.kind) {
         world
@@ -1020,6 +1067,38 @@ fn mark_column(pos: ColumnPos, out: &mut Vec<SectionPos>) {
 mod tests {
     use super::*;
     use mako_world::Section;
+
+    #[test]
+    fn block_actions_queue_chest_note_and_piston_sounds() {
+        let mut world = World::new();
+        let mut changes = Changes::default();
+        let chest = [3, 64, 3];
+        world.insert_column(ColumnPos { x: 0, z: 0 }, Column::empty());
+        world.set_block(3, 64, 3, BlockState::new(54, 2));
+        block_action(&mut world, &mut changes, chest, 1, 1, 54);
+        block_action(&mut world, &mut changes, chest, 1, 2, 54);
+        block_action(&mut world, &mut changes, chest, 1, 0, 54);
+        assert_eq!(world.tiles.lid(chest).map(|lid| lid.users), Some(0));
+        block_action(&mut world, &mut changes, [0, 0, 0], 1, 1, 54);
+        block_action(&mut world, &mut changes, [1, 1, 1], 3, 12, 25);
+        block_action(&mut world, &mut changes, [2, 1, 1], 1, 0, 33);
+        block_action(&mut world, &mut changes, [2, 1, 1], 0, 0, 1);
+        assert_eq!(
+            changes.sounds,
+            vec![
+                NetSound::Note {
+                    at: [1, 1, 1],
+                    instrument: 3,
+                    pitch: 12
+                },
+                NetSound::Piston {
+                    at: [2, 1, 1],
+                    block: 33,
+                    action: 1
+                },
+            ]
+        );
+    }
 
     #[test]
     fn sign_text_and_block_entities_reach_the_tiles() {

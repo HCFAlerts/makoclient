@@ -1,3 +1,4 @@
+mod ambient;
 mod animation;
 mod app;
 mod boss;
@@ -45,6 +46,7 @@ mod vitals;
 mod weather;
 mod widgets;
 mod worlds_ui;
+mod world_sounds;
 
 use anyhow::{Context, Result, bail};
 use app::{App, Capture, Options};

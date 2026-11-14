@@ -117,10 +117,47 @@ pub fn lid_rotation(smoothed: f32) -> f32 {
     (1.0 - open * open * open) * std::f32::consts::FRAC_PI_2
 }
 
+pub const MAX_PENDING_SOUNDS: usize = 64;
+const CLOSE_POINT: f32 = 0.5;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChestSound {
+    pub at: [f64; 3],
+    pub opened: bool,
+}
+
+fn sound_origin(tiles: &FxHashMap<[i32; 3], Tile>, at: [i32; 3]) -> Option<[f64; 3]> {
+    let block = tiles.get(&at)?.block.id();
+    let mut centre = [
+        f64::from(at[0]) + 0.5,
+        f64::from(at[1]) + 0.5,
+        f64::from(at[2]) + 0.5,
+    ];
+    if block == ENDER_CHEST {
+        return Some(centre);
+    }
+    let same = |dx: i32, dz: i32| {
+        tiles
+            .get(&[at[0] + dx, at[1], at[2] + dz])
+            .is_some_and(|tile| tile.block.id() == block)
+    };
+    if same(-1, 0) || same(0, -1) {
+        return None;
+    }
+    if same(1, 0) {
+        centre[0] += 0.5;
+    }
+    if same(0, 1) {
+        centre[2] += 0.5;
+    }
+    Some(centre)
+}
+
 #[derive(Debug, Default)]
 pub struct Tiles {
     tiles: FxHashMap<[i32; 3], Tile>,
     lids: FxHashMap<[i32; 3], Lid>,
+    sounds: Vec<ChestSound>,
     version: u64,
 }
 
@@ -222,10 +259,28 @@ impl Tiles {
         }
     }
 
+    pub fn drain_sounds(&mut self) -> std::vec::Drain<'_, ChestSound> {
+        self.sounds.drain(..)
+    }
+
     pub fn tick(&mut self) {
         let before = self.lids.len();
-        self.lids.retain(|_, lid| {
+        let tiles = &self.tiles;
+        let sounds = &mut self.sounds;
+        self.lids.retain(|&at, lid| {
+            let starting = lid.users > 0 && lid.angle == 0.0;
+            let was = lid.angle;
             lid.step();
+            let closing = lid.angle < CLOSE_POINT && was >= CLOSE_POINT;
+            if (starting || closing)
+                && sounds.len() < MAX_PENDING_SOUNDS
+                && let Some(origin) = sound_origin(tiles, at)
+            {
+                sounds.push(ChestSound {
+                    at: origin,
+                    opened: starting,
+                });
+            }
             !lid.at_rest()
         });
         if self.lids.len() != before {
@@ -390,6 +445,75 @@ mod tests {
         }
         assert!(tiles.lid(AT).is_none());
         assert_eq!(tiles.animating_count(), 0);
+    }
+
+    #[test]
+    fn the_lid_sounds_play_at_the_start_and_at_the_halfway_point() {
+        let mut tiles = Tiles::default();
+        tiles.set_block(AT, BlockState::new(CHEST, 2));
+        tiles.open_lid(AT, 1);
+        tiles.tick();
+        let opened: Vec<_> = tiles.drain_sounds().collect();
+        assert_eq!(opened.len(), 1);
+        assert!(opened[0].opened);
+        assert_eq!(opened[0].at, [4.5, 65.5, -8.5]);
+        for _ in 0..15 {
+            tiles.tick();
+        }
+        assert_eq!(tiles.drain_sounds().count(), 0);
+        tiles.open_lid(AT, 0);
+        let mut closes = Vec::new();
+        while tiles.animating_count() > 0 {
+            tiles.tick();
+            closes.extend(tiles.drain_sounds());
+        }
+        assert_eq!(closes.len(), 1);
+        assert!(!closes[0].opened);
+    }
+
+    #[test]
+    fn closing_sound_follows_the_lid_angle_not_the_packet() {
+        let mut tiles = Tiles::default();
+        tiles.set_block(AT, BlockState::new(CHEST, 2));
+        tiles.open_lid(AT, 1);
+        for _ in 0..4 {
+            tiles.tick();
+        }
+        tiles.drain_sounds().for_each(drop);
+        tiles.open_lid(AT, 0);
+        tiles.tick();
+        assert_eq!(tiles.drain_sounds().count(), 0);
+        tiles.open_lid(AT, 1);
+        for _ in 0..6 {
+            tiles.tick();
+        }
+        assert_eq!(tiles.drain_sounds().count(), 0);
+    }
+
+    #[test]
+    fn a_double_chest_makes_one_sound_between_its_halves() {
+        let mut tiles = Tiles::default();
+        let other = [AT[0] + 1, AT[1], AT[2]];
+        tiles.set_block(AT, BlockState::new(CHEST, 2));
+        tiles.set_block(other, BlockState::new(CHEST, 2));
+        tiles.open_lid(AT, 1);
+        tiles.open_lid(other, 1);
+        tiles.tick();
+        let sounds: Vec<_> = tiles.drain_sounds().collect();
+        assert_eq!(sounds.len(), 1);
+        assert_eq!(sounds[0].at, [5.0, 65.5, -8.5]);
+    }
+
+    #[test]
+    fn ender_chests_always_sound_at_their_own_centre() {
+        let mut tiles = Tiles::default();
+        let other = [AT[0] + 1, AT[1], AT[2]];
+        tiles.set_block(AT, BlockState::new(ENDER_CHEST, 2));
+        tiles.set_block(other, BlockState::new(ENDER_CHEST, 2));
+        tiles.open_lid(AT, 1);
+        tiles.open_lid(other, 1);
+        tiles.tick();
+        assert_eq!(tiles.drain_sounds().count(), 2);
     }
 
     #[test]
