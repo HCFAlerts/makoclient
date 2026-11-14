@@ -4,6 +4,7 @@ use mako_render::{Color, Ui, Weight};
 const CELL: u32 = 8;
 const SPACE_WIDTH: u8 = 3;
 const DEGREE_GLYPH: u8 = 248;
+const HEART_GLYPH: u8 = 3;
 pub const LINE: f32 = 9.0;
 
 #[derive(Debug, Clone)]
@@ -56,6 +57,7 @@ impl BitmapFont {
         match c {
             ' '..='~' => c as u8,
             '°' => DEGREE_GLYPH,
+            '♥' => HEART_GLYPH,
             _ => b'?',
         }
     }
