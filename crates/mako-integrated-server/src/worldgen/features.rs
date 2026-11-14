@@ -14,7 +14,8 @@ use super::shape::Region;
 use super::surface;
 use super::trees::{self, TreePart, TreeShape};
 
-const TREE_TRIES: u32 = 40;
+const TREE_TRIES: u32 = 64;
+const TREE_DENSITY: f32 = 2.3;
 const LAKE_HALF: i32 = 7;
 
 pub struct Ctx<'a> {
@@ -284,7 +285,16 @@ fn place_trees(ctx: &Ctx, blocks: &mut Blocks) {
             }
         }
     }
-    let mut taken: Vec<(i32, i32)> = Vec::new();
+    struct Candidate {
+        x: i32,
+        z: i32,
+        priority: u32,
+        room: i32,
+        shape: TreeShape,
+        seed: u64,
+        biome: u8,
+    }
+    let mut candidates: Vec<Candidate> = Vec::new();
     for sz in cz - 2..=cz + 2 {
         for sx in cx - 2..=cx + 2 {
             let mut rng = Rng::at(ctx.g.salt, sx, sz, 50);
@@ -297,37 +307,55 @@ fn place_trees(ctx: &Ctx, blocks: &mut Blocks) {
                 let Some((rate, shape)) = tree_for(biome, roll) else {
                     continue;
                 };
+                if accept >= (rate * TREE_DENSITY / TREE_TRIES as f32).min(0.95) {
+                    continue;
+                }
                 let room = if matches!(shape, TreeShape::SmallJungle | TreeShape::BigJungle) {
                     2
                 } else {
                     4
                 };
-                if accept >= rate / TREE_TRIES as f32
-                    || taken
-                        .iter()
-                        .any(|&(tx, tz)| (tx - x).abs() <= room && (tz - z).abs() <= room)
-                {
-                    continue;
-                }
-                taken.push((x, z));
-                if gap(blocks, x, z) > shape.reach()
-                    || lakes.iter().any(|lake| lake.covers_ground(x, z))
-                {
-                    continue;
-                }
-                let Some(top) = ctx.region.top_at(x, z) else {
-                    continue;
-                };
-                if !(SEA - 1..=140).contains(&top) {
-                    continue;
-                }
-                let ground = surface::top_block(ctx.g, biome, top, x, z);
-                if !matches!(ground, GRASS | DIRT) {
-                    continue;
-                }
-                plant_tree(blocks, shape, seed, [x, top, z]);
+                let priority = super::noise::mix(
+                    (x as u32).wrapping_mul(0x9E37_79B1)
+                        ^ (z as u32).wrapping_mul(0x85EB_CA77)
+                        ^ ctx.g.salt,
+                );
+                candidates.push(Candidate {
+                    x,
+                    z,
+                    priority,
+                    room,
+                    shape,
+                    seed,
+                    biome,
+                });
             }
         }
+    }
+    for c in &candidates {
+        let beaten = candidates.iter().any(|o| {
+            (o.x, o.z) != (c.x, c.z)
+                && (o.x - c.x).abs() <= c.room
+                && (o.z - c.z).abs() <= c.room
+                && (o.priority, o.x, o.z) > (c.priority, c.x, c.z)
+        });
+        if beaten
+            || gap(blocks, c.x, c.z) > c.shape.reach()
+            || lakes.iter().any(|lake| lake.covers_ground(c.x, c.z))
+        {
+            continue;
+        }
+        let Some(top) = ctx.region.top_at(c.x, c.z) else {
+            continue;
+        };
+        if !(SEA - 1..=140).contains(&top) {
+            continue;
+        }
+        let ground = surface::top_block(ctx.g, c.biome, top, c.x, c.z);
+        if !matches!(ground, GRASS | DIRT) {
+            continue;
+        }
+        plant_tree(blocks, c.shape, c.seed, [c.x, top, c.z]);
     }
 }
 

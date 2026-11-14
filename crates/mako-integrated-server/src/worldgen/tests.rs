@@ -317,3 +317,45 @@ fn version_one_through_the_selector_matches_the_pinned_hashes() {
     );
     assert!(terrain.biomes(0, 0).is_none());
 }
+
+#[test]
+fn tree_blocks_do_not_depend_on_generation_order_and_trees_are_never_cut() {
+    let terrain = TerrainV2::new(8);
+    let (bx, bz) = chunks_in(&terrain, 4, 1)[0];
+    let spots: Vec<(i32, i32)> = (0..4)
+        .flat_map(|z| (0..4).map(move |x| (bx + x, bz + z)))
+        .collect();
+    let forward: Vec<ChunkColumn> = spots.iter().map(|&(x, z)| terrain.chunk(x, z)).collect();
+    let backward: Vec<ChunkColumn> = spots
+        .iter()
+        .rev()
+        .map(|&(x, z)| terrain.chunk(x, z))
+        .collect();
+    for (a, b) in forward.iter().zip(backward.iter().rev()) {
+        assert_eq!(hash(a), hash(b));
+    }
+    let get = |x: i32, y: i32, z: i32| {
+        let (cx, cz) = (x.div_euclid(16), z.div_euclid(16));
+        forward
+            .iter()
+            .find(|c| c.cx() == cx && c.cz() == cz)
+            .map_or(0, |c| c.get(x, y, z))
+    };
+    let (x0, z0) = (bx * 16 + 12, bz * 16 + 12);
+    let mut leaves = 0;
+    for z in z0..z0 + 40 {
+        for x in x0..x0 + 40 {
+            for y in 60..140 {
+                if id_of(get(x, y, z)) != 18 {
+                    continue;
+                }
+                leaves += 1;
+                let supported = (-6..=6).any(|dz| {
+                    (-6..=6).any(|dx| (-12..=0).any(|dy| id_of(get(x + dx, y + dy, z + dz)) == 17))
+                });
+                assert!(supported, "leaf at {x} {y} {z} has no trunk");
+            }
+        }
+    }
+    assert!(leaves > 20, "{leaves} leaves");
+}
