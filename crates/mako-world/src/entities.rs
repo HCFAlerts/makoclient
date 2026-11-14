@@ -1,6 +1,7 @@
 use rustc_hash::FxHashMap;
 
 use crate::inventory::ItemStack;
+use crate::smoothing::Smoothed;
 
 pub const MAX_ENTITIES: usize = 1 << 16;
 pub const FLAG_BURNING: u8 = 0x01;
@@ -117,6 +118,7 @@ pub struct Entity {
     pub looks: u8,
     pub teleports: u8,
     pub bed: Option<[i32; 3]>,
+    pub smooth: Smoothed,
 }
 
 impl Entity {
@@ -143,6 +145,7 @@ impl Entity {
             looks: 0,
             teleports: 0,
             bed: None,
+            smooth: Smoothed::at(pos, yaw),
         }
     }
 
@@ -247,10 +250,11 @@ pub struct Entities {
 }
 
 impl Entities {
-    pub fn spawn(&mut self, id: i32, entity: Entity) -> bool {
+    pub fn spawn(&mut self, id: i32, mut entity: Entity) -> bool {
         if self.by_id.len() >= MAX_ENTITIES && !self.by_id.contains_key(&id) {
             return false;
         }
+        entity.smooth = Smoothed::at(entity.pos, entity.yaw);
         self.by_id.insert(id, entity);
         true
     }
@@ -286,6 +290,7 @@ impl Entities {
             e.pos.z = e.pos.z.wrapping_add(i32::from(delta[2]));
             e.on_ground = on_ground;
             e.moves = e.moves.wrapping_add(1);
+            e.server_move(None);
         }
     }
 
@@ -295,6 +300,7 @@ impl Entities {
             e.pitch = pitch;
             e.on_ground = on_ground;
             e.looks = e.looks.wrapping_add(1);
+            e.server_move(Some(yaw));
         }
     }
 
@@ -305,6 +311,13 @@ impl Entities {
             e.pitch = pitch;
             e.on_ground = on_ground;
             e.teleports = e.teleports.wrapping_add(1);
+            e.server_teleport(yaw);
+        }
+    }
+
+    pub fn tick_smoothing(&mut self) {
+        for e in self.by_id.values_mut() {
+            e.tick_smoothing();
         }
     }
 
@@ -399,6 +412,7 @@ impl Entities {
         if let Some(e) = self.by_id.get_mut(&id) {
             e.velocity = velocity;
             e.velocity_updates = e.velocity_updates.wrapping_add(1);
+            e.server_velocity(velocity);
         }
     }
 

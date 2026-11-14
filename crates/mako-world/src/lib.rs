@@ -14,6 +14,7 @@ pub mod model_state;
 pub mod players;
 pub mod scoreboard;
 pub mod sizes;
+pub mod smoothing;
 pub mod sound_type;
 pub mod tiles;
 
@@ -33,6 +34,7 @@ pub use players::{
 };
 pub use scoreboard::Scoreboard;
 pub use sizes::{EntitySize, mob_size, object_size};
+pub use smoothing::Smoothed;
 pub use tiles::{ChestSound, Lid, Tile, TileData, TileKind, Tiles};
 
 pub const SECTION_SIZE: usize = 16;

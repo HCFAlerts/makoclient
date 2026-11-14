@@ -1966,7 +1966,6 @@ impl App {
         let held = self.attack_held;
         self.sim.ride = self.vehicle.and_then(|id| {
             let entity = self.world.entities.get(id)?;
-            let (x, y, z) = entity.pos.to_blocks();
             let (object, mob) = match entity.kind {
                 mako_world::EntityKind::Object { kind, .. } => (Some(kind), None),
                 mako_world::EntityKind::Mob { kind } => (None, Some(kind)),
@@ -1974,7 +1973,7 @@ impl App {
                 | mako_world::EntityKind::XpOrb { .. }
                 | mako_world::EntityKind::Painting { .. } => (None, None),
             };
-            Some(([x, y, z], mako_physics::mounted_offset(object, mob)))
+            Some((id, mako_physics::mounted_offset(object, mob)))
         });
         let creative = self.gamemode == 1;
         let spectator = self.gamemode == 3;
@@ -2087,6 +2086,7 @@ impl App {
                         }
                     }
                     if spectator {
+                        world.entities.tick_smoothing();
                         return Ok(());
                     }
                     let picked = pick(
@@ -2121,6 +2121,7 @@ impl App {
                         use_held,
                     };
                     clicker.tick(world, &picked, click_input, &env, actions);
+                    world.entities.tick_smoothing();
                     tick_input.using_item = clicker.is_using();
                     if let Some(survival) = survival {
                         let mut changed = Vec::new();
@@ -5391,7 +5392,7 @@ fn attack_targets(entities: &Entities) -> impl Iterator<Item = AttackTarget> + '
                 (size.width, size.height, size.border, false)
             }
         };
-        let (x, y, z) = entity.pos.to_blocks();
+        let (x, y, z) = entity.smoothed_position();
         Some(AttackTarget {
             id: *id,
             origin: [x, y, z],
