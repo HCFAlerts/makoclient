@@ -11,13 +11,17 @@ pub const MAX_COLUMNS: usize = ((MAX_RADIUS * 2 + 1) * (MAX_RADIUS * 2 + 1)) as 
 pub const MAX_BOLTS: usize = 4;
 pub const RAIN_RATE: f32 = 0.2;
 pub const BOLT_LIFE: f32 = 0.35;
-const BOLT_HEIGHT: f32 = 100.0;
-const BOLT_SEGMENTS: usize = 24;
-const BOLT_WANDER: f32 = 2.2;
-const BOLT_CORE: f32 = 0.18;
-const BOLT_HALO: f32 = 0.55;
+const BOLT_NODES: usize = 8;
+const BOLT_STEP: f32 = 16.0;
+const BOLT_WANDER: u32 = 5;
+const BOLT_BRANCHES: usize = 2;
+const BRANCH_NODES: usize = 3;
+const BRANCH_WANDER: u32 = 15;
+const BOLT_LAYERS: usize = 4;
+const BOLT_LAYER_ALPHA: f32 = 0.3;
+const BOLT_SEGMENTS: usize = BOLT_NODES + BOLT_BRANCHES * BRANCH_NODES;
 const BOLT_VERTICES_PER_SEGMENT: usize = 24;
-const BOLT_VERTICES: usize = BOLT_SEGMENTS * BOLT_VERTICES_PER_SEGMENT;
+const BOLT_VERTICES: usize = BOLT_SEGMENTS * BOLT_VERTICES_PER_SEGMENT * BOLT_LAYERS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RainColumn {
@@ -189,53 +193,72 @@ pub struct BoltVertex {
 struct Lcg(u64);
 
 impl Lcg {
-    fn unit(&mut self) -> f32 {
+    fn below(&mut self, bound: u32) -> i32 {
         self.0 = self
             .0
             .wrapping_mul(6_364_136_223_846_793_005)
             .wrapping_add(1_442_695_040_888_963_407);
-        (self.0 >> 40) as f32 / (1u64 << 24) as f32
+        ((self.0 >> 33) % u64::from(bound)) as i32
     }
 
-    fn signed(&mut self) -> f32 {
-        self.unit() * 2.0 - 1.0
+    fn step(&mut self, wander: u32) -> f32 {
+        (self.below(wander * 2 + 1) - wander as i32) as f32
     }
 }
 
-fn ribbon(out: &mut Vec<BoltVertex>, a: Vec3, b: Vec3, axis: Vec3, half: f32, alpha: f32) {
-    let side = axis * half;
+fn tube(out: &mut Vec<BoltVertex>, a: Vec3, b: Vec3, half_a: f32, half_b: f32) {
+    let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
     let v = |p: Vec3| BoltVertex {
         pos: p.to_array(),
-        alpha,
+        alpha: BOLT_LAYER_ALPHA,
     };
-    out.extend_from_slice(&[
-        v(a - side),
-        v(a + side),
-        v(b + side),
-        v(a - side),
-        v(b + side),
-        v(b - side),
-    ]);
+    for side in 0..4 {
+        let (x0, z0) = corners[side];
+        let (x1, z1) = corners[(side + 1) % 4];
+        let a0 = a + Vec3::new(x0 * half_a, 0.0, z0 * half_a);
+        let a1 = a + Vec3::new(x1 * half_a, 0.0, z1 * half_a);
+        let b0 = b + Vec3::new(x0 * half_b, 0.0, z0 * half_b);
+        let b1 = b + Vec3::new(x1 * half_b, 0.0, z1 * half_b);
+        out.extend_from_slice(&[v(a0), v(a1), v(b1), v(a0), v(b1), v(b0)]);
+    }
 }
 
 pub fn bolt_vertices(bolt: &Bolt, out: &mut Vec<BoltVertex>) {
     let mut rng = Lcg(bolt.seed);
     let ground = Vec3::from(bolt.pos);
-    let mut points = [ground; BOLT_SEGMENTS + 1];
-    let mut offset = Vec3::ZERO;
-    for (i, point) in points.iter_mut().enumerate().skip(1) {
-        offset += Vec3::new(rng.signed(), 0.0, rng.signed()) * BOLT_WANDER;
-        let height = BOLT_HEIGHT * i as f32 / BOLT_SEGMENTS as f32;
-        *point = ground + offset + Vec3::Y * height;
+    let mut main = [ground; BOLT_NODES + 1];
+    let (mut dx, mut dz) = (0.0, 0.0);
+    for (i, node) in main.iter_mut().enumerate().skip(1) {
+        dx += rng.step(BOLT_WANDER);
+        dz += rng.step(BOLT_WANDER);
+        *node = ground + Vec3::new(dx, i as f32 * BOLT_STEP, dz);
     }
-    for pair in points.windows(2) {
-        for axis in [Vec3::X, Vec3::Z] {
-            ribbon(out, pair[0], pair[1], axis, BOLT_HALO, 0.25);
-            ribbon(out, pair[0], pair[1], axis, BOLT_CORE, 1.0);
+    let mut branches = [[ground; BRANCH_NODES + 1]; BOLT_BRANCHES];
+    for branch in &mut branches {
+        let start = BRANCH_NODES + rng.below((BOLT_NODES - BRANCH_NODES) as u32) as usize;
+        let origin = main[start];
+        let (mut bx, mut bz) = (0.0, 0.0);
+        for (i, node) in branch.iter_mut().enumerate() {
+            if i > 0 {
+                bx += rng.step(BRANCH_WANDER);
+                bz += rng.step(BRANCH_WANDER);
+            }
+            *node = origin + Vec3::new(bx, -(i as f32) * BOLT_STEP, bz);
+        }
+    }
+    for layer in 0..BOLT_LAYERS {
+        let half = 0.1 + layer as f32 * 0.2;
+        for (i, pair) in main.windows(2).enumerate() {
+            let widen = |n: usize| half * (n as f32 * 0.1 + 1.0);
+            tube(out, pair[0], pair[1], widen(i), widen(i + 1));
+        }
+        for branch in &branches {
+            for pair in branch.windows(2) {
+                tube(out, pair[0], pair[1], half, half);
+            }
         }
     }
 }
-
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct WeatherUniform {
@@ -659,7 +682,7 @@ mod tests {
         assert_eq!(a.len(), BOLT_VERTICES);
         let min = a.iter().map(|v| v.pos[1]).fold(f32::MAX, f32::min);
         let max = a.iter().map(|v| v.pos[1]).fold(f32::MIN, f32::max);
-        assert!(close(min, 64.0) && close(max, 64.0 + BOLT_HEIGHT));
+        assert!(close(min, 64.0) && close(max, 64.0 + BOLT_NODES as f32 * BOLT_STEP));
         let spread = a.iter().map(|v| v.pos[0]).fold(f32::MIN, f32::max)
             - a.iter().map(|v| v.pos[0]).fold(f32::MAX, f32::min);
         assert!(spread > 2.0);
