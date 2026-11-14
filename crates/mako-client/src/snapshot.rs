@@ -2252,6 +2252,20 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             ui.size().1 - 32.0,
         );
     }
+    if scene.name == Some("sign-editor") {
+        let lines = [
+            "Mako".to_string(),
+            "Client".to_string(),
+            String::new(),
+            String::new(),
+        ];
+        hud.screen = crate::hud::Screen::Sign(crate::sign_editor::SignEdit::new(
+            [0, 64, 0],
+            lines,
+            true,
+            Instant::now(),
+        ));
+    }
     if sky.is_none()
         && weather.is_none()
         && !movement_scene

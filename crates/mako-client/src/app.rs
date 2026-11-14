@@ -32,10 +32,11 @@ use mako_render::{
 };
 use mako_world::blocks::{RenderKind, block_def};
 use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START};
+use mako_world::tiles::STANDING_SIGN;
 use mako_world::{
     EQUIPMENT_SLOTS, Entities, Entity, EntityKind, Medium, OBJECT_ARMOR_STAND, OBJECT_ITEM,
-    OBJECT_ITEM_FRAME, SKIN_PART_CAPE, SLOT_HELD, SectionPos, World, Worn, item_data::ITEM_BOW,
-    mob_size, object_size,
+    OBJECT_ITEM_FRAME, SKIN_PART_CAPE, SLOT_HELD, SectionPos, TileData, TileKind, World, Worn,
+    item_data::ITEM_BOW, mob_size, object_size,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -85,6 +86,7 @@ use crate::saves::{PlayerSample, WorldSave};
 use crate::screenshot;
 use crate::server_ui::{invisible_to_viewer, name_tag_visible};
 use crate::settings::Settings;
+use crate::sign_editor::SignEdit;
 use crate::sim::{Phase, Sim, TICK_SECONDS, camera_pitch, camera_yaw};
 use crate::skins::{Kind, Look, Skins, cache_dir};
 use crate::sound::Sounds;
@@ -1624,6 +1626,9 @@ impl App {
         if let Some(vehicle) = changes.vehicle {
             self.vehicle = (vehicle >= 0).then_some(vehicle);
         }
+        if let Some(position) = changes.sign_editor {
+            self.open_sign_editor(position);
+        }
         if let Some(experience) = changes.experience {
             self.containers.set_level(experience.1);
             self.experience = Some(experience);
@@ -2762,9 +2767,33 @@ impl App {
         self.set_grab(playing && self.game_focused());
     }
 
+    fn open_sign_editor(&mut self, position: [i32; 3]) {
+        let Some(tile) = self.world.tiles.get(position) else {
+            return;
+        };
+        if tile.kind != TileKind::Sign {
+            return;
+        }
+        let lines = match &tile.data {
+            TileData::Sign { lines } => lines.clone(),
+            _ => Default::default(),
+        };
+        let standing = tile.block.id() == STANDING_SIGN;
+        let edit = SignEdit::new(position, lines, standing, Instant::now());
+        self.open_screen(Screen::Sign(edit));
+    }
+
+    fn close_sign_editor(&mut self) {
+        if let Screen::Sign(edit) = self.hud.screen.clone() {
+            self.send_window_packets(vec![edit.packet()]);
+        }
+        self.open_screen(Screen::Playing);
+    }
+
     fn menu_action(&mut self, action: MenuAction, event_loop: &ActiveEventLoop) {
         match action {
             MenuAction::Resume | MenuAction::CancelLink => self.open_screen(Screen::Playing),
+            MenuAction::SignDone => self.close_sign_editor(),
             MenuAction::Options => self.options_menu.open(true, self.difficulty),
             MenuAction::Achievements | MenuAction::Statistics => {
                 use mako_protocol::play::{ClientPacket, serverbound::ClientStatus};
@@ -4745,6 +4774,7 @@ impl ApplicationHandler for App {
                 | Screen::Statistics
                 | Screen::ConfirmLink(_)
                 | Screen::Dead { .. }
+                | Screen::Sign(_)
                 | Screen::ConfirmDeathQuit => {
                     if let Some(gfx) = &mut self.gfx {
                         let size = gfx.renderer.ui_mut().size();
@@ -4831,6 +4861,24 @@ impl ApplicationHandler for App {
                             KeyCode::Backspace => self.hud.backspace(),
                             KeyCode::PageUp => self.hud.page_chat(true),
                             KeyCode::PageDown => self.hud.page_chat(false),
+                            _ => {
+                                if let Some(typed) = &event.text {
+                                    self.hud.type_text(typed);
+                                }
+                            }
+                        }
+                    }
+                    Screen::Sign(_) => {
+                        if !pressed {
+                            return;
+                        }
+                        match code {
+                            KeyCode::Escape => self.close_sign_editor(),
+                            KeyCode::ArrowUp => self.hud.sign_line_up(),
+                            KeyCode::ArrowDown | KeyCode::Enter | KeyCode::NumpadEnter => {
+                                self.hud.sign_line_down();
+                            }
+                            KeyCode::Backspace => self.hud.backspace(),
                             _ => {
                                 if let Some(typed) = &event.text {
                                     self.hud.type_text(typed);

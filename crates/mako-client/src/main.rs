@@ -54,6 +54,7 @@ mod scoreboard_ui;
 mod screenshot;
 mod server_ui;
 mod settings;
+mod sign_editor;
 mod sim;
 mod skins;
 mod snapshot;

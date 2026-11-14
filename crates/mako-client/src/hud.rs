@@ -14,6 +14,7 @@ use crate::debug_screen::{self, DebugInfo};
 use crate::font::{BitmapFont, LINE};
 use crate::items::ItemIcons;
 use crate::server_ui::ServerUi;
+use crate::sign_editor::SignEdit;
 use crate::statistics::{self, Stats};
 use crate::vitals::{Tick as VitalsTick, Vitals};
 use crate::widgets::{self, BUTTON_H, Rect};
@@ -36,6 +37,7 @@ pub enum Screen {
     ConfirmLink(String),
     Dead { buttons_at: Instant },
     ConfirmDeathQuit,
+    Sign(SignEdit),
 }
 
 impl Screen {
@@ -61,6 +63,7 @@ pub enum MenuAction {
     Respawn,
     ConfirmDeathQuit,
     QuitToTitle,
+    SignDone,
 }
 
 const DEATH_BUTTON_DELAY: Duration = Duration::from_secs(1);
@@ -356,18 +359,38 @@ impl Hud {
     }
 
     pub fn type_text(&mut self, text: &str) {
-        if let Screen::Chat(line) = &mut self.screen {
-            for c in text.chars().filter(|c| !c.is_control()) {
-                if line.chars().count() < MAX_CHAT_CHARS {
-                    line.push(c);
+        match &mut self.screen {
+            Screen::Chat(line) => {
+                for c in text.chars().filter(|c| !c.is_control()) {
+                    if line.chars().count() < MAX_CHAT_CHARS {
+                        line.push(c);
+                    }
                 }
             }
+            Screen::Sign(edit) => edit.type_text(&self.font, text),
+            _ => {}
         }
     }
 
     pub fn backspace(&mut self) {
-        if let Screen::Chat(line) = &mut self.screen {
-            line.pop();
+        match &mut self.screen {
+            Screen::Chat(line) => {
+                line.pop();
+            }
+            Screen::Sign(edit) => edit.backspace(),
+            _ => {}
+        }
+    }
+
+    pub fn sign_line_up(&mut self) {
+        if let Screen::Sign(edit) = &mut self.screen {
+            edit.up();
+        }
+    }
+
+    pub fn sign_line_down(&mut self) {
+        if let Screen::Sign(edit) = &mut self.screen {
+            edit.down();
         }
     }
 
@@ -439,6 +462,9 @@ impl Hud {
                 .into_iter()
                 .find(|(rect, _)| rect.contains(self.cursor))
                 .map(|(_, button)| button.action),
+            Screen::Sign(_) => SignEdit::done_button(size)
+                .contains(self.cursor)
+                .then_some(MenuAction::SignDone),
             _ => None,
         }
     }
@@ -497,6 +523,23 @@ impl Hud {
             let rect = Self::death_rect((w, h), button);
             widgets::button(ui, &self.font, rect, &label, enabled, self.cursor);
         }
+    }
+
+    fn sign_screen(&self, ui: &mut Ui, size: (f32, f32), edit: &SignEdit, now: Instant) {
+        widgets::dim(ui);
+        let title = self.text("sign.edit", "Edit sign message:");
+        self.font
+            .draw_centered(ui, (size.0 / 2.0).floor(), 40.0, &title, rgb(WHITE));
+        edit.draw(ui, &self.font, size, now);
+        let done = self.text("gui.done", "Done");
+        widgets::button(
+            ui,
+            &self.font,
+            SignEdit::done_button(size),
+            &done,
+            true,
+            self.cursor,
+        );
     }
 
     fn death_quit(&self, ui: &mut Ui, size: (f32, f32)) {
@@ -566,6 +609,7 @@ impl Hud {
                 self.death_screen(ui, size, info.score, now >= *buttons_at);
             }
             Screen::ConfirmDeathQuit => self.death_quit(ui, size),
+            Screen::Sign(edit) => self.sign_screen(ui, size, edit, now),
             _ => {}
         }
         self.stats
