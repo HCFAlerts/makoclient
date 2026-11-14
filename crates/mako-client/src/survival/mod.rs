@@ -1,5 +1,6 @@
 mod drops;
 mod field;
+mod food;
 mod rng;
 mod vitals;
 
@@ -14,6 +15,7 @@ use mako_world::{BlockState, ItemStack, Medium, World};
 
 use drops::{Loot, block_drops};
 use field::{DEATH_PICKUP_DELAY, DropField, PICKUP_DELAY};
+use food::meal_of;
 use rng::Rng;
 pub use vitals::Vitals;
 use vitals::{Damage, Exertion, Surroundings};
@@ -95,6 +97,25 @@ impl Survival {
             &player.bb,
             position_of,
         )
+    }
+
+    pub fn finish_meal(&mut self, world: &mut World, clicker: &mut Clicker) -> bool {
+        if !self.is_survival() || clicker.use_ticks().is_none_or(|ticks| ticks.remaining > 0) {
+            return false;
+        }
+        let Some(meal) = world.inventory.held().and_then(|stack| meal_of(stack.item)) else {
+            return false;
+        };
+        clicker.finish_use();
+        self.vitals.eat(meal.food, meal.saturation);
+        let emptied = world.inventory.held_mut().is_some_and(|stack| {
+            stack.count = stack.count.saturating_sub(1);
+            stack.count == 0
+        });
+        if emptied {
+            world.inventory.clear_held();
+        }
+        true
     }
 
     pub fn attacked(&mut self) {
@@ -337,6 +358,7 @@ fn dependents(world: &World, at: [i32; 3], state: BlockState) -> Vec<[i32; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mako_physics::{ClickEnv, ClickInput, Pick};
     use mako_world::inventory::HOTBAR_START;
     use mako_world::{Column, ColumnPos, Section};
 
@@ -584,5 +606,67 @@ mod tests {
             survival.tick(&mut world, &mut player, |_| None);
         }
         assert!(survival.vitals().saturation() < 5.0);
+    }
+
+    fn eat_for(
+        survival: &mut Survival,
+        world: &mut World,
+        clicker: &mut Clicker,
+        ticks: u32,
+    ) -> bool {
+        let env = ClickEnv {
+            creative: false,
+            on_ground: true,
+            eye: [0.5, 71.6, 0.5],
+            food: 10,
+            player_box: Aabb::new(0.2, 70.0, 0.2, 0.8, 71.8, 0.8),
+            blockers: &[],
+            sneaking: false,
+            yaw: 0.0,
+            pitch: 0.0,
+            adventure: false,
+            local: true,
+        };
+        let input = ClickInput {
+            use_held: true,
+            ..ClickInput::default()
+        };
+        let mut out = Vec::new();
+        let mut finished = false;
+        for _ in 0..ticks {
+            clicker.tick(world, &Pick::None, input, &env, &mut out);
+            finished |= survival.finish_meal(world, clicker);
+        }
+        finished
+    }
+
+    #[test]
+    fn a_meal_is_eaten_after_thirty_two_ticks_and_uses_up_one_item() {
+        let mut world = world();
+        hold(&mut world, 297, 2);
+        let mut survival = Survival::new(Mode::Survival, SPAWN);
+        survival.vitals.eat(-10, -5.0);
+        let mut clicker = Clicker::default();
+        assert!(!eat_for(&mut survival, &mut world, &mut clicker, 31));
+        assert_eq!(survival.vitals().food(), 10);
+        assert!(eat_for(&mut survival, &mut world, &mut clicker, 1));
+        assert_eq!(survival.vitals().food(), 15);
+        assert_eq!(world.inventory.held().unwrap().count, 1);
+        assert!(!clicker.is_using());
+    }
+
+    #[test]
+    fn the_last_bite_empties_the_slot_and_tools_are_not_food() {
+        let mut world = world();
+        hold(&mut world, 297, 1);
+        let mut survival = Survival::new(Mode::Survival, SPAWN);
+        survival.vitals.eat(-10, 0.0);
+        let mut clicker = Clicker::default();
+        assert!(eat_for(&mut survival, &mut world, &mut clicker, 32));
+        assert!(world.inventory.held().is_none());
+        hold(&mut world, 276, 1);
+        let mut clicker = Clicker::default();
+        assert!(!eat_for(&mut survival, &mut world, &mut clicker, 40));
+        assert_eq!(survival.vitals().food(), 15);
     }
 }

@@ -93,6 +93,8 @@ const JOIN_STAGE_TIMEOUT: Duration = Duration::from_secs(25);
 const SMOKE_FRAMES: u32 = 120;
 const MAX_HEALTH: f32 = 20.0;
 const MAX_AIR: i16 = 300;
+const BURP_VOLUME: f32 = 0.5;
+const BURP_PITCH: f32 = 1.0;
 const POP_VOLUME: f32 = 0.2;
 const POP_PITCH: f32 = 1.4;
 const EFFECT_REGENERATION: u8 = 10;
@@ -1818,6 +1820,14 @@ impl App {
                     if let Some(survival) = survival {
                         let mut changed = Vec::new();
                         survival.after_clicks(world, clicker, &mut changed);
+                        if survival.finish_meal(world, clicker) {
+                            sounds.named(
+                                "random.burp",
+                                [player.x, player.y, player.z],
+                                BURP_VOLUME,
+                                BURP_PITCH,
+                            );
+                        }
                         for [x, y, z] in changed {
                             sections_affected_by(x, y, z, broken);
                         }
