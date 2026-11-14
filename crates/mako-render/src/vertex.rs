@@ -19,6 +19,16 @@ pub const AO_SHIFT: u32 = 16;
 pub const AO_MASK: u32 = 7;
 pub const FACE_CROSS: u32 = 6;
 pub const POS_SCALE: u32 = 16;
+pub const FACE_MODEL: u32 = 7;
+pub const MODEL_FRACTION_BITS: u32 = 3;
+pub const MODEL_BIAS: u32 = 16 << MODEL_FRACTION_BITS;
+pub const MODEL_UV_SHIFT: u32 = 12;
+pub const MODEL_V_SHIFT: u32 = 19;
+pub const MODEL_UV_MASK: u32 = 0x7F;
+pub const MODEL_TINT_SHIFT: u32 = 26;
+pub const MODEL_FRACTION_SHIFT: u32 = 19;
+pub const MODEL_SHADE_SHIFT: u32 = 28;
+pub const MODEL_NO_SHADE: u32 = 6;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Pod, Zeroable)]
@@ -44,7 +54,74 @@ pub struct VertexFields {
     pub ao: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelVertexFields {
+    pub x: u32,
+    pub y: u32,
+    pub z: u32,
+    pub u: u32,
+    pub v: u32,
+    pub tile: u32,
+    pub tint: u32,
+    pub shade: u32,
+    pub sky: u32,
+    pub block: u32,
+    pub ao: u32,
+}
+
 impl PackedVertex {
+    pub const fn pack_model(f: ModelVertexFields) -> Self {
+        let frac = MODEL_FRACTION_BITS;
+        let mask = (1 << frac) - 1;
+        Self {
+            w0: ((f.x >> frac) & POS_MASK)
+                | (((f.y >> frac) & POS_MASK) << Y_SHIFT)
+                | (((f.z >> frac) & POS_MASK) << Z_SHIFT)
+                | (FACE_MODEL << FACE_SHIFT),
+            w1: (f.tile & TILE_MASK)
+                | ((f.u & MODEL_UV_MASK) << MODEL_UV_SHIFT)
+                | ((f.v & MODEL_UV_MASK) << MODEL_V_SHIFT)
+                | ((f.tint & TINT_MASK) << MODEL_TINT_SHIFT),
+            w2: (f.sky & LIGHT_MASK)
+                | ((f.block & LIGHT_MASK) << BLOCK_LIGHT_SHIFT)
+                | ((f.ao & AO_MASK) << AO_SHIFT)
+                | ((f.x & mask) << MODEL_FRACTION_SHIFT)
+                | ((f.y & mask) << (MODEL_FRACTION_SHIFT + frac))
+                | ((f.z & mask) << (MODEL_FRACTION_SHIFT + 2 * frac))
+                | ((f.shade & 7) << MODEL_SHADE_SHIFT),
+        }
+    }
+
+    pub const fn is_model(self) -> bool {
+        (self.w0 >> FACE_SHIFT) & 7 == FACE_MODEL
+    }
+
+    pub const fn unpack_model(self) -> ModelVertexFields {
+        let frac = MODEL_FRACTION_BITS;
+        let mask = (1 << frac) - 1;
+        ModelVertexFields {
+            x: ((self.w0 & POS_MASK) << frac) | ((self.w2 >> MODEL_FRACTION_SHIFT) & mask),
+            y: (((self.w0 >> Y_SHIFT) & POS_MASK) << frac)
+                | ((self.w2 >> (MODEL_FRACTION_SHIFT + frac)) & mask),
+            z: (((self.w0 >> Z_SHIFT) & POS_MASK) << frac)
+                | ((self.w2 >> (MODEL_FRACTION_SHIFT + 2 * frac)) & mask),
+            u: (self.w1 >> MODEL_UV_SHIFT) & MODEL_UV_MASK,
+            v: (self.w1 >> MODEL_V_SHIFT) & MODEL_UV_MASK,
+            tile: self.w1 & TILE_MASK,
+            tint: (self.w1 >> MODEL_TINT_SHIFT) & TINT_MASK,
+            shade: (self.w2 >> MODEL_SHADE_SHIFT) & 7,
+            sky: self.w2 & LIGHT_MASK,
+            block: (self.w2 >> BLOCK_LIGHT_SHIFT) & LIGHT_MASK,
+            ao: (self.w2 >> AO_SHIFT) & AO_MASK,
+        }
+    }
+
+    pub fn model_position(self) -> [f32; 3] {
+        let f = self.unpack_model();
+        let scale = (POS_SCALE << MODEL_FRACTION_BITS) as f32;
+        [f.x, f.y, f.z].map(|v| (v as f32 - MODEL_BIAS as f32) / scale)
+    }
+
     pub const fn pack(f: VertexFields) -> Self {
         Self {
             w0: (f.x & POS_MASK)
@@ -191,6 +268,61 @@ mod tests {
             assert_eq!(v.unpack().rotation, rotation);
             assert_eq!(v.w1 & 0x0FFF_FFFF, 0x0FFF_FFFF);
         }
+    }
+
+    #[test]
+    fn model_vertex_round_trips_and_keeps_the_fraction_bits() {
+        for &(x, y, z) in &[(0, 0, 0), (129, 2047, 4095), (7, 8, 9), (2204, 300, 1025)] {
+            let f = ModelVertexFields {
+                x,
+                y,
+                z,
+                u: 64,
+                v: 33,
+                tile: 1023,
+                tint: 9,
+                shade: 6,
+                sky: 252,
+                block: 17,
+                ao: 3,
+            };
+            let packed = PackedVertex::pack_model(f);
+            assert!(packed.is_model());
+            assert_eq!(packed.unpack_model(), f);
+        }
+        let plain = PackedVertex::pack(VertexFields {
+            x: 1,
+            y: 1,
+            z: 1,
+            corner: 0,
+            face: 6,
+            tile: 1,
+            overlay: 0,
+            tint: 0,
+            rotation: 0,
+            sky: 0,
+            block: 0,
+            ao: 0,
+        });
+        assert!(!plain.is_model());
+    }
+
+    #[test]
+    fn model_position_removes_the_bias() {
+        let v = PackedVertex::pack_model(ModelVertexFields {
+            x: MODEL_BIAS + 4 * 16 * 8,
+            y: MODEL_BIAS - 4,
+            z: MODEL_BIAS,
+            u: 0,
+            v: 0,
+            tile: 0,
+            tint: 0,
+            shade: 0,
+            sky: 0,
+            block: 0,
+            ao: 0,
+        });
+        assert_eq!(v.model_position(), [4.0, -4.0 / 128.0, 0.0]);
     }
 
     #[test]

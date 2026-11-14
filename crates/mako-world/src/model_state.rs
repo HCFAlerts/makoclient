@@ -21,7 +21,6 @@ pub const STAIRS_OUTER_RIGHT: u8 = 4;
 pub const WALL_UP: u8 = 16;
 
 const SIDES: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)];
-const SIDE_NAMES: [&str; 4] = ["north", "east", "south", "west"];
 const FACING_EAST_FIRST: [usize; 4] = [1, 3, 2, 0];
 const COLORS: [&str; 16] = [
     "white",

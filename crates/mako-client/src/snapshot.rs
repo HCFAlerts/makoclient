@@ -21,7 +21,10 @@ use crate::app::{
 };
 use crate::chat::Translations;
 use crate::containers::ContainerUi;
-use crate::demo::{LIGHTING_SPAWN, SPAWN, demo_world, lighting_world, section_positions};
+use crate::demo::{
+    LIGHTING_SPAWN, MODEL_SCENES, SPAWN, demo_world, lighting_world, model_spawn, models_world,
+    section_positions,
+};
 use crate::font::BitmapFont;
 use crate::game_options::{Clouds, GameOptions, SmoothLighting};
 use crate::gear;
@@ -1638,6 +1641,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     let (mut world, mut spawn) = match scene.name {
         #[cfg(feature = "dev")]
         Some("movement-blocks") => (crate::demo::movement_world(), crate::demo::MOVEMENT_SPAWN),
+        Some(name) if MODEL_SCENES.contains(&name) => (models_world(), model_spawn(name)),
         _ if lit_scene => (lighting_world(), LIGHTING_SPAWN),
         _ if breaking => (demo_world(), CRACK_SPAWN),
         _ if interaction => (interaction_world()?, INTERACTION_SPAWN),

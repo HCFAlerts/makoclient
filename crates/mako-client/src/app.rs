@@ -480,6 +480,7 @@ impl ClientAssets {
         let atlas = if checker {
             checker_atlas()
         } else {
+            mako_render::block_models::install_from_jar(&mut jar);
             jar.block_atlas()?
         };
         let (mut gui, icons) = gui_assets(&mut jar)?;
@@ -703,7 +704,11 @@ pub fn load_atlas(checker: bool) -> BlockAtlas {
     if checker {
         return checker_atlas();
     }
-    match version(Vec::new()).and_then(|mut jar| jar.block_atlas()) {
+    let loaded = version(Vec::new()).and_then(|mut jar| {
+        mako_render::block_models::install_from_jar(&mut jar);
+        jar.block_atlas()
+    });
+    match loaded {
         Ok(atlas) => atlas,
         Err(error) => {
             log::warn!("cannot load Minecraft 1.8.9 textures, using checker atlas: {error}");
