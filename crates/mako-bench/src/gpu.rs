@@ -88,12 +88,15 @@ struct Run<'a> {
     occluded: u64,
     drawn_quads: u64,
     stats_frames: u64,
+    steps: [f64; STEP_NAMES.len()],
     end: Option<Instant>,
     peak_rss_kb: Option<u64>,
     error: Option<anyhow::Error>,
     size_at_start: (u32, u32),
     size_at_end: (u32, u32),
 }
+
+const STEP_NAMES: [&str; 6] = ["acquire", "prepare", "encode", "submit", "present", "wait"];
 
 impl Run<'_> {
     fn create(&mut self, event_loop: &ActiveEventLoop) -> Result<Gfx> {
@@ -244,6 +247,14 @@ impl Run<'_> {
             self.lod_drawn += u64::from(lod.drawn_tiles);
             self.lod_triangles += lod.drawn_triangles;
             self.lod_end = Some(lod);
+            let t = gfx.renderer.last_timings();
+            for (sum, d) in self
+                .steps
+                .iter_mut()
+                .zip([t.acquire, t.prepare, t.encode, t.submit, t.present, t.wait])
+            {
+                *sum += d.as_secs_f64() * 1e6;
+            }
         }
         self.frame_starts.push(start);
         if self.frame_starts.len() == total {
@@ -328,6 +339,7 @@ pub fn run(
         occluded: 0,
         drawn_quads: 0,
         stats_frames: 0,
+        steps: [0.0; STEP_NAMES.len()],
         end: None,
         peak_rss_kb: None,
         error: None,
@@ -381,6 +393,11 @@ pub fn run(
         "avg_visible_sections": app.visible as f64 / stats_frames,
         "avg_occluded_sections": app.occluded as f64 / stats_frames,
         "avg_drawn_quads": app.drawn_quads as f64 / stats_frames,
+        "avg_step_us": STEP_NAMES
+            .iter()
+            .zip(app.steps)
+            .map(|(name, sum)| (name.to_string(), json!(sum / stats_frames)))
+            .collect::<serde_json::Map<_, _>>(),
         "setup": app.setup,
         "lod": app.lod_end.map(|lod| json!({
             "resident_tiles": lod.resident_tiles,
