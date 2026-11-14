@@ -4822,7 +4822,7 @@ mod tests {
     fn hand_is_drawn(app: &mut App) -> bool {
         let mut mesh = EntityMesh::default();
         app.self_model.update(0.0, &app.sim.player);
-        app.push_hand(&mut mesh, 0.0);
+        app.push_hand(&mut mesh, Lighting::FULL, 0.0);
         !mesh.is_empty()
     }
 
