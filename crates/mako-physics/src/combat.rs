@@ -1945,6 +1945,28 @@ mod outline_tests {
     }
 
     #[test]
+    fn tripwire_hook_outline_sits_against_its_wall() {
+        let mut world = world();
+        let mut scratch = Vec::new();
+        world.set_block(1, 60, 1, BlockState::new(131, 2));
+        let hook = outline_box(&world, [1, 60, 1], &mut scratch).unwrap();
+        assert_eq!(
+            hook,
+            Aabb::new(
+                1.3125,
+                60.0 + f64::from(0.2f32),
+                1.625,
+                1.6875,
+                60.0 + f64::from(0.8f32),
+                2.0
+            )
+        );
+        world.set_block(1, 60, 1, BlockState::new(131, 3 | 4));
+        let hook = outline_box(&world, [1, 60, 1], &mut scratch).unwrap();
+        assert_eq!((hook.min_x, hook.max_x), (1.0, 1.375));
+    }
+
+    #[test]
     fn plants_and_flat_blocks_without_collision_are_targets() {
         let mut world = world();
         let mut scratch = Vec::new();
