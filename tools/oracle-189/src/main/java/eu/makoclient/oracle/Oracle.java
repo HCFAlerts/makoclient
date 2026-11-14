@@ -33,6 +33,7 @@ import net.minecraft.client.sound.SoundCategory;
 import net.minecraft.client.sound.SoundInstance;
 import net.minecraft.client.option.GameOptions;
 import net.minecraft.client.option.KeyBinding;
+import net.minecraft.client.particle.Particle;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityType;
 import net.minecraft.entity.ItemEntity;
@@ -124,6 +125,8 @@ public final class Oracle {
 	private Screen lastScreen;
 	private List<Map<String, Object>> sounds = new ArrayList<>();
 	private boolean inSoundPacket;
+	private final List<Particle> spawned = new ArrayList<>();
+	private List<Map<String, Object>> births = new ArrayList<>();
 
 	public static Oracle get() {
 		return INSTANCE;
@@ -233,6 +236,8 @@ public final class Oracle {
 					trace.add(initial);
 					lastHeld = mc.player.inventory.getInvStack(mc.player.inventory.selectedSlot);
 					tick = 0;
+					spawned.clear();
+					births = new ArrayList<>();
 					received = new ArrayList<>();
 					packets = new ArrayList<>();
 					capturing = true;
@@ -282,6 +287,19 @@ public final class Oracle {
 					state.put("selected", mc.player.inventory.selectedSlot);
 					state.put("stack_changed", held != lastHeld);
 					lastHeld = held;
+				}
+				if (scenario.particles()) {
+					state.put("spawned", births);
+					births = new ArrayList<>();
+					List<Map<String, Object>> alive = new ArrayList<>();
+					for (int i = 0; i < spawned.size(); i++) {
+						Particle particle = spawned.get(i);
+						alive.add(particle == null ? null : ParticleProbe.state(particle, false));
+						if (particle != null && particle.removed) {
+							spawned.set(i, null);
+						}
+					}
+					state.put("particles", alive);
 				}
 				if (combat) {
 					state.put("entities", boxes);
@@ -587,6 +605,18 @@ public final class Oracle {
 			}
 			if (event.serverClose) {
 				server.submit(() -> serverPlayer(mc).closeHandledScreen());
+			}
+			if (event.particle != null) {
+				Scenario.Spawn spawn = event.particle;
+				for (int i = 0; i < spawn.repeat; i++) {
+					Particle particle = mc.particleManager.addParticle(spawn.id, spawn.at[0], spawn.at[1], spawn.at[2],
+							spawn.velocity[0], spawn.velocity[1], spawn.velocity[2], spawn.data);
+					if (particle == null) {
+						throw new IllegalStateException("particle " + spawn.id + " has no factory");
+					}
+					spawned.add(particle);
+					births.add(ParticleProbe.state(particle, true));
+				}
 			}
 			if (event.clientEffect != null) {
 				Scenario.Effect effect = event.clientEffect;

@@ -27,6 +27,7 @@ mod mods;
 mod net;
 mod options;
 mod options_menu;
+mod particles;
 mod scoreboard_ui;
 mod screenshot;
 mod server_ui;
