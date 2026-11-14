@@ -2,8 +2,8 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use mako_assets::Image;
 
-use crate::queue_gate::GatedQueue;
 use crate::daylight::WeatherView;
+use crate::queue_gate::GatedQueue;
 use crate::sky::{body_texture, valid_image};
 
 pub const MAX_RADIUS: i32 = 20;

@@ -1451,7 +1451,6 @@ impl Packet for PlayerAbilities {
     }
 }
 
-
 const MAX_PROPERTIES: usize = 64;
 const MAX_MODIFIERS: usize = 256;
 const MAX_PROPERTY_KEY_CHARS: usize = 64;

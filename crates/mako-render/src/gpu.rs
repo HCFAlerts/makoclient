@@ -1006,7 +1006,7 @@ impl Renderer {
             &mut self.frame_arena,
             &view_proj,
             &self.entities,
-);
+        );
         self.particles.prepare(
             &self.queue,
             camera,

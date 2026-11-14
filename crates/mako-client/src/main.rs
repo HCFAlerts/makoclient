@@ -49,11 +49,11 @@ mod titles;
 mod tooltip;
 mod view;
 mod vitals;
-mod weather;
 mod wallpaper;
+mod weather;
 mod widgets;
-mod worlds_ui;
 mod world_sounds;
+mod worlds_ui;
 
 use anyhow::{Context, Result, bail};
 use app::{App, Capture, Options};

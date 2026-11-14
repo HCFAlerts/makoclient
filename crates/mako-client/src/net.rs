@@ -576,7 +576,11 @@ impl NetSession {
             } => world.entities.teleport(id, pos, yaw, pitch, on_ground),
             ServerEvent::EntityHeadLook { id, head_yaw } => world.entities.head_look(id, head_yaw),
             ServerEvent::EntityFlags { id, flags } => world.entities.set_flags(id, flags),
-            ServerEvent::EntityAttached { id, vehicle: holder, leash } => {
+            ServerEvent::EntityAttached {
+                id,
+                vehicle: holder,
+                leash,
+            } => {
                 world.entities.attach(id, holder, leash);
             }
             ServerEvent::EntityMeta { id, entries } => {

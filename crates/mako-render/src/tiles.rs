@@ -2,8 +2,8 @@ use bytemuck::{Pod, Zeroable};
 use glam::Mat4;
 use mako_assets::{Image, TILE_SHEET_HEIGHT, TILE_SHEET_WIDTH};
 
-use crate::queue_gate::GatedQueue;
 use crate::daylight::FogUniform;
+use crate::queue_gate::GatedQueue;
 use crate::tile_mesh::TileVertex;
 
 const VERTEX_SIZE: u64 = std::mem::size_of::<TileVertex>() as u64;

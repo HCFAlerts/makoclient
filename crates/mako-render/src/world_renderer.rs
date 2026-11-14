@@ -398,7 +398,11 @@ impl WorldRenderer {
             &layout,
             &atlas_view,
             &sampler,
-            slot_binding(&frame_buffer, Slot::World, std::mem::size_of::<FrameUniform>() as u64),
+            slot_binding(
+                &frame_buffer,
+                Slot::World,
+                std::mem::size_of::<FrameUniform>() as u64,
+            ),
             [&statics_buffer, &origin_buffer, &fog_buffer],
         );
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -612,12 +616,12 @@ impl WorldRenderer {
             &self.layout,
             &view,
             &self.atlas_sampler,
-            slot_binding(&self.frame_buffer, Slot::World, std::mem::size_of::<FrameUniform>() as u64),
-            [
-                &self.statics_buffer,
-                &self.origin_buffer,
-                &self.fog_buffer,
-            ],
+            slot_binding(
+                &self.frame_buffer,
+                Slot::World,
+                std::mem::size_of::<FrameUniform>() as u64,
+            ),
+            [&self.statics_buffer, &self.origin_buffer, &self.fog_buffer],
         );
         self.atlas_texture = texture;
         self.atlas_view = view;

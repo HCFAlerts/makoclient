@@ -2,8 +2,8 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use mako_assets::Image;
 
-use crate::queue_gate::GatedQueue;
 use crate::daylight::{Dimension, Environment, FOG_START_FRACTION, brightness, horizon_glow};
+use crate::queue_gate::GatedQueue;
 
 pub const GRID: usize = 256;
 pub const CELL: f32 = 12.0;

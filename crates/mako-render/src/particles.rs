@@ -4,8 +4,8 @@ use mako_assets::{BlockAtlas, Image};
 use mako_world::BlockState;
 use mako_world::blocks::render_tables;
 
-use crate::queue_gate::GatedQueue;
 use crate::daylight::FogUniform;
+use crate::queue_gate::GatedQueue;
 use crate::world_renderer::MAX_TILES;
 
 pub const MAX_PARTICLES: usize = 4096;

@@ -433,7 +433,14 @@ impl Menu {
                     true,
                     Action::Options,
                 ));
-                items.push(item(cx + 2.0, top + 108.0, 98.0, "Quit Game", true, Action::Quit));
+                items.push(item(
+                    cx + 2.0,
+                    top + 108.0,
+                    98.0,
+                    "Quit Game",
+                    true,
+                    Action::Quit,
+                ));
                 items
             }
             Page::Servers { selected } => {
