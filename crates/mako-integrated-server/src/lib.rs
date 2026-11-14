@@ -6,6 +6,7 @@ mod combat;
 mod error;
 mod kits;
 mod messages;
+mod overworld;
 mod physics;
 mod server;
 
@@ -17,6 +18,9 @@ pub use error::ServerError;
 pub use messages::{
     BlockActionKind, BotCombatStats, BotMode, ClientMessage, EnvironmentControl, KitPreset,
     LocalMessage, PlayerInput, ProtocolVersion, SandboxConfig, WeatherState,
+};
+pub use overworld::{
+    chunk as overworld_chunk, height as overworld_height, spawn_pos as overworld_spawn,
 };
 pub use physics::{MoveQuery, body_box, move_body, reach_to_box, sprint_horizontal_scale};
 pub use server::IntegratedServerHandle;

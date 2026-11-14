@@ -76,8 +76,8 @@ Add every new decision here, with the date.
 | 2026-11-13 | Right Shift opens the HUD editor. The Mods button opens the list from there. The item counter shows the Minecraft icon and a number. | The founder wanted to move HUD widgets immediately after pressing Right Shift and identify the counted item by its icon. |
 | 2026-11-13 | The HUD editor offers Blur, Grid and Snap as separate preferences. Snap uses the screen center and edges. | The founder wanted alignment guides and a blurred background with controls to turn them off. |
 | 2026-11-13 | Use drag-only center and edge guides and save one of six client menu themes per player. | Alignment marks appear when needed and menu appearance is selectable. |
-| 2026-11-14 | Dev launcher Singleplayer downloads Mojang's official server jar and Java 8 at runtime, starts that server on localhost, and the client joins it. The jar is never committed. Starting it writes `eula=true` for the Minecraft EULA. | This is the vanilla singleplayer path. The in-memory practice arena stays separate. |
-| 2026-11-14 | Practice arena is an in-memory server thread in `mako-integrated-server`: 9×9 chunks, crossbeam channels, an LZ4 + rkyv template, copy-on-write reset, and separate 1.8.9 / 1.21.11 knockback. It does not replace the official local server jar. The in-game Singleplayer button opens this arena. The Dev launcher Singleplayer button starts the official server instead. | Menu-to-arena handoff without TCP. Block states use the same id-and-meta packing as `mako-world`, so the client can copy them in later. |
+| 2026-11-14 | Practice arena stays an in-memory server thread in `mako-integrated-server`: 9×9 chunks, crossbeam channels, an LZ4 + rkyv template, copy-on-write reset, and separate 1.8.9 / 1.21.11 knockback. Singleplayer does not open this arena. | The arena remains the combat test map. Block states use the same id-and-meta packing as `mako-world`. |
+| 2026-11-14 | Singleplayer is an in-memory Rust overworld in the client process. The Dev launcher passes `--singleplayer`. No Java runtime and no official server jar. | The founder rejected the official-jar path. Terrain, water, trees, ores and caves stream around the player. Mobs, redstone, structures, the Nether and disk saves are not in this world. |
 
 ## Proposals (not decided yet)
 
@@ -89,7 +89,7 @@ Add every new decision here, with the date.
 | Azalea as reference for the 26.x adapter | [03-architecture.md](03-architecture.md#existing-open-source-libraries) |
 | Website on makoclient.com served by the Cloudflare Worker `mako-site` (static files from `web/`, `tools/site-worker/wrangler.jsonc`), no trackers | [README.md](README.md) |
 | Peakstone (peakstone.app) is the marketplace for Rust-based WASM mods, with one-click install in the launcher; ecosystem of marketplace, client and server software | [14-peakstone.md](14-peakstone.md) |
-| Singleplayer in the first release via Mojang's official server jar downloaded at runtime; Right Shift mod menu; sign-in before Launch; Mako default theme | [next-steps.md](next-steps.md) |
+| Singleplayer is the in-memory Rust overworld, not an official server jar; Right Shift mod menu; sign-in before Launch; Mako default theme | [next-steps.md](next-steps.md) |
 | Work split from 2026-11-13: founder owns Minecraft versions, the launcher and built-in client features; Eda owns in-game UI, custom features and Peakstone, then media | [10-organization.md](10-organization.md) |
 | Dev builds keep only line tables for our crates and no debug info for dependencies; agents test touched crates plus `mako-difftest` while iterating and the full workspace once before the push | [../AGENTS.md](../AGENTS.md) |
 | Mod menu look: switches in the theme accent instead of On/Off buttons, name plus description on every mod row, pill tabs and filters, true rounded borders (`Ui::stroke`); text HUD mods all default to a background | [15-in-game-ui.md](15-in-game-ui.md) |

@@ -1,83 +1,138 @@
-use std::sync::Arc;
+use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, channel};
 
-use mako_integrated_server::{
-    BlockPos, BlockSink, ChunkColumn, IntegratedServerHandle, KitPreset, LocalMessage, PlayerInput,
-    PrewarmedArena, ProtocolVersion, SPAWN_POS, SandboxConfig,
-};
-use mako_physics::Player;
-use mako_world::inventory::HOTBAR_START;
-use mako_world::{BlockState, Column, ColumnPos, ItemStack, Section, World};
+use mako_integrated_server::{BlockPos, BlockSink, ChunkColumn, overworld_chunk, overworld_spawn};
+use mako_physics::floor_double;
+use mako_world::light::light_tables;
+use mako_world::{BlockState, Column, ColumnPos, LightData, Section, World};
+use rustc_hash::FxHashSet;
 
-use crate::net::{PlayerUpdate, Teleport};
+const VIEW: i32 = 5;
+const BAKED: i32 = 3;
+const WORLD_LIMIT: i32 = 32;
+const CHUNK_BUDGET: usize = 2;
 
-pub struct Practice {
-    handle: IntegratedServerHandle,
+pub struct BakedWorld {
+    world: World,
+    spawn: [f64; 3],
+    origin: (i32, i32),
+    loaded: FxHashSet<(i32, i32)>,
 }
 
-pub fn prewarm() -> Receiver<Arc<PrewarmedArena>> {
+pub struct Practice {
+    origin: (i32, i32),
+    center: (i32, i32),
+    view: i32,
+    loaded: FxHashSet<(i32, i32)>,
+    queue: VecDeque<(i32, i32)>,
+}
+
+pub fn prewarm() -> Receiver<BakedWorld> {
     let (tx, rx) = channel();
     let built = std::thread::Builder::new()
-        .name("mako-arena-prewarm".into())
+        .name("mako-world-prewarm".into())
         .spawn(move || {
-            let _ = tx.send(IntegratedServerHandle::prewarm_arena(&config()));
+            let _ = tx.send(bake());
         });
     if built.is_err() {
-        let _ = IntegratedServerHandle::prewarm_arena(&config());
+        return channel().1;
     }
     rx
 }
 
-pub fn open(
-    ready: Option<Arc<PrewarmedArena>>,
-) -> Result<(Practice, World), mako_integrated_server::ServerError> {
-    let config = config();
-    let arena = ready.unwrap_or_else(|| IntegratedServerHandle::prewarm_arena(&config));
-    let mut world = world_from_arena(&arena);
-    fill_hotbar(&mut world);
-    world.compute_light();
-    let handle = IntegratedServerHandle::spawn_with(config, arena)?;
-    Ok((Practice { handle }, world))
-}
-
-pub fn spawn_pos() -> [f64; 3] {
-    SPAWN_POS
+pub fn open(ready: Option<BakedWorld>) -> (Practice, World, [f64; 3]) {
+    let baked = ready.unwrap_or_else(bake);
+    let session = Practice {
+        origin: baked.origin,
+        center: baked.origin,
+        view: VIEW,
+        loaded: baked.loaded,
+        queue: VecDeque::new(),
+    };
+    (session, baked.world, baked.spawn)
 }
 
 impl Practice {
-    pub fn poll(&mut self) -> Vec<mako_integrated_server::ClientMessage> {
-        let mut messages = Vec::new();
-        loop {
-            match self.handle.try_recv() {
-                Ok(Some(message)) => messages.push(message),
-                Ok(None) => break,
-                Err(_) => break,
+    pub fn grow(&mut self, x: f64, z: f64) -> Vec<(i32, i32, Column)> {
+        let cx = chunk_of(x);
+        let cz = chunk_of(z);
+        if self.queue.is_empty() || (cx, cz) != self.center {
+            self.center = (cx, cz);
+            self.refill();
+        }
+        let mut added = Vec::new();
+        while added.len() < CHUNK_BUDGET {
+            let Some((qx, qz)) = self.queue.pop_front() else {
+                break;
+            };
+            if self.loaded.contains(&(qx, qz)) {
+                continue;
+            }
+            if (qx - cx).abs() > self.view || (qz - cz).abs() > self.view {
+                continue;
+            }
+            self.loaded.insert((qx, qz));
+            added.push((qx, qz, lit_column(qx, qz)));
+        }
+        added
+    }
+
+    fn refill(&mut self) {
+        self.queue.clear();
+        let (cx, cz) = self.center;
+        let mut pending = Vec::new();
+        for dz in -self.view..=self.view {
+            for dx in -self.view..=self.view {
+                let x = cx + dx;
+                let z = cz + dz;
+                if self.loaded.contains(&(x, z)) {
+                    continue;
+                }
+                if (x - self.origin.0).abs() > WORLD_LIMIT
+                    || (z - self.origin.1).abs() > WORLD_LIMIT
+                {
+                    continue;
+                }
+                pending.push((dx.abs().max(dz.abs()), dx.abs() + dz.abs(), x, z));
             }
         }
-        messages
+        pending.sort_unstable();
+        self.queue
+            .extend(pending.into_iter().map(|(_, _, x, z)| (x, z)));
     }
+}
 
-    pub fn send_input(&self, player: &Player) {
-        let _ = self.handle.send(LocalMessage::PlayerInput(PlayerInput {
-            pos: [player.x, player.y, player.z],
-            vel: [player.motion_x, player.motion_y, player.motion_z],
-            yaw: player.yaw,
-            pitch: player.pitch,
-            on_ground: player.on_ground,
-            sprinting: player.sprinting,
-            sneaking: player.sneaking,
-        }));
-    }
-
-    pub fn send_attack(&self, entity_id: i32) {
-        if entity_id <= 0 {
-            return;
+fn bake() -> BakedWorld {
+    let spawn = overworld_spawn();
+    let origin = (chunk_of(spawn[0]), chunk_of(spawn[2]));
+    let mut world = World::new();
+    let mut loaded = FxHashSet::default();
+    for z in (origin.1 - BAKED)..=(origin.1 + BAKED) {
+        for x in (origin.0 - BAKED)..=(origin.0 + BAKED) {
+            world.insert_column(
+                ColumnPos { x, z },
+                column_from_chunk(&overworld_chunk(x, z)),
+            );
+            loaded.insert((x, z));
         }
-        let _ = self.handle.send(LocalMessage::AttackEntity {
-            entity_id: entity_id as u32,
-            client_reach: 3.0,
-        });
     }
+    world.compute_light();
+    BakedWorld {
+        world,
+        spawn,
+        origin,
+        loaded,
+    }
+}
+
+fn lit_column(cx: i32, cz: i32) -> Column {
+    let mut column = column_from_chunk(&overworld_chunk(cx, cz));
+    paint_sky(&mut column);
+    column
+}
+
+fn chunk_of(value: f64) -> i32 {
+    floor_double(value).div_euclid(16)
 }
 
 pub fn column_from_chunk(chunk: &ChunkColumn) -> Column {
@@ -88,7 +143,8 @@ pub fn column_from_chunk(chunk: &ChunkColumn) -> Column {
     column
 }
 
-pub fn world_from_arena(arena: &PrewarmedArena) -> World {
+#[cfg(test)]
+pub fn world_from_arena(arena: &mako_integrated_server::PrewarmedArena) -> World {
     let mut world = World::new();
     arena.template().for_each_chunk(|chunk| {
         let cx = chunk.cx();
@@ -98,64 +154,53 @@ pub fn world_from_arena(arena: &PrewarmedArena) -> World {
     world
 }
 
-pub fn fixed_pos(pos: [f64; 3]) -> mako_world::FixedPos {
-    mako_world::FixedPos {
-        x: (pos[0] * 32.0).round() as i32,
-        y: (pos[1] * 32.0).round() as i32,
-        z: (pos[2] * 32.0).round() as i32,
+fn paint_sky(column: &mut Column) {
+    let tables = light_tables();
+    let mut levels = vec![0u8; 16 * 256 * 16];
+    for lz in 0..16 {
+        for lx in 0..16 {
+            let mut level = 15u8;
+            for y in (0..256).rev() {
+                let state = block_in(column, lx, y, lz);
+                let cost = if level == 15 {
+                    tables.opacity(state)
+                } else {
+                    tables.opacity(state).max(1)
+                };
+                level = level.saturating_sub(cost);
+                levels[y as usize * 256 + lz * 16 + lx] = level;
+                if level == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    for (sy, slot) in column.sections.iter_mut().enumerate() {
+        let Some(section) = slot else {
+            continue;
+        };
+        let mut sky = LightData::Uniform(15);
+        let base = sy * 16;
+        for ly in 0..16 {
+            for lz in 0..16 {
+                for lx in 0..16 {
+                    let level = levels[(base + ly) * 256 + lz * 16 + lx];
+                    if level != 15 {
+                        sky.set(Section::index(lx, ly, lz), level);
+                    }
+                }
+            }
+        }
+        let block_light = section.block_light().clone();
+        section.set_light(block_light, sky);
     }
 }
 
-pub fn yaw_byte(yaw: f32) -> i8 {
-    (yaw.rem_euclid(360.0) / 360.0 * 256.0).round() as i8
-}
-
-pub fn teleport_from(pos: [f64; 3], yaw: f32, pitch: f32) -> Teleport {
-    Teleport {
-        x: pos[0],
-        y: pos[1],
-        z: pos[2],
-        yaw,
-        pitch,
-        flags: 0,
-    }
-}
-
-pub fn knockback_update(knockback: [f64; 3]) -> Option<PlayerUpdate> {
-    if knockback == [0.0, 0.0, 0.0] {
-        None
-    } else {
-        Some(PlayerUpdate::AddMotion(knockback))
-    }
-}
-
-fn config() -> SandboxConfig {
-    SandboxConfig {
-        protocol: ProtocolVersion::V1_8_9,
-        bots: 2,
-        bot_mode: mako_integrated_server::BotMode::CounterHit,
-        render_distance: 4,
-        kit: KitPreset::PvPStandard,
-    }
-}
-
-fn fill_hotbar(world: &mut World) {
-    let items = [
-        (276, 1u8),
-        (368, 16),
-        (364, 8),
-        (261, 1),
-        (262, 16),
-        (322, 4),
-        (35, 64),
-        (24, 64),
-        (1, 64),
-    ];
-    for (index, (item, count)) in items.into_iter().enumerate() {
-        world
-            .inventory
-            .set_slot(HOTBAR_START + index, Some(ItemStack::new(item, count, 0)));
-    }
+fn block_in(column: &Column, lx: usize, y: i32, lz: usize) -> BlockState {
+    let Some(section) = column.sections[(y >> 4) as usize].as_ref() else {
+        return BlockState::AIR;
+    };
+    section.blocks()[Section::index(lx, (y & 15) as usize, lz)]
 }
 
 struct ColumnSink<'a> {
@@ -180,16 +225,43 @@ impl BlockSink for ColumnSink<'_> {
 
 #[cfg(test)]
 mod tests {
+    use mako_integrated_server::{
+        IntegratedServerHandle, KitPreset, ProtocolVersion, SandboxConfig,
+    };
     use mako_world::BlockState;
 
     use super::*;
 
+    fn arena_config() -> SandboxConfig {
+        SandboxConfig {
+            protocol: ProtocolVersion::V1_8_9,
+            bots: 2,
+            bot_mode: mako_integrated_server::BotMode::CounterHit,
+            render_distance: 4,
+            kit: KitPreset::PvPStandard,
+        }
+    }
+
     #[test]
     fn arena_loads_spawn_stone_and_a_kit_pad() {
-        let arena = IntegratedServerHandle::prewarm_arena(&config());
+        let arena = IntegratedServerHandle::prewarm_arena(&arena_config());
         let world = world_from_arena(&arena);
         assert_eq!(world.block(0, 64, 0), BlockState::new(1, 0));
         assert_eq!(world.block(-3, 64, -4), BlockState::new(35, 14));
         assert!(world.column(ColumnPos { x: 0, z: 0 }).is_some());
+    }
+
+    #[test]
+    fn overworld_has_bedrock_spawn_and_grows_outward() {
+        let (mut session, world, spawn) = open(None);
+        let x = floor_double(spawn[0]);
+        let z = floor_double(spawn[2]);
+        let y = floor_double(spawn[1]) - 1;
+        assert_eq!(world.block(x, 0, z), BlockState::new(7, 0));
+        assert!(!world.block(x, y, z).is_air());
+        assert_eq!(world.sky_light_at(x, y + 2, z), 15);
+        assert!(session.grow(spawn[0], spawn[2]).len() <= CHUNK_BUDGET);
+        let moved = session.grow(spawn[0] + 80.0, spawn[2]);
+        assert_eq!(moved.len(), CHUNK_BUDGET);
     }
 }

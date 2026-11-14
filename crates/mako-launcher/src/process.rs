@@ -24,7 +24,7 @@ pub struct ClientProcess {
 pub fn arguments(
     preferences: &Preferences,
     session: Option<&GameSession>,
-    connect: Option<&str>,
+    singleplayer: bool,
 ) -> Result<Vec<String>> {
     preferences.validate()?;
     let version = versions::playable(&preferences.game_version)
@@ -45,12 +45,11 @@ pub fn arguments(
     if preferences.checker && crate::account::DEV_BUILD {
         args.push("--checker".into());
     }
-    if let Some(address) = connect {
-        if address.is_empty() || address.contains([' ', '\n']) || address.starts_with('-') {
-            bail!("The local server address is not valid.");
+    if singleplayer {
+        if !crate::account::DEV_BUILD {
+            bail!("Singleplayer is only in the Dev build.");
         }
-        args.push("--connect".into());
-        args.push(address.into());
+        args.push("--singleplayer".into());
     }
     Ok(args)
 }
@@ -230,7 +229,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(client.status()?.exit_code, Some(0));
-        let args = arguments(&Preferences::default(), Some(&session()), None)?;
+        let args = arguments(&Preferences::default(), Some(&session()), false)?;
         assert_eq!(
             args,
             [
@@ -256,19 +255,19 @@ mod tests {
         if crate::account::DEV_BUILD {
             expected.push("--checker");
         }
-        assert_eq!(arguments(&preferences, None, None)?, expected);
-        let mut connected: Vec<String> = expected.iter().map(|item| (*item).to_string()).collect();
-        connected.push("--connect".into());
-        connected.push("127.0.0.1:25565".into());
-        assert_eq!(
-            arguments(&preferences, None, Some("127.0.0.1:25565"))?,
-            connected
-        );
-        assert!(arguments(&preferences, None, Some("--headless")).is_err());
+        assert_eq!(arguments(&preferences, None, false)?, expected);
+        if crate::account::DEV_BUILD {
+            let mut singleplayer: Vec<String> =
+                expected.iter().map(|item| (*item).to_string()).collect();
+            singleplayer.push("--singleplayer".into());
+            assert_eq!(arguments(&preferences, None, true)?, singleplayer);
+        } else {
+            assert!(arguments(&preferences, None, true).is_err());
+        }
         preferences.game_version = "1.21.11".into();
-        assert!(arguments(&preferences, None, None).is_err());
+        assert!(arguments(&preferences, None, false).is_err());
         preferences.game_version = "--headless".into();
-        assert!(arguments(&preferences, None, None).is_err());
+        assert!(arguments(&preferences, None, false).is_err());
         Ok(())
     }
 }

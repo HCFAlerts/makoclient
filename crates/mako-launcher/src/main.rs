@@ -6,7 +6,6 @@ mod mods;
 mod preferences;
 mod process;
 mod update;
-mod vanilla_server;
 mod versions;
 
 use std::path::PathBuf;
@@ -32,8 +31,6 @@ struct Launcher {
     launch_in_progress: bool,
     updates: Arc<Updates>,
     accounts: Arc<Accounts>,
-    vanilla_dir: PathBuf,
-    vanilla: Option<vanilla_server::Running>,
 }
 
 #[derive(Serialize)]
@@ -67,30 +64,12 @@ impl Launcher {
             preferences: self.preferences.clone(),
             catalogue: &CATALOGUE,
             client_available: self.client_path.is_file(),
-            session: self.session_status()?,
+            session: self.process.status()?,
             warning: self.warning.clone(),
             updated_to: self.updated_to.clone(),
             update: self.updates.view(),
             account: self.accounts.view(),
         })
-    }
-}
-
-impl Launcher {
-    fn session_status(&mut self) -> Result<Session> {
-        let session = self.process.status()?;
-        if self.vanilla.is_some() && !session.running && !self.launch_in_progress {
-            if let Some(server) = self.vanilla.take() {
-                server.stop();
-            }
-        }
-        Ok(session)
-    }
-
-    fn stop_vanilla(&mut self) {
-        if let Some(server) = self.vanilla.take() {
-            server.stop();
-        }
     }
 }
 
@@ -138,7 +117,7 @@ fn save_preferences(
 
 #[tauri::command]
 async fn launch_client(state: State<'_, Mutex<Launcher>>) -> CommandResult {
-    start_client(state, None).await
+    start_client(state, false).await
 }
 
 #[tauri::command]
@@ -146,70 +125,15 @@ async fn launch_singleplayer(state: State<'_, Mutex<Launcher>>) -> CommandResult
     if !account::DEV_BUILD {
         return Err("Singleplayer is only in the Dev build.".into());
     }
-    let (version, directory) = with_launcher(state.clone(), |launcher| {
-        if launcher.updates.installing() {
-            anyhow::bail!("Wait for the launcher update to finish.");
-        }
-        if launcher.launch_in_progress || launcher.process.status()?.running {
-            anyhow::bail!("The client is already starting or running.");
-        }
-        launcher.launch_in_progress = true;
-        launcher.stop_vanilla();
-        Ok((
-            launcher.preferences.game_version.clone(),
-            launcher.vanilla_dir.clone(),
-        ))
-    })?;
-    let started = tauri::async_runtime::spawn_blocking(move || {
-        vanilla_server::prepare_and_start(&version, &directory, false)
-    })
-    .await;
-    let server = match started {
-        Ok(Ok(server)) => server,
-        Ok(Err(error)) => {
-            let _ = with_launcher(state, |launcher| {
-                launcher.launch_in_progress = false;
-                Ok(launcher.snapshot()?)
-            });
-            return Err(format!("{error:#}"));
-        }
-        Err(_) => {
-            let _ = with_launcher(state, |launcher| {
-                launcher.launch_in_progress = false;
-                Ok(launcher.snapshot()?)
-            });
-            return Err("Could not start the official server.".into());
-        }
-    };
-    let address = server.address.clone();
-    let stored = with_launcher(state.clone(), |launcher| {
-        launcher.vanilla = Some(server);
-        Ok(())
-    });
-    if stored.is_err() {
-        return Err("Could not keep the official server running.".into());
-    }
-    match start_client(state.clone(), Some(address)).await {
-        Ok(snapshot) => Ok(snapshot),
-        Err(error) => {
-            let _ = with_launcher(state, |launcher| {
-                launcher.launch_in_progress = false;
-                launcher.stop_vanilla();
-                Ok(launcher.snapshot()?)
-            });
-            Err(error)
-        }
-    }
+    start_client(state, true).await
 }
 
-async fn start_client(state: State<'_, Mutex<Launcher>>, connect: Option<String>) -> CommandResult {
+async fn start_client(state: State<'_, Mutex<Launcher>>, singleplayer: bool) -> CommandResult {
     let accounts = with_launcher(state.clone(), |launcher| {
         if launcher.updates.installing() {
             anyhow::bail!("Wait for the launcher update to finish.");
         }
-        if launcher.process.status()?.running
-            || (connect.is_none() && launcher.launch_in_progress)
-        {
+        if launcher.launch_in_progress || launcher.process.status()?.running {
             anyhow::bail!("The client is already starting or running.");
         }
         launcher.launch_in_progress = true;
@@ -222,7 +146,7 @@ async fn start_client(state: State<'_, Mutex<Launcher>>, connect: Option<String>
     with_launcher(state, |launcher| {
         launcher.launch_in_progress = false;
         let session = session.map_err(anyhow::Error::msg)?;
-        let args = process::arguments(&launcher.preferences, session.as_ref(), connect.as_deref())?;
+        let args = process::arguments(&launcher.preferences, session.as_ref(), singleplayer)?;
         launcher.process.launch(
             &launcher.client_path,
             &launcher.log_path,
@@ -264,7 +188,6 @@ fn sign_out(state: State<'_, Mutex<Launcher>>) -> CommandResult {
 fn stop_client(state: State<'_, Mutex<Launcher>>) -> CommandResult {
     with_launcher(state, |launcher| {
         launcher.process.stop()?;
-        launcher.stop_vanilla();
         launcher.snapshot()
     })
 }
@@ -473,11 +396,6 @@ fn main() -> Result<()> {
                 launch_in_progress: false,
                 updates,
                 accounts: accounts.clone(),
-                vanilla_dir: config_path
-                    .parent()
-                    .map(|parent| parent.join("vanilla-server"))
-                    .unwrap_or_else(|| PathBuf::from("vanilla-server")),
-                vanilla: None,
             }));
             if updates_enabled {
                 spawn_update_scheduler(app.handle().clone());

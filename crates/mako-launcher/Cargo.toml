@@ -12,11 +12,8 @@ base64.workspace = true
 keyring = "4.2"
 mako-assets.workspace = true
 mako-auth.workspace = true
-reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "native-tls"] }
 serde.workspace = true
 serde_json.workspace = true
-sha1 = "0.11"
-zip.workspace = true
 tauri = "2.12.5"
 tauri-plugin-single-instance = "2.5.5"
 tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["native-tls", "zip"] }

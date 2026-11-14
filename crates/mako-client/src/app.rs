@@ -38,7 +38,7 @@ use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 use crate::animation::{Animator, Sample};
 use crate::chat::{self, Click, Translations};
 use crate::containers::{ContainerUi, PlayerPreview};
-use crate::demo::{SPAWN, demo_world, section_positions};
+use crate::demo::section_positions;
 use crate::font::BitmapFont;
 use crate::game_options::GameOptions;
 use crate::gear;
@@ -136,7 +136,7 @@ pub struct App {
     world: World,
     net: Option<NetSession>,
     sandbox: Option<Practice>,
-    practice_prewarm: Receiver<Arc<mako_integrated_server::PrewarmedArena>>,
+    practice_prewarm: Receiver<sandbox::BakedWorld>,
     camera: Camera,
     sim: Sim,
     free_fly: bool,
@@ -665,37 +665,18 @@ impl App {
         self.open_screen(Screen::Playing);
     }
 
-    fn enter_demo(&mut self) {
+    fn enter_practice(&mut self) {
+        let ready = self.practice_prewarm.try_recv().ok();
+        let (session, world, spawn) = sandbox::open(ready);
         self.reset_world();
         self.server = None;
-        self.world = demo_world();
-        self.sim.spawn(SPAWN.0, SPAWN.1, SPAWN.2, SPAWN.3, SPAWN.4);
+        self.world = world;
+        self.sandbox = Some(session);
+        self.sim.spawn(spawn[0], spawn[1], spawn[2], 0.0, 0.0);
         self.sim.sync_camera(&mut self.camera);
         self.mesh_queue.push(&section_positions(&self.world));
         self.enter_game();
-        log::info!("entered the demo world");
-    }
-
-    fn enter_practice(&mut self) {
-        let ready = self.practice_prewarm.try_recv().ok();
-        match sandbox::open(ready) {
-            Ok((session, world)) => {
-                let spawn = sandbox::spawn_pos();
-                self.reset_world();
-                self.server = None;
-                self.world = world;
-                self.sandbox = Some(session);
-                self.sim.spawn(spawn[0], spawn[1], spawn[2], 0.0, 0.0);
-                self.sim.sync_camera(&mut self.camera);
-                self.mesh_queue.push(&section_positions(&self.world));
-                self.enter_game();
-                log::info!("entered the practice arena");
-            }
-            Err(error) => {
-                log::warn!("practice arena failed: {error:#}");
-                self.enter_demo();
-            }
-        }
+        log::info!("entered the in-memory world");
     }
 
     fn reset_world(&mut self) {
@@ -1009,7 +990,6 @@ impl App {
         let spectator = self.gamemode == 3;
         let sounds = &mut self.sounds;
         let online = net.is_some();
-        let sandbox = self.sandbox.as_ref();
         self.sim
             .advance(&mut self.world, dt, &input, |phase| match phase {
                 Phase::Before(player, world, tick_input) => {
@@ -1069,9 +1049,6 @@ impl App {
                             ClickAction::Attack { id, player: other } => {
                                 if let Some(net) = net {
                                     net.send_attack(id)?;
-                                }
-                                if let Some(sandbox) = sandbox {
-                                    sandbox.send_attack(id);
                                 }
                                 player.attack(other);
                             }
@@ -1139,69 +1116,22 @@ impl App {
             }
             self.broken.clear();
         }
-        if let Some(sandbox) = self.sandbox.as_ref() {
-            sandbox.send_input(&self.sim.player);
-        }
         self.sim.sync_camera(&mut self.camera);
         Ok(())
     }
 
     fn poll_practice(&mut self) {
-        let messages = match &mut self.sandbox {
-            Some(session) => session.poll(),
-            None => return,
-        };
-        for message in messages {
-            self.apply_practice(message);
-        }
-    }
-
-    fn apply_practice(&mut self, message: mako_integrated_server::ClientMessage) {
-        use mako_integrated_server::ClientMessage;
-        use mako_world::{Entity, EntityKind};
-        match message {
-            ClientMessage::DirectChunkLoad { cx, cz, chunk } => {
-                let column = sandbox::column_from_chunk(&chunk);
-                self.world
-                    .insert_column(mako_world::ColumnPos { x: cx, z: cz }, column);
-                self.queue_column(cx, cz);
-            }
-            ClientMessage::DirectBlockDelta { pos, new_state } => {
-                self.world
-                    .set_block(pos.x, pos.y, pos.z, mako_world::BlockState(new_state));
-                sections_affected_by(pos.x, pos.y, pos.z, &mut self.broken);
-            }
-            ClientMessage::PlayerTeleport { pos, yaw, pitch } => {
-                self.sim.teleport(&sandbox::teleport_from(pos, yaw, pitch));
-                self.sim.sync_camera(&mut self.camera);
-            }
-            ClientMessage::EntityTelemetry(stats) => {
-                if stats.entity_id == 0
-                    && let Some(update) = sandbox::knockback_update(stats.knockback)
-                {
-                    self.sim.apply(&update);
-                }
-            }
-            ClientMessage::EntitySnapshot {
-                entity_id,
-                pos,
-                yaw,
-                hurt_flash_ticks,
-            } => {
-                let id = entity_id as i32;
-                let fixed = sandbox::fixed_pos(pos);
-                let yaw = sandbox::yaw_byte(yaw);
-                if self.world.entities.get(id).is_none() {
-                    self.world
-                        .entities
-                        .spawn(id, Entity::new(EntityKind::Mob { kind: 54 }, fixed, yaw, 0));
-                } else {
-                    self.world
-                        .entities
-                        .teleport(id, fixed, yaw, 0, hurt_flash_ticks == 0);
-                }
-            }
-            ClientMessage::ArenaReady { .. } => {}
+        let x = self.sim.player.x;
+        let z = self.sim.player.z;
+        let added = self
+            .sandbox
+            .as_mut()
+            .map(|session| session.grow(x, z))
+            .unwrap_or_default();
+        for (cx, cz, column) in added {
+            self.world
+                .insert_column(mako_world::ColumnPos { x: cx, z: cz }, column);
+            self.queue_column(cx, cz);
         }
     }
 
@@ -2730,6 +2660,7 @@ fn attack_targets(entities: &Entities) -> impl Iterator<Item = AttackTarget> + '
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::demo::SPAWN;
     use mako_mods::{ModConfig, SettingValue};
 
     fn zoom_app() -> App {
