@@ -11,6 +11,8 @@ const TELEPORT_KEEP_Y: f64 = 0.015625;
 const VELOCITY_SCALE: f64 = 8000.0;
 const BOAT_GROUND_DRAG: f64 = 0.5;
 const BOAT_DRAG: f64 = 0.99;
+const DRIVEN_STEPS: u8 = 3;
+const DRIVEN_IGNORE_SQ: f64 = 1.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Smoothed {
@@ -20,7 +22,8 @@ pub struct Smoothed {
     target_yaw: f64,
     steps: u8,
     velocity: [f64; 3],
-    motion: [f64; 3],
+    pub motion: [f64; 3],
+    pub(crate) driven: bool,
 }
 
 impl Smoothed {
@@ -35,11 +38,8 @@ impl Smoothed {
             steps: 0,
             velocity: [0.0; 3],
             motion: [0.0; 3],
+            driven: false,
         }
-    }
-
-    pub fn is_settled(&self) -> bool {
-        self.steps == 0
     }
 }
 
@@ -89,9 +89,30 @@ impl Entity {
         (x, y, z)
     }
 
-    pub(crate) fn server_update(&mut self, target: [f64; 3], yaw: Option<i8>) {
+    pub(crate) fn server_update(&mut self, target: [f64; 3], yaw: Option<i8>, teleport: bool) {
         let s = &mut self.smooth;
         let target_yaw = yaw.map_or(f64::from(s.yaw), |y| f64::from(angle_degrees(y)));
+        if s.driven {
+            if teleport {
+                s.pos = target;
+                s.target = target;
+                s.yaw = target_yaw as f32;
+                s.target_yaw = target_yaw;
+                s.steps = 0;
+                s.velocity = [0.0; 3];
+                s.motion = [0.0; 3];
+                return;
+            }
+            let d = [0, 1, 2].map(|i| target[i] - s.pos[i]);
+            if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= DRIVEN_IGNORE_SQ {
+                return;
+            }
+            s.target = target;
+            s.target_yaw = target_yaw;
+            s.steps = DRIVEN_STEPS;
+            s.motion = s.velocity;
+            return;
+        }
         let steps = update_steps(self.kind);
         if steps == 0 {
             s.pos = target;
@@ -119,7 +140,7 @@ impl Entity {
 
     pub(crate) fn server_move(&mut self, yaw: Option<i8>) {
         let (x, y, z) = self.pos.to_blocks();
-        self.server_update([x, y, z], yaw);
+        self.server_update([x, y, z], yaw, false);
     }
 
     pub(crate) fn server_teleport(&mut self, yaw: i8) {
@@ -129,7 +150,7 @@ impl Entity {
         let close = (current[0] - target[0]).abs() < TELEPORT_KEEP_XZ
             && (current[1] - target[1]).abs() < TELEPORT_KEEP_Y
             && (current[2] - target[2]).abs() < TELEPORT_KEEP_XZ;
-        self.server_update(if close { current } else { target }, Some(yaw));
+        self.server_update(if close { current } else { target }, Some(yaw), true);
     }
 
     pub(crate) fn server_velocity(&mut self, velocity: [i16; 3]) {
@@ -140,6 +161,9 @@ impl Entity {
 
     pub(crate) fn tick_smoothing(&mut self) {
         let s = &mut self.smooth;
+        if s.driven {
+            return;
+        }
         if s.steps > 0 {
             let n = f64::from(s.steps);
             for (p, t) in s.pos.iter_mut().zip(s.target) {
@@ -255,6 +279,25 @@ mod tests {
         assert_eq!(at(&entities).0, 0.1);
         entities.tick_smoothing();
         assert_eq!(at(&entities).0, 0.1 + 0.1 * 0.99);
+    }
+
+    #[test]
+    fn a_boat_driven_by_the_local_player_ignores_small_moves_and_snaps_to_teleports() {
+        let mut entities = Entities::default();
+        spawn(&mut entities, EntityKind::Object { kind: 1, data: 0 });
+        entities.set_driven(Some(1));
+        entities.set_velocity(1, [800, 0, 0]);
+        entities.move_relative(1, [16, 0, 0], false);
+        entities.tick_smoothing();
+        assert_eq!(at(&entities), (0.0, 0.0, 0.0));
+        assert_eq!(entities.get(1).unwrap().smooth.motion, [0.1, 0.0, 0.0]);
+        entities.teleport(1, FixedPos { x: 64, y: 0, z: 0 }, 0, 0, false);
+        assert_eq!(at(&entities), (2.0, 0.015625, 0.0));
+        assert_eq!(entities.get(1).unwrap().smooth.motion, [0.0; 3]);
+        entities.set_driven(None);
+        entities.set_velocity(1, [800, 0, 0]);
+        entities.tick_smoothing();
+        assert_eq!(at(&entities).0, 2.1);
     }
 
     #[test]

@@ -249,6 +249,7 @@ pub fn angle_degrees(angle: i8) -> f32 {
 pub struct Entities {
     by_id: FxHashMap<i32, Entity>,
     trails: FxHashMap<i32, DragonTrail>,
+    driven: Option<i32>,
 }
 
 impl Entities {
@@ -257,6 +258,7 @@ impl Entities {
             return false;
         }
         entity.smooth = Smoothed::at(entity.pos, entity.yaw);
+        entity.smooth.driven = self.driven == Some(id);
         self.trails.remove(&id);
         self.by_id.insert(id, entity);
         true
@@ -270,6 +272,7 @@ impl Entities {
     pub fn clear(&mut self) {
         self.trails.clear();
         self.by_id.clear();
+        self.driven = None;
     }
 
     pub fn get(&self, id: i32) -> Option<&Entity> {
@@ -336,6 +339,22 @@ impl Entities {
             }
             e.tick_smoothing();
         }
+    }
+
+    pub fn set_driven(&mut self, id: Option<i32>) {
+        if self.driven == id {
+            return;
+        }
+        for (old, driven) in [(self.driven, false), (id, true)] {
+            if let Some(e) = old.and_then(|old| self.by_id.get_mut(&old)) {
+                e.smooth.driven = driven;
+            }
+        }
+        self.driven = id;
+    }
+
+    pub fn smoothed_mut(&mut self, id: i32) -> Option<&mut Smoothed> {
+        self.by_id.get_mut(&id).map(|e| &mut e.smooth)
     }
 
     pub fn dragon_trail(&self, id: i32) -> Option<&DragonTrail> {

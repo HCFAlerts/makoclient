@@ -90,7 +90,7 @@ use crate::screenshot;
 use crate::server_ui::{invisible_to_viewer, name_tag_visible};
 use crate::settings::Settings;
 use crate::sign_editor::SignEdit;
-use crate::sim::{Phase, Sim, TICK_SECONDS, camera_pitch, camera_yaw};
+use crate::sim::{Mount, Phase, Sim, TICK_SECONDS, camera_pitch, camera_yaw};
 use crate::skins::{Kind, Look, Skins, cache_dir};
 use crate::sound::Sounds;
 use crate::survival::{self, Survival};
@@ -1979,8 +1979,16 @@ impl App {
             };
             let horse =
                 mob == Some(MOB_HORSE) && entity.meta_int(HORSE_FLAGS_META) & HORSE_SADDLED != 0;
-            Some((id, mako_physics::mounted_offset(object, mob), horse))
+            Some(Mount {
+                vehicle: id,
+                offset: mako_physics::mounted_offset(object, mob),
+                horse,
+                boat: object == Some(OBJECT_BOAT),
+            })
         });
+        self.world
+            .entities
+            .set_driven(self.sim.ride.filter(|m| m.boat).map(|m| m.vehicle));
         let creative = self.gamemode == 1;
         let spectator = self.gamemode == 3;
         let rain = self.weather.view().rain;
@@ -2281,6 +2289,9 @@ impl App {
                     }
                 }
             })?;
+        for [x, y, z] in self.sim.cleared.drain(..) {
+            sections_affected_by(x, y, z, &mut self.broken);
+        }
         if self.survival.is_some() {
             for (id, event) in self.mobs.drain_events() {
                 self.animator.event(id, event);
@@ -4266,7 +4277,7 @@ impl App {
             horse_jump: self
                 .sim
                 .ride
-                .filter(|&(_, _, horse)| horse)
+                .filter(|mount| mount.horse)
                 .map(|_| player.horse_jump.power()),
             server: self.net.as_ref().and(self.server.clone()),
             flying: player.abilities.flying,

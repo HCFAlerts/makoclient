@@ -2,6 +2,7 @@ mod aabb;
 mod activate;
 mod attribute;
 mod cinematic;
+mod boat;
 mod combat;
 mod dig;
 mod dragon;
@@ -27,6 +28,7 @@ pub use attribute::{
     SPEED_POTION_UUID, SPRINT_UUID,
 };
 pub use cinematic::CinematicCamera;
+pub use boat::Boat;
 pub use combat::{
     ClickAction, ClickEnv, ClickInput, ClickSound, Clicker, DigStatus, Pick, Point, Target,
     UseTicks, distance, entity_box, eye_medium, intercept, look_vector, outline_box, pick,

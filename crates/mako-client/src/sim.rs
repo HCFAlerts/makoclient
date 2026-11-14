@@ -1,6 +1,6 @@
 use anyhow::Result;
 use glam::Vec3;
-use mako_physics::{Input, Player, TickOutput};
+use mako_physics::{Aabb, Boat, Input, Player, TickOutput};
 use mako_render::Camera;
 use mako_world::{ColumnPos, World};
 
@@ -15,9 +15,21 @@ pub enum Phase<'a> {
     After(&'a TickOutput, &'a Player, &'a World),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mount {
+    pub vehicle: i32,
+    pub offset: f64,
+    pub horse: bool,
+    pub boat: bool,
+}
+
 pub struct Sim {
     pub player: Player,
-    pub ride: Option<(i32, f64, bool)>,
+    pub ride: Option<Mount>,
+    pub cleared: Vec<[i32; 3]>,
+    boat: Option<(i32, Boat)>,
+    paddling: bool,
+    boat_boxes: Vec<Aabb>,
     accumulator: f64,
     active: bool,
 }
@@ -35,6 +47,10 @@ impl Sim {
         Self {
             player: Player::new(0.0, 0.0, 0.0, 0.0, 0.0),
             ride: None,
+            cleared: Vec::new(),
+            boat: None,
+            paddling: false,
+            boat_boxes: Vec::new(),
             accumulator: 0.0,
             active: false,
         }
@@ -130,20 +146,61 @@ impl Sim {
             if self.ready(world) {
                 let mut tick_input = *input;
                 each(Phase::Before(&mut self.player, world, &mut tick_input))?;
-                let anchor = self.ride.and_then(|(id, offset, horse)| {
-                    let (x, y, z) = world.entities.get(id)?.smoothed_position();
-                    Some(([x, y, z], offset, horse))
-                });
+                let anchor = match self.ride {
+                    Some(mount) if mount.boat => self
+                        .drive_boat(world, mount.vehicle)
+                        .map(|anchor| (anchor, mount.offset, false)),
+                    Some(mount) => world.entities.get(mount.vehicle).map(|e| {
+                        let (x, y, z) = e.smoothed_position();
+                        ([x, y, z], mount.offset, mount.horse)
+                    }),
+                    None => None,
+                };
+                if !self.ride.is_some_and(|mount| mount.boat) {
+                    self.boat = None;
+                }
                 let output = match anchor {
                     Some((anchor, offset, horse)) => {
                         self.player.ride(&tick_input, anchor, offset, horse)
                     }
                     None => self.player.tick(world, &tick_input),
                 };
+                self.paddling = output.steer.is_some_and(|steer| steer.forward > 0.0);
                 each(Phase::After(&output, &self.player, world))?;
             }
         }
         Ok(())
+    }
+
+    fn drive_boat(&mut self, world: &mut World, vehicle: i32) -> Option<[f64; 3]> {
+        let entity = world.entities.get(vehicle)?;
+        let (smooth, on_ground) = (entity.smooth, entity.on_ground);
+        let boat = match &mut self.boat {
+            Some((id, boat)) if *id == vehicle => boat,
+            slot => {
+                let (_, boat) = slot.insert((
+                    vehicle,
+                    Boat::new(smooth.pos, smooth.yaw, smooth.motion, on_ground),
+                ));
+                boat
+            }
+        };
+        boat.pos = smooth.pos;
+        boat.motion = smooth.motion;
+        boat.yaw = smooth.yaw;
+        boat.tick(
+            world,
+            self.paddling,
+            self.player.yaw,
+            &mut self.boat_boxes,
+            &mut self.cleared,
+        );
+        if let Some(smooth) = world.entities.smoothed_mut(vehicle) {
+            smooth.pos = boat.pos;
+            smooth.motion = boat.motion;
+            smooth.yaw = boat.yaw;
+        }
+        Some(boat.rider_anchor())
     }
 
     pub fn alpha(&self) -> f64 {
@@ -242,7 +299,12 @@ mod tests {
         sim.player.food_level = 4;
         sim.player.movement_speed.base = 0.3;
         sim.player.set_sprinting(true);
-        sim.ride = Some((7, 1.0, false));
+        sim.ride = Some(Mount {
+            vehicle: 7,
+            offset: 1.0,
+            horse: false,
+            boat: false,
+        });
         sim.respawn();
         assert!(!sim.is_active());
         assert!(sim.ride.is_none());
