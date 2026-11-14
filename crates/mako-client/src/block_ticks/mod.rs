@@ -2,10 +2,11 @@ use std::collections::BTreeMap;
 
 use mako_physics::floor_double;
 use mako_world::{BlockState, ColumnPos, SectionPos, World};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::survival::rng::Rng;
 
+mod falling;
 mod liquid;
 
 type Pos = [i32; 3];
@@ -34,6 +35,7 @@ pub struct BlockTicks {
     now: u64,
     queue: BTreeMap<u64, Vec<Pos>>,
     due: FxHashMap<Pos, u64>,
+    moving: FxHashSet<Pos>,
     rng: Rng,
     changes: Vec<Pos>,
     picks: Vec<Pos>,
@@ -51,6 +53,7 @@ impl BlockTicks {
             now: 0,
             queue: BTreeMap::new(),
             due: FxHashMap::default(),
+            moving: FxHashSet::default(),
             rng,
             changes: Vec::new(),
             picks: Vec::new(),
@@ -107,6 +110,7 @@ impl BlockTicks {
         };
         match state.id() {
             id if liquid::kind(id).is_some() => self.liquid_changed(world, at, state),
+            id if falling::falls(id) => self.falling_changed(at),
             _ => {}
         }
     }
@@ -140,6 +144,7 @@ impl BlockTicks {
         };
         match state.id() {
             id if liquid::kind(id).is_some() => self.liquid_tick(world, at, state),
+            id if falling::falls(id) => self.falling_tick(world, at, state),
             _ => {}
         }
     }
