@@ -34,6 +34,7 @@ pub mod tiles;
 pub mod ui;
 pub mod vertex;
 pub mod visibility;
+pub mod water_overlay;
 pub mod weather;
 pub mod world_renderer;
 

@@ -30,6 +30,7 @@ use crate::sky::SkyRenderer;
 use crate::tile_mesh::TileVertex;
 use crate::tiles::TileRenderer;
 use crate::ui::{ICON_SIZE, Ui, UiRenderer};
+use crate::water_overlay::{WaterOverlay, WaterView};
 use crate::weather::{Bolt, RainColumn, WeatherRenderer};
 use crate::world_renderer::WorldRenderer;
 
@@ -88,6 +89,7 @@ pub struct Renderer {
     outline: OutlineRenderer,
     outline_target: Option<(Vec3, Vec3)>,
     sky: SkyRenderer,
+    water_overlay: WaterOverlay,
     sky_state: SkyState,
     weather: WeatherView,
     weather_renderer: WeatherRenderer,
@@ -510,6 +512,7 @@ impl Renderer {
             config.format,
             DEPTH_FORMAT,
         );
+        let water_overlay = WaterOverlay::new(&device, config.format, DEPTH_FORMAT);
         let cracks = CrackRenderer::new(
             &device,
             &frame_uniforms,
@@ -549,6 +552,7 @@ impl Renderer {
             outline,
             outline_target: None,
             sky,
+            water_overlay,
             sky_state: SkyState::default(),
             weather: WeatherView::default(),
             weather_renderer,
@@ -776,6 +780,15 @@ impl Renderer {
 
     pub fn set_sky_textures(&mut self, sun: &Image, moon_phases: &Image) -> bool {
         self.sky.set_textures(sun, moon_phases)
+    }
+
+    pub fn set_water_overlay_texture(&mut self, image: &Image) -> bool {
+        self.water_overlay
+            .set_texture(&self.device, &self.queue, image)
+    }
+
+    pub fn set_water_view(&mut self, view: Option<WaterView>) {
+        self.water_overlay.set_view(view);
     }
 
     pub fn set_cloud_texture(&mut self, image: &Image) -> bool {
@@ -1077,8 +1090,12 @@ impl Renderer {
         let bob = view_roll(self.view_roll)
             * camera_bob(self.view_bobbing, self.view_walked, self.view_bob);
         let view_proj = camera.view_proj_with(aspect, bob);
+        let sky_state = SkyState {
+            look: camera.forward().to_array(),
+            ..self.sky_state
+        };
         let environment =
-            Environment::with_weather(self.sky_state, self.world.render_distance(), self.weather);
+            Environment::with_weather(sky_state, self.world.render_distance(), self.weather);
         let sun = weathered_sun_brightness(environment.angle, environment.weather);
         self.world.set_sun_brightness(sun);
         let fog = environment
@@ -1095,6 +1112,7 @@ impl Renderer {
             self.tiles.set_fog(&self.queue, &fog);
         }
         let [lit, gamma, ambient, _] = self.world.light_params();
+        self.water_overlay.prepare(&self.queue);
         self.tiles.prepare(
             &self.queue,
             &view_proj,
@@ -1245,13 +1263,14 @@ impl Renderer {
                     self.entity_renderer.reset_depth(&mut pass);
                     self.entity_renderer.draw_hand(&mut pass);
                 }
+                self.water_overlay.draw(&mut pass);
                 self.ui_renderer.draw_in_depth_pass(&mut pass);
             }
         }
         if merge_overlay {
             return encoder;
         }
-        if self.entity_renderer.has_hand() {
+        if self.entity_renderer.has_hand() || self.water_overlay.is_active() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("hand"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1273,7 +1292,10 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
-            self.entity_renderer.draw_hand(&mut pass);
+            if self.entity_renderer.has_hand() {
+                self.entity_renderer.draw_hand(&mut pass);
+            }
+            self.water_overlay.draw(&mut pass);
         }
         if let (Some(motion), Some(weight)) = (&mut self.motion_blur, motion) {
             motion.draw(&mut encoder, &self.queue, view, weight);
