@@ -1,18 +1,52 @@
 use mako_assets::{GUI_ATLAS_HEIGHT, GUI_ATLAS_SIZE, Image};
-use mako_render::{Ui, rgb};
+use mako_render::{SKIN_SLOTS, Ui, rgb};
 use mako_world::SkinModel;
 
-const HEAD_SIZE: u32 = 8;
+pub const HEAD_SIZE: u32 = 8;
 const FACE_U: u32 = 8;
 const FACE_V: u32 = 8;
-const STEVE_AT: (u32, u32) = (768, 256);
-const ALEX_AT: (u32, u32) = (776, 256);
+const HAT_U: u32 = 40;
+const FACES_AT: (u32, u32) = (384, 1024);
+const FACES_PER_ROW: u32 = 32;
+const STEVE_CELL: u32 = 0;
+const ALEX_CELL: u32 = 1;
+const FIRST_SLOT_CELL: u32 = 2;
+pub const FACE_BYTES: usize = (HEAD_SIZE * HEAD_SIZE * 4) as usize;
 
-fn at(model: SkinModel) -> (u32, u32) {
-    match model {
-        SkinModel::Classic => STEVE_AT,
-        SkinModel::Slim => ALEX_AT,
+const fn cell_origin(cell: u32) -> (u32, u32) {
+    (
+        FACES_AT.0 + cell % FACES_PER_ROW * HEAD_SIZE,
+        FACES_AT.1 + cell / FACES_PER_ROW * HEAD_SIZE,
+    )
+}
+
+pub fn slot_origin(slot: u16) -> Option<(u32, u32)> {
+    (slot < SKIN_SLOTS).then(|| cell_origin(FIRST_SLOT_CELL + u32::from(slot)))
+}
+
+pub fn face(skin: &Image) -> Option<[u8; FACE_BYTES]> {
+    if skin.width < HAT_U + HEAD_SIZE
+        || skin.height < FACE_V + HEAD_SIZE
+        || skin.rgba.len() != (skin.width * skin.height * 4) as usize
+    {
+        return None;
     }
+    let mut out = [0u8; FACE_BYTES];
+    for y in 0..HEAD_SIZE {
+        for x in 0..HEAD_SIZE {
+            let at = |u: u32| (((FACE_V + y) * skin.width + u + x) * 4) as usize;
+            let (base, hat) = (at(FACE_U), at(HAT_U));
+            let alpha = u32::from(skin.rgba[hat + 3]);
+            let dst = ((y * HEAD_SIZE + x) * 4) as usize;
+            for c in 0..3 {
+                let under = u32::from(skin.rgba[base + c]);
+                let over = u32::from(skin.rgba[hat + c]);
+                out[dst + c] = ((over * alpha + under * (255 - alpha) + 127) / 255) as u8;
+            }
+            out[dst + 3] = 255;
+        }
+    }
+    Some(out)
 }
 
 pub fn paste(gui: &mut [u8], steve: &Image, alex: &Image) -> bool {
@@ -20,27 +54,28 @@ pub fn paste(gui: &mut [u8], steve: &Image, alex: &Image) -> bool {
     if gui.len() != size * GUI_ATLAS_HEIGHT as usize * 4 {
         return false;
     }
-    for (skin, (ox, oy)) in [(steve, STEVE_AT), (alex, ALEX_AT)] {
-        if skin.width < FACE_U + HEAD_SIZE
-            || skin.height < FACE_V + HEAD_SIZE
-            || skin.rgba.len() != (skin.width * skin.height * 4) as usize
-        {
+    for (skin, cell) in [(steve, STEVE_CELL), (alex, ALEX_CELL)] {
+        let Some(pixels) = face(skin) else {
             return false;
-        }
+        };
+        let (ox, oy) = cell_origin(cell);
         for y in 0..HEAD_SIZE {
-            for x in 0..HEAD_SIZE {
-                let src = (((FACE_V + y) * skin.width + FACE_U + x) * 4) as usize;
-                let dst = (((oy + y) * GUI_ATLAS_SIZE + ox + x) * 4) as usize;
-                gui[dst..dst + 3].copy_from_slice(&skin.rgba[src..src + 3]);
-                gui[dst + 3] = 255;
-            }
+            let src = (y * HEAD_SIZE * 4) as usize;
+            let dst = (((oy + y) * GUI_ATLAS_SIZE + ox) * 4) as usize;
+            let row = (HEAD_SIZE * 4) as usize;
+            gui[dst..dst + row].copy_from_slice(&pixels[src..src + row]);
         }
     }
     true
 }
 
-pub fn draw(ui: &mut Ui, x: f32, y: f32, model: SkinModel) {
-    let (u, v) = at(model);
+pub fn draw(ui: &mut Ui, x: f32, y: f32, model: SkinModel, slot: Option<u16>) {
+    let (u, v) = slot
+        .and_then(slot_origin)
+        .unwrap_or(cell_origin(match model {
+            SkinModel::Classic => STEVE_CELL,
+            SkinModel::Slim => ALEX_CELL,
+        }));
     ui.sprite(
         x,
         y,
@@ -63,14 +98,41 @@ mod tests {
         }
     }
 
+    fn set(image: &mut Image, x: u32, y: u32, rgba: [u8; 4]) {
+        let at = ((y * image.width + x) * 4) as usize;
+        image.rgba[at..at + 4].copy_from_slice(&rgba);
+    }
+
     #[test]
-    fn faces_are_copied_into_the_corner_of_the_atlas() {
+    fn default_faces_go_into_the_free_strip_of_the_atlas() {
         let mut gui = vec![0u8; (GUI_ATLAS_SIZE * GUI_ATLAS_HEIGHT * 4) as usize];
         assert!(paste(&mut gui, &skin(10), &skin(20)));
         let pixel = |x: u32, y: u32| gui[((y * GUI_ATLAS_SIZE + x) * 4) as usize..][..4].to_vec();
-        assert_eq!(pixel(STEVE_AT.0, STEVE_AT.1), [10, 10, 10, 255]);
-        assert_eq!(pixel(ALEX_AT.0 + 7, ALEX_AT.1 + 7), [20, 20, 20, 255]);
-        assert_eq!(pixel(STEVE_AT.0 - 1, STEVE_AT.1), [0, 0, 0, 0]);
+        assert_eq!(pixel(384, 1024), [10, 10, 10, 255]);
+        assert_eq!(pixel(399, 1031), [20, 20, 20, 255]);
+        assert_eq!(pixel(400, 1024), [0, 0, 0, 0]);
+        assert_eq!(pixel(384, 1023), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn hat_layer_is_blended_over_the_face() {
+        let mut image = skin(0);
+        set(&mut image, 8, 8, [100, 100, 100, 255]);
+        set(&mut image, 40, 8, [200, 0, 0, 255]);
+        set(&mut image, 9, 8, [100, 100, 100, 255]);
+        set(&mut image, 41, 8, [200, 0, 0, 0]);
+        let face = face(&image).unwrap();
+        assert_eq!(&face[0..4], &[200, 0, 0, 255]);
+        assert_eq!(&face[4..8], &[100, 100, 100, 255]);
+    }
+
+    #[test]
+    fn skin_slots_map_to_cells_inside_the_strip() {
+        assert_eq!(slot_origin(0), Some((400, 1024)));
+        assert_eq!(slot_origin(30), Some((384, 1032)));
+        let last = slot_origin(SKIN_SLOTS - 1).unwrap();
+        assert!(last.0 + HEAD_SIZE <= 640 && last.1 + HEAD_SIZE <= GUI_ATLAS_HEIGHT);
+        assert_eq!(slot_origin(SKIN_SLOTS), None);
     }
 
     #[test]
@@ -84,5 +146,6 @@ mod tests {
             rgba: vec![0; 4],
         };
         assert!(!paste(&mut gui, &broken, &skin(1)));
+        assert!(face(&broken).is_none());
     }
 }

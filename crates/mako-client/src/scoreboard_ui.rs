@@ -143,6 +143,8 @@ struct TabEntry {
     ping: i32,
     score: i32,
     model: SkinModel,
+    skin_url: Option<String>,
+    face: Option<u16>,
 }
 
 #[derive(Debug, Default)]
@@ -235,6 +237,8 @@ impl TabList {
                     ping: info.ping,
                     score,
                     model: info.skin_model(),
+                    skin_url: info.textures.as_ref().and_then(|t| t.skin_url.clone()),
+                    face: None,
                 });
             }
         }
@@ -287,6 +291,15 @@ impl TabList {
         }
     }
 
+    pub fn resolve_faces(&mut self, mut slot_of: impl FnMut(&str) -> Option<u16>) {
+        if !self.heads {
+            return;
+        }
+        for entry in &mut self.entries {
+            entry.face = entry.skin_url.as_deref().and_then(&mut slot_of);
+        }
+    }
+
     pub fn draw(&self, ui: &mut Ui, font: &BitmapFont) {
         let (w, _) = ui.size();
         let w = w.ceil();
@@ -327,7 +340,7 @@ impl TabList {
                 continue;
             };
             if self.heads {
-                heads::draw(ui, x, cy, entry.model);
+                heads::draw(ui, x, cy, entry.model, entry.face);
             }
             let tx = x + head_width;
             let alpha = if entry.spectator {
