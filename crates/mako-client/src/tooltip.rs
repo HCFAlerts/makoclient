@@ -1,17 +1,75 @@
-use mako_inventory::items::language_key;
+use mako_inventory::items::{DYES, language_key};
 use mako_protocol::nbt::{Nbt, read_root};
+use mako_render::tile_mesh::pattern_file;
 use mako_render::{Color, Ui, rgb, rgba};
 use mako_world::{Enchantment, ItemStack};
 
+use crate::hud_mods::POTIONS;
 use crate::{chat::Translations, font::BitmapFont};
 
 const MAX_LORE_LINES: usize = 32;
+const MAX_EFFECTS: usize = 32;
+const MAX_PATTERN_LINES: usize = 6;
 const WHITE: u32 = 0xffffff;
 const AQUA: u32 = 0x55ffff;
 const GRAY: u32 = 0xaaaaaa;
+const BLUE: u32 = 0x5555ff;
+const RED: u32 = 0xff5555;
 const DARK_PURPLE: u32 = 0xaa00aa;
 const ENCHANTED_BOOK: u16 = 403;
 const MAX_STORED_ENCHANTMENTS: usize = 32;
+const POTION: u16 = 373;
+const SPAWN_EGG: u16 = 383;
+const BANNER: u16 = 425;
+const SPLASH_BIT: u16 = 0x4000;
+const DRINKABLE_BIT: u16 = 0x2000;
+const AWKWARD_BIT: u16 = 0x10;
+const THICK_BIT: u16 = 0x20;
+const LEVEL_TWO_BIT: u16 = 0x20;
+const EXTENDED_BIT: u16 = 0x40;
+const MUNDANE_BIT: u16 = 0x40;
+const HIDE_ADDITIONAL: i32 = 32;
+const HARMFUL: [u8; 9] = [2, 4, 7, 9, 15, 17, 18, 19, 20];
+// Name id, effect id, duration in ticks for regular, level II and extended.
+const POTION_TYPES: [(u16, u8, [u32; 3]); 13] = [
+    (1, 10, [900, 440, 1800]),
+    (2, 1, [3600, 1800, 9600]),
+    (3, 12, [3600, 0, 9600]),
+    (4, 19, [900, 430, 1800]),
+    (5, 6, [0, 0, 0]),
+    (6, 16, [3600, 0, 9600]),
+    (8, 18, [1800, 0, 4800]),
+    (9, 5, [3600, 1800, 9600]),
+    (10, 2, [1800, 0, 4800]),
+    (11, 8, [3600, 1800, 9600]),
+    (12, 7, [0, 0, 0]),
+    (13, 13, [3600, 0, 9600]),
+    (14, 14, [3600, 0, 9600]),
+];
+const EGGS: [(u16, &str); 22] = [
+    (50, "Creeper"),
+    (51, "Skeleton"),
+    (52, "Spider"),
+    (54, "Zombie"),
+    (55, "Slime"),
+    (56, "Ghast"),
+    (57, "PigZombie"),
+    (58, "Enderman"),
+    (59, "CaveSpider"),
+    (60, "Silverfish"),
+    (61, "Blaze"),
+    (62, "LavaSlime"),
+    (90, "Pig"),
+    (91, "Sheep"),
+    (92, "Cow"),
+    (93, "Chicken"),
+    (94, "Squid"),
+    (95, "Wolf"),
+    (96, "MushroomCow"),
+    (98, "Ozelot"),
+    (100, "EntityHorse"),
+    (120, "Villager"),
+];
 const COLOR_CODES: [u32; 16] = [
     0x000000, 0x0000aa, 0x00aa00, 0x00aaaa, 0xaa0000, 0xaa00aa, 0xffaa00, 0xaaaaaa, 0x555555,
     0x5555ff, 0x55ff55, 0x55ffff, 0xff5555, 0xff55ff, 0xffff55, 0xffffff,
@@ -58,11 +116,13 @@ struct Display {
     stored_enchantments: Vec<Enchantment>,
 }
 
-fn display(stack: &ItemStack) -> Display {
-    let Some(mut raw) = stack.raw_tag.as_deref() else {
-        return Display::default();
-    };
-    let Ok(Some(tag)) = read_root(&mut raw) else {
+fn tag_nbt(stack: &ItemStack) -> Option<Nbt> {
+    let mut raw = stack.raw_tag.as_deref()?;
+    read_root(&mut raw).ok().flatten()
+}
+
+fn display(stack: &ItemStack, tag: Option<&Nbt>) -> Display {
+    let Some(tag) = tag else {
         return Display::default();
     };
     let display = tag.get("display");
@@ -118,6 +178,174 @@ fn enchantment_name(lang: &Translations, id: i16, level: i16) -> String {
     format!("{name} {level}")
 }
 
+struct Effect {
+    id: u8,
+    amplifier: u8,
+    ticks: u32,
+}
+
+fn brewed_effects(meta: u16) -> Vec<Effect> {
+    if meta & (SPLASH_BIT | DRINKABLE_BIT) == 0 {
+        return Vec::new();
+    }
+    let Some(&(_, id, ticks)) = POTION_TYPES.iter().find(|(name, _, _)| *name == meta & 15) else {
+        return Vec::new();
+    };
+    let index = if meta & EXTENDED_BIT != 0 {
+        2
+    } else if meta & LEVEL_TWO_BIT != 0 {
+        1
+    } else {
+        0
+    };
+    let ticks = ticks[index];
+    let ticks = if meta & SPLASH_BIT != 0 {
+        ticks * 3 / 4
+    } else {
+        ticks
+    };
+    vec![Effect {
+        id,
+        amplifier: u8::from(meta & LEVEL_TWO_BIT != 0),
+        ticks,
+    }]
+}
+
+fn custom_effects(nbt: &Nbt) -> Vec<Effect> {
+    nbt.get("CustomPotionEffects")
+        .and_then(Nbt::as_list)
+        .map(|list| {
+            list.iter()
+                .take(MAX_EFFECTS)
+                .filter_map(|entry| {
+                    Some(Effect {
+                        id: u8::try_from(entry.int("Id")?).ok()?,
+                        amplifier: u8::try_from(entry.int("Amplifier").unwrap_or(0)).unwrap_or(0),
+                        ticks: u32::try_from(entry.int("Duration").unwrap_or(0)).unwrap_or(0),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn potion_key(id: u8) -> Option<&'static str> {
+    POTIONS
+        .iter()
+        .find(|kind| kind.id == id)
+        .map(|kind| kind.key)
+}
+
+fn duration(ticks: u32) -> String {
+    let seconds = ticks / 20;
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+fn potency(lang: &Translations, amplifier: u8) -> String {
+    if (1..=3).contains(&amplifier) {
+        translate(lang, &format!("potion.potency.{amplifier}"))
+    } else {
+        (usize::from(amplifier) + 1).to_string()
+    }
+}
+
+fn effect_line(lang: &Translations, effect: &Effect) -> Line {
+    let name = potion_key(effect.id).map_or_else(
+        || format!("Effect {}", effect.id),
+        |key| translate(lang, key),
+    );
+    let name = if effect.amplifier == 0 {
+        name
+    } else {
+        format!("{name} {}", potency(lang, effect.amplifier))
+    };
+    let text = if effect.ticks == 0 {
+        name
+    } else {
+        format!("{name} ({})", duration(effect.ticks))
+    };
+    Line {
+        text,
+        color: rgb(if HARMFUL.contains(&effect.id) {
+            RED
+        } else {
+            BLUE
+        }),
+    }
+}
+
+fn potion_name(lang: &Translations, meta: u16) -> Option<String> {
+    if meta == 0 {
+        return None;
+    }
+    let splash = if meta & SPLASH_BIT != 0 {
+        format!("{} ", translate(lang, "potion.prefix.grenade"))
+    } else {
+        String::new()
+    };
+    if let Some(first) = brewed_effects(meta).first() {
+        let key = potion_key(first.id)?;
+        return Some(format!(
+            "{splash}{}",
+            translate(lang, &format!("{key}.postfix"))
+        ));
+    }
+    let base = if meta & AWKWARD_BIT != 0 {
+        "awkward"
+    } else if meta & THICK_BIT != 0 {
+        "thick"
+    } else if meta & MUNDANE_BIT != 0 {
+        "mundane"
+    } else {
+        return None;
+    };
+    Some(format!(
+        "{splash}{} {}",
+        translate(lang, &format!("potion.prefix.{base}")),
+        translate(lang, "item.potion.name")
+    ))
+}
+
+fn spawn_egg_name(lang: &Translations, meta: u16) -> Option<String> {
+    let (_, entity) = EGGS.iter().find(|(id, _)| *id == meta)?;
+    Some(format!(
+        "{} {}",
+        translate(lang, "item.monsterPlacer.name"),
+        translate(lang, &format!("entity.{entity}.name"))
+    ))
+}
+
+fn special_name(stack: &ItemStack, lang: &Translations) -> Option<String> {
+    let meta = u16::try_from(stack.damage).ok()?;
+    match stack.item {
+        POTION => potion_name(lang, meta),
+        SPAWN_EGG => spawn_egg_name(lang, meta),
+        _ => None,
+    }
+}
+
+fn banner_lines(lang: &Translations, nbt: &Nbt) -> Vec<Line> {
+    nbt.get("BlockEntityTag")
+        .and_then(|tag| tag.get("Patterns"))
+        .and_then(Nbt::as_list)
+        .map_or_else(Vec::new, |list| {
+            list.iter()
+                .filter_map(|entry| {
+                    let file = pattern_file(entry.str("Pattern")?)?;
+                    if file == "base" {
+                        return None;
+                    }
+                    let color = DYES[usize::try_from(entry.int("Color")?).ok()? & 15];
+                    Some(Line {
+                        text: translate(lang, &format!("item.banner.{file}.{color}")),
+                        color: rgb(GRAY),
+                    })
+                })
+                .take(MAX_PATTERN_LINES)
+                .collect()
+        })
+}
+
 pub fn strip_codes(text: &str) -> String {
     let mut out = String::new();
     let mut chars = text.chars();
@@ -145,15 +373,17 @@ pub fn code_color(text: &str, base: u32) -> u32 {
 }
 
 pub fn lines(stack: &ItemStack, lang: &Translations) -> Vec<Line> {
-    let extra = display(stack);
+    let tag = tag_nbt(stack);
+    let extra = display(stack, tag.as_ref());
+    let meta = u16::try_from(stack.damage).unwrap_or(0);
     let enchanted = !stack.enchantments.is_empty();
     let base = if enchanted { AQUA } else { WHITE };
     let name = match &extra.name {
         Some(custom) => custom.clone(),
-        None => match language_key(stack) {
+        None => special_name(stack, lang).unwrap_or_else(|| match language_key(stack) {
             Some(key) => translate(lang, &key),
             None => format!("Item {}", stack.item),
-        },
+        }),
     };
     let mut out = vec![Line {
         color: rgb(code_color(&name, base)),
@@ -171,6 +401,27 @@ pub fn lines(stack: &ItemStack, lang: &Translations) -> Vec<Line> {
             text: enchantment_name(lang, e.id, e.level),
             color: rgb(GRAY),
         });
+    }
+    if stack.item == POTION && extra.hide_flags & HIDE_ADDITIONAL == 0 {
+        let custom = tag.as_ref().map(custom_effects).unwrap_or_default();
+        let effects = if custom.is_empty() {
+            brewed_effects(meta)
+        } else {
+            custom
+        };
+        if effects.is_empty() && meta != 0 {
+            out.push(Line {
+                text: translate(lang, "potion.empty"),
+                color: rgb(GRAY),
+            });
+        }
+        out.extend(effects.iter().map(|effect| effect_line(lang, effect)));
+    }
+    if stack.item == BANNER
+        && extra.hide_flags & HIDE_ADDITIONAL == 0
+        && let Some(tag) = &tag
+    {
+        out.extend(banner_lines(lang, tag));
     }
     for lore in &extra.lore {
         out.push(Line {
@@ -228,6 +479,7 @@ pub fn draw_lines(ui: &mut Ui, font: &BitmapFont, lines: &[Line], x: f32, y: f32
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mako_protocol::nbt::write_root;
 
     fn lang() -> Translations {
         Translations::parse(
@@ -303,5 +555,113 @@ mod tests {
         let mut stack = sword();
         stack.raw_tag = Some(vec![10, 0, 0, 9, 255].into_boxed_slice());
         assert_eq!(lines(&stack, &lang()).len(), 1);
+    }
+
+    fn item(item: u16, damage: i16) -> ItemStack {
+        ItemStack {
+            item,
+            count: 1,
+            damage,
+            enchantments: Vec::new(),
+            tag_hash: 0,
+            raw_tag: None,
+            dye: None,
+        }
+    }
+
+    fn tagged(root: Nbt) -> Option<Box<[u8]>> {
+        let mut out = Vec::new();
+        write_root(&mut out, Some(&root));
+        Some(out.into_boxed_slice())
+    }
+
+    fn brewing_lang() -> Translations {
+        Translations::parse(
+            "item.potion.name=Potion\nitem.emptyPotion.name=Water Bottle\nitem.monsterPlacer.name=Spawn\nentity.Creeper.name=Creeper\npotion.prefix.grenade=Splash\npotion.prefix.awkward=Awkward\npotion.prefix.mundane=Mundane\npotion.empty=No Effects\npotion.potency.1=II\npotion.moveSpeed=Speed\npotion.moveSpeed.postfix=Potion of Swiftness\npotion.poison=Poison\npotion.poison.postfix=Potion of Poison\npotion.heal=Instant Health\npotion.heal.postfix=Potion of Healing\nitem.banner.cross.red=Red Saltire\nitem.banner.stripe_bottom.red=Red Base Fess\n",
+        )
+    }
+
+    #[test]
+    fn potion_names_follow_the_damage_value() {
+        let lang = brewing_lang();
+        assert_eq!(
+            lines(&item(POTION, 8194), &lang)[0].text,
+            "Potion of Swiftness"
+        );
+        assert_eq!(
+            lines(&item(POTION, 16386), &lang)[0].text,
+            "Splash Potion of Swiftness"
+        );
+        assert_eq!(lines(&item(POTION, 16), &lang)[0].text, "Awkward Potion");
+        assert_eq!(lines(&item(POTION, 64), &lang)[0].text, "Mundane Potion");
+        assert_eq!(lines(&item(POTION, 0), &lang)[0].text, "Water Bottle");
+    }
+
+    #[test]
+    fn potion_effect_lines_show_level_duration_and_harm() {
+        let lang = brewing_lang();
+        let level_two = lines(&item(POTION, 8226), &lang);
+        assert_eq!(level_two[1].text, "Speed II (1:30)");
+        assert_eq!(level_two[1].color, rgb(BLUE));
+        let poison = lines(&item(POTION, 8196), &lang);
+        assert_eq!(poison[1].text, "Poison (0:45)");
+        assert_eq!(poison[1].color, rgb(RED));
+        assert_eq!(lines(&item(POTION, 8258), &lang)[1].text, "Speed (8:00)");
+        let splash = lines(&item(POTION, 16386), &lang);
+        assert_eq!(splash[0].text, "Splash Potion of Swiftness");
+        assert_eq!(splash[1].text, "Speed (2:15)");
+        assert_eq!(lines(&item(POTION, 8197), &lang)[1].text, "Instant Health");
+        assert_eq!(lines(&item(POTION, 16), &lang)[1].text, "No Effects");
+    }
+
+    #[test]
+    fn custom_potion_effects_come_from_the_tag() {
+        let lang = brewing_lang();
+        let effect = Nbt::Compound(vec![
+            ("Id".into(), Nbt::Byte(19)),
+            ("Amplifier".into(), Nbt::Byte(1)),
+            ("Duration".into(), Nbt::Int(600)),
+        ]);
+        let mut stack = item(POTION, 0);
+        stack.raw_tag = tagged(Nbt::Compound(vec![(
+            "CustomPotionEffects".into(),
+            Nbt::List(vec![effect]),
+        )]));
+        let out = lines(&stack, &lang);
+        assert_eq!(out[1].text, "Poison II (0:30)");
+        assert_eq!(out[1].color, rgb(RED));
+    }
+
+    #[test]
+    fn spawn_eggs_are_named_after_their_entity() {
+        let lang = brewing_lang();
+        assert_eq!(lines(&item(SPAWN_EGG, 50), &lang)[0].text, "Spawn Creeper");
+        assert_eq!(lines(&item(SPAWN_EGG, 99), &lang)[0].text, "Spawn");
+    }
+
+    #[test]
+    fn banner_patterns_list_colour_and_pattern_names() {
+        let lang = brewing_lang();
+        let pattern = |code: &str| {
+            Nbt::Compound(vec![
+                ("Color".into(), Nbt::Byte(1)),
+                ("Pattern".into(), Nbt::String(code.into())),
+            ])
+        };
+        let banner = |patterns: Vec<Nbt>| {
+            tagged(Nbt::Compound(vec![(
+                "BlockEntityTag".into(),
+                Nbt::Compound(vec![("Patterns".into(), Nbt::List(patterns))]),
+            )]))
+        };
+        let mut stack = item(BANNER, 0);
+        stack.raw_tag = banner(vec![pattern("cr"), pattern("bs")]);
+        let out = lines(&stack, &lang);
+        assert_eq!(out[1].text, "Red Saltire");
+        assert_eq!(out[1].color, rgb(GRAY));
+        assert_eq!(out[2].text, "Red Base Fess");
+        let mut many = item(BANNER, 0);
+        many.raw_tag = banner(vec![pattern("bs"); 10]);
+        assert_eq!(lines(&many, &lang).len(), 1 + MAX_PATTERN_LINES);
     }
 }
