@@ -8,6 +8,10 @@ import net.minecraft.network.packet.s2c.play.ChatMessageS2CPacket;
 import net.minecraft.network.packet.s2c.play.ChunkDeltaUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.CloseScreenS2CPacket;
 import net.minecraft.network.packet.s2c.play.ConfirmGuiActionS2CPacket;
+import net.minecraft.network.packet.s2c.play.EntitiesDestroyS2CPacket;
+import net.minecraft.network.packet.s2c.play.EntityPositionS2CPacket;
+import net.minecraft.network.packet.s2c.play.EntityS2CPacket;
+import net.minecraft.network.packet.s2c.play.EntitySpawnS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityStatusS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityVelocityUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.HealthUpdateS2CPacket;
@@ -96,5 +100,38 @@ public abstract class ClientPlayNetworkHandlerMixin {
 	@Inject(method = "onChunkDeltaUpdate", at = @At("HEAD"))
 	private void makoOracleChunkDelta(ChunkDeltaUpdateS2CPacket packet, CallbackInfo ci) {
 		Oracle.get().receivedChunkDelta(packet);
+	}
+
+	@Inject(method = "onEntitySpawn", at = @At("HEAD"))
+	private void makoOracleObjectSpawn(EntitySpawnS2CPacket packet, CallbackInfo ci) {
+		Oracle.get().receivedEntity(0x0E, packet);
+	}
+
+	@Inject(method = "onVelocityUpdate", at = @At("HEAD"))
+	private void makoOracleVelocity(EntityVelocityUpdateS2CPacket packet, CallbackInfo ci) {
+		Oracle.get().receivedEntity(0x12, packet);
+	}
+
+	@Inject(method = "onEntitiesDestroy", at = @At("HEAD"))
+	private void makoOracleDestroy(EntitiesDestroyS2CPacket packet, CallbackInfo ci) {
+		Oracle.get().receivedEntity(0x13, packet);
+	}
+
+	@Inject(method = "onEntityUpdate", at = @At("HEAD"))
+	private void makoOracleEntityMove(EntityS2CPacket packet, CallbackInfo ci) {
+		int id = 0x14;
+		if (packet instanceof EntityS2CPacket.MoveRelative) {
+			id = 0x15;
+		} else if (packet instanceof EntityS2CPacket.Rotate) {
+			id = 0x16;
+		} else if (packet instanceof EntityS2CPacket.RotateAndMoveRelative) {
+			id = 0x17;
+		}
+		Oracle.get().receivedEntity(id, packet);
+	}
+
+	@Inject(method = "onEntityPosition", at = @At("HEAD"))
+	private void makoOracleEntityPosition(EntityPositionS2CPacket packet, CallbackInfo ci) {
+		Oracle.get().receivedEntity(0x18, packet);
 	}
 }

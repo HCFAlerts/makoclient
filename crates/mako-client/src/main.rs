@@ -40,6 +40,7 @@ mod options_menu;
 mod pack_menu;
 mod packs;
 mod particles;
+mod projectiles;
 mod scoreboard_ui;
 mod screenshot;
 mod server_ui;

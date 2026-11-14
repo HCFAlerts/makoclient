@@ -574,6 +574,41 @@ impl VersionJar {
     }
 }
 
+pub const ARROW_TEXTURE: &str = "assets/minecraft/textures/entity/arrow.png";
+pub const PARTICLES_TEXTURE: &str = "assets/minecraft/textures/particle/particles.png";
+pub const ARROW_SIZE: u32 = 32;
+pub const PARTICLES_SIZE: u32 = 128;
+
+#[derive(Debug, Clone, Default)]
+pub struct ProjectileTextures {
+    pub arrow: Option<Image>,
+    pub particles: Option<Image>,
+}
+
+impl VersionJar {
+    pub fn projectile_textures(&mut self) -> ProjectileTextures {
+        let mut load = |path: &str, size: u32| {
+            let image = match self.read(path).and_then(|bytes| decode_png(&bytes)) {
+                Ok(image) => image,
+                Err(e) => {
+                    log::warn!("cannot load projectile texture {path}: {e}");
+                    return None;
+                }
+            };
+            if image.width == size && image.height == size {
+                Some(image)
+            } else {
+                log::warn!("projectile texture {path} is not {size}x{size}");
+                None
+            }
+        };
+        ProjectileTextures {
+            arrow: load(ARROW_TEXTURE, ARROW_SIZE),
+            particles: load(PARTICLES_TEXTURE, PARTICLES_SIZE),
+        }
+    }
+}
+
 fn texture_stem<'a>(name: &'a str, dir: &str) -> Option<&'a str> {
     let stem = name.strip_prefix(dir)?.strip_suffix(".png")?;
     (!stem.is_empty() && !stem.contains('/')).then_some(stem)
@@ -994,6 +1029,35 @@ mod tests {
         assert!(textures[5].is_none());
         assert!(textures[ARMOUR_TEXTURES - 1].is_some());
         assert_eq!(textures.iter().flatten().count(), 2);
+    }
+
+    #[test]
+    fn projectile_textures_load_and_skip_bad_sizes() {
+        let image = |w: u32, h: u32| {
+            encode(
+                w,
+                h,
+                png::ColorType::Rgba,
+                png::BitDepth::Eight,
+                None,
+                &vec![7; (w * h * 4) as usize],
+            )
+        };
+        let tmp = TempDir::new();
+        write_jar(
+            &tmp.0,
+            "shots",
+            &[
+                (ARROW_TEXTURE, image(32, 32)),
+                (PARTICLES_TEXTURE, image(64, 64)),
+            ],
+        );
+        let textures = MinecraftDir::at(&tmp.0)
+            .version("shots")
+            .unwrap()
+            .projectile_textures();
+        assert_eq!(textures.arrow.map(|a| (a.width, a.height)), Some((32, 32)));
+        assert!(textures.particles.is_none());
     }
 
     #[test]

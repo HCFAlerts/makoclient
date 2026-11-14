@@ -16,8 +16,8 @@ use mako_render::{
 
 use crate::app::{
     apply_video_options, block_outline, collect_cracks, load_armour, load_atlas,
-    load_cloud_texture, load_gui_atlas, load_mobs, load_panorama_textures, load_shadow_texture,
-    load_skins, load_sky_textures, load_weather_textures,
+    load_cloud_texture, load_gui_atlas, load_mobs, load_panorama_textures, load_projectiles,
+    load_shadow_texture, load_skins, load_sky_textures, load_weather_textures,
 };
 use crate::chat::Translations;
 use crate::containers::ContainerUi;
@@ -34,6 +34,7 @@ use crate::mods::Mods;
 use crate::net::WindowUpdate;
 use crate::options_menu::{OptionsMenu, Page};
 use crate::particles::{ParticleEvent, Particles};
+use crate::projectiles::{self, ProjectileView, Projectiles};
 use crate::sim::Sim;
 use crate::weather::{FANCY_RADIUS, collect_columns};
 use crate::widgets::Field;
@@ -957,6 +958,66 @@ fn armour_scene(renderer: &mut Renderer, icons: &ItemIcons, textured: bool) {
     }
 }
 
+fn projectile_scene(
+    renderer: &mut Renderer,
+    world: &World,
+    icons: &ItemIcons,
+    camera: &Camera,
+    textured: bool,
+) {
+    let (x, y, z) = (SPAWN.0, SPAWN.1, SPAWN.2);
+    let fixed = |dx: f64, dy: f64, dz: f64| FixedPos {
+        x: ((x + dx) * 32.0) as i32,
+        y: ((y + dy) * 32.0) as i32,
+        z: ((z + dz) * 32.0) as i32,
+    };
+    let angler = 50;
+    let objects = [
+        (1, 60, 1, fixed(-3.2, 1.7, 4.0), [12_000, 1_200, 800]),
+        (2, 60, 1, fixed(-1.4, 2.6, 5.0), [3_200, -9_000, 2_400]),
+        (3, 61, 0, fixed(-1.5, 1.1, 2.6), [0; 3]),
+        (4, 62, 0, fixed(-0.7, 1.3, 2.6), [0; 3]),
+        (5, 65, 0, fixed(0.1, 1.1, 2.6), [0; 3]),
+        (6, 73, 16_421, fixed(0.9, 1.3, 2.6), [0; 3]),
+        (7, 90, angler, fixed(1.3, 0.1, 3.2), [0; 3]),
+    ];
+    let mut entities = mako_world::Entities::default();
+    for (id, kind, data, pos, velocity) in objects {
+        let mut entity = Entity::new(EntityKind::Object { kind, data }, pos, 0, 0);
+        entity.velocity = velocity;
+        entities.spawn(id, entity);
+    }
+    let mut projectiles = Projectiles::default();
+    projectiles.sync(&entities);
+    for _ in 0..3 {
+        projectiles.advance(crate::sim::TICK_SECONDS as f32, world);
+    }
+    let fisher = Vec3::new((x + 2.6) as f32, y as f32, (z + 5.0) as f32);
+    let fisher_yaw = 150.0;
+    let mesh = renderer.entities_mut();
+    mesh.clear();
+    mesh.player(&snapshot_player(
+        fisher,
+        fisher_yaw,
+        SkinModel::Classic,
+        (None, None),
+        textured,
+    ));
+    let forward = camera.forward();
+    let right = forward.cross(Vec3::Y).normalize_or_zero();
+    let up = right.cross(forward).normalize_or_zero();
+    projectiles.draw(
+        mesh,
+        &ProjectileView {
+            eye: camera.position,
+            right,
+            up,
+        },
+        icons,
+        |id| (id == angler).then(|| projectiles::rod_hand(fisher, fisher_yaw, false)),
+    );
+}
+
 fn push_players(renderer: &mut Renderer, scene: &Scene, textured: bool) -> Result<()> {
     let custom = load_custom(renderer, scene)?;
     let custom_model = if scene.name == Some("players-slim") {
@@ -1873,11 +1934,15 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         );
         hand_scene(&mut renderer, &icons, "hand-sword", textured);
     }
+    load_projectiles(&renderer);
     if matches!(scene.name, Some("players" | "players-slim")) {
         push_players(&mut renderer, scene, textured)?;
     }
     if scene.name == Some("players-armour") {
         armour_scene(&mut renderer, &icons, textured);
+    }
+    if scene.name == Some("projectiles") {
+        projectile_scene(&mut renderer, &world, &icons, &camera, textured);
     }
     if let Some(
         name @ ("hand-empty" | "hand-sword" | "hand-block" | "hand-chest" | "hand-skull"

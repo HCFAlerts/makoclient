@@ -4,7 +4,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use glam::{Mat4, Vec3};
-use mako_assets::{BlockAtlas, Image};
+use mako_assets::{BlockAtlas, Image, ProjectileTextures};
 
 use crate::blur::BackgroundBlur;
 use crate::boxes::{BoxRenderer, Boxes};
@@ -815,6 +815,10 @@ impl Renderer {
 
     pub fn set_glint_texture(&self, image: &Image) -> bool {
         self.entity_renderer.set_glint(&self.queue, image)
+    }
+
+    pub fn set_projectile_textures(&self, textures: &ProjectileTextures) {
+        self.entity_renderer.set_projectiles(textures, &self.queue);
     }
 
     pub fn set_player_skins(&self, steve: &Image, alex: &Image) -> bool {

@@ -14,6 +14,7 @@ final class Scenario {
 	boolean fall;
 	@SerializedName("hit_particles")
 	boolean hitParticles;
+	boolean projectiles;
 	int selected;
 	int food = 20;
 	int[][] probe = new int[0][];

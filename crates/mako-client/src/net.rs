@@ -726,6 +726,8 @@ impl NetSession {
                         velocity.map(|v| f64::from(v) / 8000.0),
                     ));
                     self.stats.knockbacks += 1;
+                } else {
+                    world.entities.set_velocity(id, velocity);
                 }
             }
             ServerEvent::Explosion {

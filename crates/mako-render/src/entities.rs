@@ -1,9 +1,9 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Mat4, Vec3};
 use mako_assets::{
-    ARMOUR_HEIGHT, ARMOUR_TEXTURES, ARMOUR_WIDTH, GLINT_SIZE, GUI_ATLAS_HEIGHT, GUI_ATLAS_SIZE,
-    GUI_FONT, HeldModel, Image, MOB_AREA_HEIGHT, MOB_ORIGINS, MOB_TEXTURE_COUNT, MOB_TEXTURES,
-    TINT_NONE,
+    ARMOUR_HEIGHT, ARMOUR_TEXTURES, ARMOUR_WIDTH, ARROW_SIZE, GLINT_SIZE, GUI_ATLAS_HEIGHT,
+    GUI_ATLAS_SIZE, GUI_FONT, HeldModel, Image, MOB_AREA_HEIGHT, MOB_ORIGINS, MOB_TEXTURE_COUNT,
+    MOB_TEXTURES, PARTICLES_SIZE, ProjectileTextures, TINT_NONE,
 };
 use mako_world::SkinModel;
 use wgpu::util::DeviceExt;
@@ -17,12 +17,13 @@ use crate::player_model::{
     display_matrix, entity_shade, hand_matrix, inventory_light, inventory_matrix, render_feet,
     root_matrix, skin_boxes,
 };
+use crate::projectiles::{ARROW_ORIGIN, BOBBER_CELL, BOBBER_ORIGIN, BOBBER_SIZE};
 use crate::queue_gate::GatedQueue;
 use crate::ui::Color;
 
 pub const SHEET_WIDTH: u32 = 1024;
 const SKIN_AREA_HEIGHT: u32 = 1024;
-const ARMOUR_TOP: u32 = SKIN_AREA_HEIGHT;
+pub(crate) const ARMOUR_TOP: u32 = SKIN_AREA_HEIGHT;
 const ARMOUR_AREA_HEIGHT: u32 = 64;
 pub(crate) const GUI_TOP: u32 = ARMOUR_TOP + ARMOUR_AREA_HEIGHT;
 pub(crate) const MOB_TOP: u32 = GUI_TOP + GUI_ATLAS_SIZE;
@@ -1117,6 +1118,31 @@ impl EntityRenderer {
         }
     }
 
+    pub fn set_projectiles(&self, textures: &ProjectileTextures, queue: &wgpu::Queue) {
+        if let Some(arrow) = &textures.arrow
+            && arrow.width == ARROW_SIZE
+            && arrow.height == ARROW_SIZE
+            && arrow.rgba.len() == (ARROW_SIZE * ARROW_SIZE * 4) as usize
+        {
+            let layout = Region::image(ARROW_SIZE, ARROW_SIZE);
+            self.write_region(queue, &arrow.rgba, ARROW_ORIGIN, layout);
+        }
+        if let Some(particles) = &textures.particles
+            && particles.width == PARTICLES_SIZE
+            && particles.height == PARTICLES_SIZE
+            && particles.rgba.len() == (PARTICLES_SIZE * PARTICLES_SIZE * 4) as usize
+        {
+            let (x, y) = BOBBER_CELL;
+            let layout = Region {
+                offset: u64::from((y * PARTICLES_SIZE + x) * 4),
+                stride: PARTICLES_SIZE * 4,
+                width: BOBBER_SIZE,
+                height: BOBBER_SIZE,
+            };
+            self.write_region(queue, &particles.rgba, BOBBER_ORIGIN, layout);
+        }
+    }
+
     pub fn prepare(
         &mut self,
         uniforms: &mut FrameUniforms,
@@ -1189,6 +1215,17 @@ impl Region {
             width,
             height,
         }
+    }
+}
+
+#[cfg(test)]
+impl EntityMesh {
+    pub(crate) fn model_vertices(&self) -> Vec<([f32; 3], [f32; 2])> {
+        self.batches[Layer::Model as usize]
+            .vertices
+            .iter()
+            .map(|v| (v.pos, v.uv))
+            .collect()
     }
 }
 
@@ -1444,6 +1481,10 @@ mod tests {
     #[test]
     fn the_sheet_leaves_room_for_armour_and_the_gui_copy() {
         const { assert!(ARMOUR_TOP + 32 <= GUI_TOP) };
+        let armour_end = armour_origin(ARMOUR_TEXTURES - 1).0 + ARMOUR_WIDTH;
+        assert!(ARROW_ORIGIN.0 >= armour_end && ARROW_ORIGIN.0 + ARROW_SIZE <= BOBBER_ORIGIN.0);
+        assert!(BOBBER_ORIGIN.0 + BOBBER_SIZE <= SHEET_WIDTH);
+        assert!(ARROW_ORIGIN.1 + ARROW_SIZE <= GUI_TOP && BOBBER_ORIGIN.1 + BOBBER_SIZE <= GUI_TOP);
         assert_eq!(MOB_TOP, GUI_TOP + GUI_ATLAS_SIZE);
         assert_eq!(GLINT_TOP, MOB_TOP + MOB_AREA_HEIGHT);
         assert_eq!(SHEET_HEIGHT, GLINT_TOP + GLINT_SIZE);

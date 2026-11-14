@@ -7,6 +7,7 @@ mod liquid;
 mod math;
 mod placing;
 mod player;
+mod projectile;
 mod ride;
 mod rules;
 mod shapes;
@@ -20,6 +21,7 @@ pub use aabb::Aabb;
 pub use combat::{
     ClickAction, ClickEnv, ClickInput, ClickSound, Clicker, DigStatus, Pick, Point, Target,
     UseTicks, distance, entity_box, eye_medium, intercept, look_vector, outline_box, pick,
+    trace_block_hit,
 };
 pub use dig::is_diggable;
 pub use fall::{fall_damage, landing_multiplier};
@@ -27,7 +29,8 @@ pub use math::{cos, floor_double, sin, sqrt_float};
 pub use player::{
     Abilities, Effects, EntityAction, Input, MovePacket, Player, SentState, TickOutput,
 };
+pub use projectile::{Projectile, ProjectileKind, ProjectileSample};
 pub use ride::{Steer, mounted_offset};
 pub use rules::{BlockEffect, Ruleset, V189, Version};
-pub use shapes::{Kind, blocks_movement, collision_boxes, kind, slipperiness};
+pub use shapes::{Kind, blocks_movement, collision_boxes, is_water, kind, slipperiness};
 pub use sounds::{Cue, TickEnd, TickStart, Walker, break_cue, hit_cue, place_cue};
