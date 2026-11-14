@@ -640,6 +640,14 @@ impl Mesher {
                             let model = set.kind(state).and_then(|kind| {
                                 let code = match kind {
                                     Dynamic::Static => 0,
+                                    Dynamic::Fire => {
+                                        model_state::code(kind, state, neighbour)
+                                            | model_state::fire_variant(
+                                                section.x * SECTION_SIZE as i32 + x as i32,
+                                                section.y * SECTION_SIZE as i32 + y as i32,
+                                                section.z * SECTION_SIZE as i32 + z as i32,
+                                            )
+                                    }
                                     _ => model_state::code(kind, state, neighbour),
                                 };
                                 set.model(state, code)
@@ -664,7 +672,7 @@ impl Mesher {
                                     &ctx,
                                     i,
                                     origin,
-                                    tinter,
+                                    (tinter, model_state::dynamic_tint(state)),
                                 );
                             }
                         }
@@ -937,7 +945,7 @@ fn emit_model(
     ctx: &ModelContext,
     i: usize,
     origin: [u32; 3],
-    tinter: &mut Tinter,
+    (tinter, dynamic): (&mut Tinter, Option<[u8; 3]>),
 ) {
     let own = VertexLight::flat(ctx.cells.cell_light(i));
     let mut tints = [None; tint::COUNT];
@@ -964,8 +972,10 @@ fn emit_model(
         };
         let flat = neighbour.map_or(own, |n| VertexLight::flat(ctx.cells.cell_light(n)));
         let kind = usize::from(quad.tint) & (tint::COUNT - 1);
-        let slot =
-            *tints[kind].get_or_insert_with(|| tinter.slot(kind as u8, origin[0], origin[2]));
+        let slot = *tints[kind].get_or_insert_with(|| match dynamic {
+            Some(color) if kind == usize::from(tint::DYNAMIC) => tinter.intern(pack_rgb(color)),
+            _ => tinter.slot(kind as u8, origin[0], origin[2]),
+        });
         for (corner, uv) in quad.corners.iter().zip(&quad.uvs) {
             let light = match smooth {
                 Some(lights) => {
@@ -1262,13 +1272,60 @@ mod tests {
         let mut flowing = world();
         flowing.set_block(2, 2, 2, BlockState::new(8, 3));
         flowing.set_block(3, 2, 2, BlockState::new(8, 5));
-        let mixed = fields(&mesh(&flowing, 0, 0, 0));
+        let mixed = mesh(&flowing, 0, 0, 0);
         let heights: std::collections::BTreeSet<_> = mixed
+            .vertices
             .iter()
-            .filter(|f| f.face == FACE_CROSS)
-            .map(|f| f.y)
+            .filter(|v| v.is_model())
+            .map(|v| v.unpack_model().y)
             .collect();
         assert!(heights.len() >= 2);
+    }
+
+    #[test]
+    fn flowing_water_top_is_a_model_quad_with_the_flow_tile_and_rotated_uv() {
+        let tables = render_tables();
+        let flow_tile = u32::from(tables.texture_id("water_flow").unwrap());
+        let still_tile = u32::from(tables.texture_id("water_still").unwrap());
+
+        let mut still = world();
+        still.set_block(2, 2, 2, WATER);
+        let m = mesh(&still, 0, 0, 0);
+        assert!(m.vertices.iter().all(|v| !v.is_model()));
+        let f = fields(&m);
+        assert!(f.iter().any(|f| f.face == 0 && f.tile == still_tile));
+        assert!(
+            f.iter()
+                .filter(|f| (2..6).contains(&f.face))
+                .all(|f| f.tile == flow_tile)
+        );
+
+        let mut east = world();
+        east.set_block(2, 2, 2, BlockState::new(9, 0));
+        east.set_block(3, 2, 2, BlockState::new(8, 3));
+        let top = |w: &World| -> Vec<_> {
+            mesh(w, 0, 0, 0)
+                .translucent()
+                .iter()
+                .filter(|v| v.is_model())
+                .take(4)
+                .map(|v| v.unpack_model())
+                .collect()
+        };
+        let own = top(&east);
+        assert_eq!(own.len(), 4);
+        assert!(own.iter().all(|f| f.tile == flow_tile));
+        assert_eq!(own.iter().map(|f| f.u).sum::<u32>(), 4 * 8 * 4);
+        assert_eq!(own.iter().map(|f| f.v).sum::<u32>(), 4 * 8 * 4);
+
+        let mut south = world();
+        south.set_block(2, 2, 2, BlockState::new(9, 0));
+        south.set_block(2, 2, 3, BlockState::new(8, 3));
+        let turned = top(&south);
+        let uv = |v: &[ModelVertexFields]| {
+            v.iter().map(|f| (f.u, f.v)).collect::<Vec<_>>()
+        };
+        assert_ne!(uv(&own), uv(&turned));
     }
 
     #[test]
