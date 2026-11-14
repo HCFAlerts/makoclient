@@ -19,6 +19,13 @@ static ITEM_IDS: LazyLock<Vec<(&str, u16)>> = LazyLock::new(|| {
         .collect()
 });
 
+pub fn registry_name(id: u16) -> Option<&'static str> {
+    ITEM_IDS
+        .iter()
+        .find(|&&(_, known)| known == id)
+        .map(|&(name, _)| name)
+}
+
 pub fn decode(value: &Value) -> Option<ItemStack> {
     let mut text = String::new();
     append_text(value, &mut text, 0)?;

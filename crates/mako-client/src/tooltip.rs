@@ -1,7 +1,10 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use mako_inventory::items::{DYES, language_key};
 use mako_protocol::nbt::{Nbt, read_root};
 use mako_render::tile_mesh::pattern_file;
 use mako_render::{Color, Ui, rgb, rgba};
+use mako_world::item_data::max_damage;
 use mako_world::{Enchantment, ItemStack};
 
 use crate::hud_mods::POTIONS;
@@ -16,6 +19,7 @@ const GRAY: u32 = 0xaaaaaa;
 const BLUE: u32 = 0x5555ff;
 const RED: u32 = 0xff5555;
 const DARK_PURPLE: u32 = 0xaa00aa;
+const DARK_GRAY: u32 = 0x555555;
 const ENCHANTED_BOOK: u16 = 403;
 const MAX_STORED_ENCHANTMENTS: usize = 32;
 const POTION: u16 = 373;
@@ -372,7 +376,65 @@ pub fn code_color(text: &str, base: u32) -> u32 {
     color
 }
 
+static ADVANCED: AtomicBool = AtomicBool::new(false);
+
+pub fn set_advanced(on: bool) {
+    ADVANCED.store(on, Ordering::Relaxed);
+}
+
+pub fn advanced() -> bool {
+    ADVANCED.load(Ordering::Relaxed)
+}
+
+pub fn has_subtypes(item: u16) -> bool {
+    matches!(
+        item,
+        1 | 3
+            | 5
+            | 6
+            | 12
+            | 17
+            | 18
+            | 19
+            | 24
+            | 31
+            | 35
+            | 37
+            | 38
+            | 44
+            | 95
+            | 97
+            | 98
+            | 126
+            | 139
+            | 145
+            | 155
+            | 159
+            | 160
+            | 161
+            | 162
+            | 168
+            | 171
+            | 175
+            | 179
+            | 182
+            | 263
+            | 322
+            | 349
+            | 350
+            | 351
+            | 373
+            | 383
+            | 397
+            | 425
+    )
+}
+
 pub fn lines(stack: &ItemStack, lang: &Translations) -> Vec<Line> {
+    lines_with(stack, lang, advanced())
+}
+
+pub fn lines_with(stack: &ItemStack, lang: &Translations, advanced: bool) -> Vec<Line> {
     let tag = tag_nbt(stack);
     let extra = display(stack, tag.as_ref());
     let meta = u16::try_from(stack.damage).unwrap_or(0);
@@ -385,9 +447,17 @@ pub fn lines(stack: &ItemStack, lang: &Translations) -> Vec<Line> {
             None => format!("Item {}", stack.item),
         }),
     };
+    let mut title = strip_codes(&name);
+    if advanced && !title.is_empty() {
+        if has_subtypes(stack.item) {
+            title.push_str(&format!(" (#{:04}/{})", stack.item, stack.damage));
+        } else {
+            title.push_str(&format!(" (#{:04})", stack.item));
+        }
+    }
     let mut out = vec![Line {
         color: rgb(code_color(&name, base)),
-        text: strip_codes(&name),
+        text: title,
     }];
     let enchants = if stack.item == ENCHANTED_BOOK && extra.hide_flags & 32 == 0 {
         extra.stored_enchantments.as_slice()
@@ -428,6 +498,31 @@ pub fn lines(stack: &ItemStack, lang: &Translations) -> Vec<Line> {
             color: rgb(code_color(lore, DARK_PURPLE)),
             text: strip_codes(lore),
         });
+    }
+    if advanced {
+        let max = max_damage(stack.item);
+        if max > 0 && stack.damage > 0 {
+            out.push(Line {
+                text: format!(
+                    "Durability: {} / {max}",
+                    i32::from(max) - i32::from(stack.damage)
+                ),
+                color: rgb(GRAY),
+            });
+        }
+        out.push(Line {
+            text: crate::chat_item::registry_name(stack.item).map_or_else(
+                || format!("minecraft:{}", stack.item),
+                |name| format!("minecraft:{name}"),
+            ),
+            color: rgb(DARK_GRAY),
+        });
+        if let Some(Nbt::Compound(tags)) = &tag {
+            out.push(Line {
+                text: format!("NBT: {} tag(s)", tags.len()),
+                color: rgb(DARK_GRAY),
+            });
+        }
     }
     out
 }
@@ -548,6 +643,49 @@ mod tests {
         assert_eq!(out[1].color, rgb(0x5555ff));
         assert_eq!(out[2].text, "second");
         assert_eq!(out[2].color, rgb(DARK_PURPLE));
+    }
+
+    #[test]
+    fn advanced_tooltips_add_the_item_id_and_registry_name() {
+        let out = lines_with(&sword(), &lang(), true);
+        assert_eq!(out[0].text, "Iron Sword (#0267)");
+        assert_eq!(
+            out.last().map(|l| l.text.as_str()),
+            Some("minecraft:iron_sword")
+        );
+        assert_eq!(out.last().map(|l| l.color), Some(rgb(DARK_GRAY)));
+        assert_eq!(lines_with(&sword(), &lang(), false).len(), 1);
+    }
+
+    #[test]
+    fn advanced_tooltips_show_damage_values_and_durability() {
+        let mut stack = sword();
+        stack.damage = 50;
+        let out = lines_with(&stack, &lang(), true);
+        assert_eq!(out[1].text, "Durability: 200 / 250");
+        assert_eq!(out[2].text, "minecraft:iron_sword");
+        let wool = lines_with(&item(35, 14), &lang(), true);
+        assert_eq!(wool[0].text, "tile.cloth.red.name (#0035/14)");
+        assert!(
+            !lines_with(&sword(), &lang(), true)
+                .iter()
+                .any(|l| l.text.starts_with("Durability"))
+        );
+    }
+
+    #[test]
+    fn advanced_tooltips_count_the_tags() {
+        let mut raw = vec![10];
+        name(&mut raw, "");
+        raw.push(3);
+        name(&mut raw, "RepairCost");
+        raw.extend(1i32.to_be_bytes());
+        raw.extend([0]);
+        let mut stack = sword();
+        stack.tag_hash = 1;
+        stack.raw_tag = Some(raw.into_boxed_slice());
+        let out = lines_with(&stack, &lang(), true);
+        assert_eq!(out.last().map(|l| l.text.as_str()), Some("NBT: 1 tag(s)"));
     }
 
     #[test]

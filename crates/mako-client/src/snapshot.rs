@@ -2067,6 +2067,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             target_fps: Some(260),
             display: (width, height),
             gpu: Some((adapter.name.clone(), format!("{:?}", adapter.backend))),
+            local_difficulty: None,
         });
     }
     if let Some(

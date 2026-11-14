@@ -35,8 +35,9 @@ use mako_world::blocks::{RenderKind, block_def};
 use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START};
 use mako_world::tiles::STANDING_SIGN;
 use mako_world::{
-    EQUIPMENT_SLOTS, Entities, Entity, EntityKind, Medium, OBJECT_ARMOR_STAND, OBJECT_ITEM,
-    OBJECT_ITEM_FRAME, SKIN_PART_CAPE, SLOT_HELD, SectionPos, TileData, TileKind, World, Worn,
+    ColumnPos, EQUIPMENT_SLOTS, Entities, Entity, EntityKind, Medium, OBJECT_ARMOR_STAND,
+    OBJECT_ITEM, OBJECT_ITEM_FRAME, SKIN_PART_CAPE, SLOT_HELD, SectionPos, TileData, TileKind,
+    World, Worn,
     item_data::{ITEM_BOW, is_sword},
     mob_size, object_size,
 };
@@ -853,6 +854,7 @@ impl App {
         settings.apply_sound(&volumes);
         let sounds = Sounds::new(volumes, !options.smoke, Vec::new());
         let game_options = GameOptions::load(options_path().as_deref());
+        crate::tooltip::set_advanced(game_options.advanced_item_tooltips);
         let mut camera = Camera::new(
             Vec3::new(-6.0, 66.0, 8.0),
             -std::f32::consts::FRAC_PI_2,
@@ -1219,11 +1221,32 @@ impl App {
 
     fn apply_options(&mut self) {
         self.sync_font_mode();
+        crate::tooltip::set_advanced(self.game_options.advanced_item_tooltips);
         self.camera.fov_y = self.game_options.fov_radians();
         if let Some(mut gfx) = self.gfx.take() {
             self.apply_options_to(&mut gfx);
             self.gfx = Some(gfx);
         }
+    }
+
+    fn toggle_advanced_tooltips(&mut self) {
+        let on = !self.game_options.advanced_item_tooltips;
+        self.game_options.advanced_item_tooltips = on;
+        crate::tooltip::set_advanced(on);
+        let (key, fallback) = if on {
+            ("debug.advanced_tooltips.on", "Advanced tooltips: shown")
+        } else {
+            ("debug.advanced_tooltips.off", "Advanced tooltips: hidden")
+        };
+        let prefix = self.lang.get("debug.prefix").unwrap_or("[Debug]:");
+        let message = self.lang.get(key).unwrap_or(fallback);
+        let line = format!("\u{a7}e{prefix}\u{a7}r {message}");
+        self.hud.push_chat(
+            chat::legacy(&line, mako_render::rgb(0xffffff)),
+            1,
+            Instant::now(),
+        );
+        self.save_options();
     }
 
     fn save_options(&mut self) {
@@ -1490,7 +1513,12 @@ impl App {
             position: [player.x, player.y, player.z],
             yaw: player.yaw,
             pitch: player.pitch,
-            time_of_day: self.day.time() as i64,
+            time_of_day: self
+                .survival
+                .as_ref()
+                .map_or(self.day.time() as i64, |survival| {
+                    survival.total_ticks() as i64
+                }),
         };
         let mut data = self
             .survival
@@ -4608,7 +4636,30 @@ impl App {
             target_fps: self.game_options.fps_limit(),
             display: gfx.renderer.size(),
             gpu: Some((adapter.name.clone(), format!("{:?}", adapter.backend))),
+            local_difficulty: self.local_difficulty(),
         })
+    }
+
+    fn local_difficulty(&self) -> Option<(f32, u64)> {
+        self.sandbox.as_ref()?;
+        let survival = self.survival.as_ref()?;
+        let player = &self.sim.player;
+        let chunk = ColumnPos {
+            x: (player.x.floor() as i32).div_euclid(16),
+            z: (player.z.floor() as i32).div_euclid(16),
+        };
+        self.world.column(chunk)?;
+        let total = survival.total_ticks();
+        let moon = mako_render::daylight::moon_phase(total as f64);
+        Some((
+            debug_screen::local_difficulty(
+                self.difficulty.unwrap_or(2),
+                total,
+                survival.inhabited_ticks(chunk),
+                moon,
+            ),
+            total / 24_000,
+        ))
     }
 
     fn push_debug_boxes(&self, boxes: &mut Boxes) {
@@ -4961,6 +5012,7 @@ impl App {
 
         if let Some(survival) = &mut self.survival {
             survival.set_paused(world_paused);
+            survival.set_view_distance(self.game_options.render_distance);
         }
         if self.in_game && !world_paused {
             match &self.survival {
@@ -5605,6 +5657,10 @@ impl ApplicationHandler for App {
                             }
                             KeyCode::KeyG if first && self.f3_held => {
                                 self.chunk_borders = !self.chunk_borders;
+                                return;
+                            }
+                            KeyCode::KeyH if first && self.f3_held => {
+                                self.toggle_advanced_tooltips();
                                 return;
                             }
                             KeyCode::ShiftRight if first => {

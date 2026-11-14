@@ -2,6 +2,7 @@ mod achievements;
 mod ambient;
 mod animation;
 mod app;
+mod block_properties;
 mod block_ticks;
 mod book;
 mod border_view;
