@@ -50,7 +50,7 @@ Turn every mod off, then allow some again:
 Sent once, right after the client's `REGISTER`:
 
 ```json
-{"v":1,"type":"hello","client":"mako","mods":["keystrokes","cps","fps","armor_status","potion_status","coordinates","toggle_sprint","freelook","ping","direction","custom_crosshair","zoom","item_counter","playtime"]}
+{"v":1,"type":"hello","client":"mako","mods":["keystrokes","cps","fps","armor_status","potion_status","coordinates","toggle_sprint","freelook","ping","direction","custom_crosshair","zoom","item_counter","playtime","reconnect"]}
 ```
 
 `mods` lists the ids the client knows, not which ones the player turned on.
@@ -73,6 +73,8 @@ Sent once, right after the client's `REGISTER`:
 | `zoom` | Zoom | No. It changes the rendered field of view and can use the wheel for magnification while held. |
 | `item_counter` | Item counter | No |
 | `playtime` | Playtime | No |
+
+`reconnect` is not a mod menu entry. It switches the Reconnect button on the disconnect screens (Connection Lost and Failed to connect) off for the player. The client lists it in `hello` like the ids above. Only the server turns it off or on; the player has no setting for it.
 
 ## Example: Bukkit or Spigot plugin
 
