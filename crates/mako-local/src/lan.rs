@@ -1,5 +1,7 @@
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -15,6 +17,7 @@ const ANNOUNCE_EVERY: Duration = Duration::from_millis(1500);
 const ACCEPT_EVERY: Duration = Duration::from_millis(25);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_CONNECTIONS: usize = 16;
+const PUMP_POLL: Duration = Duration::from_millis(200);
 
 pub(crate) struct Lan {
     port: u16,
@@ -44,6 +47,7 @@ impl Lan {
             .spawn(move || {
                 let mut last_announcement = Instant::now();
                 let mut peers: Vec<Peer> = Vec::new();
+                let closing = Arc::new(AtomicBool::new(false));
                 while let Err(mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(ACCEPT_EVERY)
                 {
                     peers.retain(|peer| !peer.worker.is_finished());
@@ -51,14 +55,18 @@ impl Lan {
                         if peers.len() == MAX_CONNECTIONS {
                             break;
                         }
+                        if client.set_nonblocking(false).is_err() {
+                            continue;
+                        }
                         let Ok(worker_socket) = client.try_clone() else {
                             continue;
                         };
                         let host = host.clone();
+                        let closing = Arc::clone(&closing);
                         if let Ok(worker) = thread::Builder::new()
                             .name("mako-lan-peer".into())
                             .spawn(move || {
-                                let _ = relay(worker_socket, backend, &host);
+                                let _ = relay(worker_socket, backend, &host, &closing);
                             })
                         {
                             peers.push(Peer { client, worker });
@@ -69,6 +77,7 @@ impl Lan {
                         last_announcement = Instant::now();
                     }
                 }
+                closing.store(true, Ordering::Relaxed);
                 for peer in &peers {
                     let _ = peer.client.shutdown(Shutdown::Both);
                 }
@@ -140,26 +149,53 @@ fn read_opening(client: &mut TcpStream, host: &str) -> Option<Vec<u8>> {
     Some(opening)
 }
 
-fn relay(mut client: TcpStream, backend: SocketAddr, host: &str) -> io::Result<()> {
+fn relay(
+    mut client: TcpStream,
+    backend: SocketAddr,
+    host: &str,
+    closing: &AtomicBool,
+) -> io::Result<()> {
     client.set_read_timeout(Some(LOGIN_TIMEOUT))?;
     let Some(opening) = read_opening(&mut client, host) else {
         return Ok(());
     };
-    client.set_read_timeout(None)?;
+    client.set_read_timeout(Some(PUMP_POLL))?;
     let mut server = TcpStream::connect_timeout(&backend, LOGIN_TIMEOUT)?;
+    server.set_read_timeout(Some(PUMP_POLL))?;
     server.write_all(&opening)?;
     let mut to_client = client.try_clone()?;
     let mut from_server = server.try_clone()?;
     thread::scope(|scope| {
         scope.spawn(|| {
-            let _ = io::copy(&mut from_server, &mut to_client);
+            pump(&mut from_server, &mut to_client, closing);
             let _ = to_client.shutdown(Shutdown::Both);
             let _ = from_server.shutdown(Shutdown::Both);
         });
-        let _ = io::copy(&mut client, &mut server);
+        pump(&mut client, &mut server, closing);
         let _ = server.shutdown(Shutdown::Both);
+        let _ = client.shutdown(Shutdown::Both);
     });
     Ok(())
+}
+
+fn pump(from: &mut TcpStream, to: &mut TcpStream, closing: &AtomicBool) {
+    let mut buffer = [0u8; 8192];
+    while !closing.load(Ordering::Relaxed) {
+        match from.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => {
+                if to.write_all(&buffer[..count]).is_err() {
+                    break;
+                }
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) => {}
+            Err(_) => break,
+        }
+    }
 }
 
 pub(crate) fn validate_host(host: &str) -> Result<()> {

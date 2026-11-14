@@ -322,11 +322,12 @@ pub const GUI_ACHIEVEMENT_MAP: GuiSheet = container_sheet(
     0,
     1024,
 );
-pub const GUI_STATS: GuiSheet = container_sheet(
-    "assets/minecraft/textures/gui/container/stats_icons.png",
-    256,
-    1024,
-);
+pub const GUI_STATS: GuiSheet = GuiSheet {
+    path: "assets/minecraft/textures/gui/container/stats_icons.png",
+    x: 256,
+    y: 1024,
+    size: 128,
+};
 
 pub const GUI_SHEETS: [GuiSheet; 15] = [
     GUI_WIDGETS,
