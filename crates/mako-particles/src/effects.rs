@@ -1,0 +1,431 @@
+use mako_world::{BlockState, World};
+
+use crate::spawn::{self, make};
+use crate::{ParticleSystem, Rng};
+
+const RANDOM_TICKS: usize = 1000;
+const RANDOM_RADIUS: i32 = 16;
+
+fn add(
+    system: &mut ParticleSystem,
+    id: i32,
+    pos: [f64; 3],
+    vel: [f64; 3],
+    texture: Option<[f32; 4]>,
+) {
+    if !system.allowed() {
+        return;
+    }
+    if let Some(p) = make(id, pos, vel, texture, &mut system.rng) {
+        system.push(p);
+    }
+}
+
+pub fn break_block(system: &mut ParticleSystem, block: [i32; 3], texture: Option<[f32; 4]>) {
+    for i in 0..4 {
+        for j in 0..4 {
+            for k in 0..4 {
+                let off = [
+                    (f64::from(i) + 0.5) / 4.0,
+                    (f64::from(j) + 0.5) / 4.0,
+                    (f64::from(k) + 0.5) / 4.0,
+                ];
+                let pos = [
+                    f64::from(block[0]) + off[0],
+                    f64::from(block[1]) + off[1],
+                    f64::from(block[2]) + off[2],
+                ];
+                let vel = [off[0] - 0.5, off[1] - 0.5, off[2] - 0.5];
+                add(system, spawn::BLOCK_CRACK, pos, vel, texture);
+            }
+        }
+    }
+}
+
+pub fn hit_block(
+    system: &mut ParticleSystem,
+    block: [i32; 3],
+    face: u8,
+    texture: Option<[f32; 4]>,
+) {
+    let mut pos = [
+        f64::from(block[0]) + system.rng.unit() * 0.8 + 0.1,
+        f64::from(block[1]) + system.rng.unit() * 0.8 + 0.1,
+        f64::from(block[2]) + system.rng.unit() * 0.8 + 0.1,
+    ];
+    let margin = 0.1;
+    match face {
+        0 => pos[1] = f64::from(block[1]) - margin,
+        1 => pos[1] = f64::from(block[1]) + 1.0 + margin,
+        2 => pos[2] = f64::from(block[2]) - margin,
+        3 => pos[2] = f64::from(block[2]) + 1.0 + margin,
+        4 => pos[0] = f64::from(block[0]) - margin,
+        _ => pos[0] = f64::from(block[0]) + 1.0 + margin,
+    }
+    if !system.allowed() {
+        return;
+    }
+    if let Some(mut p) = make(spawn::BLOCK_CRACK, pos, [0.0; 3], texture, &mut system.rng) {
+        for v in &mut p.vel {
+            *v *= 0.2;
+        }
+        p.scale *= 0.6;
+        system.push(p);
+    }
+}
+
+pub fn sprint_dust(
+    system: &mut ParticleSystem,
+    feet: [f64; 3],
+    motion: [f64; 3],
+    texture: Option<[f32; 4]>,
+) {
+    let jitter = |rng: &mut Rng| (rng.unit() - 0.5) * 0.6;
+    let (dx, dz) = (jitter(&mut system.rng), jitter(&mut system.rng));
+    let pos = [feet[0] + dx, feet[1] + 0.1, feet[2] + dz];
+    let vel = [-motion[0] * 4.0, 1.5, -motion[2] * 4.0];
+    add(system, spawn::BLOCK_CRACK, pos, vel, texture);
+}
+
+pub fn critical(system: &mut ParticleSystem, centre: [f64; 3], magic: bool) {
+    let id = if magic {
+        spawn::CRIT_MAGIC
+    } else {
+        spawn::CRIT
+    };
+    for _ in 0..16 {
+        let rng = &mut system.rng;
+        let mut v = [rng.signed(), rng.signed(), rng.signed()];
+        while v[0] * v[0] + v[1] * v[1] + v[2] * v[2] > 1.0 {
+            v = [rng.signed(), rng.signed(), rng.signed()];
+        }
+        let pos = [
+            centre[0] + v[0] * 0.3,
+            centre[1] + v[1] * 0.3,
+            centre[2] + v[2] * 0.3,
+        ];
+        add(system, id, pos, v, None);
+    }
+}
+
+pub fn explosion(
+    system: &mut ParticleSystem,
+    centre: [f32; 3],
+    radius: f32,
+    blocks: &[(i32, i32, i32)],
+) {
+    let at = centre.map(f64::from);
+    let id = if radius < 2.0 {
+        spawn::EXPLOSION_HUGE
+    } else {
+        spawn::EXPLOSION_LARGE
+    };
+    add(system, id, at, [1.0, 0.0, 0.0], None);
+    for &(x, y, z) in blocks.iter().take(256) {
+        let rng = &mut system.rng;
+        let pos = [
+            f64::from(x) + rng.unit(),
+            f64::from(y) + rng.unit(),
+            f64::from(z) + rng.unit(),
+        ];
+        let mut d = [pos[0] - at[0], pos[1] - at[1], pos[2] - at[2]];
+        let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-6);
+        for v in &mut d {
+            *v /= len;
+        }
+        let f = 0.5 / (len / f64::from(radius.max(0.1)) + 0.1) * (rng.unit() * rng.unit() + 0.3);
+        let vel = [d[0] * f, d[1] * f, d[2] * f];
+        let mid = [
+            (pos[0] + at[0]) / 2.0,
+            (pos[1] + at[1]) / 2.0,
+            (pos[2] + at[2]) / 2.0,
+        ];
+        add(
+            system,
+            spawn::EXPLOSION_NORMAL,
+            mid,
+            vel.map(|v| v * 0.5),
+            None,
+        );
+        add(system, spawn::SMOKE, pos, vel, None);
+    }
+}
+
+pub fn world_effect(
+    system: &mut ParticleSystem,
+    id: i32,
+    at: [i32; 3],
+    data: i32,
+    texture: Option<[f32; 4]>,
+) {
+    match id {
+        2001 => break_block(system, at, texture),
+        2000 => {
+            let dx = f64::from(data % 3 - 1);
+            let dz = f64::from((data / 3) % 3 - 1);
+            let centre = [
+                f64::from(at[0]) + dx * 0.6 + 0.5,
+                f64::from(at[1]) + 0.5,
+                f64::from(at[2]) + dz * 0.6 + 0.5,
+            ];
+            for _ in 0..10 {
+                let rng = &mut system.rng;
+                let s = rng.unit() * 0.2 + 0.01;
+                let pos = [
+                    centre[0] + dx * 0.01 + (rng.unit() - 0.5) * dz.abs() * 0.5,
+                    centre[1] + (rng.unit() - 0.5) * 0.5,
+                    centre[2] + dz * 0.01 + (rng.unit() - 0.5) * dx.abs() * 0.5,
+                ];
+                add(system, spawn::SMOKE, pos, [dx * s, 0.0, dz * s], None);
+            }
+        }
+        2004 => {
+            for _ in 0..20 {
+                let rng = &mut system.rng;
+                let pos = [
+                    f64::from(at[0]) + 0.5 + (rng.unit() - 0.5) * 2.0,
+                    f64::from(at[1]) + 0.5 + (rng.unit() - 0.5) * 2.0,
+                    f64::from(at[2]) + 0.5 + (rng.unit() - 0.5) * 2.0,
+                ];
+                add(system, spawn::SMOKE, pos, [0.0; 3], None);
+                add(system, spawn::FLAME, pos, [0.0; 3], None);
+            }
+        }
+        2005 => {
+            for _ in 0..15 {
+                let rng = &mut system.rng;
+                let pos = [
+                    f64::from(at[0]) + rng.unit(),
+                    f64::from(at[1]) + rng.unit() * 0.5 + 0.5,
+                    f64::from(at[2]) + rng.unit(),
+                ];
+                add(system, spawn::VILLAGER_HAPPY, pos, [0.0; 3], None);
+            }
+        }
+        2002 => {
+            let colour = potion_colour(data);
+            for _ in 0..100 {
+                let rng = &mut system.rng;
+                let angle = rng.unit() * std::f64::consts::TAU;
+                let speed = rng.unit() * 0.5 + 0.5;
+                let pos = [
+                    f64::from(at[0]) + 0.5,
+                    f64::from(at[1]) + 0.5,
+                    f64::from(at[2]) + 0.5,
+                ];
+                let vel = [
+                    angle.cos() * speed * 0.5,
+                    rng.unit() * 0.5,
+                    angle.sin() * speed * 0.5,
+                ];
+                if !system.allowed() {
+                    continue;
+                }
+                if let Some(mut p) = make(spawn::SPELL, pos, vel, None, &mut system.rng) {
+                    let shade = (system.rng.unit() * 0.25 + 0.75) as f32;
+                    p.colour = colour.map(|c| c * shade);
+                    system.push(p);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn potion_colour(data: i32) -> [f32; 3] {
+    let rgb = if data & 0xffffff == 0 {
+        0x385dc6
+    } else {
+        data & 0xffffff
+    };
+    [
+        ((rgb >> 16) & 0xff) as f32 / 255.0,
+        ((rgb >> 8) & 0xff) as f32 / 255.0,
+        (rgb & 0xff) as f32 / 255.0,
+    ]
+}
+
+pub fn ambient(system: &mut ParticleSystem, world: &World, centre: [i32; 3]) {
+    for _ in 0..RANDOM_TICKS {
+        let rng = &mut system.rng;
+        let x = centre[0] + rng.below(2 * RANDOM_RADIUS as u32 + 1) as i32 - RANDOM_RADIUS;
+        let y = centre[1] + rng.below(2 * RANDOM_RADIUS as u32 + 1) as i32 - RANDOM_RADIUS;
+        let z = centre[2] + rng.below(2 * RANDOM_RADIUS as u32 + 1) as i32 - RANDOM_RADIUS;
+        let state = world.block(x, y, z);
+        display(system, state, [x, y, z], world);
+    }
+}
+
+fn display(system: &mut ParticleSystem, state: BlockState, at: [i32; 3], world: &World) {
+    let (bx, by, bz) = (f64::from(at[0]), f64::from(at[1]), f64::from(at[2]));
+    match state.id() {
+        50 | 75 | 76 => {
+            let torch = state.id() == 50 || state.id() == 76;
+            let (mut x, mut y, mut z) = (bx + 0.5, by + 0.7, bz + 0.5);
+            if torch {
+                let (ox, oz) = match state.meta() {
+                    1 => (-0.27, 0.0),
+                    2 => (0.27, 0.0),
+                    3 => (0.0, -0.27),
+                    4 => (0.0, 0.27),
+                    _ => (0.0, 0.0),
+                };
+                if state.meta() != 5 && state.meta() != 0 {
+                    y += 0.22;
+                }
+                x += ox;
+                z += oz;
+            } else {
+                y = by + 0.5 + 0.2;
+            }
+            add(system, spawn::SMOKE, [x, y, z], [0.0; 3], None);
+            add(system, spawn::FLAME, [x, y, z], [0.0; 3], None);
+        }
+        51 => {
+            if system.rng.below(24) == 0 {
+                let rng = &mut system.rng;
+                let pos = [bx + rng.unit(), by + rng.unit() * 0.5, bz + rng.unit()];
+                add(system, spawn::SMOKE_LARGE, pos, [0.0; 3], None);
+            }
+            for _ in 0..3 {
+                let rng = &mut system.rng;
+                let pos = [
+                    bx + rng.unit(),
+                    by + rng.unit() * 0.5 + 0.5,
+                    bz + rng.unit(),
+                ];
+                add(system, spawn::SMOKE_LARGE, pos, [0.0; 3], None);
+            }
+        }
+        10 | 11 => {
+            let above = world.block(at[0], at[1] + 1, at[2]);
+            if above.id() == 0 && system.rng.below(100) == 0 {
+                let pos = [bx + system.rng.unit(), by + 1.0, bz + system.rng.unit()];
+                add(system, spawn::LAVA, pos, [0.0; 3], None);
+            }
+        }
+        74 => {
+            let pos = [
+                bx + system.rng.unit(),
+                by + system.rng.unit(),
+                bz + system.rng.unit(),
+            ];
+            add(system, spawn::REDSTONE, pos, [0.0; 3], None);
+        }
+        90 => {
+            if system.rng.below(100) == 0 {
+                for _ in 0..4 {
+                    let rng = &mut system.rng;
+                    let pos = [bx + rng.unit(), by + rng.unit(), bz + rng.unit()];
+                    let vel = [rng.signed() * 0.5, rng.signed() * 0.5, rng.signed() * 0.5];
+                    add(system, spawn::PORTAL, pos, vel, None);
+                }
+            }
+        }
+        116 => {
+            for _ in 0..3 {
+                let rng = &mut system.rng;
+                let pos = [bx + 0.5, by + 2.0, bz + 0.5];
+                let vel = [
+                    rng.signed() * 0.3,
+                    rng.unit() * 0.2 - 1.0,
+                    rng.signed() * 0.3,
+                ];
+                add(system, spawn::ENCHANT, pos, vel, None);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mako_world::{Column, ColumnPos};
+
+    const TEX: Option<[f32; 4]> = Some([0.0, 0.0, 0.25, 0.25]);
+
+    fn world() -> World {
+        let mut world = World::new();
+        world.insert_column(ColumnPos { x: 0, z: 0 }, Column::empty());
+        world
+    }
+
+    #[test]
+    fn breaking_a_block_throws_sixty_four_pieces() {
+        let mut system = ParticleSystem::new(1);
+        break_block(&mut system, [0, 5, 0], TEX);
+        assert_eq!(system.len(), 64);
+    }
+
+    #[test]
+    fn a_dig_hit_throws_one_piece_outside_the_hit_face() {
+        let mut system = ParticleSystem::new(1);
+        hit_block(&mut system, [0, 5, 0], 1, TEX);
+        assert_eq!(system.len(), 1);
+        assert!(system.particles()[0].pos[1] > 6.0);
+    }
+
+    #[test]
+    fn no_texture_means_no_block_pieces() {
+        let mut system = ParticleSystem::new(1);
+        break_block(&mut system, [0, 5, 0], None);
+        assert!(system.is_empty());
+    }
+
+    #[test]
+    fn a_crit_spawns_sixteen_sparks() {
+        let mut system = ParticleSystem::new(1);
+        critical(&mut system, [0.0, 5.0, 0.0], false);
+        assert_eq!(system.len(), 16);
+    }
+
+    #[test]
+    fn explosion_makes_one_burst_and_smoke_per_block() {
+        let mut system = ParticleSystem::new(1);
+        explosion(&mut system, [0.0, 5.0, 0.0], 4.0, &[(1, 5, 0), (2, 5, 0)]);
+        assert_eq!(system.len(), 5);
+    }
+
+    #[test]
+    fn dispenser_effect_makes_ten_smoke_puffs() {
+        let mut system = ParticleSystem::new(1);
+        world_effect(&mut system, 2000, [0, 5, 0], 4, None);
+        assert_eq!(system.len(), 10);
+    }
+
+    #[test]
+    fn splash_potion_effect_makes_a_hundred_swirls() {
+        let mut system = ParticleSystem::new(1);
+        world_effect(&mut system, 2002, [0, 5, 0], 0x00ff00, None);
+        assert_eq!(system.len(), 100);
+    }
+
+    #[test]
+    fn a_torch_gives_smoke_and_flame() {
+        let mut w = world();
+        w.set_block(3, 5, 3, BlockState::new(50, 5));
+        let mut system = ParticleSystem::new(1);
+        display(&mut system, w.block(3, 5, 3), [3, 5, 3], &w);
+        assert_eq!(system.len(), 2);
+    }
+
+    #[test]
+    fn ambient_in_an_empty_world_spawns_nothing() {
+        let w = world();
+        let mut system = ParticleSystem::new(1);
+        ambient(&mut system, &w, [0, 5, 0]);
+        assert!(system.is_empty());
+    }
+
+    #[test]
+    fn ambient_finds_a_torch_in_range() {
+        let mut w = world();
+        w.set_block(0, 5, 0, BlockState::new(50, 5));
+        let mut system = ParticleSystem::new(2);
+        for _ in 0..400 {
+            ambient(&mut system, &w, [0, 5, 0]);
+        }
+        assert!(!system.is_empty());
+    }
+}

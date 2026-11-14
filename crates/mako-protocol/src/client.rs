@@ -43,6 +43,7 @@ const BRAND_CHANNEL: &str = "MC|Brand";
 const BRAND: &str = "mako";
 const VIEW_DISTANCE: i8 = 8;
 
+const LIGHTNING_KIND: u8 = 1;
 const MOB_ENDER_DRAGON: u8 = 63;
 const MOB_WITHER: u8 = 64;
 const MAX_BOSSES: usize = 64;
@@ -152,6 +153,10 @@ pub enum ServerEvent {
         vehicle: i32,
         leash: bool,
     },
+    LightningSpawned {
+        id: i32,
+        pos: FixedPos,
+    },
     PluginMessage {
         channel: String,
         data: Vec<u8>,
@@ -245,7 +250,9 @@ pub enum ServerEvent {
         level: i32,
         total: i32,
     },
+    Particle(crate::play::particle::Particle),
     Explosion {
+        radius: f32,
         center: [f32; 3],
         blocks: Vec<(i32, i32, i32)>,
         player_motion: [f32; 3],
@@ -298,12 +305,14 @@ struct Shared {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClientConfig {
     pub view_distance: i8,
+    pub read_timeout: Duration,
 }
 
 impl Default for ClientConfig {
     fn default() -> Self {
         Self {
             view_distance: VIEW_DISTANCE,
+            read_timeout: PLAY_READ_TIMEOUT,
         }
     }
 }
@@ -548,7 +557,7 @@ fn connect(
     }
     let success = success.ok_or(Error::LoginTooLong)?;
 
-    stream.set_read_timeout(Some(PLAY_READ_TIMEOUT))?;
+    stream.set_read_timeout(Some(config.read_timeout))?;
 
     let shared = Arc::new(Shared {
         pose: Mutex::new(Pose::default()),
@@ -835,6 +844,14 @@ impl ReadLoop {
                 vehicle: p.vehicle_id,
                 leash: p.leash,
             })?,
+            ClientboundPacket::SpawnGlobalEntity(p) => {
+                if p.kind == LIGHTNING_KIND {
+                    self.emit(ServerEvent::LightningSpawned {
+                        id: p.entity_id,
+                        pos: p.pos,
+                    })?;
+                }
+            }
             ClientboundPacket::PluginMessage(p) => self.emit(ServerEvent::PluginMessage {
                 channel: p.channel,
                 data: p.data,
@@ -947,7 +964,9 @@ impl ReadLoop {
                 id: p.entity_id,
                 head_yaw: p.head_yaw,
             })?,
+            ClientboundPacket::Particle(p) => self.emit(ServerEvent::Particle(p))?,
             ClientboundPacket::Explosion(p) => self.emit(ServerEvent::Explosion {
+                radius: p.radius,
                 center: [p.x, p.y, p.z],
                 blocks: p.affected_blocks().collect(),
                 player_motion: p.player_motion,
@@ -1196,7 +1215,10 @@ mod tests {
             "127.0.0.1",
             port,
             "Tester",
-            ClientConfig { view_distance: 5 },
+            ClientConfig {
+                view_distance: 5,
+                ..ClientConfig::default()
+            },
         )
         .unwrap();
         assert!(matches!(expect_event(&conn), ServerEvent::Joined { .. }));
@@ -1665,6 +1687,7 @@ mod tests {
         ));
         let ServerEvent::Explosion {
             center,
+            radius,
             blocks,
             player_motion,
         } = expect_event(&conn)
@@ -1672,12 +1695,57 @@ mod tests {
             panic!("expected Explosion");
         };
         assert_eq!(center, [0.5, 64.5, 0.5]);
+        assert_eq!(radius, 2.0);
         assert_eq!(blocks, vec![(0, 63, 0)]);
         assert_eq!(player_motion, [0.25, 0.0, 0.0]);
         let ServerEvent::EntitiesDestroyed(ids) = expect_event(&conn) else {
             panic!("expected EntitiesDestroyed");
         };
         assert_eq!(ids, vec![2]);
+        assert!(matches!(expect_event(&conn), ServerEvent::Disconnected(_)));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn lightning_and_weather_packets_become_events() {
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login_with_compression();
+            s.send(&cb::ChangeGameState {
+                reason: 7,
+                value: 0.5,
+            });
+            s.send(&cb::SpawnGlobalEntity {
+                entity_id: 9,
+                kind: 2,
+                pos: FixedPos { x: 0, y: 0, z: 0 },
+            });
+            s.send(&cb::SpawnGlobalEntity {
+                entity_id: 10,
+                kind: 1,
+                pos: FixedPos {
+                    x: 64,
+                    y: 70 * 32,
+                    z: -32,
+                },
+            });
+            s.send(&cb::Disconnect { reason: "x".into() });
+            s.finish();
+        });
+
+        let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::GameState {
+                reason: 7,
+                value: 0.5
+            }
+        ));
+        let ServerEvent::LightningSpawned { id: 10, pos } = expect_event(&conn) else {
+            panic!("expected LightningSpawned");
+        };
+        assert_eq!(pos.to_blocks(), (2.0, 70.0, -1.0));
         assert!(matches!(expect_event(&conn), ServerEvent::Disconnected(_)));
         server.join().unwrap();
     }

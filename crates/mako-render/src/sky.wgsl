@@ -58,10 +58,11 @@ fn fs_color(v: VertexOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_star(v: VertexOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(v.color.rgb, v.color.a * sky.params.x);
+    return vec4<f32>(v.color.rgb, v.color.a * sky.params.x * sky.params.z);
 }
 
 @fragment
 fn fs_body(v: VertexOut) -> @location(0) vec4<f32> {
-    return textureSample(body, body_sampler, v.uv);
+    let texel = textureSample(body, body_sampler, v.uv);
+    return vec4<f32>(texel.rgb, texel.a * sky.params.z);
 }
