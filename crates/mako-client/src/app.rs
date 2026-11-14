@@ -1209,6 +1209,7 @@ impl App {
         };
         let overworld = self.dimension == Dimension::Overworld;
         let view = self.weather.view();
+        gfx.renderer.set_cloud_weather(view.rain, view.thunder);
         gfx.renderer.set_weather(view);
         if self.weather.take_bolts_dirty() {
             gfx.renderer.set_bolts(self.weather.bolts());
