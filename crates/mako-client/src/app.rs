@@ -2052,7 +2052,7 @@ impl App {
                 });
             }
         } else {
-            self.menu.poll();
+            self.menu.poll(now);
             self.poll_connect();
         }
 
@@ -2250,6 +2250,7 @@ impl App {
         let Some(gfx) = &mut self.gfx else { return };
         *gfx.renderer.gui_entities_mut() = gui_models;
         self.skins.pump(&gfx.renderer);
+        self.menu.pump_icons(&gfx.renderer);
         self.mesh_queue.pump(
             &self.world,
             gfx.renderer.world_mut(),
@@ -2334,8 +2335,10 @@ impl ApplicationHandler for App {
                     let (width, height) = gfx.renderer.size();
                     let scale = f64::from(self.gui_scale(width, height));
                     let (x, y) = ((position.x / scale) as f32, (position.y / scale) as f32);
+                    let size = (width as f32 / scale as f32, height as f32 / scale as f32);
                     self.hud.set_cursor(x, y);
                     self.menu.set_cursor(x, y);
+                    self.menu.drag_move(size);
                 }
             }
             WindowEvent::MouseInput {
@@ -2353,6 +2356,11 @@ impl ApplicationHandler for App {
                     }
                 }
             }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } if !self.in_game || self.waiting_for_spawn.is_some() => self.menu.release(),
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
@@ -2401,7 +2409,9 @@ impl ApplicationHandler for App {
                     return;
                 };
                 if event.state == ElementState::Pressed
-                    && let Some(menu_event) = self.menu.key(code, event.text.as_deref(), &self.lang)
+                    && let Some(menu_event) =
+                        self.menu
+                            .key(code, event.text.as_deref(), self.shift, &self.lang)
                 {
                     self.menu_event(menu_event, event_loop);
                 }

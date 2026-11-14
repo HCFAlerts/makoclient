@@ -74,7 +74,9 @@ Screenshots (1280x720, GUI scale 3, `mako-client --screenshot out.png --scene <n
 | --- | --- |
 | `title` | [title screen with the brand, the Default wallpaper and square buttons](images/title.png) |
 | `title-sakura` | [title screen in Sakura](images/title-sakura.png) |
-| `servers` | [vanilla server list](images/servers.png) |
+| `servers` | [vanilla server list with a favicon, the default picture and a LAN world](images/servers.png) |
+| `servers-drag` | server list with a row mid-drag and the drop indicator |
+| `servers-hover` | server list with the move-up and move-down arrows on a hovered icon |
 | `title-panorama` | [title screen over the spinning 1.8.9 panorama](images/title-panorama.png) |
 | `servers-panorama` | server list over the spinning 1.8.9 panorama |
 | `pause` | [vanilla pause menu](images/pause.png) |
