@@ -86,6 +86,7 @@ pub struct Renderer {
     present_modes: Vec<wgpu::PresentMode>,
     refresh_millihertz: Option<u32>,
     vsync: bool,
+    fullscreen: bool,
     last_fog: Option<FogUniform>,
     frame_uniforms: FrameUniforms,
     frame_arena: FrameArena,
@@ -285,13 +286,14 @@ fn create_pacing(
     config: &wgpu::SurfaceConfiguration,
     vsync: bool,
     refresh_millihertz: Option<u32>,
+    fullscreen: bool,
 ) -> Option<Pacing> {
     let paced = matches!(
         config.present_mode,
         wgpu::PresentMode::Mailbox | wgpu::PresentMode::Immediate
     );
     (!vsync && paced).then(|| {
-        let pacer = PresentPacer::new(refresh_millihertz);
+        let pacer = PresentPacer::new(refresh_millihertz, fullscreen);
         log::info!(
             "no tearing mode: presenting at most every {:?}, the frames in between are drawn but not shown",
             pacer.interval()
@@ -380,7 +382,7 @@ impl Renderer {
             config.usage |= wgpu::TextureUsages::COPY_SRC;
         }
         surface.configure(&device, &config);
-        let pacing = create_pacing(&device, &config, vsync, refresh_millihertz);
+        let pacing = create_pacing(&device, &config, vsync, refresh_millihertz, false);
         let gpu = Gpu {
             device,
             queue,
@@ -524,6 +526,7 @@ impl Renderer {
             presents: Vec::new(),
             refresh_millihertz: None,
             vsync: true,
+            fullscreen: false,
         }
     }
 
@@ -538,8 +541,24 @@ impl Renderer {
         self.vsync = vsync;
         self.config.present_mode = choose_present_mode(&self.present_modes, vsync);
         log::info!("present mode {:?}", self.config.present_mode);
-        self.pacing = create_pacing(&self.device, &self.config, vsync, self.refresh_millihertz);
+        self.pacing = create_pacing(
+            &self.device,
+            &self.config,
+            vsync,
+            self.refresh_millihertz,
+            self.fullscreen,
+        );
         self.reconfigure();
+    }
+
+    pub fn set_fullscreen(&mut self, fullscreen: bool) {
+        if self.fullscreen == fullscreen {
+            return;
+        }
+        self.fullscreen = fullscreen;
+        if let Some(pacing) = &mut self.pacing {
+            pacing.pacer = PresentPacer::new(self.refresh_millihertz, fullscreen);
+        }
     }
 
     pub fn set_render_distance(&mut self, chunks: Option<u32>) {

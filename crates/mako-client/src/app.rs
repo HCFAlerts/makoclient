@@ -562,6 +562,7 @@ impl App {
             gfx.window
                 .set_fullscreen(want_fs.then_some(Fullscreen::Borderless(None)));
         }
+        gfx.renderer.set_fullscreen(want_fs);
     }
 
     fn apply_options(&mut self) {
