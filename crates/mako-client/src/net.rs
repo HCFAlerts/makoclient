@@ -39,7 +39,7 @@ use mako_world::inventory::HOTBAR_SIZE;
 use mako_world::{
     BlockState, Column, ColumnPos, Effect, Inventory, SECTIONS_PER_COLUMN, SectionPos, World,
 };
-use mako_world::{Border, EntityKind, ItemStack, MapIcon, MapPatch, TileData, Worn};
+use mako_world::{Border, EntityKind, ItemStack, MapIcon, MapPatch, TileData, TileKind, Worn};
 
 const MAX_EVENTS_PER_POLL: usize = 4096;
 const MAX_CHAT_CHARS: usize = mako_protocol::play::serverbound::MAX_CHAT_CHARS;
@@ -741,7 +741,7 @@ impl NetSession {
                 data: Some(data),
                 ..
             } => {
-                apply_tile_entity(world, position, &data);
+                apply_tile_entity(world, position, &data, &mut changes.dirty);
             }
             ServerEvent::SignText { position, lines } => {
                 apply_sign(world, position, lines);
@@ -1127,11 +1127,20 @@ fn block_action(
     }
 }
 
-fn apply_tile_entity(world: &mut World, position: [i32; 3], data: &Nbt) {
+fn apply_tile_entity(
+    world: &mut World,
+    position: [i32; 3],
+    data: &Nbt,
+    dirty: &mut Vec<SectionPos>,
+) {
     if let Some(kind) = world.tiles.get(position).map(|tile| tile.kind) {
-        world
+        let changed = world
             .tiles
             .set_data(position, tile_data::from_nbt(kind, data));
+        if changed && kind == TileKind::FlowerPot {
+            let [x, y, z] = position;
+            mako_world::light::affected_sections(x, y, z, dirty);
+        }
     }
 }
 
@@ -1416,12 +1425,12 @@ mod tests {
         let skull = [4, 64, 3];
         world.set_block(skull[0], skull[1], skull[2], BlockState::new(144, 1));
         let nbt = Nbt::Compound(vec![("SkullType".into(), Nbt::Byte(1))]);
-        apply_tile_entity(&mut world, skull, &nbt);
+        apply_tile_entity(&mut world, skull, &nbt, &mut Vec::new());
         assert!(matches!(
             world.tiles.get(skull).map(|t| &t.data),
             Some(TileData::Skull { kind: 1, .. })
         ));
-        apply_tile_entity(&mut world, [9, 9, 9], &nbt);
+        apply_tile_entity(&mut world, [9, 9, 9], &nbt, &mut Vec::new());
         assert!(world.tiles.get([9, 9, 9]).is_none());
     }
 

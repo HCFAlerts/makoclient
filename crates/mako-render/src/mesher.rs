@@ -397,6 +397,18 @@ pub struct SectionSnapshot {
     padded: Box<[BlockState; PAD_VOLUME]>,
     light: Box<[u8; PAD_VOLUME]>,
     biomes: Box<[u8; BIOME_PAD * BIOME_PAD]>,
+    pots: Vec<(u16, u8)>,
+}
+
+fn load_pots(out: &mut Vec<(u16, u8)>, world: &World, pos: SectionPos) {
+    let size = SECTION_SIZE as i32;
+    for (at, contents) in world.tiles.flower_pots() {
+        let local = [at[0] - pos.x * size, at[1] - pos.y * size, at[2] - pos.z * size];
+        if local.iter().all(|c| (0..size).contains(c)) {
+            let cell = pad_index(local[0] as usize, local[1] as usize, local[2] as usize);
+            out.push((cell as u16, contents));
+        }
+    }
 }
 
 pub fn snapshot_section(world: &World, pos: SectionPos) -> Option<SectionSnapshot> {
@@ -406,11 +418,14 @@ pub fn snapshot_section(world: &World, pos: SectionPos) -> Option<SectionSnapsho
     load_padded(&mut padded, &mut light, world, pos, section);
     let mut biomes = Box::new([mako_world::biome::PLAINS; BIOME_PAD * BIOME_PAD]);
     load_biomes(&mut biomes, world, pos);
+    let mut pots = Vec::new();
+    load_pots(&mut pots, world, pos);
     Some(SectionSnapshot {
         pos,
         padded,
         light,
         biomes,
+        pots,
     })
 }
 
@@ -522,6 +537,7 @@ pub struct Mesher {
     tinter: Tinter,
     settings: TerrainSettings,
     models: Option<&'static ModelSet>,
+    pots: Vec<(u16, u8)>,
 }
 
 impl Default for Mesher {
@@ -545,6 +561,7 @@ impl Mesher {
             flood_stack: Vec::new(),
             tinter: Tinter::new(),
             models: None,
+            pots: Vec::new(),
             settings,
         }
     }
@@ -574,6 +591,8 @@ impl Mesher {
         self.padded.copy_from_slice(&*snap.padded);
         self.light.copy_from_slice(&*snap.light);
         self.tinter.begin(&snap.biomes);
+        self.pots.clear();
+        self.pots.extend_from_slice(&snap.pots);
         for list in self.lists.iter_mut().flatten() {
             list.clear();
         }
@@ -621,6 +640,7 @@ impl Mesher {
         let padded = cells.padded;
         let models = self.models.or_else(block_models::installed);
         let lists = &mut self.lists;
+        let pots = &self.pots;
         let tinter = &mut self.tinter;
         for y in 0..SECTION_SIZE {
             for z in 0..SECTION_SIZE {
@@ -648,6 +668,10 @@ impl Mesher {
                                                 section.z * SECTION_SIZE as i32 + z as i32,
                                             )
                                     }
+                                    Dynamic::Pot => pots
+                                        .iter()
+                                        .find(|(cell, _)| usize::from(*cell) == i)
+                                        .map_or(0, |(_, contents)| *contents),
                                     _ => model_state::code(kind, state, neighbour),
                                 };
                                 set.model(state, code)
@@ -2046,6 +2070,25 @@ mod tests {
             stairs.pop();
             stairs += "}}";
             put(&state("oak_stairs"), stairs);
+            put(
+                &state("flower_pot"),
+                r#"{"variants": {"contents=empty": {"model": "slab"},
+                    "contents=rose": {"model": "torch"}}}"#
+                    .into(),
+            );
+            put(
+                &model("wire_dot"),
+                r##"{"textures": {"t": "blocks/stone"}, "elements": [{"from": [5, 0, 5],
+                    "to": [11, 0, 11], "faces": {"up": {"texture": "#t", "tintindex": 0}}}]}"##
+                    .into(),
+            );
+            put(
+                &state("redstone_wire"),
+                r#"{"variants": {
+                    "east=none,north=none,south=none,west=none": {"model": "wire_dot"},
+                    "east=side,north=none,south=none,west=none": {"model": "torch"}}}"#
+                    .into(),
+            );
             ModelSet::build(&mut |path| files.get(path).cloned())
         })
     }
@@ -2062,6 +2105,45 @@ mod tests {
             .filter(|v| v.is_model())
             .map(|v| v.unpack_model())
             .collect()
+    }
+
+    fn max_height(m: &SectionMesh) -> u32 {
+        model_fields(m).iter().map(|f| f.y).max().unwrap_or(0)
+    }
+
+    #[test]
+    fn flower_pots_show_the_contents_from_the_tile_data() {
+        let base = 3 * 128 + MODEL_BIAS;
+        let mut w = world();
+        w.set_block(3, 3, 3, BlockState::new(140, 0));
+        assert_eq!(max_height(&mesh_models(&w)), base);
+        w.tiles
+            .set_data([3, 3, 3], mako_world::TileData::FlowerPot { contents: 1 });
+        assert_eq!(max_height(&mesh_models(&w)), base + 10 * 8);
+        w.tiles
+            .set_data([3, 3, 3], mako_world::TileData::FlowerPot { contents: 0 });
+        assert_eq!(max_height(&mesh_models(&w)), base);
+    }
+
+    #[test]
+    fn redstone_wire_connects_and_takes_the_power_tint() {
+        let base = 3 * 128 + MODEL_BIAS;
+        let mut w = world();
+        w.set_block(3, 3, 3, BlockState::new(55, 15));
+        assert_eq!(max_height(&mesh_models(&w)), base);
+        w.set_block(4, 3, 3, BlockState::new(55, 0));
+        let m = mesh_models(&w);
+        assert_eq!(max_height(&m), base + 10 * 8);
+        let tint = |m: &SectionMesh| {
+            let slot = model_fields(m)[0].tint as usize;
+            m.tints[slot]
+        };
+        let mut lit = world();
+        lit.set_block(3, 3, 3, BlockState::new(55, 15));
+        let mut dark = world();
+        dark.set_block(3, 3, 3, BlockState::new(55, 0));
+        assert_eq!(tint(&mesh_models(&lit)), 0xFF3200);
+        assert_eq!(tint(&mesh_models(&dark)), 0x4C0000);
     }
 
     #[test]

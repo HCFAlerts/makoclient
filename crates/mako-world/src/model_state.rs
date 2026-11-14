@@ -16,6 +16,7 @@ pub enum Dynamic {
     Stem,
     Fire,
     Repeater,
+    Pot,
 }
 
 pub const STAIRS_STRAIGHT: u8 = 0;
@@ -136,6 +137,29 @@ const HORIZONTAL: [&str; 4] = ["south", "west", "north", "east"];
 const HORIZONTAL_VECTORS: [(i32, i32); 4] = [(0, 1), (-1, 0), (0, -1), (1, 0)];
 const SIDE_NAMES: [&str; 4] = ["north", "east", "south", "west"];
 const WIRE_NAMES: [&str; 3] = ["none", "side", "up"];
+const POT_CONTENTS: [&str; 21] = [
+    "rose",
+    "blue_orchid",
+    "allium",
+    "houstonia",
+    "red_tulip",
+    "orange_tulip",
+    "white_tulip",
+    "pink_tulip",
+    "oxeye_daisy",
+    "dandelion",
+    "oak_sapling",
+    "spruce_sapling",
+    "birch_sapling",
+    "jungle_sapling",
+    "acacia_sapling",
+    "dark_oak_sapling",
+    "mushroom_red",
+    "mushroom_brown",
+    "dead_bush",
+    "fern",
+    "cactus",
+];
 const TRAPDOOR_FACINGS: [&str; 4] = ["north", "south", "west", "east"];
 const DOOR_FACINGS: [&str; 4] = ["east", "south", "west", "north"];
 
@@ -169,6 +193,7 @@ pub fn dynamic(id: u16) -> Option<Dynamic> {
         104 | 105 => Dynamic::Stem,
         51 => Dynamic::Fire,
         93 | 94 => Dynamic::Repeater,
+        140 => Dynamic::Pot,
         26 | 27 | 28 | 29 | 33 | 34 | 44 | 50 | 59 | 60 | 65 | 66 | 69 | 70 | 72 | 75 | 76 | 77 | 90
         | 78 | 81 | 92 | 96 | 111 | 115 | 116 | 117 | 118 | 120 | 122 | 126 | 127
         | 131 | 141 | 142 | 143 | 145 | 147 | 148 | 149 | 150 | 151 | 154 | 157 | 167 | 171
@@ -186,6 +211,7 @@ pub fn code_count(kind: Dynamic) -> usize {
         Dynamic::Gate | Dynamic::Vine | Dynamic::Repeater => 2,
         Dynamic::Door => 8,
         Dynamic::Wire | Dynamic::Fire => 256,
+        Dynamic::Pot => POT_CONTENTS.len() + 1,
         Dynamic::Tripwire => 16,
         Dynamic::Stem => 5,
     }
@@ -200,6 +226,7 @@ pub fn model_tint(id: u16) -> u8 {
         106 => crate::blocks::tint::FOLIAGE,
         111 => crate::blocks::tint::LILY,
         55 | 104 | 105 => crate::blocks::tint::DYNAMIC,
+        140 => crate::blocks::tint::GRASS,
         _ => crate::blocks::tint::NONE,
     }
 }
@@ -520,6 +547,16 @@ pub fn model_state(state: BlockState, code: u8) -> Option<(String, String)> {
             ),
         ),
         111 => own("waterlily", "normal".to_string()),
+        140 => own(
+            "flower_pot",
+            format!(
+                "contents={}",
+                code.checked_sub(1)
+                    .and_then(|i| POT_CONTENTS.get(usize::from(i)))
+                    .copied()
+                    .unwrap_or("empty")
+            ),
+        ),
         90 => own(
             "portal",
             format!("axis={}", if meta & 3 == 2 { "z" } else { "x" }),
@@ -739,6 +776,22 @@ pub fn code<F: Fn(i32, i32, i32) -> BlockState>(kind: Dynamic, state: BlockState
             }
         }
         Dynamic::Repeater => u8::from(repeater_locked(state, &at)),
+        Dynamic::Pot => 0,
+    }
+}
+
+pub fn pot_contents(item: u16, data: i32) -> u8 {
+    let data = u8::try_from(data).unwrap_or(u8::MAX);
+    match (item, data) {
+        (38, 0..=8) => data + 1,
+        (37, _) => 10,
+        (6, 0..=5) => data + 11,
+        (40, _) => 17,
+        (39, _) => 18,
+        (32, _) => 19,
+        (31, 2) => 20,
+        (81, _) => 21,
+        _ => 0,
     }
 }
 
@@ -1230,6 +1283,28 @@ mod tests {
         assert_eq!(code(Dynamic::Repeater, repeater, behind), 0);
         let comparator = grid(&[((-1, 0, 0), BlockState::new(150, 1))]);
         assert_eq!(code(Dynamic::Repeater, repeater, comparator), 1);
+    }
+
+    #[test]
+    fn flower_pot_contents_resolve_from_the_item_and_its_data() {
+        assert_eq!(pot_contents(38, 0), 1);
+        assert_eq!(pot_contents(38, 8), 9);
+        assert_eq!(pot_contents(38, 9), 0);
+        assert_eq!(pot_contents(37, 0), 10);
+        assert_eq!(pot_contents(6, 5), 16);
+        assert_eq!(pot_contents(6, 6), 0);
+        assert_eq!(pot_contents(31, 2), 20);
+        assert_eq!(pot_contents(31, 1), 0);
+        assert_eq!(pot_contents(81, 0), 21);
+        assert_eq!(pot_contents(1, 0), 0);
+        let pot = BlockState::new(140, 0);
+        assert_eq!(key(pot, 0), "flower_pot:contents=empty");
+        assert_eq!(key(pot, 1), "flower_pot:contents=rose");
+        assert_eq!(key(pot, 20), "flower_pot:contents=fern");
+        assert_eq!(key(pot, 21), "flower_pot:contents=cactus");
+        for contents in 0..code_count(Dynamic::Pot) {
+            assert!(model_state(pot, contents as u8).is_some());
+        }
     }
 
     #[test]
