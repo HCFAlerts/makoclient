@@ -1681,13 +1681,42 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         camera.pitch = cloud.pitch;
         camera.position.y += cloud.lift;
     }
-    let info = HudInfo {
+    let mut info = HudInfo {
         health: Some(20.0),
         food: Some(20),
         experience: Some((0.35, 7)),
         survival: true,
         ..HudInfo::default()
     };
+    if scene.name == Some("debug-screen") {
+        hud.debug = true;
+        renderer.capture(&camera)?;
+        let player = &sim.player;
+        let frustum =
+            mako_render::Frustum::from_view_proj(&camera.view_proj(width as f32 / height as f32));
+        let adapter = renderer.adapter_info();
+        info.fps = 144;
+        info.fps_shown = 120;
+        info.position = Some((player.x, player.y, player.z));
+        info.yaw = player.yaw;
+        info.pitch = player.pitch;
+        info.chunks = world.columns().count();
+        info.entities = world.entities.len();
+        info.server = Some("127.0.0.1:25570".into());
+        info.debug = crate::debug_screen::DebugInfo::sample(crate::debug_screen::DebugSample {
+            world: &world,
+            feet: [player.x, player.y, player.z],
+            eye: player.eye_position(),
+            look: (player.yaw, player.pitch),
+            frustum: &frustum,
+            stats: renderer.world().stats(),
+            particles: 0,
+            chunk_updates: 0,
+            target_fps: Some(260),
+            display: (width, height),
+            gpu: Some((adapter.name.clone(), format!("{:?}", adapter.backend))),
+        });
+    }
     if let Some(
         name @ ("pause" | "achievements" | "achievement-toast" | "statistics" | "statistics-blocks"
         | "statistics-items" | "statistics-mobs"),
@@ -1756,7 +1785,6 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             hud.set_cursor(x, y);
         }
     }
-    let mut info = info;
     if scene.name == Some("hud-vitals") {
         info.health = Some(13.0);
         info.food = Some(15);
