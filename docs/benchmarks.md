@@ -390,3 +390,45 @@ CPU build time: about 0.55 ms per tile on one worker thread (2 workers are used)
 
 Frame time: NOT conclusive. The baseline is 1.5 ms per frame on this machine, and other builds were running during most runs (load 4 to 14), so runs of the same setting differed by 2x. Quiet runs gave 1.48 ms without LOD and about 2.0 ms with 2,048 chunks (+35 %, +0.5 ms). The target of +10 % was not shown to be met on this iGPU. Ideas not done: fewer tiles per ring, skirts only on ring borders, one instanced draw for all tiles.
 
+## Frame time round 3: where the frame goes on the laptop (2026-11-15)
+
+Machine as above (Ryzen 5 PRO 5650U, Radeon Vega iGPU, RADV, Mesa 26.2.6, GNOME Wayland, Mailbox with the 1 ms pacer), 1280x720, VSync off, `profiling` profile (fat LTO), machine quiet (load below 3), interleaved runs, medians. `mako-bench` hills; "client" is the real client in the demo world with HUD (`MAKO_FRAME_STATS=1 MAKO_FRAME_STATS_DEMO=1`, 10 s). The bench now prints CPU microseconds per frame by step (`avg_step_us`).
+
+### Breakdown (experiments on a non-LTO build, temporary switches, not committed)
+
+Radius 12 (130k quads, 0.9 ms of the old 1.4 ms frame is GPU):
+
+| step | frame time |
+| --- | --- |
+| nothing drawn (sky, clouds, clear, present) | 0.23 ms (4400 FPS) |
+| world drawn into a 1x1 viewport (vertex work and triangle setup only) | 0.57 ms |
+| world with a constant-colour fragment shader | 1.1 ms |
+| full shader | 1.4 ms |
+
+So vertex and setup cost about 0.35 ms, rasterising and writing pixels about 0.5 ms, the shader (two trilinear texture samples, fog) only about 0.3 ms. Overdraw is small: an occlusion query counted 0.95 samples per pixel passing the depth test in the solid pass. Making the lightmap in the vertex shader constant gained 4 % (noise level), dropping the overlay texture sample gained 0 % (764 vs 770 FPS, 6 pairs; a bit-identical `textureSampleGrad` version was tried and dropped).
+
+Radius 32 (776k quads, 2750 draw calls): about 4 ms, 75 % of it vertex and triangle-setup bound (1x1 viewport test); fragment work is about 1 ms. CPU is not the limit here: `world.prepare` costs 0.4-1.1 ms (slot loop 40 %, indirect build 15 %, the cached flood only when the camera changes section), all hidden behind the GPU.
+
+Client frame (demo world, before): the HUD costs about 0.13 ms of 0.75 ms; game logic, HUD and UI building together under 0.1 ms; acquire and the gate wait on the render thread are GPU back-pressure.
+
+### Found: FP16 swapchain
+
+The client log said `renderer ready, format Rgba16Float`. Mesa's Wayland WSI lists `R16G16B16A16_SFLOAT` first and the code took the first non-sRGB format, so the whole frame ran at 8 bytes per pixel. Fixed in `choose_surface_format` (decision row 2026-11-15).
+
+| scene | main (`7c5a8c8`) | this branch | change |
+| --- | --- | --- | --- |
+| mako-bench radius 12, avg FPS (5 pairs) | 704 | 900 | +28 % |
+| radius 12, 1 % low FPS | 171 | 244 | +43 % |
+| radius 12, p99 frame ms | 4.48 | 3.61 | -19 % |
+| mako-bench radius 32, avg FPS (3 pairs) | 247 | 267 | +8 % |
+| radius 32, 1 % low FPS | 68 | 78 | +15 % |
+| radius 32, p99 frame ms | 12.07 | 11.18 | -7 % |
+| client demo world, avg FPS (4 pairs) | 1176 | 1539 | +31 % |
+| client demo, 1 % low FPS | 310 | 355 | +15 % |
+
+### What still limits FPS
+
+- Triangle count: tiny quads (3-4 pixels each at radius 12, sub-pixel at 32) make the vertex stage, triangle setup and 2x2 pixel-quad shading the main cost. Far LOD terrain (other branch) and merging coplanar faces are the real levers; merging needs tiling UVs and uniform light per quad.
+- `world.prepare` at radius 32 (0.4-1 ms CPU): iterate chunk columns instead of every section slot; matters on fast GPUs only.
+- Culling sections wholly beyond the fog end is not pixel-identical (distant terrain above the horizon is currently drawn as a fog-coloured silhouette), so it was not done.
+- Wayland without `wp_tearing_control`: only about half of the drawn frames are presented; the rest is GPU work nobody sees.
