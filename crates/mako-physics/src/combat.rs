@@ -144,6 +144,7 @@ pub struct ClickEnv<'a> {
     pub yaw: f32,
     pub pitch: f32,
     pub adventure: bool,
+    pub local: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -159,6 +160,7 @@ pub struct Clicker {
     using: Option<Using>,
     hit_sound_ticks: u32,
     sounds: Vec<ClickSound>,
+    destroyed: Vec<([i32; 3], BlockState)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -189,6 +191,7 @@ impl Default for Clicker {
             using: None,
             hit_sound_ticks: 0,
             sounds: Vec::new(),
+            destroyed: Vec::new(),
         }
     }
 }
@@ -203,6 +206,10 @@ impl Clicker {
 
     pub fn drain_sounds(&mut self) -> std::vec::Drain<'_, ClickSound> {
         self.sounds.drain(..)
+    }
+
+    pub fn drain_destroyed(&mut self) -> std::vec::Drain<'_, ([i32; 3], BlockState)> {
+        self.destroyed.drain(..)
     }
 
     pub fn crack(&self) -> Option<([i32; 3], u8)> {
@@ -414,6 +421,7 @@ impl Clicker {
         match placement {
             Placement::Refused | Placement::Declined => return false,
             Placement::Swing => return true,
+            Placement::Assumed if env.local => return false,
             Placement::Assumed => {}
             Placement::Placed { first, second } => {
                 for ([x, y, z], state) in std::iter::once(first).chain(second) {
@@ -685,6 +693,8 @@ impl Clicker {
             block,
             id: world.block(block[0], block[1], block[2]).id(),
         });
+        let old = world.block(block[0], block[1], block[2]);
+        self.destroyed.push((block, old));
         world.set_block(block[0], block[1], block[2], BlockState::AIR);
         out.push(ClickAction::Changed { block });
         self.current[1] = -1;
@@ -1242,6 +1252,7 @@ mod sound_tests {
             yaw: 0.0,
             pitch: 0.0,
             adventure: false,
+            local: false,
         }
     }
 
@@ -1358,6 +1369,17 @@ mod sound_tests {
         );
     }
 
+    #[test]
+    fn a_finished_dig_reports_the_block_that_was_there() {
+        let mut world = world_with(DIRT);
+        let mut clicker = Clicker::default();
+        hold_ticks(&mut clicker, &mut world, true, 1);
+        let destroyed: Vec<_> = clicker.drain_destroyed().collect();
+        assert_eq!(destroyed, [(BLOCK, BlockState::new(DIRT, 0))]);
+        assert!(world.block(BLOCK[0], BLOCK[1], BLOCK[2]).is_air());
+        assert_eq!(clicker.drain_destroyed().count(), 0);
+    }
+
     fn stack(item: u16) -> ItemStack {
         ItemStack {
             item,
@@ -1389,6 +1411,53 @@ mod sound_tests {
                 id: 1
             }]
         );
+    }
+
+    fn place_with(held: ItemStack, local: bool) -> (World, Vec<ClickAction>) {
+        let mut world = world_with(DIRT);
+        assert!(world.inventory.set_slot(36, Some(held)));
+        let mut clicker = Clicker::default();
+        let mut out = Vec::new();
+        let input = ClickInput {
+            use_clicks: 1,
+            ..ClickInput::default()
+        };
+        let env = ClickEnv {
+            local,
+            ..env(false)
+        };
+        clicker.tick(&mut world, &aim(), input, &env, &mut out);
+        (world, out)
+    }
+
+    #[test]
+    fn placing_in_survival_takes_one_item_from_the_stack() {
+        let mut held = stack(1);
+        held.count = 3;
+        let (world, out) = place_with(held, true);
+        assert_eq!(world.block(1, 61, 1).id(), 1);
+        assert_eq!(world.inventory.held().map(|s| s.count), Some(2));
+        assert!(out.contains(&ClickAction::Changed { block: [1, 61, 1] }));
+    }
+
+    #[test]
+    fn the_last_item_of_a_stack_empties_the_slot() {
+        let mut held = stack(1);
+        held.count = 1;
+        let (world, _) = place_with(held, true);
+        assert_eq!(world.block(1, 61, 1).id(), 1);
+        assert!(world.inventory.held().is_none());
+    }
+
+    #[test]
+    fn a_block_the_client_cannot_shape_is_kept_when_there_is_no_server_to_decide() {
+        let mut sapling = stack(6);
+        sapling.count = 1;
+        let (world, _) = place_with(sapling.clone(), true);
+        assert_eq!(world.block(1, 61, 1).id(), 0);
+        assert_eq!(world.inventory.held().map(|s| s.count), Some(1));
+        let (online, _) = place_with(sapling, false);
+        assert!(online.inventory.held().is_none());
     }
 
     #[test]

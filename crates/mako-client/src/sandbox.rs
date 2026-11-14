@@ -23,6 +23,12 @@ pub struct Practice {
     queue: VecDeque<(i32, i32)>,
 }
 
+impl Practice {
+    pub fn spawn(&self) -> [f64; 3] {
+        self.terrain.spawn_pos()
+    }
+}
+
 pub fn open(
     terrain: Terrain,
     saved: ChunkStore,

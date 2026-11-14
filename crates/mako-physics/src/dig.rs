@@ -292,6 +292,30 @@ pub fn crack_stage(progress: f32) -> Option<u8> {
     u8::try_from(stage).ok().filter(|stage| *stage <= 9)
 }
 
+pub fn can_harvest_with(tool: Option<u16>, id: u16) -> bool {
+    PROPS
+        .get(usize::from(id))
+        .is_some_and(|props| can_harvest(tool.and_then(tool_of), props))
+}
+
+pub fn hardness(id: u16) -> Option<f32> {
+    PROPS
+        .get(usize::from(id))
+        .filter(|props| props.known)
+        .map(|props| props.hardness)
+}
+
+pub fn tool_wear(item: u16) -> u16 {
+    match tool_of(item) {
+        Some(Tool {
+            class: Class::Sword,
+            ..
+        }) => 2,
+        Some(_) => 1,
+        None => 0,
+    }
+}
+
 pub fn is_diggable(id: u16) -> bool {
     PROPS.get(usize::from(id)).is_some_and(|p| p.known)
 }
@@ -415,6 +439,35 @@ mod tests {
             .filter(|id| !LIQUIDS.contains(id) && !is_diggable(*id))
             .collect();
         assert!(missing.is_empty(), "missing from the table: {missing:?}");
+    }
+
+    #[test]
+    fn harvest_levels_follow_the_pickaxe_tier() {
+        let wood = Some(270);
+        let stone = Some(274);
+        let iron = Some(257);
+        let diamond = Some(278);
+        assert!(!can_harvest_with(None, 1));
+        assert!(can_harvest_with(wood, 1));
+        assert!(!can_harvest_with(wood, 15));
+        assert!(can_harvest_with(stone, 15));
+        assert!(!can_harvest_with(stone, 56));
+        assert!(can_harvest_with(iron, 56));
+        assert!(!can_harvest_with(iron, 49));
+        assert!(can_harvest_with(diamond, 49));
+        assert!(can_harvest_with(None, 3));
+        assert!(!can_harvest_with(Some(269), 1));
+    }
+
+    #[test]
+    fn swords_wear_twice_as_fast_as_other_tools() {
+        assert_eq!(tool_wear(276), 2);
+        assert_eq!(tool_wear(257), 1);
+        assert_eq!(tool_wear(359), 1);
+        assert_eq!(tool_wear(1), 0);
+        assert_eq!(hardness(1), Some(1.5));
+        assert_eq!(hardness(7), Some(-1.0));
+        assert_eq!(hardness(8), None);
     }
 
     #[test]

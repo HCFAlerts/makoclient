@@ -25,7 +25,7 @@ pub use combat::{
     ClickAction, ClickEnv, ClickInput, ClickSound, Clicker, DigStatus, Pick, Point, Target,
     UseTicks, distance, entity_box, eye_medium, intercept, look_vector, outline_box, pick,
 };
-pub use dig::is_diggable;
+pub use dig::{can_harvest_with, hardness, is_diggable, tool_wear};
 pub use dropped::DroppedItem;
 pub use fall::{fall_damage, landing_multiplier};
 pub use math::{cos, floor_double, sin, sqrt_float};
