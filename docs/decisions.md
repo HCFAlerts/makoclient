@@ -76,7 +76,7 @@ Add every new decision here, with the date.
 | 2026-11-13 | Right Shift opens the HUD editor. The Mods button opens the list from there. The item counter shows the Minecraft icon and a number. | The founder wanted to move HUD widgets immediately after pressing Right Shift and identify the counted item by its icon. |
 | 2026-11-13 | The HUD editor offers Blur, Grid and Snap as separate preferences. Snap uses the screen center and edges. | The founder wanted alignment guides and a blurred background with controls to turn them off. |
 | 2026-11-13 | Use drag-only center and edge guides and save one of six client menu themes per player. | Alignment marks appear when needed and menu appearance is selectable. |
-| 2026-11-14 | Practice arena is an in-memory server thread in `mako-integrated-server`: 9×9 chunks, crossbeam channels, an LZ4 + rkyv template, copy-on-write reset, and separate 1.8.9 / 1.21.11 knockback. It does not replace the official local server jar. | Menu-to-arena handoff without TCP. Block states use the same id-and-meta packing as `mako-world`, so the client can copy them in later. |
+| 2026-11-14 | Practice arena is an in-memory server thread in `mako-integrated-server`: 9×9 chunks, crossbeam channels, an LZ4 + rkyv template, copy-on-write reset, and separate 1.8.9 / 1.21.11 knockback. It does not replace the official local server jar. The Dev launcher Singleplayer button and the client Singleplayer button both open it. | Menu-to-arena handoff without TCP. Block states use the same id-and-meta packing as `mako-world`, so the client can copy them in later. |
 
 ## Proposals (not decided yet)
 

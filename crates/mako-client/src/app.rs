@@ -115,6 +115,7 @@ pub struct Options {
     pub smoke: bool,
     pub checker: bool,
     pub vsync: bool,
+    pub singleplayer: bool,
     pub connect: Option<Target>,
     pub name: String,
     pub capture: Option<Capture>,
@@ -2385,6 +2386,9 @@ impl ApplicationHandler for App {
                 self.gfx = Some(gfx);
                 self.last_frame = Instant::now();
                 self.fps_since = self.last_frame;
+                if self.options.singleplayer {
+                    self.enter_practice();
+                }
             }
             Err(error) => {
                 self.error = Some(error);
@@ -2733,6 +2737,7 @@ mod tests {
             smoke: true,
             checker: false,
             vsync: false,
+            singleplayer: false,
             connect: None,
             name: "ZoomTest".to_string(),
             capture: None,

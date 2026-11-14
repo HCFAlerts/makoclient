@@ -263,6 +263,7 @@ Validation: browser preview (`node tools/serve.mjs launcher <port>`) in headless
 For testing while Mojang has not approved the app. Cargo feature `dev` on `mako-launcher` and `mako-client`; normal and release builds do not have it, so the gate always applies there.
 
 - Starts the game without sign-in, with the offline player name, like before.
+- The Play page has a **Singleplayer** button next to Launch. It starts the client with `--singleplayer` and opens the in-memory practice arena. Release builds hide the button and reject the command.
 - Shows a **DEV** mark in the top bar. Sign-in still works there.
 - Updater off.
 - Own product name **Mako Client Dev** and identifier `eu.makomc.launcher.dev`: its own install folder, Start Menu entry, data folder, settings and single-instance lock, so it installs next to the normal app.

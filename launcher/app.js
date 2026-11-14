@@ -178,6 +178,12 @@ function updateSession() {
   const stopping = pending === "stop";
   const busy = actionBusy();
   $("#launch").disabled = busy || !state.client_available || session.running;
+  const singleplayer = $("#singleplayer");
+  if (singleplayer) {
+    singleplayer.hidden = !state.account?.dev_build;
+    singleplayer.disabled =
+      busy || !state.client_available || session.running;
+  }
   $("#launch-label").textContent = session.running
     ? "Running"
     : launching
@@ -663,7 +669,7 @@ async function save(preferences) {
   if (!state.warning && !preview) notice(null);
 }
 
-async function launch() {
+async function launch(singleplayer = false) {
   if (actionBusy() || state.session.running) return;
   if (preview) {
     state.session = { running: true, exit_code: null, failed: false };
@@ -673,7 +679,9 @@ async function launch() {
   pending = "launch";
   updateSession();
   try {
-    state = await invoke("launch_client");
+    state = await invoke(
+      singleplayer ? "launch_singleplayer" : "launch_client",
+    );
     stateVersion += 1;
     notice(null);
   } catch (error) {
@@ -726,7 +734,8 @@ if (appWindow) {
   );
   $("#window-close").addEventListener("click", () => appWindow.close());
 }
-$("#launch").addEventListener("click", launch);
+$("#launch").addEventListener("click", () => launch(false));
+$("#singleplayer").addEventListener("click", () => launch(true));
 $("#stop").addEventListener("click", async () => {
   if (actionBusy()) return;
   if (preview) {

@@ -21,7 +21,11 @@ pub struct ClientProcess {
     session: Session,
 }
 
-pub fn arguments(preferences: &Preferences, session: Option<&GameSession>) -> Result<Vec<String>> {
+pub fn arguments(
+    preferences: &Preferences,
+    session: Option<&GameSession>,
+    singleplayer: bool,
+) -> Result<Vec<String>> {
     preferences.validate()?;
     let version = versions::playable(&preferences.game_version)
         .context("Choose an available Minecraft version.")?;
@@ -40,6 +44,9 @@ pub fn arguments(preferences: &Preferences, session: Option<&GameSession>) -> Re
     }
     if preferences.checker && crate::account::DEV_BUILD {
         args.push("--checker".into());
+    }
+    if singleplayer && crate::account::DEV_BUILD {
+        args.push("--singleplayer".into());
     }
     Ok(args)
 }
@@ -219,7 +226,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(client.status()?.exit_code, Some(0));
-        let args = arguments(&Preferences::default(), Some(&session()))?;
+        let args = arguments(&Preferences::default(), Some(&session()), false)?;
         assert_eq!(
             args,
             [
@@ -245,11 +252,16 @@ mod tests {
         if crate::account::DEV_BUILD {
             expected.push("--checker");
         }
-        assert_eq!(arguments(&preferences, None)?, expected);
+        assert_eq!(arguments(&preferences, None, false)?, expected);
+        let mut singleplayer = expected.clone();
+        if crate::account::DEV_BUILD {
+            singleplayer.push("--singleplayer");
+        }
+        assert_eq!(arguments(&preferences, None, true)?, singleplayer);
         preferences.game_version = "1.21.11".into();
-        assert!(arguments(&preferences, None).is_err());
+        assert!(arguments(&preferences, None, false).is_err());
         preferences.game_version = "--headless".into();
-        assert!(arguments(&preferences, None).is_err());
+        assert!(arguments(&preferences, None, false).is_err());
         Ok(())
     }
 }

@@ -678,6 +678,13 @@ main {
   outline-offset: 3px;
   border-radius: 6px;
 }
+.singleplayer-button [data-icon="play"] {
+  color: var(--accent-bright);
+}
+.singleplayer-button [data-icon="play"] svg {
+  width: 1.125rem;
+  height: 1.125rem;
+}
 .version-button [data-icon="cube"] {
   color: var(--accent-bright);
 }
