@@ -49,6 +49,9 @@ loom {
 				vmArg "-Dmako.bench.seconds=${project.findProperty('benchSeconds') ?: '30'}"
 				programArgs "--server", "127.0.0.1", "--port", "${project.benchPort}", "--width", "1280", "--height", "720"
 			} else {
+				if (project.hasProperty('outlineOut')) {
+					vmArg "-Dmako.oracle.outlines=${project.outlineOut}"
+				}
 				vmArg "-Dmako.oracle.scenarios=${project.findProperty('oracleScenarios') ?: file('../../crates/mako-difftest/scenarios/1.8.9').absolutePath}"
 				vmArg "-Dmako.oracle.out=${project.findProperty('oracleOut') ?: file('../../crates/mako-difftest/traces/1.8.9').absolutePath}"
 			}

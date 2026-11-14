@@ -312,6 +312,18 @@ mod tests {
     }
 
     #[test]
+    fn build_height_warning_formats_the_server_limit() {
+        let lang = Translations::parse("build.tooHigh=Height limit for building is %s");
+        let spans = parse(
+            r#"{"translate":"build.tooHigh","with":["256"],"color":"red"}"#,
+            &lang,
+        );
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].text, "Height limit for building is 256");
+        assert_eq!(spans[0].color, rgb(0xff5555));
+    }
+
+    #[test]
     fn plain_and_extra_text() {
         let spans = parse(
             r#"{"text":"Hi ","extra":[{"text":"there","color":"red"}]}"#,

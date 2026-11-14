@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 use glam::Vec3;
+use mako_physics::{ClickEnv, ClickInput, Clicker, Pick, Player};
 use mako_render::first_person::HandPose;
 use mako_render::player_model::display_matrix;
 use mako_render::{
@@ -28,10 +29,12 @@ use crate::mod_menu::{ModMenu, Page as ModPage, Viewport};
 use crate::mods::Mods;
 use crate::net::WindowUpdate;
 use crate::options_menu::{OptionsMenu, Page};
+use crate::particles::{ParticleEvent, Particles};
 use crate::sim::Sim;
 use mako_world::{
-    BlockState, EQUIPMENT_SLOTS, Effect, Effects, Inventory, ItemStack, SKIN_PARTS_ALL, SLOT_HELD,
-    SkinModel, World, Worn,
+    BlockState, Column, ColumnPos, EQUIPMENT_SLOTS, Effect, Effects, Entity, EntityKind, FixedPos,
+    Inventory, ItemStack, SKIN_PARTS_ALL, SLOT_HELD, SkinModel, World, Worn,
+    inventory::HOTBAR_START,
 };
 
 pub struct Scene<'a> {
@@ -225,6 +228,7 @@ const CRACK_SPAWN: (f64, f64, f64, f32, f32) = (17.5, 61.0, 16.0, 180.0, 12.0);
 const CRACK_ROW_Z: i32 = 12;
 const CRACK_FIRST_X: i32 = 15;
 const CRACK_BOTTOM_Y: i32 = 61;
+const INTERACTION_SPAWN: (f64, f64, f64, f32, f32) = (0.5, 61.0, 0.5, 0.0, 14.0);
 
 fn crack_blocks(world: &mut World) {
     let stone = BlockState::new(1, 0);
@@ -240,6 +244,117 @@ fn crack_blocks(world: &mut World) {
             i8::try_from(stage).unwrap_or(0),
         );
     }
+}
+
+fn interaction_world() -> Result<World> {
+    let mut world = World::new();
+    let bricks = BlockState::new(98, 0);
+    for x in -1..=0 {
+        for z in -1..=0 {
+            world.insert_column(ColumnPos { x, z }, Column::empty());
+        }
+    }
+    for x in -16..16 {
+        for z in -16..16 {
+            let state = if (-6..=6).contains(&x) && (-1..=9).contains(&z) {
+                bricks
+            } else {
+                BlockState::new(2, 0)
+            };
+            world.set_block(x, 60, z, state);
+        }
+    }
+    for (x, y, z) in [(0, 61, 5), (-4, 61, 7), (3, 61, 5)] {
+        world.set_block(x, y, z, bricks);
+    }
+    let (x, y, z, yaw, pitch) = INTERACTION_SPAWN;
+    let player = Player::new(x, y, z, yaw, pitch);
+    let env = ClickEnv {
+        creative: true,
+        on_ground: true,
+        eye: player.eye_position(),
+        food: 20,
+        player_box: player.bb,
+        blockers: &[],
+        sneaking: false,
+        yaw,
+        pitch,
+        adventure: false,
+    };
+    let input = ClickInput {
+        use_clicks: 1,
+        ..ClickInput::default()
+    };
+    let mut clicker = Clicker::default();
+    let mut actions = Vec::new();
+    for (item, block @ [x, y, z], face, offset) in [
+        (44, [-3, 60, 4], 1, [0.5, 1.0, 0.5]),
+        (44, [-3, 61, 4], 1, [0.5, 0.5, 0.5]),
+        (17, [-4, 61, 7], 2, [0.5, 0.5, 0.0]),
+        (17, [-4, 60, 5], 1, [0.5, 1.0, 0.5]),
+        (96, [0, 61, 5], 2, [0.5, 0.25, 0.0]),
+        (17, [3, 61, 5], 4, [0.0, 0.5, 0.5]),
+        (61, [4, 60, 5], 1, [0.5, 1.0, 0.5]),
+        (0, [0, 61, 4], 2, [0.5, 0.1, 0.0]),
+    ] {
+        let held = (item != 0).then(|| ItemStack::new(item, 1, 0));
+        world.inventory.set_slot(HOTBAR_START, held);
+        let pick = Pick::Block {
+            block,
+            face,
+            pos: [
+                f64::from(x) + offset[0],
+                f64::from(y) + offset[1],
+                f64::from(z) + offset[2],
+            ],
+        };
+        clicker.tick(&mut world, &pick, input, &env, &mut actions);
+        anyhow::ensure!(
+            actions
+                .iter()
+                .any(|action| matches!(action, mako_physics::ClickAction::Changed { .. })),
+            "interaction scene: item {item} did not change the world at {block:?}"
+        );
+        actions.clear();
+    }
+    world.compute_light();
+    Ok(world)
+}
+
+fn interaction_particles(
+    renderer: &mut Renderer,
+    world: &mut World,
+    eye: [f64; 3],
+    textured: bool,
+) {
+    let mut particles = Particles::new();
+    let mut events = Vec::new();
+    for (id, x, model, kind) in [(1, -1, SkinModel::Classic, 4), (2, 2, SkinModel::Slim, 5)] {
+        let pos = FixedPos {
+            x: x * 32,
+            y: 61 * 32,
+            z: 5 * 32 + 8,
+        };
+        let entity = Entity::new(EntityKind::Player { uuid: id as u128 }, pos, -128, 0);
+        world.entities.spawn(id, entity);
+        events.push(ParticleEvent::Animation { entity: id, kind });
+        let (x, y, z) = pos.to_blocks();
+        let mut player = snapshot_player(
+            Vec3::new(x as f32, y as f32, z as f32),
+            180.0,
+            model,
+            (None, None),
+            textured,
+        );
+        player.pose = PlayerPose::default();
+        player.hurt = true;
+        renderer.entities_mut().player(&player);
+    }
+    particles.apply(&events, eye, world);
+    for _ in 0..2 {
+        particles.tick(world);
+    }
+    particles.system.fill(renderer.particle_batch_mut(), 0.5);
 }
 
 const SKIN_SLOT: u16 = 0;
@@ -515,8 +630,11 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         hud.items = Arc::new(icons);
     }
     let lit_scene = matches!(scene.name, Some("lighting" | "lighting-night"));
+    let interaction = scene.name == Some("interaction-189");
     let mut world = if lit_scene {
         lighting_world()
+    } else if interaction {
+        interaction_world()?
     } else {
         demo_world()
     };
@@ -537,6 +655,8 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         LIGHTING_SPAWN
     } else if breaking {
         CRACK_SPAWN
+    } else if interaction {
+        INTERACTION_SPAWN
     } else {
         SPAWN
     };
@@ -551,6 +671,8 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     if scene.name == Some("outline") {
         sim.player.yaw = OUTLINE_LOOK.0;
         sim.player.pitch = OUTLINE_LOOK.1;
+    }
+    if scene.name == Some("outline") || interaction {
         let mut scratch = Vec::new();
         let player = &sim.player;
         let target = block_outline(
@@ -559,6 +681,10 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             (player.yaw, player.pitch),
             false,
             &mut scratch,
+        );
+        anyhow::ensure!(
+            !interaction || target.is_some(),
+            "interaction scene: open trapdoor outline is missing"
         );
         renderer.set_outline(target);
     }
@@ -623,6 +749,16 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     load_sky_textures(&mut renderer);
     let textured = load_skins(&renderer);
     load_armour(&renderer);
+    if interaction {
+        crate::app::load_particle_assets(&mut renderer, &atlas);
+        interaction_particles(
+            &mut renderer,
+            &mut world,
+            sim.player.eye_position(),
+            textured,
+        );
+        hand_scene(&mut renderer, &icons, "hand-sword", textured);
+    }
     if matches!(scene.name, Some("players" | "players-slim")) {
         push_players(&mut renderer, scene, textured)?;
     }

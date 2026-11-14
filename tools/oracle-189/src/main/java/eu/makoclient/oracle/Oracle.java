@@ -29,6 +29,7 @@ import eu.makoclient.oracle.mixin.EntityAccessor;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.screen.ingame.HandledScreen;
+import net.minecraft.client.gui.screen.ingame.SignEditScreen;
 import net.minecraft.client.sound.SoundCategory;
 import net.minecraft.client.sound.SoundInstance;
 import net.minecraft.client.option.GameOptions;
@@ -62,10 +63,12 @@ import net.minecraft.util.PacketByteBuf;
 import net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket;
 import net.minecraft.network.packet.s2c.play.BlockUpdateS2CPacket;
+import net.minecraft.network.packet.s2c.play.ChatMessageS2CPacket;
 import net.minecraft.network.packet.s2c.play.ChunkDeltaUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.CloseScreenS2CPacket;
 import net.minecraft.network.packet.s2c.play.ConfirmGuiActionS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityStatusS2CPacket;
+import net.minecraft.network.packet.s2c.play.EntityAnimationS2CPacket;
 import net.minecraft.network.packet.s2c.play.GameStateChangeS2CPacket;
 import net.minecraft.network.packet.s2c.play.HealthUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.InventoryS2CPacket;
@@ -78,6 +81,7 @@ import net.minecraft.screen.NamedScreenHandlerFactory;
 import net.minecraft.screen.ScreenHandler;
 import net.minecraft.server.integrated.IntegratedServer;
 import net.minecraft.server.world.ServerWorld;
+import net.minecraft.text.TranslatableText;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
@@ -97,6 +101,7 @@ public final class Oracle {
 	private final List<File> scenarioFiles = new ArrayList<>();
 	private final File outDir;
 	private final boolean enabled;
+	private final String outlineOut = System.getProperty("mako.oracle.outlines");
 
 	private Phase phase = Phase.BOOT;
 	private int index = -1;
@@ -160,6 +165,9 @@ public final class Oracle {
 				break;
 			case WAIT_WORLD:
 				if (mc.player != null && mc.world != null && serverPlayer(mc) != null) {
+					if (outlineOut != null) {
+						OutlineProbe.record(mc, outlineOut);
+					}
 					next(mc);
 				}
 				break;
@@ -252,6 +260,9 @@ public final class Oracle {
 				capturing = false;
 				Map<String, Object> state = snapshot(mc.player, tick);
 				state.put("packets", packets);
+				if (mc.currentScreen instanceof SignEditScreen) {
+					state.put("sign_editor", true);
+				}
 				if (scenario.sounds) {
 					state.put("sounds", sounds);
 				}
@@ -300,6 +311,10 @@ public final class Oracle {
 						}
 					}
 					state.put("particles", alive);
+				}
+				if (scenario.hitParticles) {
+					state.put("hit_particles", births);
+					births = new ArrayList<>();
 				}
 				if (combat) {
 					state.put("entities", boxes);
@@ -572,6 +587,15 @@ public final class Oracle {
 				continue;
 			}
 			IntegratedServer server = mc.getServer();
+			if (event.hitAnimation != null) {
+				mc.getNetworkHandler().onEntityAnimation(
+						new EntityAnimationS2CPacket(targets.get(0), event.hitAnimation));
+			}
+			if (event.fallingHit != null) {
+				mc.player.fallDistance = event.fallingHit ? 2.0F : 0.0F;
+				mc.player.onGround = !event.fallingHit;
+				mc.interactionManager.attackEntity(mc.player, targets.get(0));
+			}
 			if (event.replace != null) {
 				Scenario.Stack spec = event.replace;
 				server.submit(() -> serverPlayer(mc).inventory.setInvStack(spec.slot, stack(spec)));
@@ -622,6 +646,13 @@ public final class Oracle {
 				Scenario.Effect effect = event.clientEffect;
 				mc.player.addStatusEffect(new StatusEffectInstance(effect.id, effect.duration, effect.amplifier, false, false));
 			}
+		}
+	}
+
+	public void addedHitParticle(Particle particle) {
+		if (receiving() && scenario.hitParticles
+				&& "DamageParticle".equals(particle.getClass().getSimpleName())) {
+			births.add(ParticleProbe.state(particle, true));
 		}
 	}
 
@@ -1013,6 +1044,22 @@ public final class Oracle {
 		Map<String, Object> r = new LinkedHashMap<>();
 		r.put("type", "status");
 		r.put("status", (int) packet.getStatus());
+		received.add(r);
+	}
+
+	public void receivedChat(ChatMessageS2CPacket packet) {
+		if (!receiving() || !(packet.getMessage() instanceof TranslatableText)) {
+			return;
+		}
+		TranslatableText message = (TranslatableText) packet.getMessage();
+		if (!"build.tooHigh".equals(message.getKey())) {
+			return;
+		}
+		Map<String, Object> r = new LinkedHashMap<>();
+		r.put("type", "chat");
+		r.put("key", message.getKey());
+		r.put("args", message.getArgs());
+		r.put("wire", packetWire(packet));
 		received.add(r);
 	}
 

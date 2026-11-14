@@ -977,7 +977,7 @@ impl App {
                 Phase::Before(player, world, tick_input) => {
                     world.effects.tick();
                     world.breaks.tick();
-                    particles.system.tick(world);
+                    particles.tick(world);
                     mako_particles::ambient(&mut particles.system, world, eye_cell(player));
                     sounds.begin_tick(player);
                     let pending = std::mem::take(clicks);
@@ -1047,6 +1047,7 @@ impl App {
                                 if let Some(net) = net {
                                     net.send_attack(id)?;
                                 }
+                                particles.attack(world, player, id);
                                 player.attack(other);
                             }
                             ClickAction::Dig {

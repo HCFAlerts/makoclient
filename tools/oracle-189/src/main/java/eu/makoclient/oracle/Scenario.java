@@ -11,6 +11,8 @@ final class Scenario {
 	boolean creative;
 	boolean adventure;
 	boolean sounds;
+	@SerializedName("hit_particles")
+	boolean hitParticles;
 	int selected;
 	int food = 20;
 	int[][] probe = new int[0][];
@@ -61,6 +63,10 @@ final class Scenario {
 		@SerializedName("server_close")
 		boolean serverClose;
 		Spawn particle;
+		@SerializedName("hit_animation")
+		Integer hitAnimation;
+		@SerializedName("falling_hit")
+		Boolean fallingHit;
 	}
 
 	static final class Spawn {
