@@ -676,7 +676,7 @@ fn load_wallpaper(
 }
 
 const OUTLINE_LOOK: (f32, f32) = (-20.0, 35.0);
-const CRACK_SPAWN: (f64, f64, f64, f32, f32) = (17.5, 61.0, 16.0, 180.0, 12.0);
+const CRACK_SPAWN: (f64, f64, f64, f32, f32) = (17.5, 61.0, 16.0, 180.0, -6.0);
 const CRACK_ROW_Z: i32 = 12;
 const CRACK_FIRST_X: i32 = 15;
 const CRACK_BOTTOM_Y: i32 = 61;
@@ -695,6 +695,21 @@ fn crack_blocks(world: &mut World) {
             [x, y, CRACK_ROW_Z],
             i8::try_from(stage).unwrap_or(0),
         );
+    }
+    let shapes = [
+        BlockState::new(44, 0),
+        BlockState::new(53, 0),
+        BlockState::new(85, 0),
+        BlockState::new(102, 0),
+        BlockState::new(50, 5),
+    ];
+    for (stage, state) in shapes.into_iter().enumerate() {
+        let x = CRACK_FIRST_X + stage as i32;
+        let y = CRACK_BOTTOM_Y + 2;
+        world.set_block(x, y, CRACK_ROW_Z, state);
+        world
+            .breaks
+            .set(20 + stage as i32, [x, y, CRACK_ROW_Z], 2 + 2 * stage as i8);
     }
 }
 

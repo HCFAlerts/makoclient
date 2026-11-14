@@ -5,6 +5,7 @@ pub mod blocks;
 pub mod border;
 pub mod breaks;
 pub mod entities;
+pub mod flow;
 pub mod inventory;
 pub mod item_data;
 pub mod light;

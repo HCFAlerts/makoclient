@@ -5262,9 +5262,26 @@ pub fn collect_cracks(
                 min: Vec3::new(b.min_x as f32, b.min_y as f32, b.min_z as f32),
                 max: Vec3::new(b.max_x as f32, b.max_y as f32, b.max_z as f32),
                 stage,
+                model: crack_model(world, block),
             });
         }
     }
+}
+
+fn crack_model(world: &World, block: [i32; 3]) -> Option<mako_render::block_models::Model> {
+    let set = mako_render::block_models::installed()?;
+    let [x, y, z] = block;
+    let state = world.block(x, y, z);
+    let model = set.resolve(
+        state,
+        block,
+        |dx, dy, dz| world.block(x + dx, y + dy, z + dz),
+        || match world.tiles.get(block).map(|tile| &tile.data) {
+            Some(mako_world::TileData::FlowerPot { contents }) => *contents,
+            _ => 0,
+        },
+    )?;
+    (!set.quads(model).is_empty()).then_some(*model)
 }
 
 pub fn block_outline(

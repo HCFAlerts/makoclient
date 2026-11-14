@@ -70,7 +70,21 @@ pub mod tint {
     pub const SPRUCE: u8 = 4;
     pub const BIRCH: u8 = 5;
     pub const LILY: u8 = 6;
+    pub const DYNAMIC: u8 = 7;
     pub const COUNT: usize = 16;
+
+    pub fn wire_color(power: u8) -> [u8; 3] {
+        let f = f32::from(power.min(15)) / 15.0;
+        let r = if power == 0 { 0.3 } else { f * 0.6 + 0.4 };
+        let g = (f * f * 0.7 - 0.5).clamp(0.0, 1.0);
+        let b = (f * f * 0.6 - 0.7).clamp(0.0, 1.0);
+        [r, g, b].map(|c| (c * 255.0) as u8)
+    }
+
+    pub fn stem_color(age: u8) -> [u8; 3] {
+        let age = u32::from(age.min(7));
+        [age * 32, 255 - age * 8, age * 4].map(|c| c as u8)
+    }
 
     pub const COLORS: [[u8; 3]; 7] = [
         [0xFF, 0xFF, 0xFF],
@@ -686,8 +700,10 @@ fn look(b: &mut Interner, id: u16, meta: u8) -> Look {
             Look::all(t(pick(&names, m & 7)))
         }
         7 => Look::all(t("bedrock")),
-        8 | 9 => Look::all(t("water_still")).tinted(tint::WATER),
-        10 | 11 => Look::all(t("lava_still")),
+        8 | 9 => {
+            Look::column(t("water_still"), t("water_flow"), t("water_still")).tinted(tint::WATER)
+        }
+        10 | 11 => Look::column(t("lava_still"), t("lava_flow"), t("lava_still")),
         12 => Look::all(t(if meta == 1 { "red_sand" } else { "sand" })),
         13 => Look::all(t("gravel")),
         14 => Look::all(t("gold_ore")),
