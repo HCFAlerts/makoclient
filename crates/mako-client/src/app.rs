@@ -108,6 +108,7 @@ const TITLE: &str = "Mako Client";
 const JOIN_STAGE_TIMEOUT: Duration = Duration::from_secs(25);
 const SMOKE_FRAMES: u32 = 120;
 const MAX_HEALTH: f32 = 20.0;
+const OWN_DEATH_TICKS: f32 = 20.0;
 const MAX_AIR: i16 = 300;
 const MOB_HORSE: u8 = 100;
 const HORSE_FLAGS_META: usize = 16;
@@ -268,6 +269,7 @@ pub struct App {
     lang: Arc<Translations>,
     entity_view: HashMap<i32, Vec3>,
     use_draw: HashMap<i32, f32>,
+    own_death: f32,
     animator: Animator,
     projectiles: Projectiles,
     skins_loaded: bool,
@@ -885,6 +887,7 @@ impl App {
             lang: Arc::new(Translations::default()),
             entity_view: HashMap::new(),
             use_draw: HashMap::new(),
+            own_death: 0.0,
             animator: Animator::default(),
             projectiles: Projectiles::default(),
             skins_loaded: false,
@@ -3025,6 +3028,13 @@ impl App {
         if self.physics_active() {
             first.fov_y *= self.fov_ease.factor(self.sim.alpha() as f32);
         }
+        let in_water = eye_medium(&self.world, self.camera.position.to_array().map(f64::from))
+            == Medium::Water;
+        let death = self
+            .view_hurt
+            .death_ticks()
+            .map(|ticks| ticks as f32 + self.sim.alpha() as f32);
+        first.fov_y *= fov::view_scale(in_water, death);
         first.fov_y = self.mods.zoom.apply_fov(first.fov_y, dt);
         if let Some((yaw, pitch)) = self.mods.freelook.angles() {
             first.yaw = camera_yaw(yaw);
@@ -3905,6 +3915,7 @@ impl App {
                     local: false,
                     armour: gear::armour_from(&entity.equipment),
                 };
+                mesh.set_ghost(entity.is_invisible());
                 match entity.bed {
                     Some(bed) => mesh.player_sleeping_dressed(
                         &instance,
@@ -3914,6 +3925,7 @@ impl App {
                     ),
                     None => mesh.player_dressed(&instance, held.as_ref(), crown.as_ref()),
                 }
+                mesh.set_ghost(false);
                 mesh.set_lamp([1.0; 3]);
             }
             let Some(info) = info else {
@@ -4130,8 +4142,8 @@ impl App {
             },
             model: look.model,
             textured: self.skins_loaded,
-            hurt: false,
-            death: 0.0,
+            hurt: self.own_death > 0.0,
+            death: self.own_death,
             skin: look.skin,
             cape: look.cape.map(|slot| Cape {
                 slot,
@@ -4824,6 +4836,11 @@ impl App {
             [p.x, p.y + f64::from(p.eye_height()) / 2.0, p.z]
         });
         self.projectiles.advance(dt, &self.world, own_pull);
+        if self.is_dead() {
+            self.own_death = (self.own_death + dt * 20.0 / OWN_DEATH_TICKS).min(1.0);
+        } else {
+            self.own_death = 0.0;
+        }
         if self.sim.is_active() {
             self.self_model.update(dt, &self.sim.player);
         } else {
