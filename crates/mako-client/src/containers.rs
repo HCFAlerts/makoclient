@@ -506,8 +506,13 @@ impl ContainerUi {
                 let (mx, my) = (self.mouse.0 as f32 - ox, self.mouse.1 as f32 - oy);
                 for row in 0..3usize {
                     let cost = property(row);
-                    let state =
-                        progress::enchant_row_state(row, cost, self.level, self.creative_mode, lapis);
+                    let state = progress::enchant_row_state(
+                        row,
+                        cost,
+                        self.level,
+                        self.creative_mode,
+                        lapis,
+                    );
                     let y = 14.0 + 19.0 * row as f32;
                     let hover = (60.0..168.0).contains(&mx) && (y..y + 19.0).contains(&my);
                     let (v, icon_v, color) = match state {

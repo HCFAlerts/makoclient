@@ -13,9 +13,9 @@ use mako_physics::{
     Aabb, ClickAction, ClickEnv, ClickInput, Clicker, Pick, Target as AttackTarget, entity_box,
     eye_medium, outline_box, pick,
 };
-use mako_protocol::play::{clientbound::ResourcePackSend, serverbound::ResourcePackResult};
 use mako_protocol::client::ClientSettingsConfig;
 use mako_protocol::codec::Position;
+use mako_protocol::play::{clientbound::ResourcePackSend, serverbound::ResourcePackResult};
 use mako_render::crack::Crack;
 use mako_render::first_person::HandUse;
 use mako_render::objects::{arrow_direction, tnt_flash, tnt_swell, wobble_degrees};
@@ -31,8 +31,8 @@ use mako_world::blocks::{RenderKind, block_def};
 use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START};
 use mako_world::{
     EQUIPMENT_SLOTS, Entities, Entity, EntityKind, Medium, OBJECT_ARMOR_STAND, OBJECT_ITEM,
-    OBJECT_ITEM_FRAME, SKIN_PART_CAPE, SLOT_HELD, SectionPos, World, Worn,
-    item_data::ITEM_BOW, mob_size, object_size,
+    OBJECT_ITEM_FRAME, SKIN_PART_CAPE, SLOT_HELD, SectionPos, World, Worn, item_data::ITEM_BOW,
+    mob_size, object_size,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -847,14 +847,15 @@ impl App {
         }
         let checker = self.options.checker;
         let code = self.game_options.lang.clone();
-        let assets = ClientAssets::load(self.local_packs.clone(), checker, &code).or_else(|error| {
-            if self.local_packs.is_empty() {
-                return Err(error);
-            }
-            log::warn!("cannot load selected resource packs: {error}");
-            self.local_packs.clear();
-            ClientAssets::load(Vec::new(), checker, &code)
-        });
+        let assets =
+            ClientAssets::load(self.local_packs.clone(), checker, &code).or_else(|error| {
+                if self.local_packs.is_empty() {
+                    return Err(error);
+                }
+                log::warn!("cannot load selected resource packs: {error}");
+                self.local_packs.clear();
+                ClientAssets::load(Vec::new(), checker, &code)
+            });
         let fallback;
         let atlas = match &assets {
             Ok(assets) => &assets.atlas,
@@ -1000,7 +1001,8 @@ impl App {
     }
 
     fn reload_packs(&mut self, packs: Vec<ResourcePack>) -> Result<()> {
-        let assets = ClientAssets::load(packs.clone(), self.options.checker, &self.game_options.lang)?;
+        let assets =
+            ClientAssets::load(packs.clone(), self.options.checker, &self.game_options.lang)?;
         let Some(mut gfx) = self.gfx.take() else {
             bail!("graphics are unavailable");
         };
@@ -3954,13 +3956,8 @@ impl App {
                 );
             }
         } else {
-            self.menu.draw(
-                ui,
-                &self.font,
-                now,
-                self.mods.config.menu_theme,
-                &self.lang,
-            );
+            self.menu
+                .draw(ui, &self.font, now, self.mods.config.menu_theme, &self.lang);
         }
         self.options_menu
             .draw(ui, &self.font, &self.game_options, self.sounds.volumes());

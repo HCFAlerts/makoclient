@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use mako_local::{Acceptance, GameMode, Local, NewWorld, WorldInfo, WorldType};
 use mako_assets::{Image, MinecraftDir};
+use mako_local::{Acceptance, GameMode, Local, NewWorld, WorldInfo, WorldType};
 use mako_mods::MenuTheme;
 use mako_render::ui::ICON_SLOTS;
 use mako_render::{Renderer, Ui, rgb};
@@ -2161,7 +2161,12 @@ mod tests {
         click_label(&mut m, size, "Cancel");
         assert!(matches!(m.page, Page::Worlds { .. }));
         assert!(!local.eula().is_accepted());
-        m.key(KeyCode::ArrowDown, None, false, &Arc::new(Translations::default()));
+        m.key(
+            KeyCode::ArrowDown,
+            None,
+            false,
+            &Arc::new(Translations::default()),
+        );
         click_label(&mut m, size, "Play Selected World");
         let Some(MenuEvent::Launch(id, _)) = click_label(&mut m, size, "I Agree") else {
             panic!("expected a launch");

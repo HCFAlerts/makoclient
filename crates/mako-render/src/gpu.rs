@@ -661,7 +661,8 @@ impl Renderer {
 
     pub fn set_terrain_settings(&mut self, settings: crate::mesher::TerrainSettings) {
         self.world.set_terrain_settings(settings);
-        self.particles.set_atlas(&self.device, self.world.atlas_view());
+        self.particles
+            .set_atlas(&self.device, self.world.atlas_view());
     }
 
     pub fn adapter_info(&self) -> &wgpu::AdapterInfo {
@@ -695,7 +696,8 @@ impl Renderer {
             return Err(RenderError::InvalidAtlas);
         }
         self.world.set_atlas(atlas);
-        self.particles.set_atlas(&self.device, self.world.atlas_view());
+        self.particles
+            .set_atlas(&self.device, self.world.atlas_view());
         self.cracks = CrackRenderer::new(
             &self.device,
             &self.frame_uniforms,
