@@ -2,8 +2,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use mako_mods::{
-    BUILTIN, ClickRate, Combo, FreeLook, ModConfig, RECONNECT, ServerPolicy, SneakToggle,
-    SprintToggle, Zoom, control,
+    BUILTIN, ClickRate, Combo, Cooldown, Cooldowns, FreeLook, ModConfig, RECONNECT, ServerPolicy,
+    SneakToggle, SprintToggle, Zoom, control,
 };
 use mako_protocol::play::ClientPacket;
 use mako_protocol::play::serverbound::PluginMessage;
@@ -34,6 +34,7 @@ pub struct Mods {
     pub left_clicks: ClickRate,
     pub right_clicks: ClickRate,
     pub combo: Combo,
+    pub cooldowns: Cooldowns,
     pub memory: ProcessMemory,
     pub crosshair: Option<Crosshair>,
     pub visual: Visual,
@@ -103,6 +104,7 @@ impl Mods {
             left_clicks: ClickRate::default(),
             right_clicks: ClickRate::default(),
             combo: Combo::default(),
+            cooldowns: Cooldowns::default(),
             memory: ProcessMemory::default(),
             crosshair: None,
             visual: Visual::default(),
@@ -187,10 +189,18 @@ impl Mods {
         self.left_clicks.clear();
         self.right_clicks.clear();
         self.combo.reset();
+        self.cooldowns.reset();
         self.freelook.end();
         self.sneak.release();
         self.zoom.reset();
         self.sync();
+    }
+
+    pub fn cooldown_seconds(&self, cooldown: Cooldown, now: Instant) -> Option<u32> {
+        let length = mako_mods::cooldown_length(&self.config, cooldown);
+        self.cooldowns
+            .remaining(cooldown, length, now)
+            .map(|left| left.as_secs_f32().ceil() as u32)
     }
 
     pub fn receive(&mut self, channel: &str, data: &[u8]) -> Vec<ClientPacket> {
@@ -411,6 +421,27 @@ mod tests {
         assert_eq!(mods.zoom.apply_fov(1.0, 0.0), 1.0);
         mods.zoom.set_held(true);
         assert_eq!(mods.zoom.apply_fov(1.0, 0.5), 0.25);
+    }
+
+    #[test]
+    fn cooldown_timers_end_when_leaving_the_server() {
+        let mut config = ModConfig::default();
+        assert!(config.set_value(
+            mako_mods::COOLDOWNS,
+            "pearl_seconds",
+            mako_mods::SettingValue::Number(20.0),
+        ));
+        let mut mods = Mods::new(config, None);
+        let start = Instant::now();
+        mods.cooldowns.use_item(mako_mods::ENDER_PEARL, start);
+        assert_eq!(mods.cooldown_seconds(Cooldown::EnderPearl, start), Some(20));
+        assert_eq!(
+            mods.cooldown_seconds(Cooldown::EnderPearl, start + Duration::from_millis(1500)),
+            Some(19)
+        );
+        assert_eq!(mods.cooldown_seconds(Cooldown::GoldenApple, start), None);
+        mods.leave_server();
+        assert_eq!(mods.cooldown_seconds(Cooldown::EnderPearl, start), None);
     }
 
     #[test]

@@ -927,6 +927,14 @@ fn mod_icon(ui: &mut Ui, id: &str, (cx, cy): (f32, f32), r: f32, color: Color) {
             ui.line((cx, cy), p(0.0, -0.56), w, color);
             ui.line((cx, cy), p(0.4, 0.2), w, color);
         }
+        mako_mods::COOLDOWNS => {
+            ui.line(p(-0.6, -0.8), p(0.6, -0.8), w, color);
+            ui.line(p(-0.6, 0.8), p(0.6, 0.8), w, color);
+            ui.line(p(-0.5, -0.8), p(0.0, 0.0), w, color);
+            ui.line(p(0.5, -0.8), p(0.0, 0.0), w, color);
+            ui.line(p(-0.5, 0.8), p(0.0, 0.0), w, color);
+            ui.line(p(0.5, 0.8), p(0.0, 0.0), w, color);
+        }
         mako_mods::HEALTH_INDICATOR => {
             ui.line(p(0.0, 0.8), p(-0.75, -0.05), w, color);
             ui.line(p(0.0, 0.8), p(0.75, -0.05), w, color);
@@ -3615,6 +3623,8 @@ mod tests {
                 item_count: None,
                 playtime: 0,
                 combo: 0,
+                ender_pearl: None,
+                golden_apple: None,
                 server: None,
                 memory: None,
                 cps: (0, 0),

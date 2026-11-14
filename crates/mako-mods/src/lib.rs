@@ -3,6 +3,7 @@ mod clicks;
 mod combo;
 mod config;
 pub mod control;
+mod cooldown;
 mod crosshair;
 mod freelook;
 pub mod keys;
@@ -22,6 +23,7 @@ pub use config::{
     WALLPAPERS, Wallpaper, format_color, parse_color,
 };
 pub use control::{ControlError, ServerPolicy};
+pub use cooldown::{Cooldown, Cooldowns, ENDER_PEARL, GOLDEN_APPLE, length as cooldown_length};
 pub use crosshair::{CROSSHAIR_GRID, CrosshairPixels};
 pub use freelook::FreeLook;
 pub use keys::{Capture, KeyBind, KeyCapture};
@@ -56,3 +58,4 @@ pub const FOV_CHANGER: &str = "fov_changer";
 pub const HIT_COLOUR: &str = "hit_colour";
 pub const NICK_HIDER: &str = "nick_hider";
 pub const HEALTH_INDICATOR: &str = "health_indicator";
+pub const COOLDOWNS: &str = "cooldowns";

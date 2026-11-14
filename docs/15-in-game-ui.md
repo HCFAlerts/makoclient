@@ -72,6 +72,7 @@ Built: the Right Shift mod menu, built-in mods, the HUD editor and the server co
 ## Player mods (2026-11-14)
 
 - **Health indicator.** Off by default. Shows the health of other players under their name tag, as hearts (one heart per two points, rounded up, up to ten) or as a number (rounded up). Colour: green above 60 %, yellow above 30 %, red below, of 20 points. Only the health the server sends in entity metadata is used; without it nothing is drawn. It is hidden wherever the name tag is hidden and moves with it, and it changes no packet.
+- **Cooldowns.** Off by default. A HUD widget with a timer per item: an ender pearl (15 s by default) and a golden apple (off by default). Each timer starts when you right-click with the item in hand, and the widget shows the item icon and seconds left. Set a timer to 0 to hide it. The timers reset when you respawn or leave the server. Approximation: the client has no cooldown rule for these items in 1.8.9, so the timer runs from your right-click. A pearl thrown at a block, or an apple you cannot eat at full hunger, still starts the timer. No packet changes.
 
 ## F3 debug screen (2026-11-14)
 
