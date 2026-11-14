@@ -4642,6 +4642,7 @@ mod music_tests {
 mod tests {
     use super::*;
     use mako_mods::{ModConfig, SettingValue};
+    use mako_render::first_person::hand_projection;
 
     fn back_button() -> mako_mods::KeyBind {
         mako_mods::KeyBind::single(mako_mods::keys::MOUSE_BASE + 3)
@@ -4700,6 +4701,19 @@ mod tests {
         app.open_screen(Screen::Playing);
         assert!(app.playing_bind(c, true, true, false));
         assert_eq!(app.render_camera(0.5).fov_y, before.fov_y);
+    }
+
+    #[test]
+    fn zoom_narrows_the_world_but_not_the_first_person_hand() {
+        let mut app = zoom_app();
+        let c = LookTrigger::Key(KeyCode::KeyC);
+        let aspect = 16.0 / 9.0;
+        let hand = hand_projection(aspect);
+        assert!(app.playing_bind(c, true, false, false));
+        let zoomed = app.render_camera(0.5);
+        assert!(zoomed.fov_y < app.camera.fov_y);
+        assert_ne!(zoomed.view_proj(aspect), app.camera.view_proj(aspect));
+        assert_eq!(hand_projection(aspect), hand);
     }
 
     #[test]
