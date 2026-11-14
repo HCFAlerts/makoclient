@@ -457,6 +457,22 @@ pub const BUILTIN: &[ModInfo] = &[
         ],
     },
     ModInfo {
+        id: crate::HEALTH_INDICATOR,
+        name: "Health indicator",
+        description: "Shows other players' health under their name tag.",
+        category: Category::PvpHud,
+        new: true,
+        hud: None,
+        settings: &[SettingDef {
+            key: "display",
+            label: "Display",
+            kind: SettingKind::Choice {
+                options: &["Hearts", "Number"],
+                default: 0,
+            },
+        }],
+    },
+    ModInfo {
         id: crate::CLOCK,
         name: "Clock",
         description: "Shows the local time.",

@@ -69,6 +69,10 @@ Built: the Right Shift mod menu, built-in mods, the HUD editor and the server co
 - **Toggle sneak.** Pressing the sneak key flips a latch that holds the vanilla sneak input, so movement and packets match a player holding shift. The status text shows "[Sneaking (Toggled)]" while it is on. It is released when a screen opens, the window loses focus, a server turns it off, the player dies or leaves, and it is never toggled while flying (the held key then works as usual). Off by default.
 - **Freelook.** Hold, toggle or snap with any key, mouse button or two-key combo (Left Alt by default). Snap: one press switches to the back view and the next press returns to the perspective you had; the camera turns as in toggle mode. Mouse movement then turns only the camera; the player keeps its yaw and pitch, so movement, attacks and rotation packets do not change. First person switches to the back view while it is held (setting). It ends when a server turns it off, when a screen opens and when the key is released.
 
+## Player mods (2026-11-14)
+
+- **Health indicator.** Off by default. Shows the health of other players under their name tag, as hearts (one heart per two points, rounded up, up to ten) or as a number (rounded up). Colour: green above 60 %, yellow above 30 %, red below, of 20 points. Only the health the server sends in entity metadata is used; without it nothing is drawn. It is hidden wherever the name tag is hidden and moves with it, and it changes no packet.
+
 ## F3 debug screen (2026-11-14)
 
 - **Layout.** Follows the 1.8.9 debug screen: left side with the version line, fps and chunk updates, chunk render counts, entities, particles, chunk cache, position, block, chunk, facing, biome, light and the looked-at block; right side with memory, CPU, display, GPU and the targeted block. Lines are drawn with the vanilla font on translucent grey, and the right side is cut with "..." when it would reach the left column.

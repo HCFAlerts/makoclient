@@ -927,6 +927,14 @@ fn mod_icon(ui: &mut Ui, id: &str, (cx, cy): (f32, f32), r: f32, color: Color) {
             ui.line((cx, cy), p(0.0, -0.56), w, color);
             ui.line((cx, cy), p(0.4, 0.2), w, color);
         }
+        mako_mods::HEALTH_INDICATOR => {
+            ui.line(p(0.0, 0.8), p(-0.75, -0.05), w, color);
+            ui.line(p(0.0, 0.8), p(0.75, -0.05), w, color);
+            ui.line(p(-0.75, -0.05), p(-0.4, -0.6), w, color);
+            ui.line(p(-0.4, -0.6), p(0.0, -0.1), w, color);
+            ui.line(p(0.0, -0.1), p(0.4, -0.6), w, color);
+            ui.line(p(0.4, -0.6), p(0.75, -0.05), w, color);
+        }
         mako_mods::COMBO => {
             ui.line(p(-0.8, 0.5), p(0.0, -0.1), w * 1.4, color);
             ui.line(p(0.0, -0.1), p(0.8, 0.5), w * 1.4, color);

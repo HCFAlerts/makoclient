@@ -997,6 +997,14 @@ impl ReadLoop {
                     id: p.entity_id,
                     entity,
                 })?;
+                if let Ok(entries) = metadata_entries(&p.metadata)
+                    && !entries.is_empty()
+                {
+                    self.emit(ServerEvent::EntityMeta {
+                        id: p.entity_id,
+                        entries,
+                    })?;
+                }
             }
             ClientboundPacket::SpawnObject(p) => {
                 let mut entity = Entity::new(
@@ -2033,6 +2041,10 @@ mod tests {
         assert_eq!(entity.kind, EntityKind::Player { uuid: 7 });
         assert_eq!((entity.pos, entity.yaw), (pos, 64));
         assert!(entity.is_sneaking());
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::EntityMeta { id: 2, .. }
+        ));
         assert!(matches!(
             expect_event(&conn),
             ServerEvent::EntityFlags { id: 2, flags: 0 }

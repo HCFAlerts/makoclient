@@ -109,6 +109,7 @@ pub struct Entity {
     pub leash: Option<i32>,
     pub meta: [i32; META_SLOTS],
     pub max_health: Option<f32>,
+    pub reported_health: Option<f32>,
     pub pose: [[f32; 3]; STAND_PARTS],
     pub velocity: [i16; 3],
     pub velocity_updates: u8,
@@ -133,6 +134,7 @@ impl Entity {
             leash: None,
             meta: default_meta(),
             max_health: None,
+            reported_health: None,
             pose: STAND_DEFAULT_POSE,
             velocity: [0; 3],
             velocity_updates: 0,
@@ -334,6 +336,9 @@ impl Entities {
                 }
             }
             MetaValue::Float(v) => {
+                if index == META_HEALTH {
+                    e.reported_health = Some(v);
+                }
                 if let Some(slot) = e.meta.get_mut(index) {
                     *slot = v.to_bits() as i32;
                 }
@@ -554,6 +559,17 @@ mod meta_tests {
 
     fn at(kind: EntityKind) -> Entity {
         Entity::new(kind, FixedPos { x: 0, y: 0, z: 0 }, 0, 0)
+    }
+
+    #[test]
+    fn reported_health_is_only_known_after_the_server_sends_it() {
+        let mut entities = Entities::default();
+        entities.spawn(1, at(EntityKind::Player { uuid: 1 }));
+        assert_eq!(entities.get(1).unwrap().reported_health, None);
+        entities.apply_meta(1, 0, MetaValue::Int(0));
+        assert_eq!(entities.get(1).unwrap().reported_health, None);
+        entities.apply_meta(1, META_HEALTH as u8, MetaValue::Float(13.5));
+        assert_eq!(entities.get(1).unwrap().reported_health, Some(13.5));
     }
 
     #[test]

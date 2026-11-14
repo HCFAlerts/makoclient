@@ -75,6 +75,7 @@ Sent once, right after the client's `REGISTER`:
 | `item_counter` | Item counter | No |
 | `playtime` | Playtime | No |
 | `combo_counter` | Combo counter | No. It reads the hurt status the server already sends for entities. |
+| `health_indicator` | Health indicator | No. It reads the health the server already sends for players in entity metadata (index 6). Nothing is shown until the server sends it. |
 | `clock` | Clock | No |
 | `server_address` | Server address | No |
 | `memory` | Memory | No |

@@ -28,7 +28,7 @@ use mako_render::{
     Boxes, Camera, Cape, CapeSwing, CartTilt, CloudSettings, DayClock, Dimension, EntityMesh,
     Frustum, HandArm, INVENTORY_MODEL_SCALE, Lighting, MeshQueue, MobInstance, MobKind, MobLook,
     PlayerInstance, PlayerPose, Renderer, Shadows, SkyState, StandInstance, TerrainSettings,
-    WeatherState, backend_candidates, checker_atlas, mesh_sections, name_tag_anchor, rgba,
+    WeatherState, backend_candidates, checker_atlas, mesh_sections, name_tag_anchor, rgb, rgba,
 };
 use mako_world::blocks::{RenderKind, block_def};
 use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START};
@@ -61,6 +61,7 @@ use crate::game_options::{Clouds, GameOptions};
 use crate::gear;
 use crate::hand::{self, Carried, HandState};
 use crate::heads;
+use crate::health_tag;
 use crate::hud::{Hud, HudInfo, MenuAction, Screen, scale_for};
 use crate::hud_mods::{self, HudFrame, SprintState};
 use crate::input::Input;
@@ -3569,6 +3570,12 @@ impl App {
         let board = &self.world.scoreboard;
         let local = self.hud.server_ui.local_name();
         let tags = &self.hud.server_ui.tags;
+        let health_on = self.mods.active(mako_mods::HEALTH_INDICATOR);
+        let hearts_style = self
+            .mods
+            .config
+            .choice(mako_mods::HEALTH_INDICATOR, "display")
+            == 0;
         for (id, entity) in self.world.entities.iter() {
             let EntityKind::Player { uuid } = entity.kind else {
                 continue;
@@ -3665,29 +3672,42 @@ impl App {
                 .below
                 .as_ref()
                 .filter(|_| !sneaking && distance < BELOW_NAME_RANGE * BELOW_NAME_RANGE);
-            let name_anchor = if below.is_some() {
-                anchor + up * BELOW_NAME_LIFT
-            } else {
-                anchor
-            };
-            mesh.label_colored(
-                name_anchor,
-                right,
-                up,
-                spans_width(&self.font, &tag.name),
-                colored_glyphs(&self.font, &tag.name),
-                sneaking,
-            );
+            let mut line = anchor;
+            if let Some(health) = entity.reported_health.filter(|_| health_on) {
+                let mut buffer = itoa::Buffer::new();
+                let text = health_tag::text(health, hearts_style, &mut buffer);
+                let color = rgb(health_tag::color(health));
+                mesh.label_colored(
+                    line,
+                    right,
+                    up,
+                    self.font.width(text),
+                    self.font
+                        .glyph_positions(text)
+                        .map(move |(code, x)| (code, x, color)),
+                    sneaking,
+                );
+                line += up * BELOW_NAME_LIFT;
+            }
             if let Some(below) = below {
                 mesh.label_colored(
-                    anchor,
+                    line,
                     right,
                     up,
                     spans_width(&self.font, below),
                     colored_glyphs(&self.font, below),
                     false,
                 );
+                line += up * BELOW_NAME_LIFT;
             }
+            mesh.label_colored(
+                line,
+                right,
+                up,
+                spans_width(&self.font, &tag.name),
+                colored_glyphs(&self.font, &tag.name),
+                sneaking,
+            );
         }
         if self.view_perspective().is_third()
             && self.sim.is_active()
