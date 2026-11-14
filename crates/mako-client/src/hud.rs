@@ -82,6 +82,12 @@ const BUTTONS: [Button; 3] = [
     },
 ];
 
+const LAN_BUTTON: Button = Button {
+    label: "Open to LAN",
+    action: None,
+    row: 72.0,
+};
+
 struct DeathButton {
     key: &'static str,
     fallback: &'static str,
@@ -157,6 +163,7 @@ pub struct Hud {
     pub hidden: bool,
     pub covered: bool,
     pub hardcore: bool,
+    pub local: bool,
     pub server_ui: ServerUi,
     font: BitmapFont,
     chat: ChatView,
@@ -212,6 +219,7 @@ impl Hud {
             hidden: false,
             covered: false,
             hardcore: false,
+            local: false,
             server_ui: ServerUi::default(),
             font,
             chat: ChatView::default(),
@@ -772,16 +780,25 @@ impl Hud {
         widgets::dim(ui);
         self.font
             .draw_centered(ui, size.0 / 2.0, 40.0, "Game menu", rgb(WHITE));
-        for button in &BUTTONS {
+        for (index, button) in BUTTONS.iter().enumerate() {
             let rect = Self::button_rect(size, button);
+            let label = if self.local && index == 2 {
+                "Save and Quit to Title"
+            } else {
+                button.label
+            };
             widgets::button(
                 ui,
                 &self.font,
                 rect,
-                button.label,
+                label,
                 button.action.is_some(),
                 self.cursor,
             );
+        }
+        if self.local {
+            let rect = Self::button_rect(size, &LAN_BUTTON);
+            widgets::button(ui, &self.font, rect, "Open to LAN", false, self.cursor);
         }
     }
 }

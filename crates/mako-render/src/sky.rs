@@ -4,7 +4,9 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use mako_assets::Image;
 
-use crate::daylight::{Dimension, Environment, horizon_glow, moon_phase, star_brightness};
+use crate::daylight::{
+    Dimension, Environment, horizon_glow, moon_phase, sky_body_alpha, star_brightness,
+};
 
 const STAR_COUNT: usize = 1500;
 const STAR_SEED: u64 = 0x4D41_4B4F_5354_4152;
@@ -188,7 +190,7 @@ fn glow_vertices(color: [f32; 3], alpha: f32, east: bool) -> [SkyVertex; GLOW_VE
     out
 }
 
-fn body_texture(
+pub(crate) fn body_texture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     label: &str,
@@ -222,7 +224,7 @@ fn body_texture(
     texture.create_view(&Default::default())
 }
 
-fn valid_image(image: &Image, columns: u32, rows: u32) -> bool {
+pub(crate) fn valid_image(image: &Image, columns: u32, rows: u32) -> bool {
     image.width > 0
         && image.height > 0
         && image.width.is_multiple_of(columns)
@@ -495,7 +497,7 @@ impl SkyRenderer {
                 env.sky[2] * 0.6 + 0.1,
                 1.0,
             ],
-            params: [stars, env.far, 0.0, 0.0],
+            params: [stars, env.far, sky_body_alpha(env.weather), 0.0],
         };
         self.queue
             .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));

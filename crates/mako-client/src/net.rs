@@ -1,23 +1,29 @@
 use std::sync::mpsc::TryRecvError;
 
+use crate::particles::ParticleEvent;
 use anyhow::{Context, Result, anyhow};
 use mako_auth::{Auth, Endpoints, GameSession};
-use mako_physics::{DigStatus, EntityAction, MovePacket, TickOutput};
+use mako_physics::{Abilities, DigStatus, EntityAction, MovePacket, TickOutput};
 use mako_protocol::chunk::has_sky_light;
 use mako_protocol::client::{
     ClientConfig, Connection, ServerEvent, connect_offline_with, connect_online_with,
 };
 use mako_protocol::codec::Position;
 use mako_protocol::play::ClientPacket;
+use mako_protocol::play::clientbound::{
+    ABILITY_ALLOW_FLYING, ABILITY_CREATIVE_MODE, ABILITY_FLYING, ABILITY_INVULNERABLE,
+};
 use mako_protocol::play::players::{
-    ANIMATION_SWING_ARM, ANIMATION_TAKE_DAMAGE, STATUS_HURT, STATUS_ITEM_USE_FINISHED,
+    ANIMATION_CRITICAL_EFFECT, ANIMATION_MAGIC_CRITICAL_EFFECT, ANIMATION_SWING_ARM,
+    ANIMATION_TAKE_DAMAGE, STATUS_HURT, STATUS_ITEM_USE_FINISHED,
 };
 use mako_protocol::play::server_ui::TitleAction;
 use mako_protocol::play::serverbound::{
     Animation, Chat, ClientStatus, DigStatus as DigStatusPacket,
     EntityAction as EntityActionPacket, EntityActionKind, HeldItemChange, Player,
-    PlayerBlockPlacement, PlayerDigging, PlayerLook, PlayerPosition, PlayerPositionAndLook,
-    UseAction, UseEntity,
+    PlayerAbilities as PlayerAbilitiesPacket, PlayerBlockPlacement, PlayerDigging, PlayerLook,
+    PlayerPosition, PlayerPositionAndLook, STEER_JUMP, STEER_UNMOUNT, SteerVehicle, UseAction,
+    UseEntity,
 };
 use mako_world::inventory::HOTBAR_SIZE;
 use mako_world::{
@@ -27,6 +33,7 @@ use mako_world::{EntityKind, ItemStack, Worn};
 
 const MAX_EVENTS_PER_POLL: usize = 4096;
 const MAX_CHAT_CHARS: usize = mako_protocol::play::serverbound::MAX_CHAT_CHARS;
+const MAX_PARTICLE_EVENTS: usize = 4096;
 const HARDCORE_FLAG: u8 = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +43,7 @@ pub struct Target {
     pub name: String,
     pub session: Option<GameSession>,
     pub view_distance: Option<u8>,
+    pub read_timeout: Option<std::time::Duration>,
 }
 
 impl Target {
@@ -50,6 +58,7 @@ impl Target {
             name: name.to_string(),
             session: None,
             view_distance: None,
+            read_timeout: None,
         })
     }
 
@@ -66,6 +75,9 @@ fn open(target: &Target) -> Result<Connection> {
     let mut config = ClientConfig::default();
     if let Some(chunks) = target.view_distance {
         config.view_distance = i8::try_from(chunks).unwrap_or(i8::MAX);
+    }
+    if let Some(timeout) = target.read_timeout {
+        config.read_timeout = timeout;
     }
     let Some(session) = &target.session else {
         return Ok(connect_offline_with(
@@ -125,6 +137,7 @@ pub enum PlayerUpdate {
     Teleport(Teleport),
     SetMotion([f64; 3]),
     AddMotion([f64; 3]),
+    Abilities(Abilities),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,6 +202,8 @@ pub struct Changes {
     pub chat: Vec<String>,
     pub experience: Option<(f32, i32)>,
     pub gamemode: Option<u8>,
+    pub vehicle: Option<i32>,
+    pub movement_speed: Option<f64>,
     pub hardcore: Option<bool>,
     pub score: Option<i32>,
     pub saturation: Option<f32>,
@@ -204,6 +219,9 @@ pub struct Changes {
     pub ui: Vec<UiEvent>,
     pub plugin: Vec<(String, Vec<u8>)>,
     pub effects: Vec<(u8, i8, i32)>,
+    pub weather: Vec<(u8, f32)>,
+    pub lightning: Vec<[f32; 3]>,
+    pub particles: Vec<ParticleEvent>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -341,6 +359,37 @@ impl NetSession {
             }
             ServerEvent::GameState { reason: 3, value } => {
                 changes.gamemode = Some(value as u8);
+            }
+            ServerEvent::MovementSpeed { id, base } if id == self.entity_id => {
+                changes.movement_speed = Some(base);
+            }
+            ServerEvent::EntityAttached { id, vehicle, .. } if id == self.entity_id => {
+                changes.vehicle = Some(vehicle);
+            }
+            ServerEvent::Abilities {
+                invulnerable,
+                flying,
+                allow_flying,
+                creative_mode,
+                fly_speed,
+                walk_speed,
+            } => {
+                changes.player.push(PlayerUpdate::Abilities(Abilities {
+                    invulnerable,
+                    flying,
+                    allow_flying,
+                    creative_mode,
+                    fly_speed,
+                    walk_speed,
+                }));
+            }
+            ServerEvent::GameState {
+                reason: reason @ (1 | 2 | 7 | 8),
+                value,
+            } => changes.weather.push((reason, value)),
+            ServerEvent::LightningSpawned { pos, .. } => {
+                let (x, y, z) = pos.to_blocks();
+                changes.lightning.push([x as f32, y as f32, z as f32]);
             }
             ServerEvent::ChunkLoaded(pos, column) => {
                 world.insert_column(pos, column);
@@ -517,6 +566,12 @@ impl NetSession {
             ServerEvent::EntityAnimation { id, animation } => match animation {
                 ANIMATION_SWING_ARM => changes.entity_events.push((id, EntityEvent::Swing)),
                 ANIMATION_TAKE_DAMAGE => changes.entity_events.push((id, EntityEvent::Hurt)),
+                ANIMATION_CRITICAL_EFFECT | ANIMATION_MAGIC_CRITICAL_EFFECT => {
+                    changes.particles.push(ParticleEvent::Animation {
+                        entity: id,
+                        kind: animation,
+                    });
+                }
                 _ => {}
             },
             ServerEvent::EntityStatus { id, status } => {
@@ -556,7 +611,17 @@ impl NetSession {
                 volume,
                 pitch,
             }),
+            ServerEvent::Particle(packet) => {
+                if changes.particles.len() < MAX_PARTICLE_EVENTS {
+                    changes.particles.push(ParticleEvent::Packet(packet));
+                }
+            }
             ServerEvent::WorldEffect { id, position, data } => {
+                if changes.particles.len() < MAX_PARTICLE_EVENTS {
+                    changes
+                        .particles
+                        .push(ParticleEvent::World { id, position, data });
+                }
                 if id == EFFECT_BLOCK_BREAK {
                     changes.sounds.push(NetSound::BlockBroken {
                         at: position,
@@ -580,9 +645,15 @@ impl NetSession {
             }
             ServerEvent::Explosion {
                 center,
+                radius,
                 blocks,
                 player_motion,
             } => {
+                changes.particles.push(ParticleEvent::Explosion {
+                    center,
+                    radius,
+                    blocks: blocks.clone(),
+                });
                 changes.sounds.push(NetSound::Explosion {
                     at: center.map(f64::from),
                 });
@@ -781,6 +852,15 @@ impl NetSession {
         if !self.joined {
             return Ok(());
         }
+        if let Some(abilities) = output.abilities {
+            self.connection
+                .send(ClientPacket::PlayerAbilities(PlayerAbilitiesPacket {
+                    flags: ability_flags(&abilities),
+                    fly_speed: abilities.fly_speed,
+                    walk_speed: abilities.walk_speed,
+                }))
+                .context("cannot send abilities")?;
+        }
         for action in [output.sprint_action, output.sneak_action]
             .into_iter()
             .flatten()
@@ -799,6 +879,7 @@ impl NetSession {
                 }))
                 .context("cannot send entity action")?;
         }
+        let steer = output.steer;
         let packet = match output.packet {
             MovePacket::Ground { on_ground } => ClientPacket::Player(Player { on_ground }),
             MovePacket::Look {
@@ -829,8 +910,44 @@ impl NetSession {
                 on_ground,
             }),
         };
-        self.connection.send(packet).context("cannot send movement")
+        self.connection
+            .send(packet)
+            .context("cannot send movement")?;
+        if let Some(steer) = steer {
+            let mut flags = 0;
+            if steer.jump {
+                flags |= STEER_JUMP;
+            }
+            if steer.sneak {
+                flags |= STEER_UNMOUNT;
+            }
+            self.connection
+                .send(ClientPacket::SteerVehicle(SteerVehicle {
+                    sideways: steer.sideways,
+                    forward: steer.forward,
+                    flags,
+                }))
+                .context("cannot send steer input")?;
+        }
+        Ok(())
     }
+}
+
+fn ability_flags(abilities: &Abilities) -> u8 {
+    let mut flags = 0;
+    if abilities.invulnerable {
+        flags |= ABILITY_INVULNERABLE;
+    }
+    if abilities.flying {
+        flags |= ABILITY_FLYING;
+    }
+    if abilities.allow_flying {
+        flags |= ABILITY_ALLOW_FLYING;
+    }
+    if abilities.creative_mode {
+        flags |= ABILITY_CREATIVE_MODE;
+    }
+    flags
 }
 
 fn merge(existing: Option<Column>, update: Column) -> Column {
@@ -914,5 +1031,17 @@ mod tests {
         assert_eq!(out.len(), 5 * SECTIONS_PER_COLUMN);
         assert!(out.contains(&SectionPos { x: 3, y: 15, z: -3 }));
         assert!(out.contains(&SectionPos { x: 2, y: 0, z: -4 }));
+    }
+
+    #[test]
+    fn ability_flags_match_the_protocol_bits() {
+        let mut abilities = Abilities::default();
+        assert_eq!(ability_flags(&abilities), 0);
+        abilities.flying = true;
+        abilities.allow_flying = true;
+        assert_eq!(ability_flags(&abilities), 0x06);
+        abilities.invulnerable = true;
+        abilities.creative_mode = true;
+        assert_eq!(ability_flags(&abilities), 0x0f);
     }
 }

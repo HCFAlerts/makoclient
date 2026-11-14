@@ -1,6 +1,7 @@
 mod click;
 mod item_table;
 pub mod items;
+pub mod progress;
 mod rules;
 pub mod session;
 pub mod window;
