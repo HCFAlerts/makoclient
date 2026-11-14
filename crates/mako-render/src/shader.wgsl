@@ -111,19 +111,46 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     let w0 = in.packed.x;
     let w1 = in.packed.y;
     let w2 = in.packed.z;
-    let local = vec3<f32>(
-        f32(w0 & 0x1FFu),
-        f32((w0 >> 9u) & 0x1FFu),
-        f32((w0 >> 18u) & 0x1FFu),
-    ) * (1.0 / 16.0);
-    let corner = (w0 >> 27u) & 3u;
     let face = (w0 >> 29u) & 7u;
-    let tile = w1 & 0xFFFu;
-    let overlay_tile = (w1 >> 12u) & 0xFFFu;
-    let tint_index = (w1 >> 24u) & 0xFu;
-    let rotation = (w1 >> 28u) & 3u;
+    let sky = f32(w2 & 0xFFu) * (1.0 / 16.0);
+    let block = f32((w2 >> 8u) & 0xFFu) * (1.0 / 16.0);
+    let occlusion = 1.0 - 0.2 * f32((w2 >> 16u) & 7u);
 
-    let cuv = rotate_uv(corner_uv(face, corner), rotation);
+    var local: vec3<f32>;
+    var tile: u32;
+    var overlay_tile: u32 = 0u;
+    var tint_index: u32;
+    var cuv: vec2<f32>;
+    var shade_face: u32 = face;
+    if face == 7u {
+        let whole = vec3<f32>(
+            f32(w0 & 0x1FFu),
+            f32((w0 >> 9u) & 0x1FFu),
+            f32((w0 >> 18u) & 0x1FFu),
+        );
+        let fraction = vec3<f32>(
+            f32((w2 >> 19u) & 7u),
+            f32((w2 >> 22u) & 7u),
+            f32((w2 >> 25u) & 7u),
+        ) * 0.125;
+        local = (whole + fraction - vec3<f32>(16.0)) * (1.0 / 16.0);
+        tile = w1 & 0xFFFu;
+        tint_index = (w1 >> 26u) & 0xFu;
+        cuv = vec2<f32>(f32((w1 >> 12u) & 0x7Fu), f32((w1 >> 19u) & 0x7Fu)) * (1.0 / 64.0);
+        shade_face = (w2 >> 28u) & 7u;
+    } else {
+        local = vec3<f32>(
+            f32(w0 & 0x1FFu),
+            f32((w0 >> 9u) & 0x1FFu),
+            f32((w0 >> 18u) & 0x1FFu),
+        ) * (1.0 / 16.0);
+        let corner = (w0 >> 27u) & 3u;
+        tile = w1 & 0xFFFu;
+        overlay_tile = (w1 >> 12u) & 0xFFFu;
+        tint_index = (w1 >> 24u) & 0xFu;
+        let rotation = (w1 >> 28u) & 3u;
+        cuv = rotate_uv(corner_uv(face, corner), rotation);
+    }
     let r0 = statics.tiles[tile];
     let r1 = statics.tiles[overlay_tile];
 
@@ -133,10 +160,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     out.rel = world - fog.eye_start.xyz;
     out.uv0 = mix(r0.xy, r0.zw, cuv);
     out.uv1 = mix(r1.xy, r1.zw, cuv);
-    let sky = f32(w2 & 0xFFu) * (1.0 / 16.0);
-    let block = f32((w2 >> 8u) & 0xFFu) * (1.0 / 16.0);
-    let occlusion = 1.0 - 0.2 * f32((w2 >> 16u) & 7u);
-    out.shade = lightmap(sky, block) * (occlusion * face_shade(face));
+    out.shade = lightmap(sky, block) * (occlusion * face_shade(shade_face));
     out.tint = statics.tints[tint_index].rgb;
     out.overlay = select(0.0, 1.0, overlay_tile != 0u);
     return out;

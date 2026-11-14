@@ -1,5 +1,6 @@
 pub mod arena;
 pub mod atlas;
+pub mod block_models;
 mod blur;
 pub mod boxes;
 pub mod camera;

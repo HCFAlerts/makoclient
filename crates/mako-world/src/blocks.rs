@@ -69,15 +69,17 @@ pub mod tint {
     pub const WATER: u8 = 3;
     pub const SPRUCE: u8 = 4;
     pub const BIRCH: u8 = 5;
+    pub const LILY: u8 = 6;
     pub const COUNT: usize = 16;
 
-    pub const COLORS: [[u8; 3]; 6] = [
+    pub const COLORS: [[u8; 3]; 7] = [
         [0xFF, 0xFF, 0xFF],
         [0x91, 0xBD, 0x59],
         [0x77, 0xAB, 0x2F],
         [0x3F, 0x76, 0xE4],
         [0x61, 0x99, 0x61],
         [0x80, 0xA7, 0x55],
+        [0x20, 0x80, 0x30],
     ];
 
     pub fn color(index: u8) -> [u8; 3] {
