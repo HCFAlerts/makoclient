@@ -24,8 +24,8 @@ pub use overworld::Terrain;
 pub use physics::{MoveQuery, body_box, move_body, reach_to_box, sprint_horizontal_scale};
 pub use save::{
     ChunkStore, FORMAT_VERSION, GameMode, MAX_NAME_CHARS, PlayerData, PlayerState, SECTION_BLOCKS,
-    SECTIONS_PER_CHUNK, SaveError, SavedChunk, SavedDrop, SavedEnchantment, SavedSlot, SavedStack,
-    SavedVitals, Saves, WorldEntry, WorldMeta, now_ms, random_seed, read_meta, read_player,
-    seed_from_text, write_chunks, write_meta, write_player,
+    SECTIONS_PER_CHUNK, SaveError, SavedChunk, SavedDrop, SavedEnchantment, SavedMob, SavedMobs,
+    SavedSlot, SavedStack, SavedVitals, Saves, WorldEntry, WorldMeta, now_ms, random_seed,
+    read_meta, read_player, seed_from_text, write_chunks, write_meta, write_player,
 };
 pub use server::IntegratedServerHandle;
