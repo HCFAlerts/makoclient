@@ -24,6 +24,7 @@ fn push_text(out: &mut Vec<Span>, span: &Span, range: std::ops::Range<usize>) {
         out.push(Span {
             text: span.text[range].to_string(),
             color: span.color,
+            italic: span.italic,
         });
     }
 }
@@ -327,6 +328,7 @@ mod tests {
             span: Span {
                 text: "<Notch> hi Notchy".into(),
                 color: rgb(0xffffff),
+                italic: false,
             },
             click: None,
             hover: None,
