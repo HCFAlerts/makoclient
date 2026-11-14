@@ -175,7 +175,7 @@ The [movement dev scene](images/movement-blocks-189.png) shows collision boxes a
 | --- | --- | --- | --- |
 | Fullscreen (borderless, Video Settings and F11), window resize, GUI scale setting; gap: vanilla uses exclusive fullscreen | 🟡 | | |
 | Mouse: raw input, sensitivity setting and invert mouse with the vanilla formula; gap: cinematic camera | 🟡 | oracle | |
-| FPS limit (Max Framerate) and VSync from the options; gap: vanilla caps menus without a world to 30 FPS | 🟡 | | |
+| FPS limit (Max Framerate) and VSync from the options; menus without a world are capped to 30 FPS like vanilla | ✅ | unit tests | |
 | Screenshots (F2 in game saves a PNG; offscreen `--screenshot` of the demo scene) | ✅ | | |
 | Crash handler and log file: the log file is done (the launcher sends client output to `client.log` in its log folder); the crash handler (panic hook that writes a crash report) is missing | 🟡 | | |
 | Release build profile benchmarked against vanilla and Lunar | 🟡 | bench (vanilla 1.8.9 done, Lunar not yet) | |

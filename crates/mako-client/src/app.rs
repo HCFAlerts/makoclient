@@ -63,7 +63,7 @@ use crate::hud_mods::{self, HudFrame, SprintState};
 use crate::input::Input;
 use crate::items::ItemIcons;
 use crate::keybinds::{Action, Bind};
-use crate::limiter::FrameLimiter;
+use crate::limiter::{FrameLimiter, effective_limit};
 use crate::links;
 use crate::menu::{DisconnectKind, Menu, MenuEvent, Page, config_dir, singleplayer_dir};
 use crate::mod_menu::{ModMenu, Viewport};
@@ -4716,6 +4716,7 @@ impl ApplicationHandler for App {
             .as_ref()
             .and_then(|s| s.fps_limit)
             .or(limit);
+        let limit = effective_limit(limit, !self.in_game && self.frame_stats.is_none());
         let now = Instant::now();
         match self.limiter.wait_until(now, limit) {
             Some(wake) => match wake.checked_sub(LIMITER_SPIN).filter(|&at| at > now) {
