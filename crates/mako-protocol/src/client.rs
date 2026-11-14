@@ -40,6 +40,7 @@ const BRAND_CHANNEL: &str = "MC|Brand";
 const BRAND: &str = "mako";
 const VIEW_DISTANCE: i8 = 8;
 
+const LIGHTNING_KIND: u8 = 1;
 const MOB_ENDER_DRAGON: u8 = 63;
 const MOB_WITHER: u8 = 64;
 const MAX_BOSSES: usize = 64;
@@ -139,6 +140,10 @@ pub enum ServerEvent {
     GameState {
         reason: u8,
         value: f32,
+    },
+    LightningSpawned {
+        id: i32,
+        pos: FixedPos,
     },
     PluginMessage {
         channel: String,
@@ -800,6 +805,14 @@ impl ReadLoop {
                 reason: p.reason,
                 value: p.value,
             })?,
+            ClientboundPacket::SpawnGlobalEntity(p) => {
+                if p.kind == LIGHTNING_KIND {
+                    self.emit(ServerEvent::LightningSpawned {
+                        id: p.entity_id,
+                        pos: p.pos,
+                    })?;
+                }
+            }
             ClientboundPacket::PluginMessage(p) => self.emit(ServerEvent::PluginMessage {
                 channel: p.channel,
                 data: p.data,
@@ -1582,6 +1595,50 @@ mod tests {
             panic!("expected EntitiesDestroyed");
         };
         assert_eq!(ids, vec![2]);
+        assert!(matches!(expect_event(&conn), ServerEvent::Disconnected(_)));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn lightning_and_weather_packets_become_events() {
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login_with_compression();
+            s.send(&cb::ChangeGameState {
+                reason: 7,
+                value: 0.5,
+            });
+            s.send(&cb::SpawnGlobalEntity {
+                entity_id: 9,
+                kind: 2,
+                pos: FixedPos { x: 0, y: 0, z: 0 },
+            });
+            s.send(&cb::SpawnGlobalEntity {
+                entity_id: 10,
+                kind: 1,
+                pos: FixedPos {
+                    x: 64,
+                    y: 70 * 32,
+                    z: -32,
+                },
+            });
+            s.send(&cb::Disconnect { reason: "x".into() });
+            s.finish();
+        });
+
+        let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::GameState {
+                reason: 7,
+                value: 0.5
+            }
+        ));
+        let ServerEvent::LightningSpawned { id: 10, pos } = expect_event(&conn) else {
+            panic!("expected LightningSpawned");
+        };
+        assert_eq!(pos.to_blocks(), (2.0, 70.0, -1.0));
         assert!(matches!(expect_event(&conn), ServerEvent::Disconnected(_)));
         server.join().unwrap();
     }

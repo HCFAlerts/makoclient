@@ -19,7 +19,7 @@ use mako_render::sections_affected_by;
 use mako_render::{
     Boxes, Camera, Cape, CapeSwing, CloudSettings, DayClock, Dimension, EntityMesh, Frustum,
     HandArm, INVENTORY_MODEL_SCALE, MeshQueue, PlayerInstance, PlayerPose, Renderer, SkyState,
-    backend_candidates, checker_atlas, mesh_sections, name_tag_anchor, rgba,
+    WeatherState, backend_candidates, checker_atlas, mesh_sections, name_tag_anchor, rgba,
 };
 use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START};
 use mako_world::{
@@ -65,6 +65,7 @@ use crate::skins::{Look, Skins, cache_dir};
 use crate::sound::Sounds;
 use crate::text::{colored_glyphs, spans_width};
 use crate::view::{Perspective, SelfModel, blocks_camera, render_camera};
+use crate::weather::{FANCY_RADIUS, RainCache};
 use crate::widgets::Rect;
 
 const TITLE: &str = "Mako Client";
@@ -198,6 +199,8 @@ pub struct App {
     day: DayClock,
     cloud_ticks: f64,
     dimension: Dimension,
+    weather: WeatherState,
+    rain_cache: RainCache,
     mods: Mods,
     mod_menu: ModMenu,
     potions: Potions,
@@ -267,6 +270,21 @@ pub fn load_sky_textures(renderer: &mut Renderer) -> bool {
         Ok((sun, moon)) => renderer.set_sky_textures(&sun, &moon),
         Err(error) => {
             log::warn!("cannot load 1.8.9 sun and moon textures, they are not drawn: {error}");
+            false
+        }
+    }
+}
+
+pub fn load_weather_textures(renderer: &mut Renderer) -> bool {
+    let load = || -> Result<_> {
+        Ok(MinecraftDir::locate()?
+            .version("1.8.9")?
+            .weather_textures()?)
+    };
+    match load() {
+        Ok((rain, snow)) => renderer.set_weather_textures(&rain, &snow),
+        Err(error) => {
+            log::warn!("cannot load 1.8.9 rain and snow textures, weather is not drawn: {error}");
             false
         }
     }
@@ -464,6 +482,8 @@ impl App {
             day: DayClock::default(),
             cloud_ticks: 0.0,
             dimension: Dimension::default(),
+            weather: WeatherState::default(),
+            rain_cache: RainCache::default(),
             mods,
             mod_menu: ModMenu::new(),
             potions: Potions::default(),
@@ -554,6 +574,7 @@ impl App {
         }
         self.skins_loaded = load_skins(&renderer);
         load_sky_textures(&mut renderer);
+        load_weather_textures(&mut renderer);
         load_cloud_texture(&mut renderer);
         load_armour(&renderer);
         if !self.options.checker {
@@ -707,6 +728,8 @@ impl App {
         self.self_model.clear();
         self.day = DayClock::default();
         self.dimension = Dimension::default();
+        self.weather.clear();
+        self.rain_cache.clear();
         self.mods.leave_server();
         self.potions.clear();
         if let Some(gfx) = &mut self.gfx {
@@ -783,6 +806,12 @@ impl App {
         }
         if let Some(time_of_day) = changes.time_of_day {
             self.day.set(time_of_day);
+        }
+        for (reason, value) in std::mem::take(&mut changes.weather) {
+            self.weather.apply_game_state(reason, value);
+        }
+        for pos in std::mem::take(&mut changes.lightning) {
+            self.weather.strike(pos);
         }
         if let Some(dimension) = changes.dimension {
             self.dimension = Dimension::from_id(dimension);
@@ -1171,6 +1200,27 @@ impl App {
             [self.sim.player.x, self.sim.player.y, self.sim.player.z]
         } else {
             self.camera.position.to_array().map(f64::from)
+        }
+    }
+
+    fn update_weather(&mut self, dt: f32) {
+        let Some(gfx) = &mut self.gfx else {
+            return;
+        };
+        let overworld = self.dimension == Dimension::Overworld;
+        let view = self.weather.view();
+        gfx.renderer.set_weather(view);
+        if self.weather.take_bolts_dirty() {
+            gfx.renderer.set_bolts(self.weather.bolts());
+        }
+        let eye = self.camera.position.to_array();
+        let raining = overworld && view.rain > 0.0;
+        if self
+            .rain_cache
+            .refresh(&self.world, eye, FANCY_RADIUS, raining, dt)
+        {
+            gfx.renderer
+                .set_rain_columns(self.rain_cache.columns(), FANCY_RADIUS);
         }
     }
 
@@ -2007,6 +2057,7 @@ impl App {
 
         if self.in_game {
             self.day.advance(dt);
+            self.weather.advance(dt);
             self.cloud_ticks += f64::from(dt) * mako_render::daylight::TICKS_PER_SECOND;
         }
         if let Some(gfx) = &mut self.gfx {
@@ -2020,6 +2071,7 @@ impl App {
                 fancy: self.game_options.fancy_graphics,
             });
         }
+        self.update_weather(dt);
         self.update_audio();
         let info = self.hud_info();
         self.hud.advance(dt, &info);

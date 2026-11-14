@@ -7,7 +7,9 @@ use crate::boxes::{BoxRenderer, Boxes};
 use crate::camera::Camera;
 use crate::clouds::{CloudRenderer, CloudSettings, Weather};
 use crate::crack::{Crack, CrackRenderer};
-use crate::daylight::{Environment, SkyState, celestial_angle, sun_brightness};
+use crate::daylight::{
+    Dimension, Environment, SkyState, WeatherView, celestial_angle, weathered_sun_brightness,
+};
 use crate::entities::{EntityMesh, EntityRenderer};
 use crate::first_person::hand_projection;
 use crate::outline::OutlineRenderer;
@@ -15,6 +17,7 @@ use crate::pacing::{InFlight, MAX_FRAMES_IN_FLIGHT, PresentPacer};
 use crate::particles::{ParticleBatch, ParticleRenderer};
 use crate::sky::SkyRenderer;
 use crate::ui::{Ui, UiRenderer};
+use crate::weather::{Bolt, RainColumn, WeatherRenderer};
 use crate::world_renderer::WorldRenderer;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -68,6 +71,8 @@ pub struct Renderer {
     outline_target: Option<(Vec3, Vec3)>,
     sky: SkyRenderer,
     sky_state: SkyState,
+    weather: WeatherView,
+    weather_renderer: WeatherRenderer,
     clouds: CloudRenderer,
     cloud_settings: CloudSettings,
     cloud_ticks: f64,
@@ -289,6 +294,7 @@ impl Renderer {
         let entity_renderer = EntityRenderer::new(&device, config.format, DEPTH_FORMAT);
         let outline = OutlineRenderer::new(&device, config.format, DEPTH_FORMAT);
         let sky = SkyRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
+        let weather_renderer = WeatherRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
         let clouds = CloudRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
         let mut particles = ParticleRenderer::new(&device, config.format, DEPTH_FORMAT);
         particles.set_atlas(&device, world.atlas_view());
@@ -313,6 +319,8 @@ impl Renderer {
             outline_target: None,
             sky,
             sky_state: SkyState::default(),
+            weather: WeatherView::default(),
+            weather_renderer,
             clouds,
             cloud_settings: CloudSettings::default(),
             cloud_ticks: 0.0,
@@ -391,8 +399,26 @@ impl Renderer {
 
     pub fn set_sky_state(&mut self, state: SkyState) {
         self.sky_state = state;
-        self.world
-            .set_sun_brightness(sun_brightness(celestial_angle(state.time)));
+        self.world.set_sun_brightness(weathered_sun_brightness(
+            celestial_angle(state.time),
+            self.weather,
+        ));
+    }
+
+    pub fn set_weather(&mut self, weather: WeatherView) {
+        self.weather = weather.clamped();
+    }
+
+    pub fn set_weather_textures(&mut self, rain: &Image, snow: &Image) -> bool {
+        self.weather_renderer.set_textures(rain, snow)
+    }
+
+    pub fn set_rain_columns(&mut self, columns: &[RainColumn], radius: i32) {
+        self.weather_renderer.set_columns(columns, radius);
+    }
+
+    pub fn set_bolts(&mut self, bolts: &[Bolt]) {
+        self.weather_renderer.set_bolts(bolts);
     }
 
     pub fn set_sky_textures(&mut self, sun: &Image, moon_phases: &Image) -> bool {
@@ -576,7 +602,10 @@ impl Renderer {
     fn draw_frame(&mut self, camera: &Camera, view: &wgpu::TextureView) -> wgpu::CommandEncoder {
         let aspect = self.config.width as f32 / self.config.height as f32;
         let view_proj = camera.view_proj(aspect);
-        let environment = Environment::new(self.sky_state, self.world.render_distance());
+        let environment =
+            Environment::with_weather(self.sky_state, self.world.render_distance(), self.weather);
+        let sun = weathered_sun_brightness(environment.angle, environment.weather);
+        self.world.set_sun_brightness(sun);
         let fog = environment.fog_uniform(camera.position);
         self.world.set_fog(&fog);
         self.box_renderer.set_fog(&self.queue, &fog);
@@ -595,6 +624,13 @@ impl Renderer {
             self.cloud_weather,
         );
         self.world.prepare(&view_proj, camera.position);
+        self.weather_renderer.prepare(
+            &view_proj,
+            camera.position,
+            environment.weather,
+            sun,
+            self.sky_state.dimension == Dimension::Overworld,
+        );
         self.box_renderer
             .prepare(&self.device, &self.queue, &view_proj, &self.boxes);
         self.entity_renderer
@@ -677,6 +713,7 @@ impl Renderer {
             }
             self.outline.draw(&mut pass);
             self.world.draw_translucent(&mut pass);
+            self.weather_renderer.draw(&mut pass);
             self.clouds.draw(&mut pass);
             self.particles.draw(&mut pass);
         }

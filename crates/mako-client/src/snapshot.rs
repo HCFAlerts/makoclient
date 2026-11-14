@@ -8,12 +8,13 @@ use mako_render::first_person::HandPose;
 use mako_render::player_model::display_matrix;
 use mako_render::{
     ARMOUR_SLOTS, Camera, Cape, CapeSwing, CloudSettings, Dimension, HandArm,
-    INVENTORY_MODEL_SCALE, PlayerInstance, PlayerPose, Renderer, SkyState, mesh_sections,
+    INVENTORY_MODEL_SCALE, PlayerInstance, PlayerPose, Renderer, SkyState, WeatherState,
+    mesh_sections,
 };
 
 use crate::app::{
     block_outline, collect_cracks, load_armour, load_atlas, load_cloud_texture, load_gui_atlas,
-    load_skins, load_sky_textures, load_translations,
+    load_skins, load_sky_textures, load_translations, load_weather_textures,
 };
 use crate::chat::Translations;
 use crate::containers::ContainerUi;
@@ -29,9 +30,10 @@ use crate::mods::Mods;
 use crate::net::WindowUpdate;
 use crate::options_menu::{OptionsMenu, Page};
 use crate::sim::Sim;
+use crate::weather::{FANCY_RADIUS, collect_columns};
 use mako_world::{
-    BlockState, EQUIPMENT_SLOTS, Effect, Effects, Inventory, ItemStack, SKIN_PARTS_ALL, SLOT_HELD,
-    SkinModel, World, Worn,
+    BlockState, ColumnPos, EQUIPMENT_SLOTS, Effect, Effects, Inventory, ItemStack, SKIN_PARTS_ALL,
+    SLOT_HELD, SkinModel, World, Worn,
 };
 
 pub struct Scene<'a> {
@@ -185,6 +187,38 @@ fn cloud_scene(name: Option<&str>) -> Option<CloudScene> {
         "clouds-night" => Some(scene(18000.0, 0.0, 0.45, 0.0, true)),
         "clouds-above" => Some(scene(6000.0, 0.0, -0.45, 125.0, true)),
         _ => None,
+    }
+}
+
+struct WeatherScene {
+    biome: u8,
+    rain: f32,
+    thunder: f32,
+    strike: bool,
+}
+
+fn weather_scene(name: Option<&str>) -> Option<WeatherScene> {
+    let (biome, rain, thunder, strike) = match name? {
+        "weather-rain" => (1, 1.0, 0.0, false),
+        "weather-snow" => (12, 1.0, 0.0, false),
+        "weather-thunder" => (1, 1.0, 1.0, true),
+        _ => return None,
+    };
+    Some(WeatherScene {
+        biome,
+        rain,
+        thunder,
+        strike,
+    })
+}
+
+fn set_biome(world: &mut World, biome: u8) {
+    let positions: Vec<ColumnPos> = world.columns().map(|(pos, _)| *pos).collect();
+    for pos in positions {
+        if let Some(mut column) = world.remove_column(pos) {
+            column.biomes = Some(Box::new([biome; 256]));
+            world.insert_column(pos, column);
+        }
     }
 }
 
@@ -548,6 +582,10 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     } else {
         demo_world()
     };
+    let weather = weather_scene(scene.name);
+    if let Some(weather) = &weather {
+        set_biome(&mut world, weather.biome);
+    }
     let breaking = scene.name == Some("break-crack");
     if breaking {
         crack_blocks(&mut world);
@@ -610,6 +648,26 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         camera.yaw = yaw;
         camera.pitch = pitch;
     }
+    if let Some(weather) = &weather {
+        let mut state = WeatherState::default();
+        state.set_rain_strength(weather.rain);
+        state.set_thunder_strength(weather.thunder);
+        if weather.strike {
+            state.strike([SPAWN.0 as f32 - 7.0, 61.0, SPAWN.2 as f32 + 18.0]);
+        }
+        renderer.set_render_distance(Some(SKY_RENDER_DISTANCE));
+        camera.pitch = 0.18;
+        let mut columns = Vec::new();
+        collect_columns(
+            &world,
+            camera.position.to_array(),
+            FANCY_RADIUS,
+            &mut columns,
+        );
+        renderer.set_rain_columns(&columns, FANCY_RADIUS);
+        renderer.set_bolts(state.bolts());
+        renderer.set_weather(state.view());
+    }
     if let Some(cloud) = cloud_scene(scene.name) {
         renderer.set_sky_state(SkyState {
             time: cloud.time,
@@ -665,6 +723,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         }
     }
     load_sky_textures(&mut renderer);
+    load_weather_textures(&mut renderer);
     let textured = load_skins(&renderer);
     load_armour(&renderer);
     if matches!(scene.name, Some("players" | "players-slim")) {
@@ -707,7 +766,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         }
     }
     ui.begin(width, height, scale);
-    if sky.is_none() {
+    if sky.is_none() && weather.is_none() {
         hud.draw(ui, &info, &inventory, Instant::now());
     }
     if let Some((mods, menu)) = &mut mod_scene {
