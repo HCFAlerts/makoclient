@@ -52,6 +52,7 @@ use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 use crate::ambient::{Ambient, AmbientSound};
 use crate::animation::{Animator, Sample};
 use crate::block_ticks::{self, BlockTicks};
+use crate::book::{Book, BookAction};
 use crate::border_view;
 use crate::chat::{self, Click, Translations};
 use crate::chat_view::ChatSettings;
@@ -321,6 +322,7 @@ pub struct App {
     pack_icons_dirty: bool,
     local_packs: Vec<ResourcePack>,
     server_pack: Option<ResourcePack>,
+    book_use: bool,
     pack_prompt: Option<(ResourcePackSend, PackPrompt)>,
     pack_download: Option<PackDownload>,
     pack_requests: VecDeque<ResourcePackSend>,
@@ -968,6 +970,7 @@ impl App {
             pack_icons_dirty: false,
             local_packs: Vec::new(),
             server_pack: None,
+            book_use: false,
             pack_prompt: None,
             pack_download: None,
             pack_requests: VecDeque::new(),
@@ -1753,6 +1756,15 @@ impl App {
             let own = self.net.as_ref().map(NetSession::entity_id);
             self.camera_entity = (Some(id) != own).then_some(id);
         }
+        if changes.book_open
+            && self
+                .world
+                .inventory
+                .held()
+                .is_some_and(|stack| stack.item == crate::book::WRITTEN_BOOK)
+        {
+            self.open_held_book();
+        }
         if let Some(position) = changes.sign_editor {
             self.open_sign_editor(position);
         }
@@ -2044,6 +2056,7 @@ impl App {
         let drops = &mut self.drops;
         let ctrl = self.ctrl;
         let actions = &mut self.click_actions;
+        let book_use = &mut self.book_use;
         let pick_boxes = &mut self.pick_boxes;
         let self_model = &mut self.self_model;
         let broken = &mut self.broken;
@@ -2351,6 +2364,11 @@ impl App {
                             ClickAction::UseItem { stack } => {
                                 if let Some(stack) = &stack {
                                     cooldowns.use_item(stack.item, Instant::now());
+                                    if stack.item == crate::book::WRITABLE_BOOK
+                                        || (local && stack.item == crate::book::WRITTEN_BOOK)
+                                    {
+                                        *book_use = true;
+                                    }
                                 }
                                 if let Some(net) = net {
                                     net.send_use_item(stack)?;
@@ -2392,6 +2410,9 @@ impl App {
                     }
                 }
             })?;
+        if std::mem::take(&mut self.book_use) {
+            self.open_held_book();
+        }
         for [x, y, z] in self.sim.cleared.drain(..) {
             sections_affected_by(x, y, z, &mut self.broken);
         }
@@ -3051,6 +3072,32 @@ impl App {
         self.set_grab(playing && self.game_focused());
     }
 
+    fn open_held_book(&mut self) {
+        let Some(stack) = self.world.inventory.held().cloned() else {
+            return;
+        };
+        let unsigned = match stack.item {
+            crate::book::WRITABLE_BOOK => true,
+            crate::book::WRITTEN_BOOK => false,
+            _ => return,
+        };
+        let book = Book::open(stack, &self.player_name, unsigned, Instant::now());
+        self.open_screen(Screen::Book(book));
+    }
+
+    fn book_action(&mut self, action: BookAction) {
+        if let Some(packet) = self.hud.book_act(action) {
+            self.close_book(packet);
+        }
+    }
+
+    fn close_book(&mut self, packet: Option<mako_protocol::play::ClientPacket>) {
+        if let Some(packet) = packet {
+            self.send_window_packets(vec![packet]);
+        }
+        self.open_screen(Screen::Playing);
+    }
+
     fn open_sign_editor(&mut self, position: [i32; 3]) {
         let Some(tile) = self.world.tiles.get(position) else {
             return;
@@ -3078,6 +3125,7 @@ impl App {
         match action {
             MenuAction::Resume | MenuAction::CancelLink => self.open_screen(Screen::Playing),
             MenuAction::SignDone => self.close_sign_editor(),
+            MenuAction::Book(action) => self.book_action(action),
             MenuAction::Options => self.options_menu.open(true, self.difficulty),
             MenuAction::Achievements | MenuAction::Statistics => {
                 use mako_protocol::play::{ClientPacket, serverbound::ClientStatus};
@@ -5384,6 +5432,7 @@ impl ApplicationHandler for App {
                 | Screen::ConfirmLink(_)
                 | Screen::Dead { .. }
                 | Screen::Sign(_)
+                | Screen::Book(_)
                 | Screen::ConfirmDeathQuit => {
                     if let Some(gfx) = &mut self.gfx {
                         let size = gfx.renderer.ui_mut().size();
@@ -5470,6 +5519,25 @@ impl ApplicationHandler for App {
                             KeyCode::Backspace => self.hud.backspace(),
                             KeyCode::PageUp => self.hud.page_chat(true),
                             KeyCode::PageDown => self.hud.page_chat(false),
+                            _ => {
+                                if let Some(typed) = &event.text {
+                                    self.hud.type_text(typed);
+                                }
+                            }
+                        }
+                    }
+                    Screen::Book(_) => {
+                        if !pressed {
+                            return;
+                        }
+                        match code {
+                            KeyCode::Escape => self.open_screen(Screen::Playing),
+                            KeyCode::Enter | KeyCode::NumpadEnter => {
+                                if let Some(packet) = self.hud.book_enter() {
+                                    self.close_book(packet);
+                                }
+                            }
+                            KeyCode::Backspace => self.hud.backspace(),
                             _ => {
                                 if let Some(typed) = &event.text {
                                     self.hud.type_text(typed);

@@ -406,7 +406,9 @@ pub const GUI_STATS: GuiSheet = GuiSheet {
     size: 128,
 };
 
-pub const GUI_SHEETS: [GuiSheet; 15] = [
+pub const GUI_BOOK: GuiSheet = container_sheet("assets/minecraft/textures/gui/book.png", 640, 1024);
+
+pub const GUI_SHEETS: [GuiSheet; 16] = [
     GUI_WIDGETS,
     GUI_ICONS,
     GUI_FONT,
@@ -422,6 +424,7 @@ pub const GUI_SHEETS: [GuiSheet; 15] = [
     GUI_HOPPER,
     GUI_ACHIEVEMENT_MAP,
     GUI_STATS,
+    GUI_BOOK,
 ];
 
 fn colormap_center(jar: &mut VersionJar, path: &str, fallback: u32) -> u32 {
