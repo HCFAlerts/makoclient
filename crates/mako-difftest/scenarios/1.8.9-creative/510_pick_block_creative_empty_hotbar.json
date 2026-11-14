@@ -1,0 +1,1 @@
+{"name": "510_pick_block_creative_empty_hotbar", "creative": true, "selected": 3, "start": {"x": 0.5, "y": 4.0, "z": 0.5, "yaw": 0.0, "pitch": 90.0}, "blocks": [{"from": [-6, 3, -6], "to": [6, 3, 12], "id": 35, "meta": 5}], "hotbar": [], "events": [], "steps": [{"ticks": 4, "keys": ""}, {"ticks": 1, "keys": "M"}, {"ticks": 8, "keys": ""}]}
