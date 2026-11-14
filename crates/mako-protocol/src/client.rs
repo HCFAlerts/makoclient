@@ -2077,6 +2077,57 @@ mod tests {
     }
 
     #[test]
+    fn resource_pack_request_and_status_cross_a_play_connection() {
+        use serverbound::{ResourcePackResult, ResourcePackStatus};
+
+        let (listener, port) = listener();
+        let request = cb::ResourcePackSend {
+            url: "http://127.0.0.1/pack.zip".into(),
+            hash: "0123456789abcdef0123456789abcdef01234567".into(),
+        };
+        let sent = request.clone();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login_with_compression();
+            s.send(&cb::JoinGame {
+                entity_id: 1,
+                gamemode: 0,
+                dimension: 0,
+                difficulty: 0,
+                max_players: 10,
+                level_type: "default".into(),
+                reduced_debug_info: false,
+            });
+            s.send(&sent);
+            let _brand = s.read();
+            let _settings = s.read();
+            let first = ResourcePackStatus::decode(&s.read()).unwrap();
+            let second = ResourcePackStatus::decode(&s.read()).unwrap();
+            (first, second)
+        });
+        let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        assert!(matches!(expect_event(&conn), ServerEvent::Joined { .. }));
+        let ServerEvent::ResourcePack(received) = expect_event(&conn) else {
+            panic!("expected resource pack request");
+        };
+        assert_eq!(received, request);
+        let expected = [
+            ResourcePackResult::Accepted,
+            ResourcePackResult::SuccessfullyLoaded,
+        ]
+        .map(|status| ResourcePackStatus {
+            hash: received.hash.clone(),
+            status,
+        });
+        for status in &expected {
+            conn.send(ClientPacket::ResourcePackStatus(status.clone()))
+                .unwrap();
+        }
+        let (first, second) = server.join().unwrap();
+        assert_eq!([first, second], expected);
+    }
+
+    #[test]
     fn sound_packets_become_events() {
         let (listener, port) = listener();
         let server = std::thread::spawn(move || {

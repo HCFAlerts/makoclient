@@ -367,6 +367,27 @@ impl Renderer {
         &mut self.ui
     }
 
+    pub fn set_block_atlas(&mut self, atlas: &BlockAtlas) -> Result<(), RenderError> {
+        check_atlas(atlas)?;
+        let limit = self.device.limits().max_texture_dimension_2d;
+        if atlas.image.width > limit || atlas.image.height > limit {
+            return Err(RenderError::InvalidAtlas);
+        }
+        self.world.set_atlas(atlas);
+        self.cracks = CrackRenderer::new(
+            &self.device,
+            &self.queue,
+            atlas,
+            self.config.format,
+            DEPTH_FORMAT,
+        );
+        Ok(())
+    }
+
+    pub fn set_gui_region(&self, x: u32, y: u32, image: &Image) -> bool {
+        self.ui_renderer.set_gui_region(&self.queue, x, y, image)
+    }
+
     pub fn set_gui_atlas(&self, rgba: &[u8]) -> bool {
         self.entity_renderer.set_font(&self.queue, rgba);
         self.ui_renderer.set_gui(&self.queue, rgba)

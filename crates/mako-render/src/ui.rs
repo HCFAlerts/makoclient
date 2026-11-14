@@ -638,6 +638,45 @@ impl UiRenderer {
         })
     }
 
+    pub fn set_gui_region(
+        &self,
+        queue: &wgpu::Queue,
+        x: u32,
+        y: u32,
+        image: &mako_assets::Image,
+    ) -> bool {
+        let mako_assets::Image {
+            width,
+            height,
+            rgba,
+        } = image;
+        if *width == 0
+            || *height == 0
+            || *width > GUI_SIZE.saturating_sub(x)
+            || *height > GUI_SIZE.saturating_sub(y)
+            || rgba.len() != (*width * *height * 4) as usize
+        {
+            return false;
+        }
+        let mut destination = self.gui.as_image_copy();
+        destination.origin = wgpu::Origin3d { x, y, z: 0 };
+        queue.write_texture(
+            destination,
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(*width * 4),
+                rows_per_image: Some(*height),
+            },
+            wgpu::Extent3d {
+                width: *width,
+                height: *height,
+                depth_or_array_layers: 1,
+            },
+        );
+        true
+    }
+
     pub fn set_gui(&self, queue: &wgpu::Queue, rgba: &[u8]) -> bool {
         if rgba.len() != (GUI_SIZE * GUI_SIZE * 4) as usize {
             return false;

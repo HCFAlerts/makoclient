@@ -32,6 +32,7 @@ enum Id {
     Sound,
     Video,
     Controls,
+    ResourcePacks,
     GuiScale,
     Vsync,
     Fullscreen,
@@ -107,7 +108,7 @@ const MAIN_ROWS: [(f32, Cell, Cell); 5] = [
     ),
     (
         144.0,
-        (Id::Fixed, "Resource Packs..."),
+        (Id::ResourcePacks, "Resource Packs..."),
         (Id::Fixed, "Snooper Settings..."),
     ),
 ];
@@ -125,6 +126,7 @@ pub struct Outcome {
     pub save: bool,
     pub closed: bool,
     pub resume: bool,
+    pub packs: bool,
 }
 
 pub struct OptionsMenu {
@@ -521,6 +523,7 @@ impl OptionsMenu {
             Id::Sound => self.show(Page::Sound),
             Id::Video => self.show(Page::Video),
             Id::Controls => self.show(Page::Controls),
+            Id::ResourcePacks => outcome.packs = true,
             Id::GuiScale => options.cycle_gui_scale(),
             Id::Vsync => options.vsync = !options.vsync,
             Id::Fullscreen => options.fullscreen = !options.fullscreen,
@@ -763,13 +766,13 @@ mod tests {
         assert!(sound.enabled);
         let controls = label(&menu, &options, "Controls...");
         assert_eq!((controls.rect.x, controls.rect.y), (218.0, 130.0));
+        assert!(label(&menu, &options, "Resource Packs...").enabled);
         let done = find(&menu, &options, Id::Done);
         assert_eq!((done.x, done.y, done.w), (113.0, 208.0, 200.0));
         for disabled in [
             "Skin Customization...",
             "Language...",
             "Chat Settings...",
-            "Resource Packs...",
             "Snooper Settings...",
         ] {
             assert!(!label(&menu, &options, disabled).enabled, "{disabled}");
@@ -788,6 +791,9 @@ mod tests {
         let mut menu = OptionsMenu::new();
         let mut options = GameOptions::default();
         menu.open(true, None);
+        let packs = click(&mut menu, &mut options, Id::ResourcePacks);
+        assert!(packs.click && packs.packs);
+        assert_eq!(menu.page, Some(Page::Main));
         for (id, page) in [
             (Id::Video, Page::Video),
             (Id::Controls, Page::Controls),

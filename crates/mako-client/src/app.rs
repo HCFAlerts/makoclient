@@ -1,17 +1,19 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use glam::Vec3;
-use mako_assets::{BlockAtlas, MinecraftDir};
+use mako_assets::{BlockAtlas, Image, MinecraftDir, ResourcePack, VersionJar};
 use mako_audio::{MusicContext, Volumes};
 use mako_inventory::{Key, items::armor_points};
 use mako_physics::{
     Aabb, ClickAction, ClickEnv, ClickInput, Clicker, Pick, Target as AttackTarget, entity_box,
     eye_medium, outline_box, pick,
 };
+use mako_protocol::play::{clientbound::ResourcePackSend, serverbound::ResourcePackResult};
 use mako_render::crack::Crack;
 use mako_render::first_person::HandUse;
 use mako_render::player_model::display_matrix;
@@ -56,6 +58,8 @@ use crate::mod_menu::{ModMenu, Viewport};
 use crate::mods::{Mods, Potions, mods_path};
 use crate::net::{NetSession, PlayerUpdate, Target, parse_uuid};
 use crate::options_menu::OptionsMenu;
+use crate::pack_menu::{PACK_ICON_X, PACK_ICON_Y, PackAction, PackEntry, PackMenu, PackPrompt};
+use crate::packs;
 use crate::screenshot;
 use crate::server_ui::{invisible_to_viewer, name_tag_visible};
 use crate::settings::Settings;
@@ -124,6 +128,18 @@ struct Gfx {
     renderer: Renderer,
 }
 
+struct PackDownload {
+    hash: String,
+    receiver: Receiver<Result<ResourcePack>>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Drop for PackDownload {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
 const MESH_BUDGET: std::time::Duration = std::time::Duration::from_millis(2);
 const DRAW_IN_ABOUT_TO_WAIT: bool = cfg!(windows);
 
@@ -188,6 +204,14 @@ pub struct App {
     settings: Settings,
     sounds: Sounds,
     options_menu: OptionsMenu,
+    pack_menu: Option<PackMenu>,
+    pack_inventory: Vec<ResourcePack>,
+    pack_icons_dirty: bool,
+    local_packs: Vec<ResourcePack>,
+    server_pack: Option<ResourcePack>,
+    pack_prompt: Option<(ResourcePackSend, PackPrompt)>,
+    pack_download: Option<PackDownload>,
+    pack_requests: VecDeque<ResourcePackSend>,
     game_options: GameOptions,
     limiter: FrameLimiter,
     difficulty: Option<u8>,
@@ -238,18 +262,22 @@ fn wheel_notches(delta: MouseScrollDelta) -> i32 {
     }
 }
 
-fn load_real_atlas() -> Result<BlockAtlas> {
-    Ok(MinecraftDir::locate()?.version("1.8.9")?.block_atlas()?)
+fn version(packs: Vec<ResourcePack>) -> mako_assets::Result<VersionJar> {
+    Ok(MinecraftDir::locate()?.version("1.8.9")?.with_packs(packs))
+}
+
+fn translations(jar: &mut VersionJar) -> mako_assets::Result<Translations> {
+    let layers = jar.read_layers("assets/minecraft/lang/en_US.lang")?;
+    let mut lang = Translations::default();
+    for layer in layers {
+        lang.extend(&String::from_utf8_lossy(&layer));
+    }
+    Ok(lang)
 }
 
 pub fn load_translations() -> Translations {
-    let read = || -> Result<Vec<u8>> {
-        Ok(MinecraftDir::locate()?
-            .version("1.8.9")?
-            .read("assets/minecraft/lang/en_US.lang")?)
-    };
-    match read() {
-        Ok(bytes) => Translations::parse(&String::from_utf8_lossy(&bytes)),
+    match version(Vec::new()).and_then(|mut jar| translations(&mut jar)) {
+        Ok(lang) => lang,
         Err(error) => {
             log::warn!("cannot load 1.8.9 translations, chat shows raw keys: {error}");
             Translations::default()
@@ -269,18 +297,7 @@ pub fn load_sky_textures(renderer: &mut Renderer) -> bool {
 }
 
 pub fn load_gui_atlas() -> Option<(Vec<u8>, ItemIcons)> {
-    let load = || -> Result<(Vec<u8>, ItemIcons)> {
-        let mut jar = MinecraftDir::locate()?.version("1.8.9")?;
-        let atlas = jar.gui_atlas()?;
-        let models = jar.item_models(&atlas.icons, &atlas.image.rgba, atlas.image.width);
-        log::info!(
-            "loaded {} item icons and {} item models",
-            atlas.icons.len(),
-            models.len()
-        );
-        let icons = ItemIcons::new(models, &atlas);
-        Ok((atlas.image.rgba, icons))
-    };
+    let load = || -> Result<_> { Ok(gui_assets(&mut version(Vec::new())?)?) };
     match load() {
         Ok(loaded) => Some(loaded),
         Err(error) => {
@@ -290,15 +307,85 @@ pub fn load_gui_atlas() -> Option<(Vec<u8>, ItemIcons)> {
     }
 }
 
-fn paste_heads(gui: &mut [u8]) {
-    let load = || -> Result<_> { Ok(MinecraftDir::locate()?.version("1.8.9")?.default_skins()?) };
-    match load() {
-        Ok((steve, alex)) => {
-            if !heads::paste(gui, &steve, &alex) {
-                log::warn!("cannot place player heads in the GUI atlas");
-            }
+fn gui_assets(jar: &mut VersionJar) -> mako_assets::Result<(Vec<u8>, ItemIcons)> {
+    let atlas = jar.gui_atlas()?;
+    let models = jar.item_models(&atlas.icons, &atlas.image.rgba, atlas.image.width);
+    let icons = ItemIcons::new(models, &atlas);
+    Ok((atlas.image.rgba, icons))
+}
+
+struct ClientAssets {
+    atlas: BlockAtlas,
+    gui: Vec<u8>,
+    icons: ItemIcons,
+    skins: (Image, Image),
+    sky: (Image, Image),
+    armour: Vec<Option<Image>>,
+    lang: Translations,
+}
+
+impl ClientAssets {
+    fn load(packs: Vec<ResourcePack>, checker: bool) -> mako_assets::Result<Self> {
+        let mut jar = version(packs)?;
+        let atlas = if checker {
+            checker_atlas()
+        } else {
+            jar.block_atlas()?
+        };
+        let (mut gui, icons) = gui_assets(&mut jar)?;
+        let skins = jar.default_skins()?;
+        heads::paste(&mut gui, &skins.0, &skins.1);
+        let sky = jar.sky_textures()?;
+        let armour = jar.armour_textures();
+        let lang = translations(&mut jar)?;
+        Ok(Self {
+            atlas,
+            gui,
+            icons,
+            skins,
+            sky,
+            armour,
+            lang,
+        })
+    }
+
+    fn apply(
+        self,
+        renderer: &mut Renderer,
+    ) -> (BitmapFont, Arc<ItemIcons>, Arc<Translations>, bool) {
+        renderer.set_gui_atlas(&self.gui);
+        let skins = renderer.set_player_skins(&self.skins.0, &self.skins.1);
+        renderer.set_sky_textures(&self.sky.0, &self.sky.1);
+        renderer.set_armour_textures(&self.armour);
+        (
+            BitmapFont::from_atlas(&self.gui),
+            Arc::new(self.icons),
+            Arc::new(self.lang),
+            skins,
+        )
+    }
+}
+
+fn selected_packs(inventory: &[ResourcePack], names: &[String]) -> Vec<ResourcePack> {
+    names
+        .iter()
+        .rev()
+        .filter_map(|name| inventory.iter().find(|p| &p.name == name))
+        .cloned()
+        .collect()
+}
+
+fn pack_stack(local: &[ResourcePack], server: Option<&ResourcePack>) -> Vec<ResourcePack> {
+    local.iter().chain(server).cloned().collect()
+}
+
+fn pack_inventory() -> Vec<ResourcePack> {
+    match MinecraftDir::locate().and_then(|dir| dir.resource_packs()) {
+        Ok(packs) => packs,
+        Err(error) => {
+            log::warn!("cannot scan resource packs: {error}");
+            Vec::new()
         }
-        Err(error) => log::warn!("cannot load default skins for the player list: {error}"),
     }
 }
 
@@ -329,7 +416,7 @@ pub fn load_atlas(checker: bool) -> BlockAtlas {
     if checker {
         return checker_atlas();
     }
-    match load_real_atlas() {
+    match version(Vec::new()).and_then(|mut jar| jar.block_atlas()) {
         Ok(atlas) => atlas,
         Err(error) => {
             log::warn!("cannot load Minecraft 1.8.9 textures, using checker atlas: {error}");
@@ -344,7 +431,7 @@ impl App {
         let settings = Settings::load(settings_path().as_deref());
         let volumes = Arc::new(Volumes::default());
         settings.apply_sound(&volumes);
-        let sounds = Sounds::new(volumes, !options.smoke);
+        let sounds = Sounds::new(volumes, !options.smoke, Vec::new());
         let game_options = GameOptions::load(options_path().as_deref());
         let mut camera = Camera::new(
             Vec3::new(-6.0, 66.0, 8.0),
@@ -415,6 +502,14 @@ impl App {
             settings,
             sounds,
             options_menu: OptionsMenu::new(),
+            pack_menu: None,
+            pack_inventory: Vec::new(),
+            pack_icons_dirty: false,
+            local_packs: Vec::new(),
+            server_pack: None,
+            pack_prompt: None,
+            pack_download: None,
+            pack_requests: VecDeque::new(),
             game_options,
             limiter: FrameLimiter::default(),
             difficulty: None,
@@ -442,8 +537,28 @@ impl App {
     }
 
     fn create_gfx(&mut self, event_loop: &ActiveEventLoop) -> Result<Gfx> {
-        let atlas = load_atlas(self.options.checker);
-        self.lang = Arc::new(load_translations());
+        let names = &self.game_options.resource_packs;
+        if !names.is_empty() {
+            self.local_packs = selected_packs(&pack_inventory(), names);
+        }
+        let checker = self.options.checker;
+        let assets = ClientAssets::load(self.local_packs.clone(), checker).or_else(|error| {
+            if self.local_packs.is_empty() {
+                return Err(error);
+            }
+            log::warn!("cannot load selected resource packs: {error}");
+            self.local_packs.clear();
+            ClientAssets::load(Vec::new(), checker)
+        });
+        let fallback;
+        let atlas = match &assets {
+            Ok(assets) => &assets.atlas,
+            Err(error) => {
+                log::warn!("cannot load 1.8.9 resources: {error}");
+                fallback = load_atlas(checker);
+                &fallback
+            }
+        };
         let window = Arc::new(
             event_loop
                 .create_window(
@@ -474,7 +589,7 @@ impl App {
                 &instance,
                 surface,
                 (size.width, size.height),
-                &atlas,
+                atlas,
                 self.options.vsync && self.game_options.vsync,
                 refresh_millihertz(&window),
             )) {
@@ -502,16 +617,26 @@ impl App {
             info.driver,
             info.driver_info
         );
-        if let Some((mut gui, icons)) = load_gui_atlas() {
-            paste_heads(&mut gui);
-            renderer.set_gui_atlas(&gui);
-            self.font = BitmapFont::from_atlas(&gui);
-            self.item_icons = Arc::new(icons);
-            self.hud = self.new_hud();
+        match assets {
+            Ok(assets) => {
+                self.apply_assets(assets, &mut renderer);
+                if !self.local_packs.is_empty() {
+                    self.reload_pack_audio(self.local_packs.clone());
+                }
+            }
+            Err(_) => {
+                if let Some((gui, icons)) = load_gui_atlas() {
+                    renderer.set_gui_atlas(&gui);
+                    self.font = BitmapFont::from_atlas(&gui);
+                    self.item_icons = Arc::new(icons);
+                    self.hud = self.new_hud();
+                }
+                self.lang = Arc::new(load_translations());
+                self.skins_loaded = load_skins(&renderer);
+                load_sky_textures(&mut renderer);
+                load_armour(&renderer);
+            }
         }
-        self.skins_loaded = load_skins(&renderer);
-        load_sky_textures(&mut renderer);
-        load_armour(&renderer);
         if let Some(target) = self.options.connect.clone() {
             self.menu.page = Page::Connecting {
                 target: format!("{}:{}", target.host, target.port),
@@ -521,6 +646,34 @@ impl App {
         let mut gfx = Gfx { window, renderer };
         self.apply_options_to(&mut gfx);
         Ok(gfx)
+    }
+
+    fn apply_assets(&mut self, assets: ClientAssets, renderer: &mut Renderer) {
+        (self.font, self.item_icons, self.lang, self.skins_loaded) = assets.apply(renderer);
+        self.hud.set_font(self.font.clone());
+        self.hud.items = self.item_icons.clone();
+        self.hud.set_lang(self.lang.clone());
+        self.pack_icons_dirty = true;
+    }
+
+    fn reload_pack_audio(&mut self, packs: Vec<ResourcePack>) {
+        self.sounds = Sounds::new(self.sounds.volumes().clone(), !self.options.smoke, packs);
+        self.music_context = None;
+    }
+
+    fn reload_packs(&mut self, packs: Vec<ResourcePack>) -> Result<()> {
+        let assets = ClientAssets::load(packs.clone(), self.options.checker)?;
+        let Some(mut gfx) = self.gfx.take() else {
+            bail!("graphics are unavailable");
+        };
+        let upload = gfx.renderer.set_block_atlas(&assets.atlas);
+        if upload.is_ok() {
+            self.apply_assets(assets, &mut gfx.renderer);
+            self.reload_pack_audio(packs);
+        }
+        self.gfx = Some(gfx);
+        upload?;
+        Ok(())
     }
 
     fn apply_options_to(&self, gfx: &mut Gfx) {
@@ -643,6 +796,22 @@ impl App {
 
     fn reset_world(&mut self) {
         self.net = None;
+        self.pack_prompt = None;
+        self.pack_download = None;
+        self.pack_requests.clear();
+        self.pack_menu = None;
+        self.pack_inventory.clear();
+        self.options_menu = OptionsMenu::new();
+        if self.server_pack.take().is_some()
+            && let Err(error) = self.reload_packs(self.local_packs.clone())
+        {
+            log::warn!("cannot restore local resource packs: {error:#}");
+            if let Err(error) = self.reload_packs(Vec::new()) {
+                log::warn!("cannot restore default resources: {error:#}");
+            } else {
+                self.local_packs.clear();
+            }
+        }
         self.difficulty = None;
         self.containers.reset();
         self.container_shown = false;
@@ -798,7 +967,15 @@ impl App {
             self.sim.sync_camera(&mut self.camera);
         }
         self.mesh_queue.push(&changes.dirty);
+        for request in changes.resource_packs {
+            if self.pack_requests.len() < packs::MAX_PENDING {
+                self.pack_requests.push_back(request);
+            } else {
+                self.send_pack_status(request.hash, ResourcePackResult::Declined);
+            }
+        }
         self.sync_container_grab();
+        self.poll_resource_packs();
         if self.hud.screen == Screen::Playing && !self.containers.is_open() && self.is_dead() {
             self.open_screen(Screen::dead(now));
         }
@@ -817,7 +994,7 @@ impl App {
         self.container_shown = open;
         if open {
             self.set_grab(false);
-        } else if self.hud.screen == Screen::Playing && self.in_game {
+        } else if self.game_focused() && self.in_game {
             self.set_grab(true);
         }
     }
@@ -916,6 +1093,8 @@ impl App {
         self.hud.screen == Screen::Playing
             && !self.mod_menu.is_open()
             && !self.options_menu.is_open()
+            && self.pack_prompt.is_none()
+            && self.pack_download.is_none()
             && !self.containers.is_open()
     }
 
@@ -1161,6 +1340,9 @@ impl App {
         if outcome.click {
             self.sounds.ui_click();
         }
+        if outcome.packs {
+            self.open_pack_menu();
+        }
         if outcome.sound {
             self.save_settings();
         }
@@ -1174,6 +1356,217 @@ impl App {
             self.open_screen(Screen::Playing);
         }
         true
+    }
+
+    fn open_pack_menu(&mut self) {
+        self.pack_inventory = pack_inventory();
+        let mut menu = PackMenu::new(
+            self.pack_inventory.iter().map(PackEntry::from).collect(),
+            &self.game_options.resource_packs,
+        );
+        if let Ok(mut jar) = version(Vec::new()) {
+            menu.load_vanilla_art(&mut jar);
+        }
+        self.pack_menu = Some(menu);
+        self.pack_icons_dirty = true;
+    }
+
+    fn finish_pack_menu(&mut self) {
+        let Some(menu) = &self.pack_menu else { return };
+        let names = menu.selected();
+        if !names.is_empty() || names != self.game_options.resource_packs {
+            let local = selected_packs(&self.pack_inventory, &names);
+            if let Err(error) = self.reload_packs(pack_stack(&local, self.server_pack.as_ref())) {
+                log::warn!("cannot apply resource packs: {error:#}");
+                if let Some(menu) = &mut self.pack_menu {
+                    menu.set_error("Could not load the selected resource packs.".into());
+                }
+                return;
+            }
+            self.local_packs = local;
+            self.game_options.resource_packs = names;
+            if let Err(error) = self.game_options.save(options_path().as_deref()) {
+                log::warn!("cannot save resource pack selection: {error}");
+            }
+        }
+        self.pack_menu = None;
+        self.pack_inventory.clear();
+    }
+
+    fn send_pack_status(&mut self, hash: String, status: ResourcePackResult) -> bool {
+        if let Some(net) = &mut self.net {
+            match net.send_resource_pack_status(hash, status) {
+                Ok(()) => return true,
+                Err(error) => log::warn!("{error:#}"),
+            }
+        }
+        false
+    }
+
+    fn answer_pack_prompt(&mut self, accept: bool) {
+        let Some((request, _)) = self.pack_prompt.take() else {
+            return;
+        };
+        if !accept {
+            self.send_pack_status(request.hash, ResourcePackResult::Declined);
+        } else if self.send_pack_status(request.hash.clone(), ResourcePackResult::Accepted) {
+            let hash = request.hash;
+            let (sender, receiver) = channel();
+            let cache = cache_dir().map(|path| path.with_file_name("server-resource-packs"));
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let (worker_hash, worker_cancelled) = (hash.clone(), cancelled.clone());
+            match std::thread::Builder::new()
+                .name("mako-resource-pack".into())
+                .spawn(move || {
+                    let pack = packs::download(
+                        &request.url,
+                        &worker_hash,
+                        cache.as_deref(),
+                        &worker_cancelled,
+                    );
+                    let _ = sender.send(pack);
+                }) {
+                Ok(_) => {
+                    self.pack_download = Some(PackDownload {
+                        hash,
+                        receiver,
+                        cancelled,
+                    })
+                }
+                Err(error) => {
+                    log::warn!("cannot start the resource pack worker: {error}");
+                    self.send_pack_status(hash, ResourcePackResult::FailedDownload);
+                }
+            }
+        }
+        self.poll_resource_packs();
+        if self.in_game && self.game_focused() {
+            self.set_grab(true);
+        }
+    }
+
+    fn poll_resource_packs(&mut self) {
+        let finished = self.pack_download.is_some();
+        if let Some(download) = &self.pack_download {
+            let pack = match download.receiver.try_recv() {
+                Ok(pack) => pack,
+                Err(TryRecvError::Empty) => return,
+                Err(error) => Err(error.into()),
+            };
+            let hash = download.hash.clone();
+            self.pack_download = None;
+            let status = match pack.and_then(|pack| {
+                self.reload_packs(pack_stack(&self.local_packs, Some(&pack)))?;
+                self.server_pack = Some(pack);
+                Ok(())
+            }) {
+                Ok(()) => ResourcePackResult::SuccessfullyLoaded,
+                Err(error) => {
+                    log::warn!("server resource pack failed: {error:#}");
+                    ResourcePackResult::FailedDownload
+                }
+            };
+            self.send_pack_status(hash, status);
+        }
+        if self.pack_prompt.is_none()
+            && let Some(request) = self.pack_requests.pop_front()
+        {
+            self.pack_prompt = Some((request, PackPrompt::new()));
+            self.set_grab(false);
+        } else if finished && self.in_game && self.game_focused() {
+            self.set_grab(true);
+        }
+    }
+
+    fn pack_event(&mut self, event: &WindowEvent) -> bool {
+        let Some(gfx) = &self.gfx else { return false };
+        let (width, height) = gfx.renderer.size();
+        let scale = self.gui_scale(width, height);
+        let size = (width as f32 / scale, height as f32 / scale);
+        let escape = matches!(event, WindowEvent::KeyboardInput { event, .. } if
+            event.physical_key == PhysicalKey::Code(KeyCode::Escape)
+                && event.state == ElementState::Pressed && !event.repeat);
+        let left_press = matches!(
+            event,
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            }
+        );
+        let input = matches!(
+            event,
+            WindowEvent::CursorMoved { .. }
+                | WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+                | WindowEvent::KeyboardInput { .. }
+        );
+        if let Some((_, prompt)) = &mut self.pack_prompt {
+            if let WindowEvent::CursorMoved { position, .. } = event {
+                prompt.set_cursor((position.x as f32 / scale, position.y as f32 / scale));
+            } else if let Some(accept) = if escape {
+                Some(false)
+            } else if left_press {
+                prompt.press(size)
+            } else {
+                None
+            } {
+                self.sounds.ui_click();
+                self.answer_pack_prompt(accept);
+            }
+            return input;
+        }
+        if self.pack_download.is_some() {
+            return input;
+        }
+        let Some(menu) = &mut self.pack_menu else {
+            return false;
+        };
+        if escape {
+            if !menu.cancel_confirmation() {
+                self.pack_menu = None;
+                self.pack_inventory.clear();
+            }
+        } else if left_press {
+            let action = menu.press(size);
+            if action != PackAction::None {
+                self.sounds.ui_click();
+            }
+            match action {
+                PackAction::None => {}
+                PackAction::Click => self.pack_icons_dirty = true,
+                PackAction::OpenFolder => {
+                    if let Err(error) = MinecraftDir::locate()
+                        .map_err(anyhow::Error::from)
+                        .and_then(|dir| Ok(packs::open_folder(&dir.resource_pack_dir())?))
+                    {
+                        log::warn!("cannot open resource pack folder: {error:#}");
+                        menu.set_error("Could not open the resource pack folder.".into());
+                    }
+                }
+                PackAction::Done => self.finish_pack_menu(),
+            }
+        } else {
+            match event {
+                WindowEvent::CursorMoved { position, .. } => {
+                    self.pack_icons_dirty |= menu
+                        .set_cursor((position.x as f32 / scale, position.y as f32 / scale), size);
+                }
+                WindowEvent::MouseWheel { delta, .. } => {
+                    menu.wheel(wheel_notches(*delta), size);
+                    self.pack_icons_dirty = true;
+                }
+                WindowEvent::MouseInput {
+                    state: ElementState::Released,
+                    button: MouseButton::Left,
+                    ..
+                } => {
+                    menu.release();
+                }
+                _ => {}
+            }
+        }
+        input
     }
 
     fn global_key(&mut self, event: &WindowEvent) -> bool {
@@ -1255,7 +1648,7 @@ impl App {
             self.hud.server_ui.set_tab_down(false);
         }
         self.hud.screen = screen;
-        self.set_grab(playing);
+        self.set_grab(playing && self.game_focused());
     }
 
     fn menu_action(&mut self, action: MenuAction, event_loop: &ActiveEventLoop) {
@@ -1988,12 +2381,17 @@ impl App {
         *gfx.renderer.entities_mut() = figures;
         *gfx.renderer.hand_entities_mut() = hand;
         let (width, height) = gfx.renderer.size();
+        let scale = scale_for(width, height, self.game_options.gui_scale);
+        if self.pack_icons_dirty
+            && let Some(menu) = &self.pack_menu
+        {
+            let icons = menu.icon_sheet((width as f32 / scale, height as f32 / scale));
+            gfx.renderer
+                .set_gui_region(PACK_ICON_X, PACK_ICON_Y, &icons);
+            self.pack_icons_dirty = false;
+        }
         let ui = gfx.renderer.ui_mut();
-        ui.begin(
-            width,
-            height,
-            scale_for(width, height, self.game_options.gui_scale),
-        );
+        ui.begin(width, height, scale);
         #[cfg(feature = "frame-log")]
         let draw_hud = self.frame_log.is_none();
         #[cfg(not(feature = "frame-log"))]
@@ -2046,6 +2444,14 @@ impl App {
             scale_for(width, height, self.game_options.gui_scale),
         );
         self.mod_menu.draw(ui, view, &self.mods, &frame);
+        if let Some(menu) = &self.pack_menu {
+            menu.draw(ui, &self.font, &self.lang);
+        }
+        if let Some((_, prompt)) = &self.pack_prompt {
+            prompt.draw(ui, &self.font, &self.lang);
+        } else if self.pack_download.is_some() {
+            PackPrompt::draw_downloading(ui, &self.font, &self.lang);
+        }
         let mut gui_models = std::mem::take(gfx.renderer.gui_entities_mut());
         self.push_inventory_player(&mut gui_models, preview);
         let Some(gfx) = &mut self.gfx else { return };
@@ -2106,6 +2512,9 @@ impl ApplicationHandler for App {
         if self.global_key(&event) {
             return;
         }
+        if self.pack_event(&event) {
+            return;
+        }
         if self.options_menu.is_open() && self.options_event(&event) {
             return;
         }
@@ -2118,12 +2527,16 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
+                self.pack_icons_dirty = true;
                 if let Some(gfx) = &mut self.gfx {
                     gfx.renderer.resize(size.width, size.height);
                 }
             }
             WindowEvent::ModifiersChanged(modifiers) => self.shift = modifiers.state().shift_key(),
             WindowEvent::Focused(false) => {
+                if let Some(menu) = &mut self.pack_menu {
+                    menu.release();
+                }
                 if self.in_game && self.hud.screen == Screen::Playing {
                     self.open_screen(Screen::Paused);
                 } else {

@@ -2,18 +2,20 @@
 
 mod atlas;
 mod items;
+mod pack;
 mod skin;
 mod store;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::io::{BufReader, Cursor, Read};
+use std::io::{BufReader, Cursor};
 use std::path::{Path, PathBuf};
 
 pub use atlas::{MAX_ATLAS_SIZE, pack_atlas};
 pub use items::{
     GuiQuad, HeldModel, HeldQuad, ICON, ItemDisplay, ItemModel, ItemModels, Layer, TINT_NONE,
 };
+pub use pack::ResourcePack;
 pub use skin::{
     CAPE_HEIGHT, CAPE_WIDTH, LEGACY_SKIN_HEIGHT, MAX_TEXTURE_BYTES, convert_skin, player_cape,
     player_skin,
@@ -33,8 +35,14 @@ pub enum Error {
     MinecraftDirNotFound,
     #[error("Minecraft version {0} is not installed")]
     VersionNotInstalled(String),
-    #[error("file not found in jar: {0}")]
+    #[error("asset not found: {0}")]
     MissingFile(String),
+    #[error("invalid resource pack: {0}")]
+    InvalidResourcePack(&'static str),
+    #[error("asset {0} is too large")]
+    AssetTooLarge(String),
+    #[error("pack.mcmeta: {0}")]
+    PackMetadata(#[from] serde_json::Error),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
     #[error("zip: {0}")]
@@ -77,6 +85,7 @@ pub struct MinecraftDir {
 
 pub struct VersionJar {
     archive: zip::ZipArchive<BufReader<std::fs::File>>,
+    packs: Vec<ResourcePack>,
 }
 
 impl MinecraftDir {
@@ -120,7 +129,10 @@ impl MinecraftDir {
         }
         let file = std::fs::File::open(path)?;
         let archive = zip::ZipArchive::new(BufReader::new(file))?;
-        Ok(VersionJar { archive })
+        Ok(VersionJar {
+            archive,
+            packs: Vec::new(),
+        })
     }
 }
 
@@ -140,7 +152,46 @@ fn default_dir(env: &impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
 }
 
 impl VersionJar {
+    pub fn with_packs(mut self, packs: Vec<ResourcePack>) -> Self {
+        self.packs = packs;
+        self
+    }
+
     pub fn read(&mut self, path: &str) -> Result<Vec<u8>> {
+        for pack in self.packs.iter().rev().filter(|pack| pack.contains(path)) {
+            match pack.read(path) {
+                Err(Error::MissingFile(_)) => {}
+                layer => return layer,
+            }
+        }
+        self.read_base(path)
+    }
+
+    pub fn read_layers(&mut self, path: &str) -> Result<Vec<Vec<u8>>> {
+        let mut layers = Vec::new();
+        pack::append_layer(&mut layers, self.read_base(path))?;
+        for pack in self.packs.iter().filter(|pack| pack.contains(path)) {
+            pack::append_layer(&mut layers, pack.read(path))?;
+        }
+        Ok(layers)
+    }
+
+    fn entry_names(&self) -> Vec<String> {
+        let names: HashSet<String> = self
+            .archive
+            .file_names()
+            .filter_map(|name| name.ok().map(|name| name.into_owned()))
+            .chain(
+                self.packs
+                    .iter()
+                    .flat_map(ResourcePack::names)
+                    .map(str::to_owned),
+            )
+            .collect();
+        names.into_iter().collect()
+    }
+
+    fn read_base(&mut self, path: &str) -> Result<Vec<u8>> {
         let entry = match self.archive.by_name(path) {
             Ok(entry) => entry,
             Err(zip::result::ZipError::FileNotFound) => {
@@ -148,33 +199,34 @@ impl VersionJar {
             }
             Err(e) => return Err(e.into()),
         };
-        if entry.size() > MAX_ENTRY_BYTES {
-            return Err(Error::UnsupportedImage(format!("{path} is too large")));
-        }
-        let mut bytes = Vec::with_capacity(entry.size() as usize);
-        entry.take(MAX_ENTRY_BYTES).read_to_end(&mut bytes)?;
-        Ok(bytes)
+        let size = entry.size();
+        pack::read_entry(entry, size, MAX_ENTRY_BYTES, path)
     }
 
     pub fn block_atlas(&mut self) -> Result<BlockAtlas> {
-        let names: Vec<String> = self
-            .archive
-            .file_names()
-            .filter_map(|n| n.ok().map(|n| n.into_owned()))
-            .collect();
+        let names = self.entry_names();
         let dir = BLOCK_TEXTURE_DIRS
             .iter()
             .find(|dir| names.iter().any(|n| texture_stem(n, dir).is_some()))
             .ok_or_else(|| Error::MissingFile(BLOCK_TEXTURE_DIRS[0].to_string()))?;
 
         let mut tiles = Vec::new();
+        let mut texture_bytes = 0;
         for name in &names {
             let Some(stem) = texture_stem(name, dir) else {
                 continue;
             };
             let bytes = self.read(name)?;
             match decode_png(&bytes) {
-                Ok(image) => tiles.push((stem.to_string(), image)),
+                Ok(image) => {
+                    texture_bytes += image.rgba.len();
+                    if texture_bytes > 256 * 1024 * 1024 {
+                        return Err(Error::InvalidResourcePack(
+                            "terrain texture budget exceeded",
+                        ));
+                    }
+                    tiles.push((stem.to_string(), image));
+                }
                 Err(e) => log::warn!("skipping texture {name}: {e}"),
             }
         }
@@ -352,17 +404,34 @@ pub const STEVE_SKIN: &str = "assets/minecraft/textures/entity/steve.png";
 pub const ALEX_SKIN: &str = "assets/minecraft/textures/entity/alex.png";
 pub const SKIN_SIZE: u32 = 64;
 
+fn fit_texture(image: Image, width: u32, height: u32) -> Option<Image> {
+    if width == image.width && height == image.height {
+        return Some(image);
+    }
+    let scale = image.width / width;
+    if scale == 0 || image.width != width * scale || image.height != height * scale {
+        return None;
+    }
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let offset = ((y * image.width + x) * scale * 4) as usize;
+            rgba.extend_from_slice(&image.rgba[offset..offset + 4]);
+        }
+    }
+    Some(Image {
+        width,
+        height,
+        rgba,
+    })
+}
+
 impl VersionJar {
     pub fn default_skins(&mut self) -> Result<(Image, Image)> {
         let mut load = |path: &str| -> Result<Image> {
             let image = decode_png(&self.read(path)?)?;
-            if image.width != SKIN_SIZE || image.height != SKIN_SIZE {
-                return Err(Error::UnsupportedImage(format!(
-                    "{path} is {}x{}, expected 64x64",
-                    image.width, image.height
-                )));
-            }
-            Ok(image)
+            fit_texture(image, SKIN_SIZE, SKIN_SIZE)
+                .ok_or_else(|| Error::UnsupportedImage(path.to_string()))
         };
         Ok((load(STEVE_SKIN)?, load(ALEX_SKIN)?))
     }
@@ -409,12 +478,7 @@ impl VersionJar {
                         return None;
                     }
                 };
-                if image.width == ARMOUR_WIDTH && image.height == ARMOUR_HEIGHT {
-                    Some(image)
-                } else {
-                    log::warn!("armour texture {path} is not 64x32");
-                    None
-                }
+                fit_texture(image, ARMOUR_WIDTH, ARMOUR_HEIGHT)
             })
             .collect()
     }
@@ -437,6 +501,10 @@ pub fn encode_png(image: &Image) -> Result<Vec<u8>> {
 }
 
 pub fn decode_png(bytes: &[u8]) -> Result<Image> {
+    decode_png_limited(bytes, MAX_IMAGE_SIZE)
+}
+
+fn decode_png_limited(bytes: &[u8], max_edge: u32) -> Result<Image> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info()?;
@@ -444,7 +512,7 @@ pub fn decode_png(bytes: &[u8]) -> Result<Image> {
         let info = reader.info();
         (info.width, info.height)
     };
-    if width == 0 || height == 0 || width > MAX_IMAGE_SIZE || height > MAX_IMAGE_SIZE {
+    if width == 0 || height == 0 || width > max_edge || height > max_edge {
         return Err(Error::UnsupportedImage(format!(
             "dimensions {width}x{height} out of range"
         )));
@@ -521,10 +589,10 @@ mod tests {
         out
     }
 
-    struct TempDir(PathBuf);
+    pub(super) struct TempDir(pub(super) PathBuf);
 
     impl TempDir {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             static N: AtomicU32 = AtomicU32::new(0);
             let path = std::env::temp_dir().join(format!(
                 "mako-assets-test-{}-{}",
@@ -542,7 +610,7 @@ mod tests {
         }
     }
 
-    fn write_jar(root: &Path, id: &str, entries: &[(&str, Vec<u8>)]) {
+    pub(super) fn write_jar(root: &Path, id: &str, entries: &[(&str, Vec<u8>)]) {
         let dir = root.join("versions").join(id);
         std::fs::create_dir_all(&dir).unwrap();
         let file = std::fs::File::create(dir.join(format!("{id}.jar"))).unwrap();
@@ -861,3 +929,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod pack_tests;

@@ -37,6 +37,9 @@ struct RawFull {
 #[derive(Deserialize)]
 struct RawEvent {
     category: Option<String>,
+    #[serde(default)]
+    replace: bool,
+    #[serde(default)]
     sounds: Vec<RawSound>,
 }
 
@@ -78,14 +81,30 @@ fn finite_or(value: Option<f32>, default: f32) -> f32 {
 
 impl Catalog {
     pub fn parse(json: &[u8]) -> Result<Self, CatalogError> {
+        let mut catalog = Self::default();
+        catalog.overlay(json)?;
+        Ok(catalog)
+    }
+
+    pub fn overlay(&mut self, json: &[u8]) -> Result<(), CatalogError> {
         let raw: HashMap<String, RawEvent> = serde_json::from_slice(json)?;
-        if raw.len() > MAX_EVENTS {
+        if raw.len() > MAX_EVENTS
+            || self.events.len()
+                + raw
+                    .keys()
+                    .filter(|name| !self.events.contains_key(*name))
+                    .count()
+                > MAX_EVENTS
+        {
             return Err(CatalogError::TooManyEvents);
         }
-        let mut events = HashMap::with_capacity(raw.len());
         for (name, event) in raw {
-            let Some(category) = event.category.as_deref().and_then(Category::from_name) else {
-                continue;
+            let category = match event.category.as_deref() {
+                Some(name) => match Category::from_name(name) {
+                    Some(category) => category,
+                    None => continue,
+                },
+                None => Category::Master,
             };
             let variants: Vec<Variant> = event
                 .sounds
@@ -110,11 +129,20 @@ impl Catalog {
                     },
                 })
                 .collect();
-            if !variants.is_empty() {
-                events.insert(name, Event { category, variants });
+            if event.replace {
+                self.events.remove(&name);
             }
+            if variants.is_empty() {
+                continue;
+            }
+            let entry = self.events.entry(name).or_insert_with(|| Event {
+                category,
+                variants: Vec::new(),
+            });
+            let remaining = MAX_VARIANTS - entry.variants.len();
+            entry.variants.extend(variants.into_iter().take(remaining));
         }
-        Ok(Self { events })
+        Ok(())
     }
 
     pub fn len(&self) -> usize {
@@ -246,5 +274,33 @@ mod tests {
     fn rejects_garbage() {
         assert!(Catalog::parse(b"[]").is_err());
         assert!(Catalog::parse(b"{\"a\": 3}").is_err());
+    }
+    #[test]
+    fn resource_packs_append_replace_and_disable_events() {
+        let mut catalog = catalog();
+        catalog
+            .overlay(
+                br#"{
+            "test.step": {"sounds": ["step/extra"]},
+            "test.weighted": {"replace": true, "category": "block", "sounds": ["replacement"]},
+            "test.music": {"replace": true, "sounds": []},
+            "test.new": {"sounds": ["new"]}
+        }"#,
+            )
+            .unwrap();
+        assert_eq!(catalog.pick("test.step", 0.99).unwrap().file, "step/extra");
+        assert_eq!(
+            catalog.pick("test.step", 0.0).unwrap().category,
+            Category::Neutral
+        );
+        assert_eq!(
+            catalog.pick("test.weighted", 0.0).unwrap().file,
+            "replacement"
+        );
+        assert!(catalog.pick("test.music", 0.0).is_none());
+        assert_eq!(
+            catalog.pick("test.new", 0.0).unwrap().category,
+            Category::Master
+        );
     }
 }

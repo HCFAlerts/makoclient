@@ -607,6 +607,27 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             menu.cursor(x * scale, y * scale, view, mods, &frame);
         }
     }
+    #[cfg(feature = "dev")]
+    let pack_menu = if scene.name == Some("resource-packs") {
+        use crate::pack_menu::{PACK_ICON_X, PACK_ICON_Y, PackMenu};
+
+        renderer.set_block_atlas(&atlas)?;
+        let size = (width as f32 / scale, height as f32 / scale);
+        let mut menu = PackMenu::demo();
+        if let Ok(mut jar) =
+            mako_assets::MinecraftDir::locate().and_then(|dir| dir.version("1.8.9"))
+        {
+            menu.load_vanilla_art(&mut jar);
+        }
+        if let Some(cursor) = scene.cursor {
+            menu.set_cursor(cursor, size);
+        }
+        renderer.set_gui_region(PACK_ICON_X, PACK_ICON_Y, &menu.icon_sheet(size));
+        Some(menu)
+    } else {
+        None
+    };
+    let ui = renderer.ui_mut();
     ui.begin(width, height, scale);
     if sky.is_none() {
         hud.draw(ui, &info, &inventory, Instant::now());
@@ -621,6 +642,16 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         }
     }
     let preview = containers.draw(ui, &font, &inventory, &icons, &lang, &effects);
+    #[cfg(feature = "dev")]
+    if let Some(menu) = pack_menu {
+        menu.draw(ui, &font, &lang);
+    } else if scene.name == Some("server-resource-pack") {
+        let mut prompt = crate::pack_menu::PackPrompt::new();
+        if let Some(cursor) = scene.cursor {
+            prompt.set_cursor(cursor);
+        }
+        prompt.draw(ui, &font, &lang);
+    }
     if let Some(menu) = menu {
         let volumes = mako_audio::Volumes::default();
         menu.draw(ui, &font, &GameOptions::default(), &volumes);

@@ -27,6 +27,8 @@ mod mods;
 mod net;
 mod options;
 mod options_menu;
+mod pack_menu;
+mod packs;
 mod scoreboard_ui;
 mod screenshot;
 mod server_ui;

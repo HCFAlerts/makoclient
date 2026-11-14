@@ -127,11 +127,12 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Direct connect | ✅ | | |
 | Connecting / disconnected / kicked screens (back to the server list instead of closing) | ✅ | | |
 | Death screen: opens when health reaches 0 and no other screen is open (also after closing chat, pause or a container), red gradient, "You died!" at 2x, score from player metadata 18 in yellow, Respawn and Title screen buttons enabled after 1 s, Esc ignored; Respawn sends Client Status 0 and the screen stays until the server's Respawn packet; Title screen asks "Are you sure you want to quit?" (Esc there reopens the death screen); hardcore shows "Game over!" and Leave server ([screenshot](images/death-screen.png); `--scene death`, `death-hardcore`, `death-quit`); gap: not compared with the real client side by side yet | ✅ | server | |
-| Options screen (title and pause menu): FOV slider (30 to 110, Normal at 70, Quake Pro at 110), Music & Sounds, Video Settings, Controls, Done; Skin Customization, Super Secret Settings, Broadcast, Language, Chat, Resource Packs and Snooper shown disabled; Difficulty shown disabled in game with the value from Join Game. Done goes back one screen, Esc closes all and resumes | 🟡 | visual | |
+| Options screen (title and pause menu): FOV slider (30 to 110, Normal at 70, Quake Pro at 110), Music & Sounds, Video Settings, Controls, Done; Skin Customization, Super Secret Settings, Broadcast, Language, Chat and Snooper shown disabled. Resource Packs opens the pack selection screen; Difficulty shown disabled in game with the value from Join Game. Done goes back one screen, Esc closes all and resumes | 🟡 | visual | |
 | Options: Video Settings as a scrolling list in the vanilla order. Wired: render distance 2 to 32 like the real 64-bit client (chunks drawn around the camera and the view distance in Client Settings), Max Framerate 10 to 260 (frame limiter, Unlimited at 260), Use VSync (present mode at runtime), GUI Scale Auto/Small/Normal/Large, Fullscreen (borderless), Brightness (the lightmap gamma, Moody to Bright). Shown disabled: Graphics, Smooth Lighting, 3D Anaglyph, View Bobbing, Clouds, Particles, Mipmap Levels, Alternate Blocks, Use VBOs, Entity Shadows | 🟡 | visual | |
 | Options: Controls: Invert Mouse, Sensitivity (vanilla mapping, *yawn* to HYPERSPEED!!!, 100% default), Touchscreen shown disabled; key bind list sorted like vanilla (category, then name), click a bind and press a key or mouse button, Esc unbinds, conflicts in red, Reset per bind and Reset Keys; Right Shift cannot be bound (reserved for the Mako menu). Wired: movement, sprint, sneak, jump, attack, use, inventory, drop and hotbar keys in containers, chat, command, player list, perspective, screenshot, fullscreen, hotbar. Stored only: pick block, drop outside containers, cinematic camera, stream keys, spectator outlines | 🟡 | visual | |
 | Options: sound volumes per category (Music & Sound Options screen, opened from Options; the shared slider now has the vanilla 8 px knob and text colours) | ✅ | | |
-| Resource packs screen | ⬜ | | |
+| Resource Packs screen from title or pause Options. Discover ZIP and folder packs, show descriptions and icons, move packs between scrollable lists, reorder above Default, open the packs folder and save with Done. | 🟡 | dev scene, unit tests | |
+| Packs override terrain and GUI textures, item models, supported entity and sky textures, sound files and definitions, and en_US.lang. Sound events append or replace and translation keys merge across layers. Gaps: current renderer and English locale coverage, animated terrain frames and custom namespaces. | 🟡 | unit tests | |
 | Settings saved to disk: `settings.json` (sound volumes) and `options.txt` (video, controls, key binds; vanilla-style keys, unknown lines kept, broken values fall back to defaults); see [03-architecture.md](03-architecture.md#options-and-key-binds) | ✅ | unit tests | |
 
 ## 8. Sound
@@ -153,7 +154,7 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Offline login, compression, keep-alive | ✅ | server | |
 | Online mode: Microsoft login, encryption, session join | ⬜ | | |
 | All remaining play packets (≈70 left in 1.8.9) | 🟡 | server | |
-| Resource pack prompt from server | ⬜ | server | |
+| Server Resource Pack Send (0x48) and Resource Pack Status (0x19). Prompt for consent, echo the request hash, and report acceptance, decline, success or failure. Accepted HTTP(S) packs download in the background with a 50 MiB limit and SHA-1 verification for full hex digests. Clear the server layer on disconnect. Gaps: server preference persistence and local-world level:// URLs. | 🟡 | Java packet bodies, loopback protocol and HTTP tests, dev scene | |
 | Plugin channels (`MC|Brand`, BungeeCord) | 🟡 | server | |
 | Mako server control channel `mako:control` (silent until the server registers or uses it; [16-server-mod-control.md](16-server-mod-control.md)) | ✅ | unit tests | |
 | Respawn, dimension change (nether, end) | 🟡 | server | |
@@ -212,3 +213,12 @@ The real 1.8.9 client joined `mako-bench serve` and opened each screen through `
 Side by side: Options ([vanilla](images/vanilla-options.png), [ours](images/ours-options.png)), Video Settings ([vanilla](images/vanilla-video-settings.png), [ours](images/ours-video-settings.png)), Controls ([vanilla](images/vanilla-controls.png), [ours](images/ours-controls.png)). The world behind the Options screen differs (another scene, no lighting in ours).
 
 Still unverified: the title-screen version of the screens (the oracle shots need a world), the Music & Sound Options screen, key bind capture timing.
+
+Resource pack dev scenes at 1280×720:
+
+    cargo run -p mako-client --features mako-client/dev -- --scene resource-packs --cursor 20,52 --screenshot resource-packs.png
+    cargo run -p mako-client --features mako-client/dev -- --scene server-resource-pack --screenshot server-resource-pack.png
+
+The resource pack wire test runs with the 1.8.9 installation path in MAKO_MINECRAFT_DIR. It invokes the installed Java packet serializers and compares packet bodies against the Rust encoders.
+
+    cargo test -p mako-difftest --test resource_packs_189 -- --ignored
