@@ -1,5 +1,8 @@
 mod click;
 pub mod crafting;
+mod crafting_special;
+#[cfg(test)]
+mod crafting_special_tests;
 pub mod creative;
 mod creative_table;
 mod item_table;
