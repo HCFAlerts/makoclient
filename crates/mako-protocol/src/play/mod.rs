@@ -247,6 +247,8 @@ pub enum ClientPacket {
     CreativeInventory(serverbound::CreativeInventoryAction),
     EnchantItem(serverbound::EnchantItem),
     CreativeInventoryAction(window::CreativeInventoryAction),
+    UpdateSign(serverbound::UpdateSign),
+    Spectate(serverbound::Spectate),
 }
 
 impl ClientPacket {
@@ -277,6 +279,8 @@ impl ClientPacket {
             Self::CreativeInventory(p) => p.encode(),
             Self::EnchantItem(p) => p.encode(),
             Self::CreativeInventoryAction(p) => p.encode(),
+            Self::UpdateSign(p) => p.encode(),
+            Self::Spectate(p) => p.encode(),
         }
     }
 }
@@ -729,6 +733,96 @@ mod tests {
             .encode()
             .is_err()
         );
+    }
+
+    #[test]
+    fn entity_properties_wire_bytes_and_limits() {
+        let sprint = 0x662a_6b8d_da3e_4c1c_8813_96ea_6097_278d_u128;
+        let packet = c::EntityProperties {
+            entity_id: 300,
+            properties: vec![c::EntityProperty {
+                key: "generic.movementSpeed".into(),
+                value: 0.10000000149011612,
+                modifiers: vec![c::AttributeModifier {
+                    uuid: sprint,
+                    amount: 0.30000001192092896,
+                    operation: 2,
+                }],
+            }],
+        };
+        let mut expected = vec![0x20, 0xac, 0x02, 0, 0, 0, 1, 21];
+        expected.extend_from_slice(b"generic.movementSpeed");
+        expected.extend_from_slice(&0.10000000149011612f64.to_be_bytes());
+        expected.push(1);
+        expected.extend_from_slice(&sprint.to_be_bytes());
+        expected.extend_from_slice(&0.30000001192092896f64.to_be_bytes());
+        expected.push(2);
+        assert_eq!(packet.encode().unwrap(), expected);
+        assert_eq!(
+            ClientboundPacket::decode(&expected).unwrap(),
+            ClientboundPacket::EntityProperties(packet)
+        );
+        for len in 1..expected.len() {
+            assert!(c::EntityProperties::decode(&expected[..len]).is_err());
+        }
+        let many = [0x20, 1, 0x7f, 0xff, 0xff, 0xff];
+        assert!(matches!(
+            c::EntityProperties::decode(&many),
+            Err(Error::TooManyEntries { .. })
+        ));
+        assert!(c::EntityProperties::decode(&[0x20, 1, 0xff, 0xff, 0xff, 0xff]).is_err());
+        let mut lots = vec![0x20, 1, 0, 0, 0x01, 0];
+        for _ in 0..256 {
+            lots.extend_from_slice(&[1, b'k']);
+            lots.extend_from_slice(&1.0f64.to_be_bytes());
+            lots.push(0);
+        }
+        let ClientboundPacket::EntityProperties(decoded) =
+            ClientboundPacket::decode(&lots).unwrap()
+        else {
+            panic!("not entity properties");
+        };
+        assert_eq!(decoded.properties.len(), 256);
+        let mut long_key = vec![0x20, 1, 0, 0, 0, 1, 65];
+        long_key.extend([b'a'; 65]);
+        assert!(c::EntityProperties::decode(&long_key).is_err());
+    }
+
+    #[test]
+    fn sign_and_spectate_use_the_1_8_wire_format() {
+        let sign = s::UpdateSign {
+            position: Position { x: 0, y: 4, z: 2 },
+            lines: ["\"a\"".into(), "\"\"".into(), "\"\"".into(), "\"\"".into()],
+        };
+        let bytes = ClientPacket::UpdateSign(sign.clone()).encode().unwrap();
+        assert_eq!(
+            bytes,
+            [
+                &[0x12, 0, 0, 0, 0, 0x10, 0, 0, 2][..],
+                &[3, b'"', b'a', b'"'],
+                &[2, b'"', b'"'],
+                &[2, b'"', b'"'],
+                &[2, b'"', b'"'],
+            ]
+            .concat()
+        );
+        round_trip(sign);
+        assert!(
+            s::UpdateSign {
+                position: Position { x: 0, y: 0, z: 0 },
+                lines: std::array::from_fn(|_| "a".repeat(s::MAX_SIGN_LINE_CHARS + 1)),
+            }
+            .encode()
+            .is_err()
+        );
+        let spectate = s::Spectate {
+            target: 0x0011_2233_4455_6677_8899_aabb_ccdd_eeff,
+        };
+        let bytes = ClientPacket::Spectate(spectate).encode().unwrap();
+        assert_eq!(bytes[0], 0x18);
+        assert_eq!(&bytes[1..], &spectate.target.to_be_bytes());
+        round_trip(spectate);
+        assert!(s::Spectate::decode(&bytes[..16]).is_err());
     }
 
     #[test]

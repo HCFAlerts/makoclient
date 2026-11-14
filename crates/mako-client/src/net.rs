@@ -505,18 +505,10 @@ impl NetSession {
                 ..
             } => {
                 log::info!("respawn in dimension {dimension}");
-                if dimension != self.dimension {
-                    unload_world(world, &mut changes.dirty);
-                    changes.dimension = Some(dimension);
-                }
+                apply_respawn(world, changes, self.dimension, dimension);
                 self.dimension = dimension;
-                world.set_has_sky_light(has_sky_light(dimension));
-                changes.respawned = true;
                 changes.difficulty = Some(difficulty);
                 changes.gamemode = Some(gamemode);
-                world.effects.clear();
-                world.inventory = Inventory::default();
-                changes.windows.push(WindowUpdate::Joined);
             }
             ServerEvent::TimeUpdate { time_of_day, .. } => {
                 changes.time_of_day = Some(time_of_day);
@@ -1131,6 +1123,21 @@ fn sign_line(json: &str) -> String {
     chat::plain(&chat::parse(json, &translations))
 }
 
+fn apply_respawn(world: &mut World, changes: &mut Changes, from: i32, to: i32) {
+    if to != from {
+        unload_world(world, &mut changes.dirty);
+        changes.dimension = Some(to);
+    }
+    world.set_has_sky_light(has_sky_light(to));
+    changes.respawned = true;
+    changes.movement_speed = None;
+    changes.max_health = None;
+    changes.vehicle = None;
+    world.effects.clear();
+    world.inventory = Inventory::default();
+    changes.windows.push(WindowUpdate::Joined);
+}
+
 fn unload_world(world: &mut World, dirty: &mut Vec<SectionPos>) {
     world.entities.clear();
     world.breaks.clear();
@@ -1286,6 +1293,107 @@ mod tests {
         ));
         apply_tile_entity(&mut world, [9, 9, 9], &nbt);
         assert!(world.tiles.get([9, 9, 9]).is_none());
+    }
+
+    fn loaded_world() -> World {
+        let mut world = World::new();
+        world.insert_column(ColumnPos { x: 0, z: 0 }, Column::empty());
+        world.effects.apply(Effect {
+            id: 1,
+            amplifier: 0,
+            duration: 100,
+        });
+        world.inventory.select(4);
+        world
+    }
+
+    fn stale_changes() -> Changes {
+        Changes {
+            movement_speed: Some((0.3, Vec::new())),
+            max_health: Some(40.0),
+            vehicle: Some(7),
+            ..Changes::default()
+        }
+    }
+
+    #[test]
+    fn respawn_in_the_same_dimension_keeps_the_world() {
+        let mut world = loaded_world();
+        let mut changes = stale_changes();
+        apply_respawn(&mut world, &mut changes, 0, 0);
+        assert_eq!(world.columns().count(), 1);
+        assert!(changes.dimension.is_none());
+        assert!(changes.dirty.is_empty());
+        assert!(changes.respawned);
+        assert!(world.effects.is_empty());
+        assert_eq!(world.inventory.selected(), 0);
+        assert!(changes.movement_speed.is_none());
+        assert!(changes.max_health.is_none());
+        assert!(changes.vehicle.is_none());
+        assert!(matches!(changes.windows[..], [WindowUpdate::Joined]));
+    }
+
+    #[test]
+    fn respawn_in_another_dimension_unloads_the_world() {
+        for (from, to, sky) in [(0, -1, false), (-1, 1, false), (1, 0, true)] {
+            let mut world = loaded_world();
+            let mut changes = stale_changes();
+            apply_respawn(&mut world, &mut changes, from, to);
+            assert_eq!(world.columns().count(), 0);
+            assert_eq!(changes.dimension, Some(to));
+            assert!(!changes.dirty.is_empty());
+            assert_eq!(world.has_sky_light(), sky);
+            assert!(world.effects.is_empty());
+        }
+    }
+
+    fn property(key: &str, value: f64, modifiers: &[(u128, f64, i8)]) -> EntityProperty {
+        EntityProperty {
+            key: key.into(),
+            value,
+            modifiers: modifiers
+                .iter()
+                .map(|&(uuid, amount, operation)| {
+                    mako_protocol::play::clientbound::AttributeModifier {
+                        uuid,
+                        amount,
+                        operation,
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn attributes_reach_the_player_and_the_boss_bar() {
+        let properties = [
+            property(MOVEMENT_SPEED_KEY, 0.1, &[(1, 0.5, 2)]),
+            property(MAX_HEALTH_KEY, 20.0, &[(2, 10.0, 0), (3, 1.0, 1)]),
+            property("generic.followRange", 16.0, &[]),
+        ];
+        let mut changes = Changes::default();
+        apply_attributes(true, 5, &properties, &mut changes);
+        let (base, modifiers) = changes.movement_speed.clone().unwrap();
+        assert_eq!(base, 0.1);
+        assert_eq!(
+            modifiers,
+            vec![Modifier {
+                uuid: 1,
+                amount: 0.5,
+                operation: 2
+            }]
+        );
+        assert_eq!(changes.max_health, Some(60.0));
+        assert!(changes.ui.is_empty());
+
+        let mut changes = Changes::default();
+        apply_attributes(false, 9, &properties, &mut changes);
+        assert!(changes.movement_speed.is_none());
+        assert!(changes.max_health.is_none());
+        assert!(matches!(
+            changes.ui[..],
+            [UiEvent::BossMaxHealth { id: 9, max }] if max == 60.0
+        ));
     }
 
     #[test]

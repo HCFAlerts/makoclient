@@ -1488,8 +1488,8 @@ impl Packet for PlayerAbilities {
     }
 }
 
-const MAX_PROPERTIES: usize = 64;
-const MAX_MODIFIERS: usize = 256;
+const MAX_PROPERTIES: usize = 1 << 16;
+const MAX_MODIFIERS: usize = 1 << 16;
 const MAX_PROPERTY_KEY_CHARS: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1556,7 +1556,7 @@ impl Packet for EntityProperties {
                 max: MAX_PROPERTIES,
             });
         }
-        let mut properties = Vec::with_capacity(count);
+        let mut properties = Vec::with_capacity(count.min(16));
         for _ in 0..count {
             let key = read_string(r, MAX_PROPERTY_KEY_CHARS)?;
             let value = read_f64(r)?;
@@ -1571,7 +1571,7 @@ impl Packet for EntityProperties {
                     max: MAX_MODIFIERS,
                 });
             }
-            let mut modifiers = Vec::with_capacity(modifier_count);
+            let mut modifiers = Vec::with_capacity(modifier_count.min(16));
             for _ in 0..modifier_count {
                 modifiers.push(AttributeModifier {
                     uuid: read_uuid(r)?,
