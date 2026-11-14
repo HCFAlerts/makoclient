@@ -831,6 +831,15 @@ impl Renderer {
         self.entity_renderer.set_glint(&self.queue, image) && ui
     }
 
+    pub fn set_map_art(&self, art: &[Image; 3]) -> bool {
+        self.entity_renderer
+            .set_map_art(&self.queue, &art[0], &art[1], &art[2])
+    }
+
+    pub fn set_map_texture(&self, slot: u16, rgba: &[u8]) -> bool {
+        self.entity_renderer.set_map(&self.queue, slot, rgba)
+    }
+
     pub fn set_player_skins(&self, steve: &Image, alex: &Image) -> bool {
         self.entity_renderer.set_skins(&self.queue, steve, alex)
     }

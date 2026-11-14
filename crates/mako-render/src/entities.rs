@@ -27,7 +27,16 @@ const ARMOUR_AREA_HEIGHT: u32 = 64;
 pub(crate) const GUI_TOP: u32 = ARMOUR_TOP + ARMOUR_AREA_HEIGHT;
 pub(crate) const MOB_TOP: u32 = GUI_TOP + GUI_ATLAS_SIZE;
 const GLINT_TOP: u32 = MOB_TOP + MOB_AREA_HEIGHT;
-pub const SHEET_HEIGHT: u32 = GLINT_TOP + GLINT_SIZE;
+const MAP_TOP: u32 = GLINT_TOP + GLINT_SIZE;
+const MAP_AREA_HEIGHT: u32 = 384;
+pub const SHEET_HEIGHT: u32 = MAP_TOP + MAP_AREA_HEIGHT;
+pub const MAP_SLOTS: u16 = 8;
+pub const MAP_PIXELS: u32 = 128;
+const MAP_ART_TOP: u32 = MAP_TOP + MAP_PIXELS;
+const BORDER_ORIGIN: (u32, u32) = (0, MAP_ART_TOP);
+pub const BORDER_TEXTURE_SIZE: u32 = 256;
+const MAP_BACKGROUND_ORIGIN: (u32, u32) = (BORDER_TEXTURE_SIZE, MAP_ART_TOP);
+const MAP_ICONS_ORIGIN: (u32, u32) = (BORDER_TEXTURE_SIZE + MAP_PIXELS, MAP_ART_TOP);
 pub const SKIN_SIZE: u32 = 64;
 const STEVE_ORIGIN: (u32, u32) = (0, 0);
 const ALEX_ORIGIN: (u32, u32) = (64, 0);
@@ -98,9 +107,10 @@ pub(crate) enum Layer {
     Label = 3,
     Glint = 4,
     Emissive = 5,
+    Border = 6,
 }
 
-const LAYERS: usize = 6;
+const LAYERS: usize = 7;
 const GLINT_SCALE: f32 = 3.0;
 const GLINT_SCROLL: [f32; 2] = [0.07, 0.025];
 
@@ -136,11 +146,44 @@ pub struct HandArm {
 }
 
 #[derive(Debug, Clone, Copy)]
+pub struct MapCard<'a> {
+    pub slot: u16,
+    pub icons: &'a [MapCardIcon],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MapCardIcon {
+    pub kind: u8,
+    pub rotation: u8,
+    pub x: i8,
+    pub z: i8,
+}
+
+#[derive(Debug, Clone, Copy)]
 pub struct HeldItem<'a> {
     pub model: &'a HeldModel,
     pub enchanted: bool,
     pub uv_shift: [f32; 2],
     pub tints: [Color; 5],
+}
+
+fn fit_square(image: &Image, size: u32) -> Option<Vec<u8>> {
+    let side = image.width;
+    let valid = (1..=4096).contains(&side)
+        && image.height >= side
+        && image.rgba.len() >= (side * side * 4) as usize;
+    if !valid {
+        return None;
+    }
+    let mut out = vec![0u8; (size * size * 4) as usize];
+    for y in 0..size {
+        for x in 0..size {
+            let from = ((y * side / size) * side + x * side / size) as usize * 4;
+            let to = (y * size + x) as usize * 4;
+            out[to..to + 4].copy_from_slice(&image.rgba[from..from + 4]);
+        }
+    }
+    Some(out)
 }
 
 fn armour_origin(index: usize) -> (u32, u32) {
@@ -195,7 +238,7 @@ pub(crate) fn sheet_uv(origin: (u32, u32), u: f32, v: f32) -> [f32; 2] {
 }
 
 impl EntityMesh {
-    pub(crate) fn lamp_rgb(&self) -> [f32; 3] {
+    pub fn lamp_rgb(&self) -> [f32; 3] {
         self.lamp
     }
 
@@ -281,6 +324,75 @@ impl EntityMesh {
         batch
             .indices
             .extend_from_slice(&[base, base + 3, base + 2, base, base + 2, base + 1]);
+    }
+
+    pub fn border_wall(&mut self, corners: [Vec3; 4], tile: [[f32; 2]; 4], color: Color) {
+        self.quad(Layer::Border, corners, tile, color, [0.0, 0.0]);
+    }
+
+    pub fn map_card(&mut self, m: Mat4, map: &MapCard<'_>, lamp: [f32; 3]) {
+        let card = |origin: (u32, u32), uv: [f32; 4]| {
+            let size = MAP_PIXELS as f32;
+            let px = |u: f32, v: f32| sheet_uv(origin, u * size, v * size);
+            [
+                px(uv[0], uv[1]),
+                px(uv[2], uv[1]),
+                px(uv[2], uv[3]),
+                px(uv[0], uv[3]),
+            ]
+        };
+        let tint = [lamp[0], lamp[1], lamp[2], 1.0];
+        let flat = |x0: f32, y0: f32, x1: f32, y1: f32, z: f32| {
+            [
+                m.transform_point3(Vec3::new(x0, y0, z)),
+                m.transform_point3(Vec3::new(x1, y0, z)),
+                m.transform_point3(Vec3::new(x1, y1, z)),
+                m.transform_point3(Vec3::new(x0, y1, z)),
+            ]
+        };
+        let full = [0.0, 0.0, 1.0, 1.0];
+        self.quad(
+            Layer::Model,
+            flat(-7.0, 135.0, 135.0, -7.0, 0.0),
+            card(MAP_BACKGROUND_ORIGIN, full),
+            tint,
+            [1.0, 0.0],
+        );
+        let slot_origin = (u32::from(map.slot) * MAP_PIXELS, MAP_TOP);
+        self.quad(
+            Layer::Model,
+            flat(0.0, 128.0, 128.0, 0.0, 0.4),
+            card(slot_origin, full),
+            tint,
+            [1.0, 0.0],
+        );
+        for (index, icon) in map.icons.iter().enumerate() {
+            let z = 0.8 + index as f32 * 0.05;
+            let cell = |n: u8| f32::from(n) / 4.0;
+            let uv = [
+                cell(icon.kind % 4),
+                cell(icon.kind / 4),
+                cell(icon.kind % 4 + 1),
+                cell(icon.kind / 4 + 1),
+            ];
+            let centre = m.transform_point3(Vec3::new(
+                f32::from(icon.x) / 2.0 + 64.0,
+                f32::from(icon.z) / 2.0 + 64.0,
+                z,
+            ));
+            let turn =
+                Mat4::from_rotation_z((f32::from(icon.rotation) * 360.0 / 16.0).to_radians());
+            let at = |x: f32, y: f32| {
+                centre + m.transform_vector3(turn.transform_vector3(Vec3::new(x, y, 0.0)))
+            };
+            self.quad(
+                Layer::Model,
+                [at(-4.0, 4.0), at(4.0, 4.0), at(4.0, -4.0), at(-4.0, -4.0)],
+                card(MAP_ICONS_ORIGIN, uv),
+                tint,
+                [1.0, 0.0],
+            );
+        }
     }
 
     pub fn player(&mut self, player: &PlayerInstance) {
@@ -1006,6 +1118,14 @@ impl EntityRenderer {
                 "fs_emissive",
                 additive,
             ),
+            make_full(
+                "world border",
+                None,
+                wgpu::CompareFunction::LessEqual,
+                false,
+                "fs_border",
+                wgpu::BlendState::ALPHA_BLENDING,
+            ),
         ];
         let depth_reset = {
             let shader = device.create_shader_module(wgpu::include_wgsl!("depth_reset.wgsl"));
@@ -1147,6 +1267,37 @@ impl EntityRenderer {
                 self.write_region(queue, &image.rgba, (x, MOB_TOP + y), layout);
             }
         }
+    }
+
+    pub fn set_map(&self, queue: &GatedQueue, slot: u16, rgba: &[u8]) -> bool {
+        if slot >= MAP_SLOTS || rgba.len() != (MAP_PIXELS * MAP_PIXELS * 4) as usize {
+            return false;
+        }
+        let layout = Region::image(MAP_PIXELS, MAP_PIXELS);
+        let origin = (u32::from(slot) * MAP_PIXELS, MAP_TOP);
+        self.write_region(queue, rgba, origin, layout);
+        true
+    }
+
+    pub fn set_map_art(
+        &self,
+        queue: &GatedQueue,
+        background: &Image,
+        icons: &Image,
+        border: &Image,
+    ) -> bool {
+        let background = fit_square(background, MAP_PIXELS);
+        let icons = fit_square(icons, MAP_PIXELS);
+        let border = fit_square(border, BORDER_TEXTURE_SIZE);
+        let (Some(background), Some(icons), Some(border)) = (background, icons, border) else {
+            return false;
+        };
+        let small = Region::image(MAP_PIXELS, MAP_PIXELS);
+        self.write_region(queue, &background, MAP_BACKGROUND_ORIGIN, small);
+        self.write_region(queue, &icons, MAP_ICONS_ORIGIN, small);
+        let large = Region::image(BORDER_TEXTURE_SIZE, BORDER_TEXTURE_SIZE);
+        self.write_region(queue, &border, BORDER_ORIGIN, large);
+        true
     }
 
     pub fn set_glint(&self, queue: &GatedQueue, image: &Image) -> bool {

@@ -6,6 +6,7 @@ pub const HAND_FOV_DEGREES: f32 = 70.0;
 pub const HAND_NEAR: f32 = 0.05;
 pub const HAND_FAR: f32 = 100.0;
 const SWAY_SCALE: f32 = 0.1;
+const MAP_SCALE: f32 = 0.38;
 const BOW_FULL_TICKS: f32 = 20.0;
 const EAT_FADE_START: f32 = 0.8;
 const EAT_EXPONENT: i32 = 27;
@@ -173,6 +174,16 @@ impl HandPose {
             * rot_x(200.0)
             * rot_y(-135.0)
             * shift(5.6, 0.0, 0.0)
+    }
+
+    pub fn map(&self) -> Mat4 {
+        let (_, arc, wave) = swing_terms(self.swing);
+        self.bob()
+            * shift(-arc * 0.4, wave * 0.2, -(self.swing * PI).sin() * 0.2)
+            * shift(0.0, 0.04, -0.72)
+            * shift(0.0, self.lowered * -1.2, 0.0)
+            * Mat4::from_scale(Vec3::splat(MAP_SCALE / 64.0))
+            * shift(-64.0, -64.0, 0.0)
     }
 
     pub fn item(&self) -> Mat4 {

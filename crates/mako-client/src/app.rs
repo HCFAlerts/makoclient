@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 use mako_assets::{BlockAtlas, Image, MinecraftDir, ResourcePack, VersionJar};
 use mako_audio::{MusicContext, Volumes};
 use mako_integrated_server::{
@@ -26,9 +26,10 @@ use mako_render::player_model::first_person_display_matrix;
 use mako_render::sections_affected_by;
 use mako_render::{
     Boxes, Camera, Cape, CapeSwing, CartTilt, CloudSettings, DayClock, Dimension, EntityMesh,
-    Frustum, HandArm, INVENTORY_MODEL_SCALE, Lighting, MeshQueue, MobInstance, MobKind, MobLook,
-    PlayerInstance, PlayerPose, Renderer, Shadows, SkyState, StandInstance, TerrainSettings,
-    WeatherState, backend_candidates, checker_atlas, mesh_sections, name_tag_anchor, rgb, rgba,
+    Frustum, HandArm, INVENTORY_MODEL_SCALE, Lighting, MapCard, MeshQueue, MobInstance, MobKind,
+    MobLook, PlayerInstance, PlayerPose, Renderer, Shadows, SkyState, StandInstance,
+    TerrainSettings, WeatherState, backend_candidates, checker_atlas, mesh_sections,
+    name_tag_anchor, rgb, rgba,
 };
 use mako_world::blocks::{RenderKind, block_def};
 use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START};
@@ -70,6 +71,7 @@ use crate::items::ItemIcons;
 use crate::keybinds::{Action, Bind};
 use crate::limiter::{FrameLimiter, effective_limit};
 use crate::links;
+use crate::map_view::{ITEM_FILLED_MAP, MapSlots};
 use crate::menu::{DisconnectKind, Menu, MenuEvent, Page, config_dir, singleplayer_dir};
 use crate::mobs::{self, Mobs};
 use crate::mod_menu::{ModMenu, Viewport};
@@ -255,6 +257,7 @@ pub struct App {
     skins_loaded: bool,
     mobs_loaded: bool,
     glint_clock: f32,
+    map_slots: MapSlots,
     needles: Needles,
     spawn_point: Option<[i32; 3]>,
     skins: Skins,
@@ -733,6 +736,12 @@ pub fn load_mobs(renderer: &Renderer) -> bool {
             {
                 renderer.set_glint_texture(&glint);
             }
+            if let Ok(dir) = MinecraftDir::locate()
+                && let Ok(mut jar) = dir.version("1.8.9")
+                && let Some(art) = jar.map_art()
+            {
+                renderer.set_map_art(&art);
+            }
             renderer.set_mob_textures(&textures);
             textures.iter().any(Option::is_some)
         }
@@ -835,6 +844,7 @@ impl App {
             skins_loaded: false,
             mobs_loaded: false,
             glint_clock: 0.0,
+            map_slots: MapSlots::default(),
             needles: Needles::default(),
             spawn_point: None,
             skins: Skins::new(cache_dir()),
@@ -1247,6 +1257,7 @@ impl App {
         self.gamemode = 0;
         self.vehicle = None;
         self.camera_entity = None;
+        self.map_slots.clear();
         self.sleeping = None;
         self.containers.reset();
         self.container_shown = false;
@@ -4014,6 +4025,20 @@ impl App {
             );
             return;
         };
+        if worn.item == ITEM_FILLED_MAP {
+            let look = self.own_look();
+            mesh.hand_arm(
+                pose.arm(),
+                &HandArm {
+                    model: look.model,
+                    skin: look.skin,
+                    textured: self.skins_loaded,
+                    sleeve: true,
+                },
+            );
+            self.push_map_card(mesh, i32::from(worn.damage), pose.map());
+            return;
+        }
         let held = match pose.using {
             HandUse::Bow { drawn } if worn.item == ITEM_BOW => {
                 self.item_icons.held_named(hand::bow_model(drawn), &worn)
@@ -4025,6 +4050,27 @@ impl App {
                 * first_person_display_matrix(&held.model.first_person, held.model.block);
             mesh.hand_item(matrix, &held);
         }
+    }
+
+    fn push_map_card(&mut self, mesh: &mut EntityMesh, id: i32, matrix: Mat4) {
+        let Some(map) = self.world.maps.get(id) else {
+            return;
+        };
+        let (slot, upload) = self.map_slots.acquire(id, map.revision);
+        if upload && let Some(gfx) = &self.gfx {
+            gfx.renderer.set_map_texture(slot, self.map_slots.rgba(map));
+        }
+        let lamp = mesh.lamp_rgb();
+        let icons = self.map_slots.take_icons(map);
+        mesh.map_card(
+            matrix,
+            &MapCard {
+                slot,
+                icons: &icons,
+            },
+            lamp,
+        );
+        self.map_slots.return_icons(icons);
     }
 
     fn push_inventory_player(&self, mesh: &mut EntityMesh, preview: Option<PlayerPreview>) {

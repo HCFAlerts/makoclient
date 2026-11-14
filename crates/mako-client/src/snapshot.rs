@@ -976,6 +976,57 @@ fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: 
         "hand-torch" => lighting.light(0, 13),
         _ => Lighting::FULL.light(15, 0),
     };
+    if name == "hand-map" {
+        use mako_world::{MapIcon, MapPatch, Maps};
+        let data: Vec<u8> = (0..128 * 128usize)
+            .map(|i| (((i % 128) / 8 + (i / 128) / 8) % 35 * 4 + 5) as u8)
+            .collect();
+        let mut maps = Maps::default();
+        let icons = [
+            MapIcon::from_packed(0x00, 0, 0),
+            MapIcon::from_packed(0x34, 40, -30),
+        ];
+        let patch = MapPatch {
+            columns: 128,
+            rows: 128,
+            x: 0,
+            z: 0,
+            data: &data,
+        };
+        maps.update(1, 0, icons.into_iter(), Some(patch));
+        if let Some(map) = maps.get(1) {
+            let mut rgba = vec![0u8; 128 * 128 * 4];
+            map.write_rgba(&mut rgba);
+            renderer.set_map_texture(0, &rgba);
+            let card_icons: Vec<mako_render::MapCardIcon> = map
+                .icons
+                .iter()
+                .map(|icon| mako_render::MapCardIcon {
+                    kind: icon.kind,
+                    rotation: icon.rotation,
+                    x: icon.x,
+                    z: icon.z,
+                })
+                .collect();
+            let mesh = renderer.hand_entities_mut();
+            mesh.clear();
+            mesh.hand_arm(
+                pose.arm(),
+                &HandArm {
+                    model: SkinModel::Classic,
+                    skin: None,
+                    textured,
+                    sleeve: true,
+                },
+            );
+            let card = mako_render::MapCard {
+                slot: 0,
+                icons: &card_icons,
+            };
+            mesh.map_card(pose.map(), &card, lamp);
+        }
+        return;
+    }
     let mesh = renderer.hand_entities_mut();
     mesh.clear();
     mesh.set_lamp(lamp);
@@ -2105,7 +2156,8 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     if let Some(
         name @ ("hand-empty" | "hand-sword" | "hand-block" | "hand-chest" | "hand-skull"
-        | "hand-banner" | "hand-night" | "hand-cave" | "hand-torch" | "hand-glint"),
+        | "hand-banner" | "hand-night" | "hand-cave" | "hand-torch" | "hand-glint"
+        | "hand-map"),
     ) = scene.name
     {
         hand_scene(&mut renderer, &icons, name, textured);
