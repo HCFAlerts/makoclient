@@ -30,6 +30,10 @@ impl ViewHurt {
         }
     }
 
+    pub fn death_ticks(&self) -> Option<i32> {
+        (self.death_time > 0).then_some(self.death_time)
+    }
+
     pub fn roll(&self, partial: f32) -> f32 {
         roll_degrees(self.hurt_time, self.death_time, partial)
     }

@@ -1,10 +1,11 @@
+use mako_mods::name_matches;
 use mako_render::{Ui, rgb};
 use mako_world::scoreboard::{SLOT_BELOW_NAME, Scoreboard};
 use mako_world::{Entity, World};
 use rustc_hash::FxHashMap;
 
 use crate::boss::BossBar;
-use crate::chat::{self, Span, Translations};
+use crate::chat::{self, Span, Styled, Translations};
 use crate::font::BitmapFont;
 use crate::net::UiEvent;
 use crate::scoreboard_ui::{Sidebar, TabList, formatted_name};
@@ -18,16 +19,56 @@ pub struct TagSpans {
     pub below: Option<Vec<Span>>,
 }
 
+fn push_text(out: &mut Vec<Span>, span: &Span, range: std::ops::Range<usize>) {
+    if !range.is_empty() {
+        out.push(Span {
+            text: span.text[range].to_string(),
+            color: span.color,
+            italic: span.italic,
+        });
+    }
+}
+
+fn mask_span(span: Span, local: &str, shown: &str) -> Vec<Span> {
+    let matches = name_matches(&span.text, local);
+    if matches.is_empty() {
+        return vec![span];
+    }
+    let mut out = Vec::with_capacity(matches.len() * 2 + 1);
+    let mut last = 0;
+    for range in matches {
+        push_text(&mut out, &span, last..range.start);
+        out.extend(chat::legacy(shown, span.color));
+        last = range.end;
+    }
+    push_text(&mut out, &span, last..span.text.len());
+    out
+}
+
+pub fn mask_spans(spans: &mut Vec<Span>, local: &str, nick: Option<&str>) {
+    let Some(shown) = nick else {
+        return;
+    };
+    *spans = std::mem::take(spans)
+        .into_iter()
+        .flat_map(|span| mask_span(span, local, shown))
+        .collect();
+}
+
 #[derive(Debug, Default)]
 pub struct NameTags {
-    key: Option<(u64, u64)>,
+    key: Option<(u64, u64, Option<String>)>,
     by_uuid: FxHashMap<u128, TagSpans>,
 }
 
 impl NameTags {
-    pub fn sync(&mut self, world: &World) {
-        let key = (world.players.generation(), world.scoreboard.generation());
-        if self.key == Some(key) {
+    pub fn sync(&mut self, world: &World, local: &str, nick: Option<&str>) {
+        let key = (
+            world.players.generation(),
+            world.scoreboard.generation(),
+            nick.map(str::to_owned),
+        );
+        if self.key.as_ref() == Some(&key) {
             return;
         }
         self.key = Some(key);
@@ -35,7 +76,10 @@ impl NameTags {
         let board = &world.scoreboard;
         let below = board.objective_in_slot(SLOT_BELOW_NAME);
         for info in world.players.iter() {
-            let name = formatted_name(board, &info.name);
+            let mut name = formatted_name(board, &info.name);
+            if info.name == local {
+                mask_spans(&mut name, local, nick);
+            }
             let below = below.map(|(objective, definition)| {
                 let score = board.score(&info.name, objective).unwrap_or(0);
                 chat::legacy(&format!("{score} {}", definition.display_name), rgb(WHITE))
@@ -90,6 +134,7 @@ pub struct ServerUi {
     footer: Vec<Span>,
     header_generation: u64,
     local_name: String,
+    nick: Option<String>,
 }
 
 impl ServerUi {
@@ -102,14 +147,43 @@ impl ServerUi {
         self.local_name.push_str(name);
     }
 
+    pub fn set_nick(&mut self, text: Option<&str>) {
+        self.nick = text.map(str::to_owned);
+    }
+
+    pub fn mask_chat(&self, pieces: &mut Vec<Styled>) {
+        let Some(shown) = self.nick.as_deref() else {
+            return;
+        };
+        *pieces = std::mem::take(pieces)
+            .into_iter()
+            .flat_map(|piece| {
+                let Styled { span, click, hover } = piece;
+                mask_span(span, &self.local_name, shown)
+                    .into_iter()
+                    .map(move |span| Styled {
+                        span,
+                        click: click.clone(),
+                        hover: hover.clone(),
+                    })
+            })
+            .collect();
+    }
+
     pub fn set_tab_down(&mut self, down: bool) {
         self.tab_down = down;
     }
 
     pub fn handle(&mut self, event: UiEvent, lang: &Translations) {
         match event {
-            UiEvent::Title(action) => self.titles.apply(&action, lang),
-            UiEvent::ActionBar(json) => self.action_bar.set(&json, lang),
+            UiEvent::Title(action) => {
+                self.titles.apply(&action, lang);
+                self.titles.mask(&self.local_name, self.nick.as_deref());
+            }
+            UiEvent::ActionBar(json) => {
+                self.action_bar.set(&json, lang);
+                self.action_bar.mask(&self.local_name, self.nick.as_deref());
+            }
             UiEvent::TabHeaderFooter { header, footer } => {
                 self.header = chat::parse(&header, lang);
                 self.footer = chat::parse(&footer, lang);
@@ -131,12 +205,15 @@ impl ServerUi {
         self.titles.advance(dt);
         self.action_bar.advance(dt);
         self.boss.update(&world.entities, lang, boss_visible);
-        self.sidebar.sync(&world.scoreboard, &self.local_name, font);
-        self.tags.sync(world);
+        let nick = self.nick.as_deref();
+        self.sidebar
+            .sync(&world.scoreboard, &self.local_name, nick, font);
+        self.tags.sync(world, &self.local_name, nick);
         if self.tab_down {
             self.tab.sync(
                 &world.players,
                 &world.scoreboard,
+                (&self.local_name, nick),
                 (self.header_generation, &self.header, &self.footer),
                 width,
                 font,
@@ -225,7 +302,7 @@ mod tests {
             textures: None,
         }]));
         let mut tags = NameTags::default();
-        tags.sync(&world);
+        tags.sync(&world, "", None);
         assert!(tags.get(9).unwrap().below.is_none());
         world.scoreboard.apply_objective(
             "hp",
@@ -236,10 +313,35 @@ mod tests {
         );
         world.scoreboard.set_display(SLOT_BELOW_NAME, "hp");
         world.scoreboard.set_score("Ally", "hp", 17);
-        tags.sync(&world);
+        tags.sync(&world, "", None);
         let below = tags.get(9).unwrap().below.as_ref().unwrap();
         assert_eq!(chat::plain(below), "17 HP");
         assert!(tags.get(10).is_none());
+    }
+
+    #[test]
+    fn own_name_in_chat_is_replaced_with_coloured_text() {
+        let mut ui = ServerUi::default();
+        ui.set_local_name("Notch");
+        ui.set_nick(Some("§cYou§r"));
+        let mut pieces = vec![Styled {
+            span: Span {
+                text: "<Notch> hi Notchy".into(),
+                color: rgb(0xffffff),
+                italic: false,
+            },
+            click: None,
+            hover: None,
+        }];
+        ui.mask_chat(&mut pieces);
+        let text: String = pieces.iter().map(|p| p.span.text.as_str()).collect();
+        assert_eq!(text, "<You> hi Notchy");
+        assert_eq!(pieces[1].span.text, "You");
+        assert_ne!(pieces[1].span.color, pieces[0].span.color);
+        ui.set_nick(None);
+        ui.mask_chat(&mut pieces);
+        let text: String = pieces.iter().map(|p| p.span.text.as_str()).collect();
+        assert_eq!(text, "<You> hi Notchy");
     }
 
     #[test]

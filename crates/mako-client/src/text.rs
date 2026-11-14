@@ -37,13 +37,14 @@ pub fn draw_spans_scaled(
 ) -> f32 {
     let mut pen = x;
     for span in spans {
-        pen += font.draw_scaled(
+        pen += font.draw_styled(
             ui,
             (pen, y),
             &span.text,
             with_alpha(span.color, alpha),
             scale,
             shadow,
+            span.italic,
         );
     }
     pen - x
@@ -135,6 +136,7 @@ pub fn wrap_styled(
                     span: Span {
                         text: " ".into(),
                         color: mako_render::rgb(0xffffff),
+                        italic: false,
                     },
                     click: None,
                     hover: None,
@@ -145,6 +147,7 @@ pub fn wrap_styled(
                 match line.last_mut() {
                     Some(last)
                         if last.span.color == piece.span.color
+                            && last.span.italic == piece.span.italic
                             && last.click == piece.click
                             && last.hover == piece.hover =>
                     {
@@ -154,6 +157,7 @@ pub fn wrap_styled(
                         span: Span {
                             text: chars[k].to_string(),
                             color: piece.span.color,
+                            italic: piece.span.italic,
                         },
                         click: piece.click.clone(),
                         hover: piece.hover.clone(),
@@ -196,6 +200,7 @@ mod tests {
         Span {
             text: text.into(),
             color: rgb(hex),
+            italic: false,
         }
     }
 

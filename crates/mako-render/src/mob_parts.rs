@@ -970,6 +970,8 @@ pub const WITHER: [Part; 6] = [
 
 pub const HORSE_HEAD: usize = 0;
 pub const HORSE_NECK: usize = 1;
+pub const HORSE_MANE: usize = 2;
+pub const HORSE_BODY: usize = 4;
 pub const HORSE_TAIL: usize = 3;
 pub const HORSE_LEGS: usize = 5;
 pub const HORSE_EARS: usize = 9;

@@ -75,13 +75,19 @@ Sent once, right after the client's `REGISTER`:
 | `item_counter` | Item counter | No |
 | `playtime` | Playtime | No |
 | `combo_counter` | Combo counter | No. It reads the hurt status the server already sends for entities. |
+| `health_indicator` | Health indicator | No. It reads the health the server already sends for players in entity metadata (index 6). Nothing is shown until the server sends it. |
+| `cooldowns` | Cooldowns | No. It starts a local timer when you use an ender pearl or golden apple. It sends nothing and reads no server state. |
 | `clock` | Clock | No |
 | `server_address` | Server address | No |
 | `memory` | Memory | No |
 | `hurt_cam` | Hurt cam | No. It scales the camera roll the client already shows when the player is hurt. |
-| `block_outline` | Block outline | No. It changes the colour and thickness of the block selection outline. |
+| `block_outline` | Block outline | No. It changes the colour, thickness and fill of the block selection outline. |
 | `fov_changer` | FOV changer | No. It stops the sprint and speed or slowness effects from changing the field of view. Movement is unchanged. |
 | `hit_colour` | Hit colour | No. It changes the colour and strength of the red flash on hurt entities. |
+| `nick_hider` | Nick hider | No. It changes only the name and skin the client draws for the player. |
+| `glint_color` | Glint color | No. It only changes the color of the drawn enchantment glint and, with "Shiny potions", draws it on potions. |
+| `motion_blur` | Motion blur | No. It blends the drawn frames. Off by default. |
+| `old_animations` | 1.7 animations | No. It changes how the hand, held items, eating and armor tint are drawn. The "swing while blocking" toggle starts only the local swing animation: it sends no swing or attack packet that vanilla would not send. |
 
 `reconnect` is not a mod menu entry. It switches the Reconnect button on the disconnect screens (Connection Lost and Failed to connect) off for the player. The client lists it in `hello` like the ids above. Only the server turns it off or on; the player has no setting for it.
 

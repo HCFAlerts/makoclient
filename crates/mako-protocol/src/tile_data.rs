@@ -1,3 +1,4 @@
+use mako_world::model_state;
 use mako_world::tiles::MAX_PATTERNS;
 use mako_world::{TileData, TileKind};
 
@@ -44,8 +45,30 @@ pub fn from_nbt(kind: TileKind, nbt: &Nbt) -> TileData {
         TileKind::Spawner => TileData::Spawner {
             mob: nbt.str("EntityId").map(short).unwrap_or_default(),
         },
+        TileKind::FlowerPot => TileData::FlowerPot {
+            contents: pot_item(nbt).map_or(0, |item| {
+                model_state::pot_contents(item, nbt.int("Data").unwrap_or(0))
+            }),
+        },
         _ => TileData::None,
     }
+}
+
+fn pot_item(nbt: &Nbt) -> Option<u16> {
+    if let Some(name) = nbt.str("Item") {
+        return Some(match name.strip_prefix("minecraft:").unwrap_or(name) {
+            "sapling" => 6,
+            "tallgrass" => 31,
+            "deadbush" => 32,
+            "yellow_flower" => 37,
+            "red_flower" => 38,
+            "brown_mushroom" => 39,
+            "red_mushroom" => 40,
+            "cactus" => 81,
+            _ => return None,
+        });
+    }
+    u16::try_from(nbt.int("Item")?).ok()
 }
 
 #[cfg(test)]
@@ -98,6 +121,32 @@ mod tests {
         assert_eq!(base, 4);
         assert_eq!(patterns.len(), MAX_PATTERNS - 1);
         assert_eq!(patterns[0], ("bs".to_string(), 1));
+    }
+
+    #[test]
+    fn flower_pot_reads_the_item_by_name_or_number_and_its_data() {
+        let named = compound(vec![
+            ("Item", Nbt::String("minecraft:red_flower".into())),
+            ("Data", Nbt::Int(4)),
+        ]);
+        assert_eq!(
+            from_nbt(TileKind::FlowerPot, &named),
+            TileData::FlowerPot { contents: 5 }
+        );
+        let numbered = compound(vec![("Item", Nbt::Int(6)), ("Data", Nbt::Int(3))]);
+        assert_eq!(
+            from_nbt(TileKind::FlowerPot, &numbered),
+            TileData::FlowerPot { contents: 14 }
+        );
+        let unknown = compound(vec![("Item", Nbt::String("minecraft:stone".into()))]);
+        assert_eq!(
+            from_nbt(TileKind::FlowerPot, &unknown),
+            TileData::FlowerPot { contents: 0 }
+        );
+        assert_eq!(
+            from_nbt(TileKind::FlowerPot, &compound(vec![])),
+            TileData::FlowerPot { contents: 0 }
+        );
     }
 
     #[test]

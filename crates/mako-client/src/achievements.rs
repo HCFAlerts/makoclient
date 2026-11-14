@@ -337,6 +337,7 @@ fn tooltip(
         &[Span {
             text: description,
             color: rgb(if distance <= 1 { 0xa0a0a0 } else { 0x705050 }),
+            italic: false,
         }],
         width,
     );

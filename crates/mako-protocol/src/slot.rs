@@ -14,7 +14,7 @@ const ENCHANTMENT_LIST: &[u8] = b"ench";
 const ENCHANTMENT_ID: &[u8] = b"id";
 const ENCHANTMENT_LEVEL: &[u8] = b"lvl";
 const DISPLAY: &[u8] = b"display";
-const DISPLAY_COLOR: &[u8] = b"Color";
+const DISPLAY_COLOR: &[u8] = b"color";
 const EXPLOSION: &[u8] = b"Explosion";
 const EXPLOSION_COLORS: &[u8] = b"Colors";
 
@@ -600,10 +600,10 @@ mod tests {
     fn leather_dye_is_read_from_the_display_tag() {
         let dyed = slot_with(&[display(&[
             string_tag("Name", "Cap"),
-            int_tag("Color", 0x00ff_8040),
+            int_tag("color", 0x00ff_8040),
         ])]);
         assert_eq!(dyed.dye, Some(0x00ff_8040));
-        let high_bits = slot_with(&[display(&[int_tag("Color", -1)])]);
+        let high_bits = slot_with(&[display(&[int_tag("color", -1)])]);
         assert_eq!(high_bits.dye, Some(0x00ff_ffff));
         assert_eq!(slot_with(&[]).dye, None);
         assert_eq!(slot_with(&[display(&[int_tag("Colour", 5)])]).dye, None);
@@ -611,7 +611,7 @@ mod tests {
             slot_with(&[display(&[string_tag("Color", "red")])]).dye,
             None
         );
-        let outside = slot_with(&[int_tag("Color", 7)]);
+        let outside = slot_with(&[int_tag("color", 7)]);
         assert_eq!(outside.dye, None);
     }
 
@@ -661,11 +661,11 @@ mod tests {
             let generic = hash_payload(&mut value.to_be_bytes().as_slice(), TAG_INT, 0).unwrap();
             assert_eq!(int_hash(value), generic);
         }
-        let a = slot_with(&[display(&[int_tag("Color", 1)])]);
-        let b = slot_with(&[display(&[int_tag("Color", 2)])]);
+        let a = slot_with(&[display(&[int_tag("color", 1)])]);
+        let b = slot_with(&[display(&[int_tag("color", 2)])]);
         assert_ne!(a.tag_hash, b.tag_hash);
-        let reordered = slot_with(&[display(&[int_tag("Color", 1), string_tag("Name", "x")])]);
-        let swapped = slot_with(&[display(&[string_tag("Name", "x"), int_tag("Color", 1)])]);
+        let reordered = slot_with(&[display(&[int_tag("color", 1), string_tag("Name", "x")])]);
+        let swapped = slot_with(&[display(&[string_tag("Name", "x"), int_tag("color", 1)])]);
         assert_eq!(reordered.tag_hash, swapped.tag_hash);
     }
 

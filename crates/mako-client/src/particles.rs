@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use mako_particles::{ParticleSystem, Setting};
 use mako_physics::Player;
 use mako_protocol::play::particle::Particle as ParticlePacket;
@@ -31,10 +33,29 @@ pub enum ParticleEvent {
     },
 }
 
+const META_POTION_COLOUR: usize = 7;
+const META_POTION_AMBIENT: usize = 8;
+const FLAG_INVISIBLE: u8 = 0x20;
+const PLAYER_WIDTH: f32 = 0.6;
+const PLAYER_EYE: f64 = 1.62;
+const VELOCITY_SCALE: f64 = 8000.0;
+const WATER_PROBE: f64 = 0.4;
+
 pub struct Particles {
     pub system: ParticleSystem,
     tiles: Option<BlockTiles>,
     critical_hits: Vec<CriticalHit>,
+    own_wet: Option<bool>,
+    wet: HashMap<i32, bool>,
+}
+
+fn water_at(world: &World, x: f64, y: f64, z: f64) -> bool {
+    matches!(
+        world
+            .block(x.floor() as i32, y.floor() as i32, z.floor() as i32)
+            .id(),
+        8 | 9
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -83,6 +104,56 @@ impl Particles {
             system: ParticleSystem::new(0x4d41_4b4f),
             tiles: None,
             critical_hits: Vec::new(),
+            own_wet: None,
+            wet: HashMap::new(),
+        }
+    }
+
+    pub fn entity_effects(&mut self, world: &World, player: &Player) {
+        let own_wet = player.in_water;
+        if self.own_wet == Some(false) && own_wet {
+            mako_particles::water_entry(
+                &mut self.system,
+                [player.x, player.y, player.z],
+                player.bb.min_y,
+                PLAYER_WIDTH,
+                [player.motion_x, player.motion_y, player.motion_z],
+            );
+        }
+        self.own_wet = Some(own_wet);
+        let eye = [player.x, player.y + PLAYER_EYE, player.z];
+        self.wet.retain(|id, _| world.entities.get(*id).is_some());
+        for (&id, entity) in world.entities.iter() {
+            if !matches!(
+                entity.kind,
+                EntityKind::Player { .. } | EntityKind::Mob { .. }
+            ) {
+                continue;
+            }
+            let (x, y, z) = entity.pos.to_blocks();
+            let size = entity_dimensions(entity.kind);
+            let wet = water_at(world, x, y + WATER_PROBE, z);
+            if self.wet.insert(id, wet) == Some(false) && wet {
+                let motion = entity.velocity.map(|v| f64::from(v) / VELOCITY_SCALE);
+                mako_particles::water_entry(&mut self.system, [x, y, z], y, size.0, motion);
+            }
+            let colour = entity.meta_int(META_POTION_COLOUR);
+            if colour <= 0 || !ParticleSystem::in_range(eye, [x, y, z], false) {
+                continue;
+            }
+            let ambient = entity.meta_int(META_POTION_AMBIENT) & 0xff != 0;
+            let rng = &mut self.system.rng;
+            let mut show = if entity.flags & FLAG_INVISIBLE == 0 {
+                rng.below(2) == 0
+            } else {
+                rng.below(15) == 0
+            };
+            if ambient {
+                show &= rng.below(5) == 0;
+            }
+            if show {
+                mako_particles::potion_swirl(&mut self.system, [x, y, z], size, colour, ambient);
+            }
         }
     }
 
@@ -97,6 +168,8 @@ impl Particles {
     pub fn clear(&mut self) {
         self.system.clear();
         self.critical_hits.clear();
+        self.own_wet = None;
+        self.wet.clear();
     }
 
     pub fn tick(&mut self, world: &World) {
@@ -151,13 +224,13 @@ impl Particles {
         self.tiles.as_ref()?.rect(state)
     }
 
-    pub fn broke(&mut self, block: [i32; 3], id: u16) {
-        let texture = self.texture(BlockState::new(id, 0));
+    pub fn broke(&mut self, block: [i32; 3], state: BlockState) {
+        let texture = self.texture(state);
         mako_particles::break_block(&mut self.system, block, texture);
     }
 
-    pub fn hit(&mut self, block: [i32; 3], id: u16, face: u8) {
-        let texture = self.texture(BlockState::new(id, 0));
+    pub fn hit(&mut self, block: [i32; 3], state: BlockState, face: u8) {
+        let texture = self.texture(state);
         mako_particles::hit_block(&mut self.system, block, face, texture);
     }
 
@@ -329,6 +402,7 @@ mod tests {
             [0.0; 3],
             &World::new(),
         );
-        assert_eq!(particles.system.len(), 3);
+        assert_eq!(particles.system.len(), 2);
+        assert_eq!(particles.system.emitter_count(), 1);
     }
 }

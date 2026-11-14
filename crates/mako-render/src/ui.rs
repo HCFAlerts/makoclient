@@ -16,6 +16,8 @@ pub const ICON_SLOTS: u16 = (ICON_COLS * ICON_ROWS) as u16;
 const GLINT_SIZE: u32 = mako_assets::GLINT_SIZE;
 const ICON_SHEET: (u32, u32) = (ICON_COLS * ICON_SIZE, ICON_ROWS * ICON_SIZE);
 const GLYPH_PADDING: u32 = 1;
+const GLYPH_COLUMNS: u32 = GUI_WIDTH / mako_assets::GLYPH_CELL;
+const GLYPH_SLOTS: u32 = GLYPH_COLUMNS * mako_assets::GUI_GLYPH_ROWS;
 const MAX_TEXT_PX: f32 = 256.0;
 const REGULAR_TTF: &[u8] = include_bytes!("../assets/fonts/Poppins-Regular.ttf");
 const SEMIBOLD_TTF: &[u8] = include_bytes!("../assets/fonts/Poppins-SemiBold.ttf");
@@ -23,7 +25,7 @@ const BRAND_TTF: &[u8] = include_bytes!("../assets/fonts/Tektur-SemiBold.ttf");
 
 pub type Color = [f32; 4];
 
-const GLINT_TINT: Color = [0.5, 0.25, 0.8, 1.0];
+const VANILLA_GLINT_TINT: Color = [0.5, 0.25, 0.8, 1.0];
 
 pub const fn rgb(hex: u32) -> Color {
     rgba(hex, 1.0)
@@ -96,6 +98,10 @@ pub struct Ui {
     width: f32,
     height: f32,
     glint_time: f32,
+    glint_tint: Color,
+    cells: HashMap<u64, u32>,
+    cells_full: bool,
+    cell_uploads: Vec<(u32, Box<[u8; mako_assets::GLYPH_CELL_BYTES]>)>,
 }
 
 impl Ui {
@@ -122,7 +128,19 @@ impl Ui {
             width: 1.0,
             height: 1.0,
             glint_time: 0.0,
+            glint_tint: VANILLA_GLINT_TINT,
+            cells: HashMap::new(),
+            cells_full: false,
+            cell_uploads: Vec::new(),
         }
+    }
+
+    pub fn set_glint_tint(&mut self, tint: [f32; 3]) {
+        self.glint_tint = if tint.iter().all(|c| c.is_finite()) {
+            [tint[0], tint[1], tint[2], 1.0]
+        } else {
+            VANILLA_GLINT_TINT
+        };
     }
 
     pub fn set_glint_time(&mut self, seconds: f32) {
@@ -133,6 +151,10 @@ impl Ui {
         self.vertices.clear();
         self.indices.clear();
         self.model_split = None;
+        if self.cells_full {
+            self.cells_full = false;
+            self.cells.clear();
+        }
         self.scale = if scale.is_finite() && scale > 0.0 {
             scale
         } else {
@@ -372,6 +394,32 @@ impl Ui {
         self.push_quad(base);
     }
 
+    pub fn glyph_cell(
+        &mut self,
+        key: u64,
+        pixels: impl FnOnce() -> Option<[u8; mako_assets::GLYPH_CELL_BYTES]>,
+    ) -> Option<[f32; 2]> {
+        let slot = match self.cells.get(&key) {
+            Some(&slot) => slot,
+            None => {
+                let slot = self.cells.len() as u32;
+                if slot >= GLYPH_SLOTS {
+                    self.cells_full = true;
+                    return None;
+                }
+                let pixels = pixels()?;
+                self.cells.insert(key, slot);
+                self.cell_uploads.push((slot, Box::new(pixels)));
+                slot
+            }
+        };
+        let cell = mako_assets::GLYPH_CELL;
+        Some([
+            ((slot % GLYPH_COLUMNS) * cell) as f32,
+            (mako_assets::GUI_GLYPH_TOP + (slot / GLYPH_COLUMNS) * cell) as f32,
+        ])
+    }
+
     pub fn icon(&mut self, x: f32, y: f32, w: f32, h: f32, slot: u16, tint: Color) {
         if w <= 0.0 || h <= 0.0 || tint[3] <= 0.0 || slot >= ICON_SLOTS {
             return;
@@ -448,7 +496,7 @@ impl Ui {
             self.vertices.push(UiVertex {
                 pos: [(x + lx) * s, (y + ly) * s],
                 uv: [u, v],
-                color: GLINT_TINT,
+                color: self.glint_tint,
                 local: [lx, ly],
                 half: [0.0, 0.0],
                 shape: [0.0, 6.0],
@@ -466,7 +514,7 @@ impl Ui {
             self.vertices.push(UiVertex {
                 pos: [(x + p[0]) * s, (y + p[1]) * s],
                 uv: [t[0] / gw, t[1] / gh],
-                color: GLINT_TINT,
+                color: self.glint_tint,
                 local: *p,
                 half: [0.0, 0.0],
                 shape: [0.0, 6.0],
@@ -1152,17 +1200,18 @@ impl UiRenderer {
         if rgba.len() != (GUI_WIDTH * GUI_HEIGHT * 4) as usize {
             return false;
         }
+        let rows = mako_assets::GUI_GLYPH_TOP;
         queue.write_texture(
             self.gui.as_image_copy(),
-            rgba,
+            &rgba[..(GUI_WIDTH * rows * 4) as usize],
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(GUI_WIDTH * 4),
-                rows_per_image: Some(GUI_HEIGHT),
+                rows_per_image: Some(rows),
             },
             wgpu::Extent3d {
                 width: GUI_WIDTH,
-                height: GUI_HEIGHT,
+                height: rows,
                 depth_or_array_layers: 1,
             },
         );
@@ -1263,6 +1312,29 @@ impl UiRenderer {
                 },
             );
         }
+        for (slot, pixels) in ui.cell_uploads.drain(..) {
+            let cell = mako_assets::GLYPH_CELL;
+            let mut destination = self.gui.as_image_copy();
+            destination.origin = wgpu::Origin3d {
+                x: (slot % GLYPH_COLUMNS) * cell,
+                y: mako_assets::GUI_GLYPH_TOP + (slot / GLYPH_COLUMNS) * cell,
+                z: 0,
+            };
+            queue.write_texture(
+                destination,
+                pixels.as_slice(),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(cell * 4),
+                    rows_per_image: Some(cell),
+                },
+                wgpu::Extent3d {
+                    width: cell,
+                    height: cell,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
         self.vertices = None;
         self.indices = None;
         if !ui.vertices.is_empty() {
@@ -1340,6 +1412,20 @@ mod tests {
         assert!(ui.vertices.iter().all(|v| v.shape == [0.0, 6.0]));
         assert_eq!(ui.vertices[2].local, [16.0, 16.0]);
         assert_eq!(ui.vertices[2].pos, [38.0, 40.0]);
+    }
+
+    #[test]
+    fn glint_tint_colours_glint_quads_and_rejects_bad_values() {
+        let mut ui = Ui::new();
+        ui.begin(100, 100, 1.0);
+        ui.glint_sprite(0.0, 0.0, 4.0, 4.0, [0.0; 4]);
+        assert!(ui.vertices.iter().all(|v| v.color == [0.5, 0.25, 0.8, 1.0]));
+        ui.begin(100, 100, 1.0);
+        ui.set_glint_tint([0.1, 0.9, 0.3]);
+        ui.glint_sprite(0.0, 0.0, 4.0, 4.0, [0.0; 4]);
+        assert!(ui.vertices.iter().all(|v| v.color == [0.1, 0.9, 0.3, 1.0]));
+        ui.set_glint_tint([f32::INFINITY, 0.0, 0.0]);
+        assert_eq!(ui.glint_tint, [0.5, 0.25, 0.8, 1.0]);
     }
 
     #[test]

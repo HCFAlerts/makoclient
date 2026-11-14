@@ -524,6 +524,7 @@ impl TileBuilder {
                     mesh.books.push(at);
                 }
                 TileKind::EndPortal => self.portal(at, &mut mesh.opaque),
+                TileKind::FlowerPot => {}
                 TileKind::Spawner => {
                     let id = match &tile.data {
                         TileData::Spawner { mob } => mob_id(mob),

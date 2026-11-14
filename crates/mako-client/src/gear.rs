@@ -17,6 +17,18 @@ pub fn armour_from(equipment: &[Option<Worn>; EQUIPMENT_SLOTS]) -> [Option<Armou
     })
 }
 
+const HEAD_SLOT: usize = 4;
+const ITEM_SKULL: u16 = 397;
+
+pub fn head_item(equipment: &[Option<Worn>; EQUIPMENT_SLOTS]) -> Option<(Worn, bool)> {
+    let worn = equipment[HEAD_SLOT]?;
+    if worn.item == ITEM_SKULL {
+        return Some((worn, true));
+    }
+    let block = (1..256).contains(&worn.item) && armour_material(worn.item, HEAD_SLOT).is_none();
+    block.then_some((worn, false))
+}
+
 pub fn arm_pose(held: Option<&Worn>, using: bool) -> ArmPose {
     match held {
         None => ArmPose::Empty,

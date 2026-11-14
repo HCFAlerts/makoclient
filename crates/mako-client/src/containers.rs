@@ -6,16 +6,19 @@ use mako_assets::{
 };
 use mako_inventory::creative::{self, Creative, KeyPress, Tooltips};
 use mako_inventory::progress::{self, AnvilCost, RowState};
+use mako_inventory::text_edit::{Clipboard, EditKey};
 use mako_inventory::{Kind, Session, TABS};
 use mako_protocol::play::ClientPacket;
 use mako_protocol::play::serverbound::EnchantItem;
 use mako_render::{Ui, rgb, rgba};
 use mako_world::{Effect, Effects, Inventory, ItemStack};
 
+use crate::anvil::AnvilField;
 use crate::chat::{self, Translations};
 use crate::font::BitmapFont;
 use crate::items::ItemIcons;
 use crate::net::WindowUpdate;
+use crate::text_field::{self, FieldView};
 use crate::tooltip;
 
 const TEXT: u32 = 0x404040;
@@ -33,6 +36,10 @@ const EFFECT_OFFSET: (f32, f32) = (-124.0, 0.0);
 const EFFECT_TEXT_OFFSET: (f32, f32) = (28.0, 6.0);
 const EFFECT_DURATION_COLOR: u32 = 0x7f7f7f;
 const EFFECT_STEP: i32 = 33;
+const ANVIL_FIELD: (i32, i32, i32, i32) = (62, 24, 103, 12);
+const ANVIL_FIELD_SHEET_V: f32 = 166.0;
+const ANVIL_DISABLED: u32 = 0x707070;
+const ANVIL_NAME_UNITS: usize = 40;
 const EFFECT_STACK_LIMIT: usize = 5;
 const EFFECT_STACK_SPAN: i32 = 132;
 const EFFECT_INFINITE_TICKS: i32 = 32767;
@@ -56,6 +63,8 @@ pub struct ContainerUi {
     ctrl: bool,
     started: Instant,
     dragging: bool,
+    anvil: AnvilField,
+    search_view: FieldView,
 }
 
 fn sheet_for(kind: Kind) -> GuiSheet {
@@ -86,6 +95,8 @@ impl ContainerUi {
             ctrl: false,
             started: Instant::now(),
             dragging: false,
+            anvil: AnvilField::new(),
+            search_view: FieldView::default(),
         }
     }
 
@@ -98,6 +109,20 @@ impl ContainerUi {
         self.creative.reset();
         self.title.clear();
         self.dragging = false;
+        self.anvil.reset();
+    }
+
+    fn sync_anvil(&mut self, inv: &Inventory, lang: &Translations) -> Vec<ClientPacket> {
+        if !self.session.is_open() || self.session.window().layout.kind != Kind::Anvil {
+            self.anvil.reset();
+            return Vec::new();
+        }
+        let stack = self.session.window().stack(inv, 0).cloned();
+        self.anvil.sync(stack.as_ref(), lang)
+    }
+
+    fn anvil_open(&self) -> bool {
+        self.session.is_open() && self.session.window().layout.kind == Kind::Anvil
     }
 
     pub fn set_level(&mut self, level: i32) {
@@ -182,6 +207,7 @@ impl ContainerUi {
                 } => out.extend(self.session.server_confirm(window_id, action, accepted)),
             }
         }
+        out.extend(self.sync_anvil(inv, lang));
         out
     }
 
@@ -211,7 +237,31 @@ impl ContainerUi {
         inv: &mut Inventory,
         button: i32,
         pressed: bool,
+        lang: &Translations,
     ) -> Vec<ClientPacket> {
+        let mut out = self.press_button(inv, button, pressed);
+        out.extend(self.sync_anvil(inv, lang));
+        out
+    }
+
+    fn press_button(
+        &mut self,
+        inv: &mut Inventory,
+        button: i32,
+        pressed: bool,
+    ) -> Vec<ClientPacket> {
+        if pressed && button == 0 && self.anvil_open() {
+            let window = self.session.window();
+            let (fx, fy) = (
+                window.origin.0 + ANVIL_FIELD.0,
+                window.origin.1 + ANVIL_FIELD.1,
+            );
+            if (fx..fx + ANVIL_FIELD.2).contains(&self.mouse.0)
+                && (fy..fy + ANVIL_FIELD.3).contains(&self.mouse.1)
+            {
+                self.anvil.click((self.mouse.0 - fx) as f32);
+            }
+        }
         if self.creative.is_open() {
             if button == 0 {
                 self.dragging = pressed;
@@ -284,8 +334,41 @@ impl ContainerUi {
                 .creative
                 .key_pressed(inv, press, focus, &ClientTooltips { lang });
         }
+        if self.anvil_open()
+            && let Some(ch) = press.text.filter(|c| *c >= ' ' && *c != '\u{7f}')
+        {
+            let stack = self.session.window().stack(inv, 0).cloned();
+            return self
+                .anvil
+                .typed(ch.encode_utf8(&mut [0; 4]), stack.as_ref(), lang);
+        }
+        if self.anvil_open() && press.backspace {
+            return self.edit(inv, EditKey::Backspace, &mut NoClipboard, lang);
+        }
         let focus = self.session.window().slot_at(self.mouse.0, self.mouse.1);
         self.session.key_pressed(inv, press.key, self.ctrl, focus)
+    }
+
+    pub fn edit(
+        &mut self,
+        inv: &Inventory,
+        key: EditKey,
+        clipboard: &mut dyn Clipboard,
+        lang: &Translations,
+    ) -> Vec<ClientPacket> {
+        let (word, select) = (self.ctrl, self.shift);
+        if self.creative.is_open() {
+            self.creative
+                .edit_key(key, word, select, clipboard, &ClientTooltips { lang });
+            return Vec::new();
+        }
+        if self.anvil_open() {
+            let stack = self.session.window().stack(inv, 0).cloned();
+            return self
+                .anvil
+                .edit_key(key, word, select, clipboard, stack.as_ref(), lang);
+        }
+        Vec::new()
     }
 
     pub fn wheel(&mut self, notches: i32) {
@@ -293,7 +376,8 @@ impl ContainerUi {
     }
 
     pub fn wants_text(&self) -> bool {
-        self.creative.is_open() && self.creative.tab() == creative::SEARCH_TAB
+        (self.creative.is_open() && self.creative.tab() == creative::SEARCH_TAB)
+            || self.anvil_open()
     }
 
     pub fn set_creative_tab(&mut self, tab: usize) {
@@ -378,6 +462,27 @@ impl ContainerUi {
             }
         }
         self.draw_progress(ui, font, inv, lang, (ox, oy), (gw, gh), (sx, sy));
+        if window.layout.kind == Kind::Anvil {
+            let enabled = self.anvil.enabled();
+            let v = ANVIL_FIELD_SHEET_V + if enabled { 0.0 } else { 16.0 };
+            ui.sprite(
+                ox + 59.0,
+                oy + 20.0,
+                110.0,
+                16.0,
+                [sx, sy + v, 110.0, 16.0],
+                rgb(WHITE),
+            );
+            let color = if enabled { WHITE } else { ANVIL_DISABLED };
+            let blink = enabled && text_field::blink(self.started.elapsed().as_millis());
+            let (edit, view) = self.anvil.parts();
+            let rect = (
+                ox + ANVIL_FIELD.0 as f32,
+                oy + ANVIL_FIELD.1 as f32,
+                ANVIL_FIELD.2 as f32,
+            );
+            text_field::draw(ui, font, edit, view, rect, color, blink, ANVIL_NAME_UNITS);
+        }
         let hover = window.slot_at(self.mouse.0, self.mouse.1);
         for (i, spec) in window.layout.slots.iter().enumerate() {
             let (x, y) = (ox + f32::from(spec.x), oy + f32::from(spec.y));
@@ -635,10 +740,17 @@ impl ContainerUi {
             let (x, y) = (ox + fx as f32, oy + fy as f32);
             ui.rect(x - 1.0, y - 1.0, fw as f32 + 2.0, 12.0, rgb(0xa0a0a0), 0.0);
             ui.rect(x, y, fw as f32, 10.0, rgb(0x000000), 0.0);
-            let text = self.creative.search();
-            font.draw_flat(ui, x + 2.0, y + 1.0, text, rgb(0xe0e0e0));
-            let cursor_x = x + 2.0 + font.width(text);
-            ui.rect(cursor_x, y + 1.0, 1.0, 8.0, rgb(0xe0e0e0), 0.0);
+            let blink = text_field::blink(self.started.elapsed().as_millis());
+            text_field::draw(
+                ui,
+                font,
+                self.creative.search_edit(),
+                &mut self.search_view,
+                (x, y + 1.0, fw as f32),
+                WHITE,
+                blink,
+                creative::MAX_SEARCH_CHARS,
+            );
         }
         let (mx, my) = (self.mouse.0 as f32, self.mouse.1 as f32);
         if let Some(stack) = self.creative.cursor() {
@@ -835,6 +947,16 @@ fn duration_text(ticks: i32) -> String {
     }
     let seconds = ticks.max(0) / TICKS_PER_SECOND;
     format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+struct NoClipboard;
+
+impl Clipboard for NoClipboard {
+    fn get(&mut self) -> Option<String> {
+        None
+    }
+
+    fn set(&mut self, _text: &str) {}
 }
 
 #[cfg(test)]

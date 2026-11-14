@@ -1,7 +1,10 @@
 use mako_world::{BlockState, World};
 
+use mako_physics::Aabb;
+use mako_world::biome::{Precipitation, precipitation};
+
 use crate::spawn::{self, make};
-use crate::{ParticleSystem, Rng};
+use crate::{ParticleSystem, Rng, Setting};
 
 const RANDOM_TICKS: usize = 1000;
 const RANDOM_RADIUS: i32 = 16;
@@ -19,6 +22,144 @@ fn add(
     if let Some(p) = make(id, pos, vel, texture, &mut system.rng) {
         system.push(p);
     }
+}
+
+const RAIN_SPLASHES: f32 = 100.0;
+const RAIN_SPREAD: u32 = 10;
+const RAIN_HEIGHT_RANGE: f64 = 10.0;
+
+fn stops_rain(id: u16) -> bool {
+    mako_physics::blocks_movement(id) || matches!(id, 8..=11)
+}
+
+fn top_of(world: &World, x: i32, y: i32, z: i32, state: BlockState, boxes: &mut Vec<Aabb>) -> f64 {
+    boxes.clear();
+    let mask = Aabb::new(
+        f64::from(x),
+        f64::from(y),
+        f64::from(z),
+        f64::from(x) + 1.0,
+        f64::from(y) + 1.0,
+        f64::from(z) + 1.0,
+    );
+    mako_physics::collision_boxes(world, x, y, z, state, &mask, boxes);
+    boxes
+        .iter()
+        .map(|b| b.max_y - f64::from(y))
+        .fold(None, |top: Option<f64>, h| {
+            Some(top.map_or(h, |t| t.max(h)))
+        })
+        .unwrap_or(1.0)
+}
+
+pub fn rain_splashes(
+    system: &mut ParticleSystem,
+    world: &World,
+    feet: [f64; 3],
+    rain: f32,
+    fancy: bool,
+) {
+    let strength = if fancy { rain } else { rain / 2.0 };
+    if strength <= 0.0 {
+        return;
+    }
+    let mut count = (RAIN_SPLASHES * strength * strength) as u32;
+    match system.setting {
+        Setting::All => {}
+        Setting::Decreased => count >>= 1,
+        Setting::Minimal => return,
+    }
+    let (fx, fz) = (feet[0].floor() as i32, feet[2].floor() as i32);
+    let mut boxes = std::mem::take(&mut system.boxes);
+    for _ in 0..count {
+        let rng = &mut system.rng;
+        let x = fx + rng.below(RAIN_SPREAD) as i32 - rng.below(RAIN_SPREAD) as i32;
+        let z = fz + rng.below(RAIN_SPREAD) as i32 - rng.below(RAIN_SPREAD) as i32;
+        let Some(top) = world.precipitation_height(x, z, stops_rain) else {
+            continue;
+        };
+        if f64::from(top) > feet[1] + RAIN_HEIGHT_RANGE
+            || f64::from(top) < feet[1] - RAIN_HEIGHT_RANGE
+            || precipitation(world.biome_at(x, z), top) != Precipitation::Rain
+        {
+            continue;
+        }
+        let below = top - 1;
+        let state = world.block(x, below, z);
+        let (dx, dz) = (rng.unit(), rng.unit());
+        let (fx, fz) = (f64::from(x) + dx, f64::from(z) + dz);
+        if matches!(state.id(), 10 | 11) {
+            add(
+                system,
+                spawn::SMOKE,
+                [fx, f64::from(below) + 0.1, fz],
+                [0.0; 3],
+                None,
+            );
+        } else if state.id() != 0 {
+            let y = f64::from(below as f32 + 0.1) + top_of(world, x, below, z, state, &mut boxes);
+            add(system, spawn::DROPLET, [fx, y, fz], [0.0; 3], None);
+        }
+    }
+    system.boxes = boxes;
+}
+
+pub fn water_entry(
+    system: &mut ParticleSystem,
+    centre: [f64; 3],
+    min_y: f64,
+    width: f32,
+    motion: [f64; 3],
+) {
+    let count = 1 + (width * 20.0) as usize;
+    let surface = min_y.floor() + 1.0;
+    let w = f64::from(width);
+    for id in [spawn::BUBBLE, spawn::WATER_SPLASH] {
+        for _ in 0..count {
+            let rng = &mut system.rng;
+            let dx = (rng.unit() * 2.0 - 1.0) * w;
+            let dz = (rng.unit() * 2.0 - 1.0) * w;
+            let lift = if id == spawn::BUBBLE {
+                rng.unit() * 0.2
+            } else {
+                0.0
+            };
+            let vel = [motion[0], motion[1] - lift, motion[2]];
+            add(
+                system,
+                id,
+                [centre[0] + dx, surface, centre[2] + dz],
+                vel,
+                None,
+            );
+        }
+    }
+}
+
+pub fn potion_swirl(
+    system: &mut ParticleSystem,
+    feet: [f64; 3],
+    size: (f32, f32),
+    colour: i32,
+    ambient: bool,
+) {
+    let rng = &mut system.rng;
+    let pos = [
+        feet[0] + (rng.unit() - 0.5) * f64::from(size.0),
+        feet[1] + rng.unit() * f64::from(size.1),
+        feet[2] + (rng.unit() - 0.5) * f64::from(size.0),
+    ];
+    let vel = [
+        f64::from((colour >> 16) & 0xff) / 255.0,
+        f64::from((colour >> 8) & 0xff) / 255.0,
+        f64::from(colour & 0xff) / 255.0,
+    ];
+    let id = if ambient {
+        spawn::SPELL_MOB_AMBIENT
+    } else {
+        spawn::SPELL_MOB
+    };
+    add(system, id, pos, vel, None);
 }
 
 pub fn break_block(system: &mut ParticleSystem, block: [i32; 3], texture: Option<[f32; 4]>) {
@@ -143,12 +284,11 @@ pub fn explosion(
     blocks: &[(i32, i32, i32)],
 ) {
     let at = centre.map(f64::from);
-    let id = if radius < 2.0 {
-        spawn::EXPLOSION_HUGE
+    if radius >= 2.0 {
+        system.huge_explosion(at);
     } else {
-        spawn::EXPLOSION_LARGE
-    };
-    add(system, id, at, [1.0, 0.0, 0.0], None);
+        add(system, spawn::EXPLOSION_LARGE, at, [1.0, 0.0, 0.0], None);
+    }
     for &(x, y, z) in blocks.iter().take(256) {
         let rng = &mut system.rng;
         let pos = [
@@ -379,6 +519,58 @@ mod tests {
         world
     }
 
+    fn floor(world: &mut World, id: u16, biome: u8) {
+        for cx in -1..=1 {
+            for cz in -1..=1 {
+                let mut column = Column::empty();
+                column.biomes = Some(Box::new([biome; 256]));
+                world.insert_column(ColumnPos { x: cx, z: cz }, column);
+            }
+        }
+        for x in -16..32 {
+            for z in -16..32 {
+                world.set_block(x, 60, z, BlockState::new(id, 0));
+            }
+        }
+    }
+
+    #[test]
+    fn rain_splashes_land_on_top_of_the_ground() {
+        let mut world = World::new();
+        floor(&mut world, 1, 1);
+        let mut system = ParticleSystem::new(3);
+        rain_splashes(&mut system, &world, [8.5, 61.0, 8.5], 1.0, true);
+        assert!(system.len() > 50, "{}", system.len());
+        for p in system.particles() {
+            assert!((p.pos[1] - 61.1).abs() < 1e-4, "{}", p.pos[1]);
+        }
+        let mut weak = ParticleSystem::new(3);
+        rain_splashes(&mut weak, &world, [8.5, 61.0, 8.5], 1.0, false);
+        assert!(weak.len() < system.len());
+        let mut dry = World::new();
+        floor(&mut dry, 1, 2);
+        let mut none = ParticleSystem::new(3);
+        rain_splashes(&mut none, &dry, [8.5, 61.0, 8.5], 1.0, true);
+        assert!(none.is_empty());
+    }
+
+    #[test]
+    fn entering_water_throws_bubbles_and_splashes_at_the_surface() {
+        let mut system = ParticleSystem::new(2);
+        water_entry(&mut system, [0.5, 61.3, 0.5], 61.3, 0.6, [0.0, -0.5, 0.0]);
+        assert_eq!(system.len(), 26);
+        assert!(system.particles().iter().all(|p| p.pos[1] == 62.0));
+    }
+
+    #[test]
+    fn potion_swirls_take_the_metadata_colour() {
+        let mut system = ParticleSystem::new(2);
+        potion_swirl(&mut system, [0.0, 60.0, 0.0], (0.6, 1.8), 0xff0000, true);
+        let p = system.particles()[0];
+        assert_eq!(p.colour, [1.0, 0.0, 0.0]);
+        assert!(p.alpha < 0.5);
+    }
+
     #[test]
     fn breaking_a_block_throws_sixty_four_pieces() {
         let mut system = ParticleSystem::new(1);
@@ -430,7 +622,12 @@ mod tests {
     fn explosion_makes_one_burst_and_smoke_per_block() {
         let mut system = ParticleSystem::new(1);
         explosion(&mut system, [0.0, 5.0, 0.0], 4.0, &[(1, 5, 0), (2, 5, 0)]);
-        assert_eq!(system.len(), 5);
+        assert_eq!(system.len(), 4);
+        assert_eq!(system.emitter_count(), 1);
+        let mut small = ParticleSystem::new(1);
+        explosion(&mut small, [0.0, 5.0, 0.0], 1.0, &[(1, 5, 0)]);
+        assert_eq!(small.len(), 3);
+        assert_eq!(small.emitter_count(), 0);
     }
 
     #[test]

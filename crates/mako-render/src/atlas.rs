@@ -22,6 +22,7 @@ fn hash(name: &str) -> u32 {
 fn is_grey(name: &str) -> bool {
     name == "grass_top"
         || name == "water_still"
+        || name == "water_flow"
         || name == "tallgrass"
         || name == "fern"
         || name == "reeds"
@@ -31,7 +32,7 @@ fn is_grey(name: &str) -> bool {
 }
 
 fn style(name: &str) -> Style {
-    if name == "water_still" {
+    if name == "water_still" || name == "water_flow" {
         Style::Translucent(170)
     } else if name == "ice" || name == "slime" || name.starts_with("glass_") {
         Style::Translucent(140)

@@ -5,7 +5,7 @@ use std::time::Instant;
 use anyhow::{Context, Result};
 use glam::Vec3;
 use mako_physics::{ClickEnv, ClickInput, Clicker, Pick, Player};
-use mako_render::first_person::HandPose;
+use mako_render::first_person::{HandPose, HandStyle, HandUse};
 use mako_render::objects::{arrow_direction, tnt_flash, tnt_swell};
 use mako_render::player_model::first_person_display_matrix;
 use mako_render::{
@@ -119,6 +119,8 @@ fn snapshot_effects(scene: &Scene) -> Effects {
     effects
 }
 
+const GREEN_GLINT: [f32; 3] = [0.1, 0.9, 0.3];
+
 type GlintRow = (u16, i16, &'static [(i16, i16)]);
 
 fn windows(scene: &Scene, inv: &mut Inventory, lang: &Translations) -> ContainerUi {
@@ -145,7 +147,7 @@ fn windows(scene: &Scene, inv: &mut Inventory, lang: &Translations) -> Container
             player[9 + slot] = stack(item, 1, damage, &[]);
         }
     }
-    if scene.name == Some("item-glint") {
+    if matches!(scene.name, Some("item-glint" | "item-glint-green")) {
         let rows: [GlintRow; 19] = [
             (276, 0, &[(16, 5)]),
             (403, 0, &[]),
@@ -191,7 +193,9 @@ fn windows(scene: &Scene, inv: &mut Inventory, lang: &Translations) -> Container
                 items: chest(&player),
             });
         }
-        Some("inventory" | "inventory-effects" | "tile-items" | "item-glint") => {
+        Some(
+            "inventory" | "inventory-effects" | "tile-items" | "item-glint" | "item-glint-green",
+        ) => {
             ui.open_inventory(inv);
         }
         Some("creative" | "creative-search" | "creative-inventory") => {
@@ -422,6 +426,7 @@ fn servers_scene(
         name: name.into(),
         address: address.into(),
         icon,
+        packs: Default::default(),
     };
     let icon = crate::favicon::data_url(&scene_icon()).unwrap_or_default();
     let mut servers = vec![
@@ -676,7 +681,7 @@ fn load_wallpaper(
 }
 
 const OUTLINE_LOOK: (f32, f32) = (-20.0, 35.0);
-const CRACK_SPAWN: (f64, f64, f64, f32, f32) = (17.5, 61.0, 16.0, 180.0, 12.0);
+const CRACK_SPAWN: (f64, f64, f64, f32, f32) = (17.5, 61.0, 16.0, 180.0, -6.0);
 const CRACK_ROW_Z: i32 = 12;
 const CRACK_FIRST_X: i32 = 15;
 const CRACK_BOTTOM_Y: i32 = 61;
@@ -695,6 +700,21 @@ fn crack_blocks(world: &mut World) {
             [x, y, CRACK_ROW_Z],
             i8::try_from(stage).unwrap_or(0),
         );
+    }
+    let shapes = [
+        BlockState::new(44, 0),
+        BlockState::new(53, 0),
+        BlockState::new(85, 0),
+        BlockState::new(102, 0),
+        BlockState::new(50, 5),
+    ];
+    for (stage, state) in shapes.into_iter().enumerate() {
+        let x = CRACK_FIRST_X + stage as i32;
+        let y = CRACK_BOTTOM_Y + 2;
+        world.set_block(x, y, CRACK_ROW_Z, state);
+        world
+            .breaks
+            .set(20 + stage as i32, [x, y, CRACK_ROW_Z], 2 + 2 * stage as i8);
     }
 }
 
@@ -827,6 +847,7 @@ fn interaction_world() -> Result<World> {
         pitch,
         adventure: false,
         local: false,
+        own_id: None,
     };
     let input = ClickInput {
         use_clicks: 1,
@@ -968,7 +989,27 @@ struct Fighter {
 }
 
 fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: bool) {
-    let pose = HandPose::default();
+    let old = HandStyle {
+        old_block: name == "hand-block-old",
+        old_bow: name == "hand-bow-old",
+        old_eat: name == "hand-eat-old",
+        ..HandStyle::default()
+    };
+    let using = match name {
+        "hand-block-old" | "hand-block-new" => HandUse::Block,
+        "hand-bow-old" | "hand-bow-new" => HandUse::Bow { drawn: 14.0 },
+        "hand-eat-old" | "hand-eat-new" => HandUse::Eat {
+            remaining: 12.0,
+            total: 32.0,
+        },
+        _ => HandUse::None,
+    };
+    let pose = HandPose {
+        style: old,
+        using,
+        pitch: if name == "hand-map" { 60.0 } else { 0.0 },
+        ..HandPose::default()
+    };
     let lighting = renderer.world().lighting();
     let lamp = match name {
         "hand-night" => lighting.light(15, 0),
@@ -976,12 +1017,69 @@ fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: 
         "hand-torch" => lighting.light(0, 13),
         _ => Lighting::FULL.light(15, 0),
     };
+    if name == "hand-map" {
+        use mako_world::{MapIcon, MapPatch, Maps};
+        let data: Vec<u8> = (0..128 * 128usize)
+            .map(|i| (((i % 128) / 8 + (i / 128) / 8) % 35 * 4 + 5) as u8)
+            .collect();
+        let mut maps = Maps::default();
+        let icons = [
+            MapIcon::from_packed(0x00, 0, 0),
+            MapIcon::from_packed(0x34, 40, -30),
+        ];
+        let patch = MapPatch {
+            columns: 128,
+            rows: 128,
+            x: 0,
+            z: 0,
+            data: &data,
+        };
+        maps.update(1, 0, icons.into_iter(), Some(patch));
+        if let Some(map) = maps.get(1) {
+            let mut rgba = vec![0u8; 128 * 128 * 4];
+            map.write_rgba(&mut rgba);
+            renderer.set_map_texture(0, &rgba);
+            let card_icons: Vec<mako_render::MapCardIcon> = map
+                .icons
+                .iter()
+                .map(|icon| mako_render::MapCardIcon {
+                    kind: icon.kind,
+                    rotation: icon.rotation,
+                    x: icon.x,
+                    z: icon.z,
+                })
+                .collect();
+            let mesh = renderer.hand_entities_mut();
+            mesh.clear();
+            mesh.hand_arm(
+                pose.arm(),
+                &HandArm {
+                    model: SkinModel::Classic,
+                    skin: None,
+                    textured,
+                    sleeve: true,
+                },
+            );
+            let card = mako_render::MapCard {
+                slot: 0,
+                icons: &card_icons,
+            };
+            mesh.map_card(pose.map(), &card, lamp);
+        }
+        return;
+    }
     let mesh = renderer.hand_entities_mut();
     mesh.clear();
     mesh.set_lamp(lamp);
+    if name == "hand-glint-green" {
+        mesh.set_glint_tint(GREEN_GLINT);
+    }
     let worn = match name {
-        "hand-sword" | "hand-night" | "hand-cave" | "hand-torch" => Some(Worn::plain(276)),
-        "hand-glint" => Some(Worn {
+        "hand-sword" | "hand-night" | "hand-cave" | "hand-torch" | "hand-block-old"
+        | "hand-block-new" => Some(Worn::plain(276)),
+        "hand-bow-old" | "hand-bow-new" => Some(Worn::plain(261)),
+        "hand-eat-old" | "hand-eat-new" => Some(Worn::plain(260)),
+        "hand-glint" | "hand-glint-green" => Some(Worn {
             enchanted: true,
             ..Worn::plain(276)
         }),
@@ -1103,6 +1201,18 @@ fn push_players(renderer: &mut Renderer, scene: &Scene, textured: bool) -> Resul
     let mesh = renderer.entities_mut();
     mesh.clear();
     let at = |dx: f32| Vec3::new(x + dx, y, z + 4.0);
+    if scene.name == Some("players-sleeping") {
+        for (dx, head) in [
+            (2.0, [0.0, 1.0]),
+            (0.7, [0.0, -1.0]),
+            (-0.7, [1.0, 0.0]),
+            (-2.0, [-1.0, 0.0]),
+        ] {
+            let lying = snapshot_player(at(dx), 0.0, custom_model, (None, None), textured);
+            mesh.player_sleeping(&lying, None, head);
+        }
+        return Ok(());
+    }
     mesh.player(&snapshot_player(
         at(2.0),
         180.0,
@@ -1529,7 +1639,7 @@ fn objects_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, texture
                 } else {
                     apple.as_ref()
                 };
-                mesh.item_frame(at, 2, item, i * 2, day);
+                mesh.item_frame(at, 2, item, None, i * 2, day);
             }
         }
         "objects-vehicles" => {
@@ -1875,7 +1985,8 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     let mut hud = Hud::new(font.clone());
     if let Some((gui, icons)) = load_gui_atlas() {
         renderer.set_gui_atlas(&gui);
-        font = BitmapFont::from_atlas(&gui);
+        font = BitmapFont::from_atlas(&gui)
+            .with_unicode(crate::unicode_font::UnicodeFont::open(Vec::new()));
         hud = Hud::new(font.clone());
         hud.items = Arc::new(icons);
     }
@@ -1978,6 +2089,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             player.eye_position(),
             (player.yaw, player.pitch),
             false,
+            None,
             &mut scratch,
         );
         anyhow::ensure!(
@@ -2097,6 +2209,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             target_fps: Some(260),
             display: (width, height),
             gpu: Some((adapter.name.clone(), format!("{:?}", adapter.backend))),
+            local_difficulty: None,
         });
     }
     if let Some(
@@ -2222,15 +2335,34 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         );
         hand_scene(&mut renderer, &icons, "hand-sword", textured);
     }
-    if matches!(scene.name, Some("players" | "players-slim")) {
+    if matches!(
+        scene.name,
+        Some("players" | "players-slim" | "players-sleeping")
+    ) {
         push_players(&mut renderer, scene, textured)?;
+    }
+    if scene.name == Some("world-border") {
+        let mut border = mako_world::Border::default();
+        border.set_center(SPAWN.0, SPAWN.2 + 3.0 - 50.0);
+        border.set_size(100.0);
+        let now = Instant::now();
+        let eye = [SPAWN.0, SPAWN.2];
+        let mesh = renderer.entities_mut();
+        mesh.clear();
+        let walls = crate::border_view::walls(&border, eye, 16.0, now, 0.0);
+        for wall in walls.into_iter().flatten() {
+            mesh.border_wall(wall.corners.map(Vec3::from), wall.tile, wall.color);
+        }
+        hud.border_warning = 0.8;
     }
     if scene.name == Some("players-armour") {
         armour_scene(&mut renderer, &icons, textured);
     }
     if let Some(
         name @ ("hand-empty" | "hand-sword" | "hand-block" | "hand-chest" | "hand-skull"
-        | "hand-banner" | "hand-night" | "hand-cave" | "hand-torch" | "hand-glint"),
+        | "hand-banner" | "hand-night" | "hand-cave" | "hand-torch" | "hand-glint"
+        | "hand-map" | "hand-glint-green" | "hand-block-old" | "hand-block-new"
+        | "hand-bow-old" | "hand-bow-new" | "hand-eat-old" | "hand-eat-new"),
     ) = scene.name
     {
         hand_scene(&mut renderer, &icons, name, textured);
@@ -2255,6 +2387,8 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             .map(|(mods, _)| hud_mods::item_count(&mods.config, &inventory)),
         playtime: 754,
         combo: 12,
+        ender_pearl: None,
+        golden_apple: None,
         server: Some("play.example.net:25565"),
         memory: Some(412 << 20),
         cps: (9, 3),
@@ -2390,6 +2524,20 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             ui.size().1 - 32.0,
         );
     }
+    if scene.name == Some("sign-editor") {
+        let lines = [
+            "Mako".to_string(),
+            "Client".to_string(),
+            String::new(),
+            String::new(),
+        ];
+        hud.screen = crate::hud::Screen::Sign(crate::sign_editor::SignEdit::new(
+            [0, 64, 0],
+            lines,
+            true,
+            Instant::now(),
+        ));
+    }
     if sky.is_none()
         && weather.is_none()
         && !movement_scene
@@ -2416,7 +2564,11 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             menu.draw(ui, view, mods, &frame);
         }
     }
-    if scene.name == Some("item-glint") {
+    if scene.name == Some("item-glint-green") {
+        icons.set_shiny_potions(true);
+        ui.set_glint_tint(GREEN_GLINT);
+    }
+    if matches!(scene.name, Some("item-glint" | "item-glint-green")) {
         icons.set_needles(0.25, 0.5);
     }
     let preview = containers.draw(ui, &font, &inventory, &icons, &lang, &effects);
@@ -2497,6 +2649,12 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     if scene.name == Some("mods-glass") {
         renderer.set_region_blur(true);
+    }
+    if scene.name == Some("motion-blur") {
+        renderer.set_motion_blur(Some(mako_mods::blend_weight(8.0, 1.0 / 60.0)));
+        let mut before = camera;
+        before.yaw += 0.12;
+        renderer.capture(&before)?;
     }
     let image = renderer.capture(&camera)?;
     let png = mako_assets::encode_png(&image)?;

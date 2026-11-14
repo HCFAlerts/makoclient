@@ -1,4 +1,5 @@
 use std::io::Write;
+use std::time::Duration;
 
 use mako_assets::GUI_INVENTORY;
 use mako_mods::{BUILTIN, COUNTER_ITEMS, ITEM_COUNTER, ModConfig, PLAYTIME, Placement};
@@ -61,6 +62,8 @@ pub struct HudFrame<'a> {
     pub item_count: Option<u16>,
     pub playtime: u64,
     pub combo: u32,
+    pub ender_pearl: Option<u32>,
+    pub golden_apple: Option<u32>,
     pub server: Option<&'a str>,
     pub memory: Option<u64>,
     pub cps: (usize, usize),
@@ -492,6 +495,37 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
             }
             let x = p.text(0.0, 0.0, itoa::Buffer::new().format(count), p.ink);
             p.text(x + 3.0, 0.0, "Combo", p.label);
+        }
+        mako_mods::COOLDOWNS => {
+            let apple_on = mako_mods::cooldown_length(config, mako_mods::Cooldown::GoldenApple)
+                > Duration::ZERO;
+            let rows = [
+                (
+                    mako_mods::ENDER_PEARL,
+                    frame.ender_pearl.or(frame.sample.then_some(12)),
+                ),
+                (
+                    mako_mods::GOLDEN_APPLE,
+                    frame
+                        .golden_apple
+                        .or(frame.sample.then_some(4))
+                        .filter(|_| apple_on),
+                ),
+            ];
+            let mut y = 0.0;
+            for (item, seconds) in rows {
+                let Some(seconds) = seconds else {
+                    continue;
+                };
+                p.item(0.0, y, &ItemStack::new(item, 1, 0));
+                let mut buffer = itoa::Buffer::new();
+                let x = p.text(19.0, y + 4.0, buffer.format(seconds), p.ink);
+                p.text(x + 1.0, y + 4.0, "s", p.label);
+                y += 17.0;
+            }
+            if y == 0.0 {
+                return None;
+            }
         }
         mako_mods::CLOCK => {
             let now = jiff::Zoned::now().time();
@@ -925,6 +959,8 @@ mod tests {
             item_count: None,
             playtime: 0,
             combo: 0,
+            ender_pearl: None,
+            golden_apple: None,
             server: None,
             memory: None,
             cps: (3, 1),
@@ -1043,6 +1079,30 @@ mod tests {
         assert_eq!(element_size(mako_mods::COMBO, &config, &live), None);
         live.combo = 4;
         assert!(element_size(mako_mods::COMBO, &config, &live).is_some());
+    }
+
+    #[test]
+    fn cooldowns_show_only_running_timers_and_apples_when_enabled() {
+        let font = BitmapFont::from_atlas(&[]);
+        let items = ItemIcons::default();
+        let inventory = Inventory::default();
+        let lang = Translations::default();
+        let mut config = ModConfig::default();
+        let mut live = frame(&font, &items, &inventory, &lang, false);
+        assert_eq!(element_size(mako_mods::COOLDOWNS, &config, &live), None);
+        live.ender_pearl = Some(7);
+        let one_row = element_size(mako_mods::COOLDOWNS, &config, &live).unwrap();
+        assert!(config.set_value(
+            mako_mods::COOLDOWNS,
+            "apple_seconds",
+            mako_mods::SettingValue::Number(5.0),
+        ));
+        live.golden_apple = Some(3);
+        let two_rows = element_size(mako_mods::COOLDOWNS, &config, &live).unwrap();
+        assert!(two_rows.1 > one_row.1);
+        live.ender_pearl = None;
+        live.golden_apple = None;
+        assert_eq!(element_size(mako_mods::COOLDOWNS, &config, &live), None);
     }
 
     #[test]

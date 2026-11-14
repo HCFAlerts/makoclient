@@ -18,6 +18,7 @@ pub mod mesh_queue;
 pub mod mesher;
 pub mod mob_model;
 pub mod mob_parts;
+mod motion_blur;
 pub mod objects;
 pub mod occlusion;
 pub mod outline;
@@ -33,6 +34,7 @@ pub mod tiles;
 pub mod ui;
 pub mod vertex;
 pub mod visibility;
+pub mod water_overlay;
 pub mod weather;
 pub mod world_renderer;
 
@@ -42,7 +44,8 @@ pub use camera::{Camera, MoveInput};
 pub use clouds::{CloudSettings, Weather};
 pub use daylight::{DayClock, Dimension, Lighting, SkyState, TorchFlicker, WeatherView};
 pub use entities::{
-    Armour, Cape, EntityMesh, HandArm, HeldItem, LEATHER_DEFAULT, PlayerInstance, SKIN_SLOTS,
+    Armour, Cape, EntityMesh, HandArm, HeadItem, HeldItem, LEATHER_DEFAULT, MAP_PIXELS, MAP_SLOTS,
+    MapCard, MapCardIcon, PlayerInstance, SKIN_SLOTS,
 };
 pub use frustum::Frustum;
 pub use gpu::{RenderError, RenderTimings, Renderer, Screenshot, backend_candidates};

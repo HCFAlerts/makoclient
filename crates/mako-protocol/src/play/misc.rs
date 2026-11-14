@@ -306,11 +306,11 @@ impl Packet for Camera {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum WorldBorder {
     SetSize {
-        radius: f64,
+        diameter: f64,
     },
     LerpSize {
-        old_radius: f64,
-        new_radius: f64,
+        old_diameter: f64,
+        new_diameter: f64,
         speed: i64,
     },
     SetCenter {
@@ -320,8 +320,8 @@ pub enum WorldBorder {
     Initialize {
         x: f64,
         z: f64,
-        old_radius: f64,
-        new_radius: f64,
+        old_diameter: f64,
+        new_diameter: f64,
         speed: i64,
         portal_teleport_boundary: i32,
         warning_time: i32,
@@ -336,18 +336,18 @@ impl Packet for WorldBorder {
 
     fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
         match *self {
-            Self::SetSize { radius } => {
+            Self::SetSize { diameter } => {
                 write_var_int(out, 0);
-                write_f64(out, radius);
+                write_f64(out, diameter);
             }
             Self::LerpSize {
-                old_radius,
-                new_radius,
+                old_diameter,
+                new_diameter,
                 speed,
             } => {
                 write_var_int(out, 1);
-                write_f64(out, old_radius);
-                write_f64(out, new_radius);
+                write_f64(out, old_diameter);
+                write_f64(out, new_diameter);
                 write_var_long(out, speed);
             }
             Self::SetCenter { x, z } => {
@@ -358,8 +358,8 @@ impl Packet for WorldBorder {
             Self::Initialize {
                 x,
                 z,
-                old_radius,
-                new_radius,
+                old_diameter,
+                new_diameter,
                 speed,
                 portal_teleport_boundary,
                 warning_time,
@@ -368,8 +368,8 @@ impl Packet for WorldBorder {
                 write_var_int(out, 3);
                 write_f64(out, x);
                 write_f64(out, z);
-                write_f64(out, old_radius);
-                write_f64(out, new_radius);
+                write_f64(out, old_diameter);
+                write_f64(out, new_diameter);
                 write_var_long(out, speed);
                 write_var_int(out, portal_teleport_boundary);
                 write_var_int(out, warning_time);
@@ -390,11 +390,11 @@ impl Packet for WorldBorder {
     fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
         Ok(match read_var_int(r)? {
             0 => Self::SetSize {
-                radius: read_f64(r)?,
+                diameter: read_f64(r)?,
             },
             1 => Self::LerpSize {
-                old_radius: read_f64(r)?,
-                new_radius: read_f64(r)?,
+                old_diameter: read_f64(r)?,
+                new_diameter: read_f64(r)?,
                 speed: read_var_long(r)?,
             },
             2 => Self::SetCenter {
@@ -404,8 +404,8 @@ impl Packet for WorldBorder {
             3 => Self::Initialize {
                 x: read_f64(r)?,
                 z: read_f64(r)?,
-                old_radius: read_f64(r)?,
-                new_radius: read_f64(r)?,
+                old_diameter: read_f64(r)?,
+                new_diameter: read_f64(r)?,
                 speed: read_var_long(r)?,
                 portal_teleport_boundary: read_var_int(r)?,
                 warning_time: read_var_int(r)?,
@@ -574,19 +574,19 @@ mod tests {
 
     #[test]
     fn world_border_actions() {
-        let size = round_trip(WorldBorder::SetSize { radius: 1.0 });
+        let size = round_trip(WorldBorder::SetSize { diameter: 1.0 });
         assert_eq!(size, vec![0x44, 0, 0x3f, 0xf0, 0, 0, 0, 0, 0, 0]);
         round_trip(WorldBorder::LerpSize {
-            old_radius: 100.0,
-            new_radius: 50.0,
+            old_diameter: 100.0,
+            new_diameter: 50.0,
             speed: 60_000,
         });
         round_trip(WorldBorder::SetCenter { x: -0.5, z: 12.5 });
         round_trip(WorldBorder::Initialize {
             x: 0.0,
             z: 0.0,
-            old_radius: 60_000_000.0,
-            new_radius: 60_000_000.0,
+            old_diameter: 60_000_000.0,
+            new_diameter: 60_000_000.0,
             speed: 0,
             portal_teleport_boundary: 29_999_984,
             warning_time: 15,

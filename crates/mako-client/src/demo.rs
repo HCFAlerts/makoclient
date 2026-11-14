@@ -1,6 +1,7 @@
 use mako_world::inventory::HOTBAR_START;
 use mako_world::{
-    BlockState, Column, ColumnPos, Inventory, ItemStack, SECTION_SIZE, Section, SectionPos, World,
+    BlockState, Column, ColumnPos, Inventory, ItemStack, SECTION_SIZE, Section, SectionPos,
+    TileData, World,
 };
 
 const RADIUS: i32 = 2;
@@ -337,7 +338,7 @@ pub fn section_positions(world: &World) -> Vec<SectionPos> {
     out
 }
 
-pub const MODEL_SCENES: [&str; 8] = [
+pub const MODEL_SCENES: [&str; 10] = [
     "models-light",
     "models-stairs",
     "models-fences",
@@ -346,12 +347,14 @@ pub const MODEL_SCENES: [&str; 8] = [
     "models-flat",
     "models-misc",
     "models-liquids",
+    "models-redstone",
+    "models-nature",
 ];
 const BAY_WIDTH: i32 = 12;
 
 pub fn model_spawn(name: &str) -> (f64, f64, f64, f32, f32) {
     let bay = MODEL_SCENES.iter().position(|n| *n == name).unwrap_or(0) as i32;
-    let (z, pitch) = if matches!(name, "models-flat" | "models-misc") {
+    let (z, pitch) = if matches!(name, "models-flat" | "models-misc" | "models-redstone") {
         (0.0, 44.0)
     } else {
         (2.0, 24.0)
@@ -362,7 +365,7 @@ pub fn model_spawn(name: &str) -> (f64, f64, f64, f32, f32) {
 pub fn models_world() -> World {
     let mut world = World::new();
     let radius = 5;
-    for cx in -radius..=radius {
+    for cx in -radius..=radius + 4 {
         for cz in -radius..=radius {
             let mut column = Column::empty();
             for lx in 0..SECTION_SIZE {
@@ -550,6 +553,68 @@ pub fn models_world() -> World {
     }
     put(7, 10, 0, -5, 8, 0);
     put(7, 10, 1, -5, 8, 8);
+    for (x, power) in [15u8, 11, 7, 3, 0].into_iter().enumerate() {
+        put(8, x as i32, 1, -2, 55, power);
+    }
+    put(8, 5, 1, -2, 69, 5);
+    put(8, 7, 1, -2, 1, 0);
+    put(8, 6, 1, -2, 55, 9);
+    put(8, 7, 2, -2, 55, 12);
+    for (dx, dz, power) in [(0, 0, 14u8), (1, 0, 10), (-1, 0, 6), (0, 1, 2), (0, -1, 0)] {
+        put(8, 2 + dx, 1, -5 + dz, 55, power);
+    }
+    put(8, 8, 1, -5, 93, 0);
+    put(8, 9, 1, -5, 94, 3);
+    put(8, 10, 1, -5, 93, 0);
+    put(8, 7, 1, -5, 93, 1);
+    put(8, 0, 1, -7, 131, 7);
+    for x in 1..4 {
+        put(8, x, 1, -7, 132, 4);
+    }
+    put(8, 4, 1, -7, 131, 5);
+    for x in 6..9 {
+        put(8, x, 1, -7, 132, 0);
+    }
+    put(8, 9, 1, -7, 132, 2);
+
+    for age in 0..8u8 {
+        put(9, i32::from(age), 0, -2, 60, 7);
+        put(9, i32::from(age), 1, -2, 104, age);
+    }
+    put(9, 0, 0, -4, 60, 7);
+    put(9, 0, 1, -4, 105, 7);
+    put(9, 1, 1, -4, 103, 0);
+    put(9, 3, 0, -4, 60, 7);
+    put(9, 3, 1, -4, 104, 7);
+    put(9, 3, 1, -5, 86, 0);
+    put(9, 5, 0, -4, 60, 7);
+    put(9, 5, 1, -4, 105, 4);
+    put(9, 6, 1, -4, 51, 0);
+    put(9, 0, 1, -7, 51, 0);
+    put(9, 2, 2, -7, 51, 0);
+    put(9, 3, 2, -7, 5, 0);
+    put(9, 2, 3, -7, 5, 0);
+    for x in 8..=9 {
+        put(9, x, 1, -7, 49, 0);
+        put(9, x, 5, -7, 49, 0);
+        for y in 2..=4 {
+            put(9, x, y, -7, 90, 1);
+        }
+    }
+    for y in 2..=4 {
+        put(9, 7, y, -7, 49, 0);
+        put(9, 10, y, -7, 49, 0);
+    }
+    let pots = [0u8, 1, 10, 11, 17, 20, 21];
+    for (x, _) in pots.iter().enumerate() {
+        put(9, x as i32, 1, -9, 140, 0);
+    }
+    for (x, contents) in pots.into_iter().enumerate() {
+        world.tiles.set_data(
+            [9 * BAY_WIDTH + x as i32, GROUND + 1, -9],
+            TileData::FlowerPot { contents },
+        );
+    }
     world.compute_light();
     world
 }

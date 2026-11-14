@@ -1,10 +1,11 @@
 use mako_world::blocks::{RenderKind, RenderTables, StateRender, render_tables, tint};
+use mako_world::flow;
 use mako_world::light::{MAX_LIGHT, light_tables};
-use mako_world::model_state::{self, Dynamic};
+use mako_world::model_state;
 use mako_world::{BlockState, ColumnPos, SECTION_SIZE, Section, SectionPos, World};
 use rayon::prelude::*;
 
-use crate::biome_colors::{self, BiomeColors, Kind};
+use crate::biome_colors::{self, BiomeColors, ColumnNoise, Kind};
 use crate::block_models::{self, Model, ModelSet};
 use crate::occlusion::Connectivity;
 use crate::vertex::{FACE_CROSS, MODEL_BIAS, ModelVertexFields, PackedVertex, VertexFields};
@@ -32,6 +33,7 @@ const PAD: usize = SECTION_SIZE + 2;
 const PAD_LAYER: usize = PAD * PAD;
 const PAD_VOLUME: usize = PAD * PAD * PAD;
 const FULL: u32 = 16;
+const MODEL_UNITS: u32 = 128;
 
 const FACE_OFFSETS: [isize; 6] = [
     PAD_LAYER as isize,
@@ -245,10 +247,16 @@ fn rgb_distance(a: u32, b: u32) -> u32 {
         .sum()
 }
 
+const FLAT_LAYER: usize = SECTION_SIZE;
+const COOLING_START: i32 = 64;
+
 struct Tinter {
     biomes: Box<[u8; BIOME_PAD * BIOME_PAD]>,
-    columns: Box<[[u32; COLUMNS]; 3]>,
-    ready: bool,
+    noise: Box<[ColumnNoise; BIOME_PAD * BIOME_PAD]>,
+    layers: Box<[[[u32; COLUMNS]; 3]; SECTION_SIZE + 1]>,
+    ready: u32,
+    noise_ready: bool,
+    origin: [i32; 3],
     colors: Option<&'static BiomeColors>,
     palette: [u32; PALETTE_SIZE],
     len: usize,
@@ -258,22 +266,60 @@ impl Tinter {
     fn new() -> Self {
         Self {
             biomes: Box::new([mako_world::biome::PLAINS; BIOME_PAD * BIOME_PAD]),
-            columns: Box::new([[WHITE_TINT; COLUMNS]; 3]),
-            ready: false,
+            noise: Box::new(
+                [ColumnNoise {
+                    swamp: 0.0,
+                    temperature: 0.0,
+                }; BIOME_PAD * BIOME_PAD],
+            ),
+            layers: Box::new([[[WHITE_TINT; COLUMNS]; 3]; SECTION_SIZE + 1]),
+            ready: 0,
+            noise_ready: false,
+            origin: [0; 3],
             colors: None,
             palette: [WHITE_TINT; PALETTE_SIZE],
             len: 1,
         }
     }
 
-    fn begin(&mut self, biomes: &[u8; BIOME_PAD * BIOME_PAD]) {
+    fn begin(&mut self, biomes: &[u8; BIOME_PAD * BIOME_PAD], pos: SectionPos) {
         self.biomes.copy_from_slice(biomes);
-        self.ready = false;
+        self.origin = [
+            pos.x * SECTION_SIZE as i32,
+            pos.y * SECTION_SIZE as i32,
+            pos.z * SECTION_SIZE as i32,
+        ];
+        self.ready = 0;
+        self.noise_ready = false;
         self.palette = [WHITE_TINT; PALETTE_SIZE];
         self.len = 1;
     }
 
-    fn average(&mut self, colors: &BiomeColors) {
+    fn layer(&self, y: u32) -> usize {
+        if self.origin[1] + y as i32 <= COOLING_START {
+            FLAT_LAYER
+        } else {
+            (y as usize).min(SECTION_SIZE - 1)
+        }
+    }
+
+    fn average(&mut self, colors: &BiomeColors, layer: usize) {
+        if !self.noise_ready {
+            for pz in 0..BIOME_PAD {
+                for px in 0..BIOME_PAD {
+                    self.noise[pz * BIOME_PAD + px] = colors.column_noise(
+                        self.origin[0] + px as i32 - 1,
+                        self.origin[2] + pz as i32 - 1,
+                    );
+                }
+            }
+            self.noise_ready = true;
+        }
+        let y = if layer == FLAT_LAYER {
+            COOLING_START
+        } else {
+            self.origin[1] + layer as i32
+        };
         for (index, kind) in [Kind::Grass, Kind::Foliage, Kind::Water]
             .into_iter()
             .enumerate()
@@ -283,21 +329,20 @@ impl Tinter {
                     let mut sum = [0u32; 3];
                     for dz in 0..3 {
                         for dx in 0..3 {
-                            let biome = self.biomes[(z + dz) * BIOME_PAD + x + dx];
-                            let c = colors.color(kind, biome);
+                            let cell = (z + dz) * BIOME_PAD + x + dx;
+                            let c = colors.color_at(kind, self.biomes[cell], y, self.noise[cell]);
                             for (s, c) in sum.iter_mut().zip(c) {
                                 *s += u32::from(c);
                             }
                         }
                     }
-                    self.columns[index][z * SECTION_SIZE + x] =
+                    self.layers[layer][index][z * SECTION_SIZE + x] =
                         pack_rgb(sum.map(|s| (s / 9) as u8));
                 }
             }
         }
-        self.ready = true;
+        self.ready |= 1 << layer;
     }
-
     fn intern(&mut self, color: u32) -> u32 {
         let used = &self.palette[..self.len];
         if let Some(slot) = used.iter().position(|c| *c == color) {
@@ -313,7 +358,7 @@ impl Tinter {
             .map_or(0, |slot| slot as u32)
     }
 
-    fn slot(&mut self, kind: u8, x: u32, z: u32) -> u32 {
+    fn slot(&mut self, kind: u8, [x, y, z]: [u32; 3]) -> u32 {
         let biome_kind = match kind {
             tint::NONE => return 0,
             tint::GRASS => Kind::Grass,
@@ -324,10 +369,11 @@ impl Tinter {
         let Some(colors) = self.colors.or_else(biome_colors::installed) else {
             return self.intern(pack_rgb(tint::color(kind)));
         };
-        if !self.ready {
-            self.average(colors);
+        let layer = self.layer(y);
+        if self.ready & (1 << layer) == 0 {
+            self.average(colors, layer);
         }
-        let color = self.columns[biome_kind as usize][z as usize * SECTION_SIZE + x as usize];
+        let color = self.layers[layer][biome_kind as usize][z as usize * SECTION_SIZE + x as usize];
         self.intern(color)
     }
 }
@@ -395,6 +441,22 @@ pub struct SectionSnapshot {
     padded: Box<[BlockState; PAD_VOLUME]>,
     light: Box<[u8; PAD_VOLUME]>,
     biomes: Box<[u8; BIOME_PAD * BIOME_PAD]>,
+    pots: Vec<(u16, u8)>,
+}
+
+fn load_pots(out: &mut Vec<(u16, u8)>, world: &World, pos: SectionPos) {
+    let size = SECTION_SIZE as i32;
+    for (at, contents) in world.tiles.flower_pots() {
+        let local = [
+            at[0] - pos.x * size,
+            at[1] - pos.y * size,
+            at[2] - pos.z * size,
+        ];
+        if local.iter().all(|c| (0..size).contains(c)) {
+            let cell = pad_index(local[0] as usize, local[1] as usize, local[2] as usize);
+            out.push((cell as u16, contents));
+        }
+    }
 }
 
 pub fn snapshot_section(world: &World, pos: SectionPos) -> Option<SectionSnapshot> {
@@ -404,11 +466,14 @@ pub fn snapshot_section(world: &World, pos: SectionPos) -> Option<SectionSnapsho
     load_padded(&mut padded, &mut light, world, pos, section);
     let mut biomes = Box::new([mako_world::biome::PLAINS; BIOME_PAD * BIOME_PAD]);
     load_biomes(&mut biomes, world, pos);
+    let mut pots = Vec::new();
+    load_pots(&mut pots, world, pos);
     Some(SectionSnapshot {
         pos,
         padded,
         light,
         biomes,
+        pots,
     })
 }
 
@@ -520,6 +585,7 @@ pub struct Mesher {
     tinter: Tinter,
     settings: TerrainSettings,
     models: Option<&'static ModelSet>,
+    pots: Vec<(u16, u8)>,
 }
 
 impl Default for Mesher {
@@ -543,6 +609,7 @@ impl Mesher {
             flood_stack: Vec::new(),
             tinter: Tinter::new(),
             models: None,
+            pots: Vec::new(),
             settings,
         }
     }
@@ -571,7 +638,9 @@ impl Mesher {
     pub fn mesh_snapshot(&mut self, snap: &SectionSnapshot) -> SectionMesh {
         self.padded.copy_from_slice(&*snap.padded);
         self.light.copy_from_slice(&*snap.light);
-        self.tinter.begin(&snap.biomes);
+        self.tinter.begin(&snap.biomes, snap.pos);
+        self.pots.clear();
+        self.pots.extend_from_slice(&snap.pots);
         for list in self.lists.iter_mut().flatten() {
             list.clear();
         }
@@ -619,6 +688,7 @@ impl Mesher {
         let padded = cells.padded;
         let models = self.models.or_else(block_models::installed);
         let lists = &mut self.lists;
+        let pots = &self.pots;
         let tinter = &mut self.tinter;
         for y in 0..SECTION_SIZE {
             for z in 0..SECTION_SIZE {
@@ -633,17 +703,17 @@ impl Mesher {
                     if info.kind == RenderKind::Unsupported {
                         if let Some(set) = models {
                             let neighbour = |dx: i32, dy: i32, dz: i32| {
-                                let offset = dx as isize
-                                    + dz as isize * PAD as isize
-                                    + dy as isize * PAD_LAYER as isize;
-                                padded[i.wrapping_add_signed(offset)]
+                                padded[i.wrapping_add_signed(cell_offset(dx, dy, dz))]
                             };
-                            let model = set.kind(state).and_then(|kind| {
-                                let code = match kind {
-                                    Dynamic::Static => 0,
-                                    _ => model_state::code(kind, state, neighbour),
-                                };
-                                set.model(state, code)
+                            let world_pos = [
+                                section.x * SECTION_SIZE as i32 + x as i32,
+                                section.y * SECTION_SIZE as i32 + y as i32,
+                                section.z * SECTION_SIZE as i32 + z as i32,
+                            ];
+                            let model = set.resolve(state, world_pos, neighbour, || {
+                                pots.iter()
+                                    .find(|(cell, _)| usize::from(*cell) == i)
+                                    .map_or(0, |(_, contents)| *contents)
                             });
                             if let Some(model) = model {
                                 let pass = if model.translucent {
@@ -665,7 +735,7 @@ impl Mesher {
                                     &ctx,
                                     i,
                                     origin,
-                                    tinter,
+                                    (tinter, model_state::dynamic_tint(state)),
                                 );
                             }
                         }
@@ -684,7 +754,7 @@ impl Mesher {
                     let lists = &mut lists[pass];
                     if info.kind == RenderKind::Cross {
                         let (tile, kind) = cross_look(tables, padded, i, info);
-                        let tint = tinter.slot(kind, origin[0], origin[2]);
+                        let tint = tinter.slot(kind, origin);
                         emit_cross(
                             (tile, tint),
                             origin,
@@ -702,10 +772,15 @@ impl Mesher {
                         } else {
                             0
                         };
-                    let tops = if info.liquid {
-                        liquid_heights(tables, padded, i, info.group)
+                    let (tops, flow) = if info.liquid {
+                        (
+                            liquid_heights(tables, padded, i, info.group),
+                            flow::flow_vector(|dx, dy, dz| {
+                                padded[i.wrapping_add_signed(cell_offset(dx, dy, dz))]
+                            }),
+                        )
                     } else {
-                        [[FULL; 2]; 2]
+                        ([[FULL; 2]; 2], (0, 0))
                     };
                     for (face, offset) in FACE_OFFSETS.iter().enumerate() {
                         let n = i.wrapping_add_signed(*offset);
@@ -722,7 +797,18 @@ impl Mesher {
                         }
                         let lights = cells.face_lights(n, face, settings.smooth_lighting);
                         let rotation = if face == 0 { top_rotation } else { 0 };
-                        let tint = tinter.slot(info.tint[face], origin[0], origin[2]);
+                        let tint = tinter.slot(info.tint[face], origin);
+                        if face == 0 && flow != (0, 0) {
+                            emit_flowing_top(
+                                &mut lists[FACE_CROSS as usize],
+                                info,
+                                origin,
+                                &tops,
+                                &lights,
+                                (tint, flow::flow_angle(flow)),
+                            );
+                            continue;
+                        }
                         emit_face(
                             &mut lists[face_slot(face, &tops)],
                             info,
@@ -800,6 +886,41 @@ fn emit_face(
             overlay,
             tint,
             rotation,
+            sky: light.sky,
+            block: light.block,
+            ao: light.ao,
+        }));
+    }
+}
+
+fn cell_offset(dx: i32, dy: i32, dz: i32) -> isize {
+    dx as isize + dz as isize * PAD as isize + dy as isize * PAD_LAYER as isize
+}
+
+fn emit_flowing_top(
+    list: &mut Vec<PackedVertex>,
+    info: &StateRender,
+    origin: [u32; 3],
+    tops: &[[u32; 2]; 2],
+    lights: &[VertexLight; 4],
+    (tint, angle): (u32, f32),
+) {
+    let (sin, cos) = angle.sin_cos();
+    for (corner, c) in FACE_CORNERS[0].iter().enumerate() {
+        let ox = if c[0] == 0 { -1.0 } else { 1.0 };
+        let oz = if c[2] == 0 { -1.0 } else { 1.0 };
+        let light = lights[corner];
+        list.push(PackedVertex::pack_model(ModelVertexFields {
+            x: (origin[0] + c[0]) * MODEL_UNITS + MODEL_BIAS,
+            y: origin[1] * MODEL_UNITS
+                + tops[c[0] as usize][c[2] as usize] * (MODEL_UNITS / FULL)
+                + MODEL_BIAS,
+            z: (origin[2] + c[2]) * MODEL_UNITS + MODEL_BIAS,
+            u: u32::from(block_models::quantise_uv(8.0 + 4.0 * (ox * cos + oz * sin))),
+            v: u32::from(block_models::quantise_uv(8.0 + 4.0 * (oz * cos - ox * sin))),
+            tile: u32::from(info.tex[2]),
+            tint,
+            shade: 0,
             sky: light.sky,
             block: light.block,
             ao: light.ao,
@@ -887,13 +1008,13 @@ fn emit_model(
     ctx: &ModelContext,
     i: usize,
     origin: [u32; 3],
-    tinter: &mut Tinter,
+    (tinter, dynamic): (&mut Tinter, Option<[u8; 3]>),
 ) {
     let own = VertexLight::flat(ctx.cells.cell_light(i));
     let mut tints = [None; tint::COUNT];
     let mut cached: [Option<[VertexLight; 4]>; 6] = [None; 6];
     let half = MODEL_BIAS + 64;
-    let base = origin.map(|o| o * 128);
+    let base = origin.map(|o| o * MODEL_UNITS);
     for quad in set.quads(model) {
         let cull = usize::from(quad.cull);
         let neighbour = (cull < 6).then(|| i.wrapping_add_signed(FACE_OFFSETS[cull]));
@@ -914,8 +1035,10 @@ fn emit_model(
         };
         let flat = neighbour.map_or(own, |n| VertexLight::flat(ctx.cells.cell_light(n)));
         let kind = usize::from(quad.tint) & (tint::COUNT - 1);
-        let slot =
-            *tints[kind].get_or_insert_with(|| tinter.slot(kind as u8, origin[0], origin[2]));
+        let slot = *tints[kind].get_or_insert_with(|| match dynamic {
+            Some(color) if kind == usize::from(tint::DYNAMIC) => tinter.intern(pack_rgb(color)),
+            _ => tinter.slot(kind as u8, origin),
+        });
         for (corner, uv) in quad.corners.iter().zip(&quad.uvs) {
             let light = match smooth {
                 Some(lights) => {
@@ -1212,13 +1335,58 @@ mod tests {
         let mut flowing = world();
         flowing.set_block(2, 2, 2, BlockState::new(8, 3));
         flowing.set_block(3, 2, 2, BlockState::new(8, 5));
-        let mixed = fields(&mesh(&flowing, 0, 0, 0));
+        let mixed = mesh(&flowing, 0, 0, 0);
         let heights: std::collections::BTreeSet<_> = mixed
+            .vertices
             .iter()
-            .filter(|f| f.face == FACE_CROSS)
-            .map(|f| f.y)
+            .filter(|v| v.is_model())
+            .map(|v| v.unpack_model().y)
             .collect();
         assert!(heights.len() >= 2);
+    }
+
+    #[test]
+    fn flowing_water_top_is_a_model_quad_with_the_flow_tile_and_rotated_uv() {
+        let tables = render_tables();
+        let flow_tile = u32::from(tables.texture_id("water_flow").unwrap());
+        let still_tile = u32::from(tables.texture_id("water_still").unwrap());
+
+        let mut still = world();
+        still.set_block(2, 2, 2, WATER);
+        let m = mesh(&still, 0, 0, 0);
+        assert!(m.vertices.iter().all(|v| !v.is_model()));
+        let f = fields(&m);
+        assert!(f.iter().any(|f| f.face == 0 && f.tile == still_tile));
+        assert!(
+            f.iter()
+                .filter(|f| (2..6).contains(&f.face))
+                .all(|f| f.tile == flow_tile)
+        );
+
+        let mut east = world();
+        east.set_block(2, 2, 2, BlockState::new(9, 0));
+        east.set_block(3, 2, 2, BlockState::new(8, 3));
+        let top = |w: &World| -> Vec<_> {
+            mesh(w, 0, 0, 0)
+                .translucent()
+                .iter()
+                .filter(|v| v.is_model())
+                .take(4)
+                .map(|v| v.unpack_model())
+                .collect()
+        };
+        let own = top(&east);
+        assert_eq!(own.len(), 4);
+        assert!(own.iter().all(|f| f.tile == flow_tile));
+        assert_eq!(own.iter().map(|f| f.u).sum::<u32>(), 4 * 8 * 4);
+        assert_eq!(own.iter().map(|f| f.v).sum::<u32>(), 4 * 8 * 4);
+
+        let mut south = world();
+        south.set_block(2, 2, 2, BlockState::new(9, 0));
+        south.set_block(2, 2, 3, BlockState::new(8, 3));
+        let turned = top(&south);
+        let uv = |v: &[ModelVertexFields]| v.iter().map(|f| (f.u, f.v)).collect::<Vec<_>>();
+        assert_ne!(uv(&own), uv(&turned));
     }
 
     #[test]
@@ -1939,6 +2107,25 @@ mod tests {
             stairs.pop();
             stairs += "}}";
             put(&state("oak_stairs"), stairs);
+            put(
+                &state("flower_pot"),
+                r#"{"variants": {"contents=empty": {"model": "slab"},
+                    "contents=rose": {"model": "torch"}}}"#
+                    .into(),
+            );
+            put(
+                &model("wire_dot"),
+                r##"{"textures": {"t": "blocks/stone"}, "elements": [{"from": [5, 0, 5],
+                    "to": [11, 0, 11], "faces": {"up": {"texture": "#t", "tintindex": 0}}}]}"##
+                    .into(),
+            );
+            put(
+                &state("redstone_wire"),
+                r#"{"variants": {
+                    "east=none,north=none,south=none,west=none": {"model": "wire_dot"},
+                    "east=side,north=none,south=none,west=none": {"model": "torch"}}}"#
+                    .into(),
+            );
             ModelSet::build(&mut |path| files.get(path).cloned())
         })
     }
@@ -1955,6 +2142,45 @@ mod tests {
             .filter(|v| v.is_model())
             .map(|v| v.unpack_model())
             .collect()
+    }
+
+    fn max_height(m: &SectionMesh) -> u32 {
+        model_fields(m).iter().map(|f| f.y).max().unwrap_or(0)
+    }
+
+    #[test]
+    fn flower_pots_show_the_contents_from_the_tile_data() {
+        let base = 3 * 128 + MODEL_BIAS;
+        let mut w = world();
+        w.set_block(3, 3, 3, BlockState::new(140, 0));
+        assert_eq!(max_height(&mesh_models(&w)), base);
+        w.tiles
+            .set_data([3, 3, 3], mako_world::TileData::FlowerPot { contents: 1 });
+        assert_eq!(max_height(&mesh_models(&w)), base + 10 * 8);
+        w.tiles
+            .set_data([3, 3, 3], mako_world::TileData::FlowerPot { contents: 0 });
+        assert_eq!(max_height(&mesh_models(&w)), base);
+    }
+
+    #[test]
+    fn redstone_wire_connects_and_takes_the_power_tint() {
+        let base = 3 * 128 + MODEL_BIAS;
+        let mut w = world();
+        w.set_block(3, 3, 3, BlockState::new(55, 15));
+        assert_eq!(max_height(&mesh_models(&w)), base);
+        w.set_block(4, 3, 3, BlockState::new(55, 0));
+        let m = mesh_models(&w);
+        assert_eq!(max_height(&m), base + 10 * 8);
+        let tint = |m: &SectionMesh| {
+            let slot = model_fields(m)[0].tint as usize;
+            m.tints[slot]
+        };
+        let mut lit = world();
+        lit.set_block(3, 3, 3, BlockState::new(55, 15));
+        let mut dark = world();
+        dark.set_block(3, 3, 3, BlockState::new(55, 0));
+        assert_eq!(tint(&mesh_models(&lit)), 0xFF3200);
+        assert_eq!(tint(&mesh_models(&dark)), 0x4C0000);
     }
 
     #[test]

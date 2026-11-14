@@ -792,6 +792,9 @@ public final class Oracle {
 
 	private boolean setupVisible(MinecraftClient mc) {
 		ClientPlayerEntity player = mc.player;
+		if (removeStrayClientEntities(mc)) {
+			return false;
+		}
 		if (Math.abs(player.x - scenario.start.x) > 1.0E-9 || Math.abs(player.z - scenario.start.z) > 1.0E-9) {
 			return false;
 		}
@@ -914,6 +917,17 @@ public final class Oracle {
 			mc.world.addEntity(FIRST_ENTITY_ID + i, entity);
 			targets.add(entity);
 		}
+	}
+
+	private static boolean removeStrayClientEntities(MinecraftClient mc) {
+		boolean removed = false;
+		for (Entity entity : new ArrayList<>(mc.world.entities)) {
+			if (!(entity instanceof PlayerEntity) && entity.getEntityId() < FIRST_ENTITY_ID) {
+				mc.world.removeEntity(entity.getEntityId());
+				removed = true;
+			}
+		}
+		return removed;
 	}
 
 	private void removeTargets(MinecraftClient mc) {

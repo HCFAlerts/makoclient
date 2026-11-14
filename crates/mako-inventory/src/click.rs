@@ -111,10 +111,14 @@ impl Window {
         let Some(columns) = self.crafting_columns() else {
             return;
         };
+        let kept = crafting::kept_cell(&self.crafting_matrix(inv)).map(|cell| cell + 1);
         for index in 1..=columns * columns {
             let Some(mut stack) = self.stack(inv, index).cloned() else {
                 continue;
             };
+            if Some(index) == kept && stack.count == 1 {
+                continue;
+            }
             if stack.count > 1 {
                 stack.count -= 1;
                 self.set_stack(inv, index, Some(stack));

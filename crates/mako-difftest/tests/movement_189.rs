@@ -496,6 +496,7 @@ fn targets(expected: &Value) -> Result<Vec<Target>> {
             bb: Aabb::new(b[0], b[1], b[2], b[3], b[4], b[5]),
             border: f32::from_bits(hex32(&e["margin"])?),
             player: flag(&e["player"])?,
+            vehicle: false,
         });
     }
     Ok(out)
@@ -931,6 +932,7 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
                 pitch: player.pitch,
                 adventure: false,
                 local: false,
+                own_id: None,
             };
             clicker.tick(&mut world, &picked, click_input, &env, &mut actions);
             input.using_item = clicker.is_using();

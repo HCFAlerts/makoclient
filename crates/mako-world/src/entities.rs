@@ -1,6 +1,8 @@
 use rustc_hash::FxHashMap;
 
+use crate::dragon::{DragonTrail, MOB_ENDER_DRAGON, wrap_degrees_f32};
 use crate::inventory::ItemStack;
+use crate::smoothing::Smoothed;
 
 pub const MAX_ENTITIES: usize = 1 << 16;
 pub const FLAG_BURNING: u8 = 0x01;
@@ -109,12 +111,15 @@ pub struct Entity {
     pub leash: Option<i32>,
     pub meta: [i32; META_SLOTS],
     pub max_health: Option<f32>,
+    pub reported_health: Option<f32>,
     pub pose: [[f32; 3]; STAND_PARTS],
     pub velocity: [i16; 3],
     pub velocity_updates: u8,
     pub moves: u8,
     pub looks: u8,
     pub teleports: u8,
+    pub bed: Option<[i32; 3]>,
+    pub smooth: Smoothed,
 }
 
 impl Entity {
@@ -133,12 +138,15 @@ impl Entity {
             leash: None,
             meta: default_meta(),
             max_health: None,
+            reported_health: None,
             pose: STAND_DEFAULT_POSE,
             velocity: [0; 3],
             velocity_updates: 0,
             moves: 0,
             looks: 0,
             teleports: 0,
+            bed: None,
+            smooth: Smoothed::at(pos, yaw),
         }
     }
 
@@ -240,23 +248,31 @@ pub fn angle_degrees(angle: i8) -> f32 {
 #[derive(Debug, Default)]
 pub struct Entities {
     by_id: FxHashMap<i32, Entity>,
+    trails: FxHashMap<i32, DragonTrail>,
+    driven: Option<i32>,
 }
 
 impl Entities {
-    pub fn spawn(&mut self, id: i32, entity: Entity) -> bool {
+    pub fn spawn(&mut self, id: i32, mut entity: Entity) -> bool {
         if self.by_id.len() >= MAX_ENTITIES && !self.by_id.contains_key(&id) {
             return false;
         }
+        entity.smooth = Smoothed::at(entity.pos, entity.yaw);
+        entity.smooth.driven = self.driven == Some(id);
+        self.trails.remove(&id);
         self.by_id.insert(id, entity);
         true
     }
 
     pub fn remove(&mut self, id: i32) -> Option<Entity> {
+        self.trails.remove(&id);
         self.by_id.remove(&id)
     }
 
     pub fn clear(&mut self) {
+        self.trails.clear();
         self.by_id.clear();
+        self.driven = None;
     }
 
     pub fn get(&self, id: i32) -> Option<&Entity> {
@@ -282,6 +298,7 @@ impl Entities {
             e.pos.z = e.pos.z.wrapping_add(i32::from(delta[2]));
             e.on_ground = on_ground;
             e.moves = e.moves.wrapping_add(1);
+            e.server_move(None);
         }
     }
 
@@ -291,6 +308,7 @@ impl Entities {
             e.pitch = pitch;
             e.on_ground = on_ground;
             e.looks = e.looks.wrapping_add(1);
+            e.server_move(Some(yaw));
         }
     }
 
@@ -301,7 +319,46 @@ impl Entities {
             e.pitch = pitch;
             e.on_ground = on_ground;
             e.teleports = e.teleports.wrapping_add(1);
+            e.server_teleport(yaw);
         }
+    }
+
+    pub fn tick_smoothing(&mut self) {
+        for (id, e) in &mut self.by_id {
+            if e.kind
+                == (EntityKind::Mob {
+                    kind: MOB_ENDER_DRAGON,
+                })
+                && e.health() > 0.0
+            {
+                e.smooth.yaw = wrap_degrees_f32(e.smooth.yaw);
+                self.trails
+                    .entry(*id)
+                    .or_default()
+                    .record(e.smooth.yaw, e.smooth.pos[1]);
+            }
+            e.tick_smoothing();
+        }
+    }
+
+    pub fn set_driven(&mut self, id: Option<i32>) {
+        if self.driven == id {
+            return;
+        }
+        for (old, driven) in [(self.driven, false), (id, true)] {
+            if let Some(e) = old.and_then(|old| self.by_id.get_mut(&old)) {
+                e.smooth.driven = driven;
+            }
+        }
+        self.driven = id;
+    }
+
+    pub fn smoothed_mut(&mut self, id: i32) -> Option<&mut Smoothed> {
+        self.by_id.get_mut(&id).map(|e| &mut e.smooth)
+    }
+
+    pub fn dragon_trail(&self, id: i32) -> Option<&DragonTrail> {
+        self.trails.get(&id)
     }
 
     pub fn head_look(&mut self, id: i32, head_yaw: i8) {
@@ -313,6 +370,12 @@ impl Entities {
     pub fn set_flags(&mut self, id: i32, flags: u8) {
         if let Some(e) = self.by_id.get_mut(&id) {
             e.flags = flags;
+        }
+    }
+
+    pub fn set_bed(&mut self, id: i32, bed: Option<[i32; 3]>) {
+        if let Some(e) = self.by_id.get_mut(&id) {
+            e.bed = bed;
         }
     }
 
@@ -334,6 +397,9 @@ impl Entities {
                 }
             }
             MetaValue::Float(v) => {
+                if index == META_HEALTH {
+                    e.reported_health = Some(v);
+                }
                 if let Some(slot) = e.meta.get_mut(index) {
                     *slot = v.to_bits() as i32;
                 }
@@ -386,6 +452,7 @@ impl Entities {
         if let Some(e) = self.by_id.get_mut(&id) {
             e.velocity = velocity;
             e.velocity_updates = e.velocity_updates.wrapping_add(1);
+            e.server_velocity(velocity);
         }
     }
 
@@ -554,6 +621,17 @@ mod meta_tests {
 
     fn at(kind: EntityKind) -> Entity {
         Entity::new(kind, FixedPos { x: 0, y: 0, z: 0 }, 0, 0)
+    }
+
+    #[test]
+    fn reported_health_is_only_known_after_the_server_sends_it() {
+        let mut entities = Entities::default();
+        entities.spawn(1, at(EntityKind::Player { uuid: 1 }));
+        assert_eq!(entities.get(1).unwrap().reported_health, None);
+        entities.apply_meta(1, 0, MetaValue::Int(0));
+        assert_eq!(entities.get(1).unwrap().reported_health, None);
+        entities.apply_meta(1, META_HEALTH as u8, MetaValue::Float(13.5));
+        assert_eq!(entities.get(1).unwrap().reported_health, Some(13.5));
     }
 
     #[test]

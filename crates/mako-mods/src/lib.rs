@@ -3,9 +3,14 @@ mod clicks;
 mod combo;
 mod config;
 pub mod control;
+mod cooldown;
 mod crosshair;
 mod freelook;
+mod glint;
 pub mod keys;
+mod motion_blur;
+mod nick;
+mod old_animations;
 mod sneak;
 mod sprint;
 mod zoom;
@@ -21,9 +26,17 @@ pub use config::{
     WALLPAPERS, Wallpaper, format_color, parse_color,
 };
 pub use control::{ControlError, ServerPolicy};
+pub use cooldown::{Cooldown, Cooldowns, ENDER_PEARL, GOLDEN_APPLE, length as cooldown_length};
 pub use crosshair::{CROSSHAIR_GRID, CrosshairPixels};
 pub use freelook::FreeLook;
+pub use glint::{GlintStyle, VANILLA_TINT, is_shiny_potion};
 pub use keys::{Capture, KeyBind, KeyCapture};
+pub use motion_blur::{blend_weight, strength as motion_blur_strength};
+pub use nick::{
+    DEFAULT_NICK, MAX_NICK_CHARS, ampersand_to_codes, clean_nick_text, codes_to_ampersand,
+    name_matches,
+};
+pub use old_animations::{OldAnimations, block_hit_swing};
 pub use sneak::SneakToggle;
 pub use sprint::SprintToggle;
 pub use zoom::Zoom;
@@ -52,3 +65,9 @@ pub const HURT_CAM: &str = "hurt_cam";
 pub const BLOCK_OUTLINE: &str = "block_outline";
 pub const FOV_CHANGER: &str = "fov_changer";
 pub const HIT_COLOUR: &str = "hit_colour";
+pub const NICK_HIDER: &str = "nick_hider";
+pub const HEALTH_INDICATOR: &str = "health_indicator";
+pub const COOLDOWNS: &str = "cooldowns";
+pub const GLINT_COLOR: &str = "glint_color";
+pub const MOTION_BLUR: &str = "motion_blur";
+pub const OLD_ANIMATIONS: &str = "old_animations";

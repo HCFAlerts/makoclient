@@ -93,6 +93,9 @@ const fn build_objects() -> [Option<EntitySize>; 256] {
     t[10] = solid(0.98, 0.7, true);
     t[50] = passive(0.98, 0.98);
     t[51] = solid(2.0, 2.0, true);
+    t[70] = solid(0.98, 0.98, true);
+    t[71] = solid(0.5, 0.5, true);
+    t[77] = solid(0.5, 0.5, true);
     t[60] = passive(0.5, 0.5);
     t[61] = passive(0.25, 0.25);
     t[62] = passive(0.25, 0.25);
@@ -125,6 +128,10 @@ const WITHER_SKELETON: i32 = 1;
 const MOB_SKELETON: u8 = 51;
 const MOB_SLIME: u8 = 55;
 const MOB_MAGMA_CUBE: u8 = 62;
+const MOB_GUARDIAN: u8 = 68;
+const GUARDIAN_FLAGS_META: usize = 16;
+const GUARDIAN_ELDER: i32 = 4;
+const ELDER_SCALE: f32 = 2.35;
 
 fn scaled(size: EntitySize, width: f32, height: f32) -> EntitySize {
     EntitySize {
@@ -137,9 +144,14 @@ fn scaled(size: EntitySize, width: f32, height: f32) -> EntitySize {
 impl crate::Entity {
     pub fn target_size(&self) -> Option<EntitySize> {
         match self.kind {
-            crate::EntityKind::Player { .. }
-            | crate::EntityKind::Painting { .. }
-            | crate::EntityKind::XpOrb { .. } => None,
+            crate::EntityKind::Player { .. } | crate::EntityKind::XpOrb { .. } => None,
+            crate::EntityKind::Painting { .. } => Some(EntitySize {
+                width: 0.5,
+                height: 0.5,
+                border: BORDER,
+                targetable: true,
+                fixed: true,
+            }),
             crate::EntityKind::Mob { kind } => {
                 let base = mob_size(kind).filter(|s| s.targetable)?;
                 let size = match kind {
@@ -149,6 +161,9 @@ impl crate::Entity {
                     }
                     MOB_SKELETON if self.meta_int(SKELETON_TYPE_META) == WITHER_SKELETON => {
                         scaled(base, 0.72, 2.535)
+                    }
+                    MOB_GUARDIAN if self.meta_int(GUARDIAN_FLAGS_META) & GUARDIAN_ELDER != 0 => {
+                        scaled(base, base.width * ELDER_SCALE, base.height * ELDER_SCALE)
                     }
                     _ => base,
                 };
@@ -227,6 +242,16 @@ mod tests {
     }
 
     #[test]
+    fn elder_guardians_are_two_point_three_five_times_larger() {
+        let guardian = mob(68).target_size().unwrap();
+        let elder = with_meta(mob(68), 16, 4).target_size().unwrap();
+        assert_eq!(guardian.width, 0.85);
+        assert_eq!(elder.width, 0.85f32 * 2.35f32);
+        assert_eq!(elder.height, 0.85f32 * 2.35f32);
+        assert_eq!(with_meta(mob(68), 16, 2).target_size().unwrap(), guardian);
+    }
+
+    #[test]
     fn objects_follow_the_collidable_rules() {
         let object = |kind| entity(EntityKind::Object { kind, data: 0 });
         assert!(object(1).target_size().is_some());
@@ -235,6 +260,17 @@ mod tests {
         assert!(object(60).target_size().is_none());
         assert!(object(50).target_size().is_none());
         assert!(object(78).target_size().is_some());
+        assert_eq!(object(70).target_size().unwrap().width, 0.98);
+        assert!(object(71).target_size().is_some());
+        assert!(object(77).target_size().is_some());
+        assert!(
+            entity(EntityKind::Painting {
+                motive: 0,
+                direction: 0
+            })
+            .target_size()
+            .is_some()
+        );
         assert_eq!(
             with_meta(object(78), 10, 1).target_size().unwrap().height,
             0.9875
