@@ -420,6 +420,14 @@ impl VersionJar {
     }
 }
 
+pub const CLOUDS_TEXTURE: &str = "assets/minecraft/textures/environment/clouds.png";
+
+impl VersionJar {
+    pub fn cloud_texture(&mut self) -> Result<Image> {
+        decode_png(&self.read(CLOUDS_TEXTURE)?)
+    }
+}
+
 pub const ARMOUR_MATERIALS: [&str; 5] = ["leather", "chainmail", "iron", "diamond", "gold"];
 pub const ARMOUR_WIDTH: u32 = 64;
 pub const ARMOUR_HEIGHT: u32 = 32;

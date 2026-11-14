@@ -17,8 +17,8 @@ use mako_render::first_person::HandUse;
 use mako_render::player_model::display_matrix;
 use mako_render::sections_affected_by;
 use mako_render::{
-    Boxes, Camera, Cape, CapeSwing, DayClock, Dimension, EntityMesh, Frustum, HandArm,
-    INVENTORY_MODEL_SCALE, MeshQueue, PlayerInstance, PlayerPose, Renderer, SkyState,
+    Boxes, Camera, Cape, CapeSwing, CloudSettings, DayClock, Dimension, EntityMesh, Frustum,
+    HandArm, INVENTORY_MODEL_SCALE, MeshQueue, PlayerInstance, PlayerPose, Renderer, SkyState,
     backend_candidates, checker_atlas, mesh_sections, name_tag_anchor, rgba,
 };
 use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START};
@@ -196,6 +196,7 @@ pub struct App {
     difficulty: Option<u8>,
     music_context: Option<MusicContext>,
     day: DayClock,
+    cloud_ticks: f64,
     dimension: Dimension,
     mods: Mods,
     mod_menu: ModMenu,
@@ -266,6 +267,23 @@ pub fn load_sky_textures(renderer: &mut Renderer) -> bool {
         Ok((sun, moon)) => renderer.set_sky_textures(&sun, &moon),
         Err(error) => {
             log::warn!("cannot load 1.8.9 sun and moon textures, they are not drawn: {error}");
+            false
+        }
+    }
+}
+
+pub fn load_cloud_texture(renderer: &mut Renderer) -> bool {
+    let load = || -> Result<_> { Ok(MinecraftDir::locate()?.version("1.8.9")?.cloud_texture()?) };
+    match load() {
+        Ok(image) => {
+            let ok = renderer.set_cloud_texture(&image);
+            if !ok {
+                log::warn!("the 1.8.9 cloud texture is not 256x256, clouds are not drawn");
+            }
+            ok
+        }
+        Err(error) => {
+            log::warn!("cannot load the 1.8.9 cloud texture, clouds are not drawn: {error}");
             false
         }
     }
@@ -444,6 +462,7 @@ impl App {
             difficulty: None,
             music_context: None,
             day: DayClock::default(),
+            cloud_ticks: 0.0,
             dimension: Dimension::default(),
             mods,
             mod_menu: ModMenu::new(),
@@ -535,6 +554,7 @@ impl App {
         }
         self.skins_loaded = load_skins(&renderer);
         load_sky_textures(&mut renderer);
+        load_cloud_texture(&mut renderer);
         load_armour(&renderer);
         if !self.options.checker {
             load_particle_assets(&mut renderer, &atlas);
@@ -1987,11 +2007,17 @@ impl App {
 
         if self.in_game {
             self.day.advance(dt);
+            self.cloud_ticks += f64::from(dt) * mako_render::daylight::TICKS_PER_SECOND;
         }
         if let Some(gfx) = &mut self.gfx {
             gfx.renderer.set_sky_state(SkyState {
                 time: self.day.time(),
                 dimension: self.dimension,
+            });
+            gfx.renderer.set_cloud_ticks(self.cloud_ticks);
+            gfx.renderer.set_cloud_settings(CloudSettings {
+                enabled: self.game_options.clouds,
+                fancy: self.game_options.fancy_graphics,
             });
         }
         self.update_audio();

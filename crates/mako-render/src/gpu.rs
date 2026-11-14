@@ -5,6 +5,7 @@ use mako_assets::{BlockAtlas, Image};
 
 use crate::boxes::{BoxRenderer, Boxes};
 use crate::camera::Camera;
+use crate::clouds::{CloudRenderer, CloudSettings, Weather};
 use crate::crack::{Crack, CrackRenderer};
 use crate::daylight::{Environment, SkyState, celestial_angle, sun_brightness};
 use crate::entities::{EntityMesh, EntityRenderer};
@@ -67,6 +68,10 @@ pub struct Renderer {
     outline_target: Option<(Vec3, Vec3)>,
     sky: SkyRenderer,
     sky_state: SkyState,
+    clouds: CloudRenderer,
+    cloud_settings: CloudSettings,
+    cloud_ticks: f64,
+    cloud_weather: Weather,
     particles: ParticleRenderer,
     particle_batch: ParticleBatch,
     cracks: Option<CrackRenderer>,
@@ -284,6 +289,7 @@ impl Renderer {
         let entity_renderer = EntityRenderer::new(&device, config.format, DEPTH_FORMAT);
         let outline = OutlineRenderer::new(&device, config.format, DEPTH_FORMAT);
         let sky = SkyRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
+        let clouds = CloudRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
         let mut particles = ParticleRenderer::new(&device, config.format, DEPTH_FORMAT);
         particles.set_atlas(&device, world.atlas_view());
         let cracks = CrackRenderer::new(&device, &queue, atlas, config.format, DEPTH_FORMAT);
@@ -307,6 +313,10 @@ impl Renderer {
             outline_target: None,
             sky,
             sky_state: SkyState::default(),
+            clouds,
+            cloud_settings: CloudSettings::default(),
+            cloud_ticks: 0.0,
+            cloud_weather: Weather::default(),
             particles,
             particle_batch: ParticleBatch::default(),
             cracks,
@@ -387,6 +397,22 @@ impl Renderer {
 
     pub fn set_sky_textures(&mut self, sun: &Image, moon_phases: &Image) -> bool {
         self.sky.set_textures(sun, moon_phases)
+    }
+
+    pub fn set_cloud_texture(&mut self, image: &Image) -> bool {
+        self.clouds.set_mask(image)
+    }
+
+    pub fn set_cloud_settings(&mut self, settings: CloudSettings) {
+        self.cloud_settings = settings;
+    }
+
+    pub fn set_cloud_ticks(&mut self, ticks: f64) {
+        self.cloud_ticks = ticks;
+    }
+
+    pub fn set_cloud_weather(&mut self, rain: f32, thunder: f32) {
+        self.cloud_weather = Weather { rain, thunder };
     }
 
     pub fn set_armour_textures(&self, textures: &[Option<Image>]) {
@@ -560,6 +586,14 @@ impl Renderer {
             &environment,
             self.sky_state.time,
         );
+        self.clouds.prepare(
+            &view_proj,
+            camera.position,
+            &environment,
+            self.cloud_ticks,
+            self.cloud_settings,
+            self.cloud_weather,
+        );
         self.world.prepare(&view_proj, camera.position);
         self.box_renderer
             .prepare(&self.device, &self.queue, &view_proj, &self.boxes);
@@ -643,6 +677,7 @@ impl Renderer {
             }
             self.outline.draw(&mut pass);
             self.world.draw_translucent(&mut pass);
+            self.clouds.draw(&mut pass);
             self.particles.draw(&mut pass);
         }
         if self.entity_renderer.has_hand() {

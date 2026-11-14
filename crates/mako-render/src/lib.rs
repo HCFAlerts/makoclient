@@ -2,6 +2,7 @@ pub mod arena;
 pub mod atlas;
 pub mod boxes;
 pub mod camera;
+pub mod clouds;
 pub mod crack;
 pub mod daylight;
 pub mod entities;
@@ -24,6 +25,7 @@ pub mod world_renderer;
 pub use atlas::checker_atlas;
 pub use boxes::Boxes;
 pub use camera::{Camera, MoveInput};
+pub use clouds::{CloudSettings, Weather};
 pub use daylight::{DayClock, Dimension, SkyState};
 pub use entities::{
     Armour, Cape, EntityMesh, HandArm, HeldItem, LEATHER_DEFAULT, PlayerInstance, SKIN_SLOTS,
