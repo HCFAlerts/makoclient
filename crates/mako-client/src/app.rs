@@ -70,6 +70,7 @@ use crate::options_menu::OptionsMenu;
 use crate::pack_menu::{PACK_ICON_X, PACK_ICON_Y, PackAction, PackEntry, PackMenu, PackPrompt};
 use crate::packs;
 use crate::particles::Particles;
+use crate::projectiles::{Projectiles, shaken_pitch};
 use crate::screenshot;
 use crate::server_ui::{invisible_to_viewer, name_tag_visible};
 use crate::settings::Settings;
@@ -209,6 +210,7 @@ pub struct App {
     lang: Arc<Translations>,
     entity_view: HashMap<i32, Vec3>,
     animator: Animator,
+    projectiles: Projectiles,
     skins_loaded: bool,
     mobs_loaded: bool,
     glint_clock: f32,
@@ -765,6 +767,7 @@ impl App {
             lang: Arc::new(Translations::default()),
             entity_view: HashMap::new(),
             animator: Animator::default(),
+            projectiles: Projectiles::default(),
             skins_loaded: false,
             mobs_loaded: false,
             glint_clock: 0.0,
@@ -1327,6 +1330,7 @@ impl App {
         self.free_fly = false;
         self.entity_view.clear();
         self.animator.clear();
+        self.projectiles.clear();
         self.sounds.reset();
         self.particles.clear();
         self.self_model.clear();
@@ -1422,6 +1426,7 @@ impl App {
             }
         }
         self.animator.track(&self.world.entities);
+        self.projectiles.sync(&self.world.entities);
         for &(id, event) in &changes.entity_events {
             self.animator.event(id, event);
         }
@@ -2904,7 +2909,11 @@ impl App {
             let (bx, by, bz) = entity.pos.to_blocks();
             let block = Vec3::new(bx.floor() as f32, by.floor() as f32, bz.floor() as f32);
             let held = entity.equipment[SLOT_HELD].and_then(|worn| self.item_icons.held(&worn));
-            let pos = sample.position;
+            let simulated = self.projectiles.sample(*id);
+            let pos = simulated.map_or(sample.position, |s| {
+                let [x, y, z] = s.position;
+                Vec3::new(x as f32, y as f32, z as f32)
+            });
             let age = sample.age;
             let yaw = entity.yaw_degrees();
             let hurt = sample.hurt;
@@ -2946,7 +2955,9 @@ impl App {
                         mesh.boat(pos, yaw, wobble, lamp_at(pos + Vec3::Y * 0.3), hurt);
                     }
                     OBJECT_ARROW => {
-                        let direction = arrow_direction(yaw, entity.pitch_degrees());
+                        let (yaw, pitch) = simulated
+                            .map_or((yaw, entity.pitch_degrees()), |s| (s.yaw, shaken_pitch(&s)));
+                        let direction = arrow_direction(yaw, pitch);
                         mesh.arrow(pos + Vec3::Y * 0.1, direction, lamp_at(pos));
                     }
                     OBJECT_SNOWBALL
@@ -3821,6 +3832,7 @@ impl App {
             None => return,
         };
         self.animator.advance(dt, &self.world.entities);
+        self.projectiles.advance(dt, &self.world);
         if self.sim.is_active() {
             self.self_model.update(dt, &self.sim.player);
         } else {

@@ -1113,6 +1113,17 @@ fn trace_blocks(
     trace
 }
 
+pub(crate) fn trace_block_hit(
+    world: &World,
+    from: Point,
+    to: Point,
+    scratch: &mut Vec<Aabb>,
+) -> Option<(Point, [i32; 3])> {
+    trace_blocks(world, from, to, TraceMode::Solid, scratch)
+        .hit
+        .map(|(pos, block, _)| (pos, block))
+}
+
 pub fn pick(
     world: &World,
     eye: Point,
