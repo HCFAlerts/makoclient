@@ -173,6 +173,7 @@ pub struct App {
     score: i32,
     experience: Option<(f32, i32)>,
     gamemode: u8,
+    vehicle: Option<i32>,
     shift: bool,
     perspective: Perspective,
     self_model: SelfModel,
@@ -400,6 +401,7 @@ impl App {
             score: 0,
             experience: None,
             gamemode: 0,
+            vehicle: None,
             shift: false,
             perspective: Perspective::First,
             self_model: SelfModel::default(),
@@ -621,6 +623,7 @@ impl App {
         self.score = 0;
         self.experience = None;
         self.gamemode = 0;
+        self.vehicle = None;
         self.containers.reset();
         self.container_shown = false;
         self.open_screen(Screen::Playing);
@@ -753,6 +756,9 @@ impl App {
             self.gamemode = gamemode & 7;
             self.containers.set_creative(self.gamemode == 1);
             self.sim.set_gamemode(gamemode);
+        }
+        if let Some(vehicle) = changes.vehicle {
+            self.vehicle = (vehicle >= 0).then_some(vehicle);
         }
         if let Some((flags, fly_speed, walk_speed)) = changes.abilities {
             self.sim.set_abilities(flags, fly_speed, walk_speed);
@@ -936,6 +942,16 @@ impl App {
         let self_model = &mut self.self_model;
         let broken = &mut self.broken;
         let held = self.attack_held;
+        self.sim.ride = self.vehicle.and_then(|id| {
+            let entity = self.world.entities.get(id)?;
+            let (x, y, z) = entity.pos.to_blocks();
+            let (object, mob) = match entity.kind {
+                mako_world::EntityKind::Object { kind, .. } => (Some(kind), None),
+                mako_world::EntityKind::Mob { kind } => (None, Some(kind)),
+                mako_world::EntityKind::Player { .. } => (None, None),
+            };
+            Some(([x, y, z], mako_physics::mounted_offset(object, mob)))
+        });
         let creative = self.gamemode == 1;
         let spectator = self.gamemode == 3;
         let sounds = &mut self.sounds;

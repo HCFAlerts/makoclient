@@ -156,6 +156,7 @@ pub struct SentState {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TickOutput {
     pub send_abilities: bool,
+    pub steer: Option<crate::ride::Steer>,
     pub sprint_action: Option<EntityAction>,
     pub sneak_action: Option<EntityAction>,
     pub packet: MovePacket,
@@ -1018,6 +1019,7 @@ impl<R: Ruleset> Player<R> {
         }
         TickOutput {
             send_abilities: std::mem::take(&mut self.send_abilities),
+            steer: None,
             sprint_action,
             sneak_action,
             packet,

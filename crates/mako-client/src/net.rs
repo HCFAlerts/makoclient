@@ -17,7 +17,7 @@ use mako_protocol::play::serverbound::{
     Animation, Chat, ClientStatus, DigStatus as DigStatusPacket,
     EntityAction as EntityActionPacket, EntityActionKind, HeldItemChange, Player, PlayerAbilities,
     PlayerBlockPlacement, PlayerDigging, PlayerLook, PlayerPosition, PlayerPositionAndLook,
-    UseAction, UseEntity,
+    STEER_JUMP, STEER_UNMOUNT, SteerVehicle, UseAction, UseEntity,
 };
 use mako_world::inventory::HOTBAR_SIZE;
 use mako_world::{
@@ -190,6 +190,7 @@ pub struct Changes {
     pub experience: Option<(f32, i32)>,
     pub gamemode: Option<u8>,
     pub abilities: Option<(u8, f32, f32)>,
+    pub vehicle: Option<i32>,
     pub hardcore: Option<bool>,
     pub score: Option<i32>,
     pub saturation: Option<f32>,
@@ -342,6 +343,9 @@ impl NetSession {
             }
             ServerEvent::GameState { reason: 3, value } => {
                 changes.gamemode = Some(value as u8);
+            }
+            ServerEvent::EntityAttached { id, vehicle, .. } if id == self.entity_id => {
+                changes.vehicle = Some(vehicle);
             }
             ServerEvent::Abilities {
                 flags,
@@ -816,6 +820,7 @@ impl NetSession {
                 }))
                 .context("cannot send entity action")?;
         }
+        let steer = output.steer;
         let packet = match output.packet {
             MovePacket::Ground { on_ground } => ClientPacket::Player(Player { on_ground }),
             MovePacket::Look {
@@ -846,7 +851,26 @@ impl NetSession {
                 on_ground,
             }),
         };
-        self.connection.send(packet).context("cannot send movement")
+        self.connection
+            .send(packet)
+            .context("cannot send movement")?;
+        if let Some(steer) = steer {
+            let mut flags = 0;
+            if steer.jump {
+                flags |= STEER_JUMP;
+            }
+            if steer.sneak {
+                flags |= STEER_UNMOUNT;
+            }
+            self.connection
+                .send(ClientPacket::SteerVehicle(SteerVehicle {
+                    sideways: steer.sideways,
+                    forward: steer.forward,
+                    flags,
+                }))
+                .context("cannot send steer input")?;
+        }
+        Ok(())
     }
 }
 

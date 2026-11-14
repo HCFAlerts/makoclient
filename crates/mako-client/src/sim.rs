@@ -16,6 +16,7 @@ pub enum Phase<'a> {
 
 pub struct Sim {
     pub player: Player,
+    pub ride: Option<([f64; 3], f64)>,
     accumulator: f64,
     active: bool,
 }
@@ -32,6 +33,7 @@ impl Sim {
     pub fn new() -> Self {
         Self {
             player: Player::new(0.0, 0.0, 0.0, 0.0, 0.0),
+            ride: None,
             accumulator: 0.0,
             active: false,
         }
@@ -122,7 +124,10 @@ impl Sim {
             if self.ready(world) {
                 let mut tick_input = *input;
                 each(Phase::Before(&mut self.player, world, &mut tick_input))?;
-                let output = self.player.tick(world, &tick_input);
+                let output = match self.ride {
+                    Some((anchor, offset)) => self.player.ride(&tick_input, anchor, offset),
+                    None => self.player.tick(world, &tick_input),
+                };
                 each(Phase::After(&output, &self.player, world))?;
             }
         }

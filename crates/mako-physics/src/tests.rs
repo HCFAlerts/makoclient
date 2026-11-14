@@ -1044,3 +1044,47 @@ fn panes_connect_to_their_own_kind_glass_and_solid_blocks_only() {
     stained.set_block(1, 64, 0, STONE);
     assert_eq!(boxes_at(&stained, 0, 64, 0).len(), 1);
 }
+
+#[test]
+fn riding_follows_the_vehicle_and_sends_look_and_steer_input() {
+    let world = flat_world();
+    let mut p = settled(&world);
+    let input = Input {
+        forward: true,
+        left: true,
+        jump: true,
+        sneak: true,
+        ..Input::default()
+    };
+    let out = p.ride(
+        &input,
+        [10.0, 64.0, 5.0],
+        crate::mounted_offset(Some(1), None),
+    );
+    assert_eq!((p.x, p.z), (10.0, 5.0));
+    assert!((p.y - (64.0 - 0.30000001192092896 - 0.35)).abs() < 1e-12);
+    assert!(matches!(out.packet, MovePacket::Look { .. }));
+    let steer = out.steer.unwrap();
+    assert!((steer.forward - 0.3).abs() < 1e-6 && (steer.sideways - 0.3).abs() < 1e-6);
+    assert!(steer.jump && steer.sneak);
+    assert!(p.tick(&world, &Input::default()).steer.is_none());
+}
+
+#[test]
+fn riding_clears_motion_and_fall_distance() {
+    let world = flat_world();
+    let mut p = settled(&world);
+    p.motion_y = -2.0;
+    p.fall_distance = 9.0;
+    p.ride(&Input::default(), [0.0, 70.0, 0.0], 0.0);
+    assert_eq!(
+        (p.motion_x, p.motion_y, p.motion_z, p.fall_distance),
+        (0.0, 0.0, 0.0, 0.0)
+    );
+}
+
+#[test]
+fn mount_offsets_by_vehicle() {
+    assert_eq!(crate::mounted_offset(Some(10), None), 0.0);
+    assert_eq!(crate::mounted_offset(None, Some(100)), 0.95);
+}
