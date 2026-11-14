@@ -1185,13 +1185,14 @@ fn particle_scene(
     particles.system.fill(renderer.particle_batch_mut(), 0.5);
 }
 
-const TERRAIN_SCENES: [(&str, &[u8], f32, f32, f64); 11] = [
+const TERRAIN_SCENES: [(&str, &[u8], f32, f32, f64); 12] = [
     ("terrain-forest", &[4, 27], 0.0, 12.0, 4.0),
     ("terrain-hills", &[3, 34], 30.0, 8.0, 16.0),
     ("terrain-river", &[7], 0.0, 20.0, 6.0),
+    ("terrain-beach", &[16], 0.0, 10.0, 6.0),
     ("terrain-desert", &[2], 0.0, 14.0, 8.0),
     ("terrain-taiga", &[5, 30], 0.0, 18.0, 12.0),
-    ("terrain-jungle", &[21], 0.0, 22.0, 30.0),
+    ("terrain-jungle", &[21], 0.0, 10.0, 2.0),
     ("terrain-plains", &[1], 0.0, 14.0, 8.0),
     ("terrain-swamp", &[6], 0.0, 16.0, 8.0),
     ("terrain-roofed", &[29], 0.0, 18.0, 12.0),

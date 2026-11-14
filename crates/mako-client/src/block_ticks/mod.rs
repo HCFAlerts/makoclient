@@ -271,7 +271,11 @@ mod tests {
     }
 
     pub(super) fn ticks(world: &mut World) -> BlockTicks {
-        let mut ticks = BlockTicks::with_rng(Rng::new(7), 1);
+        ticks_for(world, 1)
+    }
+
+    pub(super) fn ticks_for(world: &mut World, generator: u32) -> BlockTicks {
+        let mut ticks = BlockTicks::with_rng(Rng::new(7), generator);
         world.track_changes();
         ticks.out = Output::default();
         ticks

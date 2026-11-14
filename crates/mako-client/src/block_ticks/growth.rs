@@ -281,7 +281,7 @@ fn growth_rate(world: &World, at: Pos, crop: u16) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{flat_world, ticks};
+    use super::super::tests::{flat_world, ticks, ticks_for};
     use super::*;
 
     const WET_FARMLAND: BlockState = BlockState::new(FARMLAND, 7);
@@ -388,6 +388,54 @@ mod tests {
         assert_eq!(world.block(1, 64, 1), BlockState::new(LEAVES, 2));
         assert_eq!(world.block(0, 65, 0), BlockState::new(LEAVES, 2));
         assert!(world.block(0, 66, 0).is_air());
+    }
+
+    #[test]
+    fn a_version_two_sapling_grows_the_species_shape() {
+        let mut world = flat_world(60, 2);
+        let mut ticks = ticks_for(&mut world, 2);
+        world.set_block(0, 60, 0, BlockState::new(DIRT, 0));
+        world.set_block(0, 61, 0, BlockState::new(SAPLING, 2));
+        hammer(&mut ticks, &mut world, [0, 61, 0], DAY, 6000);
+        let mut logs = 0;
+        let mut leaves = 0;
+        for y in 61..70 {
+            for x in -3..=3 {
+                for z in -3..=3 {
+                    let block = world.block(x, y, z);
+                    logs += i32::from(block == BlockState::new(LOG, 2));
+                    leaves += i32::from(block == BlockState::new(LEAVES, 2));
+                }
+            }
+        }
+        assert!((5..=7).contains(&logs), "{logs} birch logs");
+        assert!(leaves >= 25, "{leaves} birch leaves");
+    }
+
+    #[test]
+    fn four_dark_oak_saplings_grow_one_two_by_two_tree() {
+        let mut world = flat_world(60, 2);
+        let mut ticks = ticks_for(&mut world, 2);
+        for (x, z) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            world.set_block(x, 60, z, BlockState::new(DIRT, 0));
+            world.set_block(x, 61, z, BlockState::new(SAPLING, 5));
+        }
+        for (x, z) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            hammer(&mut ticks, &mut world, [x, 61, z], DAY, 4000);
+        }
+        for (x, z) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            assert_eq!(world.block(x, 61, z), BlockState::new(LOG_2, 1));
+        }
+        assert_eq!(world.block(0, 70, 0).id(), 0);
+    }
+
+    #[test]
+    fn a_lone_dark_oak_sapling_does_not_grow() {
+        let mut world = flat_world(60, 2);
+        let mut ticks = ticks_for(&mut world, 2);
+        world.set_block(0, 61, 0, BlockState::new(SAPLING, 5));
+        hammer(&mut ticks, &mut world, [0, 61, 0], DAY, 6000);
+        assert_eq!(world.block(0, 61, 0).id(), SAPLING);
     }
 
     #[test]
