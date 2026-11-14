@@ -8,6 +8,21 @@ const LINE_WIDTH: f32 = 2.0;
 const COLOR: [f32; 4] = [0.0, 0.0, 0.0, 0.4];
 const EDGE_VERTICES: u32 = 12 * 6;
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OutlineStyle {
+    pub color: [f32; 4],
+    pub width: f32,
+}
+
+impl Default for OutlineStyle {
+    fn default() -> Self {
+        Self {
+            color: COLOR,
+            width: LINE_WIDTH,
+        }
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct OutlineUniform {
@@ -22,6 +37,7 @@ pub struct OutlineRenderer {
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
     visible: bool,
+    style: OutlineStyle,
 }
 
 impl OutlineRenderer {
@@ -94,7 +110,12 @@ impl OutlineRenderer {
             pipeline,
             bind_group,
             visible: false,
+            style: OutlineStyle::default(),
         }
+    }
+
+    pub fn set_style(&mut self, style: OutlineStyle) {
+        self.style = style;
     }
 
     pub fn prepare(
@@ -118,10 +139,10 @@ impl OutlineRenderer {
             viewport: [
                 viewport.0.max(1) as f32,
                 viewport.1.max(1) as f32,
-                LINE_WIDTH,
+                self.style.width,
                 0.0,
             ],
-            color: COLOR,
+            color: self.style.color,
         };
         uniforms.set(Slot::Outline, bytemuck::bytes_of(&uniform));
         self.visible = true;

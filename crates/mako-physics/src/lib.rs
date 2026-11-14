@@ -20,7 +20,10 @@ mod using;
 mod tests;
 
 pub use aabb::Aabb;
-pub use attribute::{Attribute, MAX_HEALTH_KEY, MOVEMENT_SPEED_KEY, Modifier};
+pub use attribute::{
+    Attribute, MAX_HEALTH_KEY, MOVEMENT_SPEED_KEY, Modifier, OP_MULTIPLY, SLOWNESS_POTION_UUID,
+    SPEED_POTION_UUID, SPRINT_UUID,
+};
 pub use combat::{
     ClickAction, ClickEnv, ClickInput, ClickSound, Clicker, DigStatus, Pick, Point, Target,
     UseTicks, distance, entity_box, eye_medium, intercept, look_vector, outline_box, pick,

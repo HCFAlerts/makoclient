@@ -1879,6 +1879,7 @@ impl App {
         let combo = &mut self.mods.combo;
         let particles = &mut self.particles;
         let dig_face = &mut self.dig_face;
+        let visual = self.mods.visual;
         let fov_ease = &mut self.fov_ease;
         let view_bob = &mut self.view_bob;
         let view_hurt = &mut self.view_hurt;
@@ -2098,7 +2099,7 @@ impl App {
                         .use_ticks()
                         .filter(|_| world.inventory.held().is_some_and(|s| s.item == ITEM_BOW))
                         .map(|ticks| ticks.max - ticks.remaining);
-                    fov_ease.tick(fov::player_target(player, bow_ticks));
+                    fov_ease.tick(fov::player_target(player, bow_ticks, &visual));
                     view_bob.tick(player, riding);
                     view_hurt.tick(dead);
                     match net {
@@ -2977,7 +2978,7 @@ impl App {
 
     fn view_roll_sample(&self) -> f32 {
         if self.in_game && self.physics_active() {
-            self.view_hurt.roll(self.sim.alpha() as f32)
+            self.view_hurt.roll(self.sim.alpha() as f32) * self.mods.visual.hurt_scale
         } else {
             0.0
         }
@@ -4296,6 +4297,9 @@ impl App {
         );
         let Some(gfx) = &mut self.gfx else { return };
         gfx.renderer.set_outline(outline);
+        gfx.renderer.set_outline_style(self.mods.visual.outline);
+        gfx.renderer
+            .set_hit_colour(self.mods.visual.hit_colour, self.mods.visual.hit_strength);
         self.particles.set_option(self.game_options.particles as u8);
         self.particles
             .system

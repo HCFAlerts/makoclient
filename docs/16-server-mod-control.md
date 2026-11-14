@@ -50,7 +50,7 @@ Turn every mod off, then allow some again:
 Sent once, right after the client's `REGISTER`:
 
 ```json
-{"v":1,"type":"hello","client":"mako","mods":["keystrokes","cps","fps","armor_status","potion_status","coordinates","toggle_sprint","freelook","ping","direction","custom_crosshair","zoom","item_counter","playtime","toggle_sneak","reconnect"]}
+{"v":1,"type":"hello","client":"mako","mods":["keystrokes","cps","fps","armor_status","potion_status","coordinates","toggle_sprint","freelook","ping","direction","custom_crosshair","zoom","item_counter","playtime","toggle_sneak","hurt_cam","block_outline","fov_changer","hit_colour","reconnect"]}
 ```
 
 `mods` lists the ids the client knows, not which ones the player turned on.
@@ -78,6 +78,10 @@ Sent once, right after the client's `REGISTER`:
 | `clock` | Clock | No |
 | `server_address` | Server address | No |
 | `memory` | Memory | No |
+| `hurt_cam` | Hurt cam | No. It scales the camera roll the client already shows when the player is hurt. |
+| `block_outline` | Block outline | No. It changes the colour and thickness of the block selection outline. |
+| `fov_changer` | FOV changer | No. It stops the sprint and speed or slowness effects from changing the field of view. Movement is unchanged. |
+| `hit_colour` | Hit colour | No. It changes the colour and strength of the red flash on hurt entities. |
 
 `reconnect` is not a mod menu entry. It switches the Reconnect button on the disconnect screens (Connection Lost and Failed to connect) off for the player. The client lists it in `hello` like the ids above. Only the server turns it off or on; the player has no setting for it.
 
