@@ -2096,6 +2096,7 @@ impl App {
         let creative = self.gamemode == 1;
         let spectator = self.gamemode == 3;
         let rain = self.weather.view().rain;
+        let fancy = self.game_options.fancy_graphics;
         let in_game = self.in_game;
         let ambient = &mut self.ambient;
         let ambient_sounds = &mut self.ambient_sounds;
@@ -2141,6 +2142,15 @@ impl App {
                     world.breaks.tick();
                     particles.tick(world);
                     mako_particles::ambient(&mut particles.system, world, eye_cell(player));
+                    if in_game && overworld {
+                        mako_particles::rain_splashes(
+                            &mut particles.system,
+                            world,
+                            [player.x, player.y, player.z],
+                            rain,
+                            fancy,
+                        );
+                    }
                     world.tiles.tick();
                     for chest in world.tiles.drain_sounds() {
                         sounds.chest(chest.at, chest.opened);

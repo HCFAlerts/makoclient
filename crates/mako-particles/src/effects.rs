@@ -1,7 +1,10 @@
 use mako_world::{BlockState, World};
 
+use mako_physics::Aabb;
+use mako_world::biome::{Precipitation, precipitation};
+
 use crate::spawn::{self, make};
-use crate::{ParticleSystem, Rng};
+use crate::{ParticleSystem, Rng, Setting};
 
 const RANDOM_TICKS: usize = 1000;
 const RANDOM_RADIUS: i32 = 16;
@@ -19,6 +22,86 @@ fn add(
     if let Some(p) = make(id, pos, vel, texture, &mut system.rng) {
         system.push(p);
     }
+}
+
+const RAIN_SPLASHES: f32 = 100.0;
+const RAIN_SPREAD: u32 = 10;
+const RAIN_HEIGHT_RANGE: f64 = 10.0;
+
+fn stops_rain(id: u16) -> bool {
+    mako_physics::blocks_movement(id) || matches!(id, 8..=11)
+}
+
+fn top_of(world: &World, x: i32, y: i32, z: i32, state: BlockState, boxes: &mut Vec<Aabb>) -> f64 {
+    boxes.clear();
+    let mask = Aabb::new(
+        f64::from(x),
+        f64::from(y),
+        f64::from(z),
+        f64::from(x) + 1.0,
+        f64::from(y) + 1.0,
+        f64::from(z) + 1.0,
+    );
+    mako_physics::collision_boxes(world, x, y, z, state, &mask, boxes);
+    boxes
+        .iter()
+        .map(|b| b.max_y - f64::from(y))
+        .fold(None, |top: Option<f64>, h| {
+            Some(top.map_or(h, |t| t.max(h)))
+        })
+        .unwrap_or(1.0)
+}
+
+pub fn rain_splashes(
+    system: &mut ParticleSystem,
+    world: &World,
+    feet: [f64; 3],
+    rain: f32,
+    fancy: bool,
+) {
+    let strength = if fancy { rain } else { rain / 2.0 };
+    if strength <= 0.0 {
+        return;
+    }
+    let mut count = (RAIN_SPLASHES * strength * strength) as u32;
+    match system.setting {
+        Setting::All => {}
+        Setting::Decreased => count >>= 1,
+        Setting::Minimal => return,
+    }
+    let (fx, fz) = (feet[0].floor() as i32, feet[2].floor() as i32);
+    let mut boxes = std::mem::take(&mut system.boxes);
+    for _ in 0..count {
+        let rng = &mut system.rng;
+        let x = fx + rng.below(RAIN_SPREAD) as i32 - rng.below(RAIN_SPREAD) as i32;
+        let z = fz + rng.below(RAIN_SPREAD) as i32 - rng.below(RAIN_SPREAD) as i32;
+        let Some(top) = world.precipitation_height(x, z, stops_rain) else {
+            continue;
+        };
+        if f64::from(top) > feet[1] + RAIN_HEIGHT_RANGE
+            || f64::from(top) < feet[1] - RAIN_HEIGHT_RANGE
+            || precipitation(world.biome_at(x, z), top) != Precipitation::Rain
+        {
+            continue;
+        }
+        let below = top - 1;
+        let state = world.block(x, below, z);
+        let (dx, dz) = (rng.unit(), rng.unit());
+        let (fx, fz) = (f64::from(x) + dx, f64::from(z) + dz);
+        if matches!(state.id(), 10 | 11) {
+            add(
+                system,
+                spawn::SMOKE,
+                [fx, f64::from(below) + 0.1, fz],
+                [0.0; 3],
+                None,
+            );
+        } else if state.id() != 0 {
+            let y = f64::from(below as f32 + 0.1) + top_of(world, x, below, z, state, &mut boxes);
+            add(system, spawn::DROPLET, [fx, y, fz], [0.0; 3], None);
+        }
+    }
+    system.boxes = boxes;
 }
 
 pub fn break_block(system: &mut ParticleSystem, block: [i32; 3], texture: Option<[f32; 4]>) {
@@ -377,6 +460,41 @@ mod tests {
         let mut world = World::new();
         world.insert_column(ColumnPos { x: 0, z: 0 }, Column::empty());
         world
+    }
+
+    fn floor(world: &mut World, id: u16, biome: u8) {
+        for cx in -1..=1 {
+            for cz in -1..=1 {
+                let mut column = Column::empty();
+                column.biomes = Some(Box::new([biome; 256]));
+                world.insert_column(ColumnPos { x: cx, z: cz }, column);
+            }
+        }
+        for x in -16..32 {
+            for z in -16..32 {
+                world.set_block(x, 60, z, BlockState::new(id, 0));
+            }
+        }
+    }
+
+    #[test]
+    fn rain_splashes_land_on_top_of_the_ground() {
+        let mut world = World::new();
+        floor(&mut world, 1, 1);
+        let mut system = ParticleSystem::new(3);
+        rain_splashes(&mut system, &world, [8.5, 61.0, 8.5], 1.0, true);
+        assert!(system.len() > 50, "{}", system.len());
+        for p in system.particles() {
+            assert!((p.pos[1] - 61.1).abs() < 1e-4, "{}", p.pos[1]);
+        }
+        let mut weak = ParticleSystem::new(3);
+        rain_splashes(&mut weak, &world, [8.5, 61.0, 8.5], 1.0, false);
+        assert!(weak.len() < system.len());
+        let mut dry = World::new();
+        floor(&mut dry, 1, 2);
+        let mut none = ParticleSystem::new(3);
+        rain_splashes(&mut none, &dry, [8.5, 61.0, 8.5], 1.0, true);
+        assert!(none.is_empty());
     }
 
     #[test]
