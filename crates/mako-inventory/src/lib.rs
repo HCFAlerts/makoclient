@@ -11,6 +11,7 @@ pub mod progress;
 mod recipe_table;
 mod rules;
 pub mod session;
+pub mod text_edit;
 pub mod window;
 
 pub use creative_table::TABS;

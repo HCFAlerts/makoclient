@@ -372,19 +372,34 @@ pub fn code_color(text: &str, base: u32) -> u32 {
     color
 }
 
+fn name_of(stack: &ItemStack, lang: &Translations, custom: Option<&String>) -> String {
+    match custom {
+        Some(custom) => custom.clone(),
+        None => special_name(stack, lang).unwrap_or_else(|| match language_key(stack) {
+            Some(key) => translate(lang, &key),
+            None => format!("Item {}", stack.item),
+        }),
+    }
+}
+
+pub fn display_name(stack: &ItemStack, lang: &Translations) -> String {
+    let tag = tag_nbt(stack);
+    let extra = display(stack, tag.as_ref());
+    name_of(stack, lang, extra.name.as_ref())
+}
+
+pub fn has_custom_name(stack: &ItemStack) -> bool {
+    let tag = tag_nbt(stack);
+    display(stack, tag.as_ref()).name.is_some()
+}
+
 pub fn lines(stack: &ItemStack, lang: &Translations) -> Vec<Line> {
     let tag = tag_nbt(stack);
     let extra = display(stack, tag.as_ref());
     let meta = u16::try_from(stack.damage).unwrap_or(0);
     let enchanted = !stack.enchantments.is_empty();
     let base = if enchanted { AQUA } else { WHITE };
-    let name = match &extra.name {
-        Some(custom) => custom.clone(),
-        None => special_name(stack, lang).unwrap_or_else(|| match language_key(stack) {
-            Some(key) => translate(lang, &key),
-            None => format!("Item {}", stack.item),
-        }),
-    };
+    let name = name_of(stack, lang, extra.name.as_ref());
     let mut out = vec![Line {
         color: rgb(code_color(&name, base)),
         text: strip_codes(&name),
