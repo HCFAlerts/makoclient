@@ -3143,8 +3143,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1",
- "tempfile",
  "socket2",
+ "tempfile",
  "wgpu",
  "winit",
 ]

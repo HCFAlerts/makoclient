@@ -74,6 +74,7 @@ fn default_servers() -> Vec<ServerEntry> {
     vec![ServerEntry {
         name: "Local test server".into(),
         address: "127.0.0.1:25570".into(),
+        icon: None,
     }]
 }
 
@@ -411,7 +412,8 @@ impl Menu {
         let mut menu = Self::new(username);
         menu.path = None;
         menu.servers = default_servers();
-        menu.pings = vec![Ping::Pending];
+        menu.pings.clear();
+        menu.sync_slots();
         menu.local = local;
         menu
     }
@@ -2123,7 +2125,7 @@ mod tests {
         click_label(&mut m, size, "Cancel");
         assert!(matches!(m.page, Page::Worlds { .. }));
         assert!(!local.eula().is_accepted());
-        m.key(KeyCode::ArrowDown, None, &Arc::new(Translations::default()));
+        m.key(KeyCode::ArrowDown, None, false, &Arc::new(Translations::default()));
         click_label(&mut m, size, "Play Selected World");
         let Some(MenuEvent::Launch(id, _)) = click_label(&mut m, size, "I Agree") else {
             panic!("expected a launch");
@@ -2148,7 +2150,7 @@ mod tests {
         assert!(matches!(&m.page, Page::Preparing { status } if status.contains("5%")));
         let lang = Arc::new(Translations::default());
         assert_eq!(
-            m.key(KeyCode::Escape, None, &lang),
+            m.key(KeyCode::Escape, None, false, &lang),
             Some(MenuEvent::CancelLaunch)
         );
         assert!(matches!(m.page, Page::Worlds { .. }));
@@ -2172,20 +2174,20 @@ mod tests {
         click_label(&mut m, size, "Singleplayer");
         assert_eq!(click_label(&mut m, size, "Delete"), None);
         assert!(matches!(m.page, Page::Worlds { selected: None }));
-        m.key(KeyCode::ArrowDown, None, &lang);
+        m.key(KeyCode::ArrowDown, None, false, &lang);
         click_label(&mut m, size, "Rename");
         for _ in 0..3 {
-            m.key(KeyCode::Backspace, None, &lang);
+            m.key(KeyCode::Backspace, None, false, &lang);
         }
-        m.key(KeyCode::KeyA, Some("Renamed"), &lang);
-        m.key(KeyCode::Enter, None, &lang);
+        m.key(KeyCode::KeyA, Some("Renamed"), false, &lang);
+        m.key(KeyCode::Enter, None, false, &lang);
         assert!(m.worlds.iter().any(|w| w.name == "Renamed"));
-        m.key(KeyCode::ArrowDown, None, &lang);
+        m.key(KeyCode::ArrowDown, None, false, &lang);
         click_label(&mut m, size, "Delete");
         assert!(matches!(m.page, Page::ConfirmDelete { .. }));
         click_label(&mut m, size, "Cancel");
         assert_eq!(local.worlds().list().len(), 2);
-        m.key(KeyCode::ArrowDown, None, &lang);
+        m.key(KeyCode::ArrowDown, None, false, &lang);
         click_label(&mut m, size, "Delete");
         assert_eq!(local.worlds().list().len(), 2);
         click_label(&mut m, size, "Delete");
