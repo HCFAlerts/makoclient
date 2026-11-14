@@ -8,7 +8,9 @@ use anyhow::{Context, Result, bail};
 use glam::Vec3;
 use mako_assets::{BlockAtlas, Image, MinecraftDir, ResourcePack, VersionJar};
 use mako_audio::{MusicContext, Volumes};
-use mako_integrated_server::{GameMode, Saves, Terrain, now_ms, random_seed};
+use mako_integrated_server::{
+    GameMode, PlayerData, Saves, Terrain, now_ms, random_seed, read_player,
+};
 use mako_inventory::{Key, creative::KeyPress, items::armor_points};
 use mako_physics::{
     Aabb, ClickAction, ClickEnv, ClickInput, Clicker, Pick, Target as AttackTarget, entity_box,
@@ -1256,7 +1258,7 @@ impl App {
             let dir = saves.dir(folder)?;
             Ok((meta, store, dir))
         });
-        let (meta, store, dir) = match opened {
+        let (meta, store, save_dir) = match opened {
             Ok(opened) => opened,
             Err(error) => {
                 log::warn!("cannot open the world {folder}: {error}");
@@ -1264,7 +1266,12 @@ impl App {
                 return;
             }
         };
-        let save = match WorldSave::start(dir, meta.clone(), store.clone(), Instant::now()) {
+        let save = match WorldSave::start(
+            save_dir.clone(),
+            meta.clone(),
+            store.clone(),
+            Instant::now(),
+        ) {
             Ok(save) => save,
             Err(error) => {
                 log::warn!("cannot start saving the world {folder}: {error}");
@@ -1273,10 +1280,18 @@ impl App {
                 return;
             }
         };
+        let player_data = match read_player(&save_dir) {
+            Ok(data) => data,
+            Err(error) => {
+                log::warn!("cannot read the player of {folder}: {error}");
+                PlayerData::default()
+            }
+        };
+        let resume = meta.player.filter(|_| !player_data.dead);
         let (session, world, spawn) = sandbox::open(
             Terrain::new(meta.seed),
             store,
-            meta.player.map(|player| [player.x, player.y, player.z]),
+            resume.map(|player| [player.x, player.y, player.z]),
         );
         self.reset_world();
         self.server = None;
@@ -1285,7 +1300,7 @@ impl App {
         self.sandbox = Some(session);
         self.world_save = Some(save);
         self.world_pause_saved = false;
-        let (yaw, pitch) = meta.player.map_or((0.0, 0.0), |p| (p.yaw, p.pitch));
+        let (yaw, pitch) = resume.map_or((0.0, 0.0), |p| (p.yaw, p.pitch));
         self.sim.spawn(spawn[0], spawn[1], spawn[2], yaw, pitch);
         self.sim.sync_camera(&mut self.camera);
         self.mesh_queue.push(&section_positions(&self.world));
@@ -1298,7 +1313,9 @@ impl App {
             .player
             .is_some()
             .then(|| u64::try_from(meta.time_of_day).unwrap_or_default());
-        self.survival = Some(Survival::new(mode, world_spawn, start));
+        let mut survival = Survival::new(mode, world_spawn, start);
+        survival.restore(&mut self.world, &player_data);
+        self.survival = Some(survival);
         self.set_local_gamemode(mode);
         log::info!("entered the world {folder}");
     }
@@ -1335,7 +1352,20 @@ impl App {
             pitch: player.pitch,
             time_of_day: self.day.time() as i64,
         };
-        save.capture(&mut self.world, sample, now_ms(), Instant::now(), force);
+        let data = self
+            .survival
+            .as_ref()
+            .map_or_else(PlayerData::default, |survival| {
+                survival.snapshot(&self.world, sample.position)
+            });
+        save.capture(
+            &mut self.world,
+            sample,
+            data,
+            now_ms(),
+            Instant::now(),
+            force,
+        );
     }
 
     fn finish_world_save(&mut self) {

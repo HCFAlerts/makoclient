@@ -2,9 +2,11 @@ mod clock;
 mod drops;
 mod field;
 mod food;
+mod persist;
 mod rng;
 mod vitals;
 
+use mako_integrated_server::PlayerData;
 use mako_inventory::items::armor_points;
 use mako_physics::{
     Aabb, Clicker, Player, eye_medium, fall_damage, floor_double, hardness, landing_multiplier,
@@ -82,6 +84,37 @@ impl Survival {
 
     pub fn spawn_cell(&self) -> [i32; 3] {
         self.spawn.map(|v| v.floor() as i32)
+    }
+
+    pub fn snapshot(&self, world: &World, near: [f64; 3]) -> PlayerData {
+        let dead = self.is_survival() && self.vitals.is_dead();
+        PlayerData {
+            dead,
+            vitals: (!dead).then(|| self.vitals.saved()),
+            selected: i64::from(world.inventory.selected()),
+            inventory: if dead {
+                Vec::new()
+            } else {
+                persist::saved_inventory(&world.inventory)
+            },
+            spawn: Some(self.spawn),
+            drops: self.drops.saved(&world.entities, near),
+        }
+    }
+
+    pub fn restore(&mut self, world: &mut World, data: &PlayerData) {
+        if let Some(spawn) = data.spawn.filter(|spawn| persist::finite_in_range(spawn)) {
+            self.spawn = spawn;
+        }
+        self.drops.restore(&mut world.entities, &data.drops);
+        if data.dead {
+            world.inventory.clear();
+            return;
+        }
+        persist::restore_inventory(&mut world.inventory, &data.inventory, data.selected);
+        if let Some(saved) = &data.vitals {
+            self.vitals = Vitals::restored(saved);
+        }
     }
 
     pub fn set_paused(&mut self, paused: bool) {
@@ -705,5 +738,92 @@ mod tests {
             survival.tick(&mut world, &mut player, |_| None);
             assert_eq!(survival.time_of_day(), 1101);
         }
+    }
+
+    fn lived_in(world: &mut World) -> Survival {
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
+        survival.vitals.hurt(Damage::Fall, 7.0, 0);
+        survival.vitals.eat(-5, 0.0);
+        survival.vitals.exhaust(2.5);
+        hold(world, 270, 1);
+        world.inventory.select(0);
+        world.inventory.set_slot(20, Some(ItemStack::new(4, 33, 0)));
+        survival.drops.spawn(
+            &mut world.entities,
+            ItemStack::new(4, 5, 0),
+            [2.5, 70.0, 2.5],
+            [0.0; 3],
+            0,
+        );
+        survival
+    }
+
+    #[test]
+    fn the_player_state_survives_a_save_and_load() {
+        let mut world = world();
+        let survival = lived_in(&mut world);
+        let data = survival.snapshot(&world, [0.0, 70.0, 0.0]);
+        let text = serde_json::to_string(&data).expect("json");
+        let data: PlayerData = serde_json::from_str(&text).expect("parse");
+
+        let mut fresh = self::world();
+        let mut loaded = Survival::new(Mode::Survival, [9.0, 9.0, 9.0], None);
+        loaded.restore(&mut fresh, &data);
+        assert_eq!(loaded.vitals.saved(), survival.vitals.saved());
+        assert_eq!(loaded.spawn, SPAWN);
+        assert_eq!(
+            fresh.inventory.slot(HOTBAR_START).map(|s| s.item),
+            Some(270)
+        );
+        assert_eq!(fresh.inventory.slot(20).map(|s| s.count), Some(33));
+        assert_eq!(dropped_items(&fresh), vec![(4, 5)]);
+    }
+
+    #[test]
+    fn a_world_without_player_data_starts_full_and_empty() {
+        let mut world = world();
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
+        survival.restore(&mut world, &PlayerData::default());
+        assert_eq!(survival.vitals, Vitals::default());
+        assert!(world.inventory.held().is_none());
+        assert!(dropped_items(&world).is_empty());
+    }
+
+    #[test]
+    fn saving_on_the_death_screen_does_not_keep_the_items() {
+        let mut world = world();
+        let mut survival = lived_in(&mut world);
+        survival.vitals.hurt(Damage::Void, 100.0, 0);
+        assert!(survival.vitals.is_dead());
+        let data = survival.snapshot(&world, [0.0, 70.0, 0.0]);
+        assert!(data.dead);
+        assert!(data.inventory.is_empty());
+        assert!(data.vitals.is_none());
+
+        let mut fresh = self::world();
+        let mut loaded = Survival::new(Mode::Survival, SPAWN, None);
+        loaded.restore(&mut fresh, &data);
+        assert!(!loaded.vitals.is_dead());
+        assert_eq!(loaded.vitals, Vitals::default());
+        assert!(fresh.inventory.slot(20).is_none());
+    }
+
+    #[test]
+    fn nonsense_vitals_are_clamped() {
+        let saved = mako_integrated_server::SavedVitals {
+            health: f64::NAN,
+            food: 900,
+            saturation: -4.0,
+            exhaustion: 1.0e9,
+            food_timer: -1,
+            air: i64::MIN,
+            burning: i64::MAX,
+        };
+        let vitals = Vitals::restored(&saved);
+        assert_eq!(vitals.health(), 20.0);
+        assert_eq!(vitals.food(), 20);
+        assert_eq!(vitals.saturation(), 0.0);
+        assert!(vitals.air() <= 300);
+        assert!(!vitals.is_dead());
     }
 }
