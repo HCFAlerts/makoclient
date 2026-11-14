@@ -87,6 +87,7 @@ pub struct Renderer {
     present_modes: Vec<wgpu::PresentMode>,
     refresh_millihertz: Option<u32>,
     vsync: bool,
+    fullscreen: bool,
     last_fog: Option<FogUniform>,
     frame_uniforms: FrameUniforms,
     frame_arena: FrameArena,
@@ -94,6 +95,9 @@ pub struct Renderer {
     worker: Option<Worker>,
     presented: u64,
     last_timings: RenderTimings,
+    input_stamps: Vec<Instant>,
+    track_presents: bool,
+    presents: Vec<(Instant, Vec<Instant>)>,
 }
 
 impl Drop for Renderer {
@@ -106,6 +110,8 @@ struct Job {
     commands: wgpu::CommandBuffer,
     frame: Option<wgpu::SurfaceTexture>,
     limit_in_flight: bool,
+    track: bool,
+    inputs: Vec<Instant>,
 }
 
 #[derive(Default)]
@@ -127,21 +133,33 @@ struct Worker {
     sender: Option<mpsc::Sender<Job>>,
     handle: Option<thread::JoinHandle<()>>,
     stats: Arc<WorkerStats>,
+    delays: mpsc::Receiver<(Instant, Vec<Instant>)>,
 }
 
 impl Worker {
     fn spawn(device: wgpu::Device, queue: wgpu::Queue, gate: Arc<Gate>) -> Option<Self> {
         let (sender, receiver) = mpsc::channel();
+        let (delay_sender, delays) = mpsc::channel();
         let stats = Arc::new(WorkerStats::default());
         let thread_stats = stats.clone();
         let handle = thread::Builder::new()
             .name("mako-render".into())
-            .spawn(move || run_worker(&device, &queue, &gate, &thread_stats, &receiver))
+            .spawn(move || {
+                run_worker(
+                    &device,
+                    &queue,
+                    &gate,
+                    &thread_stats,
+                    &receiver,
+                    &delay_sender,
+                );
+            })
             .ok()?;
         Some(Self {
             sender: Some(sender),
             handle: Some(handle),
             stats,
+            delays,
         })
     }
 
@@ -173,6 +191,7 @@ fn run_worker(
     gate: &Gate,
     stats: &WorkerStats,
     receiver: &mpsc::Receiver<Job>,
+    delays: &mpsc::Sender<(Instant, Vec<Instant>)>,
 ) {
     let mut in_flight = InFlight::new(MAX_FRAMES_IN_FLIGHT);
     let mut limited = false;
@@ -196,6 +215,9 @@ fn run_worker(
         let submitted = Instant::now();
         let mut present = Duration::ZERO;
         if let Some(frame) = job.frame {
+            if job.track {
+                let _ = delays.send((submitted, job.inputs));
+            }
             queue.present(frame);
             present = submitted.elapsed();
         }
@@ -265,13 +287,14 @@ fn create_pacing(
     config: &wgpu::SurfaceConfiguration,
     vsync: bool,
     refresh_millihertz: Option<u32>,
+    fullscreen: bool,
 ) -> Option<Pacing> {
     let paced = matches!(
         config.present_mode,
         wgpu::PresentMode::Mailbox | wgpu::PresentMode::Immediate
     );
     (!vsync && paced).then(|| {
-        let pacer = PresentPacer::new(refresh_millihertz);
+        let pacer = PresentPacer::new(refresh_millihertz, fullscreen);
         log::info!(
             "no tearing mode: presenting at most every {:?}, the frames in between are drawn but not shown",
             pacer.interval()
@@ -360,7 +383,7 @@ impl Renderer {
             config.usage |= wgpu::TextureUsages::COPY_SRC;
         }
         surface.configure(&device, &config);
-        let pacing = create_pacing(&device, &config, vsync, refresh_millihertz);
+        let pacing = create_pacing(&device, &config, vsync, refresh_millihertz, false);
         let gpu = Gpu {
             device,
             queue,
@@ -500,8 +523,12 @@ impl Renderer {
             gate,
             worker: None,
             presented: 0,
+            input_stamps: Vec::new(),
+            track_presents: false,
+            presents: Vec::new(),
             refresh_millihertz: None,
             vsync: true,
+            fullscreen: false,
         }
     }
 
@@ -516,8 +543,24 @@ impl Renderer {
         self.vsync = vsync;
         self.config.present_mode = choose_present_mode(&self.present_modes, vsync);
         log::info!("present mode {:?}", self.config.present_mode);
-        self.pacing = create_pacing(&self.device, &self.config, vsync, self.refresh_millihertz);
+        self.pacing = create_pacing(
+            &self.device,
+            &self.config,
+            vsync,
+            self.refresh_millihertz,
+            self.fullscreen,
+        );
         self.reconfigure();
+    }
+
+    pub fn set_fullscreen(&mut self, fullscreen: bool) {
+        if self.fullscreen == fullscreen {
+            return;
+        }
+        self.fullscreen = fullscreen;
+        if let Some(pacing) = &mut self.pacing {
+            pacing.pacer = PresentPacer::new(self.refresh_millihertz, fullscreen);
+        }
     }
 
     pub fn set_render_distance(&mut self, chunks: Option<u32>) {
@@ -534,6 +577,27 @@ impl Renderer {
 
     pub fn presented_frames(&self) -> u64 {
         self.presented
+    }
+
+    pub fn track_presents(&mut self) {
+        self.track_presents = true;
+    }
+
+    pub fn mark_input(&mut self, at: Instant) {
+        if self.track_presents {
+            self.input_stamps.push(at);
+        }
+    }
+
+    pub fn take_presents(&mut self, mut each: impl FnMut(Instant, &[Instant])) {
+        if let Some(worker) = &self.worker {
+            while let Ok((presented, inputs)) = worker.delays.try_recv() {
+                each(presented, &inputs);
+            }
+        }
+        for (presented, inputs) in self.presents.drain(..) {
+            each(presented, &inputs);
+        }
     }
 
     pub fn last_timings(&self) -> RenderTimings {
@@ -1011,6 +1075,11 @@ impl Renderer {
         self.last_timings.encode = (t2 - t1).saturating_sub(self.last_timings.prepare);
         let commands = encoder.finish();
         let capture = frame.is_some() && self.capture_requested;
+        let inputs = if frame.is_some() {
+            std::mem::take(&mut self.input_stamps)
+        } else {
+            Vec::new()
+        };
         if let (Some(worker), false) = (&self.worker, capture) {
             if frame.is_some() {
                 self.presented += 1;
@@ -1022,6 +1091,8 @@ impl Renderer {
                 commands,
                 frame,
                 limit_in_flight: self.pacing.is_some(),
+                track: self.track_presents,
+                inputs,
             };
             if !worker.send(&self.gate, job) {
                 log::error!("the render thread stopped");
@@ -1046,6 +1117,9 @@ impl Renderer {
         if let Some(frame) = frame {
             if std::mem::take(&mut self.capture_requested) {
                 self.screenshot = self.read_frame(&frame.texture);
+            }
+            if self.track_presents {
+                self.presents.push((Instant::now(), inputs));
             }
             self.queue.present(frame);
             self.presented += 1;

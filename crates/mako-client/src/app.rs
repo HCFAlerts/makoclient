@@ -40,6 +40,7 @@ use crate::chat::{self, Click, Translations};
 use crate::containers::{ContainerUi, PlayerPreview};
 use crate::demo::{SPAWN, demo_world, section_positions};
 use crate::font::BitmapFont;
+use crate::framestats::{MOUSE_COUNTS_PER_EVENT, Scene, spawn_heavy, tick_heavy};
 use crate::game_options::GameOptions;
 use crate::gear;
 use crate::hand::{self, Carried, HandState};
@@ -127,6 +128,9 @@ struct Gfx {
 
 const MESH_BUDGET: std::time::Duration = std::time::Duration::from_millis(2);
 const DRAW_IN_ABOUT_TO_WAIT: bool = cfg!(windows);
+const LIMITER_SPIN: Duration = Duration::from_micros(1500);
+const PLAYER_CULL_BELOW: Vec3 = Vec3::new(2.0, 1.0, 2.0);
+const PLAYER_CULL_ABOVE: Vec3 = Vec3::new(2.0, 3.5, 2.0);
 
 pub struct App {
     options: Options,
@@ -184,11 +188,9 @@ pub struct App {
     capture_requested: bool,
     wallpaper: crate::wallpaper::Loader,
     fps: u32,
-    fps_shown: u32,
     fps_presented: u64,
     last_frame: Instant,
     fps_since: Instant,
-    fps_frames: u32,
     frames: u32,
     error: Option<anyhow::Error>,
     settings: Settings,
@@ -421,11 +423,9 @@ impl App {
             capture_requested: false,
             wallpaper: crate::wallpaper::Loader::default(),
             fps: 0,
-            fps_shown: 0,
             fps_presented: 0,
             last_frame: now,
             fps_since: now,
-            fps_frames: 0,
             frames: 0,
             error: None,
             settings,
@@ -520,6 +520,9 @@ impl App {
             (None, Some(error)) => return Err(error),
             (None, None) => bail!("no graphics backend is available"),
         };
+        if self.frame_stats.is_some() {
+            renderer.track_presents();
+        }
         let info = renderer.adapter_info();
         log::info!(
             "graphics adapter: {} ({:?}, {:?}, driver {} {})",
@@ -561,6 +564,7 @@ impl App {
             gfx.window
                 .set_fullscreen(want_fs.then_some(Fullscreen::Borderless(None)));
         }
+        gfx.renderer.set_fullscreen(want_fs);
     }
 
     fn apply_options(&mut self) {
@@ -682,6 +686,14 @@ impl App {
         self.world = demo_world();
         self.sim.spawn(SPAWN.0, SPAWN.1, SPAWN.2, SPAWN.3, SPAWN.4);
         self.sim.sync_camera(&mut self.camera);
+        if self
+            .frame_stats
+            .as_ref()
+            .is_some_and(|s| s.scene == Scene::Heavy)
+        {
+            spawn_heavy(&mut self.world);
+            self.animator.track(&self.world.entities);
+        }
         self.mesh_queue.push(&section_positions(&self.world));
         self.enter_game();
         log::info!("entered the demo world");
@@ -1550,12 +1562,16 @@ impl App {
         true
     }
 
-    fn boss_in_view(&self, camera: &Camera) -> impl Fn(&Entity) -> bool + use<> {
+    fn view_frustum(&self, camera: &Camera) -> Frustum {
         let aspect = self.gfx.as_ref().map_or(16.0 / 9.0, |gfx| {
             let (w, h) = gfx.renderer.size();
             w as f32 / h.max(1) as f32
         });
-        let frustum = Frustum::from_view_proj(&camera.view_proj(aspect));
+        Frustum::from_view_proj(&camera.view_proj(aspect))
+    }
+
+    fn boss_in_view(&self, camera: &Camera) -> impl Fn(&Entity) -> bool + use<> {
+        let frustum = self.view_frustum(camera);
         move |entity: &Entity| {
             let EntityKind::Mob { kind } = entity.kind else {
                 return false;
@@ -1625,6 +1641,7 @@ impl App {
         let forward = camera.forward();
         let right = forward.cross(Vec3::Y).normalize_or_zero();
         let up = right.cross(forward).normalize_or_zero();
+        let frustum = self.view_frustum(camera);
         let board = &self.world.scoreboard;
         let local = self.hud.server_ui.local_name();
         let tags = &self.hud.server_ui.tags;
@@ -1641,6 +1658,12 @@ impl App {
                 continue;
             };
             let sample = motion.sample(t);
+            if !frustum.intersects_aabb(
+                sample.position - PLAYER_CULL_BELOW,
+                sample.position + PLAYER_CULL_ABOVE,
+            ) {
+                continue;
+            }
             let sneaking = entity.is_sneaking();
             if !hidden_model {
                 let look = self
@@ -1903,7 +1926,6 @@ impl App {
         let active = self.sim.is_active();
         HudInfo {
             fps: self.fps,
-            fps_shown: self.fps_shown,
             position: active.then_some((player.x, player.y, player.z)),
             yaw: player.yaw,
             pitch: player.pitch,
@@ -2029,13 +2051,60 @@ impl App {
         }
     }
 
+    fn mark_input(&mut self, at: Instant) {
+        if let Some(gfx) = &mut self.gfx {
+            gfx.renderer.mark_input(at);
+        }
+    }
+
+    fn mouse_motion(&mut self, delta: (f64, f64)) {
+        if self.physics_active() {
+            let (dx, dy) = self.game_options.mouse_delta(delta);
+            self.sim.player.sensitivity = self.game_options.sensitivity;
+            if !self
+                .mods
+                .freelook
+                .turn(dx, dy, self.game_options.sensitivity)
+            {
+                self.sim.player.turn(dx, dy);
+                self.sim.sync_angles(&mut self.camera);
+            }
+        } else {
+            self.camera.rotate(delta.0 as f32, delta.1 as f32);
+        }
+    }
+
+    fn drive_stats_scene(&mut self, now: Instant) {
+        if !self.in_game {
+            return;
+        }
+        while let Some(at) = self
+            .frame_stats
+            .as_mut()
+            .and_then(|s| s.next_mouse_event(now))
+        {
+            self.mark_input(at);
+            self.mouse_motion((MOUSE_COUNTS_PER_EVENT, 0.0));
+        }
+        while let Some(tick) = self
+            .frame_stats
+            .as_mut()
+            .and_then(|s| s.next_heavy_tick(now))
+        {
+            let mut dirty = Vec::new();
+            tick_heavy(&mut self.world, tick, &mut dirty);
+            self.mesh_queue.push(&dirty);
+            self.animator.track(&self.world.entities);
+        }
+    }
+
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
         profiling::finish_frame!();
         profiling::scope!("frame");
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
-        if self.frame_stats.as_ref().is_some_and(|s| s.auto_demo)
+        if self.frame_stats.as_ref().is_some_and(|s| s.auto_demo())
             && !self.in_game
             && self.gfx.is_some()
         {
@@ -2044,6 +2113,7 @@ impl App {
         if let Some(s) = &mut self.frame_stats {
             s.begin(now);
         }
+        self.drive_stats_scene(now);
         let mut t_phase = now;
 
         if self.in_game {
@@ -2290,10 +2360,11 @@ impl App {
             s.phase(7, t.submit);
             s.phase(8, t.present);
             s.phase(9, t.wait);
+            gfx.renderer
+                .take_presents(|at, inputs| s.presented(at, inputs));
             t_phase = Instant::now();
         }
         self.frames += 1;
-        self.fps_frames += 1;
         #[cfg(feature = "frame-log")]
         if let Some(log) = &mut self.frame_log {
             let chunks = self.net.as_ref().map_or(0, |n| n.stats().chunks_loaded);
@@ -2303,18 +2374,12 @@ impl App {
         }
         let elapsed = now.duration_since(self.fps_since);
         if elapsed >= Duration::from_secs(1) {
-            let fps = self.fps_frames as f32 / elapsed.as_secs_f32();
-            self.fps = fps.round() as u32;
             let presented = gfx.renderer.presented_frames();
             let shown = presented.saturating_sub(self.fps_presented) as f32 / elapsed.as_secs_f32();
             self.fps_presented = presented;
-            self.fps_shown = shown.round() as u32;
-            gfx.window.set_title(&format!(
-                "{TITLE} - {}",
-                crate::hud::fps_label(self.fps, self.fps_shown)
-            ));
+            self.fps = shown.round() as u32;
+            gfx.window.set_title(&format!("{TITLE} - {} FPS", self.fps));
             self.fps_since = now;
-            self.fps_frames = 0;
         }
         if let Some(s) = &mut self.frame_stats {
             s.phase(10, t_phase.elapsed());
@@ -2353,6 +2418,12 @@ impl ApplicationHandler for App {
             WindowEvent::Focused(false) | WindowEvent::CloseRequested
         ) {
             self.mod_menu.finish_edit(&self.mods);
+        }
+        if matches!(
+            event,
+            WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. }
+        ) {
+            self.mark_input(Instant::now());
         }
         if self.global_key(&event) {
             return;
@@ -2555,20 +2626,8 @@ impl ApplicationHandler for App {
             && self.grabbed
             && self.in_game
         {
-            if self.physics_active() {
-                let (dx, dy) = self.game_options.mouse_delta(delta);
-                self.sim.player.sensitivity = self.game_options.sensitivity;
-                if !self
-                    .mods
-                    .freelook
-                    .turn(dx, dy, self.game_options.sensitivity)
-                {
-                    self.sim.player.turn(dx, dy);
-                    self.sim.sync_angles(&mut self.camera);
-                }
-            } else {
-                self.camera.rotate(delta.0 as f32, delta.1 as f32);
-            }
+            self.mark_input(Instant::now());
+            self.mouse_motion(delta);
         }
     }
 
@@ -2588,8 +2647,17 @@ impl ApplicationHandler for App {
             .flatten();
         #[cfg(not(feature = "frame-log"))]
         let limit = self.game_options.fps_limit();
-        match self.limiter.wait_until(Instant::now(), limit) {
-            Some(wake) => event_loop.set_control_flow(ControlFlow::WaitUntil(wake)),
+        let limit = self
+            .frame_stats
+            .as_ref()
+            .and_then(|s| s.fps_limit)
+            .or(limit);
+        let now = Instant::now();
+        match self.limiter.wait_until(now, limit) {
+            Some(wake) => match wake.checked_sub(LIMITER_SPIN).filter(|&at| at > now) {
+                Some(at) => event_loop.set_control_flow(ControlFlow::WaitUntil(at)),
+                None => event_loop.set_control_flow(ControlFlow::Poll),
+            },
             None => {
                 event_loop.set_control_flow(ControlFlow::Poll);
                 if DRAW_IN_ABOUT_TO_WAIT {
