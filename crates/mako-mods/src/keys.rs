@@ -81,9 +81,7 @@ impl KeyBind {
     }
 
     pub fn same_as(self, other: Self) -> bool {
-        !self.is_empty()
-            && self.trigger() == other.trigger()
-            && self.modifier() == other.modifier()
+        !self.is_empty() && self.trigger() == other.trigger() && self.modifier() == other.modifier()
     }
 
     pub fn to_json(self) -> Value {
@@ -189,7 +187,10 @@ mod tests {
         assert_eq!(bind.trigger(), KEY_C);
         let mouse = MOUSE_BASE + 3;
         capture.press(KEY_V);
-        assert_eq!(capture.press(mouse), Capture::Set(KeyBind::combo(KEY_V, mouse)));
+        assert_eq!(
+            capture.press(mouse),
+            Capture::Set(KeyBind::combo(KEY_V, mouse))
+        );
     }
 
     #[test]

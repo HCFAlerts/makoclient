@@ -4,7 +4,6 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use mako_local::{Acceptance, GameMode, Local, NewWorld, WorldInfo, WorldType};
-use mako_mods::MenuTheme;
 use mako_render::{Ui, rgb};
 use serde::{Deserialize, Serialize};
 use winit::keyboard::KeyCode;
@@ -1088,10 +1087,10 @@ impl Menu {
         }
     }
 
-    pub fn draw(&self, ui: &mut Ui, font: &BitmapFont, now: Instant, theme: MenuTheme) {
+    pub fn draw(&self, ui: &mut Ui, font: &BitmapFont, now: Instant, accent: u32) {
         let size = ui.size();
         let (w, h) = size;
-        let palette = Palette::new(theme);
+        let palette = Palette::new(accent);
         let title = self.page == Page::Title;
         if title {
             palette.backdrop(ui);
@@ -1589,7 +1588,7 @@ mod tests {
         for page in pages {
             m.page = page;
             ui.begin(854, 480, 2.0);
-            m.draw(&mut ui, &font, Instant::now(), MenuTheme::default());
+            m.draw(&mut ui, &font, Instant::now(), mako_mods::DEFAULT_ACCENT);
         }
         assert!(wrap(&mut ui, &font, "a b c", 1000.0).len() == 1);
     }
@@ -1744,7 +1743,7 @@ mod tests {
         for page in pages {
             m.page = page;
             ui.begin(854, 480, 2.0);
-            m.draw(&mut ui, &font, Instant::now(), MenuTheme::default());
+            m.draw(&mut ui, &font, Instant::now(), mako_mods::DEFAULT_ACCENT);
         }
         let _ = std::fs::remove_dir_all(dir);
     }

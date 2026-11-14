@@ -53,7 +53,7 @@ fn rounded_coverage(v: VertexOut) -> f32 {
 fn fs_main(v: VertexOut) -> @location(0) vec4<f32> {
     if (v.shape.y > 3.5) {
         let texel = textureSample(theme, linear_sampler, v.uv);
-        return texel * v.color;
+        return texel * v.color * vec4<f32>(1.0, 1.0, 1.0, rounded_coverage(v));
     }
     if (v.shape.y > 2.5) {
         let uv = v.clip.xy / screen.size;

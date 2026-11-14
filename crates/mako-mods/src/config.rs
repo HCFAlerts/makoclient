@@ -4,10 +4,28 @@ use std::path::Path;
 use serde_json::{Map, Value};
 
 use crate::catalog::{BUILTIN, ModInfo, SettingKind};
-use crate::{CROSSHAIR_GRID, CUSTOM_CROSSHAIR, CrosshairPixels};
+use crate::{CROSSHAIR_GRID, CUSTOM_CROSSHAIR, CrosshairPixels, KeyBind};
 
 pub const MAX_CONFIG_BYTES: u64 = 256 * 1024;
+pub const DEFAULT_ACCENT: u32 = 0x27a9e1;
 const VERSION: u64 = 1;
+
+pub fn parse_color(text: &str) -> Option<u32> {
+    let hex = text.strip_prefix('#')?;
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let value = u32::from_str_radix(hex, 16).ok()?;
+    match hex.len() {
+        6 => Some(value << 8 | 0xff),
+        8 => Some(value),
+        _ => None,
+    }
+}
+
+pub fn format_color(rgba: u32) -> String {
+    format!("#{rgba:08x}")
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -26,6 +44,8 @@ pub enum SettingValue {
     Bool(bool),
     Number(f32),
     Choice(usize),
+    Key(KeyBind),
+    Color(u32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -90,6 +110,8 @@ pub struct ModConfig {
     pub hud_editor: HudEditorSettings,
     pub menu_theme: MenuTheme,
     pub wallpaper: Wallpaper,
+    pub accent: u32,
+    pub panel_opacity: f32,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -117,24 +139,7 @@ impl MenuTheme {
     }
 }
 
-pub const WALLPAPERS: [(&str, &str); 16] = [
-    ("graphite", "Graphite"),
-    ("sakura", "Sakura"),
-    ("ocean", "Ocean"),
-    ("matcha", "Matcha"),
-    ("lavender", "Lavender"),
-    ("ember", "Ember"),
-    ("frost", "Frost"),
-    ("aurora", "Aurora"),
-    ("dunes", "Dunes"),
-    ("tidal", "Tidal"),
-    ("rainfall", "Rainfall"),
-    ("cloudbreak", "Cloudbreak"),
-    ("inkwood", "Inkwood"),
-    ("moonless-coast", "Moonless Coast"),
-    ("plum-night", "Plum Night"),
-    ("obsidian", "Obsidian"),
-];
+pub const WALLPAPERS: [(&str, &str); 2] = [("graphite", "Graphite"), ("sakura", "Sakura")];
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Wallpaper {
@@ -225,8 +230,14 @@ impl Default for ModConfig {
             hud_editor: HudEditorSettings::default(),
             menu_theme: MenuTheme::default(),
             wallpaper: Wallpaper::default(),
+            accent: DEFAULT_ACCENT,
+            panel_opacity: 0.0,
         }
     }
+}
+
+fn opaque(rgba: u32, alpha: bool) -> u32 {
+    if alpha { rgba } else { rgba | 0xff }
 }
 
 fn default_value(kind: SettingKind) -> SettingValue {
@@ -234,6 +245,8 @@ fn default_value(kind: SettingKind) -> SettingValue {
         SettingKind::Toggle { default } => SettingValue::Bool(default),
         SettingKind::Range { default, .. } => SettingValue::Number(default),
         SettingKind::Choice { default, .. } => SettingValue::Choice(default),
+        SettingKind::Key { default } => SettingValue::Key(default),
+        SettingKind::Color { default, alpha } => SettingValue::Color(opaque(default, alpha)),
     }
 }
 
@@ -251,6 +264,14 @@ fn validate(kind: SettingKind, value: SettingValue) -> Option<SettingValue> {
         (SettingKind::Choice { options, .. }, SettingValue::Choice(i)) if i < options.len() => {
             Some(value)
         }
+        (SettingKind::Key { .. }, SettingValue::Key(bind))
+            if bind.codes().all(crate::keys::valid_code) =>
+        {
+            Some(value)
+        }
+        (SettingKind::Color { alpha, .. }, SettingValue::Color(c)) => {
+            Some(SettingValue::Color(opaque(c, alpha)))
+        }
         _ => None,
     }
 }
@@ -263,12 +284,16 @@ fn from_json_value(kind: SettingKind, value: &Value) -> Option<SettingValue> {
             let name = value.as_str()?;
             SettingValue::Choice(options.iter().position(|o| *o == name)?)
         }
+        SettingKind::Key { .. } => SettingValue::Key(KeyBind::from_json(value)?),
+        SettingKind::Color { .. } => SettingValue::Color(parse_color(value.as_str()?)?),
     };
     validate(kind, raw)
 }
 
 fn to_json_value(kind: SettingKind, value: SettingValue) -> Value {
     match (kind, value) {
+        (_, SettingValue::Key(bind)) => bind.to_json(),
+        (_, SettingValue::Color(c)) => Value::String(format_color(c)),
         (_, SettingValue::Bool(b)) => Value::Bool(b),
         (_, SettingValue::Number(n)) => {
             serde_json::Number::from_f64(f64::from(n)).map_or(Value::Null, Value::Number)
@@ -305,6 +330,19 @@ impl ModConfig {
         }
         if let Some(key) = root.get("wallpaper").and_then(Value::as_str) {
             config.wallpaper = Wallpaper::from_key(key).unwrap_or_default();
+        }
+        if let Some(accent) = root
+            .get("accent")
+            .and_then(Value::as_str)
+            .and_then(parse_color)
+        {
+            config.accent = accent >> 8;
+        }
+        if let Some(opacity) = root.get("panel_opacity").and_then(Value::as_f64) {
+            let opacity = opacity as f32;
+            if opacity.is_finite() {
+                config.panel_opacity = opacity.clamp(0.0, 1.0);
+            }
         }
         if let Some(editor) = root.get("hud_editor").and_then(Value::as_object) {
             let enabled = |key| editor.get(key).and_then(Value::as_bool).unwrap_or(true);
@@ -397,6 +435,13 @@ impl ModConfig {
         root.insert("menu_theme".into(), Value::from(self.menu_theme.name()));
         root.insert("wallpaper".into(), Value::from(self.wallpaper.key()));
         root.insert(
+            "accent".into(),
+            Value::from(format!("#{:06x}", self.accent & 0xff_ffff)),
+        );
+        if let Some(n) = serde_json::Number::from_f64(f64::from(self.panel_opacity)) {
+            root.insert("panel_opacity".into(), Value::Number(n));
+        }
+        root.insert(
             "hud_editor".into(),
             serde_json::json!({
                 "blur": self.hud_editor.blur,
@@ -470,6 +515,20 @@ impl ModConfig {
         match self.value(id, key) {
             Some(SettingValue::Choice(i)) => i,
             _ => 0,
+        }
+    }
+
+    pub fn key(&self, id: &str, key: &str) -> KeyBind {
+        match self.value(id, key) {
+            Some(SettingValue::Key(bind)) => bind,
+            _ => KeyBind::NONE,
+        }
+    }
+
+    pub fn color(&self, id: &str, key: &str) -> u32 {
+        match self.value(id, key) {
+            Some(SettingValue::Color(c)) => c,
+            _ => 0xffffffff,
         }
     }
 
@@ -557,8 +616,19 @@ mod tests {
         }
         assert!(config.flag(crate::KEYSTROKES, "mouse"));
         assert!(!config.flag(crate::KEYSTROKES, "mouse_cps"));
-        assert_eq!(config.choice(crate::FREELOOK, "key"), 0);
-        assert_eq!(config.choice(crate::ZOOM, "key"), 1);
+        assert_eq!(
+            config.key(crate::FREELOOK, "key"),
+            KeyBind::single(crate::keys::LEFT_ALT)
+        );
+        assert_eq!(
+            config.key(crate::ZOOM, "key"),
+            KeyBind::single(crate::keys::KEY_C)
+        );
+        assert_eq!(config.accent, DEFAULT_ACCENT);
+        assert_eq!(config.panel_opacity, 0.0);
+        assert_eq!(config.color(crate::FPS, "text_color"), 0xffffffff);
+        assert!(!config.flag(crate::FPS, "border"));
+        assert!(!config.flag(crate::ARMOR_STATUS, "background"));
         assert_eq!(
             config.placement(crate::FPS),
             Some(Placement {
@@ -578,15 +648,20 @@ mod tests {
         );
         assert_eq!(Wallpaper::Theme.picture(MenuTheme::Sakura), Some("sakura"));
         assert_eq!(Wallpaper::Off.picture(MenuTheme::Sakura), None);
-        let aurora = Wallpaper::from_key("aurora").unwrap();
-        assert_eq!(aurora.picture(MenuTheme::Sakura), Some("aurora"));
-        assert_eq!(aurora.label(), "Aurora");
+        let graphite = Wallpaper::from_key("graphite").unwrap();
+        assert_eq!(graphite.picture(MenuTheme::Sakura), Some("graphite"));
+        assert_eq!(graphite.label(), "Graphite");
         assert_eq!(
             Wallpaper::from_index(Wallpaper::COUNT - 1),
-            Wallpaper::Picture(15)
+            Wallpaper::Picture(1)
         );
         assert_eq!(Wallpaper::from_index(Wallpaper::COUNT), Wallpaper::Theme);
-        assert_eq!(Wallpaper::Picture(15).index(), Wallpaper::COUNT - 1);
+        assert_eq!(Wallpaper::Picture(1).index(), Wallpaper::COUNT - 1);
+        for removed in ["aurora", "obsidian", "moonless-coast"] {
+            let text = format!("{{\"wallpaper\": \"{removed}\"}}");
+            let config = ModConfig::from_json(&text).unwrap();
+            assert_eq!(config.wallpaper, Wallpaper::Theme, "{removed}");
+        }
         for theme in MenuTheme::ALL {
             assert!(
                 Wallpaper::Theme.picture(theme).is_some(),
@@ -617,7 +692,20 @@ mod tests {
         config.hud_editor.snap = false;
         config.hud_editor.guides = false;
         config.menu_theme = MenuTheme::Sakura;
-        config.wallpaper = Wallpaper::from_key("moonless-coast").unwrap();
+        config.wallpaper = Wallpaper::Off;
+        config.accent = 0x3b82f6;
+        config.panel_opacity = 0.5;
+        assert!(config.set_value(crate::FPS, "text_color", SettingValue::Color(0x12345600)));
+        assert_eq!(config.color(crate::FPS, "text_color"), 0x123456ff);
+        assert!(config.set_value(crate::FPS, "border_color", SettingValue::Color(0xabcdef40)));
+        assert!(config.set_value(
+            crate::ZOOM,
+            "key",
+            SettingValue::Key(KeyBind::combo(
+                crate::keys::LEFT_CONTROL,
+                crate::keys::KEY_V
+            ))
+        ));
         config.set_enabled(crate::FPS, true);
         config.set_enabled(crate::FREELOOK, true);
         config.set_favorite(crate::ZOOM, true);
@@ -633,6 +721,8 @@ mod tests {
         );
         let text = config.to_json();
         assert!(text.contains("\"mode\": \"Toggle\""));
+        assert!(text.contains("\"border_color\": \"#abcdef40\""));
+        assert!(text.contains("\"accent\": \"#3b82f6\""));
         assert_eq!(ModConfig::from_json(&text).unwrap(), config);
     }
 
@@ -644,7 +734,10 @@ mod tests {
         .unwrap();
         let id = crate::ZOOM;
         assert!(config.enabled(id));
-        assert_eq!(config.choice(id, "key"), 3);
+        assert_eq!(
+            config.key(id, "key"),
+            KeyBind::single(crate::keys::MOUSE_BASE + 3)
+        );
         assert_eq!(
             config.value(id, "fov_percent"),
             Some(SettingValue::Number(35.0))
@@ -684,7 +777,10 @@ mod tests {
             })
         );
         assert!(config.enabled(crate::FREELOOK));
-        assert_eq!(config.choice(crate::FREELOOK, "key"), 0);
+        assert_eq!(
+            config.key(crate::FREELOOK, "key"),
+            KeyBind::single(crate::keys::LEFT_ALT)
+        );
         assert_eq!(config.choice(crate::FREELOOK, "mode"), 1);
         assert_eq!(config.placement(crate::FREELOOK), None);
         assert!(!config.enabled("reach"));
@@ -698,6 +794,11 @@ mod tests {
         let mut config = ModConfig::default();
         assert!(!config.set_value(crate::FPS, "background", SettingValue::Number(1.0)));
         assert!(!config.set_value(crate::FREELOOK, "key", SettingValue::Choice(99)));
+        assert!(!config.set_value(crate::FPS, "text_color", SettingValue::Bool(true)));
+        assert_eq!(parse_color("#12345g"), None);
+        assert_eq!(parse_color("123456"), None);
+        assert_eq!(parse_color("#+1234567"), None);
+        assert_eq!(parse_color("#abcdef"), Some(0xabcdefff));
         assert!(!config.set_value(crate::FPS, "missing", SettingValue::Bool(true)));
         assert!(!config.set_value("reach", "x", SettingValue::Bool(true)));
         config.set_placement(

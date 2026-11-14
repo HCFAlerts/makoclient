@@ -4,21 +4,23 @@ mod config;
 pub mod control;
 mod crosshair;
 mod freelook;
+pub mod keys;
 mod sprint;
 mod zoom;
 
 pub use catalog::{
-    BUILTIN, COUNTER_ITEMS, Category, FREELOOK_KEYS, FREELOOK_MODES, ModInfo, SettingDef,
-    SettingKind, find,
+    BUILTIN, COUNTER_ITEMS, Category, FREELOOK_MODES, ModInfo, STYLE_KEYS, SettingDef, SettingKind,
+    find,
 };
 pub use clicks::ClickRate;
 pub use config::{
-    ConfigError, MAX_CONFIG_BYTES, MenuTheme, ModConfig, Placement, SettingValue, WALLPAPERS,
-    Wallpaper,
+    ConfigError, DEFAULT_ACCENT, MAX_CONFIG_BYTES, MenuTheme, ModConfig, Placement, SettingValue,
+    WALLPAPERS, Wallpaper, format_color, parse_color,
 };
 pub use control::{ControlError, ServerPolicy};
 pub use crosshair::{CROSSHAIR_GRID, CrosshairPixels};
 pub use freelook::FreeLook;
+pub use keys::{Capture, KeyBind, KeyCapture};
 pub use sprint::SprintToggle;
 pub use zoom::Zoom;
 

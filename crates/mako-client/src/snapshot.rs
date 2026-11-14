@@ -360,8 +360,17 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
                 .position(|info| info.id == mako_mods::CUSTOM_CROSSHAIR)?,
         )),
         "mods-settings" => Some(ModPage::Mod(0)),
-        "mods-general" => Some(ModPage::Settings),
-        "themes" | "themes-sakura" | "themes-title" => Some(ModPage::Themes),
+        "mods-style" | "mods-picker" => Some(ModPage::Mod(
+            mako_mods::BUILTIN
+                .iter()
+                .position(|info| info.id == mako_mods::FPS)?,
+        )),
+        "mods-keybind" => Some(ModPage::Mod(
+            mako_mods::BUILTIN
+                .iter()
+                .position(|info| info.id == mako_mods::ZOOM)?,
+        )),
+        "mods-general" | "mods-general-sakura" | "themes-title" => Some(ModPage::Settings),
         "hud-editor"
         | "hud-editor-resize"
         | "inventory-hud-editor"
@@ -372,9 +381,19 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     let mut config = mako_mods::ModConfig::default();
     if matches!(
         name,
-        "themes-sakura" | "themes-title" | "hud-editor-sakura" | "hub-sakura" | "mods-sakura"
+        "mods-general-sakura" | "themes-title" | "hud-editor-sakura" | "hub-sakura" | "mods-sakura"
     ) {
         config.menu_theme = mako_mods::MenuTheme::Sakura;
+    }
+    if matches!(name, "mods-style" | "mods-picker") {
+        let fps = mako_mods::FPS;
+        config.set_value(
+            fps,
+            "text_color",
+            mako_mods::SettingValue::Color(0x7dd3fcff),
+        );
+        config.set_value(fps, "border", mako_mods::SettingValue::Bool(true));
+        config.set_value(fps, "match_theme", mako_mods::SettingValue::Bool(true));
     }
     if matches!(name, "mods-mixed" | "mods-sakura") {
         config.set_favorite(mako_mods::KEYSTROKES, true);
@@ -446,8 +465,10 @@ fn load_wallpaper(
     renderer: &mut Renderer,
     theme: mako_mods::MenuTheme,
     wallpaper: mako_mods::Wallpaper,
+    blurred: bool,
 ) -> Option<(f32, f32)> {
-    let picture = crate::wallpaper::decode(wallpaper.picture(theme)?)?;
+    let key = wallpaper.picture(theme)?;
+    let picture = crate::wallpaper::decode_wanted(crate::wallpaper::Wanted { key, blurred })?;
     renderer
         .set_theme_image(picture.size, &picture.rgba)
         .then(|| (picture.size.0 as f32 / picture.size.1 as f32, 1.0))
@@ -1371,7 +1392,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         let scale = gui_scale(width, height);
         let ui = renderer.ui_mut();
         ui.begin(width, height, scale);
-        menu.draw(ui, &font, Instant::now(), mako_mods::MenuTheme::default());
+        menu.draw(ui, &font, Instant::now(), mako_mods::DEFAULT_ACCENT);
         let image = renderer.capture(&Camera::new(Vec3::ZERO, 0.0, 0.0))?;
         let png = mako_assets::encode_png(&image)?;
         std::fs::write(path, png).with_context(|| format!("cannot write {}", path.display()))?;
@@ -1627,6 +1648,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             &mut renderer,
             mods.config.menu_theme,
             mods.config.wallpaper,
+            scene.name != Some("themes-title"),
         ));
     }
     let title_theme = if scene.name == Some("title-sakura") {
@@ -1635,7 +1657,12 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         mako_mods::MenuTheme::default()
     };
     let title_wallpaper = if matches!(scene.name, Some("title" | "title-sakura")) {
-        load_wallpaper(&mut renderer, title_theme, mako_mods::Wallpaper::Theme)
+        load_wallpaper(
+            &mut renderer,
+            title_theme,
+            mako_mods::Wallpaper::Theme,
+            false,
+        )
     } else {
         None
     };
@@ -1643,6 +1670,20 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     if let Some((mods, Some(menu))) = &mut mod_scene {
         ui.begin(width, height, scale);
         menu.draw(ui, view, mods, &frame);
+        let index_of = |id: &str| mako_mods::BUILTIN.iter().position(|info| info.id == id);
+        match scene.name {
+            Some("mods-keybind") => {
+                if let Some(index) = index_of(mako_mods::ZOOM) {
+                    menu.start_capture(index, "key");
+                }
+            }
+            Some("mods-picker") => {
+                if let Some(index) = index_of(mako_mods::FPS) {
+                    menu.open_style_picker(index, "text_color", mods);
+                }
+            }
+            _ => {}
+        }
         if let Some((x, y)) = scene.cursor {
             menu.cursor(x * scale, y * scale, view, mods, &frame);
         }
@@ -1746,7 +1787,12 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         if let Some((x, y)) = scene.cursor {
             title.set_cursor(x, y);
         }
-        title.draw(ui, &font, std::time::Instant::now(), title_theme);
+        title.draw(
+            ui,
+            &font,
+            std::time::Instant::now(),
+            mako_mods::DEFAULT_ACCENT,
+        );
     }
     if let Some(preview) = preview {
         let mut own = snapshot_player(Vec3::ZERO, 0.0, SkinModel::Classic, custom, textured);
