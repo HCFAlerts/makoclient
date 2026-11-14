@@ -116,7 +116,6 @@ impl ServerUi {
                 self.header_generation += 1;
             }
             UiEvent::BossData { id, name, health } => self.boss.apply(id, name, health),
-            UiEvent::BossMaxHealth { id, max } => self.boss.set_max_health(id, max),
         }
     }
 

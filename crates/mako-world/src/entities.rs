@@ -108,6 +108,7 @@ pub struct Entity {
     pub count: u8,
     pub leash: Option<i32>,
     pub meta: [i32; META_SLOTS],
+    pub max_health: Option<f32>,
     pub pose: [[f32; 3]; STAND_PARTS],
     pub velocity: [i16; 3],
     pub velocity_updates: u8,
@@ -131,6 +132,7 @@ impl Entity {
             count: 1,
             leash: None,
             meta: default_meta(),
+            max_health: None,
             pose: STAND_DEFAULT_POSE,
             velocity: [0; 3],
             velocity_updates: 0,
@@ -311,6 +313,12 @@ impl Entities {
     pub fn set_flags(&mut self, id: i32, flags: u8) {
         if let Some(e) = self.by_id.get_mut(&id) {
             e.flags = flags;
+        }
+    }
+
+    pub fn set_max_health(&mut self, id: i32, max: f32) {
+        if let Some(e) = self.by_id.get_mut(&id) {
+            e.max_health = Some(max);
         }
     }
 
@@ -546,6 +554,18 @@ mod meta_tests {
 
     fn at(kind: EntityKind) -> Entity {
         Entity::new(kind, FixedPos { x: 0, y: 0, z: 0 }, 0, 0)
+    }
+
+    #[test]
+    fn max_health_is_stored_per_entity_and_forgotten_with_it() {
+        let mut entities = Entities::default();
+        entities.spawn(1, at(EntityKind::Mob { kind: 64 }));
+        assert_eq!(entities.get(1).unwrap().max_health, None);
+        entities.set_max_health(1, 600.0);
+        entities.set_max_health(9, 1.0);
+        assert_eq!(entities.get(1).unwrap().max_health, Some(600.0));
+        entities.remove(1);
+        assert!(entities.get(1).is_none());
     }
 
     #[test]
