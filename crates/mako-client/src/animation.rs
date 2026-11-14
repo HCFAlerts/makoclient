@@ -318,10 +318,8 @@ pub struct Animator {
 }
 
 fn animated(entity: &Entity) -> bool {
-    matches!(
-        entity.kind,
-        EntityKind::Player { .. } | EntityKind::Mob { .. }
-    )
+    let _ = entity;
+    true
 }
 
 impl Animator {

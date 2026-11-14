@@ -12,6 +12,7 @@ pub mod mesh_queue;
 pub mod mesher;
 pub mod mob_model;
 pub mod mob_parts;
+pub mod objects;
 pub mod occlusion;
 pub mod outline;
 pub mod pacing;
@@ -34,6 +35,7 @@ pub use gpu::{RenderError, Renderer, Screenshot, backend_candidates};
 pub use mesh_queue::MeshQueue;
 pub use mesher::{Mesher, SectionMesh, mesh_sections, sections_affected_by};
 pub use mob_model::{MobInstance, MobKind, MobLook, mob_kind};
+pub use objects::{PAINTING_ART, StandInstance, facing, painting_center, xp_icon};
 pub use occlusion::Connectivity;
 pub use player_model::{
     ARMOUR_SLOTS, ArmPose, CapeSwing, INVENTORY_MODEL_SCALE, PlayerPose, name_tag_anchor,

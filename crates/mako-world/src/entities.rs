@@ -3,6 +3,7 @@ use rustc_hash::FxHashMap;
 use crate::inventory::ItemStack;
 
 pub const MAX_ENTITIES: usize = 1 << 16;
+pub const FLAG_BURNING: u8 = 0x01;
 pub const FLAG_SNEAKING: u8 = 0x02;
 pub const FLAG_USING_ITEM: u8 = 0x10;
 pub const FLAG_INVISIBLE: u8 = 0x20;
@@ -104,6 +105,7 @@ pub struct Entity {
     pub flags: u8,
     pub skin_parts: u8,
     pub equipment: [Option<Worn>; EQUIPMENT_SLOTS],
+    pub count: u8,
     pub meta: [i32; META_SLOTS],
     pub pose: [[f32; 3]; STAND_PARTS],
 }
@@ -120,6 +122,7 @@ impl Entity {
             flags: 0,
             skin_parts: 0,
             equipment: [None; EQUIPMENT_SLOTS],
+            count: 1,
             meta: default_meta(),
             pose: STAND_DEFAULT_POSE,
         }
@@ -159,6 +162,10 @@ impl Entity {
 
     pub fn head_yaw_degrees(&self) -> f32 {
         angle_degrees(self.head_yaw)
+    }
+
+    pub fn is_burning(&self) -> bool {
+        self.flags & FLAG_BURNING != 0
     }
 
     pub fn is_sneaking(&self) -> bool {
@@ -321,6 +328,7 @@ impl Entities {
                 };
                 if held {
                     e.equipment[SLOT_HELD] = stack.as_ref().map(Worn::from_stack);
+                    e.count = stack.as_ref().map_or(1, |s| s.count.max(1));
                 }
             }
             MetaValue::Triple(angles) => {
@@ -542,6 +550,22 @@ mod meta_tests {
         entities.apply_meta(1, 11, MetaValue::Triple([1.0, 2.0, 3.0]));
         assert_eq!(entities.get(2).unwrap().pose[0], [1.0, 2.0, 3.0]);
         assert_eq!(entities.get(1).unwrap().pose, STAND_DEFAULT_POSE);
+    }
+
+    #[test]
+    fn burning_is_flag_zero_and_item_count_follows_the_slot() {
+        let mut entities = Entities::default();
+        entities.spawn(
+            1,
+            at(EntityKind::Object {
+                kind: OBJECT_ITEM,
+                data: 0,
+            }),
+        );
+        entities.set_flags(1, 1);
+        assert!(entities.get(1).unwrap().is_burning());
+        entities.apply_meta(1, 10, MetaValue::Slot(Some(ItemStack::new(1, 17, 0))));
+        assert_eq!(entities.get(1).unwrap().count, 17);
     }
 
     #[test]

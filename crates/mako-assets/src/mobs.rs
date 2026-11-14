@@ -101,6 +101,8 @@ mob_textures! {
     Wither => "entity/wither/wither.png", 64, 32;
     Minecart => "entity/minecart.png", 64, 32;
     Fire => "blocks/fire_layer_0.png", 16, 16;
+    ItemFrameBack => "blocks/itemframe_background.png", 16, 16;
+    Planks => "blocks/planks_oak.png", 16, 16;
 }
 
 impl MobTexture {
@@ -229,7 +231,7 @@ mod tests {
                 .path
                 .ends_with("zombie/zombie.png")
         );
-        assert_eq!(MobTexture::Fire.index(), MOB_TEXTURE_COUNT - 1);
+        assert_eq!(MobTexture::Planks.index(), MOB_TEXTURE_COUNT - 1);
     }
 
     #[test]

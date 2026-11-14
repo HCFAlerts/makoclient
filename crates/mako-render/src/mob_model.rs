@@ -730,7 +730,7 @@ fn animate_rabbit(rig: &mut Rig, p: &MobInstance) {
     rig.angles(7).x = -0.174_532_9 - hop * 0.8;
 }
 
-fn cube_box(cube: &Cube) -> SkinBox {
+pub(crate) fn cube_box(cube: &Cube) -> SkinBox {
     SkinBox {
         part: PartKind::Head,
         uv: cube.uv,
@@ -742,7 +742,7 @@ fn cube_box(cube: &Cube) -> SkinBox {
     }
 }
 
-fn texture_origin(texture: MobTexture) -> (u32, u32) {
+pub(crate) fn texture_origin(texture: MobTexture) -> (u32, u32) {
     let (x, y) = texture.origin();
     (x, MOB_TOP + y)
 }

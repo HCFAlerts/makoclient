@@ -10,9 +10,9 @@ use wgpu::util::DeviceExt;
 use crate::daylight::FogUniform;
 use crate::player_model::{
     ARMOUR_OVERLAY_GROW, ARMOUR_SLOTS, CAPE_BOX, CapeSwing, InventoryLook, PIXEL, PartKind,
-    PlayerPose, SkinBox, armour_boxes, armour_layer, box_faces, cape_matrix, display_matrix,
-    entity_shade, hand_matrix, inventory_light, inventory_matrix, render_feet, root_matrix,
-    skin_boxes,
+    PlayerPose, Skeleton, SkinBox, armour_boxes, armour_layer, box_faces, cape_matrix,
+    display_matrix, entity_shade, hand_matrix, inventory_light, inventory_matrix, render_feet,
+    root_matrix, skin_boxes,
 };
 use crate::ui::Color;
 
@@ -155,9 +155,19 @@ pub struct PlayerInstance {
     pub armour: [Option<Armour>; ARMOUR_SLOTS],
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct EntityMesh {
     batches: [Batch; LAYERS],
+    lamp: [f32; 3],
+}
+
+impl Default for EntityMesh {
+    fn default() -> Self {
+        Self {
+            batches: Default::default(),
+            lamp: [1.0; 3],
+        }
+    }
 }
 
 pub(crate) fn sheet_uv(origin: (u32, u32), u: f32, v: f32) -> [f32; 2] {
@@ -168,7 +178,16 @@ pub(crate) fn sheet_uv(origin: (u32, u32), u: f32, v: f32) -> [f32; 2] {
 }
 
 impl EntityMesh {
+    pub(crate) fn lamp_rgb(&self) -> [f32; 3] {
+        self.lamp
+    }
+
+    pub fn set_lamp(&mut self, lamp: [f32; 3]) {
+        self.lamp = lamp;
+    }
+
     pub fn clear(&mut self) {
+        self.lamp = [1.0; 3];
         for batch in &mut self.batches {
             batch.vertices.clear();
             batch.indices.clear();
@@ -303,8 +322,24 @@ impl EntityMesh {
                 [1.0, 0.0],
             );
         }
+        self.armour_set(&player.armour, &skeleton, root, light, hurt);
+        if let Some(held) = held {
+            let hand = hand_matrix(root, &skeleton);
+            let matrix = hand * display_matrix(&held.model.third_person);
+            self.held_item(matrix, held, light, hurt);
+        }
+    }
+
+    pub(crate) fn armour_set(
+        &mut self,
+        armour: &[Option<Armour>; ARMOUR_SLOTS],
+        skeleton: &Skeleton,
+        root: Mat4,
+        light: Mat3,
+        hurt: f32,
+    ) {
         let worn = [1.0, hurt];
-        for (slot, piece) in player.armour.iter().enumerate() {
+        for (slot, piece) in armour.iter().enumerate() {
             let Some(piece) = piece else { continue };
             let layer = armour_layer(slot) as usize;
             let leather = piece.material == LEATHER_MATERIAL;
@@ -329,11 +364,6 @@ impl EntityMesh {
                     self.skin_box(&overlay, m, light, origin, [1.0; 4], worn);
                 }
             }
-        }
-        if let Some(held) = held {
-            let hand = hand_matrix(root, &skeleton);
-            let matrix = hand * display_matrix(&held.model.third_person);
-            self.held_item(matrix, held, light, hurt);
         }
     }
 
@@ -360,6 +390,12 @@ impl EntityMesh {
         self.held_quads(m, held, Some(light), hurt);
     }
 
+    pub fn held_lit(&mut self, m: Mat4, held: &HeldItem<'_>, lamp: [f32; 3], hurt: f32) {
+        let before = std::mem::replace(&mut self.lamp, lamp);
+        self.held_quads(m, held, Some(Mat3::IDENTITY), hurt);
+        self.lamp = before;
+    }
+
     pub fn hand_item(&mut self, m: Mat4, held: &HeldItem<'_>) {
         self.held_quads(m, held, None, 0.0);
     }
@@ -377,7 +413,13 @@ impl EntityMesh {
             } else {
                 held.tints[usize::from(q.tint).min(held.tints.len() - 1)]
             };
-            let color = [tint[0] * shade, tint[1] * shade, tint[2] * shade, tint[3]];
+            let lamp = self.lamp;
+            let color = [
+                tint[0] * shade * lamp[0],
+                tint[1] * shade * lamp[1],
+                tint[2] * shade * lamp[2],
+                tint[3],
+            ];
             let corners = q.corners.map(|c| m.transform_point3(Vec3::from(c)));
             let uv = q.uv.map(|[u, v]| sheet_uv((0, GUI_TOP), u, v));
             self.quad(Layer::Model, corners, uv, color, [1.0, hurt]);
@@ -396,7 +438,12 @@ impl EntityMesh {
         for face in box_faces(b) {
             let normal = m.transform_vector3(face.normal).normalize_or_zero();
             let shade = entity_shade(light * normal);
-            let color = [base[0] * shade, base[1] * shade, base[2] * shade, base[3]];
+            let color = [
+                base[0] * shade * self.lamp[0],
+                base[1] * shade * self.lamp[1],
+                base[2] * shade * self.lamp[2],
+                base[3],
+            ];
             let corners = face.corners.map(|c| m.transform_point3(c * PIXEL));
             let [u0, v0, u1, v1] = face.uv;
             let uv = [
