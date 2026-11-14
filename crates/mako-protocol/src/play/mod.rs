@@ -175,6 +175,7 @@ pub enum ClientPacket {
     PluginMessage(serverbound::PluginMessage),
     ClickWindow(window::ClickWindow),
     CloseWindow(window::CloseWindowRequest),
+    CreativeInventoryAction(window::CreativeInventoryAction),
 }
 
 impl ClientPacket {
@@ -198,6 +199,7 @@ impl ClientPacket {
             Self::PluginMessage(p) => p.encode(),
             Self::ClickWindow(p) => p.encode(),
             Self::CloseWindow(p) => p.encode(),
+            Self::CreativeInventoryAction(p) => p.encode(),
         }
     }
 }
