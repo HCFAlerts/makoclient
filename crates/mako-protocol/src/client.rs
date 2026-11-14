@@ -211,6 +211,21 @@ pub enum ServerEvent {
         position: [i32; 3],
         data: i32,
     },
+    BlockEntity {
+        position: [i32; 3],
+        action: u8,
+        data: Option<crate::nbt::Nbt>,
+    },
+    SignText {
+        position: [i32; 3],
+        lines: [String; 4],
+    },
+    BlockAction {
+        position: [i32; 3],
+        byte1: u8,
+        byte2: u8,
+        block: i32,
+    },
     EntityAnimation {
         id: i32,
         animation: u8,
@@ -985,6 +1000,21 @@ impl ReadLoop {
                 id: p.id,
                 position: [p.position.x, p.position.y, p.position.z],
                 data: p.data,
+            })?,
+            ClientboundPacket::UpdateBlockEntity(p) => self.emit(ServerEvent::BlockEntity {
+                position: [p.position.x, p.position.y, p.position.z],
+                action: p.action,
+                data: p.data,
+            })?,
+            ClientboundPacket::UpdateSign(p) => self.emit(ServerEvent::SignText {
+                position: [p.position.x, p.position.y, p.position.z],
+                lines: p.lines,
+            })?,
+            ClientboundPacket::BlockAction(p) => self.emit(ServerEvent::BlockAction {
+                position: [p.position.x, p.position.y, p.position.z],
+                byte1: p.byte1,
+                byte2: p.byte2,
+                block: p.block,
             })?,
             ClientboundPacket::ScoreboardObjective(p) => self.emit(ServerEvent::Objective {
                 name: p.name,
@@ -2108,6 +2138,24 @@ mod tests {
                 position: crate::codec::Position { x: 3, y: 64, z: -4 },
                 stage: 6,
             });
+            s.send(&crate::play::tiles::BlockAction {
+                position: crate::codec::Position { x: 3, y: 64, z: -4 },
+                byte1: 1,
+                byte2: 2,
+                block: 54,
+            });
+            s.send(&crate::play::tiles::UpdateSign {
+                position: crate::codec::Position { x: 1, y: 2, z: 3 },
+                lines: ["\"a\"".into(), String::new(), String::new(), String::new()],
+            });
+            s.send(&crate::play::tiles::UpdateBlockEntity {
+                position: crate::codec::Position { x: 1, y: 2, z: 3 },
+                action: 4,
+                data: Some(crate::nbt::Nbt::Compound(vec![(
+                    "Rot".into(),
+                    crate::nbt::Nbt::Byte(3),
+                )])),
+            });
             s.finish();
         });
         let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
@@ -2137,6 +2185,30 @@ mod tests {
             panic!("expected BlockBreakStage");
         };
         assert_eq!((id, position, stage), (9, [3, 64, -4], 6));
+        let ServerEvent::BlockAction {
+            position,
+            byte1,
+            byte2,
+            block,
+        } = expect_event(&conn)
+        else {
+            panic!("expected BlockAction");
+        };
+        assert_eq!((position, byte1, byte2, block), ([3, 64, -4], 1, 2, 54));
+        let ServerEvent::SignText { position, lines } = expect_event(&conn) else {
+            panic!("expected SignText");
+        };
+        assert_eq!((position, lines[0].as_str()), ([1, 2, 3], "\"a\""));
+        let ServerEvent::BlockEntity {
+            position,
+            action,
+            data,
+        } = expect_event(&conn)
+        else {
+            panic!("expected BlockEntity");
+        };
+        assert_eq!((position, action), ([1, 2, 3], 4));
+        assert_eq!(data.and_then(|d| d.int("Rot")), Some(3));
         server.join().unwrap();
     }
 }
