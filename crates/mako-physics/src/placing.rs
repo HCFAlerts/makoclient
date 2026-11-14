@@ -69,6 +69,7 @@ const REED_ITEMS: &[(u16, u16)] = &[
 ];
 const SIGN: u16 = 323;
 const BED: u16 = 355;
+const SKULL: u16 = 397;
 const SPAWN_EGG: u16 = 383;
 
 type Cell = ([i32; 3], BlockState);
@@ -672,6 +673,24 @@ impl Context<'_> {
         Placement::Swing
     }
 
+    fn skull(&self) -> Placement {
+        if self.face == FACE_DOWN || self.view.adventure {
+            return Placement::Declined;
+        }
+        let clicked = self.clicked();
+        let at = if is_replaceable(clicked) {
+            self.block
+        } else if blocks_movement(clicked.id()) {
+            step(self.block, self.face)
+        } else {
+            return Placement::Declined;
+        };
+        if !is_replaceable(block_at(self.world, at)) {
+            return Placement::Declined;
+        }
+        Placement::Swing
+    }
+
     fn reed(&self, block_id: u16) -> Placement {
         if self.view.adventure {
             return Placement::Declined;
@@ -755,6 +774,7 @@ pub(crate) fn place(
         REDSTONE_ITEM => context.dust(),
         FLINT_AND_STEEL => context.ignite(),
         SIGN => context.sign(),
+        SKULL => context.skull(),
         BED | SPAWN_EGG => Placement::Swing,
         _ => Placement::Declined,
     }
@@ -982,6 +1002,11 @@ mod tests {
         assert_eq!(put(&w, 323, 0, top(), 0, &v), Placement::Declined);
         assert_eq!(put(&w, 355, 0, top(), 2, &v), Placement::Swing);
         assert_eq!(put(&w, 383, 90, top(), 1, &v), Placement::Swing);
+        assert_eq!(put(&w, 397, 0, top(), 1, &v), Placement::Swing);
+        assert_eq!(put(&w, 397, 0, top(), 0, &v), Placement::Declined);
+        let mut blocked = world();
+        blocked.set_block(2, FLOOR + 1, 2, BlockState::new(STONE, 0));
+        assert_eq!(put(&blocked, 397, 0, top(), 1, &v), Placement::Declined);
     }
 
     #[test]

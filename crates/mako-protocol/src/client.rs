@@ -22,6 +22,9 @@ use crate::packet::{
     EncryptionRequest, EncryptionResponse, Handshake, LoginDisconnect, LoginStart, LoginSuccess,
     NextState, PROTOCOL_VERSION, Packet, SetCompression as LoginSetCompression, packet_id,
 };
+use crate::play::clientbound::{
+    ABILITY_ALLOW_FLYING, ABILITY_CREATIVE_MODE, ABILITY_FLYING, ABILITY_INVULNERABLE,
+};
 use crate::play::players::{
     METADATA_ABSORPTION, METADATA_AIR, METADATA_SCORE, METADATA_SKIN_PARTS, metadata_byte,
     metadata_flags, metadata_float, metadata_int, metadata_short,
@@ -40,6 +43,7 @@ const BRAND_CHANNEL: &str = "MC|Brand";
 const BRAND: &str = "mako";
 const VIEW_DISTANCE: i8 = 8;
 
+const LIGHTNING_KIND: u8 = 1;
 const MOB_ENDER_DRAGON: u8 = 63;
 const MOB_WITHER: u8 = 64;
 const MAX_BOSSES: usize = 64;
@@ -140,6 +144,19 @@ pub enum ServerEvent {
         reason: u8,
         value: f32,
     },
+    MovementSpeed {
+        id: i32,
+        base: f64,
+    },
+    EntityAttached {
+        id: i32,
+        vehicle: i32,
+        leash: bool,
+    },
+    LightningSpawned {
+        id: i32,
+        pos: FixedPos,
+    },
     PluginMessage {
         channel: String,
         data: Vec<u8>,
@@ -220,6 +237,14 @@ pub enum ServerEvent {
         status: i8,
     },
     PlayerList(PlayerListUpdate),
+    Abilities {
+        invulnerable: bool,
+        flying: bool,
+        allow_flying: bool,
+        creative_mode: bool,
+        fly_speed: f32,
+        walk_speed: f32,
+    },
     Experience {
         bar: f32,
         level: i32,
@@ -280,12 +305,14 @@ struct Shared {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClientConfig {
     pub view_distance: i8,
+    pub read_timeout: Duration,
 }
 
 impl Default for ClientConfig {
     fn default() -> Self {
         Self {
             view_distance: VIEW_DISTANCE,
+            read_timeout: PLAY_READ_TIMEOUT,
         }
     }
 }
@@ -530,7 +557,7 @@ fn connect(
     }
     let success = success.ok_or(Error::LoginTooLong)?;
 
-    stream.set_read_timeout(Some(PLAY_READ_TIMEOUT))?;
+    stream.set_read_timeout(Some(config.read_timeout))?;
 
     let shared = Arc::new(Shared {
         pose: Mutex::new(Pose::default()),
@@ -800,6 +827,31 @@ impl ReadLoop {
                 reason: p.reason,
                 value: p.value,
             })?,
+            ClientboundPacket::EntityProperties(p) => {
+                if let Some(speed) = p
+                    .properties
+                    .iter()
+                    .find(|property| property.key == "generic.movementSpeed")
+                {
+                    self.emit(ServerEvent::MovementSpeed {
+                        id: p.entity_id,
+                        base: speed.value,
+                    })?;
+                }
+            }
+            ClientboundPacket::AttachEntity(p) => self.emit(ServerEvent::EntityAttached {
+                id: p.entity_id,
+                vehicle: p.vehicle_id,
+                leash: p.leash,
+            })?,
+            ClientboundPacket::SpawnGlobalEntity(p) => {
+                if p.kind == LIGHTNING_KIND {
+                    self.emit(ServerEvent::LightningSpawned {
+                        id: p.entity_id,
+                        pos: p.pos,
+                    })?;
+                }
+            }
             ClientboundPacket::PluginMessage(p) => self.emit(ServerEvent::PluginMessage {
                 channel: p.channel,
                 data: p.data,
@@ -925,6 +977,14 @@ impl ReadLoop {
                 total: p.total,
             })?,
             ClientboundPacket::PlayerListItem(p) => self.emit(ServerEvent::PlayerList(p.update))?,
+            ClientboundPacket::PlayerAbilities(p) => self.emit(ServerEvent::Abilities {
+                invulnerable: p.flags & ABILITY_INVULNERABLE != 0,
+                flying: p.flags & ABILITY_FLYING != 0,
+                allow_flying: p.flags & ABILITY_ALLOW_FLYING != 0,
+                creative_mode: p.flags & ABILITY_CREATIVE_MODE != 0,
+                fly_speed: p.fly_speed,
+                walk_speed: p.walk_speed,
+            })?,
             ClientboundPacket::Animation(p) => self.emit(ServerEvent::EntityAnimation {
                 id: p.entity_id,
                 animation: p.animation,
@@ -1155,7 +1215,10 @@ mod tests {
             "127.0.0.1",
             port,
             "Tester",
-            ClientConfig { view_distance: 5 },
+            ClientConfig {
+                view_distance: 5,
+                ..ClientConfig::default()
+            },
         )
         .unwrap();
         assert!(matches!(expect_event(&conn), ServerEvent::Joined { .. }));
@@ -1163,6 +1226,63 @@ mod tests {
         let (first, second) = server.join().unwrap();
         assert_eq!(first, client_settings(5));
         assert_eq!(second, client_settings(14));
+    }
+
+    #[test]
+    fn player_abilities_are_received_and_sent() {
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login_with_compression();
+            s.send(&cb::JoinGame {
+                entity_id: 1,
+                gamemode: 0,
+                dimension: 0,
+                difficulty: 1,
+                max_players: 20,
+                level_type: "default".into(),
+                reduced_debug_info: false,
+            });
+            s.send(&cb::PlayerAbilities {
+                flags: cb::ABILITY_INVULNERABLE
+                    | cb::ABILITY_ALLOW_FLYING
+                    | cb::ABILITY_CREATIVE_MODE,
+                fly_speed: 0.1,
+                walk_speed: 0.2,
+            });
+            let _brand = s.read();
+            let _settings = s.read();
+            let sent = s.read();
+            s.finish();
+            sent
+        });
+        let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        assert!(matches!(expect_event(&conn), ServerEvent::Joined { .. }));
+        let ServerEvent::Abilities {
+            invulnerable,
+            flying,
+            allow_flying,
+            creative_mode,
+            fly_speed,
+            walk_speed,
+        } = expect_event(&conn)
+        else {
+            panic!("expected Abilities");
+        };
+        assert!(invulnerable && !flying && allow_flying && creative_mode);
+        assert_eq!((fly_speed, walk_speed), (0.1, 0.2));
+        conn.send(ClientPacket::PlayerAbilities(
+            serverbound::PlayerAbilities {
+                flags: cb::ABILITY_FLYING | cb::ABILITY_ALLOW_FLYING | cb::ABILITY_CREATIVE_MODE,
+                fly_speed: 0.1,
+                walk_speed: 0.2,
+            },
+        ))
+        .unwrap();
+        assert_eq!(
+            server.join().unwrap(),
+            vec![0x13, 0x0e, 0x3d, 0xcc, 0xcc, 0xcd, 0x3e, 0x4c, 0xcc, 0xcd]
+        );
     }
 
     #[test]
@@ -1582,6 +1702,50 @@ mod tests {
             panic!("expected EntitiesDestroyed");
         };
         assert_eq!(ids, vec![2]);
+        assert!(matches!(expect_event(&conn), ServerEvent::Disconnected(_)));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn lightning_and_weather_packets_become_events() {
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login_with_compression();
+            s.send(&cb::ChangeGameState {
+                reason: 7,
+                value: 0.5,
+            });
+            s.send(&cb::SpawnGlobalEntity {
+                entity_id: 9,
+                kind: 2,
+                pos: FixedPos { x: 0, y: 0, z: 0 },
+            });
+            s.send(&cb::SpawnGlobalEntity {
+                entity_id: 10,
+                kind: 1,
+                pos: FixedPos {
+                    x: 64,
+                    y: 70 * 32,
+                    z: -32,
+                },
+            });
+            s.send(&cb::Disconnect { reason: "x".into() });
+            s.finish();
+        });
+
+        let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::GameState {
+                reason: 7,
+                value: 0.5
+            }
+        ));
+        let ServerEvent::LightningSpawned { id: 10, pos } = expect_event(&conn) else {
+            panic!("expected LightningSpawned");
+        };
+        assert_eq!(pos.to_blocks(), (2.0, 70.0, -1.0));
         assert!(matches!(expect_event(&conn), ServerEvent::Disconnected(_)));
         server.join().unwrap();
     }
