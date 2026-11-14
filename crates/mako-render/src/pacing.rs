@@ -1,8 +1,8 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-const PRESENTS_PER_REFRESH: u32 = 4;
-const MIN_INTERVAL: Duration = Duration::from_millis(2);
+const PRESENTS_PER_REFRESH: u32 = 16;
+const MIN_INTERVAL: Duration = Duration::from_millis(1);
 const DEFAULT_REFRESH_MILLIHERTZ: u32 = 60_000;
 
 pub const MAX_FRAMES_IN_FLIGHT: usize = 3;
@@ -76,22 +76,22 @@ mod tests {
     }
 
     #[test]
-    fn interval_is_a_quarter_of_the_refresh_period() {
-        assert_eq!(micros(present_interval(Some(60_000))), 4_166);
-        assert_eq!(micros(present_interval(Some(30_000))), 8_333);
+    fn interval_is_a_sixteenth_of_the_refresh_period() {
+        assert_eq!(micros(present_interval(Some(60_000))), 1_041);
+        assert_eq!(micros(present_interval(Some(30_000))), 2_083);
     }
 
     #[test]
-    fn interval_never_drops_below_two_milliseconds_on_fast_displays() {
-        assert_eq!(micros(present_interval(Some(144_000))), 2_000);
-        assert_eq!(micros(present_interval(Some(240_000))), 2_000);
+    fn interval_never_drops_below_one_millisecond_on_fast_displays() {
+        assert_eq!(micros(present_interval(Some(144_000))), 1_000);
+        assert_eq!(micros(present_interval(Some(240_000))), 1_000);
     }
 
     #[test]
     fn interval_stays_below_half_a_refresh_on_very_fast_displays() {
-        let interval = present_interval(Some(360_000));
-        assert!(interval < Duration::from_micros(1_400));
-        assert!(interval > Duration::from_micros(1_300));
+        let interval = present_interval(Some(2_400_000));
+        assert!(interval < Duration::from_micros(210));
+        assert!(interval > Duration::from_micros(200));
     }
 
     #[test]
@@ -108,8 +108,8 @@ mod tests {
         assert!(pacer.due(start));
         pacer.presented(start);
         assert!(!pacer.due(start));
-        assert!(!pacer.due(start + Duration::from_millis(4)));
-        assert!(pacer.due(start + Duration::from_millis(5)));
+        assert!(!pacer.due(start + Duration::from_micros(1_000)));
+        assert!(pacer.due(start + Duration::from_micros(1_050)));
     }
 
     #[test]

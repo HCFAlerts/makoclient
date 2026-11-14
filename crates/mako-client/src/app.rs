@@ -128,6 +128,7 @@ struct Gfx {
 
 const MESH_BUDGET: std::time::Duration = std::time::Duration::from_millis(2);
 const DRAW_IN_ABOUT_TO_WAIT: bool = cfg!(windows);
+const LIMITER_SPIN: Duration = Duration::from_micros(1500);
 
 pub struct App {
     options: Options,
@@ -2617,7 +2618,10 @@ impl ApplicationHandler for App {
             .or(limit);
         let now = Instant::now();
         match self.limiter.wait_until(now, limit) {
-            Some(wake) => event_loop.set_control_flow(ControlFlow::WaitUntil(wake)),
+            Some(wake) => match wake.checked_sub(LIMITER_SPIN).filter(|&at| at > now) {
+                Some(at) => event_loop.set_control_flow(ControlFlow::WaitUntil(at)),
+                None => event_loop.set_control_flow(ControlFlow::Poll),
+            },
             None => {
                 event_loop.set_control_flow(ControlFlow::Poll);
                 if DRAW_IN_ABOUT_TO_WAIT {
