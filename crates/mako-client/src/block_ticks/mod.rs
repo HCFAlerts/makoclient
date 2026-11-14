@@ -7,6 +7,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::survival::rng::Rng;
 
 mod falling;
+mod leaves;
 mod liquid;
 
 type Pos = [i32; 3];
@@ -14,7 +15,7 @@ type Pos = [i32; 3];
 const RANDOM_RADIUS: i32 = 4;
 const RANDOM_PICKS: usize = 3;
 const MAX_SCHEDULED_PER_TICK: usize = 1000;
-const RANDOM_BLOCKS: &[u16] = &[];
+const RANDOM_BLOCKS: &[u16] = &[18, 161];
 const NEIGHBOURS: [Pos; 7] = [
     [0, 0, 0],
     [1, 0, 0],
@@ -149,7 +150,15 @@ impl BlockTicks {
         }
     }
 
-    fn random_tick(&mut self, _world: &mut World, _at: Pos, _sky_dim: u8) {}
+    fn random_tick(&mut self, world: &mut World, at: Pos, _sky_dim: u8) {
+        let Some(state) = state_at(world, at) else {
+            return;
+        };
+        match state.id() {
+            id if leaves::is_leaves(id) => self.leaves_tick(world, at, state),
+            _ => {}
+        }
+    }
 
     fn put(&mut self, world: &mut World, at: Pos, state: BlockState) -> bool {
         world.set_block_lit(at[0], at[1], at[2], state, &mut self.out.dirty)
