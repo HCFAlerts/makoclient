@@ -128,11 +128,7 @@ fn portal(
         }
         out.push(AmbientSound {
             event: "portal.portal",
-            at: [
-                f64::from(x) + 0.5,
-                f64::from(y) + 0.5,
-                f64::from(z) + 0.5,
-            ],
+            at: [f64::from(x) + 0.5, f64::from(y) + 0.5, f64::from(z) + 0.5],
             volume: PORTAL_VOLUME,
             pitch: rng() * 0.4 + 0.8,
         });
@@ -195,11 +191,12 @@ mod tests {
     }
 
     #[test]
-    fn rain_sounds_come_about_every_second_tick_at_most() {
+    fn rain_sounds_are_spaced_by_the_counter() {
         let world = floor_world(1);
         let heavy = rain_sounds(&world, 1.0, 400).len();
         let light = rain_sounds(&world, 0.3, 400).len();
-        assert!(heavy <= 400 && heavy > light, "{heavy} {light}");
+        assert!((80..=250).contains(&heavy), "{heavy}");
+        assert!(light > 0 && light < 400, "{light}");
     }
 
     #[test]

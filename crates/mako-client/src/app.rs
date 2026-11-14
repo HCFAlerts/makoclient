@@ -35,6 +35,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
+use crate::ambient::{Ambient, AmbientSound};
 use crate::animation::{Animator, Sample};
 use crate::chat::{self, Click, Translations};
 use crate::containers::{ContainerUi, PlayerPreview};
@@ -65,7 +66,6 @@ use crate::sound::Sounds;
 use crate::text::{colored_glyphs, spans_width};
 use crate::tile_view::TileView;
 use crate::view::{Perspective, SelfModel, blocks_camera, render_camera};
-use crate::ambient::{Ambient, AmbientSound};
 use crate::weather::{FANCY_RADIUS, RainCache};
 use crate::widgets::Rect;
 
@@ -2584,7 +2584,10 @@ mod music_tests {
             music_context(true, 1, Dimension::Nether, false, false),
             MusicContext::Nether
         );
-        assert_eq!(music_context(true, 0, Dimension::End, false, false), MusicContext::End);
+        assert_eq!(
+            music_context(true, 0, Dimension::End, false, false),
+            MusicContext::End
+        );
         assert_eq!(
             music_context(true, 0, Dimension::End, true, false),
             MusicContext::EndBoss

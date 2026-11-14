@@ -47,7 +47,9 @@ const THUNDER_VOLUME: f32 = 10_000.0;
 const THUNDER_EXPLODE_VOLUME: f32 = 2.0;
 
 pub fn is_block_event_sound(name: &str) -> bool {
-    name.starts_with("note.") || name.starts_with("tile.piston.") || name.starts_with("random.chest")
+    name.starts_with("note.")
+        || name.starts_with("tile.piston.")
+        || name.starts_with("random.chest")
 }
 
 #[derive(Debug, Default)]
@@ -291,8 +293,16 @@ mod tests {
         let start = Instant::now();
         let at = [10.5, 64.5, 3.5];
         assert!(!recent.repeats("random.chestopen", at, start));
-        assert!(recent.repeats("random.chestopen", [11.0, 64.5, 3.5], start + Duration::from_millis(50)));
-        assert!(!recent.repeats("random.chestopen", [30.0, 64.5, 3.5], start + Duration::from_millis(60)));
+        assert!(recent.repeats(
+            "random.chestopen",
+            [11.0, 64.5, 3.5],
+            start + Duration::from_millis(50)
+        ));
+        assert!(!recent.repeats(
+            "random.chestopen",
+            [30.0, 64.5, 3.5],
+            start + Duration::from_millis(60)
+        ));
         assert!(!recent.repeats("random.chestclosed", at, start + Duration::from_millis(60)));
         assert!(!recent.repeats("random.chestopen", at, start + Duration::from_millis(400)));
     }

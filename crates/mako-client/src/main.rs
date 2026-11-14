@@ -1,7 +1,7 @@
+mod ambient;
 mod animation;
 mod app;
 mod boss;
-mod ambient;
 mod bot;
 mod chat;
 mod chat_view;

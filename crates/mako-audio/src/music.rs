@@ -151,5 +151,6 @@ mod tests {
         assert!(credits.due(105.0));
         credits.track_started(200.0, 0.9);
         assert!(!credits.due(203.9));
-        assert!(credits.due(204.0));    }
+        assert!(credits.due(204.0));
+    }
 }

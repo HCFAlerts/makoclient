@@ -272,7 +272,8 @@ impl Tiles {
             let was = lid.angle;
             lid.step();
             let closing = lid.angle < CLOSE_POINT && was >= CLOSE_POINT;
-            if (starting || closing) && sounds.len() < MAX_PENDING_SOUNDS
+            if (starting || closing)
+                && sounds.len() < MAX_PENDING_SOUNDS
                 && let Some(origin) = sound_origin(tiles, at)
             {
                 sounds.push(ChestSound {
