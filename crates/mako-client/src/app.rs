@@ -3780,6 +3780,15 @@ impl App {
         }
     }
 
+    fn mount_vitals(&self) -> Option<(f32, f32)> {
+        if !self.has_vitals() {
+            return None;
+        }
+        let mount = self.world.entities.get(self.vehicle?)?;
+        matches!(mount.kind, EntityKind::Mob { .. })
+            .then(|| (mount.health(), mount.max_health.unwrap_or(MAX_HEALTH)))
+    }
+
     fn hud_info(&self) -> HudInfo {
         let player = &self.sim.player;
         let active = self.sim.is_active();
@@ -3797,6 +3806,7 @@ impl App {
             experience: self.net.as_ref().and(self.experience),
             survival: self.has_vitals() && (self.gamemode == 0 || self.gamemode == 2),
             food: self.has_vitals().then_some(player.food_level),
+            mount: self.mount_vitals(),
             server: self.net.as_ref().and(self.server.clone()),
             flying: player.abilities.flying,
             score: self.score,

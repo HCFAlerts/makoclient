@@ -198,10 +198,6 @@ pub enum UiEvent {
         name: Option<String>,
         health: Option<f32>,
     },
-    BossMaxHealth {
-        id: i32,
-        max: f32,
-    },
 }
 
 #[derive(Debug, Default)]
@@ -417,6 +413,7 @@ impl NetSession {
                     self.joined && id == self.entity_id,
                     id,
                     &properties,
+                    world,
                     changes,
                 );
             }
@@ -1153,7 +1150,13 @@ fn modifiers(property: &EntityProperty) -> impl Iterator<Item = Modifier> + '_ {
     })
 }
 
-fn apply_attributes(own: bool, id: i32, properties: &[EntityProperty], changes: &mut Changes) {
+fn apply_attributes(
+    own: bool,
+    id: i32,
+    properties: &[EntityProperty],
+    world: &mut World,
+    changes: &mut Changes,
+) {
     for property in properties {
         match property.key.as_str() {
             MOVEMENT_SPEED_KEY if own => {
@@ -1166,7 +1169,7 @@ fn apply_attributes(own: bool, id: i32, properties: &[EntityProperty], changes: 
                 if own {
                     changes.max_health = Some(max);
                 } else {
-                    changes.ui.push(UiEvent::BossMaxHealth { id, max });
+                    world.entities.set_max_health(id, max);
                 }
             }
             _ => {}
@@ -1362,14 +1365,24 @@ mod tests {
     }
 
     #[test]
-    fn attributes_reach_the_player_and_the_boss_bar() {
+    fn attributes_reach_the_player_and_other_living_entities() {
         let properties = [
             property(MOVEMENT_SPEED_KEY, 0.1, &[(1, 0.5, 2)]),
             property(MAX_HEALTH_KEY, 20.0, &[(2, 10.0, 0), (3, 1.0, 1)]),
             property("generic.followRange", 16.0, &[]),
         ];
+        let mut world = World::new();
+        world.entities.spawn(
+            9,
+            mako_world::Entity::new(
+                EntityKind::Mob { kind: 64 },
+                mako_world::FixedPos { x: 0, y: 0, z: 0 },
+                0,
+                0,
+            ),
+        );
         let mut changes = Changes::default();
-        apply_attributes(true, 5, &properties, &mut changes);
+        apply_attributes(true, 5, &properties, &mut world, &mut changes);
         let (base, modifiers) = changes.movement_speed.clone().unwrap();
         assert_eq!(base, 0.1);
         assert_eq!(
@@ -1384,13 +1397,11 @@ mod tests {
         assert!(changes.ui.is_empty());
 
         let mut changes = Changes::default();
-        apply_attributes(false, 9, &properties, &mut changes);
+        apply_attributes(false, 9, &properties, &mut world, &mut changes);
         assert!(changes.movement_speed.is_none());
         assert!(changes.max_health.is_none());
-        assert!(matches!(
-            changes.ui[..],
-            [UiEvent::BossMaxHealth { id: 9, max }] if max == 60.0
-        ));
+        assert!(changes.ui.is_empty());
+        assert_eq!(world.entities.get(9).unwrap().max_health, Some(60.0));
     }
 
     #[test]

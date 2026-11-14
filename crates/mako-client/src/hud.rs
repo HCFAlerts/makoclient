@@ -172,6 +172,7 @@ pub struct HudInfo {
     pub health: Option<f32>,
     pub max_health: Option<f32>,
     pub food: Option<i32>,
+    pub mount: Option<(f32, f32)>,
     pub experience: Option<(f32, i32)>,
     pub survival: bool,
     pub server: Option<String>,
@@ -218,9 +219,14 @@ fn widget(u: f32, v: f32, w: f32, h: f32) -> [f32; 4] {
 const DEFAULT_MAX_HEALTH: f32 = 20.0;
 const HEARTS_PER_ROW: u32 = 10;
 const MAX_HEARTS: u32 = 40;
+const MOUNT_MAX_HEARTS: u32 = 30;
 
 fn health_points(health: f32) -> i32 {
     health.max(0.0).ceil() as i32
+}
+
+fn mount_hearts_count(max_health: f32) -> u32 {
+    ((max_health.max(0.0) / 2.0).ceil() as u32).min(MOUNT_MAX_HEARTS)
 }
 
 fn absorption_points(absorption: f32) -> i32 {
@@ -663,6 +669,26 @@ impl Hud {
         }
     }
 
+    fn mount_hearts(&self, ui: &mut Ui, (right, top): (f32, f32), health: f32, max_health: f32) {
+        let v = if self.hardcore { 45.0 } else { 0.0 };
+        let points = health_points(health);
+        for i in 0..mount_hearts_count(max_health) {
+            let x = right - (i % HEARTS_PER_ROW) as f32 * 8.0 - 9.0;
+            let y = top - (i / HEARTS_PER_ROW) as f32 * 10.0;
+            ui.sprite(x, y, 9.0, 9.0, icon(16.0, v, 9.0, 9.0), rgb(WHITE));
+            let slot = i as i32 * 2 + 1;
+            match slot.cmp(&points) {
+                std::cmp::Ordering::Less => {
+                    ui.sprite(x, y, 9.0, 9.0, icon(52.0, v, 9.0, 9.0), rgb(WHITE))
+                }
+                std::cmp::Ordering::Equal => {
+                    ui.sprite(x, y, 9.0, 9.0, icon(61.0, v, 9.0, 9.0), rgb(WHITE))
+                }
+                std::cmp::Ordering::Greater => {}
+            }
+        }
+    }
+
     fn vitals(&self, ui: &mut Ui, (w, h): (f32, f32), info: &HudInfo) {
         let left = (w / 2.0 - 91.0).floor();
         let right = (w / 2.0 + 91.0).floor();
@@ -692,7 +718,9 @@ impl Hud {
                 ui.sprite(x, y, 9.0, 9.0, icon(u, 9.0, 9.0, 9.0), rgb(WHITE));
             }
         }
-        if let Some(food) = info.food {
+        if let Some((mount_health, mount_max)) = info.mount {
+            self.mount_hearts(ui, (right, top), mount_health, mount_max);
+        } else if let Some(food) = info.food {
             let (background, filled) = if info.hunger {
                 (133.0, 36.0)
             } else {
@@ -917,6 +945,17 @@ mod tests {
         assert_eq!(layout(Some(6.0), 3.0), (5, 3));
         assert_eq!(layout(Some(1024.0), 0.0), (MAX_HEARTS, MAX_HEARTS));
         assert_eq!(layout(Some(f32::NAN), 0.0), (0, 0));
+    }
+
+    #[test]
+    fn mount_hearts_follow_the_mount_maximum_up_to_three_rows() {
+        assert_eq!(mount_hearts_count(20.0), 10);
+        assert_eq!(mount_hearts_count(21.0), 11);
+        assert_eq!(mount_hearts_count(0.0), 0);
+        assert_eq!(mount_hearts_count(-4.0), 0);
+        assert_eq!(mount_hearts_count(f32::NAN), 0);
+        assert_eq!(mount_hearts_count(60.0), MOUNT_MAX_HEARTS);
+        assert_eq!(mount_hearts_count(1024.0), MOUNT_MAX_HEARTS);
     }
 
     #[test]
