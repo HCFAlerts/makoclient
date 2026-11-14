@@ -1541,7 +1541,11 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         _ if breaking => (demo_world(), CRACK_SPAWN),
         _ if interaction => (interaction_world()?, INTERACTION_SPAWN),
         Some("singleplayer") => {
-            let (_, world, spawn) = crate::sandbox::open(None);
+            let (_, world, spawn) = crate::sandbox::open(
+                mako_integrated_server::Terrain::new(0),
+                mako_integrated_server::ChunkStore::default(),
+                None,
+            );
             (world, (spawn[0], spawn[1], spawn[2], 0.0, 12.0))
         }
         _ => (demo_world(), SPAWN),

@@ -1,25 +1,21 @@
 use std::collections::VecDeque;
-use std::sync::mpsc::{Receiver, channel};
 
-use mako_integrated_server::{BlockPos, BlockSink, ChunkColumn, overworld_chunk, overworld_spawn};
+use mako_integrated_server::{BlockPos, BlockSink, ChunkColumn, ChunkStore, Terrain};
 use mako_physics::floor_double;
 use mako_world::light::light_tables;
 use mako_world::{BlockState, Column, ColumnPos, LightData, Section, World};
 use rustc_hash::FxHashSet;
+
+use crate::saves::column_from_saved;
 
 const VIEW: i32 = 5;
 const BAKED: i32 = 3;
 const WORLD_LIMIT: i32 = 32;
 const CHUNK_BUDGET: usize = 2;
 
-pub struct BakedWorld {
-    world: World,
-    spawn: [f64; 3],
-    origin: (i32, i32),
-    loaded: FxHashSet<(i32, i32)>,
-}
-
 pub struct Practice {
+    terrain: Terrain,
+    saved: ChunkStore,
     origin: (i32, i32),
     center: (i32, i32),
     view: i32,
@@ -27,29 +23,49 @@ pub struct Practice {
     queue: VecDeque<(i32, i32)>,
 }
 
-pub fn prewarm() -> Receiver<BakedWorld> {
-    let (tx, rx) = channel();
-    let built = std::thread::Builder::new()
-        .name("mako-world-prewarm".into())
-        .spawn(move || {
-            let _ = tx.send(bake());
-        });
-    if built.is_err() {
-        return channel().1;
+pub fn open(
+    terrain: Terrain,
+    saved: ChunkStore,
+    start: Option<[f64; 3]>,
+) -> (Practice, World, [f64; 3]) {
+    let spawn = terrain.spawn_pos();
+    let origin = (chunk_of(spawn[0]), chunk_of(spawn[2]));
+    let start = start.filter(|at| within_limit(origin, at)).unwrap_or(spawn);
+    let near = (chunk_of(start[0]), chunk_of(start[2]));
+    let mut world = World::new();
+    let mut loaded = FxHashSet::default();
+    for z in (near.1 - BAKED)..=(near.1 + BAKED) {
+        for x in (near.0 - BAKED)..=(near.0 + BAKED) {
+            if (x - origin.0).abs() > WORLD_LIMIT || (z - origin.1).abs() > WORLD_LIMIT {
+                continue;
+            }
+            world.insert_column(ColumnPos { x, z }, column_at(&terrain, &saved, x, z));
+            loaded.insert((x, z));
+        }
     }
-    rx
-}
-
-pub fn open(ready: Option<BakedWorld>) -> (Practice, World, [f64; 3]) {
-    let baked = ready.unwrap_or_else(bake);
+    world.compute_light();
     let session = Practice {
-        origin: baked.origin,
-        center: baked.origin,
+        terrain,
+        saved,
+        origin,
+        center: near,
         view: VIEW,
-        loaded: baked.loaded,
+        loaded,
         queue: VecDeque::new(),
     };
-    (session, baked.world, baked.spawn)
+    (session, world, start)
+}
+
+fn within_limit(origin: (i32, i32), at: &[f64; 3]) -> bool {
+    (chunk_of(at[0]) - origin.0).abs() < WORLD_LIMIT
+        && (chunk_of(at[2]) - origin.1).abs() < WORLD_LIMIT
+}
+
+fn column_at(terrain: &Terrain, saved: &ChunkStore, cx: i32, cz: i32) -> Column {
+    match saved.get(cx, cz) {
+        Some(chunk) => column_from_saved(chunk),
+        None => column_from_chunk(&terrain.chunk(cx, cz)),
+    }
 }
 
 impl Practice {
@@ -72,9 +88,15 @@ impl Practice {
                 continue;
             }
             self.loaded.insert((qx, qz));
-            added.push((qx, qz, lit_column(qx, qz)));
+            added.push((qx, qz, self.lit_column(qx, qz)));
         }
         added
+    }
+
+    fn lit_column(&self, cx: i32, cz: i32) -> Column {
+        let mut column = column_at(&self.terrain, &self.saved, cx, cz);
+        paint_sky(&mut column);
+        column
     }
 
     fn refill(&mut self) {
@@ -100,35 +122,6 @@ impl Practice {
         self.queue
             .extend(pending.into_iter().map(|(_, _, x, z)| (x, z)));
     }
-}
-
-fn bake() -> BakedWorld {
-    let spawn = overworld_spawn();
-    let origin = (chunk_of(spawn[0]), chunk_of(spawn[2]));
-    let mut world = World::new();
-    let mut loaded = FxHashSet::default();
-    for z in (origin.1 - BAKED)..=(origin.1 + BAKED) {
-        for x in (origin.0 - BAKED)..=(origin.0 + BAKED) {
-            world.insert_column(
-                ColumnPos { x, z },
-                column_from_chunk(&overworld_chunk(x, z)),
-            );
-            loaded.insert((x, z));
-        }
-    }
-    world.compute_light();
-    BakedWorld {
-        world,
-        spawn,
-        origin,
-        loaded,
-    }
-}
-
-fn lit_column(cx: i32, cz: i32) -> Column {
-    let mut column = column_from_chunk(&overworld_chunk(cx, cz));
-    paint_sky(&mut column);
-    column
 }
 
 fn chunk_of(value: f64) -> i32 {
@@ -253,7 +246,7 @@ mod tests {
 
     #[test]
     fn overworld_has_bedrock_spawn_and_grows_outward() {
-        let (mut session, world, spawn) = open(None);
+        let (mut session, world, spawn) = open(Terrain::new(0), ChunkStore::default(), None);
         let x = floor_double(spawn[0]);
         let z = floor_double(spawn[2]);
         let y = floor_double(spawn[1]) - 1;

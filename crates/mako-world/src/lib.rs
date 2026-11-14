@@ -1,4 +1,4 @@
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 pub mod biome;
 pub mod blocks;
@@ -176,6 +176,7 @@ pub struct World {
     skyless: bool,
     pub breaks: BlockBreaks,
     pub tiles: Tiles,
+    edited: FxHashSet<ColumnPos>,
 }
 
 impl World {
@@ -200,8 +201,13 @@ impl World {
     }
 
     pub fn remove_column(&mut self, pos: ColumnPos) -> Option<Column> {
+        self.edited.remove(&pos);
         self.tiles.remove_column(pos);
         self.columns.remove(&pos)
+    }
+
+    pub fn take_edited_columns(&mut self) -> Vec<ColumnPos> {
+        self.edited.drain().collect()
     }
 
     pub fn column(&self, pos: ColumnPos) -> Option<&Column> {
@@ -254,6 +260,10 @@ impl World {
             state,
         );
         self.tiles.set_block([x, y, z], state);
+        self.edited.insert(ColumnPos {
+            x: x >> 4,
+            z: z >> 4,
+        });
         Some(SectionPos {
             x: x >> 4,
             y: y >> 4,
@@ -285,6 +295,22 @@ mod tests {
         assert_eq!(world.block(-5, 71, 40), BlockState::AIR);
         assert_eq!(world.block(0, 70, 0), BlockState::AIR);
         assert_eq!(world.set_block(0, 300, 0, stone), None);
+    }
+
+    #[test]
+    fn edits_are_reported_once_per_column() {
+        let mut world = World::new();
+        world.insert_column(ColumnPos { x: 0, z: 0 }, Column::empty());
+        world.insert_column(ColumnPos { x: 1, z: 0 }, Column::empty());
+        assert!(world.take_edited_columns().is_empty());
+        let stone = BlockState::new(1, 0);
+        world.set_block(1, 70, 1, stone);
+        world.set_block(2, 70, 2, stone);
+        assert_eq!(world.take_edited_columns(), vec![ColumnPos { x: 0, z: 0 }]);
+        assert!(world.take_edited_columns().is_empty());
+        world.set_block(17, 70, 1, stone);
+        world.remove_column(ColumnPos { x: 1, z: 0 });
+        assert!(world.take_edited_columns().is_empty());
     }
 
     #[test]

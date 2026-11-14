@@ -6,6 +6,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use mako_assets::{Image, MinecraftDir};
+use mako_integrated_server::Saves;
 use mako_render::ui::ICON_SLOTS;
 use mako_render::{Renderer, Ui, rgb};
 use serde::{Deserialize, Serialize};
@@ -18,6 +19,7 @@ use crate::lan::{self, Discovery};
 use crate::menu_theme::Palette;
 use crate::net::Target;
 use crate::widgets::{self, BUTTON_H, FIELD_H, Field, Rect, background, dim};
+use crate::world_screen::{Outcome, WorldScreen};
 
 const PING_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_SERVERS: usize = 64;
@@ -61,6 +63,10 @@ pub fn config_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| home.map(|h| h.join(".config")))
         .map(|d| d.join("mako-client"))
+}
+
+pub fn singleplayer_dir() -> Option<PathBuf> {
+    config_dir().map(|d| d.join("singleplayer"))
 }
 
 pub fn load_servers(path: Option<&Path>) -> Vec<ServerEntry> {
@@ -166,7 +172,7 @@ pub enum Page {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MenuEvent {
     Connect(Target),
-    Singleplayer,
+    PlayWorld(String),
     Demo,
     Quit,
     CancelConnect,
@@ -176,6 +182,9 @@ pub enum MenuEvent {
 
 pub struct Menu {
     pub page: Page,
+    worlds: Option<WorldScreen>,
+    worlds_root: Option<PathBuf>,
+    last_size: (f32, f32),
     pub servers: Vec<ServerEntry>,
     pings: Vec<Slot>,
     next_id: u64,
@@ -342,6 +351,9 @@ impl Menu {
             .collect();
         Self {
             page: Page::Title,
+            worlds: None,
+            worlds_root: singleplayer_dir(),
+            last_size: (427.0, 240.0),
             pings,
             next_id: servers.len() as u64,
             servers,
@@ -394,6 +406,40 @@ impl Menu {
 
     pub fn set_cursor(&mut self, x: f32, y: f32) {
         self.cursor = (x, y);
+        if let Some(worlds) = &mut self.worlds {
+            worlds.set_cursor(x, y);
+        }
+    }
+
+    pub fn open_worlds(&mut self) {
+        let mut screen = WorldScreen::new(Saves::new(self.worlds_root.clone()));
+        screen.set_cursor(self.cursor.0, self.cursor.1);
+        self.worlds = Some(screen);
+    }
+
+    pub fn show_world_error(&mut self, message: String) {
+        if self.worlds.is_none() {
+            self.open_worlds();
+        }
+        if let Some(worlds) = &mut self.worlds {
+            worlds.show_error(message);
+        }
+    }
+
+    pub fn wheel(&mut self, notches: i32, size: (f32, f32)) {
+        if let Some(worlds) = &mut self.worlds {
+            worlds.wheel(notches, size);
+        }
+    }
+
+    fn worlds_outcome(&mut self, outcome: Option<Outcome>) -> Option<MenuEvent> {
+        match outcome? {
+            Outcome::Close => {
+                self.worlds = None;
+                None
+            }
+            Outcome::Play(folder) => Some(MenuEvent::PlayWorld(folder)),
+        }
     }
 
     pub fn set_ping(&mut self, index: usize, ping: Ping) {
@@ -409,6 +455,9 @@ impl Menu {
     }
 
     pub fn button_hovered(&self, size: (f32, f32)) -> bool {
+        if let Some(worlds) = &self.worlds {
+            return worlds.button_hovered(size);
+        }
         self.items(size)
             .iter()
             .any(|i| i.enabled && i.rect.contains(self.cursor))
@@ -777,7 +826,7 @@ impl Menu {
     fn act(&mut self, action: Action, lang: &Arc<Translations>) -> Option<MenuEvent> {
         match (action, self.page.clone()) {
             (Action::Multiplayer, _) => self.open_servers(lang),
-            (Action::Singleplayer, _) => return Some(MenuEvent::Singleplayer),
+            (Action::Singleplayer, _) => self.open_worlds(),
             (Action::Demo, _) => return Some(MenuEvent::Demo),
             (Action::Quit, _) => return Some(MenuEvent::Quit),
             (Action::Options, _) => return Some(MenuEvent::Options),
@@ -876,6 +925,10 @@ impl Menu {
     }
 
     pub fn click(&mut self, size: (f32, f32), lang: &Arc<Translations>) -> Option<MenuEvent> {
+        if let Some(worlds) = &mut self.worlds {
+            let outcome = worlds.click(size);
+            return self.worlds_outcome(outcome);
+        }
         let cursor = self.cursor;
         if let Some(item) = self
             .items(size)
@@ -978,6 +1031,10 @@ impl Menu {
         shift: bool,
         lang: &Arc<Translations>,
     ) -> Option<MenuEvent> {
+        if let Some(worlds) = &mut self.worlds {
+            let outcome = worlds.key(code, text, self.last_size);
+            return self.worlds_outcome(outcome);
+        }
         match code {
             KeyCode::Escape => {
                 let back = match self.page {
@@ -1051,6 +1108,11 @@ impl Menu {
         accent: u32,
         lang: &Arc<Translations>,
     ) {
+        self.last_size = ui.size();
+        if let Some(worlds) = &mut self.worlds {
+            worlds.draw(ui, font, now);
+            return;
+        }
         self.sync_slots();
         if self.icons_dirty && matches!(self.page, Page::Servers { .. }) {
             self.refresh_icons();
@@ -1674,11 +1736,29 @@ mod tests {
     }
 
     #[test]
-    fn the_singleplayer_button_asks_for_the_in_memory_world() {
+    fn the_singleplayer_button_opens_the_world_list_and_play_names_the_folder() {
+        let guard = tempfile::tempdir().expect("temp dir");
         let mut m = menu();
+        m.worlds_root = Some(guard.path().join("singleplayer"));
+        let size = (427.0, 240.0);
+        let lang = Arc::new(Translations::default());
+        assert_eq!(click_label(&mut m, size, "Singleplayer"), None);
+        assert!(m.worlds.is_some());
+        assert!(m.button_hovered(size) || m.cursor.0 >= 0.0);
+        assert_eq!(m.key(KeyCode::Escape, None, false, &lang), None);
+        assert!(m.worlds.is_none());
+        m.open_worlds();
+        m.worlds.as_mut().expect("screen").set_cursor(0.0, 0.0);
+        let item = m
+            .worlds
+            .as_ref()
+            .expect("screen")
+            .button_rect(size, "Create New World");
+        m.set_cursor(item.x + 2.0, item.y + 2.0);
+        assert_eq!(m.click(size, &lang), None);
         assert_eq!(
-            click_label(&mut m, (427.0, 240.0), "Singleplayer"),
-            Some(MenuEvent::Singleplayer)
+            m.key(KeyCode::Enter, None, false, &lang),
+            Some(MenuEvent::PlayWorld("New World".into()))
         );
     }
 

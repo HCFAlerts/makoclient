@@ -270,8 +270,8 @@ impl ChunkStore {
                 previous = Some(y);
                 let data = cursor.take(SECTION_BLOCKS * 2)?;
                 let mut blocks = Box::new([0u16; SECTION_BLOCKS]);
-                for (slot, pair) in blocks.iter_mut().zip(data.chunks_exact(2)) {
-                    *slot = u16::from_le_bytes([pair[0], pair[1]]);
+                for (i, slot) in blocks.iter_mut().enumerate() {
+                    *slot = u16::from_le_bytes([data[2 * i], data[2 * i + 1]]);
                 }
                 sections.push((y, blocks));
             }
