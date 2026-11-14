@@ -116,6 +116,7 @@ pub struct Entity {
     pub moves: u8,
     pub looks: u8,
     pub teleports: u8,
+    pub bed: Option<[i32; 3]>,
 }
 
 impl Entity {
@@ -141,6 +142,7 @@ impl Entity {
             moves: 0,
             looks: 0,
             teleports: 0,
+            bed: None,
         }
     }
 
@@ -315,6 +317,12 @@ impl Entities {
     pub fn set_flags(&mut self, id: i32, flags: u8) {
         if let Some(e) = self.by_id.get_mut(&id) {
             e.flags = flags;
+        }
+    }
+
+    pub fn set_bed(&mut self, id: i32, bed: Option<[i32; 3]>) {
+        if let Some(e) = self.by_id.get_mut(&id) {
+            e.bed = bed;
         }
     }
 

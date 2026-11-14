@@ -2,11 +2,13 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 pub mod biome;
 pub mod blocks;
+pub mod border;
 pub mod breaks;
 pub mod entities;
 pub mod inventory;
 pub mod item_data;
 pub mod light;
+pub mod maps;
 pub mod model_state;
 pub mod players;
 pub mod scoreboard;
@@ -14,6 +16,7 @@ pub mod sizes;
 pub mod sound_type;
 pub mod tiles;
 
+pub use border::{Border, BorderMotion};
 pub use breaks::BlockBreaks;
 pub use entities::{
     EQUIPMENT_SLOTS, Entities, Entity, EntityKind, FLAG_BURNING, FixedPos, META_SLOTS, MetaValue,
@@ -23,6 +26,7 @@ pub use entities::{
 };
 pub use inventory::{Effect, Effects, Enchantment, Inventory, ItemStack};
 pub use light::LightData;
+pub use maps::{MAP_PIXELS, MAP_SIZE, MapData, MapIcon, MapPatch, Maps};
 pub use players::{
     PlayerInfo, PlayerList, PlayerListUpdate, ProfileProperty, SkinModel, SkinTextures,
 };
@@ -177,6 +181,8 @@ pub struct World {
     skyless: bool,
     pub breaks: BlockBreaks,
     pub tiles: Tiles,
+    pub maps: Maps,
+    pub border: Border,
     edited: FxHashSet<ColumnPos>,
     changes: Option<Vec<[i32; 3]>>,
 }
