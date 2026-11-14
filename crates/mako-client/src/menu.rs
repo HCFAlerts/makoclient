@@ -18,7 +18,7 @@ use crate::font::{BitmapFont, LINE};
 use crate::lan::{self, Discovery};
 use crate::menu_theme::Palette;
 use crate::net::Target;
-use crate::widgets::{self, BUTTON_H, FIELD_H, Field, Rect, background, dim};
+use crate::widgets::{self, BUTTON_H, FIELD_H, Field, List, Rect, background, dim};
 use crate::world_screen::{Outcome, WorldScreen};
 
 const PING_TIMEOUT: Duration = Duration::from_secs(5);
@@ -157,6 +157,9 @@ pub enum Page {
     Direct {
         address: Field,
     },
+    ConfirmDelete {
+        index: usize,
+    },
     Connecting {
         target: String,
     },
@@ -205,6 +208,8 @@ pub struct Menu {
     lan: Option<Discovery>,
     lan_tried: bool,
     drag: Option<Drag>,
+    scroll: f32,
+    bar_drag: Option<(f32, f32)>,
     icons: Icons,
     icons_dirty: bool,
     default_icon: Option<u16>,
@@ -308,6 +313,7 @@ enum Action {
     Add,
     Edit,
     Delete,
+    ConfirmDelete,
     Refresh,
     Back,
     Done,
@@ -374,6 +380,8 @@ impl Menu {
             lan: None,
             lan_tried: false,
             drag: None,
+            scroll: 0.0,
+            bar_drag: None,
             icons: Icons::default(),
             icons_dirty: true,
             default_icon: None,
@@ -406,6 +414,13 @@ impl Menu {
 
     pub fn set_cursor(&mut self, x: f32, y: f32) {
         self.cursor = (x, y);
+        if let Some((mouse_y, scroll)) = self.bar_drag {
+            let list = self.list(self.last_size);
+            if let Some(thumb) = list.scrollbar_thumb() {
+                let track = list.bottom - list.top - thumb;
+                self.scroll = list.clamp(scroll + (y - mouse_y) * list.max_scroll() / track);
+            }
+        }
         if let Some(worlds) = &mut self.worlds {
             worlds.set_cursor(x, y);
         }
@@ -427,12 +442,6 @@ impl Menu {
         }
         if let Some(worlds) = &mut self.worlds {
             worlds.show_error(message);
-        }
-    }
-
-    pub fn wheel(&mut self, notches: i32, size: (f32, f32)) {
-        if let Some(worlds) = &mut self.worlds {
-            worlds.wheel(notches, size);
         }
     }
 
@@ -505,6 +514,7 @@ impl Menu {
             self.pings[index].ping = ping;
         }
         self.poll_lan(now);
+        self.drag_autoscroll();
     }
 
     pub fn pump_icons(&mut self, renderer: &Renderer) {
@@ -590,12 +600,53 @@ impl Menu {
         Rect::new(row.x + ICON_X, row.y + 2.0, ICON, ICON)
     }
 
+    fn list(&self, size: (f32, f32)) -> List {
+        let area = Self::list_area(size);
+        List {
+            top: area.y,
+            bottom: area.y + area.h,
+            slot: ROW_H,
+            rows: self.slot_count(),
+            bar_x: area.x + area.w + 4.0,
+        }
+    }
+
+    fn rows_area(&self, size: (f32, f32)) -> Rect {
+        let area = Self::list_area(size);
+        let scroll = self.list(size).clamp(self.scroll).trunc();
+        Rect::new(area.x, area.y - scroll, area.w, area.h)
+    }
+
+    fn clamp_scroll(&mut self, size: (f32, f32)) {
+        self.scroll = self.list(size).clamp(self.scroll);
+    }
+
+    fn show_slot(&mut self, slot: usize, size: (f32, f32)) {
+        let list = self.list(size);
+        let top = slot as f32 * ROW_H;
+        let view = list.bottom - list.top;
+        if top < self.scroll {
+            self.scroll = list.clamp(top);
+        } else if top + ROW_H > self.scroll + view {
+            self.scroll = list.clamp(top + ROW_H - view);
+        }
+    }
+
+    pub fn wheel(&mut self, notches: i32, size: (f32, f32)) {
+        if let Some(worlds) = &mut self.worlds {
+            worlds.wheel(notches, size);
+        } else if matches!(self.page, Page::Servers { .. }) {
+            self.scroll = self.list(size).wheel(self.scroll, notches);
+        }
+    }
+
     fn slot_at(&self, size: (f32, f32)) -> Option<usize> {
         let area = Self::list_area(size);
         if !area.contains(self.cursor) {
             return None;
         }
-        let slot = ((self.cursor.1 - area.y) / ROW_H) as usize;
+        let rows = self.rows_area(size);
+        let slot = ((self.cursor.1 - rows.y) / ROW_H) as usize;
         (slot < self.slot_count()).then_some(slot)
     }
 
@@ -609,6 +660,7 @@ impl Menu {
         self.pings.insert(to, slot);
         self.last_click = None;
         self.page = Page::Servers { selected: Some(to) };
+        self.show_slot(to, self.last_size);
         self.save();
     }
 
@@ -767,6 +819,24 @@ impl Menu {
                     Action::Back,
                 ),
             ],
+            Page::ConfirmDelete { .. } => vec![
+                item(
+                    cx - 155.0,
+                    h / 6.0 + 96.0,
+                    150.0,
+                    "Delete",
+                    true,
+                    Action::ConfirmDelete,
+                ),
+                item(
+                    cx + 5.0,
+                    h / 6.0 + 96.0,
+                    150.0,
+                    "Cancel",
+                    true,
+                    Action::Back,
+                ),
+            ],
             Page::Connecting { .. } | Page::LoadingTerrain { .. } => vec![item(
                 cx - 100.0,
                 h / 4.0 + 120.0 + 12.0,
@@ -824,6 +894,8 @@ impl Menu {
     pub fn open_servers(&mut self, lang: &Arc<Translations>) {
         self.page = Page::Servers { selected: None };
         self.drag = None;
+        self.bar_drag = None;
+        self.scroll = 0.0;
         self.refresh(lang);
     }
 
@@ -869,11 +941,16 @@ impl Menu {
             }
             (Action::Delete, Page::Servers { selected: Some(i) }) => {
                 if i < self.servers.len() {
-                    self.servers.remove(i);
-                    self.pings.remove(i);
-                    self.save();
-                    self.open_servers(lang);
+                    self.page = Page::ConfirmDelete { index: i };
                 }
+            }
+            (Action::ConfirmDelete, Page::ConfirmDelete { index }) => {
+                if index < self.servers.len() {
+                    self.servers.remove(index);
+                    self.pings.remove(index);
+                    self.save();
+                }
+                self.open_servers(lang);
             }
             (Action::Refresh, _) => self.open_servers(lang),
             (Action::Back, Page::Servers { .. }) => self.page = Page::Title,
@@ -950,11 +1027,16 @@ impl Menu {
         if !matches!(self.page, Page::Servers { .. }) {
             return None;
         }
+        let list = self.list(size);
+        if cursor.0 >= list.bar_x && list.holds(cursor.1) && list.scrollbar_thumb().is_some() {
+            self.bar_drag = Some((cursor.1, list.clamp(self.scroll)));
+            return None;
+        }
         let slot = self.slot_at(size)?;
         if slot == self.servers.len() {
             return None;
         }
-        let area = Self::list_area(size);
+        let area = self.rows_area(size);
         if slot < self.servers.len() {
             let icon = Self::icon_rect(area, slot);
             if icon.contains(cursor) {
@@ -987,6 +1069,7 @@ impl Menu {
     }
 
     pub fn drag_move(&mut self, size: (f32, f32)) {
+        let area = self.rows_area(size);
         let Some(drag) = &mut self.drag else {
             return;
         };
@@ -997,12 +1080,30 @@ impl Menu {
             }
             drag.active = true;
         }
-        let area = Self::list_area(size);
         let count = self.servers.len() as f32;
         drag.target = ((self.cursor.1 - area.y) / ROW_H).floor().clamp(0.0, count) as usize;
     }
 
+    fn drag_autoscroll(&mut self) {
+        let size = self.last_size;
+        if !self.drag.is_some_and(|drag| drag.active) {
+            return;
+        }
+        let list = self.list(size);
+        let edge = ROW_H / 2.0;
+        let step = if self.cursor.1 < list.top + edge {
+            -2.0
+        } else if self.cursor.1 > list.bottom - edge {
+            2.0
+        } else {
+            return;
+        };
+        self.scroll = list.clamp(self.scroll + step);
+        self.drag_move(size);
+    }
+
     pub fn release(&mut self) {
+        self.bar_drag = None;
         let Some(drag) = self.drag.take() else {
             return;
         };
@@ -1066,9 +1167,11 @@ impl Menu {
                             self.move_by(i, if up { -1 } else { 1 });
                         }
                     } else {
-                        self.page = Page::Servers {
-                            selected: self.next_slot(selected, up),
-                        };
+                        let next = self.next_slot(selected, up);
+                        self.page = Page::Servers { selected: next };
+                        if let Some(slot) = next {
+                            self.show_slot(slot, self.last_size);
+                        }
                     }
                 }
             }
@@ -1118,6 +1221,9 @@ impl Menu {
             return;
         }
         self.sync_slots();
+        if matches!(self.page, Page::Servers { .. }) {
+            self.clamp_scroll(ui.size());
+        }
         if self.icons_dirty && matches!(self.page, Page::Servers { .. }) {
             self.refresh_icons();
         }
@@ -1154,20 +1260,23 @@ impl Menu {
                 font.draw(ui, w - width - 4.0, h - 13.0, note, rgb(WHITE));
             }
             Page::Servers { selected } => {
-                let area = Self::list_area(size);
+                let list = self.list(size);
+                let area = self.rows_area(size);
                 ui.rect(
                     0.0,
-                    area.y - 4.0,
+                    list.top,
                     w,
-                    area.h + 8.0,
+                    list.bottom - list.top,
                     mako_render::rgba(0, 0.45),
                     0.0,
                 );
-                font.draw_centered(ui, w / 2.0, 12.0, "Play Multiplayer", rgb(WHITE));
                 let drag = self.drag.filter(|d| d.active);
                 for slot in 0..self.slot_count() {
                     let row = Self::row_rect(area, slot);
-                    if row.y + ROW_H > area.y + area.h {
+                    if row.y + ROW_H < list.top {
+                        continue;
+                    }
+                    if row.y > list.bottom {
                         break;
                     }
                     if drag.is_some_and(|d| d.row == slot) {
@@ -1215,6 +1324,8 @@ impl Menu {
                     ui.stroke(row.x, row.y, row.w, row.h, rgb(DARK_GRAY), 0.0, 1.0);
                     self.draw_saved(ui, font, drag.row, row);
                 }
+                list.draw_front(ui, self.scroll);
+                font.draw_centered(ui, w / 2.0, 12.0, "Play Multiplayer", rgb(WHITE));
             }
             Page::Edit {
                 name,
@@ -1257,6 +1368,24 @@ impl Menu {
                     rgb(GRAY),
                 );
                 address.draw(ui, font, fields[0], true, blink);
+            }
+            Page::ConfirmDelete { index } => {
+                let question = self
+                    .lang
+                    .get("selectServer.deleteQuestion")
+                    .unwrap_or("Are you sure you want to remove this server?");
+                let name = self
+                    .servers
+                    .get(*index)
+                    .map(|entry| entry.name.as_str())
+                    .unwrap_or_default();
+                let warning = self
+                    .lang
+                    .get("selectServer.deleteWarning")
+                    .unwrap_or("'%s' will be lost forever! (A long time!)")
+                    .replacen("%s", name, 1);
+                font.draw_centered(ui, w / 2.0, 70.0, question, rgb(WHITE));
+                font.draw_centered(ui, w / 2.0, 90.0, &warning, rgb(WHITE));
             }
             Page::Connecting { target } | Page::LoadingTerrain { target } => {
                 let dots = ".".repeat((elapsed / 400 % 4) as usize);
@@ -1684,6 +1813,9 @@ mod tests {
         m.open_servers(&lang);
         m.key(KeyCode::ArrowDown, None, false, &lang);
         m.key(KeyCode::Delete, None, false, &lang);
+        assert_eq!(m.servers.len(), 1);
+        assert!(matches!(m.page, Page::ConfirmDelete { index: 0 }));
+        m.act(Action::ConfirmDelete, &lang);
         assert!(m.servers.is_empty());
     }
 
@@ -1702,6 +1834,7 @@ mod tests {
                 address: Field::new("b", 64),
                 focus: 0,
             },
+            Page::ConfirmDelete { index: 0 },
             Page::Direct {
                 address: Field::new("x", 64),
             },
@@ -2062,5 +2195,41 @@ mod tests {
         assert!(m.button_hovered(size));
         m.set_cursor(0.0, 0.0);
         assert!(!m.button_hovered(size));
+    }
+
+    #[test]
+    fn long_server_list_scrolls_and_rows_below_can_be_selected() {
+        let size = (427.0, 240.0);
+        let lang = Arc::new(Translations::default());
+        let names: Vec<String> = (0..20).map(|i| format!("S{i}")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut m = list_menu(&refs);
+        m.last_size = size;
+        m.wheel(-100, size);
+        let list = m.list(size);
+        assert_eq!(m.scroll, list.max_scroll());
+        let area = m.rows_area(size);
+        let row = Menu::row_rect(area, 19);
+        m.set_cursor(row.x + 60.0, row.y + 10.0);
+        m.click(size, &lang);
+        assert_eq!(m.page, Page::Servers { selected: Some(19) });
+        m.wheel(100, size);
+        assert_eq!(m.scroll, 0.0);
+    }
+
+    #[test]
+    fn delete_asks_before_removing() {
+        let size = (427.0, 240.0);
+        let mut m = list_menu(&["A", "B"]);
+        m.page = Page::Servers { selected: Some(0) };
+        click_label(&mut m, size, "Delete");
+        assert_eq!(m.page, Page::ConfirmDelete { index: 0 });
+        assert_eq!(names(&m), ["A", "B"]);
+        click_label(&mut m, size, "Cancel");
+        assert_eq!(names(&m), ["A", "B"]);
+        m.page = Page::Servers { selected: Some(0) };
+        click_label(&mut m, size, "Delete");
+        click_label(&mut m, size, "Delete");
+        assert_eq!(names(&m), ["B"]);
     }
 }
