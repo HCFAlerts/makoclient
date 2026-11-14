@@ -22,6 +22,7 @@ pub use atlas::{MAX_ATLAS_SIZE, pack_atlas};
 pub use block_models::{BakedModel, BakedQuad, Blockstate, Dir, Variant, bake, blockstate_path};
 pub use items::{
     GuiQuad, HeldModel, HeldQuad, ICON, ItemDisplay, ItemModel, ItemModels, Layer, TINT_NONE,
+    frame_key,
 };
 pub use lang::{LanguageInfo, languages, read_language};
 pub use mobs::{

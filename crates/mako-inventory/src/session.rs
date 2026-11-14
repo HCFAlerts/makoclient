@@ -221,7 +221,13 @@ impl Session {
         };
         let open_id = i16::from(self.window_id());
         if window_id == 0 && (HOTBAR_START..HOTBAR_START + 9).contains(&slot) {
+            let grown = item
+                .as_ref()
+                .is_some_and(|new| inv.slot(slot).is_none_or(|old| old.count < new.count));
             self.player.set_stack(inv, slot, item);
+            if grown {
+                inv.start_pop(slot);
+            }
         } else if i16::from(window_id) == open_id {
             let window = self.active();
             window.set_stack(inv, slot, item);
@@ -598,6 +604,20 @@ mod tests {
         assert_eq!(result(&session, &inv), Some(ItemStack::new(5, 4, 0)));
         session.server_set_slot(&mut inv, 0, 1, None);
         assert_eq!(result(&session, &inv), None);
+    }
+
+    #[test]
+    fn a_bigger_hotbar_stack_from_the_server_starts_the_pop() {
+        let (mut session, mut inv) = open_player();
+        session.server_set_slot(&mut inv, 0, 36, Some(ItemStack::new(3, 2, 0)));
+        assert_eq!(inv.pop(0), 5);
+        inv.tick_pop();
+        session.server_set_slot(&mut inv, 0, 36, Some(ItemStack::new(3, 2, 0)));
+        assert_eq!(inv.pop(0), 4);
+        session.server_set_slot(&mut inv, 0, 36, Some(ItemStack::new(3, 1, 0)));
+        assert_eq!(inv.pop(0), 4);
+        session.server_set_slot(&mut inv, 0, 20, Some(ItemStack::new(3, 9, 0)));
+        assert_eq!(inv.pop(0), 4);
     }
 
     #[test]

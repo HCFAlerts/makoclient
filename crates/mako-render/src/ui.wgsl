@@ -11,6 +11,10 @@ struct Screen {
 @group(0) @binding(5) var linear_sampler: sampler;
 @group(0) @binding(6) var theme: texture_2d<f32>;
 @group(0) @binding(7) var icons: texture_2d<f32>;
+@group(0) @binding(8) var glint: texture_2d<f32>;
+@group(0) @binding(9) var repeat_sampler: sampler;
+
+const GLINT_TILE: f32 = 16.0;
 
 struct VertexIn {
     @location(0) pos: vec2<f32>,
@@ -50,8 +54,37 @@ fn rounded_coverage(v: VertexOut) -> f32 {
     return clamp(0.5 - d, 0.0, 1.0);
 }
 
+fn rotate(p: vec2<f32>, degrees: f32) -> vec2<f32> {
+    let a = radians(degrees);
+    let c = cos(a);
+    let s = sin(a);
+    return vec2<f32>(c * p.x - s * p.y, s * p.x + c * p.y);
+}
+
+fn glint_color(v: VertexOut) -> vec3<f32> {
+    let t = screen.pad.x;
+    let p = v.local / GLINT_TILE;
+    let first = rotate(p, 30.0) + vec2<f32>(t / 3.0, 0.0);
+    let second = rotate(p, -60.0) + vec2<f32>(-t / 4.873, 0.0);
+    let a = textureSample(glint, repeat_sampler, first).rgb * v.color.rgb;
+    let b = textureSample(glint, repeat_sampler, second).rgb * v.color.rgb;
+    return a * a + b * b;
+}
+
 @fragment
 fn fs_main(v: VertexOut) -> @location(0) vec4<f32> {
+    if (v.shape.y > 5.5) {
+        let mask = textureSample(gui, glyph_sampler, v.uv).a;
+        if (mask < 0.1) {
+            discard;
+        }
+        return vec4<f32>(glint_color(v), 0.0);
+    }
+    let c = shade(v);
+    return vec4<f32>(c.rgb * c.a, c.a);
+}
+
+fn shade(v: VertexOut) -> vec4<f32> {
     if (v.shape.y > 4.5) {
         let texel = textureSample(icons, glyph_sampler, v.uv);
         return texel * v.color;

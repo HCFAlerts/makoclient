@@ -80,6 +80,10 @@ impl Survival {
         self.clock.time_of_day()
     }
 
+    pub fn spawn_cell(&self) -> [i32; 3] {
+        self.spawn.map(|v| v.floor() as i32)
+    }
+
     pub fn set_paused(&mut self, paused: bool) {
         self.clock.set_paused(paused);
     }

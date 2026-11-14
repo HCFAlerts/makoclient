@@ -1,10 +1,13 @@
-use mako_assets::{GuiAtlas, ICON, ItemModel, ItemModels};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use mako_assets::{GuiAtlas, ICON, ItemModel, ItemModels, frame_key};
 use mako_render::tile_mesh::dye_color;
 use mako_render::{Color, HeldItem, Ui, rgb};
 use mako_world::item_data::{durability, item_model};
 use mako_world::{ItemStack, Worn};
 
 use crate::font::BitmapFont;
+use crate::needles;
 
 const WHITE: u32 = 0xffffff;
 const COUNT_RED: u32 = 0xff5555;
@@ -14,12 +17,81 @@ const SPRUCE_LEAVES: u32 = 0x619961;
 const BIRCH_LEAVES: u32 = 0x80a755;
 const BASIC_FOLIAGE: u32 = 0x48b518;
 const LILY_PAD: u32 = 0x71c35c;
+const FIREWORK_DEFAULT: u32 = 0x8a8a8a;
+const SPAWN_EGG: u16 = 383;
+const FIREWORK_STAR: u16 = 402;
+const EGG_FALLBACK: [u32; 2] = [0xffffff, 0xffffff];
+
+const EGG_COLOURS: [(i16, [u32; 2]); 27] = [
+    (50, [0x0da70b, 0x000000]),
+    (51, [0xc1c1c1, 0x494949]),
+    (52, [0x342d27, 0xa80e0e]),
+    (54, [0x00afaf, 0x799c65]),
+    (55, [0x51a03e, 0x7ebf6e]),
+    (56, [0xf9f9f9, 0xbcbcbc]),
+    (57, [0xea9393, 0x4c7129]),
+    (58, [0x161616, 0x000000]),
+    (59, [0x0c424e, 0xa80e0e]),
+    (60, [0x6e6e6e, 0x303030]),
+    (61, [0xf6b201, 0xfff87e]),
+    (62, [0x340000, 0xfcfc00]),
+    (65, [0x4c3e30, 0x0f0f0f]),
+    (66, [0x340000, 0x51a03e]),
+    (67, [0x161616, 0x6e6e6e]),
+    (68, [0x5a8272, 0xf17d30]),
+    (90, [0xf0a5a2, 0xdb635f]),
+    (91, [0xe7e7e7, 0xffb5b5]),
+    (92, [0x443626, 0xa1a1a1]),
+    (93, [0xa1a1a1, 0xff0000]),
+    (94, [0x223b4d, 0x708899]),
+    (95, [0xd7d3d3, 0xceaf96]),
+    (96, [0xa00f10, 0xb7b7b7]),
+    (98, [0xefde7d, 0x564434]),
+    (100, [0xc09e7d, 0xeee500]),
+    (101, [0x995f40, 0x734831]),
+    (120, [0x563c31, 0xbd8b72]),
+];
+
+fn egg_colour(entity: i16, layer: u8) -> u32 {
+    let colours = EGG_COLOURS
+        .iter()
+        .find(|(id, _)| *id == entity)
+        .map_or(EGG_FALLBACK, |(_, colours)| *colours);
+    colours[usize::from(layer & 1)]
+}
+
+#[derive(Debug, Default)]
+struct Turns {
+    compass: AtomicU32,
+    clock: AtomicU32,
+}
+
+impl Clone for Turns {
+    fn clone(&self) -> Self {
+        Self {
+            compass: AtomicU32::new(self.compass.load(Ordering::Relaxed)),
+            clock: AtomicU32::new(self.clock.load(Ordering::Relaxed)),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct ItemIcons {
     models: ItemModels,
     grass: u32,
     foliage: u32,
+    compass: Vec<[f32; 2]>,
+    clock: Vec<[f32; 2]>,
+    turns: Turns,
+}
+
+const ITEM_COMPASS: u16 = 345;
+const ITEM_CLOCK: u16 = 347;
+
+fn frames(atlas: &GuiAtlas, stem: &str) -> Vec<[f32; 2]> {
+    (0..)
+        .map_while(|frame| atlas.icons.get(&frame_key(stem, frame)).copied())
+        .collect()
 }
 
 fn shaded(color: u32, shade: f32) -> Color {
@@ -57,7 +129,30 @@ impl ItemIcons {
             models,
             grass: atlas.grass,
             foliage: atlas.foliage,
+            compass: frames(atlas, "compass"),
+            clock: frames(atlas, "clock"),
+            turns: Turns::default(),
         }
+    }
+
+    pub fn set_needles(&self, compass: f32, clock: f32) {
+        self.turns
+            .compass
+            .store(compass.to_bits(), Ordering::Relaxed);
+        self.turns.clock.store(clock.to_bits(), Ordering::Relaxed);
+    }
+
+    fn needle_icon(&self, item: u16, base: [f32; 2]) -> [f32; 2] {
+        let (frames, turns) = match item {
+            ITEM_COMPASS => (&self.compass, &self.turns.compass),
+            ITEM_CLOCK => (&self.clock, &self.turns.clock),
+            _ => return base,
+        };
+        let turn = f32::from_bits(turns.load(Ordering::Relaxed));
+        frames
+            .get(needles::frame(turn, frames.len()))
+            .copied()
+            .unwrap_or(base)
     }
 
     pub fn held(&self, worn: &Worn) -> Option<HeldItem<'_>> {
@@ -72,9 +167,17 @@ impl ItemIcons {
             let color = self.tint_for(worn.item, worn.damage, worn.dye, layer as u8);
             *tint = shaded(color, 1.0);
         }
+        let uv_shift = match self.models.get(name) {
+            Some(ItemModel::Flat(layers)) => layers.first().map_or([0.0; 2], |layer| {
+                let icon = self.needle_icon(worn.item, layer.icon);
+                [icon[0] - layer.icon[0], icon[1] - layer.icon[1]]
+            }),
+            _ => [0.0; 2],
+        };
         Some(HeldItem {
             model,
             enchanted: worn.enchanted,
+            uv_shift,
             tints,
         })
     }
@@ -99,6 +202,8 @@ impl ItemIcons {
             (111, _) => LILY_PAD,
             (298..=301, 0) => dye.unwrap_or(LEATHER),
             (373, 0) => potion_color(damage),
+            (SPAWN_EGG, 0 | 1) => egg_colour(damage, layer),
+            (FIREWORK_STAR, 1) => dye.unwrap_or(FIREWORK_DEFAULT),
             _ => WHITE,
         }
     }
@@ -108,12 +213,17 @@ impl ItemIcons {
         else {
             return;
         };
+        let glint = stack.glints();
         match model {
             ItemModel::Flat(layers) => {
                 for layer in layers {
                     let color = shaded(self.tint(stack, layer.tint), 1.0);
-                    let src = [layer.icon[0], layer.icon[1], ICON as f32, ICON as f32];
+                    let icon = self.needle_icon(stack.item, layer.icon);
+                    let src = [icon[0], icon[1], ICON as f32, ICON as f32];
                     ui.sprite(x, y, ICON as f32, ICON as f32, src, color);
+                    if glint {
+                        ui.glint_sprite(x, y, ICON as f32, ICON as f32, src);
+                    }
                 }
             }
             ItemModel::Block(quads) => {
@@ -124,6 +234,9 @@ impl ItemIcons {
                         WHITE
                     };
                     ui.quad(x, y, &quad.pos, &quad.uv, shaded(tint, quad.shade));
+                    if glint {
+                        ui.glint_quad(x, y, &quad.pos, &quad.uv);
+                    }
                 }
             }
         }
@@ -196,6 +309,7 @@ mod tests {
             models: ItemModels::default(),
             grass: 0x123456,
             foliage: 0x654321,
+            ..ItemIcons::default()
         };
         assert_eq!(icons.tint(&ItemStack::new(2, 1, 0), 0), 0x123456);
         assert_eq!(icons.tint(&ItemStack::new(18, 1, 1), 0), SPRUCE_LEAVES);
@@ -207,6 +321,24 @@ mod tests {
         assert_eq!(icons.tint(&ItemStack::new(373, 1, 16421), 0), 0xf82423);
         assert_eq!(icons.tint(&ItemStack::new(373, 1, 0), 1), WHITE);
         assert_eq!(icons.tint(&ItemStack::new(1, 1, 0), 0), WHITE);
+    }
+
+    #[test]
+    fn spawn_eggs_and_firework_stars_are_tinted() {
+        let icons = ItemIcons::default();
+        let pig = ItemStack::new(383, 1, 90);
+        assert_eq!(icons.tint(&pig, 0), 0xf0a5a2);
+        assert_eq!(icons.tint(&pig, 1), 0xdb635f);
+        assert_eq!(icons.tint(&ItemStack::new(383, 1, 9999), 0), WHITE);
+        let mut star = ItemStack::new(402, 1, 0);
+        assert_eq!(icons.tint(&star, 1), FIREWORK_DEFAULT);
+        star.dye = Some(0x123456);
+        assert_eq!(icons.tint(&star, 1), 0x123456);
+        assert_eq!(icons.tint(&star, 0), WHITE);
+        let mut dyed = ItemStack::new(299, 1, 0);
+        dyed.dye = Some(0x3c44aa);
+        assert_eq!(icons.tint(&dyed, 0), 0x3c44aa);
+        assert_eq!(icons.tint(&dyed, 1), WHITE);
     }
 
     #[test]

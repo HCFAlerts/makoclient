@@ -37,6 +37,7 @@ mod menu;
 mod menu_theme;
 mod mod_menu;
 mod mods;
+mod needles;
 mod net;
 mod options;
 mod options_menu;

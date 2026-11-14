@@ -820,7 +820,8 @@ impl Renderer {
     }
 
     pub fn set_glint_texture(&self, image: &Image) -> bool {
-        self.entity_renderer.set_glint(&self.queue, image)
+        let ui = self.ui_renderer.set_glint(&self.queue, &image.rgba);
+        self.entity_renderer.set_glint(&self.queue, image) && ui
     }
 
     pub fn set_player_skins(&self, steve: &Image, alex: &Image) -> bool {

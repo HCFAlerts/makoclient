@@ -80,7 +80,7 @@ impl Worn {
             item: stack.item,
             damage: stack.damage,
             dye: stack.dye,
-            enchanted: !stack.enchantments.is_empty(),
+            enchanted: stack.glints(),
         }
     }
 
