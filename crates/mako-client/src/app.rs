@@ -273,8 +273,10 @@ pub fn load_sky_textures(renderer: &mut Renderer) -> bool {
 pub fn load_gui_atlas() -> Option<(Vec<u8>, ItemIcons)> {
     let load = || -> Result<(Vec<u8>, ItemIcons)> {
         let mut jar = MinecraftDir::locate()?.version("1.8.9")?;
-        let atlas = jar.gui_atlas()?;
-        let models = jar.item_models(&atlas.icons, &atlas.image.rgba, atlas.image.width);
+        let mut atlas = jar.gui_atlas()?;
+        let mut models = jar.item_models(&atlas.icons, &atlas.image.rgba, atlas.image.width);
+        let tile_items = jar.tile_item_models(&mut atlas.image.rgba, &mut models);
+        log::info!("added {tile_items} tile entity item models");
         log::info!(
             "loaded {} item icons and {} item models",
             atlas.icons.len(),

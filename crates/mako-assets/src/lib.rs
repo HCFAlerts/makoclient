@@ -4,6 +4,7 @@ mod atlas;
 mod items;
 mod skin;
 mod store;
+mod tile_items;
 mod tiles;
 
 use std::collections::HashMap;

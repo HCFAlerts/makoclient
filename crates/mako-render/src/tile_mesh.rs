@@ -4,6 +4,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use mako_assets::{SheetRect, TILE_SHEET_HEIGHT, TILE_SHEET_WIDTH, TileSheet};
 use mako_world::light::light_tables;
+use mako_world::mob_size;
 use mako_world::tiles::{STANDING_BANNER, STANDING_SIGN, WALL_BANNER, WALL_SIGN};
 use mako_world::{BlockState, TileData, TileKind, World, tiles::lid_rotation};
 
@@ -11,6 +12,10 @@ pub const MAX_SIGN_WIDTH: f32 = 90.0;
 const SIGN_SCALE: f32 = 0.666_666_7;
 const TEXT_SCALE: f32 = 0.016_666_668 * SIGN_SCALE;
 const BEAM_TOP: i32 = 256;
+const PIG: u8 = 90;
+const SPAWNER_MOB_SCALE: f32 = 0.4375;
+const SPAWNER_SPIN: f32 = 16.6;
+pub const FLAT_COLOR: f32 = -1.0;
 const LAYER_STEP: f32 = 0.1;
 const SHEET_W: f32 = TILE_SHEET_WIDTH as f32;
 const SHEET_H: f32 = TILE_SHEET_HEIGHT as f32;
@@ -29,6 +34,7 @@ pub struct StaticMesh {
     pub opaque: Vec<TileVertex>,
     pub beams: Vec<TileVertex>,
     pub books: Vec<[i32; 3]>,
+    pub spawners: Vec<([i32; 3], u8)>,
 }
 
 impl StaticMesh {
@@ -36,6 +42,7 @@ impl StaticMesh {
         self.opaque.clear();
         self.beams.clear();
         self.books.clear();
+        self.spawners.clear();
     }
 }
 
@@ -103,6 +110,58 @@ const PATTERN_FILES: [(&str, &str); 38] = [
     ("sku", "skull"),
     ("flo", "flower"),
 ];
+
+const MOB_NAMES: [(&str, u8); 31] = [
+    ("Creeper", 50),
+    ("Skeleton", 51),
+    ("Spider", 52),
+    ("Giant", 53),
+    ("Zombie", 54),
+    ("Slime", 55),
+    ("Ghast", 56),
+    ("PigZombie", 57),
+    ("Enderman", 58),
+    ("CaveSpider", 59),
+    ("Silverfish", 60),
+    ("Blaze", 61),
+    ("LavaSlime", 62),
+    ("EnderDragon", 63),
+    ("WitherBoss", 64),
+    ("Bat", 65),
+    ("Witch", 66),
+    ("Endermite", 67),
+    ("Guardian", 68),
+    ("Pig", 90),
+    ("Sheep", 91),
+    ("Cow", 92),
+    ("Chicken", 93),
+    ("Squid", 94),
+    ("Wolf", 95),
+    ("MushroomCow", 96),
+    ("SnowMan", 97),
+    ("Ozelot", 98),
+    ("VillagerGolem", 99),
+    ("EntityHorse", 100),
+    ("Villager", 120),
+];
+
+pub fn mob_id(name: &str) -> u8 {
+    MOB_NAMES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map_or(PIG, |(_, id)| *id)
+}
+
+fn spawner_color(id: u8) -> [f32; 3] {
+    match id {
+        50 | 62 | 61 => [0.35, 0.75, 0.3],
+        51 | 58 | 64 => [0.8, 0.8, 0.8],
+        52 | 59 | 60 => [0.3, 0.2, 0.2],
+        54 | 57 => [0.3, 0.55, 0.3],
+        90..=93 => [0.9, 0.7, 0.7],
+        _ => [0.8, 0.35, 0.35],
+    }
+}
 
 pub fn pattern_file(code: &str) -> Option<&'static str> {
     PATTERN_FILES
@@ -454,7 +513,13 @@ impl TileBuilder {
                     mesh.books.push(at);
                 }
                 TileKind::EndPortal => self.portal(at, &mut mesh.opaque),
-                TileKind::Spawner => {}
+                TileKind::Spawner => {
+                    let id = match &tile.data {
+                        TileData::Spawner { mob } => mob_id(mob),
+                        _ => PIG,
+                    };
+                    mesh.spawners.push((at, id));
+                }
             }
         }
     }
@@ -462,7 +527,7 @@ impl TileBuilder {
     pub fn build_dynamic(
         &self,
         world: &World,
-        books: &[[i32; 3]],
+        mesh: &StaticMesh,
         partial: f32,
         time: f32,
         out: &mut Vec<TileVertex>,
@@ -484,9 +549,13 @@ impl TileBuilder {
             let light = light_at(world, at);
             self.chest(world, at, tile.block, angle, light, out);
         }
-        for &at in books {
+        for &at in &mesh.books {
             let light = light_at(world, at);
             self.book(at, time, light, out);
+        }
+        for &(at, id) in &mesh.spawners {
+            let light = light_at(world, at);
+            self.spawner_mob(at, id, time, light, out);
         }
     }
 
@@ -930,6 +999,64 @@ impl TileBuilder {
         );
     }
 
+    fn spawner_mob(
+        &self,
+        at: [i32; 3],
+        id: u8,
+        time: f32,
+        light: [f32; 2],
+        out: &mut Vec<TileVertex>,
+    ) {
+        let (width, height) = mob_size(id).map_or((0.6, 1.8), |s| (s.width, s.height));
+        let mut scale = SPAWNER_MOB_SCALE;
+        let biggest = width.max(height);
+        if biggest > 1.0 {
+            scale /= biggest;
+        }
+        let base = Mat4::from_translation(Vec3::new(
+            at[0] as f32 + 0.5,
+            at[1] as f32 + 0.4 + (time * 0.1).sin() * 0.02,
+            at[2] as f32 + 0.5,
+        )) * rotation_y(time * SPAWNER_SPIN)
+            * Mat4::from_scale(Vec3::splat(scale));
+        let (w, h) = (width / 2.0, height);
+        let color = spawner_color(id);
+        let p = Vec3::new;
+        let faces: [([Vec3; 4], f32); 6] = [
+            ([p(-w, h, -w), p(w, h, -w), p(w, h, w), p(-w, h, w)], 1.0),
+            (
+                [p(-w, 0.0, w), p(w, 0.0, w), p(w, 0.0, -w), p(-w, 0.0, -w)],
+                0.5,
+            ),
+            (
+                [p(-w, 0.0, -w), p(w, 0.0, -w), p(w, h, -w), p(-w, h, -w)],
+                0.8,
+            ),
+            ([p(w, 0.0, w), p(-w, 0.0, w), p(-w, h, w), p(w, h, w)], 0.8),
+            (
+                [p(-w, 0.0, w), p(-w, 0.0, -w), p(-w, h, -w), p(-w, h, w)],
+                0.6,
+            ),
+            ([p(w, 0.0, -w), p(w, 0.0, w), p(w, h, w), p(w, h, -w)], 0.6),
+        ];
+        for (corners, shade) in faces {
+            let world = corners.map(|corner| base.transform_point3(corner));
+            for index in [0, 1, 2, 0, 2, 3] {
+                out.push(TileVertex {
+                    position: world[index].to_array(),
+                    uv: [0.0, 0.0],
+                    color: [
+                        color[0] * shade,
+                        color[1] * shade,
+                        color[2] * shade,
+                        FLAT_COLOR,
+                    ],
+                    light,
+                });
+            }
+        }
+    }
+
     fn portal(&self, at: [i32; 3], out: &mut Vec<TileVertex>) {
         let Some(mut painter) = self.painter(out, "end_sky", [1.0, 1.0], [0.35, 0.55, 0.5, 1.0])
         else {
@@ -1090,6 +1217,45 @@ mod tests {
         let split = beam_segments(&world, [1, 10, 1]);
         assert_eq!(split.len(), 2);
         assert_ne!(split[1].color, split[0].color);
+    }
+
+    #[test]
+    fn spawner_names_map_to_mob_ids() {
+        assert_eq!(mob_id("Zombie"), 54);
+        assert_eq!(mob_id("Creeper"), 50);
+        assert_eq!(mob_id(""), PIG);
+        assert_eq!(mob_id("NotAMob"), PIG);
+    }
+
+    #[test]
+    fn a_spawner_gets_one_spinning_flat_coloured_mob() {
+        let mut world = world_with_column();
+        world.set_block(4, 5, 4, BlockState::new(52, 0));
+        world.tiles.set_data(
+            [4, 5, 4],
+            TileData::Spawner {
+                mob: "Spider".into(),
+            },
+        );
+        let sheet = mako_assets::TileSheet {
+            image: mako_assets::Image {
+                width: 1,
+                height: 1,
+                rgba: vec![0; 4],
+            },
+            rects: Default::default(),
+            font_widths: [8; 128],
+        };
+        let builder = TileBuilder::new(sheet);
+        let mut mesh = StaticMesh::default();
+        builder.build_static(&world, &mut mesh);
+        assert_eq!(mesh.spawners, vec![([4, 5, 4], 52)]);
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        builder.build_dynamic(&world, &mesh, 0.0, 0.0, &mut a);
+        builder.build_dynamic(&world, &mesh, 0.0, 10.0, &mut b);
+        assert_eq!(a.len(), 36);
+        assert!(a.iter().all(|v| v.color[3] == FLAT_COLOR));
+        assert_ne!(a[0].position, b[0].position);
     }
 
     #[test]
