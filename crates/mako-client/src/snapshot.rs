@@ -773,7 +773,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     if tiles_scene {
         let mut view = crate::tile_view::TileView::load(&atlas, &renderer);
-        view.sync(&world, &mut renderer, 0.5);
+        view.sync(&world, &mut renderer, 0.5, camera.position.to_array());
     }
     let custom = load_custom(&renderer, scene)?;
     let mut mod_scene = mods_scene(scene);

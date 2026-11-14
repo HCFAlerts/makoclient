@@ -327,6 +327,28 @@ impl Tiles {
         }
     }
 
+    pub fn column_data(&self, pos: ColumnPos) -> Vec<([i32; 3], u16, TileData)> {
+        self.tiles
+            .iter()
+            .filter(|(at, tile)| {
+                at[0] >> 4 == pos.x && at[2] >> 4 == pos.z && tile.data != TileData::None
+            })
+            .map(|(at, tile)| (*at, tile.block.id(), tile.data.clone()))
+            .collect()
+    }
+
+    pub fn restore_data(&mut self, kept: Vec<([i32; 3], u16, TileData)>) {
+        for (at, id, data) in kept {
+            if self
+                .tiles
+                .get(&at)
+                .is_some_and(|tile| tile.block.id() == id)
+            {
+                self.set_data(at, data);
+            }
+        }
+    }
+
     pub fn clear(&mut self) {
         if !self.tiles.is_empty() {
             self.version += 1;

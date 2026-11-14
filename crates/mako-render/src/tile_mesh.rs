@@ -380,6 +380,14 @@ fn rotation_y(degrees: f32) -> Mat4 {
     Mat4::from_rotation_y(degrees.to_radians())
 }
 
+pub const TILE_RANGE: f32 = 128.0;
+
+pub fn in_range(at: [i32; 3], eye: [f32; 3]) -> bool {
+    let dx = at[0] as f32 + 0.5 - eye[0];
+    let dz = at[2] as f32 + 0.5 - eye[2];
+    dx * dx + dz * dz <= TILE_RANGE * TILE_RANGE
+}
+
 fn light_at(world: &World, at: [i32; 3]) -> [f32; 2] {
     [
         f32::from(world.sky_light_at(at[0], at[1], at[2])) / 15.0,
@@ -469,9 +477,12 @@ impl TileBuilder {
         })
     }
 
-    pub fn build_static(&self, world: &World, mesh: &mut StaticMesh) {
+    pub fn build_static(&self, world: &World, mesh: &mut StaticMesh, eye: [f32; 3]) {
         mesh.clear();
         for (&at, tile) in world.tiles.iter() {
+            if !in_range(at, eye) {
+                continue;
+            }
             let light = light_at(world, at);
             match tile.kind {
                 TileKind::Chest | TileKind::TrappedChest | TileKind::EnderChest => {
@@ -530,10 +541,14 @@ impl TileBuilder {
         mesh: &StaticMesh,
         partial: f32,
         time: f32,
+        eye: [f32; 3],
         out: &mut Vec<TileVertex>,
     ) {
         out.clear();
         for (&at, lid) in world.tiles.animating() {
+            if !in_range(at, eye) {
+                continue;
+            }
             let Some(tile) = world.tiles.get(at) else {
                 continue;
             };
@@ -549,11 +564,11 @@ impl TileBuilder {
             let light = light_at(world, at);
             self.chest(world, at, tile.block, angle, light, out);
         }
-        for &at in &mesh.books {
+        for &at in mesh.books.iter().filter(|at| in_range(**at, eye)) {
             let light = light_at(world, at);
             self.book(at, time, light, out);
         }
-        for &(at, id) in &mesh.spawners {
+        for &(at, id) in mesh.spawners.iter().filter(|(at, _)| in_range(*at, eye)) {
             let light = light_at(world, at);
             self.spawner_mob(at, id, time, light, out);
         }
@@ -1248,14 +1263,43 @@ mod tests {
         };
         let builder = TileBuilder::new(sheet);
         let mut mesh = StaticMesh::default();
-        builder.build_static(&world, &mut mesh);
+        builder.build_static(&world, &mut mesh, [4.0, 5.0, 4.0]);
         assert_eq!(mesh.spawners, vec![([4, 5, 4], 52)]);
         let (mut a, mut b) = (Vec::new(), Vec::new());
-        builder.build_dynamic(&world, &mesh, 0.0, 0.0, &mut a);
-        builder.build_dynamic(&world, &mesh, 0.0, 10.0, &mut b);
+        builder.build_dynamic(&world, &mesh, 0.0, 0.0, [4.0, 5.0, 4.0], &mut a);
+        builder.build_dynamic(&world, &mesh, 0.0, 10.0, [4.0, 5.0, 4.0], &mut b);
         assert_eq!(a.len(), 36);
         assert!(a.iter().all(|v| v.color[3] == FLAT_COLOR));
         assert_ne!(a[0].position, b[0].position);
+    }
+
+    #[test]
+    fn far_tiles_are_not_built_or_animated() {
+        let mut world = world_with_column();
+        world.set_block(4, 5, 4, BlockState::new(52, 0));
+        world.set_block(5, 5, 5, BlockState::new(116, 0));
+        let sheet = mako_assets::TileSheet {
+            image: mako_assets::Image {
+                width: 1,
+                height: 1,
+                rgba: vec![0; 4],
+            },
+            rects: Default::default(),
+            font_widths: [8; 128],
+        };
+        let builder = TileBuilder::new(sheet);
+        let far = [4.0 + TILE_RANGE + 10.0, 5.0, 4.0];
+        let mut mesh = StaticMesh::default();
+        builder.build_static(&world, &mut mesh, far);
+        assert!(mesh.spawners.is_empty() && mesh.books.is_empty());
+        builder.build_static(&world, &mut mesh, [4.0, 5.0, 4.0]);
+        assert_eq!(mesh.spawners.len(), 1);
+        assert_eq!(mesh.books.len(), 1);
+        let mut out = Vec::new();
+        builder.build_dynamic(&world, &mesh, 0.0, 0.0, far, &mut out);
+        assert!(out.is_empty());
+        builder.build_dynamic(&world, &mesh, 0.0, 0.0, [4.0, 5.0, 4.0], &mut out);
+        assert!(!out.is_empty());
     }
 
     #[test]

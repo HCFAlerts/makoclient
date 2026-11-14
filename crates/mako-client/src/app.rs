@@ -2079,8 +2079,12 @@ impl App {
         let Some(gfx) = &mut self.gfx else { return };
         gfx.renderer.set_outline(outline);
         gfx.renderer.set_cracks(&self.cracks);
-        self.tile_view
-            .sync(&self.world, &mut gfx.renderer, self.animator.partial());
+        self.tile_view.sync(
+            &self.world,
+            &mut gfx.renderer,
+            self.animator.partial(),
+            self.camera.position.to_array(),
+        );
         *gfx.renderer.boxes_mut() = boxes;
         *gfx.renderer.entities_mut() = figures;
         *gfx.renderer.hand_entities_mut() = hand;
