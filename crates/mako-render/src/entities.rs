@@ -32,6 +32,7 @@ const MAP_AREA_HEIGHT: u32 = 384;
 pub const SHEET_HEIGHT: u32 = MAP_TOP + MAP_AREA_HEIGHT;
 pub const MAP_SLOTS: u16 = 8;
 pub const MAP_PIXELS: u32 = 128;
+const SNEAK_HELD_DROP: f32 = 0.203_125;
 const MAP_ART_TOP: u32 = MAP_TOP + MAP_PIXELS;
 const BORDER_ORIGIN: (u32, u32) = (0, MAP_ART_TOP);
 pub const BORDER_TEXTURE_SIZE: u32 = 256;
@@ -535,7 +536,15 @@ impl EntityMesh {
             } else {
                 Mat4::IDENTITY
             };
-            let matrix = hand * adjust * display_matrix(&held.model.third_person);
+            let sneak = if player.pose.sneaking {
+                SNEAK_HELD_DROP
+            } else {
+                0.0
+            };
+            let matrix = hand
+                * Mat4::from_translation(Vec3::new(0.0, sneak, 0.0))
+                * adjust
+                * display_matrix(&held.model.third_person);
             self.held_item(matrix, held, light, hurt);
         }
     }

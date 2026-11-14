@@ -266,6 +266,7 @@ pub struct App {
     server: Option<String>,
     lang: Arc<Translations>,
     entity_view: HashMap<i32, Vec3>,
+    use_draw: HashMap<i32, f32>,
     animator: Animator,
     projectiles: Projectiles,
     skins_loaded: bool,
@@ -882,6 +883,7 @@ impl App {
             server: None,
             lang: Arc::new(Translations::default()),
             entity_view: HashMap::new(),
+            use_draw: HashMap::new(),
             animator: Animator::default(),
             projectiles: Projectiles::default(),
             skins_loaded: false,
@@ -3396,6 +3398,13 @@ impl App {
         let k = 1.0 - (-dt * ENTITY_SMOOTHING).exp();
         let entities = &self.world.entities;
         self.entity_view.retain(|id, _| entities.get(*id).is_some());
+        self.use_draw
+            .retain(|id, _| entities.get(*id).is_some_and(Entity::is_using_item));
+        for (id, entity) in entities.iter() {
+            if entity.is_using_item() && matches!(entity.kind, EntityKind::Player { .. }) {
+                *self.use_draw.entry(*id).or_insert(0.0) += dt * 20.0;
+            }
+        }
         for (id, entity) in entities.iter() {
             if matches!(entity.kind, EntityKind::Player { .. })
                 || (self.mobs_loaded
@@ -3855,7 +3864,12 @@ impl App {
                         ),
                     });
                 let held_item = entity.equipment[SLOT_HELD];
-                let held = held_item.and_then(|worn| self.item_icons.held(&worn));
+                let held = held_item.and_then(|worn| match self.use_draw.get(id) {
+                    Some(&drawn) if worn.item == ITEM_BOW => {
+                        self.item_icons.held_named(hand::bow_model(drawn), &worn)
+                    }
+                    _ => self.item_icons.held(&worn),
+                });
                 mesh.set_lamp(
                     lighting.at(&self.world, sample.position + Vec3::Y * PLAYER_LIGHT_HEIGHT),
                 );
