@@ -35,6 +35,7 @@ mod sim;
 mod skins;
 mod snapshot;
 mod sound;
+mod tab_complete;
 mod text;
 mod titles;
 mod tooltip;
