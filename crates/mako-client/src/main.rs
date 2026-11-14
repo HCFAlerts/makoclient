@@ -37,6 +37,7 @@ mod skins;
 mod snapshot;
 mod sound;
 mod text;
+mod tile_view;
 mod titles;
 mod tooltip;
 mod view;

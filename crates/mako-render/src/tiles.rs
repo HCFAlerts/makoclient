@@ -1,0 +1,320 @@
+use bytemuck::{Pod, Zeroable};
+use glam::Mat4;
+use mako_assets::{Image, TILE_SHEET_HEIGHT, TILE_SHEET_WIDTH};
+
+use crate::daylight::FogUniform;
+use crate::tile_mesh::TileVertex;
+
+const VERTEX_SIZE: u64 = std::mem::size_of::<TileVertex>() as u64;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct FrameUniform {
+    view_proj: [[f32; 4]; 4],
+    light: [f32; 4],
+}
+
+struct Stream {
+    buffer: Option<wgpu::Buffer>,
+    capacity: u64,
+    count: u32,
+}
+
+impl Stream {
+    const fn new() -> Self {
+        Self {
+            buffer: None,
+            capacity: 0,
+            count: 0,
+        }
+    }
+
+    fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        label: &str,
+        vertices: &[TileVertex],
+    ) {
+        self.count = vertices.len() as u32;
+        if vertices.is_empty() {
+            return;
+        }
+        let bytes = bytemuck::cast_slice::<_, u8>(vertices);
+        if self.buffer.is_none() || bytes.len() as u64 > self.capacity {
+            let capacity = (bytes.len() as u64)
+                .next_power_of_two()
+                .max(VERTEX_SIZE * 1024);
+            self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: capacity,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+            self.capacity = capacity;
+        }
+        if let Some(buffer) = &self.buffer {
+            queue.write_buffer(buffer, 0, bytes);
+        }
+    }
+
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if let (Some(buffer), true) = (&self.buffer, self.count > 0) {
+            pass.set_vertex_buffer(0, buffer.slice(..self.count as u64 * VERTEX_SIZE));
+            pass.draw(0..self.count, 0..1);
+        }
+    }
+}
+
+pub struct TileRenderer {
+    opaque_pipeline: wgpu::RenderPipeline,
+    beam_pipeline: wgpu::RenderPipeline,
+    bind_group: wgpu::BindGroup,
+    sheet: wgpu::Texture,
+    frame: wgpu::Buffer,
+    fog: wgpu::Buffer,
+    statics: Stream,
+    dynamics: Stream,
+    beams: Stream,
+}
+
+impl TileRenderer {
+    pub fn new(
+        device: &wgpu::Device,
+        color_format: wgpu::TextureFormat,
+        depth_format: wgpu::TextureFormat,
+    ) -> Self {
+        let sheet = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("tile entity sheet"),
+            size: wgpu::Extent3d {
+                width: TILE_SHEET_WIDTH,
+                height: TILE_SHEET_HEIGHT,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let view = sheet.create_view(&Default::default());
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("tile entity sheet"),
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+        let frame = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tile frame"),
+            size: std::mem::size_of::<FrameUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let fog = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tile fog"),
+            size: std::mem::size_of::<FogUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let uniform_entry = |binding, visibility| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("tile entities"),
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                uniform_entry(3, wgpu::ShaderStages::VERTEX_FRAGMENT),
+            ],
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("tile entities"),
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: frame.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: fog.as_entire_binding(),
+                },
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("tile entities"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let shader = device.create_shader_module(wgpu::include_wgsl!("tiles.wgsl"));
+        let make = |label, fragment, blend, depth_write| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: VERTEX_SIZE,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![
+                            0 => Float32x3, 1 => Float32x2, 2 => Float32x4, 3 => Float32x2
+                        ],
+                    })],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: depth_format,
+                    depth_write_enabled: Some(depth_write),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fragment),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: color_format,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let opaque_pipeline = make("tile entities", "fs_main", None, true);
+        let beam_pipeline = make(
+            "beacon beams",
+            "fs_beam",
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+            false,
+        );
+        Self {
+            opaque_pipeline,
+            beam_pipeline,
+            bind_group,
+            sheet,
+            frame,
+            fog,
+            statics: Stream::new(),
+            dynamics: Stream::new(),
+            beams: Stream::new(),
+        }
+    }
+
+    pub fn set_sheet(&self, queue: &wgpu::Queue, image: &Image) -> bool {
+        if image.width != TILE_SHEET_WIDTH
+            || image.height != TILE_SHEET_HEIGHT
+            || image.rgba.len() != (image.width * image.height * 4) as usize
+        {
+            return false;
+        }
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.sheet,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &image.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(image.width * 4),
+                rows_per_image: Some(image.height),
+            },
+            wgpu::Extent3d {
+                width: image.width,
+                height: image.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        true
+    }
+
+    pub fn set_fog(&self, queue: &wgpu::Queue, fog: &FogUniform) {
+        queue.write_buffer(&self.fog, 0, bytemuck::bytes_of(fog));
+    }
+
+    pub fn upload_static(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        opaque: &[TileVertex],
+        beams: &[TileVertex],
+    ) {
+        self.statics.upload(device, queue, "tile entities", opaque);
+        self.beams.upload(device, queue, "beacon beams", beams);
+    }
+
+    pub fn upload_dynamic(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        vertices: &[TileVertex],
+    ) {
+        self.dynamics
+            .upload(device, queue, "animated tile entities", vertices);
+    }
+
+    pub fn prepare(&self, queue: &wgpu::Queue, view_proj: &Mat4, light: [f32; 4]) {
+        let uniform = FrameUniform {
+            view_proj: view_proj.to_cols_array_2d(),
+            light,
+        };
+        queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(&uniform));
+    }
+
+    pub fn draw_opaque(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if self.statics.count == 0 && self.dynamics.count == 0 {
+            return;
+        }
+        pass.set_pipeline(&self.opaque_pipeline);
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        self.statics.draw(pass);
+        self.dynamics.draw(pass);
+    }
+
+    pub fn draw_beams(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if self.beams.count == 0 {
+            return;
+        }
+        pass.set_pipeline(&self.beam_pipeline);
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        self.beams.draw(pass);
+    }
+}

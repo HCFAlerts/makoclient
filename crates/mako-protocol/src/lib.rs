@@ -4,10 +4,12 @@ pub mod codec;
 pub mod crypto;
 pub mod error;
 pub mod frame;
+pub mod nbt;
 pub mod packet;
 pub mod play;
 pub mod slot;
 pub mod status;
+pub mod tile_data;
 
 pub use client::{
     ClientConfig, Connection, ServerEvent, connect_offline, connect_offline_with, connect_online,

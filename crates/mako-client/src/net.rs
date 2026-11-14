@@ -1,6 +1,9 @@
 use std::sync::mpsc::TryRecvError;
 
 use crate::particles::ParticleEvent;
+}
+
+use crate::chat::{self, Translations};
 use anyhow::{Context, Result, anyhow};
 use mako_auth::{Auth, Endpoints, GameSession};
 use mako_physics::{Abilities, DigStatus, EntityAction, MovePacket, TickOutput};
@@ -9,6 +12,7 @@ use mako_protocol::client::{
     ClientConfig, Connection, ServerEvent, connect_offline_with, connect_online_with,
 };
 use mako_protocol::codec::Position;
+use mako_protocol::nbt::Nbt;
 use mako_protocol::play::ClientPacket;
 use mako_protocol::play::clientbound::{
     ABILITY_ALLOW_FLYING, ABILITY_CREATIVE_MODE, ABILITY_FLYING, ABILITY_INVULNERABLE,
@@ -25,11 +29,12 @@ use mako_protocol::play::serverbound::{
     PlayerPosition, PlayerPositionAndLook, STEER_JUMP, STEER_UNMOUNT, SteerVehicle, UseAction,
     UseEntity,
 };
+use mako_protocol::tile_data;
 use mako_world::inventory::HOTBAR_SIZE;
 use mako_world::{
     BlockState, Column, ColumnPos, Effect, Inventory, SECTIONS_PER_COLUMN, SectionPos, World,
 };
-use mako_world::{EntityKind, ItemStack, Worn};
+use mako_world::{EntityKind, ItemStack, TileData, Worn};
 
 const MAX_EVENTS_PER_POLL: usize = 4096;
 const MAX_CHAT_CHARS: usize = mako_protocol::play::serverbound::MAX_CHAT_CHARS;
@@ -397,7 +402,7 @@ impl NetSession {
                 self.stats.chunks_loaded += 1;
             }
             ServerEvent::ChunkUpdated(pos, update) => {
-                let column = merge(world.remove_column(pos), update);
+                let column = merge(world.take_column(pos), update);
                 world.insert_column(pos, column);
                 mark_column(pos, &mut changes.dirty);
             }
@@ -628,6 +633,24 @@ impl NetSession {
                         block: (data & 0xfff) as u16,
                     });
                 }
+            }
+            ServerEvent::BlockEntity {
+                position,
+                data: Some(data),
+                ..
+            } => {
+                apply_tile_entity(world, position, &data);
+            }
+            ServerEvent::SignText { position, lines } => {
+                apply_sign(world, position, lines);
+            }
+            ServerEvent::BlockAction {
+                position,
+                byte1: 1,
+                byte2,
+                ..
+            } => {
+                world.tiles.open_lid(position, byte2);
             }
             ServerEvent::PlayerList(update) => world.players.apply(update),
             ServerEvent::EntitiesDestroyed(ids) => {
@@ -950,6 +973,24 @@ fn ability_flags(abilities: &Abilities) -> u8 {
     flags
 }
 
+fn apply_tile_entity(world: &mut World, position: [i32; 3], data: &Nbt) {
+    if let Some(kind) = world.tiles.get(position).map(|tile| tile.kind) {
+        world
+            .tiles
+            .set_data(position, tile_data::from_nbt(kind, data));
+    }
+}
+
+fn apply_sign(world: &mut World, position: [i32; 3], lines: [String; 4]) {
+    let lines = lines.map(|json| sign_line(&json));
+    world.tiles.set_data(position, TileData::Sign { lines });
+}
+
+fn sign_line(json: &str) -> String {
+    let translations = Translations::default();
+    chat::plain(&chat::parse(json, &translations))
+}
+
 fn merge(existing: Option<Column>, update: Column) -> Column {
     let Some(mut column) = existing else {
         return update;
@@ -981,6 +1022,40 @@ fn mark_column(pos: ColumnPos, out: &mut Vec<SectionPos>) {
 mod tests {
     use super::*;
     use mako_world::Section;
+
+    #[test]
+    fn sign_text_and_block_entities_reach_the_tiles() {
+        let mut world = World::new();
+        let at = [3, 64, 3];
+        world.insert_column(ColumnPos { x: 0, z: 0 }, Column::empty());
+        world.set_block(at[0], at[1], at[2], BlockState::new(63, 4));
+        apply_sign(
+            &mut world,
+            at,
+            [
+                "\"Hi\"".into(),
+                "{\"text\":\"there\"}".into(),
+                String::new(),
+                "plain".into(),
+            ],
+        );
+        let Some(TileData::Sign { lines }) = world.tiles.get(at).map(|t| t.data.clone()) else {
+            panic!("expected sign data");
+        };
+        assert_eq!(lines[0], "Hi");
+        assert_eq!(lines[1], "there");
+        assert_eq!(lines[3], "plain");
+        let skull = [4, 64, 3];
+        world.set_block(skull[0], skull[1], skull[2], BlockState::new(144, 1));
+        let nbt = Nbt::Compound(vec![("SkullType".into(), Nbt::Byte(1))]);
+        apply_tile_entity(&mut world, skull, &nbt);
+        assert!(matches!(
+            world.tiles.get(skull).map(|t| &t.data),
+            Some(TileData::Skull { kind: 1, .. })
+        ));
+        apply_tile_entity(&mut world, [9, 9, 9], &nbt);
+        assert!(world.tiles.get([9, 9, 9]).is_none());
+    }
 
     #[test]
     fn parses_targets() {

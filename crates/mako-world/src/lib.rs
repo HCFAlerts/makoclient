@@ -11,6 +11,7 @@ pub mod players;
 pub mod scoreboard;
 pub mod sizes;
 pub mod sound_type;
+pub mod tiles;
 
 pub use breaks::BlockBreaks;
 pub use entities::{
@@ -24,6 +25,7 @@ pub use players::{
 };
 pub use scoreboard::Scoreboard;
 pub use sizes::{EntitySize, mob_size, object_size};
+pub use tiles::{Lid, Tile, TileData, TileKind, Tiles};
 
 pub const SECTION_SIZE: usize = 16;
 pub const SECTION_VOLUME: usize = SECTION_SIZE * SECTION_SIZE * SECTION_SIZE;
@@ -171,6 +173,7 @@ pub struct World {
     pub scoreboard: Scoreboard,
     skyless: bool,
     pub breaks: BlockBreaks,
+    pub tiles: Tiles,
 }
 
 impl World {
@@ -179,10 +182,23 @@ impl World {
     }
 
     pub fn insert_column(&mut self, pos: ColumnPos, column: Column) {
+        let kept = self.tiles.column_data(pos);
+        self.tiles.remove_column(pos);
+        for (y, section) in column.sections.iter().enumerate() {
+            if let Some(section) = section {
+                self.tiles.add_section(pos.x, y as i32, pos.z, section);
+            }
+        }
+        self.tiles.restore_data(kept);
         self.columns.insert(pos, column);
     }
 
+    pub fn take_column(&mut self, pos: ColumnPos) -> Option<Column> {
+        self.columns.remove(&pos)
+    }
+
     pub fn remove_column(&mut self, pos: ColumnPos) -> Option<Column> {
+        self.tiles.remove_column(pos);
         self.columns.remove(&pos)
     }
 
@@ -235,6 +251,7 @@ impl World {
             (z & 15) as usize,
             state,
         );
+        self.tiles.set_block([x, y, z], state);
         Some(SectionPos {
             x: x >> 4,
             y: y >> 4,
@@ -266,6 +283,39 @@ mod tests {
         assert_eq!(world.block(-5, 71, 40), BlockState::AIR);
         assert_eq!(world.block(0, 70, 0), BlockState::AIR);
         assert_eq!(world.set_block(0, 300, 0, stone), None);
+    }
+
+    #[test]
+    fn column_update_keeps_tile_data_for_unchanged_blocks() {
+        let pos = ColumnPos { x: 0, z: 0 };
+        let mut world = World::new();
+        world.insert_column(pos, Column::empty());
+        world.set_block(1, 70, 1, BlockState::new(63, 4));
+        world.set_block(2, 70, 2, BlockState::new(63, 4));
+        let lines = ["a".to_string(), String::new(), String::new(), String::new()];
+        world.tiles.set_data(
+            [1, 70, 1],
+            tiles::TileData::Sign {
+                lines: lines.clone(),
+            },
+        );
+        world.tiles.set_data(
+            [2, 70, 2],
+            tiles::TileData::Sign {
+                lines: lines.clone(),
+            },
+        );
+        let mut column = world.take_column(pos).unwrap();
+        column.sections[4]
+            .as_mut()
+            .unwrap()
+            .set(2, 6, 2, BlockState::new(1, 0));
+        world.insert_column(pos, column);
+        assert_eq!(
+            world.tiles.get([1, 70, 1]).map(|t| &t.data),
+            Some(&tiles::TileData::Sign { lines })
+        );
+        assert!(world.tiles.get([2, 70, 2]).is_none());
     }
 
     #[test]

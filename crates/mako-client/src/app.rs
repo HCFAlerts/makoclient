@@ -64,6 +64,7 @@ use crate::sim::{Phase, Sim, camera_pitch, camera_yaw};
 use crate::skins::{Look, Skins, cache_dir};
 use crate::sound::Sounds;
 use crate::text::{colored_glyphs, spans_width};
+use crate::tile_view::TileView;
 use crate::view::{Perspective, SelfModel, blocks_camera, render_camera};
 use crate::weather::{FANCY_RADIUS, RainCache};
 use crate::widgets::Rect;
@@ -151,6 +152,7 @@ pub struct App {
     pick_boxes: Vec<Aabb>,
     outline_boxes: Vec<Aabb>,
     cracks: Vec<Crack>,
+    tile_view: TileView,
     broken: Vec<SectionPos>,
     mesh_queue: MeshQueue,
     #[cfg(feature = "frame-log")]
@@ -334,8 +336,10 @@ pub fn load_particle_assets(renderer: &mut Renderer, atlas: &BlockAtlas) {
 pub fn load_gui_atlas() -> Option<(Vec<u8>, ItemIcons)> {
     let load = || -> Result<(Vec<u8>, ItemIcons)> {
         let mut jar = MinecraftDir::locate()?.version("1.8.9")?;
-        let atlas = jar.gui_atlas()?;
-        let models = jar.item_models(&atlas.icons, &atlas.image.rgba, atlas.image.width);
+        let mut atlas = jar.gui_atlas()?;
+        let mut models = jar.item_models(&atlas.icons, &atlas.image.rgba, atlas.image.width);
+        let tile_items = jar.tile_item_models(&mut atlas.image.rgba, &mut models);
+        log::info!("added {tile_items} tile entity item models");
         log::info!(
             "loaded {} item icons and {} item models",
             atlas.icons.len(),
@@ -438,6 +442,7 @@ impl App {
             pick_boxes: Vec::new(),
             outline_boxes: Vec::new(),
             cracks: Vec::new(),
+            tile_view: TileView::default(),
             broken: Vec::new(),
             mesh_queue: MeshQueue::default(),
             #[cfg(feature = "frame-log")]
@@ -595,6 +600,7 @@ impl App {
         }
         self.particles
             .set_tiles(mako_render::BlockTiles::new(&atlas));
+        self.tile_view = TileView::load(&atlas, &renderer);
         if let Some(target) = self.options.connect.clone() {
             self.menu.page = Page::Connecting {
                 target: format!("{}:{}", target.host, target.port),
@@ -1172,6 +1178,7 @@ impl App {
                     world.breaks.tick();
                     particles.system.tick(world);
                     mako_particles::ambient(&mut particles.system, world, eye_cell(player));
+                    world.tiles.tick();
                     sounds.begin_tick(player);
                     let pending = std::mem::take(clicks);
                     let pending_use = std::mem::take(use_clicks);
@@ -2277,6 +2284,12 @@ impl App {
             .system
             .fill(gfx.renderer.particle_batch_mut(), self.sim.alpha());
         gfx.renderer.set_cracks(&self.cracks);
+        self.tile_view.sync(
+            &self.world,
+            &mut gfx.renderer,
+            self.animator.partial(),
+            self.camera.position.to_array(),
+        );
         *gfx.renderer.boxes_mut() = boxes;
         *gfx.renderer.entities_mut() = figures;
         *gfx.renderer.hand_entities_mut() = hand;

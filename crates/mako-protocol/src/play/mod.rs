@@ -4,6 +4,7 @@ pub mod players;
 pub mod server_ui;
 pub mod serverbound;
 pub mod sound;
+pub mod tiles;
 pub mod window;
 
 use crate::error::Result;
@@ -61,6 +62,9 @@ pub enum ClientboundPacket {
     WindowProperty(window::WindowProperty),
     SoundEffect(sound::SoundEffect),
     WorldEffect(sound::WorldEffect),
+    UpdateBlockEntity(tiles::UpdateBlockEntity),
+    UpdateSign(tiles::UpdateSign),
+    BlockAction(tiles::BlockAction),
     ScoreboardObjective(server_ui::ScoreboardObjective),
     UpdateScore(server_ui::UpdateScore),
     DisplayScoreboard(server_ui::DisplayScoreboard),
@@ -151,6 +155,11 @@ impl ClientboundPacket {
             }
             sound::SoundEffect::ID => Self::SoundEffect(sound::SoundEffect::decode(payload)?),
             sound::WorldEffect::ID => Self::WorldEffect(sound::WorldEffect::decode(payload)?),
+            tiles::UpdateBlockEntity::ID => {
+                Self::UpdateBlockEntity(tiles::UpdateBlockEntity::decode(payload)?)
+            }
+            tiles::UpdateSign::ID => Self::UpdateSign(tiles::UpdateSign::decode(payload)?),
+            tiles::BlockAction::ID => Self::BlockAction(tiles::BlockAction::decode(payload)?),
             server_ui::ScoreboardObjective::ID => {
                 Self::ScoreboardObjective(server_ui::ScoreboardObjective::decode(payload)?)
             }

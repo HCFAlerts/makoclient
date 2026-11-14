@@ -595,6 +595,10 @@ impl WorldRenderer {
         self.gamma = gamma.clamp(0.0, 1.0);
     }
 
+    pub fn light_params(&self) -> [f32; 3] {
+        [self.sun_brightness, self.gamma, self.ambient_light]
+    }
+
     pub fn set_ambient_light(&mut self, ambient: f32) {
         self.ambient_light = ambient.clamp(0.0, 1.0);
     }

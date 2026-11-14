@@ -16,6 +16,8 @@ use crate::outline::OutlineRenderer;
 use crate::pacing::{InFlight, MAX_FRAMES_IN_FLIGHT, PresentPacer};
 use crate::particles::{ParticleBatch, ParticleRenderer};
 use crate::sky::SkyRenderer;
+use crate::tile_mesh::TileVertex;
+use crate::tiles::TileRenderer;
 use crate::ui::{Ui, UiRenderer};
 use crate::weather::{Bolt, RainColumn, WeatherRenderer};
 use crate::world_renderer::WorldRenderer;
@@ -81,6 +83,8 @@ pub struct Renderer {
     particle_batch: ParticleBatch,
     cracks: Option<CrackRenderer>,
     crack_list: Vec<Crack>,
+    tiles: TileRenderer,
+    started: Instant,
     depth_view: wgpu::TextureView,
     suspended: bool,
     adapter_info: wgpu::AdapterInfo,
@@ -299,6 +303,7 @@ impl Renderer {
         let mut particles = ParticleRenderer::new(&device, config.format, DEPTH_FORMAT);
         particles.set_atlas(&device, world.atlas_view());
         let cracks = CrackRenderer::new(&device, &queue, atlas, config.format, DEPTH_FORMAT);
+        let tiles = TileRenderer::new(&device, config.format, DEPTH_FORMAT);
         let depth_view = create_depth_view(&device, config.width, config.height);
         log::info!("renderer ready, format {:?}", config.format);
         Self {
@@ -329,6 +334,8 @@ impl Renderer {
             particle_batch: ParticleBatch::default(),
             cracks,
             crack_list: Vec::new(),
+            tiles,
+            started: Instant::now(),
             depth_view,
             suspended: size.0 == 0 || size.1 == 0,
             adapter_info,
@@ -490,6 +497,20 @@ impl Renderer {
         self.crack_list.extend_from_slice(cracks);
     }
 
+    pub fn set_tile_sheet(&self, image: &Image) -> bool {
+        self.tiles.set_sheet(&self.queue, image)
+    }
+
+    pub fn set_tiles_static(&mut self, opaque: &[TileVertex], beams: &[TileVertex]) {
+        self.tiles
+            .upload_static(&self.device, &self.queue, opaque, beams);
+    }
+
+    pub fn set_tiles_dynamic(&mut self, vertices: &[TileVertex]) {
+        self.tiles
+            .upload_dynamic(&self.device, &self.queue, vertices);
+    }
+
     pub fn boxes_mut(&mut self) -> &mut Boxes {
         &mut self.boxes
     }
@@ -610,6 +631,13 @@ impl Renderer {
         self.world.set_fog(&fog);
         self.box_renderer.set_fog(&self.queue, &fog);
         self.entity_renderer.set_fog(&self.queue, &fog);
+        self.tiles.set_fog(&self.queue, &fog);
+        let [sun, gamma, ambient] = self.world.light_params();
+        self.tiles.prepare(
+            &self.queue,
+            &view_proj,
+            [sun, gamma, ambient, self.started.elapsed().as_secs_f32()],
+        );
         self.sky.prepare(
             &camera.sky_view_proj(aspect, SKY_NEAR, SKY_FAR),
             &environment,
@@ -708,6 +736,7 @@ impl Renderer {
             self.world.draw_solid(&mut pass);
             self.box_renderer.draw(&mut pass);
             self.entity_renderer.draw(&mut pass);
+            self.tiles.draw_opaque(&mut pass);
             if let Some(cracks) = &self.cracks {
                 cracks.draw(&mut pass);
             }
@@ -716,6 +745,7 @@ impl Renderer {
             self.weather_renderer.draw(&mut pass);
             self.clouds.draw(&mut pass);
             self.particles.draw(&mut pass);
+            self.tiles.draw_beams(&mut pass);
         }
         if self.entity_renderer.has_hand() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
