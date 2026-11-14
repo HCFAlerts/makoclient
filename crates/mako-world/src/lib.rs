@@ -1,5 +1,6 @@
 use rustc_hash::FxHashMap;
 
+pub mod biome;
 pub mod blocks;
 pub mod breaks;
 pub mod entities;
