@@ -11,8 +11,17 @@ const SWAMP_LAND: [u8; 3] = [0x6A, 0x70, 0x39];
 const SWAMP_WATER: [u8; 3] = [0xE0, 0xFF, 0xAE];
 const MESA_GRASS: [u8; 3] = [0x90, 0x81, 0x4D];
 const MESA_FOLIAGE: [u8; 3] = [0x9E, 0x81, 0x4D];
+const SWAMP_DARK: [u8; 3] = [0x4C, 0x76, 0x3C];
 const ROOFED_ADD: u32 = 0x28340A;
 const WHITE: [u8; 3] = [0xFF; 3];
+const SWAMP_NOISE_SCALE: f64 = 0.0225;
+const SWAMP_NOISE_SPLIT: f64 = -0.1;
+const COOLING_START: i32 = 64;
+const COOLING_PER_BLOCK: f32 = 0.05 / 30.0;
+const TEMPERATURE_NOISE_SCALE: f64 = 1.0 / 8.0;
+const TEMPERATURE_NOISE_AMPLITUDE: f64 = 4.0;
+const GRASS_NOISE_SEED: i64 = 2345;
+const TEMPERATURE_NOISE_SEED: i64 = 1234;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -24,6 +33,138 @@ pub enum Kind {
 #[derive(Debug, Clone)]
 pub struct BiomeColors {
     table: Box<[[[u8; 3]; 256]; 3]>,
+    maps: Box<[Vec<[u8; 3]>; 2]>,
+    grass_noise: Simplex,
+    temperature_noise: Simplex,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ColumnNoise {
+    pub swamp: f64,
+    pub temperature: f32,
+}
+
+struct JavaRandom(u64);
+
+impl JavaRandom {
+    const MULTIPLIER: u64 = 0x5_DEEC_E66D;
+    const MASK: u64 = (1 << 48) - 1;
+
+    fn new(seed: i64) -> Self {
+        Self((seed as u64 ^ Self::MULTIPLIER) & Self::MASK)
+    }
+
+    fn next(&mut self, bits: u32) -> i32 {
+        self.0 = self.0.wrapping_mul(Self::MULTIPLIER).wrapping_add(0xB) & Self::MASK;
+        (self.0 >> (48 - bits)) as i32
+    }
+
+    fn next_double(&mut self) -> f64 {
+        let high = i64::from(self.next(26)) << 27;
+        (high + i64::from(self.next(27))) as f64 * (1.0 / (1u64 << 53) as f64)
+    }
+
+    fn next_int(&mut self, bound: i32) -> i32 {
+        if bound & bound.wrapping_neg() == bound {
+            return ((i64::from(bound) * i64::from(self.next(31))) >> 31) as i32;
+        }
+        loop {
+            let bits = self.next(31);
+            let value = bits % bound;
+            if bits.wrapping_sub(value).wrapping_add(bound - 1) >= 0 {
+                return value;
+            }
+        }
+    }
+}
+
+const GRADIENTS: [[f64; 2]; 12] = [
+    [1.0, 1.0],
+    [-1.0, 1.0],
+    [1.0, -1.0],
+    [-1.0, -1.0],
+    [1.0, 0.0],
+    [-1.0, 0.0],
+    [1.0, 0.0],
+    [-1.0, 0.0],
+    [0.0, 1.0],
+    [0.0, -1.0],
+    [0.0, 1.0],
+    [0.0, -1.0],
+];
+
+#[derive(Debug, Clone)]
+struct Simplex {
+    perm: Box<[u8; 512]>,
+}
+
+fn floor_toward_minus(value: f64) -> i32 {
+    if value > 0.0 {
+        value as i32
+    } else {
+        value as i32 - 1
+    }
+}
+
+impl Simplex {
+    fn new(seed: i64) -> Self {
+        let mut random = JavaRandom::new(seed);
+        for _ in 0..3 {
+            random.next_double();
+        }
+        let mut perm = Box::new([0u8; 512]);
+        for (i, p) in perm.iter_mut().take(256).enumerate() {
+            *p = i as u8;
+        }
+        for i in 0..256 {
+            let j = (random.next_int(256 - i as i32) + i as i32) as usize;
+            perm.swap(i, j);
+            perm[i + 256] = perm[i];
+        }
+        Self { perm }
+    }
+
+    fn corner(&self, gradient: usize, x: f64, y: f64) -> f64 {
+        let t = 0.5 - x * x - y * y;
+        if t < 0.0 {
+            return 0.0;
+        }
+        let t = t * t;
+        let [gx, gy] = GRADIENTS[gradient];
+        t * t * (gx * x + gy * y)
+    }
+
+    fn value(&self, x: f64, y: f64) -> f64 {
+        let sqrt3 = 3.0f64.sqrt();
+        let skew = 0.5 * (sqrt3 - 1.0);
+        let unskew = (3.0 - sqrt3) / 6.0;
+        let s = (x + y) * skew;
+        let i = floor_toward_minus(x + s);
+        let j = floor_toward_minus(y + s);
+        let t = f64::from(i + j) * unskew;
+        let x0 = x - (f64::from(i) - t);
+        let y0 = y - (f64::from(j) - t);
+        let (i1, j1) = if x0 > y0 { (1, 0) } else { (0, 1) };
+        let x1 = x0 - f64::from(i1 as u8) + unskew;
+        let y1 = y0 - f64::from(j1 as u8) + unskew;
+        let x2 = x0 - 1.0 + 2.0 * unskew;
+        let y2 = y0 - 1.0 + 2.0 * unskew;
+        let ii = (i & 255) as usize;
+        let jj = (j & 255) as usize;
+        let p = &self.perm;
+        let g0 = usize::from(p[ii + usize::from(p[jj])]) % 12;
+        let g1 = usize::from(p[ii + i1 + usize::from(p[jj + j1])]) % 12;
+        let g2 = usize::from(p[ii + 1 + usize::from(p[jj + 1])]) % 12;
+        70.0 * (self.corner(g0, x0, y0) + self.corner(g1, x1, y1) + self.corner(g2, x2, y2))
+    }
+}
+
+fn cooled(temperature: f32, noise: f32, y: i32) -> f32 {
+    if y > COOLING_START {
+        temperature - (noise + y as f32 - COOLING_START as f32) * COOLING_PER_BLOCK
+    } else {
+        temperature
+    }
 }
 
 fn sample(map: &Image, temperature: f32, rainfall: f32) -> [u8; 3] {
@@ -79,11 +220,74 @@ impl BiomeColors {
                 WHITE
             };
         }
-        Some(Self { table })
+        let lookup = |map: &Image| {
+            let mut out = vec![WHITE; MAP_SIDE * MAP_SIDE];
+            let scale_x = map.width as usize / MAP_SIDE;
+            let scale_y = map.height as usize / MAP_SIDE;
+            for (index, texel) in out.iter_mut().enumerate() {
+                let (x, y) = (index % MAP_SIDE, index / MAP_SIDE);
+                let i = ((y * scale_y) * map.width as usize + x * scale_x) * 4;
+                if let Some(&[r, g, b]) = map.rgba.get(i..i + 3) {
+                    *texel = [r, g, b];
+                }
+            }
+            out
+        };
+        Some(Self {
+            table,
+            maps: Box::new([lookup(grass), lookup(foliage)]),
+            grass_noise: Simplex::new(GRASS_NOISE_SEED),
+            temperature_noise: Simplex::new(TEMPERATURE_NOISE_SEED),
+        })
     }
 
     pub fn color(&self, kind: Kind, biome: u8) -> [u8; 3] {
         self.table[kind as usize][usize::from(biome)]
+    }
+
+    pub fn column_noise(&self, x: i32, z: i32) -> ColumnNoise {
+        let (x, z) = (f64::from(x), f64::from(z));
+        ColumnNoise {
+            swamp: self
+                .grass_noise
+                .value(x * SWAMP_NOISE_SCALE, z * SWAMP_NOISE_SCALE),
+            temperature: (self
+                .temperature_noise
+                .value(x * TEMPERATURE_NOISE_SCALE, z * TEMPERATURE_NOISE_SCALE)
+                * TEMPERATURE_NOISE_AMPLITUDE) as f32,
+        }
+    }
+
+    fn map_color(&self, kind: Kind, temperature: f32, rainfall: f32) -> [u8; 3] {
+        let temperature = f64::from(temperature.clamp(0.0, 1.0));
+        let rainfall = f64::from(rainfall.clamp(0.0, 1.0)) * temperature;
+        let x = ((1.0 - temperature) * 255.0) as usize;
+        let y = ((1.0 - rainfall) * 255.0) as usize;
+        self.maps[kind as usize][y * MAP_SIDE + x]
+    }
+
+    pub fn color_at(&self, kind: Kind, biome: u8, y: i32, noise: ColumnNoise) -> [u8; 3] {
+        if kind == Kind::Water || MESA.contains(&biome) {
+            return self.color(kind, biome);
+        }
+        if SWAMP.contains(&biome) {
+            return if kind == Kind::Grass && noise.swamp < SWAMP_NOISE_SPLIT {
+                SWAMP_DARK
+            } else {
+                SWAMP_LAND
+            };
+        }
+        if y <= COOLING_START {
+            return self.color(kind, biome);
+        }
+        let climate = biome_climate(biome);
+        let temperature = cooled(climate.temperature, noise.temperature, y);
+        let color = self.map_color(kind, temperature, climate.rainfall);
+        if kind == Kind::Grass && ROOFED_FOREST.contains(&biome) {
+            roofed(color)
+        } else {
+            color
+        }
     }
 }
 
@@ -185,6 +389,72 @@ mod tests {
     #[test]
     fn roofed_mix_matches_the_halved_sum() {
         assert_eq!(roofed([0x91, 0xBD, 0x59]), [0x5C, 0x78, 0x31]);
+    }
+
+    #[test]
+    fn java_random_matches_the_known_sequence() {
+        let mut random = JavaRandom::new(0);
+        assert_eq!(random.next_int(100), 60);
+        assert_eq!(random.next_int(100), 48);
+        let mut random = JavaRandom::new(42);
+        assert_eq!(random.next(32), -1170105035);
+    }
+
+    #[test]
+    fn simplex_noise_stays_in_range_and_is_smooth() {
+        let noise = Simplex::new(GRASS_NOISE_SEED);
+        let mut low = 0.0f64;
+        let mut high = 0.0f64;
+        for i in 0..2000 {
+            let v = noise.value(f64::from(i) * 0.37, f64::from(i) * -0.21);
+            low = low.min(v);
+            high = high.max(v);
+        }
+        assert!(low < -0.5 && high > 0.5 && low >= -1.01 && high <= 1.01);
+        let a = noise.value(10.0, 10.0);
+        let b = noise.value(10.001, 10.0);
+        assert!((a - b).abs() < 0.01);
+    }
+
+    #[test]
+    fn swamp_grass_switches_colour_by_the_noise_field() {
+        let c = colors();
+        let dark = ColumnNoise {
+            swamp: -0.5,
+            temperature: 0.0,
+        };
+        let light = ColumnNoise {
+            swamp: 0.5,
+            temperature: 0.0,
+        };
+        assert_eq!(c.color_at(Kind::Grass, 6, 62, dark), SWAMP_DARK);
+        assert_eq!(c.color_at(Kind::Grass, 6, 62, light), SWAMP_LAND);
+        assert_eq!(c.color_at(Kind::Foliage, 6, 62, dark), SWAMP_LAND);
+        let mut both = [false; 2];
+        for x in 0..400 {
+            let n = c.column_noise(x * 7, x * 3);
+            both[usize::from(c.color_at(Kind::Grass, 6, 62, n) == SWAMP_DARK)] = true;
+        }
+        assert_eq!(both, [true, true]);
+    }
+
+    #[test]
+    fn grass_cools_above_sea_level() {
+        let c = colors();
+        let flat = ColumnNoise {
+            swamp: 0.0,
+            temperature: 0.0,
+        };
+        assert_eq!(
+            c.color_at(Kind::Grass, 1, 64, flat),
+            c.color(Kind::Grass, 1)
+        );
+        let high = c.color_at(Kind::Grass, 1, 160, flat);
+        assert!(high[0] > c.color(Kind::Grass, 1)[0], "{high:?}");
+        assert_eq!(
+            c.color_at(Kind::Grass, 37, 160, flat),
+            c.color(Kind::Grass, 37)
+        );
     }
 
     #[test]
