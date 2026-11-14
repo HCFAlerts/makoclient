@@ -21,7 +21,7 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Using an item while moving (eat, drink, bow, sword block): 0.2 input slowdown, sprint ends when use starts and restarts on release, jumping and strafing while blocking | ✅ | oracle | |
 | Sprint-hit slowdown and sprint reset (W-tap) | ✅ | oracle | |
 | Creative flying (double-tap jump within 6 ticks, Player Abilities both ways, landing ends flight) and spectator (noclip, forced flight, no ladders): unit tested, NOT validated; gaps: walk speed attribute modifiers from Entity Properties | 🟡 | oracle | |
-| Fall distance and damage hand-off, including Jump Boost, full damage on hay bales, and slime bounce or full damage when sneaking. The server applies damage after the client's landing packet. | ✅ | oracle + integrated server health (movement traces 515–519) | |
+| Fall distance and damage hand-off, including Jump Boost, full damage on hay bales, and slime bounce or full damage when sneaking. The server applies damage after the client's landing packet. | ✅ | oracle + integrated server health (movement traces 515–519 and 523 for landing in shallow water); gap: the water splash sound on entering water is not modelled | |
 | Riding: Attach Entity, player follows the vehicle (boat, minecart, horse offsets), look and Steer Vehicle packets each tick, sneak unmounts; unit tested, NOT validated; gaps: horse jump charge, client-side boat prediction | 🟡 | oracle | |
 
 The [movement dev scene](images/movement-blocks-189.png) shows collision boxes and marks the climbable vine face. Render it with `cargo run -p mako-client --features mako-client/dev -- --scene movement-blocks --screenshot movement.png`.
