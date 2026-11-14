@@ -8,7 +8,8 @@ use mako_render::{ParticleBatch, ParticleInstance};
 use mako_world::World;
 
 pub use effects::{
-    ambient, break_block, critical_wave, explosion, hit_block, sprint_dust, world_effect,
+    ambient, break_block, critical_wave, death_puff, explosion, hit_block, sprint_dust,
+    world_effect,
 };
 pub use rng::Rng;
 pub use spawn::{from_packet, make};

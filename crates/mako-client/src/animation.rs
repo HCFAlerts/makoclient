@@ -89,6 +89,7 @@ pub struct Motion {
     prev_swing: f32,
     hurt_time: i32,
     death_time: i32,
+    dead: bool,
     fuse: i32,
     prev_fuse: i32,
     shake_time: i32,
@@ -140,6 +141,7 @@ impl Motion {
             prev_swing: 0.0,
             hurt_time: 0,
             death_time: 0,
+            dead: false,
             fuse: 0,
             prev_fuse: 0,
             shake_time: 0,
@@ -234,6 +236,7 @@ impl Motion {
         }
         if self.death_time > 0 {
             self.death_time = (self.death_time + 1).min(DEATH_TICKS);
+            self.dead = self.death_time >= DEATH_TICKS;
         }
         if self.shake_time > 0 {
             self.shake_time -= 1;
@@ -348,6 +351,7 @@ pub struct Animator {
     accumulator: f64,
     motions: HashMap<i32, Motion>,
     local: Option<i32>,
+    dead: Vec<i32>,
 }
 
 fn animated(entity: &Entity) -> bool {
@@ -403,10 +407,18 @@ impl Animator {
             }
             for (id, motion) in &mut self.motions {
                 if let Some(entity) = entities.get(*id) {
+                    let was_dead = motion.dead;
                     motion.tick(entity);
+                    if motion.dead && !was_dead {
+                        self.dead.push(*id);
+                    }
                 }
             }
         }
+    }
+
+    pub fn take_dead(&mut self) -> Vec<i32> {
+        std::mem::take(&mut self.dead)
     }
 
     pub fn partial(&self) -> f32 {
@@ -532,6 +544,21 @@ mod tests {
         let s = motion.sample(1.0);
         assert_eq!(s.death, 1.0);
         assert!(s.hurt);
+    }
+
+    #[test]
+    fn a_finished_death_is_reported_once() {
+        let mut entities = Entities::default();
+        entities.spawn(5, player_at(0, 0, 0, 0));
+        let mut animator = Animator::default();
+        animator.track(&entities);
+        animator.event(5, EntityEvent::Death);
+        animator.advance(TICK_SECONDS as f32 * 10.0, &entities);
+        assert!(animator.take_dead().is_empty());
+        animator.advance(TICK_SECONDS as f32 * 10.0, &entities);
+        animator.advance(TICK_SECONDS as f32 * 5.0, &entities);
+        assert_eq!(animator.take_dead(), vec![5]);
+        assert!(animator.take_dead().is_empty());
     }
 
     #[test]

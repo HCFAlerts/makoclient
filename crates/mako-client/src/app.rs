@@ -3059,6 +3059,28 @@ impl App {
         }
     }
 
+    fn finish_deaths(&mut self) {
+        let own = self.net.as_ref().map(NetSession::entity_id);
+        for id in self.animator.take_dead() {
+            if Some(id) == own {
+                continue;
+            }
+            let Some(entity) = self.world.entities.remove(id) else {
+                continue;
+            };
+            let (width, height) = match entity.kind {
+                EntityKind::Player { .. } => (0.6, 1.8),
+                EntityKind::Mob { kind } => {
+                    mob_size(kind).map_or((0.6, 1.8), |size| (size.width, size.height))
+                }
+                EntityKind::Object { .. }
+                | EntityKind::Painting { .. }
+                | EntityKind::XpOrb { .. } => continue,
+            };
+            let (x, y, z) = entity.pos.to_blocks();
+            mako_particles::death_puff(&mut self.particles.system, [x, y, z], width, height);
+        }
+    }
     fn push_mobs(&self, mesh: &mut EntityMesh, lighting: Lighting, camera: &Camera) {
         if !self.mobs_loaded {
             return;
@@ -3449,6 +3471,7 @@ impl App {
                         model: look.model,
                         textured: self.skins_loaded,
                         hurt: sample.hurt,
+                        death: sample.death,
                         skin: look.skin,
                         cape,
                         layers: entity.skin_parts,
@@ -3612,6 +3635,7 @@ impl App {
             model: look.model,
             textured: self.skins_loaded,
             hurt: false,
+            death: 0.0,
             skin: look.skin,
             cape: look.cape.map(|slot| Cape {
                 slot,
@@ -4152,7 +4176,12 @@ impl App {
             None => return,
         };
         self.animator.advance(dt, &self.world.entities);
-        self.projectiles.advance(dt, &self.world);
+        self.finish_deaths();
+        let own_pull = self.sim.is_active().then(|| {
+            let p = &self.sim.player;
+            [p.x, p.y + f64::from(p.eye_height()) / 2.0, p.z]
+        });
+        self.projectiles.advance(dt, &self.world, own_pull);
         if self.sim.is_active() {
             self.self_model.update(dt, &self.sim.player);
         } else {

@@ -11,6 +11,12 @@ const HALF_WIDTH: f64 = 0.125;
 const GRAVITY: f64 = 0.03999999910593033;
 const DRAG_Y: f64 = 0.9800000190734863;
 const BOUNCE: f64 = -0.5;
+const ORB_SIZE: f64 = 0.5;
+const ORB_HALF_WIDTH: f64 = 0.25;
+const ORB_GRAVITY: f64 = 0.029999999329447746;
+const ORB_BOUNCE: f64 = -0.8999999761581421;
+const ORB_PULL_RANGE: f64 = 8.0;
+const ORB_PULL: f64 = 0.1;
 const SLIME_BOUNCE: f64 = 0.8;
 const SLIME: u16 = 165;
 const AIR_FRICTION: f32 = 0.98;
@@ -28,16 +34,22 @@ pub struct DroppedItem {
     motion: Point,
     on_ground: bool,
     settle: bool,
+    orb: bool,
 }
 
-fn bounds_at(p: Point) -> Aabb {
+fn bounds_at(p: Point, orb: bool) -> Aabb {
+    let (half, size) = if orb {
+        (ORB_HALF_WIDTH, ORB_SIZE)
+    } else {
+        (HALF_WIDTH, SIZE)
+    };
     Aabb::new(
-        p[0] - HALF_WIDTH,
+        p[0] - half,
         p[1],
-        p[2] - HALF_WIDTH,
-        p[0] + HALF_WIDTH,
-        p[1] + SIZE,
-        p[2] + HALF_WIDTH,
+        p[2] - half,
+        p[0] + half,
+        p[1] + size,
+        p[2] + half,
     )
 }
 
@@ -64,13 +76,22 @@ fn cube_at(world: &World, x: i32, y: i32, z: i32) -> bool {
 
 impl DroppedItem {
     pub fn spawn(pos: Point, velocity: Option<[i16; 3]>) -> Self {
+        Self::create(pos, velocity, false)
+    }
+
+    pub fn spawn_orb(pos: Point) -> Self {
+        Self::create(pos, None, true)
+    }
+
+    fn create(pos: Point, velocity: Option<[i16; 3]>, orb: bool) -> Self {
         let mut item = Self {
             pos,
             prev: pos,
-            bounds: bounds_at(pos),
+            bounds: bounds_at(pos, orb),
             motion: [0.0; 3],
             on_ground: false,
             settle: false,
+            orb,
         };
         if let Some(velocity) = velocity {
             item.set_velocity(velocity);
@@ -86,6 +107,10 @@ impl DroppedItem {
         self.motion
     }
 
+    pub fn is_orb(&self) -> bool {
+        self.orb
+    }
+
     pub fn is_on_ground(&self) -> bool {
         self.on_ground
     }
@@ -96,7 +121,7 @@ impl DroppedItem {
 
     pub fn set_position(&mut self, pos: Point) {
         self.pos = pos;
-        self.bounds = bounds_at(pos);
+        self.bounds = bounds_at(pos, self.orb);
         self.settle = true;
     }
 
@@ -128,7 +153,7 @@ impl DroppedItem {
         }
         let top = scratch.iter().fold(0.0f64, |top, b| top.max(b.max_y));
         self.pos[1] += top - self.bounds.min_y;
-        self.bounds = bounds_at(self.pos);
+        self.bounds = bounds_at(self.pos, self.orb);
     }
 
     fn push_out_of_blocks(&mut self, world: &World, scratch: &mut Vec<Aabb>) -> bool {
@@ -221,13 +246,22 @@ impl DroppedItem {
     }
 
     pub fn tick(&mut self, world: &World, scratch: &mut Vec<Aabb>) {
+        self.tick_pulled(world, scratch, None);
+    }
+
+    pub fn tick_pulled(&mut self, world: &World, scratch: &mut Vec<Aabb>, pull: Option<Point>) {
         if self.settle {
             self.settle = false;
             self.lift_out_of_blocks(world, scratch);
         }
         self.prev = self.pos;
-        self.motion[1] -= GRAVITY;
+        self.motion[1] -= if self.orb { ORB_GRAVITY } else { GRAVITY };
         let no_clip = self.push_out_of_blocks(world, scratch);
+        if self.orb
+            && let Some(target) = pull
+        {
+            self.pull_toward(target);
+        }
         self.move_by(world, no_clip, scratch);
         let mut friction = AIR_FRICTION;
         if self.on_ground {
@@ -243,7 +277,19 @@ impl DroppedItem {
         self.motion[1] *= DRAG_Y;
         self.motion[2] *= friction;
         if self.on_ground {
-            self.motion[1] *= BOUNCE;
+            self.motion[1] *= if self.orb { ORB_BOUNCE } else { BOUNCE };
+        }
+    }
+
+    fn pull_toward(&mut self, target: Point) {
+        let d = [0, 1, 2].map(|i| (target[i] - self.pos[i]) / ORB_PULL_RANGE);
+        let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        let strength = 1.0 - len;
+        if strength > 0.0 {
+            let strength = strength * strength;
+            for (motion, d) in self.motion.iter_mut().zip(d) {
+                *motion += d / len * strength * ORB_PULL;
+            }
         }
     }
 }
@@ -354,6 +400,27 @@ mod tests {
         let mut item = DroppedItem::spawn([1.5, 64.2, 1.5], None);
         run(&mut item, &world, 1);
         assert!(item.motion()[1] > 0.0);
+    }
+
+    #[test]
+    fn an_orb_falls_slower_is_bigger_and_bounces_higher() {
+        let world = World::new();
+        let mut orb = DroppedItem::spawn_orb([0.5, 70.0, 0.5]);
+        run(&mut orb, &world, 1);
+        assert_eq!(orb.position()[1], 70.0 - 0.029999999329447746);
+        assert_eq!(orb.bounds.max_y - orb.bounds.min_y, 0.5);
+    }
+
+    #[test]
+    fn an_orb_is_pulled_toward_a_player_in_range_only() {
+        let world = floor();
+        let mut scratch = Vec::new();
+        let mut near = DroppedItem::spawn_orb([1.5, 64.0, 1.5]);
+        near.tick_pulled(&world, &mut scratch, Some([4.5, 64.8, 1.5]));
+        assert!(near.motion()[0] > 0.0 && near.motion()[1] > -0.03);
+        let mut far = DroppedItem::spawn_orb([1.5, 64.0, 1.5]);
+        far.tick_pulled(&world, &mut scratch, Some([14.5, 64.8, 1.5]));
+        assert_eq!(far.motion()[0], 0.0);
     }
 
     #[test]

@@ -6,7 +6,7 @@ use mako_world::{Entity, EntityKind};
 
 use crate::entities::{EntityMesh, MOB_TOP};
 use crate::mob_parts::*;
-use crate::player_model::{Joint, PIXEL, PartKind, SkinBox};
+use crate::player_model::{Joint, PIXEL, PartKind, SkinBox, death_tilt};
 
 const LIFT: f32 = 1.507_812_5;
 const LIMB_FREQUENCY: f32 = 0.6662;
@@ -824,10 +824,7 @@ fn root_matrix(p: &MobInstance, scale: f32) -> Mat4 {
     } else {
         m *= Mat4::from_rotation_y((180.0 - p.body_yaw).to_radians());
     }
-    if p.death > 0.0 {
-        let f = (p.death * 1.6).sqrt().min(1.0);
-        m *= Mat4::from_rotation_z((f * 90.0).to_radians());
-    }
+    m *= death_tilt(p.death);
     let swell = if p.kind == MobKind::Creeper {
         creeper_swell(p.swell)
     } else {
