@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 use glam::Vec3;
 use mako_assets::{BlockAtlas, Image, MinecraftDir, ResourcePack, VersionJar};
 use mako_audio::{MusicContext, Volumes};
+use mako_integrated_server::{GameMode, Saves, Terrain, now_ms, random_seed};
 use mako_inventory::{Key, creative::KeyPress, items::armor_points};
 use mako_physics::{
     Aabb, ClickAction, ClickEnv, ClickInput, Clicker, Pick, Target as AttackTarget, entity_box,
@@ -48,6 +49,7 @@ use crate::animation::{Animator, Sample};
 use crate::chat::{self, Click, Translations};
 use crate::chat_view::ChatSettings;
 use crate::containers::{ContainerUi, PlayerPreview};
+use crate::debug_screen::{self, DebugInfo, DebugSample};
 use crate::demo::{SPAWN, demo_world, section_positions};
 use crate::font::BitmapFont;
 use crate::fov::{self, FovEase};
@@ -63,7 +65,7 @@ use crate::items::ItemIcons;
 use crate::keybinds::{Action, Bind};
 use crate::limiter::FrameLimiter;
 use crate::links;
-use crate::menu::{DisconnectKind, Menu, MenuEvent, Page, config_dir};
+use crate::menu::{DisconnectKind, Menu, MenuEvent, Page, config_dir, singleplayer_dir};
 use crate::mod_menu::{ModMenu, Viewport};
 use crate::mods::{Mods, Potions, mods_path};
 use crate::net::{NetSession, PlayerUpdate, Target, drop_packets, parse_uuid};
@@ -73,6 +75,7 @@ use crate::packs;
 use crate::particles::Particles;
 use crate::projectiles::{Projectiles, shaken_pitch};
 use crate::sandbox::{self, Practice};
+use crate::saves::{PlayerSample, WorldSave};
 use crate::screenshot;
 use crate::server_ui::{invisible_to_viewer, name_tag_visible};
 use crate::settings::Settings;
@@ -111,6 +114,7 @@ const PLAYER_BORDER: f32 = 0.1;
 const NAME_TAG_RANGE: f32 = 64.0;
 const SNEAKING_NAME_TAG_RANGE: f32 = 32.0;
 const BELOW_NAME_RANGE: f32 = 10.0;
+const CHUNK_BORDER_RADIUS: i32 = 4;
 const BELOW_NAME_LIFT: f32 = 9.0 * 1.15 * mako_render::entities::NAME_TAG_SCALE;
 const DEFAULT_CAPTURE_FRAMES: u32 = 300;
 
@@ -141,7 +145,6 @@ pub struct Options {
     pub checker: bool,
     pub vsync: bool,
     pub singleplayer: bool,
-    pub creative: bool,
     pub connect: Option<Target>,
     pub name: String,
     pub capture: Option<Capture>,
@@ -182,7 +185,8 @@ pub struct App {
     net: Option<NetSession>,
     sandbox: Option<Practice>,
     survival: Option<Survival>,
-    practice_prewarm: Receiver<sandbox::BakedWorld>,
+    world_save: Option<WorldSave>,
+    world_pause_saved: bool,
     camera: Camera,
     sim: Sim,
     free_fly: bool,
@@ -252,6 +256,10 @@ pub struct App {
     fps_shown: u32,
     fps_frames: u32,
     fps_presented: u64,
+    chunk_updates: usize,
+    hitboxes: bool,
+    chunk_borders: bool,
+    f3_held: bool,
     last_frame: Instant,
     fps_since: Instant,
     frames: u32,
@@ -487,6 +495,7 @@ impl ClientAssets {
         let atlas = if checker {
             checker_atlas()
         } else {
+            mako_render::block_models::install_from_jar(&mut jar);
             jar.block_atlas()?
         };
         let (mut gui, icons) = gui_assets(&mut jar)?;
@@ -710,7 +719,11 @@ pub fn load_atlas(checker: bool) -> BlockAtlas {
     if checker {
         return checker_atlas();
     }
-    match version(Vec::new()).and_then(|mut jar| jar.block_atlas()) {
+    let loaded = version(Vec::new()).and_then(|mut jar| {
+        mako_render::block_models::install_from_jar(&mut jar);
+        jar.block_atlas()
+    });
+    match loaded {
         Ok(atlas) => atlas,
         Err(error) => {
             log::warn!("cannot load Minecraft 1.8.9 textures, using checker atlas: {error}");
@@ -742,7 +755,8 @@ impl App {
             net: None,
             sandbox: None,
             survival: None,
-            practice_prewarm: sandbox::prewarm(),
+            world_save: None,
+            world_pause_saved: false,
             camera,
             sim: Sim::new(),
             free_fly: false,
@@ -810,6 +824,10 @@ impl App {
             panorama_loaded: false,
             fps: 0,
             fps_shown: 0,
+            chunk_updates: 0,
+            hitboxes: false,
+            chunk_borders: false,
+            f3_held: false,
             fps_frames: 0,
             fps_presented: 0,
             last_frame: now,
@@ -1215,25 +1233,102 @@ impl App {
         log::info!("entered the demo world");
     }
 
-    fn enter_practice(&mut self) {
-        let ready = self.practice_prewarm.try_recv().ok();
-        let (session, world, spawn) = sandbox::open(ready);
+    fn enter_world(&mut self, folder: &str) {
+        let saves = Saves::new(singleplayer_dir());
+        let opened = saves.open(folder).and_then(|(meta, store)| {
+            let dir = saves.dir(folder)?;
+            Ok((meta, store, dir))
+        });
+        let (meta, store, dir) = match opened {
+            Ok(opened) => opened,
+            Err(error) => {
+                log::warn!("cannot open the world {folder}: {error}");
+                self.menu.show_world_error(error.to_string());
+                return;
+            }
+        };
+        let save = match WorldSave::start(dir, meta.clone(), store.clone(), Instant::now()) {
+            Ok(save) => save,
+            Err(error) => {
+                log::warn!("cannot start saving the world {folder}: {error}");
+                self.menu
+                    .show_world_error("Cannot start the save thread".into());
+                return;
+            }
+        };
+        let (session, world, spawn) = sandbox::open(
+            Terrain::new(meta.seed),
+            store,
+            meta.player.map(|player| [player.x, player.y, player.z]),
+        );
         self.reset_world();
         self.server = None;
         self.world = world;
+        let world_spawn = session.spawn();
         self.sandbox = Some(session);
-        self.sim.spawn(spawn[0], spawn[1], spawn[2], 0.0, 0.0);
+        self.world_save = Some(save);
+        self.world_pause_saved = false;
+        let (yaw, pitch) = meta.player.map_or((0.0, 0.0), |p| (p.yaw, p.pitch));
+        self.sim.spawn(spawn[0], spawn[1], spawn[2], yaw, pitch);
         self.sim.sync_camera(&mut self.camera);
         self.mesh_queue.push(&section_positions(&self.world));
         self.enter_game();
-        let mode = if self.options.creative {
-            survival::Mode::Creative
-        } else {
-            survival::Mode::Survival
+        let mode = match meta.game_mode {
+            GameMode::Survival => survival::Mode::Survival,
+            GameMode::Creative => survival::Mode::Creative,
         };
-        self.survival = Some(Survival::new(mode, spawn));
+        let start = meta
+            .player
+            .is_some()
+            .then(|| u64::try_from(meta.time_of_day).unwrap_or_default());
+        self.survival = Some(Survival::new(mode, world_spawn, start));
         self.set_local_gamemode(mode);
-        log::info!("entered the in-memory world");
+        log::info!("entered the world {folder}");
+    }
+
+    fn enter_default_world(&mut self) {
+        let saves = Saves::new(singleplayer_dir());
+        let folder = saves
+            .list()
+            .into_iter()
+            .find(|entry| entry.meta.is_ok())
+            .map(|entry| entry.folder)
+            .or_else(|| {
+                saves
+                    .create("New World", random_seed(), GameMode::Survival, now_ms())
+                    .ok()
+                    .map(|(folder, _)| folder)
+            });
+        match folder {
+            Some(folder) => self.enter_world(&folder),
+            None => self
+                .menu
+                .show_world_error("Cannot create a world: no folder for saves".into()),
+        }
+    }
+
+    fn save_world(&mut self, force: bool) {
+        let Some(save) = &mut self.world_save else {
+            return;
+        };
+        let player = &self.sim.player;
+        let sample = PlayerSample {
+            position: [player.x, player.y, player.z],
+            yaw: player.yaw,
+            pitch: player.pitch,
+            time_of_day: self.day.time() as i64,
+        };
+        save.capture(&mut self.world, sample, now_ms(), Instant::now(), force);
+    }
+
+    fn finish_world_save(&mut self) {
+        if self.world_save.is_none() {
+            return;
+        }
+        self.save_world(true);
+        if let Some(save) = self.world_save.take() {
+            save.finish();
+        }
     }
 
     fn set_local_gamemode(&mut self, mode: survival::Mode) {
@@ -1303,6 +1398,7 @@ impl App {
     }
 
     fn leave_game(&mut self, page: Page) {
+        self.finish_world_save();
         let was_local = self.sandbox.is_some();
         self.menu
             .set_reconnect_allowed(!was_local && self.mods.reason(mako_mods::RECONNECT).is_none());
@@ -1325,7 +1421,7 @@ impl App {
         match event {
             MenuEvent::Connect(target) => self.start_connect(target),
             MenuEvent::Demo => self.enter_demo(),
-            MenuEvent::Singleplayer => self.enter_practice(),
+            MenuEvent::PlayWorld(folder) => self.enter_world(&folder),
             MenuEvent::Quit => event_loop.exit(),
             MenuEvent::CancelConnect => {
                 self.connecting = None;
@@ -3570,6 +3666,50 @@ impl App {
         self.game_options.reduced_debug_info || self.server_reduced_debug
     }
 
+    fn debug_info(&self) -> DebugInfo {
+        let Some(gfx) = &self.gfx else {
+            return DebugInfo::default();
+        };
+        let player = &self.sim.player;
+        let frustum = self.view_frustum(&self.camera);
+        let adapter = gfx.renderer.adapter_info();
+        DebugInfo::sample(DebugSample {
+            world: &self.world,
+            feet: [player.x, player.y, player.z],
+            eye: player.eye_position(),
+            look: (player.yaw, player.pitch),
+            frustum: &frustum,
+            stats: gfx.renderer.world().stats(),
+            particles: self.particles.system.len(),
+            chunk_updates: self.chunk_updates,
+            target_fps: self.game_options.fps_limit(),
+            display: gfx.renderer.size(),
+            gpu: Some((adapter.name.clone(), format!("{:?}", adapter.backend))),
+        })
+    }
+
+    fn push_debug_boxes(&self, boxes: &mut Boxes) {
+        if self.chunk_borders {
+            let player = &self.sim.player;
+            let (cx, cz) = (
+                (player.x.floor() as i32).div_euclid(16),
+                (player.z.floor() as i32).div_euclid(16),
+            );
+            for (pos, _) in self.world.columns() {
+                if (pos.x - cx).abs().max((pos.z - cz).abs()) <= CHUNK_BORDER_RADIUS {
+                    let min = Vec3::new((pos.x * 16) as f32, 0.0, (pos.z * 16) as f32);
+                    boxes.wire(min, min + Vec3::new(16.0, 256.0, 16.0), rgba(0x55ff55, 1.0));
+                }
+            }
+        }
+        if self.hitboxes {
+            for (_, entity) in self.world.entities.iter() {
+                let (min, max) = debug_screen::hitbox_bounds(entity);
+                boxes.wire(min, max, rgba(0xffffff, 1.0));
+            }
+        }
+    }
+
     fn hud_info(&self) -> HudInfo {
         let player = &self.sim.player;
         let active = self.sim.is_active();
@@ -3604,6 +3744,11 @@ impl App {
             wither: self.world.effects.get(EFFECT_WITHER).is_some(),
             regeneration: self.world.effects.get(EFFECT_REGENERATION).is_some(),
             hunger: self.world.effects.get(EFFECT_HUNGER).is_some(),
+            debug: if self.hud.debug {
+                self.debug_info()
+            } else {
+                DebugInfo::default()
+            },
         }
     }
 
@@ -3809,6 +3954,21 @@ impl App {
                 self.hud.screen,
                 Screen::Paused | Screen::Achievements | Screen::Statistics
             );
+        if self.world_save.is_some() && self.in_game {
+            if world_paused != self.world_pause_saved {
+                self.world_pause_saved = world_paused;
+                if world_paused {
+                    self.save_world(false);
+                }
+            }
+            if self
+                .world_save
+                .as_ref()
+                .is_some_and(|save| save.autosave_due(Instant::now()))
+            {
+                self.save_world(false);
+            }
+        }
         if self.in_game && self.physics_active() && !world_paused {
             if let Err(error) = self.run_physics(dt) {
                 self.leave_game(Page::Disconnected {
@@ -3841,6 +4001,7 @@ impl App {
             self.cloud_ticks += f64::from(dt) * mako_render::daylight::TICKS_PER_SECOND;
         }
         if let Some(gfx) = &mut self.gfx {
+            gfx.renderer.advance_block_animations(f64::from(dt));
             gfx.renderer.set_sky_state(SkyState {
                 time: self.day.time(),
                 dimension: self.dimension,
@@ -3928,6 +4089,7 @@ impl App {
         figures.set_glint_time(self.glint_clock);
         hand.set_glint_time(self.glint_clock);
         self.push_entities(&mut boxes, dt);
+        self.push_debug_boxes(&mut boxes);
         let lighting = self
             .gfx
             .as_ref()
@@ -4085,7 +4247,7 @@ impl App {
             .resolve_tab_faces(|url| skins.texture(Kind::Skin, url));
         self.skins.pump(&gfx.renderer);
         self.menu.pump_icons(&gfx.renderer);
-        self.mesh_queue.pump(
+        self.chunk_updates = self.mesh_queue.pump(
             &self.world,
             gfx.renderer.world_mut(),
             self.camera.position,
@@ -4145,6 +4307,10 @@ impl App {
 }
 
 impl ApplicationHandler for App {
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.finish_world_save();
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.gfx.is_some() {
             return;
@@ -4155,7 +4321,7 @@ impl ApplicationHandler for App {
                 self.last_frame = Instant::now();
                 self.fps_since = self.last_frame;
                 if self.options.singleplayer {
-                    self.enter_practice();
+                    self.enter_default_world();
                 }
             }
             Err(error) => {
@@ -4313,6 +4479,9 @@ impl ApplicationHandler for App {
                     return;
                 };
                 let pressed = event.state == ElementState::Pressed;
+                if code == KeyCode::F3 {
+                    self.f3_held = pressed;
+                }
                 match self.hud.screen.clone() {
                     Screen::Chat(text) => {
                         if !pressed {
@@ -4364,6 +4533,14 @@ impl ApplicationHandler for App {
                                 self.hud.debug = !self.hud.debug;
                                 return;
                             }
+                            KeyCode::KeyB if first && self.f3_held => {
+                                self.hitboxes = !self.hitboxes;
+                                return;
+                            }
+                            KeyCode::KeyG if first && self.f3_held => {
+                                self.chunk_borders = !self.chunk_borders;
+                                return;
+                            }
                             KeyCode::ShiftRight if first => {
                                 self.open_mod_menu();
                                 return;
@@ -4403,6 +4580,12 @@ impl ApplicationHandler for App {
                     } else if let Some(gfx) = &mut self.gfx {
                         self.hud.stats.scroll(gfx.renderer.ui_mut().size(), notches);
                     }
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } if !self.in_game => {
+                if let Some(gfx) = &mut self.gfx {
+                    let size = gfx.renderer.ui_mut().size();
+                    self.menu.wheel(wheel_notches(delta), size);
                 }
             }
             WindowEvent::MouseWheel { delta, .. }
@@ -4680,7 +4863,6 @@ mod tests {
             checker: false,
             vsync: false,
             singleplayer: false,
-            creative: false,
             connect: None,
             name: "ZoomTest".to_string(),
             capture: None,

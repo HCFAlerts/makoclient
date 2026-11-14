@@ -8,7 +8,7 @@ use mako_world::blocks::{render_tables, tint};
 use wgpu::util::DeviceExt;
 
 use crate::arena::FreeList;
-use crate::atlas::mip_chain;
+use crate::atlas::{TileMips, mip_chain};
 use crate::daylight::FogUniform;
 use crate::frame_arena::{ArenaSlice, FrameArena};
 use crate::frame_uniforms::{FrameUniforms, Slot, slot_binding};
@@ -137,6 +137,7 @@ pub struct WorldRenderer {
     atlas_texture: wgpu::Texture,
     atlas_view: wgpu::TextureView,
     animator: Option<Animator>,
+    tile_mips: TileMips,
     page_vertices: u32,
     multi_draw: bool,
     indirect_slice: Option<ArenaSlice>,
@@ -170,14 +171,24 @@ fn tile_table(atlas: &BlockAtlas, fancy: bool) -> [[f32; 4]; MAX_TILES] {
         .unwrap_or([0.0, 0.0, 1.0, 1.0]);
     let mut out = [fallback; MAX_TILES];
     let mut missing = Vec::new();
-    for (i, name) in tables.texture_names().iter().enumerate().skip(1) {
+    let (first_extra, extras) = crate::block_models::installed().map_or((0, &[][..]), |set| {
+        (set.first_extra_tile(), set.extra_textures())
+    });
+    let named = tables
+        .texture_names()
+        .iter()
+        .enumerate()
+        .skip(1)
+        .chain(extras.iter().enumerate().map(|(i, n)| (first_extra + i, n)));
+    for (i, name) in named {
         let chosen = if !fancy && name.starts_with("leaves_") {
             rect(&format!("{name}_opaque")).or_else(|| rect(name))
         } else {
             rect(name)
         };
         match chosen {
-            Some(r) => out[i] = r,
+            Some(r) if i < MAX_TILES => out[i] = r,
+            Some(_) => {}
             None => missing.push(name.as_str()),
         }
     }
@@ -189,6 +200,36 @@ fn tile_table(atlas: &BlockAtlas, fancy: bool) -> [[f32; 4]; MAX_TILES] {
         );
     }
     out
+}
+
+fn write_tile(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    level: u32,
+    x: u32,
+    y: u32,
+    size: u32,
+    rgba: &[u8],
+) {
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: level,
+            origin: wgpu::Origin3d { x, y, z: 0 },
+            aspect: wgpu::TextureAspect::All,
+        },
+        rgba,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(size * 4),
+            rows_per_image: Some(size),
+        },
+        wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
+    );
 }
 
 fn atlas_view_and_sampler(
@@ -517,6 +558,7 @@ impl WorldRenderer {
             atlas_texture,
             atlas_view,
             animator: None,
+            tile_mips: TileMips::default(),
             page_vertices,
             multi_draw,
             indirect_slice: None,
@@ -538,37 +580,36 @@ impl WorldRenderer {
         self.animator = (!animator.is_empty()).then_some(animator);
     }
 
-    pub fn tick_animations(&mut self) {
+    pub fn advance_animations(&mut self, seconds: f64) {
         profiling::scope!("animated textures");
         let Some(animator) = &mut self.animator else {
             return;
         };
         let texture = &self.atlas_texture;
         let queue = &self.queue;
-        animator.tick(|update| {
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d {
-                        x: update.x,
-                        y: update.y,
-                        z: 0,
-                    },
-                    aspect: wgpu::TextureAspect::All,
-                },
+        let levels = texture.mip_level_count();
+        let mips = &mut self.tile_mips;
+        animator.advance(seconds, |update| {
+            write_tile(
+                queue,
+                texture,
+                0,
+                update.x,
+                update.y,
+                update.size,
                 update.rgba,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(update.size * 4),
-                    rows_per_image: Some(update.size),
-                },
-                wgpu::Extent3d {
-                    width: update.size,
-                    height: update.size,
-                    depth_or_array_layers: 1,
-                },
             );
+            mips.for_each_level(update.rgba, update.size, levels, |level, size, rgba| {
+                write_tile(
+                    queue,
+                    texture,
+                    level,
+                    update.x >> level,
+                    update.y >> level,
+                    size,
+                    rgba,
+                );
+            });
         });
     }
 

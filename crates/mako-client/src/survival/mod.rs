@@ -56,12 +56,12 @@ pub struct Survival {
 }
 
 impl Survival {
-    pub fn new(mode: Mode, spawn: [f64; 3]) -> Self {
+    pub fn new(mode: Mode, spawn: [f64; 3], time_of_day: Option<u64>) -> Self {
         Self {
             mode,
             rng: Rng::from_clock(),
             drops: DropField::default(),
-            clock: TickClock::default(),
+            clock: time_of_day.map_or_else(TickClock::default, TickClock::at),
             vitals: Vitals::default(),
             track: Track::default(),
             spawn,
@@ -415,7 +415,7 @@ mod tests {
     fn breaking_stone_with_a_pickaxe_leaves_a_cobblestone_item() {
         let mut world = world();
         hold(&mut world, 270, 1);
-        let mut survival = Survival::new(Mode::Survival, SPAWN);
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
         broken(&mut survival, &mut world, [3, 70, 3], BlockState::new(1, 0));
         assert_eq!(dropped_items(&world), vec![(4, 1)]);
     }
@@ -423,7 +423,7 @@ mod tests {
     #[test]
     fn breaking_stone_by_hand_drops_nothing() {
         let mut world = world();
-        let mut survival = Survival::new(Mode::Survival, SPAWN);
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
         broken(&mut survival, &mut world, [3, 70, 3], BlockState::new(1, 0));
         assert!(dropped_items(&world).is_empty());
     }
@@ -432,7 +432,7 @@ mod tests {
     fn creative_breaking_drops_nothing() {
         let mut world = world();
         hold(&mut world, 270, 1);
-        let mut survival = Survival::new(Mode::Creative, SPAWN);
+        let mut survival = Survival::new(Mode::Creative, SPAWN, None);
         broken(&mut survival, &mut world, [3, 70, 3], BlockState::new(1, 0));
         assert!(dropped_items(&world).is_empty());
     }
@@ -441,7 +441,7 @@ mod tests {
     fn a_pickaxe_wears_down_and_breaks_after_sixty_stones() {
         let mut world = world();
         hold(&mut world, 270, 1);
-        let mut survival = Survival::new(Mode::Survival, SPAWN);
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
         for _ in 0..59 {
             broken(&mut survival, &mut world, [3, 70, 3], BlockState::new(1, 0));
         }
@@ -454,7 +454,7 @@ mod tests {
     fn instant_blocks_do_not_wear_the_tool() {
         let mut world = world();
         hold(&mut world, 270, 1);
-        let mut survival = Survival::new(Mode::Survival, SPAWN);
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
         broken(
             &mut survival,
             &mut world,
@@ -469,7 +469,7 @@ mod tests {
         let mut world = world();
         world.set_block(3, 71, 3, BlockState::new(37, 0));
         world.set_block(3, 72, 3, BlockState::new(37, 0));
-        let mut survival = Survival::new(Mode::Survival, SPAWN);
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
         let changed = broken(&mut survival, &mut world, [3, 70, 3], BlockState::new(2, 0));
         assert_eq!(changed, vec![[3, 71, 3], [3, 72, 3]]);
         assert!(world.block(3, 71, 3).is_air());
@@ -481,7 +481,7 @@ mod tests {
         let mut world = world();
         world.set_block(3, 70, 3, BlockState::new(64, 0));
         world.set_block(3, 71, 3, BlockState::new(64, 8));
-        let mut survival = Survival::new(Mode::Survival, SPAWN);
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
         let top = world.block(3, 71, 3);
         world.set_block(3, 71, 3, BlockState::AIR);
         let changed = broken(&mut survival, &mut world, [3, 71, 3], top);
@@ -493,7 +493,7 @@ mod tests {
     fn side_mounted_torches_stay_when_the_block_below_goes() {
         let mut world = world();
         world.set_block(3, 71, 3, BlockState::new(50, 1));
-        let mut survival = Survival::new(Mode::Survival, SPAWN);
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
         let changed = broken(&mut survival, &mut world, [3, 70, 3], BlockState::new(1, 0));
         assert!(changed.is_empty());
         world.set_block(3, 71, 3, BlockState::new(50, 5));
@@ -519,7 +519,7 @@ mod tests {
     #[test]
     fn landing_costs_a_heart_half_for_every_part_of_a_block_over_three() {
         let mut world = world();
-        let mut survival = Survival::new(Mode::Survival, SPAWN);
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
         let mut player = standing(70.0);
         fall_onto(&mut survival, &mut world, &mut player, 3.0);
         assert_eq!(survival.vitals().health(), 20.0);
@@ -531,7 +531,7 @@ mod tests {
     fn landing_in_water_or_on_slime_is_safe() {
         let mut world = world();
         world.set_block(0, 69, 0, BlockState::new(165, 0));
-        let mut survival = Survival::new(Mode::Survival, SPAWN);
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
         let mut player = standing(70.0);
         fall_onto(&mut survival, &mut world, &mut player, 30.0);
         assert_eq!(survival.vitals().health(), 20.0);
@@ -545,11 +545,11 @@ mod tests {
     #[test]
     fn a_fatal_fall_kills_and_creative_players_ignore_it() {
         let mut world = world();
-        let mut survival = Survival::new(Mode::Survival, SPAWN);
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
         let mut player = standing(70.0);
         fall_onto(&mut survival, &mut world, &mut player, 40.0);
         assert!(survival.vitals().is_dead());
-        let mut creative = Survival::new(Mode::Creative, SPAWN);
+        let mut creative = Survival::new(Mode::Creative, SPAWN, None);
         fall_onto(&mut creative, &mut world, &mut player, 40.0);
         assert_eq!(creative.vitals().health(), 20.0);
     }
@@ -562,7 +562,7 @@ mod tests {
         world
             .inventory
             .set_slot(ARMOR_START, Some(ItemStack::new(306, 1, 0)));
-        let mut survival = Survival::new(Mode::Survival, SPAWN);
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
         let mut player = standing(70.0);
         fall_onto(&mut survival, &mut world, &mut player, 40.0);
         assert!(survival.vitals().is_dead());
@@ -578,7 +578,7 @@ mod tests {
     fn respawning_restores_the_player_at_the_spawn_with_nothing_in_hand() {
         let mut world = world();
         hold(&mut world, 276, 1);
-        let mut survival = Survival::new(Mode::Survival, SPAWN);
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
         let mut player = standing(70.0);
         fall_onto(&mut survival, &mut world, &mut player, 40.0);
         let at = survival.respawn(&mut world);
@@ -594,7 +594,7 @@ mod tests {
     #[test]
     fn the_void_kills_a_player_below_the_world() {
         let mut world = world();
-        let mut survival = Survival::new(Mode::Survival, SPAWN);
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
         let mut player = Player::new(0.5, -80.0, 0.5, 0.0, 0.0);
         for _ in 0..60 {
             survival.tick(&mut world, &mut player, |_| None);
@@ -605,7 +605,7 @@ mod tests {
     #[test]
     fn jumping_and_sprinting_tire_the_player_out() {
         let mut world = world();
-        let mut survival = Survival::new(Mode::Survival, SPAWN);
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
         let mut player = standing(70.0);
         player.sprinting = true;
         survival.tick(&mut world, &mut player, |_| None);
@@ -656,7 +656,7 @@ mod tests {
     fn a_meal_is_eaten_after_thirty_two_ticks_and_uses_up_one_item() {
         let mut world = world();
         hold(&mut world, 297, 2);
-        let mut survival = Survival::new(Mode::Survival, SPAWN);
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
         survival.vitals.eat(-10, -5.0);
         let mut clicker = Clicker::default();
         assert!(!eat_for(&mut survival, &mut world, &mut clicker, 31));
@@ -671,7 +671,7 @@ mod tests {
     fn the_last_bite_empties_the_slot_and_tools_are_not_food() {
         let mut world = world();
         hold(&mut world, 297, 1);
-        let mut survival = Survival::new(Mode::Survival, SPAWN);
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
         survival.vitals.eat(-10, 0.0);
         let mut clicker = Clicker::default();
         assert!(eat_for(&mut survival, &mut world, &mut clicker, 32));
@@ -687,7 +687,7 @@ mod tests {
         let mut world = world();
         let mut player = standing(70.0);
         for mode in [Mode::Survival, Mode::Creative] {
-            let mut survival = Survival::new(mode, SPAWN);
+            let mut survival = Survival::new(mode, SPAWN, None);
             for _ in 0..100 {
                 survival.tick(&mut world, &mut player, |_| None);
             }

@@ -21,7 +21,10 @@ use crate::app::{
 };
 use crate::chat::Translations;
 use crate::containers::ContainerUi;
-use crate::demo::{LIGHTING_SPAWN, SPAWN, demo_world, lighting_world, section_positions};
+use crate::demo::{
+    LIGHTING_SPAWN, MODEL_SCENES, SPAWN, demo_world, lighting_world, model_spawn, models_world,
+    section_positions,
+};
 use crate::font::BitmapFont;
 use crate::game_options::{Clouds, GameOptions, SmoothLighting};
 use crate::gear;
@@ -413,6 +416,38 @@ fn servers_scene(
         "servers-hover" => menu.set_cursor(left + 18.0, 86.0),
         _ => {}
     }
+}
+
+fn worlds_scene(
+    menu: &mut crate::menu::Menu,
+    name: &str,
+    size: (f32, f32),
+    lang: &Arc<Translations>,
+) -> Result<tempfile::TempDir> {
+    use mako_integrated_server::{GameMode, Saves};
+    let guard = tempfile::tempdir().context("cannot create a scene folder")?;
+    let root = guard.path().join("singleplayer");
+    let saves = Saves::new(Some(root.clone()));
+    let day = 86_400_000;
+    let now = mako_integrated_server::now_ms();
+    saves.create("Hills of Home", 1, GameMode::Survival, now - 2 * day)?;
+    saves.create("Creative Build", 2, GameMode::Creative, now - 20 * day)?;
+    let (broken, _) = saves.create("Old Save", 3, GameMode::Survival, now - 40 * day)?;
+    std::fs::write(saves.dir(&broken)?.join("world.json"), "{ cut")?;
+    menu.set_worlds_root(Some(root));
+    menu.open_worlds();
+    let click = |menu: &mut crate::menu::Menu, x: f32, y: f32| {
+        menu.set_cursor(x, y);
+        menu.click(size, lang);
+    };
+    let (w, h) = size;
+    click(menu, w / 2.0, 60.0);
+    match name {
+        "worlds-create" => click(menu, w / 2.0 + 6.0, h - 50.0),
+        "worlds-delete" => click(menu, w / 2.0 - 74.0, h - 26.0),
+        _ => {}
+    }
+    Ok(guard)
 }
 
 const PANORAMA_SCENE_SECONDS: f64 = 12.5;
@@ -1538,11 +1573,16 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     let (mut world, mut spawn) = match scene.name {
         #[cfg(feature = "dev")]
         Some("movement-blocks") => (crate::demo::movement_world(), crate::demo::MOVEMENT_SPAWN),
+        Some(name) if MODEL_SCENES.contains(&name) => (models_world(), model_spawn(name)),
         _ if lit_scene => (lighting_world(), LIGHTING_SPAWN),
         _ if breaking => (demo_world(), CRACK_SPAWN),
         _ if interaction => (interaction_world()?, INTERACTION_SPAWN),
         Some("singleplayer") => {
-            let (_, world, spawn) = crate::sandbox::open(None);
+            let (_, world, spawn) = crate::sandbox::open(
+                mako_integrated_server::Terrain::new(0),
+                mako_integrated_server::ChunkStore::default(),
+                None,
+            );
             (world, (spawn[0], spawn[1], spawn[2], 0.0, 12.0))
         }
         _ => (demo_world(), SPAWN),
@@ -1622,7 +1662,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         camera.yaw -= 0.9;
         camera.pitch = -0.45;
         for _ in 0..ticks {
-            renderer.tick_block_animations();
+            renderer.advance_block_animations(1.0 / mako_render::daylight::TICKS_PER_SECOND);
         }
     }
     if scene.name == Some("particles") {
@@ -1682,13 +1722,42 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         camera.pitch = cloud.pitch;
         camera.position.y += cloud.lift;
     }
-    let info = HudInfo {
+    let mut info = HudInfo {
         health: Some(20.0),
         food: Some(20),
         experience: Some((0.35, 7)),
         survival: true,
         ..HudInfo::default()
     };
+    if scene.name == Some("debug-screen") {
+        hud.debug = true;
+        renderer.capture(&camera)?;
+        let player = &sim.player;
+        let frustum =
+            mako_render::Frustum::from_view_proj(&camera.view_proj(width as f32 / height as f32));
+        let adapter = renderer.adapter_info();
+        info.fps = 144;
+        info.fps_shown = 120;
+        info.position = Some((player.x, player.y, player.z));
+        info.yaw = player.yaw;
+        info.pitch = player.pitch;
+        info.chunks = world.columns().count();
+        info.entities = world.entities.len();
+        info.server = Some("127.0.0.1:25570".into());
+        info.debug = crate::debug_screen::DebugInfo::sample(crate::debug_screen::DebugSample {
+            world: &world,
+            feet: [player.x, player.y, player.z],
+            eye: player.eye_position(),
+            look: (player.yaw, player.pitch),
+            frustum: &frustum,
+            stats: renderer.world().stats(),
+            particles: 0,
+            chunk_updates: 0,
+            target_fps: Some(260),
+            display: (width, height),
+            gpu: Some((adapter.name.clone(), format!("{:?}", adapter.backend))),
+        });
+    }
     if let Some(
         name @ ("pause" | "achievements" | "achievement-toast" | "statistics" | "statistics-blocks"
         | "statistics-items" | "statistics-mobs"),
@@ -1757,7 +1826,6 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             hud.set_cursor(x, y);
         }
     }
-    let mut info = info;
     if scene.name == Some("hud-vitals") {
         info.health = Some(13.0);
         info.food = Some(15);
@@ -2000,7 +2068,8 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     if let Some(
         name @ ("title" | "title-sakura" | "servers" | "servers-drag" | "servers-hover"
-        | "title-panorama" | "servers-panorama"),
+        | "title-panorama" | "servers-panorama" | "worlds" | "worlds-create"
+        | "worlds-delete"),
     ) = scene.name
     {
         let mut title = crate::menu::Menu::new("MakoDev");
@@ -2014,6 +2083,17 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
                 &lang,
             );
         }
+        let _worlds_guard = name
+            .starts_with("worlds")
+            .then(|| {
+                worlds_scene(
+                    &mut title,
+                    name,
+                    (width as f32 / scale, height as f32 / scale),
+                    &lang,
+                )
+            })
+            .transpose()?;
         if let Some((x, y)) = scene.cursor {
             title.set_cursor(x, y);
         }

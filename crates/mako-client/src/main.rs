@@ -9,6 +9,7 @@ mod chat;
 mod chat_view;
 mod containers;
 mod crosshair;
+mod debug_screen;
 mod demo;
 mod favicon;
 mod font;
@@ -42,6 +43,7 @@ mod packs;
 mod particles;
 mod projectiles;
 mod sandbox;
+mod saves;
 mod scoreboard_ui;
 mod screenshot;
 mod server_ui;
@@ -64,6 +66,7 @@ mod vitals;
 mod wallpaper;
 mod weather;
 mod widgets;
+mod world_screen;
 mod world_sounds;
 
 use anyhow::{Context, Result, bail};
@@ -173,7 +176,6 @@ fn main() -> Result<()> {
         checker: has("--checker"),
         vsync: !has("--no-vsync"),
         singleplayer: has("--singleplayer") && OFFLINE_ALLOWED,
-        creative: has("--creative"),
         connect,
         name: name.to_string(),
         capture,

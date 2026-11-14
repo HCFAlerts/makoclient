@@ -40,9 +40,20 @@ impl Boxes {
         }
         self.cuboid(min, max, color, true);
         let edge = [color[0] * 0.35, color[1] * 0.35, color[2] * 0.35, 1.0];
+        self.outline(min, max, edge);
+    }
+
+    pub fn wire(&mut self, min: Vec3, max: Vec3, color: Color) {
+        if !(min.cmplt(max).all() && min.is_finite() && max.is_finite()) {
+            return;
+        }
+        self.outline(min, max, color);
+    }
+
+    fn outline(&mut self, min: Vec3, max: Vec3, color: Color) {
         let e = Vec3::splat(EDGE);
         for (a, b) in edges(min, max) {
-            self.cuboid(a.min(b) - e, a.max(b) + e, edge, false);
+            self.cuboid(a.min(b) - e, a.max(b) + e, color, false);
         }
     }
 
