@@ -10,6 +10,7 @@ pub const TICK_SECONDS: f64 = 0.05;
 const MAX_CATCH_UP: f64 = 0.5;
 
 pub enum Phase<'a> {
+    Tick,
     Before(&'a mut Player, &'a mut World, &'a mut Input),
     After(&'a TickOutput, &'a Player, &'a World),
 }
@@ -125,6 +126,7 @@ impl Sim {
         self.accumulator = (self.accumulator + f64::from(dt)).min(MAX_CATCH_UP);
         while self.accumulator >= TICK_SECONDS {
             self.accumulator -= TICK_SECONDS;
+            each(Phase::Tick)?;
             if self.ready(world) {
                 let mut tick_input = *input;
                 each(Phase::Before(&mut self.player, world, &mut tick_input))?;

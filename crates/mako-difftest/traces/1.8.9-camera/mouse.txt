@@ -1,0 +1,79 @@
+# Frames specify partial tick, then horizontal and downward mouse counts.
+# The oracle and Rust replay start from a fresh camera at the given angles.
+start 12.5 -4
+settings 0.5 false
+frame 0.1 5 7
+tick
+frame 0.4 -2 3
+toggle
+tick
+frame 0.125 18 -11
+frame 0.625 7 19
+tick
+frame 0.125 0 0
+frame 0.5 0 0
+frame 0.875 0 0
+tick
+frame 0.25 0 0
+frame 0.75 -60 25
+tick
+tick
+frame 0.125 0 0
+frame 0.875 0 0
+tick
+frame 0.5 0 0
+settings 0.85 true
+tick
+frame 0.25 42 25
+frame 0.75 3 -16
+tick
+frame 0.3 0 0
+frame 0.8 -120 -38
+tick
+frame 0.5 0 0
+toggle
+tick
+frame 0.3 12 -17
+frame 0.75 0 0
+toggle
+tick
+frame 0.125 -13 10
+frame 0.75 0 0
+tick
+frame 0.1 0 0
+frame 0.9 0 0
+tick
+frame 0.5 0 0
+start -4 88.25
+settings 1 false
+frame 0.125 17 1000
+frame 0.375 -2 -5
+settings 0 false
+frame 0.625 123 -132
+toggle
+tick
+frame 0.125 140 -210
+settings 1 false
+tick
+frame 0.25 0 0
+frame 0.75 0 0
+tick
+frame 0.125 0 0
+frame 0.75 0 0
+# A render with cinematic camera off discards motion pending from the old filter.
+frame 0.875 71 19
+toggle
+tick
+frame 0.5 0 0
+toggle
+tick
+frame 0.5 0 0
+tick
+frame 0.5 0 0
+# Off and back on in two catch-up ticks without an intervening render.
+frame 0.875 -19 -7
+toggle
+tick
+toggle
+tick
+frame 0.5 0 0
