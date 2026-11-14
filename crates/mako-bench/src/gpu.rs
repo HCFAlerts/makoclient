@@ -77,6 +77,7 @@ struct Run<'a> {
     queue: MeshQueue,
     cursor: usize,
     first_frame_ms: Option<f64>,
+    presented: (u64, u64),
     setup: Value,
     draw_calls: u64,
     visible: u64,
@@ -206,6 +207,9 @@ impl Run<'_> {
             self.first_frame_ms = Some(self.started.elapsed().as_secs_f64() * 1e3);
             self.size_at_start = gfx.renderer.size();
         }
+        if index + 1 == WARMUP_FRAMES {
+            self.presented.0 = gfx.renderer.presented_frames();
+        }
         if index >= WARMUP_FRAMES {
             let stats = gfx.renderer.world().stats();
             self.draw_calls += u64::from(stats.draw_calls);
@@ -217,6 +221,7 @@ impl Run<'_> {
         self.frame_starts.push(start);
         if self.frame_starts.len() == total {
             self.end = Some(Instant::now());
+            self.presented.1 = gfx.renderer.presented_frames();
             self.size_at_end = gfx.renderer.size();
             self.peak_rss_kb = crate::peak_rss_kb();
             event_loop.exit();
@@ -286,6 +291,7 @@ pub fn run(
         queue: MeshQueue::default(),
         cursor: 0,
         first_frame_ms: None,
+        presented: (0, 0),
         setup: Value::Null,
         draw_calls: 0,
         visible: 0,
@@ -332,6 +338,7 @@ pub fn run(
         "resolution_start": [app.size_at_start.0, app.size_at_start.1],
         "resolution_end": [app.size_at_end.0, app.size_at_end.1],
         "avg_fps": frames / (total_ms / 1e3),
+        "presented_fps": app.presented.1.saturating_sub(app.presented.0) as f64 / (total_ms / 1e3),
         "low_1pct_fps": low(&sorted, 0.01),
         "low_0_1pct_fps": low(&sorted, 0.001),
         "frame_ms_avg": total_ms / frames,

@@ -13,8 +13,8 @@ use mako_physics::{
     Aabb, ClickAction, ClickEnv, ClickInput, Clicker, Pick, Target as AttackTarget, entity_box,
     eye_medium, outline_box, pick,
 };
-use mako_protocol::play::{clientbound::ResourcePackSend, serverbound::ResourcePackResult};
 use mako_protocol::client::ClientSettingsConfig;
+use mako_protocol::play::{clientbound::ResourcePackSend, serverbound::ResourcePackResult};
 use mako_render::crack::Crack;
 use mako_render::first_person::HandUse;
 use mako_render::objects::{arrow_direction, tnt_flash, tnt_swell, wobble_degrees};
@@ -30,8 +30,8 @@ use mako_world::blocks::{RenderKind, block_def};
 use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START};
 use mako_world::{
     EQUIPMENT_SLOTS, Entities, Entity, EntityKind, Medium, OBJECT_ARMOR_STAND, OBJECT_ITEM,
-    OBJECT_ITEM_FRAME, SKIN_PART_CAPE, SLOT_HELD, SectionPos, World, Worn,
-    item_data::ITEM_BOW, mob_size, object_size,
+    OBJECT_ITEM_FRAME, SKIN_PART_CAPE, SLOT_HELD, SectionPos, World, Worn, item_data::ITEM_BOW,
+    mob_size, object_size,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -225,6 +225,8 @@ pub struct App {
     capture_requested: bool,
     wallpaper: crate::wallpaper::Loader,
     fps: u32,
+    fps_shown: u32,
+    fps_frames: u32,
     fps_presented: u64,
     last_frame: Instant,
     fps_since: Instant,
@@ -767,6 +769,8 @@ impl App {
             capture_requested: false,
             wallpaper: crate::wallpaper::Loader::default(),
             fps: 0,
+            fps_shown: 0,
+            fps_frames: 0,
             fps_presented: 0,
             last_frame: now,
             fps_since: now,
@@ -827,14 +831,15 @@ impl App {
         }
         let checker = self.options.checker;
         let code = self.game_options.lang.clone();
-        let assets = ClientAssets::load(self.local_packs.clone(), checker, &code).or_else(|error| {
-            if self.local_packs.is_empty() {
-                return Err(error);
-            }
-            log::warn!("cannot load selected resource packs: {error}");
-            self.local_packs.clear();
-            ClientAssets::load(Vec::new(), checker, &code)
-        });
+        let assets =
+            ClientAssets::load(self.local_packs.clone(), checker, &code).or_else(|error| {
+                if self.local_packs.is_empty() {
+                    return Err(error);
+                }
+                log::warn!("cannot load selected resource packs: {error}");
+                self.local_packs.clear();
+                ClientAssets::load(Vec::new(), checker, &code)
+            });
         let fallback;
         let atlas = match &assets {
             Ok(assets) => &assets.atlas,
@@ -979,7 +984,8 @@ impl App {
     }
 
     fn reload_packs(&mut self, packs: Vec<ResourcePack>) -> Result<()> {
-        let assets = ClientAssets::load(packs.clone(), self.options.checker, &self.game_options.lang)?;
+        let assets =
+            ClientAssets::load(packs.clone(), self.options.checker, &self.game_options.lang)?;
         let Some(mut gfx) = self.gfx.take() else {
             bail!("graphics are unavailable");
         };
@@ -3303,6 +3309,7 @@ impl App {
         let active = self.sim.is_active();
         HudInfo {
             fps: self.fps,
+            fps_shown: self.fps_shown,
             position: active.then_some((player.x, player.y, player.z)),
             reduced_debug: self.reduced_debug(),
             yaw: player.yaw,
@@ -3799,6 +3806,7 @@ impl App {
             t_phase = Instant::now();
         }
         self.frames += 1;
+        self.fps_frames += 1;
         #[cfg(feature = "frame-log")]
         if let Some(log) = &mut self.frame_log {
             let chunks = self.net.as_ref().map_or(0, |n| n.stats().chunks_loaded);
@@ -3808,10 +3816,13 @@ impl App {
         }
         let elapsed = now.duration_since(self.fps_since);
         if elapsed >= Duration::from_secs(1) {
+            let seconds = elapsed.as_secs_f32();
             let presented = gfx.renderer.presented_frames();
-            let shown = presented.saturating_sub(self.fps_presented) as f32 / elapsed.as_secs_f32();
+            let shown = presented.saturating_sub(self.fps_presented) as f32 / seconds;
             self.fps_presented = presented;
-            self.fps = shown.round() as u32;
+            self.fps_shown = shown.round() as u32;
+            self.fps = (self.fps_frames as f32 / seconds).round() as u32;
+            self.fps_frames = 0;
             gfx.window.set_title(&format!("{TITLE} - {} FPS", self.fps));
             self.fps_since = now;
         }

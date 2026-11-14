@@ -112,6 +112,10 @@ fn table(report: &Value) {
     );
     eprintln!("  frames            : {}", g["frames"]);
     eprintln!("  average FPS       : {:>9.1}", get(g, "avg_fps"));
+    eprintln!(
+        "  presented FPS     : {:>9.1}  (frames handed to the screen)",
+        get(g, "presented_fps")
+    );
     eprintln!("  1% low FPS        : {:>9.1}", get(g, "low_1pct_fps"));
     eprintln!("  0.1% low FPS      : {:>9.1}", get(g, "low_0_1pct_fps"));
     eprintln!(

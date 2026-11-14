@@ -351,11 +351,11 @@ The client meshes on worker threads, so the parallel number is the one players f
 
 ## Frame time, input delay and frames on screen (2026-11-14)
 
-Tool: `MAKO_FRAME_STATS=1` with `MAKO_FRAME_STATS_SCENE=still|turn|heavy` (also `_WINDOW=WxH`, `_FULLSCREEN`, `_SECONDS`, `_WARMUP`, `_FPS_LIMIT`, `_NOHUD`). A run prints FPS drawn and FPS shown (present calls per second), frame time lows, the spacing of shown frames, the input delay (input event to the present call of the first shown frame that uses it) and the worst frames with their slow stages.
+Tool: `MAKO_FRAME_STATS=1` with `MAKO_FRAME_STATS_SCENE=still|turn|heavy` (also `_WINDOW=WxH`, `_FULLSCREEN`, `_SECONDS`, `_WARMUP`, `_FPS_LIMIT`, `_NOHUD`). A run prints FPS (every drawn frame, the main figure, as in the window title, F3 and the FPS mod) and, as a labelled second value, presented frames per second (present calls), frame time lows, the spacing of shown frames, the input delay (input event to the present call of the first shown frame that uses it) and the worst frames with their slow stages.
 
 Turn scene, RX 6650 XT, Dx12, Immediate, release, medians of 3 (full table and every A/B in draft PR #43):
 
-| Mode | FPS drawn | FPS shown | Shown p99 | Input delay avg / p99 |
+| Mode | FPS (drawn) | Presented per second | Shown p99 | Input delay avg / p99 |
 |---|---|---|---|---|
 | Window 1280x720, before (present every 2 ms) | 6874 | 482 | - | 1.27 / 2.33 ms |
 | Window 1280x720, now (every 1 ms) | 7663 | 939 | 1.32 ms | 0.72 / 1.36 ms |
