@@ -51,7 +51,7 @@ use crate::items::ItemIcons;
 use crate::keybinds::{Action, Bind};
 use crate::limiter::FrameLimiter;
 use crate::links;
-use crate::menu::{Menu, MenuEvent, Page, config_dir};
+use crate::menu::{DisconnectKind, Menu, MenuEvent, Page, config_dir};
 use crate::mod_menu::{ModMenu, Viewport};
 use crate::mods::{Mods, Potions, mods_path};
 use crate::net::{NetSession, PlayerUpdate, Target, parse_uuid};
@@ -583,17 +583,28 @@ impl App {
             Ok(Err(error)) => {
                 self.connecting = None;
                 self.menu.page = Page::Disconnected {
-                    reason: format!("{error:#}"),
+                    kind: DisconnectKind::Failed,
+                    reason: self.connect_failure_reason(&error),
                 };
             }
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => {
                 self.connecting = None;
                 self.menu.page = Page::Disconnected {
+                    kind: DisconnectKind::Failed,
                     reason: "Connection attempt failed".into(),
                 };
             }
         }
+    }
+
+    fn connect_failure_reason(&self, error: &anyhow::Error) -> String {
+        if let Some(mako_protocol::Error::LoginDisconnected(json)) =
+            error.root_cause().downcast_ref::<mako_protocol::Error>()
+        {
+            return chat::plain(&chat::parse(json, &self.lang));
+        }
+        error.root_cause().to_string()
     }
 
     fn new_hud(&self) -> Hud {
@@ -1900,7 +1911,10 @@ impl App {
                     .to_string();
                 let reason = chat::plain(&chat::parse(&reason, &self.lang));
                 log::info!("disconnected: {reason}");
-                self.leave_game(Page::Disconnected { reason });
+                self.leave_game(Page::Disconnected {
+                    kind: DisconnectKind::Lost,
+                    reason,
+                });
             }
         } else {
             self.menu.poll();
@@ -1910,6 +1924,7 @@ impl App {
         if self.in_game && self.physics_active() {
             if let Err(error) = self.run_physics(dt) {
                 self.leave_game(Page::Disconnected {
+                    kind: DisconnectKind::Lost,
                     reason: format!("{error:#}"),
                 });
             }
@@ -2036,7 +2051,7 @@ impl App {
                 );
             }
         } else {
-            self.menu.draw(ui, &self.font, now);
+            self.menu.draw(ui, &self.font, now, &self.lang);
         }
         self.options_menu
             .draw(ui, &self.font, &self.game_options, self.sounds.volumes());
