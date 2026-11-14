@@ -1,0 +1,464 @@
+pub const MAX_HEALTH: f32 = 20.0;
+pub const MAX_FOOD: i32 = 20;
+pub const MAX_AIR: i32 = 300;
+pub const VOID_Y: f64 = -64.0;
+
+const START_SATURATION: f32 = 5.0;
+const AIR_DAMAGE_AT: i32 = -20;
+const INVULNERABLE_TICKS: i32 = 20;
+const INVULNERABLE_HALF: i32 = 10;
+const EXHAUSTION_STEP: f32 = 4.0;
+const REGEN_FOOD: i32 = 18;
+const REGEN_INTERVAL: u32 = 80;
+const STARVE_INTERVAL: u32 = 80;
+const REGEN_EXHAUSTION: f32 = 3.0;
+const IN_FIRE_TICKS: i32 = 160;
+const IN_LAVA_TICKS: i32 = 300;
+const BURN_INTERVAL: i32 = 20;
+const MAX_ARMOR: i32 = 20;
+const ARMOR_SCALE: f32 = 25.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Damage {
+    Fall,
+    Drown,
+    Lava,
+    InFire,
+    OnFire,
+    Void,
+    Starve,
+}
+
+impl Damage {
+    fn bypasses_armor(self) -> bool {
+        matches!(self, Self::Fall | Self::Drown | Self::Void | Self::Starve)
+    }
+
+    fn exhaustion(self) -> f32 {
+        match self {
+            Self::Fall => 0.3,
+            Self::Lava | Self::InFire | Self::OnFire => 0.1,
+            Self::Drown | Self::Void | Self::Starve => 0.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Surroundings {
+    pub head_in_water: bool,
+    pub in_water: bool,
+    pub in_lava: bool,
+    pub in_fire: bool,
+    pub y: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Exertion {
+    Jump,
+    SprintJump,
+    Sprint(f32),
+    Swim(f32),
+    Attack,
+    BreakBlock,
+}
+
+impl Exertion {
+    fn cost(self) -> f32 {
+        match self {
+            Self::Jump => 0.2,
+            Self::SprintJump => 0.8,
+            Self::Sprint(meters) => 0.1 * meters,
+            Self::Swim(meters) => 0.015 * meters,
+            Self::Attack => 0.3,
+            Self::BreakBlock => 0.025,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Vitals {
+    health: f32,
+    food: i32,
+    saturation: f32,
+    exhaustion: f32,
+    food_timer: u32,
+    air: i32,
+    burning: i32,
+    invulnerable: i32,
+    last_damage: f32,
+}
+
+impl Default for Vitals {
+    fn default() -> Self {
+        Self {
+            health: MAX_HEALTH,
+            food: MAX_FOOD,
+            saturation: START_SATURATION,
+            exhaustion: 0.0,
+            food_timer: 0,
+            air: MAX_AIR,
+            burning: 0,
+            invulnerable: 0,
+            last_damage: 0.0,
+        }
+    }
+}
+
+impl Vitals {
+    pub fn health(&self) -> f32 {
+        self.health
+    }
+
+    pub fn food(&self) -> i32 {
+        self.food
+    }
+
+    pub fn saturation(&self) -> f32 {
+        self.saturation
+    }
+
+    pub fn air(&self) -> i32 {
+        self.air
+    }
+
+    pub fn is_dead(&self) -> bool {
+        self.health <= 0.0
+    }
+
+    pub fn is_burning(&self) -> bool {
+        self.burning > 0
+    }
+
+    pub fn exert(&mut self, effort: Exertion) {
+        self.exhaust(effort.cost());
+    }
+
+    pub fn exhaust(&mut self, amount: f32) {
+        self.exhaustion = (self.exhaustion + amount).min(40.0);
+    }
+
+    pub fn eat(&mut self, food: i32, saturation: f32) {
+        self.food = (self.food + food).clamp(0, MAX_FOOD);
+        self.saturation = (self.saturation + saturation).min(self.food as f32);
+    }
+
+    pub fn heal(&mut self, amount: f32) {
+        if self.health > 0.0 {
+            self.health = (self.health + amount).min(MAX_HEALTH);
+        }
+    }
+
+    pub fn hurt(&mut self, source: Damage, amount: f32, armor: i32) -> bool {
+        if self.is_dead() || amount <= 0.0 {
+            return false;
+        }
+        let amount = if source.bypasses_armor() {
+            amount
+        } else {
+            amount * (ARMOR_SCALE - armor.clamp(0, MAX_ARMOR) as f32) / ARMOR_SCALE
+        };
+        let dealt = if self.invulnerable > INVULNERABLE_HALF {
+            if amount <= self.last_damage {
+                return false;
+            }
+            let extra = amount - self.last_damage;
+            self.last_damage = amount;
+            extra
+        } else {
+            self.last_damage = amount;
+            self.invulnerable = INVULNERABLE_TICKS;
+            amount
+        };
+        self.health = (self.health - dealt).max(0.0);
+        self.exhaust(source.exhaustion());
+        true
+    }
+
+    pub fn tick(&mut self, around: Surroundings, armor: i32) {
+        if self.is_dead() {
+            return;
+        }
+        self.invulnerable = (self.invulnerable - 1).max(0);
+        self.tick_food(armor);
+        self.tick_environment(around, armor);
+    }
+
+    fn tick_food(&mut self, armor: i32) {
+        if self.exhaustion > EXHAUSTION_STEP {
+            self.exhaustion -= EXHAUSTION_STEP;
+            if self.saturation > 0.0 {
+                self.saturation = (self.saturation - 1.0).max(0.0);
+            } else {
+                self.food = (self.food - 1).max(0);
+            }
+        }
+        if self.food >= REGEN_FOOD && self.health > 0.0 && self.health < MAX_HEALTH {
+            self.food_timer += 1;
+            if self.food_timer >= REGEN_INTERVAL {
+                self.heal(1.0);
+                self.exhaust(REGEN_EXHAUSTION);
+                self.food_timer = 0;
+            }
+        } else if self.food <= 0 {
+            self.food_timer += 1;
+            if self.food_timer >= STARVE_INTERVAL {
+                if self.health > 1.0 {
+                    self.hurt(Damage::Starve, 1.0, armor);
+                }
+                self.food_timer = 0;
+            }
+        } else {
+            self.food_timer = 0;
+        }
+    }
+
+    fn tick_environment(&mut self, around: Surroundings, armor: i32) {
+        if around.head_in_water {
+            self.air -= 1;
+            if self.air <= AIR_DAMAGE_AT {
+                self.air = 0;
+                self.hurt(Damage::Drown, 2.0, armor);
+            }
+        } else {
+            self.air = MAX_AIR;
+        }
+        if around.y < VOID_Y as i64 {
+            self.hurt(Damage::Void, 4.0, armor);
+        }
+        if around.in_lava {
+            self.burning = IN_LAVA_TICKS;
+            self.hurt(Damage::Lava, 4.0, armor);
+        }
+        if around.in_fire {
+            self.burning = self.burning.max(IN_FIRE_TICKS);
+            self.hurt(Damage::InFire, 1.0, armor);
+        }
+        if around.in_water && !around.in_lava {
+            self.burning = 0;
+        }
+        if self.burning > 0 {
+            if self.burning % BURN_INTERVAL == 0 {
+                self.hurt(Damage::OnFire, 1.0, armor);
+            }
+            self.burning -= 1;
+        }
+    }
+
+    pub fn respawn(&mut self) {
+        *self = Self::default();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(vitals: &mut Vitals, ticks: u32, around: Surroundings) {
+        for _ in 0..ticks {
+            vitals.tick(around, 0);
+        }
+    }
+
+    #[test]
+    fn a_new_player_is_full() {
+        let vitals = Vitals::default();
+        assert_eq!(vitals.health(), 20.0);
+        assert_eq!(vitals.food(), 20);
+        assert_eq!(vitals.saturation(), 5.0);
+        assert_eq!(vitals.air(), MAX_AIR);
+    }
+
+    #[test]
+    fn exhaustion_eats_saturation_before_food() {
+        let mut vitals = Vitals::default();
+        vitals.exhaust(4.5);
+        vitals.tick(Surroundings::default(), 0);
+        assert_eq!(vitals.saturation(), 4.0);
+        assert_eq!(vitals.food(), 20);
+        let mut empty = Vitals::default();
+        empty.saturation = 0.0;
+        empty.exhaust(4.5);
+        empty.tick(Surroundings::default(), 0);
+        assert_eq!(empty.food(), 19);
+    }
+
+    #[test]
+    fn exertion_costs_follow_the_wiki_numbers() {
+        let mut vitals = Vitals::default();
+        vitals.exert(Exertion::SprintJump);
+        vitals.exert(Exertion::Jump);
+        vitals.exert(Exertion::Attack);
+        vitals.exert(Exertion::BreakBlock);
+        vitals.exert(Exertion::Sprint(10.0));
+        assert!((vitals.exhaustion - 2.325).abs() < 1e-5);
+    }
+
+    #[test]
+    fn health_returns_one_point_every_four_seconds_while_food_is_high() {
+        let mut vitals = Vitals::default();
+        vitals.health = 10.0;
+        run(&mut vitals, 79, Surroundings::default());
+        assert_eq!(vitals.health(), 10.0);
+        run(&mut vitals, 1, Surroundings::default());
+        assert_eq!(vitals.health(), 11.0);
+        assert!(vitals.exhaustion >= 3.0 - 1e-6);
+    }
+
+    #[test]
+    fn no_regeneration_below_eighteen_food() {
+        let mut vitals = Vitals::default();
+        vitals.health = 10.0;
+        vitals.food = 17;
+        run(&mut vitals, 400, Surroundings::default());
+        assert_eq!(vitals.health(), 10.0);
+    }
+
+    #[test]
+    fn regeneration_stops_at_full_health() {
+        let mut vitals = Vitals::default();
+        vitals.health = 19.0;
+        run(&mut vitals, 80, Surroundings::default());
+        assert_eq!(vitals.health(), 20.0);
+        vitals.saturation = 20.0;
+        run(&mut vitals, 400, Surroundings::default());
+        assert_eq!(vitals.health(), 20.0);
+        assert_eq!(vitals.food(), 20);
+    }
+
+    #[test]
+    fn starvation_hurts_every_four_seconds_but_leaves_half_a_heart() {
+        let mut vitals = Vitals::default();
+        vitals.food = 0;
+        vitals.saturation = 0.0;
+        run(&mut vitals, 79, Surroundings::default());
+        assert_eq!(vitals.health(), 20.0);
+        run(&mut vitals, 1, Surroundings::default());
+        assert_eq!(vitals.health(), 19.0);
+        run(&mut vitals, 80 * 40, Surroundings::default());
+        assert_eq!(vitals.health(), 1.0);
+        assert!(!vitals.is_dead());
+    }
+
+    #[test]
+    fn eating_fills_food_and_caps_saturation_at_food() {
+        let mut vitals = Vitals::default();
+        vitals.food = 10;
+        vitals.saturation = 0.0;
+        vitals.eat(8, 12.8);
+        assert_eq!(vitals.food(), 18);
+        assert_eq!(vitals.saturation(), 12.8_f32.min(18.0));
+        vitals.eat(8, 12.8);
+        assert_eq!(vitals.food(), 20);
+        assert_eq!(vitals.saturation(), 20.0);
+    }
+
+    #[test]
+    fn a_second_hit_inside_the_grace_window_only_counts_the_difference() {
+        let mut vitals = Vitals::default();
+        assert!(vitals.hurt(Damage::Fall, 3.0, 0));
+        assert!(!vitals.hurt(Damage::Fall, 2.0, 0));
+        assert!(vitals.hurt(Damage::Fall, 5.0, 0));
+        assert_eq!(vitals.health(), 15.0);
+        run(&mut vitals, 10, Surroundings::default());
+        assert!(vitals.hurt(Damage::Fall, 1.0, 0));
+        assert_eq!(vitals.health(), 14.0);
+    }
+
+    #[test]
+    fn armor_softens_fire_but_not_falls() {
+        let mut fire = Vitals::default();
+        fire.hurt(Damage::InFire, 10.0, 10);
+        assert_eq!(fire.health(), 14.0);
+        let mut fall = Vitals::default();
+        fall.hurt(Damage::Fall, 10.0, 10);
+        assert_eq!(fall.health(), 10.0);
+    }
+
+    #[test]
+    fn drowning_starts_after_fifteen_seconds_plus_one_more() {
+        let mut vitals = Vitals::default();
+        let under = Surroundings {
+            head_in_water: true,
+            in_water: true,
+            ..Surroundings::default()
+        };
+        run(&mut vitals, 319, under);
+        assert_eq!(vitals.health(), 20.0);
+        run(&mut vitals, 1, under);
+        assert_eq!(vitals.health(), 18.0);
+        assert_eq!(vitals.air(), 0);
+        run(&mut vitals, 1, Surroundings::default());
+        assert_eq!(vitals.air(), MAX_AIR);
+    }
+
+    #[test]
+    fn lava_hurts_every_half_second_and_sets_the_player_on_fire() {
+        let mut vitals = Vitals::default();
+        let lava = Surroundings {
+            in_lava: true,
+            ..Surroundings::default()
+        };
+        run(&mut vitals, 1, lava);
+        assert_eq!(vitals.health(), 16.0);
+        assert!(vitals.is_burning());
+        run(&mut vitals, 9, lava);
+        assert_eq!(vitals.health(), 16.0);
+        run(&mut vitals, 1, lava);
+        assert_eq!(vitals.health(), 12.0);
+    }
+
+    #[test]
+    fn burning_ticks_one_point_a_second_until_water_puts_it_out() {
+        let mut vitals = Vitals::default();
+        let fire = Surroundings {
+            in_fire: true,
+            ..Surroundings::default()
+        };
+        run(&mut vitals, 1, fire);
+        assert_eq!(vitals.health(), 19.0);
+        run(&mut vitals, 40, Surroundings::default());
+        assert!(vitals.health() < 19.0);
+        assert!(vitals.is_burning());
+        let wet = Surroundings {
+            in_water: true,
+            ..Surroundings::default()
+        };
+        run(&mut vitals, 1, wet);
+        assert!(!vitals.is_burning());
+    }
+
+    #[test]
+    fn the_void_kills_below_minus_sixty_four() {
+        let mut vitals = Vitals::default();
+        let void = Surroundings {
+            y: -65,
+            ..Surroundings::default()
+        };
+        run(&mut vitals, 1, void);
+        assert_eq!(vitals.health(), 16.0);
+        run(&mut vitals, 10 * 4, void);
+        assert!(vitals.is_dead());
+        let mut safe = Vitals::default();
+        run(
+            &mut safe,
+            100,
+            Surroundings {
+                y: -64,
+                ..Surroundings::default()
+            },
+        );
+        assert_eq!(safe.health(), 20.0);
+    }
+
+    #[test]
+    fn the_dead_take_no_more_damage_and_respawn_restores_everything() {
+        let mut vitals = Vitals::default();
+        assert!(vitals.hurt(Damage::Void, 100.0, 0));
+        assert!(vitals.is_dead());
+        assert!(!vitals.hurt(Damage::Void, 1.0, 0));
+        vitals.heal(5.0);
+        assert!(vitals.is_dead());
+        vitals.respawn();
+        assert_eq!(vitals, Vitals::default());
+    }
+}

@@ -1,0 +1,299 @@
+use std::collections::HashMap;
+
+use mako_inventory::items::max_stack;
+use mako_physics::Aabb;
+use mako_world::inventory::{HOTBAR_SIZE, HOTBAR_START, MAIN_START};
+use mako_world::{
+    Entities, Entity, EntityKind, FixedPos, Inventory, ItemStack, MetaValue, OBJECT_ITEM,
+    SLOT_HELD, Worn,
+};
+
+pub const PICKUP_DELAY: u32 = 10;
+const DESPAWN_TICKS: u32 = 6000;
+const FIRST_ID: i32 = 0x4000_0000;
+const HELD_META: u8 = 10;
+const FIXED_SCALE: f64 = 32.0;
+const VELOCITY_SCALE: f64 = 8000.0;
+const ITEM_SIZE: f64 = 0.25;
+const GRAB_WIDTH: f64 = 1.0;
+const GRAB_HEIGHT: f64 = 0.5;
+
+struct Dropped {
+    stack: ItemStack,
+    age: u32,
+    delay: u32,
+}
+
+#[derive(Default)]
+pub struct DropField {
+    by_id: HashMap<i32, Dropped>,
+    next: i32,
+}
+
+fn fixed(value: f64) -> i32 {
+    (value * FIXED_SCALE).round() as i32
+}
+
+fn velocity(value: f64) -> i16 {
+    (value * VELOCITY_SCALE).clamp(-32_000.0, 32_000.0) as i16
+}
+
+fn mergeable(a: &ItemStack, b: &ItemStack) -> bool {
+    a.item == b.item
+        && a.damage == b.damage
+        && a.tag_hash == b.tag_hash
+        && a.enchantments == b.enchantments
+}
+
+pub fn store(inventory: &mut Inventory, mut stack: ItemStack) -> Option<ItemStack> {
+    let limit = max_stack(stack.item);
+    let order =
+        (HOTBAR_START..HOTBAR_START + usize::from(HOTBAR_SIZE)).chain(MAIN_START..HOTBAR_START);
+    for index in order.clone() {
+        if let Some(held) = inventory.slot_mut(index)
+            && mergeable(held, &stack)
+            && held.count < limit
+        {
+            let moved = (limit - held.count).min(stack.count);
+            held.count += moved;
+            stack.count -= moved;
+            if stack.count == 0 {
+                return None;
+            }
+        }
+    }
+    for index in order {
+        if inventory.slot(index).is_none() {
+            let mut placed = stack.clone();
+            placed.count = stack.count.min(limit);
+            stack.count -= placed.count;
+            inventory.set_slot(index, Some(placed));
+            if stack.count == 0 {
+                return None;
+            }
+        }
+    }
+    Some(stack)
+}
+
+impl DropField {
+    pub fn spawn(
+        &mut self,
+        entities: &mut Entities,
+        stack: ItemStack,
+        at: [f64; 3],
+        motion: [f64; 3],
+        delay: u32,
+    ) -> bool {
+        let id = FIRST_ID + self.next;
+        let pos = FixedPos {
+            x: fixed(at[0]),
+            y: fixed(at[1]),
+            z: fixed(at[2]),
+        };
+        let mut entity = Entity::new(
+            EntityKind::Object {
+                kind: OBJECT_ITEM,
+                data: 1,
+            },
+            pos,
+            0,
+            0,
+        );
+        entity.equipment[SLOT_HELD] = Some(Worn::from_stack(&stack));
+        entity.count = stack.count.max(1);
+        entity.velocity = motion.map(velocity);
+        if !entities.spawn(id, entity) {
+            return false;
+        }
+        self.next += 1;
+        self.by_id.insert(
+            id,
+            Dropped {
+                stack,
+                age: 0,
+                delay,
+            },
+        );
+        true
+    }
+
+    pub fn tick(
+        &mut self,
+        entities: &mut Entities,
+        inventory: &mut Inventory,
+        player: &Aabb,
+        position_of: impl Fn(i32) -> Option<[f64; 3]>,
+    ) -> usize {
+        let grab = player.expand(GRAB_WIDTH, GRAB_HEIGHT, GRAB_WIDTH);
+        let mut picked = 0;
+        let mut gone = Vec::new();
+        for (id, item) in &mut self.by_id {
+            item.age += 1;
+            item.delay = item.delay.saturating_sub(1);
+            if item.age >= DESPAWN_TICKS {
+                gone.push(*id);
+                continue;
+            }
+            let Some(at) = position_of(*id).or_else(|| entity_position(entities, *id)) else {
+                gone.push(*id);
+                continue;
+            };
+            let half = ITEM_SIZE / 2.0;
+            let bounds = Aabb::new(
+                at[0] - half,
+                at[1],
+                at[2] - half,
+                at[0] + half,
+                at[1] + ITEM_SIZE,
+                at[2] + half,
+            );
+            if item.delay > 0 || !grab.intersects(&bounds) {
+                continue;
+            }
+            let before = item.stack.count;
+            match store(inventory, item.stack.clone()) {
+                None => gone.push(*id),
+                Some(rest) if rest.count < before => {
+                    item.stack = rest;
+                    entities.apply_meta(*id, HELD_META, MetaValue::Slot(Some(item.stack.clone())));
+                }
+                Some(_) => continue,
+            }
+            picked += 1;
+        }
+        for id in gone {
+            self.by_id.remove(&id);
+            entities.remove(id);
+        }
+        picked
+    }
+}
+
+fn entity_position(entities: &Entities, id: i32) -> Option<[f64; 3]> {
+    let (x, y, z) = entities.get(id)?.pos.to_blocks();
+    Some([x, y, z])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stack(item: u16, count: u8) -> ItemStack {
+        ItemStack::new(item, count, 0)
+    }
+
+    fn near(at: [f64; 3]) -> Aabb {
+        Aabb::new(
+            at[0] - 0.3,
+            at[1],
+            at[2] - 0.3,
+            at[0] + 0.3,
+            at[1] + 1.8,
+            at[2] + 0.3,
+        )
+    }
+
+    #[test]
+    fn stores_into_the_hotbar_first_and_merges_before_using_an_empty_slot() {
+        let mut inventory = Inventory::default();
+        inventory.set_slot(HOTBAR_START + 2, Some(stack(4, 60)));
+        assert!(store(&mut inventory, stack(4, 10)).is_none());
+        assert_eq!(inventory.slot(HOTBAR_START + 2).unwrap().count, 64);
+        assert_eq!(inventory.slot(HOTBAR_START).unwrap().count, 6);
+        assert!(inventory.slot(MAIN_START).is_none());
+    }
+
+    #[test]
+    fn a_full_inventory_hands_back_the_rest() {
+        let mut inventory = Inventory::default();
+        for slot in MAIN_START..HOTBAR_START + 9 {
+            inventory.set_slot(slot, Some(stack(1, 64)));
+        }
+        let rest = store(&mut inventory, stack(4, 3)).unwrap();
+        assert_eq!(rest.count, 3);
+        let sword = ItemStack::new(276, 1, 0);
+        assert!(store(&mut inventory, sword).is_some());
+    }
+
+    #[test]
+    fn damaged_and_different_items_do_not_merge() {
+        let mut inventory = Inventory::default();
+        inventory.set_slot(HOTBAR_START, Some(ItemStack::new(5, 3, 1)));
+        assert!(store(&mut inventory, ItemStack::new(5, 1, 2)).is_none());
+        assert_eq!(inventory.slot(HOTBAR_START).unwrap().count, 3);
+        assert_eq!(inventory.slot(HOTBAR_START + 1).unwrap().damage, 2);
+    }
+
+    #[test]
+    fn a_dropped_item_waits_out_its_delay_then_joins_the_inventory() {
+        let mut field = DropField::default();
+        let mut entities = Entities::default();
+        let mut inventory = Inventory::default();
+        let at = [0.5, 70.0, 0.5];
+        assert!(field.spawn(&mut entities, stack(4, 1), at, [0.0; 3], PICKUP_DELAY));
+        assert_eq!(entities.len(), 1);
+        for _ in 0..PICKUP_DELAY - 1 {
+            assert_eq!(
+                field.tick(&mut entities, &mut inventory, &near(at), |_| Some(at)),
+                0
+            );
+        }
+        assert!(inventory.slot(HOTBAR_START).is_none());
+        assert_eq!(
+            field.tick(&mut entities, &mut inventory, &near(at), |_| Some(at)),
+            1
+        );
+        assert_eq!(inventory.slot(HOTBAR_START).unwrap().item, 4);
+        assert_eq!(entities.len(), 0);
+        assert_eq!(field.by_id.len(), 0);
+    }
+
+    #[test]
+    fn items_out_of_reach_stay_on_the_ground() {
+        let mut field = DropField::default();
+        let mut entities = Entities::default();
+        let mut inventory = Inventory::default();
+        let at = [5.5, 70.0, 0.5];
+        field.spawn(&mut entities, stack(4, 1), at, [0.0; 3], 0);
+        let player = near([0.5, 70.0, 0.5]);
+        assert_eq!(
+            field.tick(&mut entities, &mut inventory, &player, |_| Some(at)),
+            0
+        );
+        assert_eq!(entities.len(), 1);
+    }
+
+    #[test]
+    fn a_partly_taken_stack_keeps_its_remainder_on_the_ground() {
+        let mut field = DropField::default();
+        let mut entities = Entities::default();
+        let mut inventory = Inventory::default();
+        for slot in MAIN_START..HOTBAR_START + 9 {
+            inventory.set_slot(slot, Some(stack(4, 64)));
+        }
+        inventory.set_slot(HOTBAR_START, Some(stack(4, 62)));
+        let at = [0.5, 70.0, 0.5];
+        field.spawn(&mut entities, stack(4, 5), at, [0.0; 3], 0);
+        field.tick(&mut entities, &mut inventory, &near(at), |_| Some(at));
+        assert_eq!(inventory.slot(HOTBAR_START).unwrap().count, 64);
+        let (_, left) = entities.iter().next().unwrap();
+        assert_eq!(left.count, 3);
+    }
+
+    #[test]
+    fn items_vanish_after_five_minutes() {
+        let mut field = DropField::default();
+        let mut entities = Entities::default();
+        let mut inventory = Inventory::default();
+        let at = [0.5, 70.0, 0.5];
+        let far = near([50.0, 70.0, 50.0]);
+        field.spawn(&mut entities, stack(4, 1), at, [0.0; 3], 0);
+        for _ in 0..DESPAWN_TICKS - 1 {
+            field.tick(&mut entities, &mut inventory, &far, |_| Some(at));
+        }
+        assert_eq!(entities.len(), 1);
+        field.tick(&mut entities, &mut inventory, &far, |_| Some(at));
+        assert_eq!(entities.len(), 0);
+    }
+}

@@ -159,6 +159,7 @@ pub struct Clicker {
     using: Option<Using>,
     hit_sound_ticks: u32,
     sounds: Vec<ClickSound>,
+    destroyed: Vec<([i32; 3], BlockState)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -189,6 +190,7 @@ impl Default for Clicker {
             using: None,
             hit_sound_ticks: 0,
             sounds: Vec::new(),
+            destroyed: Vec::new(),
         }
     }
 }
@@ -203,6 +205,10 @@ impl Clicker {
 
     pub fn drain_sounds(&mut self) -> std::vec::Drain<'_, ClickSound> {
         self.sounds.drain(..)
+    }
+
+    pub fn drain_destroyed(&mut self) -> std::vec::Drain<'_, ([i32; 3], BlockState)> {
+        self.destroyed.drain(..)
     }
 
     pub fn crack(&self) -> Option<([i32; 3], u8)> {
@@ -685,6 +691,8 @@ impl Clicker {
             block,
             id: world.block(block[0], block[1], block[2]).id(),
         });
+        let old = world.block(block[0], block[1], block[2]);
+        self.destroyed.push((block, old));
         world.set_block(block[0], block[1], block[2], BlockState::AIR);
         out.push(ClickAction::Changed { block });
         self.current[1] = -1;
@@ -1356,6 +1364,17 @@ mod sound_tests {
                 }
             )]
         );
+    }
+
+    #[test]
+    fn a_finished_dig_reports_the_block_that_was_there() {
+        let mut world = world_with(DIRT);
+        let mut clicker = Clicker::default();
+        hold_ticks(&mut clicker, &mut world, true, 1);
+        let destroyed: Vec<_> = clicker.drain_destroyed().collect();
+        assert_eq!(destroyed, [(BLOCK, BlockState::new(DIRT, 0))]);
+        assert!(world.block(BLOCK[0], BLOCK[1], BLOCK[2]).is_air());
+        assert_eq!(clicker.drain_destroyed().count(), 0);
     }
 
     fn stack(item: u16) -> ItemStack {

@@ -79,6 +79,7 @@ use crate::settings::Settings;
 use crate::sim::{Phase, Sim, camera_pitch, camera_yaw};
 use crate::skins::{Kind, Look, Skins, cache_dir};
 use crate::sound::Sounds;
+use crate::survival::{self, Survival};
 use crate::tab_complete::TabCompletion;
 use crate::text::{colored_glyphs, spans_width};
 use crate::tile_view::TileView;
@@ -175,6 +176,7 @@ pub struct App {
     world: World,
     net: Option<NetSession>,
     sandbox: Option<Practice>,
+    survival: Option<Survival>,
     practice_prewarm: Receiver<sandbox::BakedWorld>,
     camera: Camera,
     sim: Sim,
@@ -734,6 +736,7 @@ impl App {
             world: World::new(),
             net: None,
             sandbox: None,
+            survival: None,
             practice_prewarm: sandbox::prewarm(),
             camera,
             sim: Sim::new(),
@@ -1214,6 +1217,7 @@ impl App {
         self.server = None;
         self.world = world;
         self.sandbox = Some(session);
+        self.survival = Some(Survival::new(survival::Mode::Survival));
         self.sim.spawn(spawn[0], spawn[1], spawn[2], 0.0, 0.0);
         self.sim.sync_camera(&mut self.camera);
         self.mesh_queue.push(&section_positions(&self.world));
@@ -1224,6 +1228,7 @@ impl App {
     fn reset_world(&mut self) {
         self.net = None;
         self.sandbox = None;
+        self.survival = None;
         self.pack_prompt = None;
         self.pack_download = None;
         self.pack_requests.clear();
@@ -1656,6 +1661,8 @@ impl App {
         let pick_boxes = &mut self.pick_boxes;
         let self_model = &mut self.self_model;
         let broken = &mut self.broken;
+        let survival = &mut self.survival;
+        let projectiles = &self.projectiles;
         let held = self.attack_held;
         self.sim.ride = self.vehicle.and_then(|id| {
             let entity = self.world.entities.get(id)?;
@@ -1721,6 +1728,11 @@ impl App {
                     if let Some(net) = net {
                         net.send_packets(drop_packets(pending_drops, ctrl, spectator))?;
                     }
+                    if let Some(survival) = survival {
+                        survival.tick(world, &player.bb, |id| {
+                            projectiles.sample(id).map(|sample| sample.position)
+                        });
+                    }
                     if spectator {
                         return Ok(());
                     }
@@ -1756,6 +1768,13 @@ impl App {
                     };
                     clicker.tick(world, &picked, click_input, &env, actions);
                     tick_input.using_item = clicker.is_using();
+                    if let Some(survival) = survival {
+                        let mut changed = Vec::new();
+                        survival.after_clicks(world, clicker, &mut changed);
+                        for [x, y, z] in changed {
+                            sections_affected_by(x, y, z, broken);
+                        }
+                    }
                     let own = [player.x, player.y, player.z];
                     for sound in clicker.drain_sounds() {
                         match sound {
@@ -1857,6 +1876,10 @@ impl App {
                     }
                 }
             })?;
+        if self.survival.is_some() {
+            self.animator.track(&self.world.entities);
+            self.projectiles.sync(&self.world.entities);
+        }
         if !self.broken.is_empty() {
             self.broken.sort_unstable_by_key(|p| (p.x, p.z, p.y));
             self.broken.dedup();
