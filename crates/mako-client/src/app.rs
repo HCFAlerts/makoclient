@@ -3838,6 +3838,7 @@ impl App {
             self.cloud_ticks += f64::from(dt) * mako_render::daylight::TICKS_PER_SECOND;
         }
         if let Some(gfx) = &mut self.gfx {
+            gfx.renderer.advance_block_animations(f64::from(dt));
             gfx.renderer.set_sky_state(SkyState {
                 time: self.day.time(),
                 dimension: self.dimension,
