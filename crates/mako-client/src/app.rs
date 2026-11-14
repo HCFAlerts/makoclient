@@ -2305,6 +2305,7 @@ impl App {
                         pitch: player.pitch,
                         adventure: self.gamemode == 2,
                         local,
+                        own_id: net.as_ref().and_then(|net| net.own_entity_id()),
                     };
                     actions.clear();
                     let click_input = ClickInput {
