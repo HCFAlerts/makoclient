@@ -1048,6 +1048,7 @@ impl Hud {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chat::Format;
 
     fn hud() -> Hud {
         Hud::new(BitmapFont::from_atlas(&[]))
@@ -1209,7 +1210,7 @@ mod tests {
                 vec![Span {
                     text: i.to_string(),
                     color: rgb(WHITE),
-                    italic: false,
+                    format: Format::default(),
                 }],
                 0,
                 now,
@@ -1260,7 +1261,7 @@ mod tests {
             vec![Span {
                 text: "hello".into(),
                 color: rgb(WHITE),
-                italic: false,
+                format: Format::default(),
             }],
             0,
             now,

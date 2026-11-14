@@ -2,7 +2,7 @@ use mako_assets::{GUI_ACHIEVEMENT_MAP, GUI_BACKGROUND};
 use mako_render::{Ui, rgb};
 use mako_world::ItemStack;
 
-use crate::chat::{Span, Translations};
+use crate::chat::{Format, Span, Translations};
 use crate::font::BitmapFont;
 use crate::items::ItemIcons;
 use crate::statistics::{Stats, sheet_uv};
@@ -337,7 +337,7 @@ fn tooltip(
         &[Span {
             text: description,
             color: rgb(if distance <= 1 { 0xa0a0a0 } else { 0x705050 }),
-            italic: false,
+            format: Format::default(),
         }],
         width,
     );

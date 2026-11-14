@@ -310,7 +310,7 @@ impl ChatView {
                     with_alpha(self.display_color(piece.span.color), alpha),
                     scale,
                     true,
-                    piece.span.italic,
+                    piece.span.format,
                 );
             }
         }
@@ -333,7 +333,7 @@ impl ChatView {
         let local_x = TEXT_LEFT + (x - TEXT_LEFT) / scale;
         let mut pen = TEXT_LEFT;
         for piece in &line.pieces {
-            pen += font.width(&piece.span.text);
+            pen += font.width_styled(&piece.span.text, piece.span.format.bold);
             if local_x < pen {
                 return Some(piece);
             }
@@ -482,7 +482,7 @@ mod tests {
         assert!(view.lines.iter().all(|l| {
             l.pieces
                 .iter()
-                .map(|p| font().width(&p.span.text))
+                .map(|p| font().width_styled(&p.span.text, p.span.format.bold))
                 .sum::<f32>()
                 <= ChatSettings::default().width_px()
         }));

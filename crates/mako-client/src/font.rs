@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use mako_assets::{GUI_ATLAS_HEIGHT, GUI_ATLAS_SIZE, GUI_FONT};
 use mako_render::{Color, Ui, Weight};
@@ -85,6 +86,36 @@ fn draw_cell(
     ui.quad(x, y, &pos, &uv, color);
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Format {
+    pub italic: bool,
+    pub bold: bool,
+    pub underline: bool,
+    pub strike: bool,
+    pub obfuscated: bool,
+}
+
+static SCRAMBLE: AtomicU32 = AtomicU32::new(0x2545_f491);
+const SCRAMBLE_TRIES: usize = 64;
+const SCRAMBLE_FIRST: u8 = b' ';
+const SCRAMBLE_LAST: u8 = b'~';
+
+fn next_random() -> u32 {
+    let mut x = SCRAMBLE.load(Ordering::Relaxed);
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    SCRAMBLE.store(x, Ordering::Relaxed);
+    x
+}
+
+fn bold_offset(glyph: Glyph) -> f32 {
+    match glyph {
+        Glyph::Page(_) | Glyph::Empty => 0.5,
+        Glyph::Space | Glyph::Sheet(_) => 1.0,
+    }
+}
+
 fn shadow(color: Color) -> Color {
     [color[0] * 0.25, color[1] * 0.25, color[2] * 0.25, color[3]]
 }
@@ -168,29 +199,69 @@ impl BitmapFont {
         }
     }
 
+    fn styled_advance(&self, glyph: Glyph, bold: bool) -> f32 {
+        let extra = if bold { bold_offset(glyph) } else { 0.0 };
+        self.advance(glyph) + extra
+    }
+
+    fn scrambled(&self, code: u8) -> u8 {
+        let width = self.widths[usize::from(code)];
+        for _ in 0..SCRAMBLE_TRIES {
+            let span = u32::from(SCRAMBLE_LAST - SCRAMBLE_FIRST) + 1;
+            let pick = SCRAMBLE_FIRST + (next_random() % span) as u8;
+            if self.widths[usize::from(pick)] == width {
+                return pick;
+            }
+        }
+        code
+    }
+
     pub fn width(&self, text: &str) -> f32 {
         text.chars().map(|c| self.char_advance(c)).sum()
+    }
+
+    pub fn width_styled(&self, text: &str, bold: bool) -> f32 {
+        text.chars()
+            .map(|c| self.char_advance_styled(c, bold))
+            .sum()
     }
 
     pub fn glyph_positions<'a>(
         &'a self,
         text: &'a str,
     ) -> impl Iterator<Item = (u8, f32)> + Clone + 'a {
-        text.chars().scan(0.0f32, move |pen, c| {
-            let glyph = self.glyph(c);
-            let x = *pen;
-            *pen += self.advance(glyph);
-            let code = match glyph {
-                Glyph::Space => b' ',
-                Glyph::Sheet(code) => code,
-                Glyph::Page(_) | Glyph::Empty => NO_SHEET_GLYPH,
-            };
-            Some((code, x))
-        })
+        self.glyph_positions_styled(text, Format::default())
+    }
+
+    pub fn glyph_positions_styled<'a>(
+        &'a self,
+        text: &'a str,
+        format: Format,
+    ) -> impl Iterator<Item = (u8, f32)> + Clone + 'a {
+        text.chars()
+            .scan(0.0f32, move |pen, c| {
+                let glyph = self.glyph(c);
+                let x = *pen;
+                *pen += self.styled_advance(glyph, format.bold);
+                let code = match glyph {
+                    Glyph::Space => b' ',
+                    Glyph::Sheet(code) if format.obfuscated => self.scrambled(code),
+                    Glyph::Sheet(code) => code,
+                    Glyph::Page(_) | Glyph::Empty => NO_SHEET_GLYPH,
+                };
+                let echo = (format.bold && code != b' ').then(|| (code, x + bold_offset(glyph)));
+                Some([Some((code, x)), echo])
+            })
+            .flatten()
+            .flatten()
     }
 
     pub fn char_advance(&self, c: char) -> f32 {
         self.advance(self.glyph(c))
+    }
+
+    pub fn char_advance_styled(&self, c: char, bold: bool) -> f32 {
+        self.styled_advance(self.glyph(c), bold)
     }
 
     fn draw_page_glyph(
@@ -234,7 +305,7 @@ impl BitmapFont {
         text: &str,
         color: Color,
         scale: f32,
-        italic: bool,
+        format: Format,
     ) -> f32 {
         if !self.loaded {
             let size = 7.5 * scale;
@@ -242,24 +313,44 @@ impl BitmapFont {
         }
         let mut pen = x;
         for c in text.chars() {
-            let glyph = self.glyph(c);
-            match glyph {
-                Glyph::Sheet(code) => {
-                    let src = [
-                        (GUI_FONT.x + u32::from(code % 16) * CELL) as f32,
-                        (GUI_FONT.y + u32::from(code / 16) * CELL) as f32,
-                        CELL as f32,
-                        CELL as f32,
-                    ];
-                    let size = (CELL as f32 * scale, CELL as f32 * scale);
-                    draw_cell(ui, (pen, y), size, src, color, shear(italic, scale));
+            let glyph = match self.glyph(c) {
+                Glyph::Sheet(code) if format.obfuscated => Glyph::Sheet(self.scrambled(code)),
+                glyph => glyph,
+            };
+            let passes = if format.bold { 2 } else { 1 };
+            for pass in 0..passes {
+                let at = pen + pass as f32 * bold_offset(glyph) * scale;
+                match glyph {
+                    Glyph::Sheet(code) => {
+                        let src = [
+                            (GUI_FONT.x + u32::from(code % 16) * CELL) as f32,
+                            (GUI_FONT.y + u32::from(code / 16) * CELL) as f32,
+                            CELL as f32,
+                            CELL as f32,
+                        ];
+                        let size = (CELL as f32 * scale, CELL as f32 * scale);
+                        draw_cell(ui, (at, y), size, src, color, shear(format.italic, scale));
+                    }
+                    Glyph::Page(point) => {
+                        self.draw_page_glyph(ui, (at, y), point, color, scale, format.italic)
+                    }
+                    Glyph::Space | Glyph::Empty => {}
                 }
-                Glyph::Page(point) => {
-                    self.draw_page_glyph(ui, (pen, y), point, color, scale, italic)
-                }
-                Glyph::Space | Glyph::Empty => {}
             }
-            pen += self.advance(glyph) * scale;
+            pen += self.styled_advance(glyph, format.bold) * scale;
+        }
+        if format.strike {
+            ui.rect(x, y + 3.0 * scale, pen - x, scale, color, 0.0);
+        }
+        if format.underline {
+            ui.rect(
+                x - scale,
+                y + 8.0 * scale,
+                pen - x + scale,
+                scale,
+                color,
+                0.0,
+            );
         }
         pen - x
     }
@@ -285,7 +376,15 @@ impl BitmapFont {
         scale: f32,
         with_shadow: bool,
     ) -> f32 {
-        self.draw_styled(ui, origin, text, color, scale, with_shadow, false)
+        self.draw_styled(
+            ui,
+            origin,
+            text,
+            color,
+            scale,
+            with_shadow,
+            Format::default(),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -297,7 +396,7 @@ impl BitmapFont {
         color: Color,
         scale: f32,
         with_shadow: bool,
-        italic: bool,
+        format: Format,
     ) -> f32 {
         if with_shadow {
             self.glyphs(
@@ -306,14 +405,14 @@ impl BitmapFont {
                 text,
                 shadow(color),
                 scale,
-                italic,
+                format,
             );
         }
-        self.glyphs(ui, (x, y), text, color, scale, italic)
+        self.glyphs(ui, (x, y), text, color, scale, format)
     }
 
     pub fn draw_flat(&self, ui: &mut Ui, x: f32, y: f32, text: &str, color: Color) -> f32 {
-        self.glyphs(ui, (x, y), text, color, 1.0, false)
+        self.glyphs(ui, (x, y), text, color, 1.0, Format::default())
     }
 
     pub fn draw_centered(&self, ui: &mut Ui, cx: f32, y: f32, text: &str, color: Color) {
@@ -473,5 +572,35 @@ mod tests {
         assert_eq!(shear(false, 2.0), 0.0);
         assert_eq!(shear(true, 1.0), 1.0);
         assert_eq!(shear(true, 3.0), 3.0);
+    }
+
+    #[test]
+    fn bold_advances_one_pixel_more_per_glyph() {
+        let font = BitmapFont::from_atlas(&atlas_with_glyph(b'i', 1));
+        assert_eq!(font.width("ii"), 4.0);
+        assert_eq!(font.width_styled("ii", true), 6.0);
+        assert_eq!(font.width_styled(" ", true), font.width(" ") + 1.0);
+        let bold = Format {
+            bold: true,
+            ..Format::default()
+        };
+        let positions: Vec<(u8, f32)> = font.glyph_positions_styled("i", bold).collect();
+        assert_eq!(positions, [(b'i', 0.0), (b'i', 1.0)]);
+    }
+
+    #[test]
+    fn obfuscated_glyphs_keep_their_width() {
+        let font = BitmapFont::from_atlas(&atlas_with_glyph(b'i', 1));
+        let format = Format {
+            obfuscated: true,
+            ..Format::default()
+        };
+        for _ in 0..50 {
+            let code = font.glyph_positions_styled("i", format).next().unwrap().0;
+            assert_eq!(
+                font.widths[usize::from(code)],
+                font.widths[usize::from(b'i')]
+            );
+        }
     }
 }

@@ -762,10 +762,7 @@ impl ContainerUi {
             && TABS[i].tooltip
         {
             let name = translate(lang, TABS[i].key);
-            let line = tooltip::Line {
-                text: name,
-                color: rgb(WHITE),
-            };
+            let line = tooltip::Line::plain(name, rgb(WHITE));
             tooltip::draw_lines(ui, font, &[line], mx, my);
         }
         preview

@@ -24,7 +24,7 @@ fn push_text(out: &mut Vec<Span>, span: &Span, range: std::ops::Range<usize>) {
         out.push(Span {
             text: span.text[range].to_string(),
             color: span.color,
-            italic: span.italic,
+            format: span.format,
         });
     }
 }
@@ -240,6 +240,7 @@ impl ServerUi {
 
 #[cfg(test)]
 mod tests {
+    use crate::chat::Format;
     use mako_protocol::play::server_ui::TitleAction;
     use mako_world::scoreboard::{ObjectiveKind, ObjectiveMode, TeamAction, TeamInfo};
     use mako_world::{PlayerInfo, PlayerListUpdate};
@@ -328,7 +329,7 @@ mod tests {
             span: Span {
                 text: "<Notch> hi Notchy".into(),
                 color: rgb(0xffffff),
-                italic: false,
+                format: Format::default(),
             },
             click: None,
             hover: None,
