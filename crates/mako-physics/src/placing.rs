@@ -65,8 +65,30 @@ const REED_ITEMS: &[(u16, u16)] = &[
     (380, 118),
     (390, 140),
     (404, 149),
-    (410, HOPPER),
+    (287, 132),
 ];
+const MINECARTS: &[u16] = &[328, 342, 343, 407, 408];
+const RAILS: &[u16] = &[27, 28, 66, 157];
+const FENCES: &[u16] = &[85, 113, 188, 189, 190, 191, 192];
+const RECORDS: std::ops::RangeInclusive<u16> = 2256..=2267;
+const HOES: std::ops::RangeInclusive<u16> = 290..=294;
+const PAINTING: u16 = 321;
+const ITEM_FRAME: u16 = 389;
+const ARMOR_STAND: u16 = 416;
+const BANNER: u16 = 425;
+const LEAD: u16 = 420;
+const FIRE_CHARGE: u16 = 385;
+const ENDER_EYE: u16 = 381;
+const DYE: u16 = 351;
+const BONE_MEAL: i16 = 15;
+const COCOA_BEANS: i16 = 3;
+const JUKEBOX: u16 = 84;
+const END_PORTAL_FRAME: u16 = 120;
+const CACTUS: u16 = 81;
+const DOUBLE_PLANT: u16 = 175;
+const DOUBLE_PLANT_UPPER: u8 = 10;
+const SNOW_MAX_META: u8 = 7;
+const MUSHROOM_MAX_LIGHT: u8 = 13;
 const SIGN: u16 = 323;
 const BED: u16 = 355;
 const SKULL: u16 = 397;
@@ -82,6 +104,7 @@ pub(crate) enum Placement {
     Assumed,
     Placed { first: Cell, second: Option<Cell> },
     Ignite { at: [i32; 3] },
+    Spent,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -106,6 +129,47 @@ fn is_replaceable(state: BlockState) -> bool {
         SNOW_LAYER => state.meta() == 0,
         _ => false,
     }
+}
+
+fn is_replaceable_material(state: BlockState) -> bool {
+    state.id() == SNOW_LAYER || is_replaceable(state)
+}
+
+fn has_meta_zero(item: u16) -> bool {
+    matches!(
+        item,
+        25 | 30
+            | 46
+            | 52
+            | 58
+            | 70
+            | 72
+            | 79
+            | 84
+            | 88
+            | 101
+            | 102
+            | 103
+            | 110
+            | 116
+            | 122
+            | 123
+            | 129
+            | 137
+            | 138
+            | 147
+            | 148
+            | 151
+            | 152
+            | 153
+            | 165
+            | 169
+    ) || FENCES.contains(&item)
+        || RAILS.contains(&item)
+}
+
+fn has_damage_meta(item: u16) -> bool {
+    matches!(item, 97 | 139 | 160 | 168 | 171 | 179)
 }
 
 fn is_plain_cube(item: u16) -> bool {
@@ -195,6 +259,105 @@ fn torch_support(world: &World, at: [i32; 3], face: u8) -> bool {
 
 fn torch_any_support(world: &World, at: [i32; 3]) -> bool {
     (1..6).any(|face| torch_support(world, at, face))
+}
+
+fn bush_soil(item: u16, soil: BlockState) -> bool {
+    match item {
+        6 | 31 | 37 | 38 | DOUBLE_PLANT => matches!(soil.id(), 2 | 3 | FARMLAND),
+        32 => matches!(soil.id(), 3 | 12 | 159 | 172),
+        111 => soil.id() == 9,
+        _ => false,
+    }
+}
+
+fn mushroom_can_stay(world: &World, at: [i32; 3]) -> bool {
+    let soil = block_at(world, down(at));
+    if soil.id() == 110 || (soil.id() == 3 && soil.meta() == 2) {
+        return true;
+    }
+    let light = world
+        .sky_light_at(at[0], at[1], at[2])
+        .max(world.block_light_at(at[0], at[1], at[2]));
+    light < MUSHROOM_MAX_LIGHT && is_opaque_cube(soil.id())
+}
+
+fn cactus_can_stay(world: &World, at: [i32; 3]) -> bool {
+    let free = HORIZONTAL_OFFSETS
+        .iter()
+        .all(|[dx, dz]| !is_solid_material(world, [at[0] + dx, at[1], at[2] + dz]));
+    free && matches!(block_at(world, down(at)).id(), CACTUS | 12)
+}
+
+fn snow_support(world: &World, at: [i32; 3]) -> bool {
+    let below = block_at(world, down(at));
+    match below.id() {
+        79 | 174 => false,
+        18 | 161 => true,
+        SNOW_LAYER => below.meta() >= 6,
+        id => is_opaque_cube(id) && blocks_movement(id),
+    }
+}
+
+fn vine_support(world: &World, at: [i32; 3], face: u8) -> bool {
+    let support = match face {
+        FACE_UP => up(at),
+        2..=5 => behind(at, face),
+        _ => return false,
+    };
+    let id = block_at(world, support).id();
+    kind(id) == Kind::Full && blocks_movement(id)
+}
+
+fn vine_meta(face: u8) -> u8 {
+    match face {
+        2 => 1,
+        3 => 4,
+        4 => 8,
+        5 => 2,
+        _ => 0,
+    }
+}
+
+fn horizontal_index(face: u8) -> u8 {
+    match face {
+        2 => 2,
+        4 => 1,
+        5 => 3,
+        _ => 0,
+    }
+}
+
+fn hopper_meta(face: u8) -> u8 {
+    match face ^ 1 {
+        FACE_UP => FACE_DOWN,
+        other => other,
+    }
+}
+
+fn next_to_cactus(world: &World, at: [i32; 3]) -> bool {
+    HORIZONTAL_OFFSETS
+        .iter()
+        .any(|[dx, dz]| block_at(world, [at[0] + dx, at[1], at[2] + dz]).id() == CACTUS)
+}
+
+fn can_grow(world: &World, at: [i32; 3]) -> bool {
+    let state = block_at(world, at);
+    let meta = state.meta();
+    match state.id() {
+        59 | 104 | 105 | 141 | 142 => meta < 7,
+        2 | 6 | 39 | 40 => true,
+        31 => meta != 0,
+        127 => meta >> 2 < 2,
+        DOUBLE_PLANT => {
+            let lower = if meta & 8 != 0 {
+                block_at(world, down(at))
+            } else {
+                state
+            };
+            lower.id() == DOUBLE_PLANT && !matches!(lower.meta() & 7, 2 | 3)
+        }
+        _ => false,
+    }
 }
 
 fn torch_meta(face: u8) -> u8 {
@@ -362,8 +525,20 @@ fn can_place_at(world: &World, item: u16, at: [i32; 3], face: u8) -> bool {
                     || matches!(kind(support.id()), Kind::Slab | Kind::Stairs))
         }
         107 | 183..=187 => is_solid_material(world, down(at)),
-        27 | 28 | 66 | 157 | 70 | 72 | 147 | 148 => has_solid_top(world, down(at)),
+        27 | 28 | 66 | 157 => has_solid_top(world, down(at)),
+        70 | 72 | 147 | 148 => {
+            has_solid_top(world, down(at)) || FENCES.contains(&block_at(world, down(at)).id())
+        }
         171 => block_at(world, down(at)).id() != AIR,
+        6 | 31 | 32 | 37 | 38 | 111 => bush_soil(item, block_at(world, down(at))),
+        DOUBLE_PLANT => {
+            bush_soil(item, block_at(world, down(at))) && block_at(world, up(at)).id() == AIR
+        }
+        39 | 40 => mushroom_can_stay(world, at),
+        CACTUS => cactus_can_stay(world, at),
+        SNOW_LAYER => snow_support(world, at),
+        106 => vine_support(world, at, face),
+        131 => (2..6).contains(&face) && is_normal_cube(world, behind(at, face)),
         _ => true,
     }
 }
@@ -417,6 +592,16 @@ fn placed_state(
         145 => BlockState::new(item, ((facing + 1) & 3) as u8 | (((damage & 3) as u8) << 2)),
         69 => lever_state(world, at, face, view),
         77 | 143 => button_state(world, item, at, face),
+        18 | 161 => BlockState::new(item, (meta & 3) | 4),
+        6 => BlockState::new(item, meta & 7),
+        31 | 38 => BlockState::new(item, meta),
+        32 | 37 | 39 | 40 | 111 | CACTUS | SNOW_LAYER => BlockState::new(item, 0),
+        106 => BlockState::new(item, vine_meta(face)),
+        131 => BlockState::new(item, horizontal_index(face)),
+        END_PORTAL_FRAME => BlockState::new(item, ((facing + 2) & 3) as u8),
+        HOPPER => BlockState::new(item, hopper_meta(face)),
+        id if has_meta_zero(id) => BlockState::new(id, 0),
+        id if has_damage_meta(id) => BlockState::new(id, meta),
         id if is_plain_cube(id) => BlockState::new(id, meta),
         _ => return None,
     };
@@ -480,7 +665,7 @@ impl Context<'_> {
         if is_blocked(self.world, at, id, self.player_box, self.blockers) {
             return false;
         }
-        if !is_replaceable(block_at(self.world, at)) {
+        if !is_replaceable_material(block_at(self.world, at)) {
             return false;
         }
         can_place_at(self.world, id, at, face)
@@ -490,6 +675,9 @@ impl Context<'_> {
         let item = self.stack.item;
         if matches!(item, 44 | 126 | 182) {
             return self.slab();
+        }
+        if item == SNOW_LAYER {
+            return self.snow();
         }
         let (at, face) = self.target();
         if !self.can_be_placed(at, face, item) {
@@ -509,12 +697,76 @@ impl Context<'_> {
                 usize::from(horizontal_facing(self.view.yaw)),
             );
         }
+        if item == DOUBLE_PLANT {
+            return Placement::Placed {
+                first: (at, BlockState::new(item, (self.stack.damage & 7) as u8)),
+                second: Some((up(at), BlockState::new(item, DOUBLE_PLANT_UPPER))),
+            };
+        }
         match placed_state(self.world, item, self.stack.damage, at, face, self.view) {
             Some(state) => Placement::Placed {
                 first: (at, state),
                 second: None,
             },
             None => Placement::Assumed,
+        }
+    }
+
+    fn snow(&self) -> Placement {
+        let clicked = self.clicked();
+        let (check_at, check_face) = if clicked.id() == SNOW_LAYER {
+            (self.block, FACE_UP)
+        } else if is_replaceable(clicked) {
+            (self.block, self.face)
+        } else {
+            (step(self.block, self.face), self.face)
+        };
+        if !self.can_be_placed(check_at, check_face, SNOW_LAYER) {
+            return Placement::Refused;
+        }
+        if self.view.adventure {
+            return Placement::Declined;
+        }
+        let at = if (self.face == FACE_UP && clicked.id() == SNOW_LAYER) || is_replaceable(clicked)
+        {
+            self.block
+        } else {
+            step(self.block, self.face)
+        };
+        let there = block_at(self.world, at);
+        if there.id() == SNOW_LAYER && there.meta() < SNOW_MAX_META {
+            let meta = there.meta() + 1;
+            let layer = Aabb::new(
+                f64::from(at[0]),
+                f64::from(at[1]),
+                f64::from(at[2]),
+                f64::from(at[0] + 1),
+                f64::from(at[1]) + f64::from(meta) * 0.125,
+                f64::from(at[2] + 1),
+            );
+            if !layer.intersects(self.player_box)
+                && !self.blockers.iter().any(|b| layer.intersects(b))
+            {
+                return Placement::Placed {
+                    first: (at, BlockState::new(SNOW_LAYER, meta)),
+                    second: None,
+                };
+            }
+        }
+        let next = if is_replaceable(there) {
+            at
+        } else {
+            step(at, self.face)
+        };
+        if !self.can_be_placed(next, self.face, SNOW_LAYER) {
+            return Placement::Declined;
+        }
+        if !(0..WORLD_TOP).contains(&next[1]) {
+            return Placement::Swing;
+        }
+        Placement::Placed {
+            first: (next, BlockState::new(SNOW_LAYER, 0)),
+            second: None,
         }
     }
 
@@ -667,10 +919,129 @@ impl Context<'_> {
             || !blocks_movement(clicked)
             || self.view.adventure
             || !is_replaceable(block_at(self.world, at))
+            || next_to_cactus(self.world, at)
         {
             return Placement::Declined;
         }
         Placement::Swing
+    }
+
+    fn armor_stand(&self) -> Placement {
+        if self.face == FACE_DOWN {
+            return Placement::Declined;
+        }
+        let at = if is_replaceable(self.clicked()) {
+            self.block
+        } else {
+            step(self.block, self.face)
+        };
+        let free = |cell: [i32; 3]| {
+            let state = block_at(self.world, cell);
+            state.id() == AIR || is_replaceable(state)
+        };
+        if self.view.adventure || !free(at) || !free(up(at)) {
+            return Placement::Declined;
+        }
+        let space = Aabb::new(
+            f64::from(at[0]),
+            f64::from(at[1]),
+            f64::from(at[2]),
+            f64::from(at[0] + 1),
+            f64::from(at[1] + 2),
+            f64::from(at[2] + 1),
+        );
+        if space.intersects(self.player_box) || self.blockers.iter().any(|b| space.intersects(b)) {
+            return Placement::Declined;
+        }
+        Placement::Spent
+    }
+
+    fn minecart(&self) -> Placement {
+        if RAILS.contains(&self.clicked().id()) {
+            Placement::Spent
+        } else {
+            Placement::Declined
+        }
+    }
+
+    fn hanging(&self) -> Placement {
+        if self.face < 2 || self.view.adventure {
+            return Placement::Declined;
+        }
+        let front_id = block_at(self.world, step(self.block, self.face)).id();
+        if is_solid_material(self.world, self.block)
+            && (front_id == AIR || !blocks_movement(front_id))
+        {
+            Placement::Spent
+        } else {
+            Placement::Swing
+        }
+    }
+
+    fn hoe(&self) -> Placement {
+        let clicked = self.clicked();
+        let tillable = clicked.id() == 2 || (clicked.id() == 3 && clicked.meta() < 2);
+        if self.view.adventure
+            || self.face == FACE_DOWN
+            || block_at(self.world, up(self.block)).id() != AIR
+            || !tillable
+        {
+            return Placement::Declined;
+        }
+        Placement::Swing
+    }
+
+    fn dye(&self) -> Placement {
+        if self.view.adventure {
+            return Placement::Declined;
+        }
+        match self.stack.damage {
+            BONE_MEAL if can_grow(self.world, self.block) => Placement::Swing,
+            COCOA_BEANS => self.cocoa(),
+            _ => Placement::Declined,
+        }
+    }
+
+    fn cocoa(&self) -> Placement {
+        let clicked = self.clicked();
+        if clicked.id() != 17 || clicked.meta() & 3 != 3 || self.face < 2 {
+            return Placement::Declined;
+        }
+        let at = step(self.block, self.face);
+        if block_at(self.world, at).id() != AIR {
+            return Placement::Swing;
+        }
+        let meta = horizontal_index(self.face ^ 1);
+        Placement::Placed {
+            first: (at, BlockState::new(127, meta)),
+            second: None,
+        }
+    }
+
+    fn ender_eye(&self) -> Placement {
+        let clicked = self.clicked();
+        if !self.view.adventure && clicked.id() == END_PORTAL_FRAME && clicked.meta() & 4 == 0 {
+            Placement::Swing
+        } else {
+            Placement::Declined
+        }
+    }
+
+    fn record(&self) -> Placement {
+        let clicked = self.clicked();
+        if clicked.id() == JUKEBOX && clicked.meta() & 1 == 0 {
+            Placement::Swing
+        } else {
+            Placement::Declined
+        }
+    }
+
+    fn lead(&self) -> Placement {
+        if FENCES.contains(&self.clicked().id()) {
+            Placement::Swing
+        } else {
+            Placement::Declined
+        }
     }
 
     fn skull(&self) -> Placement {
@@ -695,7 +1066,7 @@ impl Context<'_> {
         if self.view.adventure {
             return Placement::Declined;
         }
-        let (at, face) = self.target();
+        let (at, _) = self.target();
         let below = down(at);
         let supported = match block_id {
             92 => is_solid_material(self.world, below),
@@ -723,10 +1094,6 @@ impl Context<'_> {
         let facing = usize::from(horizontal_facing(self.view.yaw));
         let meta = match block_id {
             93 | 149 => ((facing + 2) & 3) as u8,
-            HOPPER => match face ^ 1 {
-                FACE_UP => FACE_DOWN,
-                other => other,
-            },
             _ => 0,
         };
         Placement::Placed {
@@ -773,9 +1140,17 @@ pub(crate) fn place(
     match item {
         REDSTONE_ITEM => context.dust(),
         FLINT_AND_STEEL => context.ignite(),
-        SIGN => context.sign(),
+        SIGN | BANNER => context.sign(),
         SKULL => context.skull(),
-        BED | SPAWN_EGG => Placement::Swing,
+        ARMOR_STAND => context.armor_stand(),
+        PAINTING | ITEM_FRAME => context.hanging(),
+        DYE => context.dye(),
+        ENDER_EYE => context.ender_eye(),
+        LEAD => context.lead(),
+        BED | SPAWN_EGG | FIRE_CHARGE => Placement::Swing,
+        id if MINECARTS.contains(&id) => context.minecart(),
+        id if HOES.contains(&id) => context.hoe(),
+        id if RECORDS.contains(&id) => context.record(),
         _ => Placement::Declined,
     }
 }
@@ -1044,9 +1419,9 @@ mod tests {
         assert_eq!(first, ([2, FLOOR + 1, 2], BlockState::new(93, 0)));
         let (first, _) = placed(put(&w, 354, 0, top(), 1, &v));
         assert_eq!(first.1, BlockState::new(92, 0));
-        let (first, _) = placed(put(&w, 410, 0, post(), 5, &v));
+        let (first, _) = placed(put(&w, 154, 0, post(), 5, &v));
         assert_eq!(first, ([6, FLOOR + 1, 5], BlockState::new(154, 4)));
-        let (first, _) = placed(put(&w, 410, 0, post(), 1, &v));
+        let (first, _) = placed(put(&w, 154, 0, post(), 1, &v));
         assert_eq!(first.1, BlockState::new(154, 0));
         assert_eq!(put(&w, 338, 0, top(), 1, &v), Placement::Swing);
         w.set_block(3, FLOOR, 2, BlockState::new(9, 0));
@@ -1120,5 +1495,247 @@ mod tests {
         let (first, _) = placed(put(&w, 77, 0, [2, FLOOR + 2, 2], 4, &v));
         assert_eq!(first, ([1, FLOOR + 2, 2], BlockState::new(77, 2)));
         assert_eq!(put(&w, 77, 0, [5, FLOOR + 3, 5], 2, &v), Placement::Refused);
+    }
+
+    fn with_floor(id: u16, meta: u8) -> World {
+        let mut w = world();
+        w.set_block(2, FLOOR, 2, BlockState::new(id, meta));
+        w
+    }
+
+    #[test]
+    fn plants_need_their_soil() {
+        let v = view(0.0);
+        assert_eq!(put(&world(), 6, 2, top(), 1, &v), Placement::Refused);
+        let grass = with_floor(2, 0);
+        let (first, _) = placed(put(&grass, 6, 10, top(), 1, &v));
+        assert_eq!(first, ([2, FLOOR + 1, 2], BlockState::new(6, 2)));
+        let (first, _) = placed(put(&grass, 38, 3, top(), 1, &v));
+        assert_eq!(first.1, BlockState::new(38, 3));
+        let (first, _) = placed(put(&grass, 31, 1, top(), 1, &v));
+        assert_eq!(first.1, BlockState::new(31, 1));
+        assert_eq!(put(&grass, 32, 0, top(), 1, &v), Placement::Refused);
+        let sand = with_floor(12, 0);
+        let (first, _) = placed(put(&sand, 32, 0, top(), 1, &v));
+        assert_eq!(first.1, BlockState::new(32, 0));
+        let mut water = world();
+        water.set_block(4, FLOOR, 5, BlockState::new(9, 0));
+        let (first, _) = placed(put(&water, 111, 0, post(), 4, &v));
+        assert_eq!(first, ([4, FLOOR + 1, 5], BlockState::new(111, 0)));
+        assert_eq!(put(&grass, 111, 0, top(), 1, &v), Placement::Refused);
+    }
+
+    #[test]
+    fn mushrooms_stand_on_mycelium_or_podzol_but_not_in_light() {
+        let v = view(0.0);
+        let (first, _) = placed(put(&with_floor(110, 0), 39, 0, top(), 1, &v));
+        assert_eq!(first.1, BlockState::new(39, 0));
+        let (first, _) = placed(put(&with_floor(3, 2), 40, 0, top(), 1, &v));
+        assert_eq!(first.1, BlockState::new(40, 0));
+        let mut lit = world();
+        lit.set_has_sky_light(true);
+        lit.compute_light();
+        assert_eq!(put(&lit, 40, 0, top(), 1, &v), Placement::Refused);
+    }
+
+    #[test]
+    fn cactus_needs_sand_and_free_sides() {
+        let v = view(0.0);
+        assert_eq!(put(&world(), 81, 0, top(), 1, &v), Placement::Refused);
+        let mut sand = with_floor(12, 0);
+        let (first, _) = placed(put(&sand, 81, 0, top(), 1, &v));
+        assert_eq!(first, ([2, FLOOR + 1, 2], BlockState::new(81, 0)));
+        sand.set_block(3, FLOOR + 1, 2, BlockState::new(STONE, 0));
+        assert_eq!(put(&sand, 81, 0, top(), 1, &v), Placement::Refused);
+        sand.set_block(3, FLOOR + 1, 2, BlockState::new(50, 5));
+        assert!(matches!(
+            put(&sand, 81, 0, top(), 1, &v),
+            Placement::Placed { .. }
+        ));
+    }
+
+    #[test]
+    fn double_plants_set_both_halves() {
+        let v = view(0.0);
+        let mut grass = with_floor(2, 0);
+        let (first, second) = placed(put(&grass, 175, 4, top(), 1, &v));
+        assert_eq!(first, ([2, FLOOR + 1, 2], BlockState::new(175, 4)));
+        assert_eq!(second, Some(([2, FLOOR + 2, 2], BlockState::new(175, 10))));
+        grass.set_block(2, FLOOR + 2, 2, BlockState::new(STONE, 0));
+        assert_eq!(put(&grass, 175, 4, top(), 1, &v), Placement::Refused);
+    }
+
+    #[test]
+    fn snow_layers_stack_and_need_support() {
+        let v = view(0.0);
+        let (first, _) = placed(put(&world(), 78, 0, top(), 1, &v));
+        assert_eq!(first, ([2, FLOOR + 1, 2], BlockState::new(78, 0)));
+        let mut w = world();
+        w.set_block(2, FLOOR + 1, 2, BlockState::new(78, 2));
+        let (first, _) = placed(put(&w, 78, 0, [2, FLOOR + 1, 2], 1, &v));
+        assert_eq!(first, ([2, FLOOR + 1, 2], BlockState::new(78, 3)));
+        let (first, _) = placed(put(&w, 78, 0, [2, FLOOR + 1, 2], 4, &v));
+        assert_eq!(first, ([1, FLOOR + 1, 2], BlockState::new(78, 0)));
+        w.set_block(3, FLOOR + 1, 2, BlockState::new(STONE, 0));
+        let (first, _) = placed(put(&w, 78, 0, [3, FLOOR + 1, 2], 4, &v));
+        assert_eq!(first, ([2, FLOOR + 1, 2], BlockState::new(78, 3)));
+        w.set_block(2, FLOOR + 1, 2, BlockState::new(78, 7));
+        let (first, _) = placed(put(&w, 78, 0, [2, FLOOR + 1, 2], 1, &v));
+        assert_eq!(first, ([2, FLOOR + 2, 2], BlockState::new(78, 0)));
+        assert_eq!(
+            put(&with_floor(79, 0), 78, 0, top(), 1, &v),
+            Placement::Refused
+        );
+    }
+
+    #[test]
+    fn stone_replaces_a_deep_snow_layer_next_to_the_clicked_face() {
+        let mut w = world();
+        w.set_block(4, FLOOR + 1, 5, BlockState::new(78, 3));
+        let (first, _) = placed(put(&w, STONE, 0, post(), 4, &view(0.0)));
+        assert_eq!(first, ([4, FLOOR + 1, 5], BlockState::new(STONE, 0)));
+    }
+
+    #[test]
+    fn vines_hang_on_the_clicked_side() {
+        let v = view(0.0);
+        let w = world();
+        for (face, at, meta) in [
+            (2, [5, FLOOR + 1, 4], 1),
+            (3, [5, FLOOR + 1, 6], 4),
+            (4, [4, FLOOR + 1, 5], 8),
+            (5, [6, FLOOR + 1, 5], 2),
+        ] {
+            let (first, _) = placed(put(&w, 106, 0, post(), face, &v));
+            assert_eq!(first, (at, BlockState::new(106, meta)), "face {face}");
+        }
+        assert_eq!(put(&w, 106, 0, top(), 1, &v), Placement::Refused);
+        assert_eq!(put(&w, 106, 0, top(), 0, &v), Placement::Refused);
+    }
+
+    #[test]
+    fn connecting_and_flat_blocks_keep_their_item_metadata() {
+        let v = view(0.0);
+        let w = world();
+        for (item, damage, meta) in [
+            (85, 0, 0),
+            (113, 0, 0),
+            (190, 0, 0),
+            (101, 0, 0),
+            (102, 0, 0),
+            (160, 14, 14),
+            (139, 1, 1),
+            (171, 5, 5),
+            (66, 0, 0),
+            (27, 0, 0),
+            (70, 0, 0),
+            (147, 0, 0),
+            (58, 5, 0),
+            (129, 0, 0),
+            (165, 0, 0),
+            (168, 2, 2),
+            (18, 1, 5),
+            (161, 9, 5),
+        ] {
+            let (first, _) = placed(put(&w, item, damage, top(), 1, &v));
+            assert_eq!(first.1, BlockState::new(item, meta), "item {item}");
+        }
+    }
+
+    #[test]
+    fn pressure_plates_stand_on_fences_and_rails_do_not() {
+        let v = view(0.0);
+        let mut w = world();
+        w.set_block(2, FLOOR + 1, 2, BlockState::new(85, 0));
+        let (first, _) = placed(put(&w, 72, 0, [2, FLOOR + 1, 2], 1, &v));
+        assert_eq!(first, ([2, FLOOR + 2, 2], BlockState::new(72, 0)));
+        assert_eq!(put(&w, 66, 0, [2, FLOOR + 1, 2], 1, &v), Placement::Refused);
+    }
+
+    #[test]
+    fn tripwire_hooks_end_portal_frames_and_hoppers_orient() {
+        let w = world();
+        let v = view(0.0);
+        let (first, _) = placed(put(&w, 131, 0, post(), 4, &v));
+        assert_eq!(first, ([4, FLOOR + 1, 5], BlockState::new(131, 1)));
+        let (first, _) = placed(put(&w, 131, 0, post(), 3, &v));
+        assert_eq!(first.1, BlockState::new(131, 0));
+        assert_eq!(put(&w, 131, 0, top(), 1, &v), Placement::Refused);
+        for (yaw, meta) in [(0.0, 2), (90.0, 3), (180.0, 0), (-90.0, 1)] {
+            let (first, _) = placed(put(&w, 120, 0, top(), 1, &view(yaw)));
+            assert_eq!(first.1, BlockState::new(120, meta));
+        }
+        let (first, _) = placed(put(&w, 154, 0, post(), 2, &v));
+        assert_eq!(first.1, BlockState::new(154, 3));
+        let (first, _) = placed(put(&w, 287, 0, top(), 1, &v));
+        assert_eq!(first, ([2, FLOOR + 1, 2], BlockState::new(132, 0)));
+        assert_eq!(put(&w, 410, 0, top(), 1, &v), Placement::Declined);
+    }
+
+    #[test]
+    fn armor_stands_minecarts_and_hanging_items_spend_one() {
+        let v = view(0.0);
+        let mut w = world();
+        assert_eq!(put(&w, 416, 0, top(), 1, &v), Placement::Spent);
+        assert_eq!(put(&w, 416, 0, top(), 0, &v), Placement::Declined);
+        w.set_block(2, FLOOR + 2, 2, BlockState::new(STONE, 0));
+        assert_eq!(put(&w, 416, 0, top(), 1, &v), Placement::Declined);
+        w.set_block(3, FLOOR + 1, 3, BlockState::new(66, 0));
+        assert_eq!(put(&w, 328, 0, [3, FLOOR + 1, 3], 1, &v), Placement::Spent);
+        assert_eq!(put(&w, 342, 0, top(), 1, &v), Placement::Declined);
+        assert_eq!(put(&w, 389, 0, post(), 4, &v), Placement::Spent);
+        assert_eq!(put(&w, 321, 0, post(), 2, &v), Placement::Spent);
+        assert_eq!(put(&w, 389, 0, top(), 1, &v), Placement::Declined);
+        w.set_block(4, FLOOR + 1, 5, BlockState::new(STONE, 0));
+        assert_eq!(put(&w, 389, 0, post(), 4, &v), Placement::Swing);
+    }
+
+    #[test]
+    fn hoes_bone_meal_and_cocoa_follow_the_clicked_block() {
+        let v = view(0.0);
+        let grass = with_floor(2, 0);
+        assert_eq!(put(&grass, 290, 0, top(), 1, &v), Placement::Swing);
+        assert_eq!(put(&grass, 290, 0, top(), 0, &v), Placement::Declined);
+        assert_eq!(put(&world(), 290, 0, top(), 1, &v), Placement::Declined);
+        assert_eq!(
+            put(&with_floor(3, 2), 293, 0, top(), 1, &v),
+            Placement::Declined
+        );
+        let mut w = world();
+        w.set_block(2, FLOOR + 1, 2, BlockState::new(59, 3));
+        assert_eq!(put(&w, 351, 15, [2, FLOOR + 1, 2], 1, &v), Placement::Swing);
+        w.set_block(2, FLOOR + 1, 2, BlockState::new(59, 7));
+        assert_eq!(
+            put(&w, 351, 15, [2, FLOOR + 1, 2], 1, &v),
+            Placement::Declined
+        );
+        w.set_block(5, FLOOR + 1, 5, BlockState::new(17, 3));
+        let (first, _) = placed(put(&w, 351, 3, post(), 2, &v));
+        assert_eq!(first, ([5, FLOOR + 1, 4], BlockState::new(127, 0)));
+        let (first, _) = placed(put(&w, 351, 3, post(), 5, &v));
+        assert_eq!(first, ([6, FLOOR + 1, 5], BlockState::new(127, 1)));
+        assert_eq!(put(&w, 351, 3, post(), 1, &v), Placement::Declined);
+        assert_eq!(put(&w, 351, 1, post(), 2, &v), Placement::Declined);
+    }
+
+    #[test]
+    fn eyes_records_leads_and_banners_only_swing_where_they_fit() {
+        let v = view(0.0);
+        let mut w = world();
+        w.set_block(2, FLOOR, 2, BlockState::new(120, 2));
+        assert_eq!(put(&w, 381, 0, top(), 1, &v), Placement::Swing);
+        w.set_block(2, FLOOR, 2, BlockState::new(120, 6));
+        assert_eq!(put(&w, 381, 0, top(), 1, &v), Placement::Declined);
+        w.set_block(2, FLOOR, 2, BlockState::new(84, 0));
+        assert_eq!(put(&w, 2258, 0, top(), 1, &v), Placement::Swing);
+        w.set_block(2, FLOOR, 2, BlockState::new(84, 1));
+        assert_eq!(put(&w, 2258, 0, top(), 1, &v), Placement::Declined);
+        w.set_block(2, FLOOR, 2, BlockState::new(85, 0));
+        assert_eq!(put(&w, 420, 0, top(), 1, &v), Placement::Swing);
+        assert_eq!(put(&w, 420, 0, post(), 1, &v), Placement::Declined);
+        assert_eq!(put(&w, 425, 0, post(), 1, &v), Placement::Swing);
+        w.set_block(5, FLOOR + 2, 4, BlockState::new(81, 0));
+        assert_eq!(put(&w, 425, 0, post(), 1, &v), Placement::Declined);
+        assert_eq!(put(&w, 323, 0, post(), 1, &v), Placement::Declined);
     }
 }

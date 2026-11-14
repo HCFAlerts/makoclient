@@ -9,6 +9,8 @@ pub(crate) enum UseKind {
     Rod,
     Bucket { holds: u16 },
     Boat,
+    EmptyMap,
+    LilyPad,
 }
 
 pub(crate) const SPLASH_FLAG: i16 = 0x4000;
@@ -39,6 +41,8 @@ pub(crate) fn use_kind(item: u16, damage: i16) -> UseKind {
         326 => UseKind::Bucket { holds: 8 },
         327 => UseKind::Bucket { holds: 10 },
         333 => UseKind::Boat,
+        395 => UseKind::EmptyMap,
+        111 => UseKind::LilyPad,
         _ => UseKind::Nothing,
     }
 }
@@ -73,5 +77,7 @@ mod tests {
         assert_eq!(use_kind(325, 0), UseKind::Bucket { holds: 0 });
         assert_eq!(use_kind(327, 0), UseKind::Bucket { holds: 10 });
         assert_eq!(use_kind(333, 0), UseKind::Boat);
+        assert_eq!(use_kind(395, 0), UseKind::EmptyMap);
+        assert_eq!(use_kind(111, 0), UseKind::LilyPad);
     }
 }
