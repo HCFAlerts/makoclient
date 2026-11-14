@@ -208,6 +208,13 @@ pub fn armor_points(id: u16) -> u8 {
     }
 }
 
+pub fn container_item(id: u16) -> Option<u16> {
+    match id {
+        326 | 327 | 335 => Some(325),
+        _ => None,
+    }
+}
+
 pub fn is_damaged(stack: &ItemStack) -> bool {
     max_damage(stack.item) > 0 && stack.damage > 0
 }
