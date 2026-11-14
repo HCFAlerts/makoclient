@@ -18,10 +18,19 @@ tasks.withType(JavaCompile).configureEach {
 	it.options.release = 8
 }
 
+if (project.hasProperty("cinematicInput")) {
+	sourceSets.main.java.setSrcDirs(["src/cinematic/java"])
+	sourceSets.main.resources.setSrcDirs(["src/cinematic/resources"])
+}
+
 loom {
 	runs {
 		client {
-			if (project.hasProperty("particlePort")) {
+			if (project.hasProperty("cinematicInput")) {
+				vmArg "-Dmako.cinematic.input=${project.cinematicInput}"
+				vmArg "-Dmako.cinematic.output=${project.cinematicOutput}"
+				runDir "run-cinematic"
+			} else if (project.hasProperty("particlePort")) {
 				vmArg "-Dmako.particles.out=${project.particleOut}"
 				programArgs "--server", "127.0.0.1", "--port", "${project.particlePort}", "--width", "854", "--height", "480"
 			} else if (project.hasProperty("shotPort")) {

@@ -296,10 +296,11 @@ impl<R: Ruleset> Player<R> {
     }
 
     pub fn turn(&mut self, delta_x: f64, delta_y: f64) {
-        let f = self.sensitivity * 0.6f32 + 0.2f32;
-        let scale = f * f * f * 8.0f32;
-        let yaw = (delta_x as f32) * scale;
-        let pitch = (delta_y as f32) * scale;
+        let scale = crate::cinematic::mouse_scale(self.sensitivity);
+        self.turn_scaled(delta_x as f32 * scale, delta_y as f32 * scale);
+    }
+
+    pub fn turn_scaled(&mut self, yaw: f32, pitch: f32) {
         self.yaw = (f64::from(self.yaw) + f64::from(yaw) * 0.15) as f32;
         self.pitch = (f64::from(self.pitch) - f64::from(pitch) * 0.15) as f32;
         self.pitch = self.pitch.clamp(-90.0, 90.0);

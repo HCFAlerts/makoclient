@@ -213,6 +213,9 @@ pub struct App {
     world_pause_saved: bool,
     camera: Camera,
     sim: Sim,
+    cinematic: mako_physics::CinematicCamera,
+    cinematic_mouse: [f64; 2],
+    cinematic_sample_pending: bool,
     free_fly: bool,
     input: Input,
     grabbed: bool,
@@ -800,6 +803,9 @@ impl App {
             world_pause_saved: false,
             camera,
             sim: Sim::new(),
+            cinematic: Default::default(),
+            cinematic_mouse: [0.0; 2],
+            cinematic_sample_pending: false,
             free_fly: false,
             input: Input::default(),
             grabbed: false,
@@ -1467,6 +1473,9 @@ impl App {
         self.world = World::new();
         self.mesh_queue.clear();
         self.sim = Sim::new();
+        self.cinematic = Default::default();
+        self.cinematic_mouse = [0.0; 2];
+        self.cinematic_sample_pending = false;
         self.clicker = Clicker::default();
         self.free_fly = false;
         self.entity_view.clear();
@@ -1986,11 +1995,21 @@ impl App {
         let overworld = self.dimension == Dimension::Overworld;
         let day_time = self.day.time() as i64;
         let riding = self.sim.ride.is_some();
+        let cinematic = &mut self.cinematic;
+        let cinematic_sample_pending = &mut self.cinematic_sample_pending;
+        let sensitivity = self.game_options.sensitivity;
         let eye_cell =
             |p: &mako_physics::Player| [p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32];
         let online = net.is_some();
         self.sim
             .advance(&mut self.world, dt, &input, |phase| match phase {
+                Phase::Tick => {
+                    if cinematic.buffers_motion() {
+                        cinematic.tick(sensitivity);
+                        *cinematic_sample_pending = true;
+                    }
+                    Ok(())
+                }
                 Phase::Before(player, world, tick_input) => {
                     world.effects.tick();
                     world.inventory.tick_pop();
@@ -2757,6 +2776,7 @@ impl App {
             Action::Inventory if first => self.open_container(),
             Action::PickBlock if first => self.pick_block(),
             Action::TogglePerspective if first => self.perspective = self.perspective.next(),
+            Action::SmoothCamera if first && self.physics_active() => self.cinematic.queue_toggle(),
             Action::Hotbar(slot) if first => self.select_slot(slot),
             Action::Drop if pressed => self.drops += 1,
             other => {
@@ -4253,6 +4273,7 @@ impl App {
 
     fn set_grab(&mut self, grab: bool) {
         if !grab {
+            self.cinematic_mouse = [0.0; 2];
             self.mods.zoom.cancel();
             self.mods.sneak.release();
         }
@@ -4357,6 +4378,12 @@ impl App {
 
     fn mouse_motion(&mut self, delta: (f64, f64)) {
         if self.physics_active() {
+            if self.cinematic.buffers_motion() && !self.mods.freelook.is_active() {
+                self.cinematic_sample_pending = true;
+                self.cinematic_mouse[0] += delta.0;
+                self.cinematic_mouse[1] -= delta.1;
+                return;
+            }
             let (dx, dy) = self.game_options.mouse_delta(delta);
             self.sim.player.sensitivity = self.game_options.sensitivity;
             if !self
@@ -4369,6 +4396,32 @@ impl App {
             }
         } else {
             self.camera.rotate(delta.0 as f32, delta.1 as f32);
+        }
+    }
+
+    fn cinematic_frame(&mut self) {
+        if !self.cinematic.enabled() && !self.cinematic_sample_pending {
+            return;
+        }
+
+        let mouse = std::mem::take(&mut self.cinematic_mouse);
+        if !self.grabbed
+            || !self.game_focused()
+            || self.mods.freelook.is_active()
+            || !self.physics_active()
+        {
+            return;
+        }
+        self.cinematic_sample_pending = false;
+        let [yaw, pitch] = self.cinematic.frame(
+            mouse,
+            self.game_options.sensitivity,
+            self.sim.alpha() as f32,
+            self.game_options.invert_mouse,
+        );
+        if self.cinematic.enabled() || mouse != [0.0; 2] {
+            self.sim.player.turn_scaled(yaw, pitch);
+            self.sim.sync_angles(&mut self.camera);
         }
     }
 
@@ -4484,6 +4537,8 @@ impl App {
             };
             self.camera.translate(self.input.movement(), dt, speed);
         }
+
+        self.cinematic_frame();
 
         if let Some(survival) = &mut self.survival {
             survival.set_paused(world_paused);
@@ -5442,6 +5497,41 @@ mod tests {
         app.sim.spawn(SPAWN.0, SPAWN.1, SPAWN.2, SPAWN.3, SPAWN.4);
         app.sim.sync_camera(&mut app.camera);
         app
+    }
+
+    #[test]
+    fn cinematic_key_updates_on_ticks_and_applies_to_the_player_camera() {
+        let mut app = zoom_app();
+        app.world = demo_world();
+        let key = Bind::Key(KeyCode::KeyY);
+        assert_eq!(app.game_options.keys.set(Action::SmoothCamera, key), Ok(()));
+        let yaw = app.sim.player.yaw;
+
+        assert!(app.bind_event(key, true, false));
+        assert!(app.bind_event(key, true, true));
+        app.mouse_motion((40.0, 10.0));
+        assert_eq!(app.sim.player.yaw, yaw);
+
+        app.run_physics(0.05).unwrap();
+        assert!(app.cinematic.enabled());
+        app.cinematic_frame();
+        assert_eq!(app.sim.player.yaw, yaw);
+
+        app.run_physics(0.075).unwrap();
+        app.cinematic_frame();
+        let smoothed = app.sim.player.yaw;
+        assert!(smoothed > yaw);
+        assert_eq!(app.camera.yaw, crate::sim::camera_yaw(smoothed));
+
+        assert!(app.bind_event(key, true, false));
+        app.run_physics(0.05).unwrap();
+        app.cinematic_frame();
+        assert!(!app.cinematic.enabled());
+        let mut direct = app.sim.player.clone();
+        direct.turn(3.0, -2.0);
+        app.mouse_motion((3.0, 2.0));
+        assert_eq!(app.sim.player.yaw, direct.yaw);
+        assert_eq!(app.sim.player.pitch, direct.pitch);
     }
 
     #[test]

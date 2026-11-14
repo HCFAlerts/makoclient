@@ -1,6 +1,7 @@
 mod aabb;
 mod activate;
 mod attribute;
+mod cinematic;
 mod combat;
 mod dig;
 mod dropped;
@@ -24,6 +25,7 @@ pub use attribute::{
     Attribute, MAX_HEALTH_KEY, MOVEMENT_SPEED_KEY, Modifier, OP_MULTIPLY, SLOWNESS_POTION_UUID,
     SPEED_POTION_UUID, SPRINT_UUID,
 };
+pub use cinematic::CinematicCamera;
 pub use combat::{
     ClickAction, ClickEnv, ClickInput, ClickSound, Clicker, DigStatus, Pick, Point, Target,
     UseTicks, distance, entity_box, eye_medium, intercept, look_vector, outline_box, pick,
