@@ -818,9 +818,9 @@ impl App {
         for sound in &changes.sounds {
             self.sounds.net(sound, own);
         }
-        for json in &changes.chat {
+        for (json, position) in &changes.chat {
             self.hud
-                .push_chat_styled(&chat::parse_styled(json, &self.lang), now);
+                .push_chat_styled(&chat::parse_styled(json, &self.lang), *position, now);
         }
         for event in changes.ui {
             self.hud.server_ui.handle(event, &self.lang);
@@ -2000,13 +2000,13 @@ impl App {
                     .unwrap_or("Saved screenshot as %s");
                 let text = pattern.replacen("%s", &name, 1);
                 let spans = chat::legacy(&text, mako_render::rgb(0xffffff));
-                self.hud.push_chat(spans, now);
+                self.hud.push_chat(spans, 1, now);
                 log::info!("saved screenshot {}", path.display());
             }
             Err(error) => {
                 let text = format!("\u{a7}cFailed to save screenshot: {error:#}");
                 self.hud
-                    .push_chat(chat::legacy(&text, mako_render::rgb(0xffffff)), now);
+                    .push_chat(chat::legacy(&text, mako_render::rgb(0xffffff)), 1, now);
             }
         }
     }

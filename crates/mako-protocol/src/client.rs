@@ -78,7 +78,7 @@ pub enum ServerEvent {
         position: [i32; 3],
         stage: i8,
     },
-    Chat(String),
+    Chat(String, i8),
     Health {
         health: f32,
         food: i32,
@@ -726,7 +726,7 @@ impl ReadLoop {
             ClientboundPacket::Chat(p) if p.position == CHAT_ACTION_BAR => {
                 self.emit(ServerEvent::ActionBar(p.json))?;
             }
-            ClientboundPacket::Chat(p) => self.emit(ServerEvent::Chat(p.json))?,
+            ClientboundPacket::Chat(p) => self.emit(ServerEvent::Chat(p.json, p.position))?,
             ClientboundPacket::TimeUpdate(p) => self.emit(ServerEvent::TimeUpdate {
                 world_age: p.world_age,
                 time_of_day: p.time_of_day,
@@ -1202,7 +1202,7 @@ mod tests {
     }
 
     fn expect_chat(conn: &Connection, text: &str) {
-        let ServerEvent::Chat(message) = expect_event(conn) else {
+        let ServerEvent::Chat(message, _) = expect_event(conn) else {
             panic!("expected Chat");
         };
         assert_eq!(message, text);
@@ -1920,10 +1920,11 @@ mod tests {
             panic!("expected ActionBar");
         };
         assert_eq!(bar, "{\"text\":\"bar\"}");
-        let ServerEvent::Chat(system) = expect_event(&conn) else {
+        let ServerEvent::Chat(system, position) = expect_event(&conn) else {
             panic!("expected Chat");
         };
         assert_eq!(system, "{\"text\":\"system\"}");
+        assert_eq!(position, 1);
         assert!(matches!(
             expect_event(&conn),
             ServerEvent::Objective {

@@ -159,6 +159,149 @@ pub fn plain(spans: &[Span]) -> String {
     spans.iter().map(|s| s.text.as_str()).collect()
 }
 
+pub fn linkify(pieces: &[Styled]) -> Vec<Styled> {
+    let mut out = Vec::new();
+    for piece in pieces {
+        if piece.click.is_some() {
+            out.push(piece.clone());
+            continue;
+        }
+        let text = &piece.span.text;
+        let mut cursor = 0;
+        while cursor < text.len() {
+            let Some(start) = next_url_start(text, cursor) else {
+                push_plain(&text[cursor..], piece, &mut out);
+                break;
+            };
+            if start > cursor {
+                push_plain(&text[cursor..start], piece, &mut out);
+            }
+            let scheme = scheme_len(&text[start..]).unwrap_or(0);
+            let run_end = consume_url(text, start);
+            let end = trim_url_end(text, start, run_end);
+            if end <= start + scheme {
+                push_plain(&text[start..run_end], piece, &mut out);
+                cursor = run_end;
+                continue;
+            }
+            let url = &text[start..end];
+            out.push(Styled {
+                span: Span {
+                    text: url.to_string(),
+                    color: piece.span.color,
+                },
+                click: Some(Arc::new(Click::OpenUrl(url.to_string()))),
+                hover: piece.hover.clone(),
+            });
+            cursor = end;
+        }
+    }
+    out
+}
+
+fn push_plain(text: &str, piece: &Styled, out: &mut Vec<Styled>) {
+    if text.is_empty() {
+        return;
+    }
+    match out.last_mut() {
+        Some(last)
+            if last.click.is_none()
+                && last.span.color == piece.span.color
+                && last.hover == piece.hover =>
+        {
+            last.span.text.push_str(text);
+        }
+        _ => out.push(Styled {
+            span: Span {
+                text: text.to_string(),
+                color: piece.span.color,
+            },
+            click: None,
+            hover: piece.hover.clone(),
+        }),
+    }
+}
+
+fn scheme_len(rest: &str) -> Option<usize> {
+    if rest
+        .get(..7)
+        .is_some_and(|s| s.eq_ignore_ascii_case("http://"))
+    {
+        return Some(7);
+    }
+    if rest
+        .get(..8)
+        .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
+    {
+        return Some(8);
+    }
+    None
+}
+
+fn next_url_start(text: &str, from: usize) -> Option<usize> {
+    text.char_indices()
+        .skip_while(|&(i, _)| i < from)
+        .find(|&(i, c)| (c == 'h' || c == 'H') && scheme_len(&text[i..]).is_some())
+        .map(|(i, _)| i)
+}
+
+fn is_url_char(c: char) -> bool {
+    c.is_ascii_alphanumeric()
+        || matches!(
+            c,
+            '-' | '.'
+                | '_'
+                | '~'
+                | ':'
+                | '/'
+                | '?'
+                | '#'
+                | '['
+                | ']'
+                | '@'
+                | '!'
+                | '$'
+                | '&'
+                | '\''
+                | '('
+                | ')'
+                | '*'
+                | '+'
+                | ','
+                | ';'
+                | '='
+                | '%'
+        )
+}
+
+fn consume_url(text: &str, start: usize) -> usize {
+    let mut end = start;
+    for (i, c) in text[start..].char_indices() {
+        if !is_url_char(c) {
+            break;
+        }
+        end = start + i + c.len_utf8();
+    }
+    end
+}
+
+fn trim_url_end(text: &str, start: usize, mut end: usize) -> usize {
+    while end > start {
+        match text[start..end].chars().next_back() {
+            Some(c)
+                if matches!(
+                    c,
+                    '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"' | ')' | ']'
+                ) =>
+            {
+                end -= c.len_utf8();
+            }
+            _ => break,
+        }
+    }
+    end
+}
+
 fn click_event(map: &serde_json::Map<String, Value>) -> Option<Arc<Click>> {
     let event = map.get("clickEvent")?.as_object()?;
     let value = event.get("value")?.as_str()?.to_owned();
@@ -412,5 +555,57 @@ mod tests {
     fn translation_keys_can_be_read() {
         assert_eq!(lang().get("swap"), Some("%2$s then %1$s"));
         assert_eq!(lang().get("nope"), None);
+    }
+
+    fn styled(text: &str) -> Vec<Styled> {
+        parse_styled(
+            &format!("{{\"text\":\"{text}\"}}"),
+            &Translations::default(),
+        )
+    }
+
+    fn joined(pieces: &[Styled]) -> String {
+        pieces.iter().map(|p| p.span.text.as_str()).collect()
+    }
+
+    #[test]
+    fn linkify_makes_plain_urls_clickable() {
+        let pieces = linkify(&styled("go to https://example.com now"));
+        assert_eq!(joined(&pieces), "go to https://example.com now");
+        let url = pieces.iter().find(|p| p.click.is_some()).unwrap();
+        assert_eq!(url.span.text, "https://example.com");
+        assert_eq!(
+            url.click.as_deref(),
+            Some(&Click::OpenUrl("https://example.com".into()))
+        );
+        assert!(pieces.iter().filter(|p| p.click.is_none()).count() >= 1);
+    }
+
+    #[test]
+    fn linkify_trims_sentence_punctuation_and_keeps_case() {
+        let pieces = linkify(&styled("see HTTP://Example.com/path."));
+        let url = pieces.iter().find(|p| p.click.is_some()).unwrap();
+        assert_eq!(url.span.text, "HTTP://Example.com/path");
+        assert_eq!(
+            url.click.as_deref(),
+            Some(&Click::OpenUrl("HTTP://Example.com/path".into()))
+        );
+        assert!(pieces.last().unwrap().span.text.ends_with('.'));
+    }
+
+    #[test]
+    fn linkify_leaves_existing_clicks_and_non_urls_alone() {
+        let pieces = parse_styled(
+            r#"{"text":"cmd ","clickEvent":{"action":"run_command","value":"/x"},"extra":[{"text":"https://a.com"}]}"#,
+            &Translations::default(),
+        );
+        let linked = linkify(&pieces);
+        assert_eq!(
+            linked[0].click.as_deref(),
+            Some(&Click::RunCommand("/x".into()))
+        );
+        let no_url = linkify(&styled("ftp://example.com and http://"));
+        assert!(no_url.iter().all(|p| p.click.is_none()));
+        assert_eq!(joined(&no_url), "ftp://example.com and http://");
     }
 }

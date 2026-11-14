@@ -186,7 +186,7 @@ pub struct Changes {
     pub player: Vec<PlayerUpdate>,
     pub food: Option<i32>,
     pub health: Option<f32>,
-    pub chat: Vec<String>,
+    pub chat: Vec<(String, i8)>,
     pub experience: Option<(f32, i32)>,
     pub gamemode: Option<u8>,
     pub hardcore: Option<bool>,
@@ -373,9 +373,9 @@ impl NetSession {
                     world.breaks.set(id, position, stage);
                 }
             }
-            ServerEvent::Chat(json) => {
+            ServerEvent::Chat(json, position) => {
                 log::info!("chat: {json}");
-                changes.chat.push(json);
+                changes.chat.push((json, position));
             }
             ServerEvent::Respawn {
                 dimension,
