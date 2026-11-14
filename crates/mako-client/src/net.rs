@@ -1,6 +1,7 @@
 use std::sync::mpsc::TryRecvError;
 
 use anyhow::{Context, Result, anyhow};
+use crate::chat::{self, Translations};
 use mako_auth::{Auth, Endpoints, GameSession};
 use mako_physics::{DigStatus, EntityAction, MovePacket, TickOutput};
 use mako_protocol::chunk::has_sky_light;
@@ -13,6 +14,7 @@ use mako_protocol::play::players::{
     ANIMATION_SWING_ARM, ANIMATION_TAKE_DAMAGE, STATUS_HURT, STATUS_ITEM_USE_FINISHED,
 };
 use mako_protocol::play::server_ui::TitleAction;
+use mako_protocol::tile_data;
 use mako_protocol::play::serverbound::{
     Animation, Chat, ClientStatus, DigStatus as DigStatusPacket,
     EntityAction as EntityActionPacket, EntityActionKind, HeldItemChange, Player,
@@ -23,7 +25,7 @@ use mako_world::inventory::HOTBAR_SIZE;
 use mako_world::{
     BlockState, Column, ColumnPos, Effect, Inventory, SECTIONS_PER_COLUMN, SectionPos, World,
 };
-use mako_world::{EntityKind, ItemStack, Worn};
+use mako_world::{EntityKind, ItemStack, TileData, Worn};
 
 const MAX_EVENTS_PER_POLL: usize = 4096;
 const MAX_CHAT_CHARS: usize = mako_protocol::play::serverbound::MAX_CHAT_CHARS;
@@ -564,6 +566,28 @@ impl NetSession {
                     });
                 }
             }
+            ServerEvent::BlockEntity {
+                position,
+                data: Some(data),
+                ..
+            } => {
+                if let Some(kind) = world.tiles.get(position).map(|tile| tile.kind) {
+                    let data = tile_data::from_nbt(kind, &data);
+                    world.tiles.set_data(position, data);
+                }
+            }
+            ServerEvent::SignText { position, lines } => {
+                let lines = lines.map(|json| sign_line(&json));
+                world.tiles.set_data(position, TileData::Sign { lines });
+            }
+            ServerEvent::BlockAction {
+                position,
+                byte1: 1,
+                byte2,
+                ..
+            } => {
+                world.tiles.open_lid(position, byte2);
+            }
             ServerEvent::PlayerList(update) => world.players.apply(update),
             ServerEvent::EntitiesDestroyed(ids) => {
                 for id in ids {
@@ -831,6 +855,11 @@ impl NetSession {
         };
         self.connection.send(packet).context("cannot send movement")
     }
+}
+
+fn sign_line(json: &str) -> String {
+    let translations = Translations::default();
+    chat::plain(&chat::parse(json, &translations))
 }
 
 fn merge(existing: Option<Column>, update: Column) -> Column {

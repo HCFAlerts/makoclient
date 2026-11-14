@@ -4,6 +4,7 @@ mod atlas;
 mod items;
 mod skin;
 mod store;
+mod tiles;
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -19,6 +20,10 @@ pub use skin::{
     player_skin,
 };
 pub use store::AssetStore;
+pub use tiles::{
+    BANNER_PATTERNS, SheetRect, TILE_SHEET_HEIGHT, TILE_SHEET_WIDTH, TileSheet, font_widths,
+    pack_sheet,
+};
 
 pub const MAX_IMAGE_SIZE: u32 = 4096;
 const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;

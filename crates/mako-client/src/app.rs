@@ -942,6 +942,7 @@ impl App {
                 Phase::Before(player, world, tick_input) => {
                     world.effects.tick();
                     world.breaks.tick();
+                    world.tiles.tick();
                     sounds.begin_tick(player);
                     let pending = std::mem::take(clicks);
                     let pending_use = std::mem::take(use_clicks);
