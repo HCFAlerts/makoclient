@@ -25,8 +25,8 @@ use mako_protocol::play::serverbound::{
     Animation, Chat, ClientStatus, DigStatus as DigStatusPacket,
     EntityAction as EntityActionPacket, EntityActionKind, HeldItemChange, Player,
     PlayerAbilities as PlayerAbilitiesPacket, PlayerBlockPlacement, PlayerDigging, PlayerLook,
-    PlayerPosition, PlayerPositionAndLook, STEER_JUMP, STEER_UNMOUNT, SteerVehicle, UseAction,
-    UseEntity,
+    PlayerPosition, PlayerPositionAndLook, STEER_JUMP, STEER_UNMOUNT, SteerVehicle, TabComplete,
+    UseAction, UseEntity,
 };
 use mako_protocol::tile_data;
 use mako_world::inventory::HOTBAR_SIZE;
@@ -210,6 +210,7 @@ pub struct Changes {
     pub food: Option<i32>,
     pub health: Option<f32>,
     pub chat: Vec<(String, i8)>,
+    pub tab_complete: Option<Vec<String>>,
     pub experience: Option<(f32, i32)>,
     pub gamemode: Option<u8>,
     pub vehicle: Option<i32>,
@@ -467,6 +468,7 @@ impl NetSession {
                 log::info!("chat: {json}");
                 changes.chat.push((json, position));
             }
+            ServerEvent::TabComplete(matches) => changes.tab_complete = Some(matches),
             ServerEvent::Respawn {
                 dimension,
                 gamemode,
@@ -838,6 +840,19 @@ impl NetSession {
         self.connection
             .send(ClientPacket::Chat(Chat { message }))
             .context("cannot send chat")
+    }
+
+    pub fn send_tab_complete(
+        &mut self,
+        text: &str,
+        looked_at_block: Option<Position>,
+    ) -> Result<()> {
+        self.connection
+            .send(ClientPacket::TabComplete(TabComplete {
+                text: text.to_owned(),
+                looked_at_block,
+            }))
+            .context("cannot send tab complete")
     }
 
     pub fn send_swing(&mut self) -> Result<()> {

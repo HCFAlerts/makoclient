@@ -50,6 +50,7 @@ mod snapshot;
 mod sound;
 mod statistics;
 mod stats_data;
+mod tab_complete;
 mod text;
 mod tile_view;
 mod titles;

@@ -75,6 +75,7 @@ pub enum ClientboundPacket {
     Title(server_ui::Title),
     ResourcePackSend(clientbound::ResourcePackSend),
     Statistics(clientbound::Statistics),
+    TabComplete(clientbound::TabComplete),
     Unknown(i32),
 }
 
@@ -186,6 +187,7 @@ impl ClientboundPacket {
                 Self::ResourcePackSend(c::ResourcePackSend::decode(payload)?)
             }
             c::Statistics::ID => Self::Statistics(c::Statistics::decode(payload)?),
+            c::TabComplete::ID => Self::TabComplete(c::TabComplete::decode(payload)?),
             other => Self::Unknown(other),
         })
     }
@@ -207,6 +209,7 @@ pub enum ClientPacket {
     EntityAction(serverbound::EntityAction),
     ConfirmTransaction(serverbound::ConfirmTransaction),
     PlayerAbilities(serverbound::PlayerAbilities),
+    TabComplete(serverbound::TabComplete),
     ClientSettings(serverbound::ClientSettings),
     ClientStatus(serverbound::ClientStatus),
     PluginMessage(serverbound::PluginMessage),
@@ -235,6 +238,7 @@ impl ClientPacket {
             Self::EntityAction(p) => p.encode(),
             Self::ConfirmTransaction(p) => p.encode(),
             Self::PlayerAbilities(p) => p.encode(),
+            Self::TabComplete(p) => p.encode(),
             Self::ClientSettings(p) => p.encode(),
             Self::ClientStatus(p) => p.encode(),
             Self::PluginMessage(p) => p.encode(),
@@ -505,6 +509,12 @@ mod tests {
             fly_speed: 0.5,
             walk_speed: 1.5,
         });
+        round_trip(c::TabComplete {
+            matches: vec!["/gamemode".into(), "/give".into()],
+        });
+        round_trip(c::TabComplete {
+            matches: Vec::new(),
+        });
     }
 
     #[test]
@@ -618,6 +628,18 @@ mod tests {
             vec![0x0b, 7, 1, 0]
         );
         assert!(s::EntityAction::decode(&[0x0b, 1, 9, 0]).is_err());
+        round_trip(s::TabComplete {
+            text: "/give Not".into(),
+            looked_at_block: None,
+        });
+        round_trip(s::TabComplete {
+            text: String::new(),
+            looked_at_block: Some(Position {
+                x: -3,
+                y: 64,
+                z: 1025,
+            }),
+        });
         round_trip(s::ClientSettings {
             locale: "en_US".into(),
             view_distance: 8,
@@ -1158,6 +1180,103 @@ mod tests {
             s::UseEntity::decode(&[0x02, 1, 3]),
             Err(Error::InvalidUseAction(3))
         ));
+    }
+
+    #[test]
+    fn tab_complete_wire_and_limits() {
+        assert_eq!(
+            s::TabComplete {
+                text: "ab".into(),
+                looked_at_block: None,
+            }
+            .encode()
+            .unwrap(),
+            vec![0x14, 2, b'a', b'b', 0]
+        );
+        assert_eq!(
+            s::TabComplete {
+                text: String::new(),
+                looked_at_block: Some(Position { x: 0, y: 4, z: 2 }),
+            }
+            .encode()
+            .unwrap(),
+            vec![0x14, 0, 1, 0, 0, 0, 0, 0x10, 0, 0, 2]
+        );
+        assert_eq!(
+            c::TabComplete {
+                matches: vec!["ab".into(), "c".into()],
+            }
+            .encode()
+            .unwrap(),
+            vec![0x3a, 2, 2, b'a', b'b', 1, b'c']
+        );
+        assert!(matches!(
+            ClientboundPacket::decode(&[0x3a, 1, 1, b'a']).unwrap(),
+            ClientboundPacket::TabComplete(_)
+        ));
+        assert!(s::TabComplete::decode(&[0x14, 5, b'a']).is_err());
+        assert!(s::TabComplete::decode(&[0x14, 0, 1, 0, 0]).is_err());
+        assert!(
+            s::TabComplete {
+                text: "x".repeat(32768),
+                looked_at_block: None,
+            }
+            .encode()
+            .is_err()
+        );
+
+        let mut bytes = vec![0x3a];
+        crate::codec::write_var_int(&mut bytes, i32::MAX);
+        assert!(matches!(
+            c::TabComplete::decode(&bytes),
+            Err(Error::TooManyEntries { .. })
+        ));
+        let mut bytes = vec![0x3a];
+        crate::codec::write_var_int(&mut bytes, -1);
+        assert!(matches!(
+            c::TabComplete::decode(&bytes),
+            Err(Error::NegativeLength(-1))
+        ));
+        let mut bytes = vec![0x3a];
+        crate::codec::write_var_int(&mut bytes, 2);
+        bytes.extend_from_slice(&[1, b'a']);
+        assert!(matches!(
+            c::TabComplete::decode(&bytes),
+            Err(Error::UnexpectedEof)
+        ));
+        let mut bytes = vec![0x3a, 1];
+        crate::codec::write_var_int(&mut bytes, i32::MAX);
+        assert!(matches!(
+            c::TabComplete::decode(&bytes),
+            Err(Error::StringTooLong { .. })
+        ));
+        let mut trailing = c::TabComplete {
+            matches: vec!["a".into()],
+        }
+        .encode()
+        .unwrap();
+        trailing.push(0);
+        assert!(matches!(
+            c::TabComplete::decode(&trailing),
+            Err(Error::TrailingBytes(1))
+        ));
+        assert!(
+            c::TabComplete {
+                matches: vec![String::new(); c::MAX_TAB_MATCHES + 1],
+            }
+            .encode()
+            .is_err()
+        );
+        assert!(
+            c::TabComplete {
+                matches: vec!["x".repeat(32768)],
+            }
+            .encode()
+            .is_err()
+        );
+        round_trip(c::TabComplete {
+            matches: vec!["x".into(); c::MAX_TAB_MATCHES],
+        });
     }
 
     #[test]

@@ -299,6 +299,7 @@ pub enum ServerEvent {
         header: String,
         footer: String,
     },
+    TabComplete(Vec<String>),
     Title(TitleAction),
     ActionBar(String),
     BossData {
@@ -1219,6 +1220,7 @@ impl ReadLoop {
                 })?;
             }
             ClientboundPacket::ResourcePackSend(p) => self.emit(ServerEvent::ResourcePack(p))?,
+            ClientboundPacket::TabComplete(p) => self.emit(ServerEvent::TabComplete(p.matches))?,
             ClientboundPacket::Title(p) => self.emit(ServerEvent::Title(p.action))?,
             ClientboundPacket::Statistics(p) => self.emit(ServerEvent::Statistics(p.entries))?,
             ClientboundPacket::Unknown(_) => {
@@ -1704,7 +1706,7 @@ mod tests {
                 });
 
                 let mut received = Vec::new();
-                for _ in 0..5 {
+                for _ in 0..6 {
                     received.push(s.read());
                 }
                 s.send(&cb::Disconnect {
@@ -1792,6 +1794,11 @@ mod tests {
             message: "hello".into(),
         }))
         .unwrap();
+        conn.send(ClientPacket::TabComplete(serverbound::TabComplete {
+            text: "/give Not".into(),
+            looked_at_block: Some(Position { x: 1, y: 64, z: -2 }),
+        }))
+        .unwrap();
 
         let ServerEvent::Disconnected(reason) = expect_event(&conn) else {
             panic!("expected Disconnected");
@@ -1826,6 +1833,13 @@ mod tests {
         assert_eq!(
             serverbound::Chat::decode(&received[4]).unwrap().message,
             "hello"
+        );
+        assert_eq!(
+            serverbound::TabComplete::decode(&received[5]).unwrap(),
+            serverbound::TabComplete {
+                text: "/give Not".into(),
+                looked_at_block: Some(Position { x: 1, y: 64, z: -2 }),
+            }
         );
     }
 
@@ -2131,6 +2145,9 @@ mod tests {
                 header: "h".into(),
                 footer: "f".into(),
             });
+            s.send(&cb::TabComplete {
+                matches: vec!["/gamemode".into(), "/give".into()],
+            });
             s.send(&ui::Title {
                 action: TitleAction::Reset,
             });
@@ -2209,6 +2226,10 @@ mod tests {
             expect_event(&conn),
             ServerEvent::TabHeaderFooter { .. }
         ));
+        let ServerEvent::TabComplete(matches) = expect_event(&conn) else {
+            panic!("expected TabComplete");
+        };
+        assert_eq!(matches, vec!["/gamemode", "/give"]);
         assert!(matches!(
             expect_event(&conn),
             ServerEvent::Title(TitleAction::Reset)

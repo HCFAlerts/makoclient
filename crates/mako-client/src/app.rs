@@ -15,6 +15,7 @@ use mako_physics::{
 };
 use mako_protocol::play::{clientbound::ResourcePackSend, serverbound::ResourcePackResult};
 use mako_protocol::client::ClientSettingsConfig;
+use mako_protocol::codec::Position;
 use mako_render::crack::Crack;
 use mako_render::first_person::HandUse;
 use mako_render::objects::{arrow_direction, tnt_flash, tnt_swell, wobble_degrees};
@@ -75,6 +76,7 @@ use crate::settings::Settings;
 use crate::sim::{Phase, Sim, camera_pitch, camera_yaw};
 use crate::skins::{Look, Skins, cache_dir};
 use crate::sound::Sounds;
+use crate::tab_complete::TabCompletion;
 use crate::text::{colored_glyphs, spans_width};
 use crate::tile_view::TileView;
 use crate::view::{Perspective, SelfModel, blocks_camera, render_camera};
@@ -189,6 +191,7 @@ pub struct App {
     #[cfg(feature = "frame-log")]
     frame_log: Option<crate::framelog::FrameLog>,
     hud: Hud,
+    tab_completion: TabCompletion,
     font: BitmapFont,
     containers: ContainerUi,
     container_shown: bool,
@@ -742,6 +745,7 @@ impl App {
             #[cfg(feature = "frame-log")]
             frame_log: crate::framelog::FrameLog::from_env(),
             hud: Hud::new(BitmapFont::from_atlas(&[])),
+            tab_completion: TabCompletion::default(),
             font: BitmapFont::from_atlas(&[]),
             containers: ContainerUi::new(),
             container_shown: false,
@@ -1302,6 +1306,7 @@ impl App {
         self.waiting_for_spawn = None;
         self.difficulty = None;
         self.server_reduced_debug = false;
+        self.tab_completion.reset();
         self.containers.reset();
         self.container_shown = false;
         self.world = World::new();
@@ -1509,6 +1514,9 @@ impl App {
         for (json, position) in &changes.chat {
             self.hud
                 .push_chat_styled(&chat::parse_styled(json, &self.lang), *position, now);
+        }
+        if let Some(matches) = changes.tab_complete {
+            self.apply_tab_matches(matches, now);
         }
         for event in changes.ui {
             self.hud.server_ui.handle(event, &self.lang);
@@ -2318,6 +2326,7 @@ impl App {
     }
 
     fn open_screen(&mut self, screen: Screen) {
+        self.tab_completion.reset();
         let screen = if screen == Screen::Playing && self.is_dead() {
             Screen::dead(Instant::now())
         } else {
@@ -2432,6 +2441,7 @@ impl App {
             Click::OpenUrl(url) => log::warn!("refusing to open {url}"),
             Click::RunCommand(command) => self.send_chat(command),
             Click::SuggestCommand(text) => {
+                self.tab_completion.reset();
                 self.hud.screen =
                     Screen::Chat(text.chars().take(crate::hud::MAX_CHAT_CHARS).collect());
             }
@@ -2664,6 +2674,56 @@ impl App {
             1,
             Instant::now(),
         );
+    }
+
+    fn tab_complete_chat(&mut self, mut text: String) {
+        if self.tab_completion.tab(&mut text) {
+            self.request_tab_complete(&text);
+        }
+        self.hud.screen = Screen::Chat(text);
+    }
+
+    fn request_tab_complete(&mut self, text: &str) {
+        let looked_at_block = self.looked_at_block();
+        if let Some(net) = &mut self.net
+            && let Err(error) = net.send_tab_complete(text, looked_at_block)
+        {
+            log::warn!("{error:#}");
+            self.tab_completion.reset();
+        }
+    }
+
+    fn looked_at_block(&mut self) -> Option<Position> {
+        let player = &self.sim.player;
+        let picked = pick(
+            &self.world,
+            player.eye_position(),
+            player.head_yaw,
+            player.pitch,
+            self.gamemode == 1,
+            std::iter::empty(),
+            &mut self.pick_boxes,
+        );
+        match picked {
+            Pick::Block { block, .. } => Some(Position {
+                x: block[0],
+                y: block[1],
+                z: block[2],
+            }),
+            _ => None,
+        }
+    }
+
+    fn apply_tab_matches(&mut self, matches: Vec<String>, now: Instant) {
+        let Screen::Chat(text) = &mut self.hud.screen else {
+            self.tab_completion.reset();
+            return;
+        };
+        if self.tab_completion.complete(text, matches) {
+            let list = self.tab_completion.matches().join(", ");
+            self.hud
+                .push_chat(chat::legacy(&list, mako_render::rgb(0xffffff)), now);
+        }
     }
 
     fn push_entities(&mut self, boxes: &mut Boxes, dt: f32) {
@@ -4092,12 +4152,16 @@ impl ApplicationHandler for App {
                         if !pressed {
                             return;
                         }
+                        if code != KeyCode::Tab {
+                            self.tab_completion.reset();
+                        }
                         match code {
                             KeyCode::Escape => self.open_screen(Screen::Playing),
                             KeyCode::Enter | KeyCode::NumpadEnter => {
                                 self.send_typed_chat(&text);
                                 self.open_screen(Screen::Playing);
                             }
+                            KeyCode::Tab => self.tab_complete_chat(text),
                             KeyCode::Backspace => self.hud.backspace(),
                             KeyCode::PageUp => self.hud.page_chat(true),
                             KeyCode::PageDown => self.hud.page_chat(false),
