@@ -27,7 +27,6 @@ mod input;
 mod items;
 mod keybinds;
 mod lan;
-mod lan_ui;
 mod language;
 mod limiter;
 mod links;
@@ -42,6 +41,7 @@ mod pack_menu;
 mod packs;
 mod particles;
 mod projectiles;
+mod sandbox;
 mod scoreboard_ui;
 mod screenshot;
 mod server_ui;
@@ -64,7 +64,6 @@ mod wallpaper;
 mod weather;
 mod widgets;
 mod world_sounds;
-mod worlds_ui;
 
 use anyhow::{Context, Result, bail};
 use app::{App, Capture, Options};
@@ -172,6 +171,7 @@ fn main() -> Result<()> {
         smoke: has("--smoke"),
         checker: has("--checker"),
         vsync: !has("--no-vsync"),
+        singleplayer: has("--singleplayer") && OFFLINE_ALLOWED,
         connect,
         name: name.to_string(),
         capture,

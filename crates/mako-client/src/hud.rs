@@ -12,7 +12,6 @@ use crate::chat_view::{ChatSettings, ChatView};
 use crate::crosshair::Crosshair;
 use crate::font::{BitmapFont, LINE};
 use crate::items::ItemIcons;
-use crate::lan_ui::{self, LanScreen};
 use crate::server_ui::ServerUi;
 use crate::statistics::{self, Stats};
 use crate::vitals::{Tick as VitalsTick, Vitals};
@@ -32,7 +31,6 @@ pub enum Screen {
     Paused,
     Achievements,
     Statistics,
-    Lan,
     Chat(String),
     ConfirmLink(String),
     Dead { buttons_at: Instant },
@@ -53,11 +51,9 @@ pub enum MenuAction {
     Options,
     Achievements,
     Statistics,
-    OpenLan,
     Pause,
     StatTab(statistics::Tab),
     StatSort(usize),
-    Lan(lan_ui::Action),
     Quit,
     OpenLink,
     CancelLink,
@@ -80,7 +76,7 @@ struct Button {
     width: f32,
 }
 
-const BUTTONS: [Button; 6] = [
+const BUTTONS: [Button; 5] = [
     Button {
         label: "Back to Game",
         action: MenuAction::Resume,
@@ -93,7 +89,7 @@ const BUTTONS: [Button; 6] = [
         action: MenuAction::Options,
         x: -100.0,
         y: 56.0,
-        width: 98.0,
+        width: 200.0,
     },
     Button {
         label: "Disconnect",
@@ -114,13 +110,6 @@ const BUTTONS: [Button; 6] = [
         action: MenuAction::Statistics,
         x: 2.0,
         y: 32.0,
-        width: 98.0,
-    },
-    Button {
-        label: "Open to LAN",
-        action: MenuAction::OpenLan,
-        x: 2.0,
-        y: 56.0,
         width: 98.0,
     },
 ];
@@ -209,10 +198,8 @@ pub struct Hud {
     pub editing_layout: bool,
     pub hardcore: bool,
     pub local: bool,
-    pub published: bool,
     pub stats: Stats,
     pub achievements: Map,
-    pub lan: LanScreen,
     pub server_ui: ServerUi,
     font: BitmapFont,
     chat: ChatView,
@@ -278,10 +265,8 @@ impl Hud {
             editing_layout: false,
             hardcore: false,
             local: false,
-            published: false,
             stats: Stats::default(),
             achievements: Map::default(),
-            lan: LanScreen::default(),
             server_ui: ServerUi::default(),
             font,
             chat: ChatView::default(),
@@ -389,10 +374,6 @@ impl Hud {
         )
     }
 
-    fn pause_enabled(&self, action: MenuAction) -> bool {
-        action != MenuAction::OpenLan || (self.local && !self.published)
-    }
-
     pub fn press_achievement_map(&mut self, size: (f32, f32)) {
         self.achievements.press(size, self.cursor);
     }
@@ -428,10 +409,7 @@ impl Hud {
                 .map(|(_, action)| action),
             Screen::Paused => BUTTONS
                 .iter()
-                .find(|button| {
-                    self.pause_enabled(button.action)
-                        && Self::button_rect(size, button).contains(self.cursor)
-                })
+                .find(|button| Self::button_rect(size, button).contains(self.cursor))
                 .map(|button| button.action),
             Screen::Achievements
                 if !self.stats.pending() && Map::done(size).contains(self.cursor) =>
@@ -446,7 +424,6 @@ impl Hud {
                     statistics::Click::Tab(tab) => MenuAction::StatTab(tab),
                     statistics::Click::Sort(column) => MenuAction::StatSort(column),
                 }),
-            Screen::Lan => self.lan.click(size, self.cursor).map(MenuAction::Lan),
             Screen::Dead { buttons_at } if now >= *buttons_at => self
                 .death_buttons()
                 .iter()
@@ -577,7 +554,6 @@ impl Hud {
                 self.stats
                     .draw(ui, &self.font, &self.lang, &self.items, self.cursor)
             }
-            Screen::Lan => self.lan.draw(ui, &self.font, self.cursor),
             Screen::ConfirmLink(url) => self.confirm_link(ui, size, url),
             Screen::Dead { buttons_at } => {
                 self.death_screen(ui, size, info.score, now >= *buttons_at);
@@ -916,7 +892,7 @@ impl Hud {
             .draw_centered(ui, size.0 / 2.0, 40.0, "Game menu", rgb(WHITE));
         for button in &BUTTONS {
             let label = if self.local && button.action == MenuAction::Quit {
-                "Save and Quit to Title"
+                "Quit to Title"
             } else {
                 button.label
             };
@@ -925,7 +901,7 @@ impl Hud {
                 &self.font,
                 Self::button_rect(size, button),
                 label,
-                self.pause_enabled(button.action),
+                true,
                 self.cursor,
             );
         }
@@ -1007,7 +983,7 @@ mod tests {
     }
 
     #[test]
-    fn pause_progress_buttons_work_and_lan_requires_an_unpublished_local_world() {
+    fn pause_progress_buttons_work() {
         let mut hud = hud();
         let size = (427.0, 240.0);
         hud.screen = Screen::Paused;
@@ -1016,13 +992,6 @@ mod tests {
             hud.set_cursor(rect.x + 1.0, rect.y + 1.0);
             assert_eq!(hud.click(size), Some(button.action));
         }
-        let lan = Hud::button_rect(size, &BUTTONS[5]);
-        hud.set_cursor(lan.x + 1.0, lan.y + 1.0);
-        assert_eq!(hud.click(size), None);
-        hud.local = true;
-        assert_eq!(hud.click(size), Some(MenuAction::OpenLan));
-        hud.published = true;
-        assert_eq!(hud.click(size), None);
     }
 
     #[test]
