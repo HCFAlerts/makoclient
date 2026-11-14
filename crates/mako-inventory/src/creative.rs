@@ -431,10 +431,15 @@ impl Creative {
     }
 
     fn detect(&mut self, inv: &Inventory, out: &mut Vec<ClientPacket>) {
-        for i in 0..PLAYER_WINDOW_SLOTS {
+        for (i, tracked) in self
+            .tracked
+            .iter_mut()
+            .enumerate()
+            .take(PLAYER_WINDOW_SLOTS)
+        {
             let now = inv.slot(i);
-            if self.tracked[i].as_ref() != now {
-                self.tracked[i] = now.cloned();
+            if tracked.as_ref() != now {
+                *tracked = now.cloned();
                 out.push(Self::action(i as i16, now.cloned()));
             }
         }

@@ -1203,8 +1203,8 @@ mod tests {
     fn world_with_column() -> World {
         let mut world = World::new();
         let mut column = Column::empty();
-        for y in 0..16 {
-            column.sections[y] = Some(Section::empty());
+        for section in &mut column.sections {
+            *section = Some(Section::empty());
         }
         world.insert_column(ColumnPos { x: 0, z: 0 }, column);
         world
