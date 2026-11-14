@@ -3955,7 +3955,7 @@ impl App {
             if let Some(health) = entity.reported_health.filter(|_| health_on) {
                 let mut buffer = itoa::Buffer::new();
                 let text = health_tag::text(health, hearts_style, &mut buffer);
-                let color = rgb(health_tag::color(health));
+                let color = rgb(health_tag::color(health, entity.max_health));
                 mesh.label_colored(
                     line,
                     right,

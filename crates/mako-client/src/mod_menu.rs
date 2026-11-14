@@ -3,7 +3,8 @@ use std::time::Instant;
 
 use mako_mods::{
     BUILTIN, CROSSHAIR_GRID, CUSTOM_CROSSHAIR, Capture, Category, CrosshairPixels, KeyBind,
-    KeyCapture, MenuTheme, ModInfo, Placement, STYLE_KEYS, SettingKind, SettingValue, Wallpaper,
+    KeyCapture, MAX_NICK_CHARS, MenuTheme, ModInfo, NICK_HIDER, Placement, STYLE_KEYS, SettingKind,
+    SettingValue, Wallpaper, codes_to_ampersand,
 };
 use mako_render::{Color, Ui, Weight, rgb, rgba};
 use winit::event::MouseButton;
@@ -15,7 +16,7 @@ use crate::hud_mods::{self, HudFrame};
 use crate::keybinds::{RESERVED_CODE, bind_label, code_label};
 use crate::menu_theme::Palette;
 use crate::mods::Mods;
-use crate::widgets::Rect;
+use crate::widgets::{Field, Rect};
 
 const MENU_HEIGHT: f32 = 405.0;
 const TEXT: u32 = 0xffffff;
@@ -122,6 +123,7 @@ enum Item {
     Section(&'static str),
     Setting(usize),
     Scale,
+    NickText,
 }
 
 fn rgb_to_hsv(rgb: u32) -> [f32; 3] {
@@ -211,6 +213,7 @@ enum Hit {
     EditorSnap,
     ClearCrosshair,
     ResetCrosshair,
+    NickField,
 }
 
 impl Hit {
@@ -236,6 +239,7 @@ impl Hit {
                 | Self::EditorSnap
                 | Self::ClearCrosshair
                 | Self::ResetCrosshair
+                | Self::NickField
         )
     }
 }
@@ -421,6 +425,7 @@ pub struct ModMenu {
     picker: Option<Picker>,
     slider: Option<(SliderTarget, Rect)>,
     capture: Option<(usize, usize, KeyCapture)>,
+    nick_edit: Option<Field>,
     mod_scroll: usize,
     mod_scroll_max: usize,
     from_editor: bool,
@@ -1034,10 +1039,19 @@ impl ModMenu {
             picker: None,
             slider: None,
             capture: None,
+            nick_edit: None,
             mod_scroll: 0,
             mod_scroll_max: 0,
             from_editor: false,
         }
+    }
+
+    fn commit_nick(&mut self, mods: &mut Mods) {
+        let Some(field) = self.nick_edit.take() else {
+            return;
+        };
+        mods.config.set_nick_text(&field.text);
+        mods.changed();
     }
 
     pub fn start_capture(&mut self, index: usize, key: &str) {
@@ -1304,6 +1318,7 @@ impl ModMenu {
         self.picker = None;
         self.slider = None;
         self.capture = None;
+        self.nick_edit = None;
         self.from_editor = false;
         self.hits.clear();
     }
@@ -1504,6 +1519,7 @@ impl ModMenu {
         frame: &HudFrame,
     ) -> Outcome {
         self.finish_edit(mods);
+        self.commit_nick(mods);
         if self.paint_cell(view).is_some()
             && matches!(button, MouseButton::Left | MouseButton::Right)
         {
@@ -1732,6 +1748,23 @@ impl ModMenu {
         shift: bool,
         mods: &mut Mods,
     ) -> Outcome {
+        if let Some(field) = self.nick_edit.as_mut() {
+            match (code, text) {
+                (KeyCode::Backspace, _) => {
+                    field.backspace();
+                    return Outcome::default();
+                }
+                (KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Escape, _) => {
+                    self.commit_nick(mods);
+                    return Outcome::default();
+                }
+                (_, Some(typed)) => {
+                    field.type_text(typed);
+                    return Outcome::default();
+                }
+                _ => self.commit_nick(mods),
+            }
+        }
         self.finish_edit(mods);
         let focusable: Vec<Hit> = self
             .hits
@@ -1850,6 +1883,10 @@ impl ModMenu {
             }
             Hit::KeyChip(i, slot) => {
                 self.capture = Some((i, slot, KeyCapture::default()));
+            }
+            Hit::NickField => {
+                let text = codes_to_ampersand(mods.config.nick_text());
+                self.nick_edit = Some(Field::new(&text, MAX_NICK_CHARS));
             }
             Hit::Close => {
                 self.close();
@@ -2985,6 +3022,9 @@ impl ModMenu {
         if !general.is_empty() {
             items.push(Item::Section("Options"));
             items.extend(general.into_iter().map(Item::Setting));
+            if info.id == NICK_HIDER {
+                items.push(Item::NickText);
+            }
         }
         if !styled.is_empty() || info.hud.is_some() {
             items.push(Item::Section("Style"));
@@ -2999,7 +3039,7 @@ impl ModMenu {
     fn item_height(item: Item) -> f32 {
         match item {
             Item::Section(_) => SECTION_H,
-            Item::Setting(_) | Item::Scale => ROW_H + ROW_GAP,
+            Item::Setting(_) | Item::Scale | Item::NickText => ROW_H + ROW_GAP,
         }
     }
 
@@ -3099,6 +3139,7 @@ impl ModMenu {
             match item {
                 Item::Section(title) => self.section(ui, (row.x, row_y), row.w, title),
                 Item::Setting(slot) => self.draw_setting(ui, row, index, slot, mods),
+                Item::NickText => self.nick_row(ui, row, mods),
                 Item::Scale => {
                     self.setting_row(ui, row, "Scale", None);
                     let track = Self::right_control(row, 64.0, 10.0);
@@ -3203,6 +3244,42 @@ impl ModMenu {
                 ui.text(rect.x - tw - 5.0, ty, &hex, 4.6, Weight::Regular, muted);
             }
         }
+    }
+
+    fn nick_row(&mut self, ui: &mut Ui, row: Rect, mods: &Mods) {
+        self.setting_row(
+            ui,
+            row,
+            "Name text",
+            Some("Shown instead of your name. Type & and a code for a colour."),
+        );
+        let hit = Hit::NickField;
+        let rect = Self::right_control(row, 84.0, 12.0);
+        let editing = self.nick_edit.is_some();
+        let text = match &self.nick_edit {
+            Some(field) => format!("{}|", field.text),
+            None => codes_to_ampersand(mods.config.nick_text()),
+        };
+        let fill = if editing {
+            self.palette.accent_soft
+        } else if self.is_hovered(hit) {
+            self.palette.control_hover
+        } else {
+            self.palette.control
+        };
+        ui.rect(rect.x, rect.y, rect.w, rect.h, fill, 3.0);
+        let edge = if editing {
+            self.palette.accent
+        } else {
+            self.palette.divider
+        };
+        ui.stroke(rect.x, rect.y, rect.w, rect.h, edge, 3.0, 0.7);
+        if self.is_focused(hit) {
+            outline(ui, rect, self.palette.accent, 3.0);
+        }
+        let text = fit(ui, &text, 5.0, Weight::SemiBold, rect.w - 6.0);
+        centered_text(ui, rect, &text, 5.0, Weight::SemiBold, rgb(TEXT));
+        self.push(rect, hit);
     }
 
     fn draw_crosshair(&mut self, ui: &mut Ui, body: Rect, mods: &Mods) {
@@ -4196,6 +4273,45 @@ mod tests {
             mods.config.placement(mako_mods::FPS).map(|p| p.scale),
             Some(Placement::MAX_SCALE)
         );
+    }
+
+    #[test]
+    fn nick_text_field_types_limits_and_saves_the_name() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        let nick = BUILTIN.iter().position(|m| m.id == NICK_HIDER).unwrap();
+        menu.open(Page::Mods);
+        menu.show(Page::Mod(nick));
+        draw(&mut menu, &mods, &fixture);
+        click(&mut menu, &mut mods, &fixture, Hit::NickField);
+        assert_eq!(menu.nick_edit.as_ref().unwrap().text, "You");
+        for _ in 0..3 {
+            menu.key(KeyCode::Backspace, None, false, &mut mods);
+        }
+        menu.key(KeyCode::KeyA, Some("&c"), false, &mut mods);
+        menu.key(KeyCode::KeyB, Some("Notch"), false, &mut mods);
+        assert_eq!(menu.nick_edit.as_ref().unwrap().text, "&cNotch");
+        menu.key(KeyCode::Enter, None, false, &mut mods);
+        assert!(menu.nick_edit.is_none());
+        assert_eq!(mods.config.nick_text(), "§cNotch");
+
+        click(&mut menu, &mut mods, &fixture, Hit::NickField);
+        for _ in 0..7 {
+            menu.key(KeyCode::Backspace, None, false, &mut mods);
+        }
+        menu.key(KeyCode::KeyC, Some("0123456789abcdefXYZ"), false, &mut mods);
+        assert_eq!(menu.nick_edit.as_ref().unwrap().text.chars().count(), 16);
+        menu.key(KeyCode::Escape, None, false, &mut mods);
+        assert_eq!(mods.config.nick_text(), "0123456789abcdef");
+        assert_eq!(menu.page, Page::Mod(nick));
+
+        click(&mut menu, &mut mods, &fixture, Hit::NickField);
+        menu.key(KeyCode::KeyD, Some("x"), false, &mut mods);
+        menu.cursor(0.0, 0.0, VIEW, &mut mods, &fixture.frame());
+        menu.press(MouseButton::Left, VIEW, &mut mods, &fixture.frame());
+        assert!(menu.nick_edit.is_none());
+        assert_eq!(mods.config.nick_text(), "0123456789abcdef");
     }
 
     #[test]

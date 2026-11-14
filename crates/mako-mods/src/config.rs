@@ -4,7 +4,7 @@ use std::path::Path;
 use serde_json::{Map, Value};
 
 use crate::catalog::{BUILTIN, ModInfo, SettingKind};
-use crate::nick::{DEFAULT_NICK, MAX_NICK_CHARS, clean_nick_text};
+use crate::nick::{DEFAULT_NICK, MAX_NICK_CHARS, ampersand_to_codes, clean_nick_text};
 use crate::{CROSSHAIR_GRID, CUSTOM_CROSSHAIR, CrosshairPixels, KeyBind, NICK_HIDER};
 
 fn clean_nick(text: &str) -> String {
@@ -620,7 +620,7 @@ impl ModConfig {
     }
 
     pub fn set_nick_text(&mut self, text: &str) {
-        self.nick_text = clean_nick(text);
+        self.nick_text = clean_nick(&ampersand_to_codes(text));
     }
 }
 
@@ -643,6 +643,27 @@ mod tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn nick_text_takes_ampersand_codes_and_keeps_the_limit() {
+        let mut config = ModConfig::default();
+        assert_eq!(config.nick_text(), DEFAULT_NICK);
+        config.set_nick_text("&cRed &lname");
+        assert_eq!(config.nick_text(), "§cRed §lname");
+        let loaded = ModConfig::from_json(&config.to_json()).unwrap();
+        assert_eq!(loaded.nick_text(), "§cRed §lname");
+        config.set_nick_text(&"x".repeat(40));
+        assert_eq!(config.nick_text().chars().count(), MAX_NICK_CHARS);
+        config.set_nick_text("   ");
+        assert_eq!(config.nick_text(), DEFAULT_NICK);
+    }
+
+    #[test]
+    fn nick_text_from_the_settings_file_is_cleaned() {
+        let json = r#"{"mods":{"nick_hider":{"text":"§zA§cB§r"}}}"#;
+        let config = ModConfig::from_json(json).unwrap();
+        assert_eq!(config.nick_text(), "A§cB§r");
     }
 
     #[test]
