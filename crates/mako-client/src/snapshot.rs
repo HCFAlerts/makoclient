@@ -1625,6 +1625,31 @@ fn mobs_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str) {
     }
 }
 
+const LIQUID_FLOW_SPAWN: (f64, f64, f64, f32, f32) = (-16.5, 76.0, 0.5, 90.0, 28.0);
+
+fn liquid_flow_world() -> World {
+    let mut world = models_world();
+    let stone = BlockState::new(1, 0);
+    for step in 0..6 {
+        let x0 = -44 + step * 4;
+        for x in x0..x0 + 4 {
+            for z in -6..=6 {
+                for y in 61..(68 - step) {
+                    world.set_block(x, y, z, stone);
+                }
+            }
+        }
+    }
+    let mut ticks = crate::block_ticks::BlockTicks::new(&mut world);
+    world.set_block(-41, 68, -4, BlockState::new(9, 0));
+    world.set_block(-41, 68, 4, BlockState::new(11, 0));
+    world.set_block(-41, 68, 0, BlockState::new(9, 0));
+    for _ in 0..600 {
+        ticks.tick(&mut world, [-30.0, 0.0], 0);
+    }
+    world
+}
+
 const LOCAL_PASSIVES: [(Species, f64, f64); 6] = [
     (Species::Pig, -3.0, 6.0),
     (Species::Cow, 0.0, 8.0),
@@ -1733,6 +1758,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         _ if lit_scene => (lighting_world(), LIGHTING_SPAWN),
         _ if breaking => (demo_world(), CRACK_SPAWN),
         _ if interaction => (interaction_world()?, INTERACTION_SPAWN),
+        Some("liquid-flow") => (liquid_flow_world(), LIQUID_FLOW_SPAWN),
         Some(name @ ("singleplayer" | "singleplayer-mobs" | "singleplayer-mobs-night")) => {
             let (_, mut world, spawn) = crate::sandbox::open(
                 mako_integrated_server::Terrain::new(0),

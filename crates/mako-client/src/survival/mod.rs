@@ -327,6 +327,13 @@ impl Survival {
         }
     }
 
+    pub fn world_broke(&mut self, world: &mut World, at: [i32; 3], state: BlockState) {
+        if self.is_survival() {
+            let loot = block_drops(state, None, &mut self.rng);
+            self.drop_loot(world, at, loot);
+        }
+    }
+
     fn drop_loot(&mut self, world: &mut World, at: [i32; 3], loot: Vec<Loot>) {
         for Loot {
             item,
