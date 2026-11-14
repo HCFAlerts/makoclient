@@ -1,5 +1,5 @@
-pub const DAY_LENGTH: u64 = 24_000;
-pub const DAWN: u64 = 0;
+const DAY_LENGTH: u64 = 24_000;
+const DAWN: u64 = 0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TickClock {
@@ -30,10 +30,6 @@ impl TickClock {
     pub fn time_of_day(&self) -> u64 {
         self.ticks % DAY_LENGTH
     }
-
-    pub fn day(&self) -> u64 {
-        self.ticks / DAY_LENGTH
-    }
 }
 
 #[cfg(test)]
@@ -48,10 +44,10 @@ mod tests {
             clock.tick();
         }
         assert_eq!(clock.time_of_day(), 23_999);
-        assert_eq!(clock.day(), 0);
         clock.tick();
         assert_eq!(clock.time_of_day(), 0);
-        assert_eq!(clock.day(), 1);
+        clock.tick();
+        assert_eq!(clock.time_of_day(), 1);
     }
 
     #[test]

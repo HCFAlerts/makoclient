@@ -76,7 +76,7 @@ use crate::sandbox::{self, Practice};
 use crate::screenshot;
 use crate::server_ui::{invisible_to_viewer, name_tag_visible};
 use crate::settings::Settings;
-use crate::sim::{Phase, Sim, camera_pitch, camera_yaw};
+use crate::sim::{Phase, Sim, TICK_SECONDS, camera_pitch, camera_yaw};
 use crate::skins::{Kind, Look, Skins, cache_dir};
 use crate::sound::Sounds;
 use crate::survival::{self, Survival};
@@ -3807,8 +3807,18 @@ impl App {
             self.camera.translate(self.input.movement(), dt, speed);
         }
 
+        if let Some(survival) = &mut self.survival {
+            survival.set_paused(world_paused);
+        }
         if self.in_game && !world_paused {
-            self.day.advance(dt);
+            match &self.survival {
+                Some(survival) => {
+                    self.day.set(survival.time_of_day() as i64);
+                    self.day
+                        .advance(self.sim.alpha() as f32 * TICK_SECONDS as f32);
+                }
+                None => self.day.advance(dt),
+            }
             self.weather.advance(dt);
             self.cloud_ticks += f64::from(dt) * mako_render::daylight::TICKS_PER_SECOND;
         }

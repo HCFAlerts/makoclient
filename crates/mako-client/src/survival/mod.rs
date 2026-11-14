@@ -1,3 +1,4 @@
+mod clock;
 mod drops;
 mod field;
 mod food;
@@ -13,6 +14,7 @@ use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START, PLAYER_WINDOW_SLOTS};
 use mako_world::item_data::max_damage;
 use mako_world::{BlockState, ItemStack, Medium, World};
 
+use clock::TickClock;
 use drops::{Loot, block_drops};
 use field::{DEATH_PICKUP_DELAY, DropField, PICKUP_DELAY};
 use food::meal_of;
@@ -48,6 +50,7 @@ pub struct Survival {
     mode: Mode,
     rng: Rng,
     drops: DropField,
+    clock: TickClock,
     vitals: Vitals,
     track: Track,
     spawn: [f64; 3],
@@ -59,6 +62,7 @@ impl Survival {
             mode,
             rng: Rng::from_clock(),
             drops: DropField::default(),
+            clock: TickClock::default(),
             vitals: Vitals::default(),
             track: Track::default(),
             spawn,
@@ -73,12 +77,21 @@ impl Survival {
         &self.vitals
     }
 
+    pub fn time_of_day(&self) -> u64 {
+        self.clock.time_of_day()
+    }
+
+    pub fn set_paused(&mut self, paused: bool) {
+        self.clock.set_paused(paused);
+    }
+
     pub fn tick(
         &mut self,
         world: &mut World,
         player: &mut Player,
         position_of: impl Fn(i32) -> Option<[f64; 3]>,
     ) -> usize {
+        self.clock.tick();
         if !self.is_survival() || self.vitals.is_dead() {
             return 0;
         }
@@ -668,5 +681,26 @@ mod tests {
         let mut clicker = Clicker::default();
         assert!(!eat_for(&mut survival, &mut world, &mut clicker, 40));
         assert_eq!(survival.vitals().food(), 15);
+    }
+
+    #[test]
+    fn every_player_tick_moves_the_clock_in_both_modes_until_paused() {
+        let mut world = world();
+        let mut player = standing(70.0);
+        for mode in [Mode::Survival, Mode::Creative] {
+            let mut survival = Survival::new(mode, SPAWN);
+            for _ in 0..100 {
+                survival.tick(&mut world, &mut player, |_| None);
+            }
+            assert_eq!(survival.time_of_day(), 100);
+            survival.set_paused(true);
+            for _ in 0..100 {
+                survival.tick(&mut world, &mut player, |_| None);
+            }
+            assert_eq!(survival.time_of_day(), 100);
+            survival.set_paused(false);
+            survival.tick(&mut world, &mut player, |_| None);
+            assert_eq!(survival.time_of_day(), 101);
+        }
     }
 }
