@@ -3122,6 +3122,7 @@ dependencies = [
  "glam",
  "image-webp",
  "itoa",
+ "jiff",
  "log",
  "mako-assets",
  "mako-audio",

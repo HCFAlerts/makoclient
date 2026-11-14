@@ -4,35 +4,25 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use mako_render::Screenshot;
 
 const MAX_DUPLICATES: u32 = 1000;
-
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let year = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (year + i64::from(month <= 2), month, day)
-}
 
 pub fn file_stem(time: SystemTime) -> String {
     let seconds = time
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
-    let (year, month, day) = civil_from_days(seconds.div_euclid(86_400));
-    let of_day = seconds.rem_euclid(86_400);
-    format!(
-        "{year:04}-{month:02}-{day:02}_{:02}.{:02}.{:02}",
-        of_day / 3600,
-        of_day / 60 % 60,
-        of_day % 60
-    )
+    stem_in(seconds, &TimeZone::system())
+}
+
+fn stem_in(seconds: i64, tz: &TimeZone) -> String {
+    Timestamp::from_second(seconds)
+        .unwrap_or(Timestamp::UNIX_EPOCH)
+        .to_zoned(tz.clone())
+        .strftime("%Y-%m-%d_%H.%M.%S")
+        .to_string()
 }
 
 pub fn unique_path(dir: &Path, stem: &str) -> Result<PathBuf> {
@@ -86,11 +76,22 @@ mod tests {
 
     #[test]
     fn names_follow_the_vanilla_pattern() {
-        assert_eq!(file_stem(at(0)), "1970-01-01_00.00.00");
-        assert_eq!(file_stem(at(951_827_696)), "2000-02-29_12.34.56");
-        assert_eq!(file_stem(at(1_794_361_506)), "2026-11-11_01.45.06");
-        assert_eq!(file_stem(at(4_107_542_399)), "2100-02-28_23.59.59");
-        assert_eq!(file_stem(at(4_107_542_400)), "2100-03-01_00.00.00");
+        let utc = TimeZone::UTC;
+        assert_eq!(stem_in(0, &utc), "1970-01-01_00.00.00");
+        assert_eq!(stem_in(951_827_696, &utc), "2000-02-29_12.34.56");
+        assert_eq!(stem_in(1_794_361_506, &utc), "2026-11-11_01.45.06");
+        assert_eq!(stem_in(4_107_542_399, &utc), "2100-02-28_23.59.59");
+        assert_eq!(stem_in(4_107_542_400, &utc), "2100-03-01_00.00.00");
+    }
+
+    #[test]
+    fn a_non_zero_offset_shifts_the_local_time() {
+        let ahead = TimeZone::fixed(jiff::tz::offset(5));
+        assert_eq!(stem_in(0, &ahead), "1970-01-01_05.00.00");
+        assert_eq!(stem_in(951_827_696, &ahead), "2000-02-29_17.34.56");
+        assert_eq!(stem_in(4_107_542_399, &ahead), "2100-03-01_04.59.59");
+        let behind = TimeZone::fixed(jiff::tz::offset(-3));
+        assert_eq!(stem_in(1_794_361_506, &behind), "2026-11-10_22.45.06");
     }
 
     #[test]
