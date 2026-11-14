@@ -220,6 +220,7 @@ pub struct App {
     player_name: String,
     game_frames: u32,
     capture_requested: bool,
+    wallpaper: crate::wallpaper::Loader,
     fps: u32,
     fps_presented: u64,
     last_frame: Instant,
@@ -733,6 +734,7 @@ impl App {
             player_name: options.name.clone(),
             game_frames: 0,
             capture_requested: false,
+            wallpaper: crate::wallpaper::Loader::default(),
             fps: 0,
             fps_presented: 0,
             last_frame: now,
@@ -2186,6 +2188,22 @@ impl App {
         true
     }
 
+    fn focus_lost(&mut self) {
+        if let Some(menu) = &mut self.pack_menu {
+            menu.release();
+        }
+        if self.in_game
+            && self.waiting_for_spawn.is_none()
+            && self.hud.screen == Screen::Playing
+            && !self.mod_menu.is_open()
+            && !self.options_menu.is_open()
+        {
+            self.open_screen(Screen::Paused);
+        } else {
+            self.set_grab(false);
+        }
+    }
+
     fn open_screen(&mut self, screen: Screen) {
         let screen = if screen == Screen::Playing && self.is_dead() {
             Screen::dead(Instant::now())
@@ -2388,8 +2406,13 @@ impl App {
                 return true;
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                self.mod_menu
-                    .wheel(wheel_notches(*delta), view, &mut self.mods, &frame);
+                self.mod_menu.wheel(
+                    wheel_notches(*delta),
+                    self.shift,
+                    view,
+                    &mut self.mods,
+                    &frame,
+                );
                 return true;
             }
             WindowEvent::KeyboardInput { event, .. } => {
@@ -3368,6 +3391,26 @@ impl App {
                 enabled: self.game_options.clouds,
                 fancy: self.game_options.fancy_graphics,
             });
+            let wanted = self
+                .mods
+                .config
+                .wallpaper
+                .picture(self.mods.config.menu_theme);
+            match self.wallpaper.poll(wanted) {
+                Some(crate::wallpaper::Change::Show(picture)) => {
+                    let shown = gfx.renderer.set_theme_image(picture.size, &picture.rgba);
+                    let aspect = picture.size.0 as f32 / picture.size.1 as f32;
+                    self.wallpaper.set_visible(shown.then_some(aspect), now);
+                }
+                Some(crate::wallpaper::Change::Clear) => {
+                    gfx.renderer.set_theme_image((1, 1), &[0, 0, 0, 0]);
+                    self.wallpaper.set_visible(None, now);
+                }
+                None => {}
+            }
+            let view = self.wallpaper.view(now);
+            self.mod_menu.set_wallpaper(view);
+            self.menu.set_wallpaper(view);
         }
         self.update_weather(dt);
         if let Some(s) = &mut self.frame_stats {
@@ -3496,7 +3539,6 @@ impl App {
         };
         if self.in_game && self.waiting_for_spawn.is_none() {
             if draw_hud {
-                self.hud.menu_theme = self.mods.config.menu_theme;
                 self.hud.covered = self.options_menu.is_open();
                 self.hud.editing_layout = self.mod_menu.is_open();
                 self.hud
@@ -3523,7 +3565,6 @@ impl App {
             self.menu
                 .draw(ui, &self.font, now, self.mods.config.menu_theme);
         }
-        self.options_menu.theme = self.mods.config.menu_theme;
         self.options_menu
             .draw(ui, &self.font, &self.game_options, self.sounds.volumes());
         let view = Viewport::new(
@@ -3550,6 +3591,11 @@ impl App {
             s.phase(2, t_phase.elapsed());
             t_phase = Instant::now();
         }
+        let glass = self.in_game
+            && self.waiting_for_spawn.is_none()
+            && hud_mods::hud_ids()
+                .any(|id| self.mods.active(id) && self.mods.config.flag(id, "blur"));
+        gfx.renderer.set_region_blur(glass);
         let mut gui_models = std::mem::take(gfx.renderer.gui_entities_mut());
         self.push_inventory_player(&mut gui_models, preview);
         let Some(gfx) = &mut self.gfx else { return };
@@ -3665,19 +3711,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::ModifiersChanged(modifiers) => self.shift = modifiers.state().shift_key(),
-            WindowEvent::Focused(false) => {
-                if let Some(menu) = &mut self.pack_menu {
-                    menu.release();
-                }
-                if self.in_game
-                    && self.waiting_for_spawn.is_none()
-                    && self.hud.screen == Screen::Playing
-                {
-                    self.open_screen(Screen::Paused);
-                } else {
-                    self.set_grab(false);
-                }
-            }
+            WindowEvent::Focused(false) => self.focus_lost(),
             WindowEvent::CursorMoved { position, .. } => {
                 if let Some(gfx) = &self.gfx {
                     let (width, height) = gfx.renderer.size();
@@ -4156,6 +4190,21 @@ mod tests {
         assert_eq!(app.render_camera(0.0).fov_y, normal * 0.2);
         assert!(app.playing_bind(c, false, false, false));
         assert_eq!(app.render_camera(0.0).fov_y, normal);
+    }
+
+    #[test]
+    fn losing_focus_pauses_only_when_no_menu_is_open() {
+        let mut app = zoom_app();
+        app.mod_menu.open(crate::mod_menu::Page::HudEditor);
+        app.focus_lost();
+        assert_eq!(app.hud.screen, Screen::Playing);
+        app.mod_menu.close();
+        app.options_menu.open(true, None);
+        app.focus_lost();
+        assert_eq!(app.hud.screen, Screen::Playing);
+        app.options_menu = OptionsMenu::new();
+        app.focus_lost();
+        assert_eq!(app.hud.screen, Screen::Paused);
     }
 
     #[test]

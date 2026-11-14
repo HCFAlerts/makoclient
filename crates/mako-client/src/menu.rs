@@ -13,7 +13,7 @@ use crate::chat::{self, Span, Translations};
 use crate::font::{BitmapFont, LINE};
 use crate::menu_theme::Palette;
 use crate::net::Target;
-use crate::widgets::{BUTTON_H, FIELD_H, Field, Rect, background, dim};
+use crate::widgets::{self, BUTTON_H, FIELD_H, Field, Rect, background, dim};
 use crate::worlds_ui;
 
 const PING_TIMEOUT: Duration = Duration::from_secs(5);
@@ -193,6 +193,7 @@ pub struct Menu {
     worlds: Vec<WorldInfo>,
     from_local: bool,
     started_at: Instant,
+    wallpaper: Option<(f32, f32)>,
 }
 
 struct Item {
@@ -276,6 +277,7 @@ impl Menu {
             worlds: Vec::new(),
             from_local: false,
             started_at: Instant::now(),
+            wallpaper: None,
         }
     }
 
@@ -310,6 +312,10 @@ impl Menu {
             .map(|local| local.worlds().list())
             .unwrap_or_default();
         self.page = Page::Worlds { selected: None };
+    }
+
+    pub fn set_wallpaper(&mut self, view: Option<(f32, f32)>) {
+        self.wallpaper = view;
     }
 
     pub fn set_cursor(&mut self, x: f32, y: f32) {
@@ -382,7 +388,7 @@ impl Menu {
         };
         match &self.page {
             Page::Title => {
-                let top = (h / 4.0 + 48.0).min(h - 132.0).max(42.0);
+                let top = (h / 4.0 + 48.0).min(h - 141.0).max(42.0);
                 let mut items = vec![
                     item(
                         cx - 100.0,
@@ -413,21 +419,21 @@ impl Menu {
                 }
                 items.push(item(
                     cx - 100.0,
-                    top + 84.0,
+                    top + 72.0,
+                    200.0,
+                    "Themes",
+                    true,
+                    Action::Themes,
+                ));
+                items.push(item(
+                    cx - 100.0,
+                    top + 108.0,
                     98.0,
                     "Options...",
                     true,
                     Action::Options,
                 ));
-                items.push(item(cx + 2.0, top + 84.0, 98.0, "Themes", true, Action::Themes));
-                items.push(item(
-                    cx - 100.0,
-                    top + 108.0,
-                    200.0,
-                    "Quit Game",
-                    true,
-                    Action::Quit,
-                ));
+                items.push(item(cx + 2.0, top + 108.0, 98.0, "Quit Game", true, Action::Quit));
                 items
             }
             Page::Servers { selected } => {
@@ -1079,14 +1085,26 @@ impl Menu {
         let size = ui.size();
         let (w, h) = size;
         let palette = Palette::new(theme);
-        palette.backdrop(ui, false);
+        let title = self.page == Page::Title;
+        if title {
+            palette.backdrop(ui);
+            if let Some((aspect, alpha)) = self.wallpaper {
+                ui.image(0.0, 0.0, w, h, aspect, mako_render::rgba(WHITE, alpha));
+                ui.rect(0.0, 0.0, w, h, mako_render::rgba(0, 0.22 * alpha), 0.0);
+            }
+        } else {
+            widgets::background(ui);
+        }
         let elapsed = now.saturating_duration_since(self.started_at).as_millis();
         let blink = (elapsed / 300).is_multiple_of(2);
         match &self.page {
             Page::Title => {
                 let size = 20.0;
                 let (width, height) = crate::brand::lockup_size(ui, size, true);
-                crate::brand::lockup(ui, ((w - width) / 2.0, h / 4.0 - height / 2.0), size, true);
+                let (x, y) = ((w - width) / 2.0, h / 4.0 - height / 2.0);
+                let shadow = crate::brand::Colors::flat(mako_render::rgba(0, 0.55));
+                crate::brand::lockup(ui, (x + 1.0, y + 1.0), size, true, shadow);
+                crate::brand::lockup(ui, (x, y), size, true, palette.brand);
                 font.draw(ui, 4.0, h - 13.0, "Mako Client 1.8.9", rgb(WHITE));
                 let note = "Not affiliated with Mojang";
                 let width = font.rendered_width(ui, note);
@@ -1114,7 +1132,7 @@ impl Menu {
                             y - 2.0,
                             area.w + 4.0,
                             ROW_H,
-                            palette.accent,
+                            rgb(DARK_GRAY),
                             0.0,
                         );
                         ui.rect(
@@ -1122,7 +1140,7 @@ impl Menu {
                             y - 1.0,
                             area.w + 2.0,
                             ROW_H - 2.0,
-                            palette.well,
+                            rgb(0),
                             0.0,
                         );
                     }
@@ -1340,13 +1358,20 @@ impl Menu {
             }
         }
         for item in self.items(size) {
-            palette.button(
-                ui,
-                item.rect,
-                item.rect.contains(self.cursor),
-                item.enabled,
-                &item.label,
-            );
+            if title {
+                let hover = item.rect.contains(self.cursor);
+                widgets::title_button(
+                    ui,
+                    font,
+                    item.rect,
+                    &item.label,
+                    item.enabled,
+                    hover,
+                    palette,
+                );
+            } else {
+                widgets::button(ui, font, item.rect, &item.label, item.enabled, self.cursor);
+            }
         }
     }
 
@@ -1715,6 +1740,27 @@ mod tests {
             m.draw(&mut ui, &font, Instant::now(), MenuTheme::default());
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn title_keeps_the_vanilla_button_layout() {
+        let m = menu();
+        let items = m.items((427.0, 240.0));
+        let all: Vec<_> = items.iter().filter(|i| i.label != "Demo World").collect();
+        let labels: Vec<_> = all.iter().map(|i| i.label.to_string()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Singleplayer",
+                "Multiplayer",
+                "Themes",
+                "Options...",
+                "Quit Game"
+            ]
+        );
+        assert_eq!(all[3].rect.y, all[4].rect.y);
+        assert_eq!(all[3].rect.y - all[2].rect.y, 36.0);
+        assert!(all[4].rect.y + BUTTON_H <= 240.0 - 13.0);
     }
 
     #[test]

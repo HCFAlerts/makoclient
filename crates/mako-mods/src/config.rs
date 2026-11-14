@@ -89,38 +89,114 @@ pub struct ModConfig {
     crosshair_pixels: Option<CrosshairPixels>,
     pub hud_editor: HudEditorSettings,
     pub menu_theme: MenuTheme,
+    pub wallpaper: Wallpaper,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum MenuTheme {
     #[default]
-    Graphite,
+    Default,
     Sakura,
-    Ocean,
-    Matcha,
-    Lavender,
-    Ember,
 }
 
 impl MenuTheme {
-    pub const ALL: [Self; 6] = [
-        Self::Graphite,
-        Self::Sakura,
-        Self::Ocean,
-        Self::Matcha,
-        Self::Lavender,
-        Self::Ember,
-    ];
+    pub const ALL: [Self; 2] = [Self::Default, Self::Sakura];
 
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Graphite => "Graphite",
+            Self::Default => "Default",
             Self::Sakura => "Sakura",
-            Self::Ocean => "Ocean",
-            Self::Matcha => "Matcha",
-            Self::Lavender => "Lavender",
-            Self::Ember => "Ember",
         }
+    }
+
+    pub const fn wallpaper(self) -> &'static str {
+        match self {
+            Self::Default => "graphite",
+            Self::Sakura => "sakura",
+        }
+    }
+}
+
+pub const WALLPAPERS: [(&str, &str); 16] = [
+    ("graphite", "Graphite"),
+    ("sakura", "Sakura"),
+    ("ocean", "Ocean"),
+    ("matcha", "Matcha"),
+    ("lavender", "Lavender"),
+    ("ember", "Ember"),
+    ("frost", "Frost"),
+    ("aurora", "Aurora"),
+    ("dunes", "Dunes"),
+    ("tidal", "Tidal"),
+    ("rainfall", "Rainfall"),
+    ("cloudbreak", "Cloudbreak"),
+    ("inkwood", "Inkwood"),
+    ("moonless-coast", "Moonless Coast"),
+    ("plum-night", "Plum Night"),
+    ("obsidian", "Obsidian"),
+];
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Wallpaper {
+    #[default]
+    Theme,
+    Off,
+    Picture(usize),
+}
+
+impl Wallpaper {
+    pub const COUNT: usize = WALLPAPERS.len() + 2;
+
+    pub fn from_index(index: usize) -> Self {
+        match index % Self::COUNT {
+            0 => Self::Theme,
+            1 => Self::Off,
+            n => Self::Picture(n - 2),
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Theme => 0,
+            Self::Off => 1,
+            Self::Picture(n) => n.min(WALLPAPERS.len() - 1) + 2,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Theme => "theme",
+            Self::Off => "none",
+            Self::Picture(n) => WALLPAPERS[n.min(WALLPAPERS.len() - 1)].0,
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "theme" => Some(Self::Theme),
+            "none" => Some(Self::Off),
+            _ => WALLPAPERS
+                .iter()
+                .position(|(k, _)| *k == key)
+                .map(Self::Picture),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Theme => "Match theme",
+            Self::Off => "None",
+            Self::Picture(n) => WALLPAPERS[n.min(WALLPAPERS.len() - 1)].1,
+        }
+    }
+
+    pub fn picture(self, theme: MenuTheme) -> Option<&'static str> {
+        let key = match self {
+            Self::Theme => theme.wallpaper(),
+            Self::Off => return None,
+            Self::Picture(n) => WALLPAPERS[n.min(WALLPAPERS.len() - 1)].0,
+        };
+        WALLPAPERS.iter().map(|(k, _)| *k).find(|k| *k == key)
     }
 }
 
@@ -148,6 +224,7 @@ impl Default for ModConfig {
             crosshair_pixels: None,
             hud_editor: HudEditorSettings::default(),
             menu_theme: MenuTheme::default(),
+            wallpaper: Wallpaper::default(),
         }
     }
 }
@@ -225,6 +302,9 @@ impl ModConfig {
                 .into_iter()
                 .find(|preset| preset.name() == theme)
                 .unwrap_or_default();
+        }
+        if let Some(key) = root.get("wallpaper").and_then(Value::as_str) {
+            config.wallpaper = Wallpaper::from_key(key).unwrap_or_default();
         }
         if let Some(editor) = root.get("hud_editor").and_then(Value::as_object) {
             let enabled = |key| editor.get(key).and_then(Value::as_bool).unwrap_or(true);
@@ -315,6 +395,7 @@ impl ModConfig {
         let mut root = Map::new();
         root.insert("version".into(), Value::from(VERSION));
         root.insert("menu_theme".into(), Value::from(self.menu_theme.name()));
+        root.insert("wallpaper".into(), Value::from(self.wallpaper.key()));
         root.insert(
             "hud_editor".into(),
             serde_json::json!({
@@ -490,12 +571,53 @@ mod tests {
     }
 
     #[test]
+    fn wallpapers_follow_the_theme_and_map_to_indices() {
+        assert_eq!(
+            Wallpaper::Theme.picture(MenuTheme::Default),
+            Some("graphite")
+        );
+        assert_eq!(Wallpaper::Theme.picture(MenuTheme::Sakura), Some("sakura"));
+        assert_eq!(Wallpaper::Off.picture(MenuTheme::Sakura), None);
+        let aurora = Wallpaper::from_key("aurora").unwrap();
+        assert_eq!(aurora.picture(MenuTheme::Sakura), Some("aurora"));
+        assert_eq!(aurora.label(), "Aurora");
+        assert_eq!(
+            Wallpaper::from_index(Wallpaper::COUNT - 1),
+            Wallpaper::Picture(15)
+        );
+        assert_eq!(Wallpaper::from_index(Wallpaper::COUNT), Wallpaper::Theme);
+        assert_eq!(Wallpaper::Picture(15).index(), Wallpaper::COUNT - 1);
+        for theme in MenuTheme::ALL {
+            assert!(
+                Wallpaper::Theme.picture(theme).is_some(),
+                "{}",
+                theme.name()
+            );
+        }
+        assert_eq!(Wallpaper::from_key("missing"), None);
+    }
+
+    #[test]
+    fn old_theme_names_fall_back_to_default() {
+        for name in [
+            "Graphite", "Ocean", "Matcha", "Lavender", "Ember", "missing",
+        ] {
+            let text = format!("{{\"menu_theme\": \"{name}\"}}");
+            let config = ModConfig::from_json(&text).unwrap();
+            assert_eq!(config.menu_theme, MenuTheme::Default, "{name}");
+        }
+        let config = ModConfig::from_json("{\"menu_theme\": \"Sakura\"}").unwrap();
+        assert_eq!(config.menu_theme, MenuTheme::Sakura);
+    }
+
+    #[test]
     fn round_trips_through_json() {
         let mut config = ModConfig::default();
         config.hud_editor.blur = false;
         config.hud_editor.snap = false;
         config.hud_editor.guides = false;
         config.menu_theme = MenuTheme::Sakura;
+        config.wallpaper = Wallpaper::from_key("moonless-coast").unwrap();
         config.set_enabled(crate::FPS, true);
         config.set_enabled(crate::FREELOOK, true);
         config.set_favorite(crate::ZOOM, true);

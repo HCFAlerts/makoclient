@@ -23,6 +23,7 @@ mako-physics.workspace = true
 mako-protocol.workspace = true
 mako-render.workspace = true
 mako-world.workspace = true
+image-webp.workspace = true
 mimalloc.workspace = true
 pollster.workspace = true
 profiling.workspace = true

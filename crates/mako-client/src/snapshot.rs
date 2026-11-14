@@ -324,8 +324,10 @@ const SERVER_RULES: &[u8] = br#"{"v":1,"type":"disable","mods":[{"id":"freelook"
 fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     let name = scene.name?;
     let page = match name {
-        "mods-hud" | "inventory-hud" => None,
-        "mods-hub" | "mods-menu" | "mods-mixed" | "mods-server" => Some(ModPage::Mods),
+        "mods-hud" | "inventory-hud" | "mods-glass" => None,
+        "mods-hub" | "mods-menu" | "mods-mixed" | "mods-server" | "mods-sakura" => {
+            Some(ModPage::Mods)
+        }
         "crosshair-editor" => Some(ModPage::Mod(
             mako_mods::BUILTIN
                 .iter()
@@ -333,15 +335,24 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         )),
         "mods-settings" => Some(ModPage::Mod(0)),
         "mods-general" => Some(ModPage::Settings),
-        "themes-sakura" => Some(ModPage::Themes),
-        "hud-editor" | "hud-editor-resize" | "inventory-hud-editor" | "hud-editor-sakura" => {
-            Some(ModPage::HudEditor)
-        }
+        "themes" | "themes-sakura" | "themes-title" => Some(ModPage::Themes),
+        "hud-editor"
+        | "hud-editor-resize"
+        | "inventory-hud-editor"
+        | "hud-editor-sakura"
+        | "hub-sakura" => Some(ModPage::HudEditor),
         _ => return None,
     };
     let mut config = mako_mods::ModConfig::default();
-    if matches!(name, "themes-sakura" | "hud-editor-sakura") {
+    if matches!(
+        name,
+        "themes-sakura" | "themes-title" | "hud-editor-sakura" | "hub-sakura" | "mods-sakura"
+    ) {
         config.menu_theme = mako_mods::MenuTheme::Sakura;
+    }
+    if matches!(name, "mods-mixed" | "mods-sakura") {
+        config.set_favorite(mako_mods::KEYSTROKES, true);
+        config.set_favorite(mako_mods::FPS, true);
     }
     for info in mako_mods::BUILTIN {
         let wanted = if name == "mods-mixed" {
@@ -362,6 +373,17 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     }
     if name == "mods-hud" {
         config.set_enabled(mako_mods::CUSTOM_CROSSHAIR, true);
+    }
+    if name == "mods-glass" {
+        for id in [
+            mako_mods::KEYSTROKES,
+            mako_mods::FPS,
+            mako_mods::CPS,
+            mako_mods::COORDINATES,
+            mako_mods::PING,
+        ] {
+            config.set_value(id, "blur", mako_mods::SettingValue::Bool(true));
+        }
     }
     if name == "crosshair-editor" {
         config.set_enabled(mako_mods::CUSTOM_CROSSHAIR, true);
@@ -384,10 +406,25 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     }
     let menu = page.map(|page| {
         let mut menu = ModMenu::new();
-        menu.open(page);
+        if name == "themes-title" {
+            menu.open_themes();
+        } else {
+            menu.open(page);
+        }
         menu
     });
     Some((mods, menu))
+}
+
+fn load_wallpaper(
+    renderer: &mut Renderer,
+    theme: mako_mods::MenuTheme,
+    wallpaper: mako_mods::Wallpaper,
+) -> Option<(f32, f32)> {
+    let picture = crate::wallpaper::decode(wallpaper.picture(theme)?)?;
+    renderer
+        .set_theme_image(picture.size, &picture.rgba)
+        .then(|| (picture.size.0 as f32 / picture.size.1 as f32, 1.0))
 }
 
 const OUTLINE_LOOK: (f32, f32) = (-20.0, 35.0);
@@ -1466,6 +1503,12 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         hud.screen = crate::hud::Screen::Paused;
         hud.covered = true;
     }
+    if scene.name == Some("pause") {
+        hud.screen = crate::hud::Screen::Paused;
+        if let Some((x, y)) = scene.cursor {
+            hud.set_cursor(x, y);
+        }
+    }
     let mut info = info;
     if scene.name == Some("hud-vitals") {
         info.health = Some(13.0);
@@ -1548,6 +1591,23 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         potions: &SCENE_POTIONS,
         sample: false,
     };
+    if let Some((mods, Some(menu))) = &mut mod_scene {
+        menu.set_wallpaper(load_wallpaper(
+            &mut renderer,
+            mods.config.menu_theme,
+            mods.config.wallpaper,
+        ));
+    }
+    let title_theme = if scene.name == Some("title-sakura") {
+        mako_mods::MenuTheme::Sakura
+    } else {
+        mako_mods::MenuTheme::default()
+    };
+    let title_wallpaper = if matches!(scene.name, Some("title" | "title-sakura")) {
+        load_wallpaper(&mut renderer, title_theme, mako_mods::Wallpaper::Theme)
+    } else {
+        None
+    };
     let ui = renderer.ui_mut();
     if let Some((mods, Some(menu))) = &mut mod_scene {
         ui.begin(width, height, scale);
@@ -1581,6 +1641,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
                 );
                 menu.press(winit::event::MouseButton::Left, view, mods, &frame);
                 menu.cursor(width as f32 / 2.0, height as f32 / 2.0, view, mods, &frame);
+                menu.skip_animation();
             }
         }
     }
@@ -1606,7 +1667,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     };
     let ui = renderer.ui_mut();
     ui.begin(width, height, scale);
-    if sky.is_none() && weather.is_none() && !movement_scene {
+    if sky.is_none() && weather.is_none() && !movement_scene && scene.name != Some("themes-title") {
         hud.editing_layout = mod_scene.as_ref().is_some_and(|(_, menu)| menu.is_some());
         let crosshair = mod_scene.as_ref().and_then(|(mods, _)| mods.crosshair);
         hud.draw(ui, &info, &inventory, Instant::now(), crosshair);
@@ -1635,13 +1696,26 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         let volumes = mako_audio::Volumes::default();
         menu.draw(ui, &font, &GameOptions::default(), &volumes);
     }
-    if scene.name == Some("title") {
-        crate::menu::Menu::new("MakoDev").draw(
-            ui,
-            &font,
-            std::time::Instant::now(),
-            mako_mods::MenuTheme::default(),
-        );
+    if let Some(name @ ("title" | "title-sakura" | "servers")) = scene.name {
+        let mut title = crate::menu::Menu::new("MakoDev");
+        title.set_wallpaper(title_wallpaper);
+        if name == "servers" {
+            title.servers = vec![
+                crate::menu::ServerEntry {
+                    name: "Local test server".into(),
+                    address: "127.0.0.1:25570".into(),
+                },
+                crate::menu::ServerEntry {
+                    name: "Practice".into(),
+                    address: "practice.example.net".into(),
+                },
+            ];
+            title.page = crate::menu::Page::Servers { selected: Some(0) };
+        }
+        if let Some((x, y)) = scene.cursor {
+            title.set_cursor(x, y);
+        }
+        title.draw(ui, &font, std::time::Instant::now(), title_theme);
     }
     if let Some(preview) = preview {
         let mut own = snapshot_player(Vec3::ZERO, 0.0, SkinModel::Classic, custom, textured);
@@ -1663,6 +1737,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     if let Some((mods, Some(menu))) = &mod_scene {
         renderer.set_background_blur(menu.blur_background(mods));
+    }
+    if scene.name == Some("mods-glass") {
+        renderer.set_region_blur(true);
     }
     let image = renderer.capture(&camera)?;
     let png = mako_assets::encode_png(&image)?;

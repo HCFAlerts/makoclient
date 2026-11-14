@@ -2,7 +2,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mako_assets::{GUI_ICONS, GUI_WIDGETS};
-use mako_mods::MenuTheme;
 use mako_render::{Ui, rgb, rgba};
 use mako_world::Inventory;
 use mako_world::inventory::HOTBAR_START;
@@ -12,7 +11,6 @@ use crate::chat_view::ChatView;
 use crate::crosshair::Crosshair;
 use crate::font::{BitmapFont, LINE};
 use crate::items::ItemIcons;
-use crate::menu_theme::Palette;
 use crate::server_ui::ServerUi;
 use crate::vitals::{Tick as VitalsTick, Vitals};
 use crate::widgets::{self, BUTTON_H, Rect};
@@ -166,7 +164,6 @@ pub struct Hud {
     pub hidden: bool,
     pub covered: bool,
     pub editing_layout: bool,
-    pub menu_theme: MenuTheme,
     pub hardcore: bool,
     pub local: bool,
     pub server_ui: ServerUi,
@@ -224,7 +221,6 @@ impl Hud {
             hidden: false,
             covered: false,
             editing_layout: false,
-            menu_theme: MenuTheme::default(),
             hardcore: false,
             local: false,
             server_ui: ServerUi::default(),
@@ -799,8 +795,7 @@ impl Hud {
     }
 
     fn pause_menu(&self, ui: &mut Ui, size: (f32, f32)) {
-        let palette = Palette::new(self.menu_theme);
-        palette.backdrop(ui, true);
+        widgets::dim(ui);
         self.font
             .draw_centered(ui, size.0 / 2.0, 40.0, "Game menu", rgb(WHITE));
         for (index, button) in BUTTONS.iter().enumerate() {
@@ -810,17 +805,18 @@ impl Hud {
             } else {
                 button.label
             };
-            palette.button(
+            widgets::button(
                 ui,
+                &self.font,
                 rect,
-                rect.contains(self.cursor),
-                button.action.is_some(),
                 label,
+                button.action.is_some(),
+                self.cursor,
             );
         }
         if self.local {
             let rect = Self::button_rect(size, &LAN_BUTTON);
-            palette.button(ui, rect, rect.contains(self.cursor), false, "Open to LAN");
+            widgets::button(ui, &self.font, rect, "Open to LAN", false, self.cursor);
         }
     }
 }

@@ -50,6 +50,7 @@ mod tooltip;
 mod view;
 mod vitals;
 mod weather;
+mod wallpaper;
 mod widgets;
 mod worlds_ui;
 mod world_sounds;
