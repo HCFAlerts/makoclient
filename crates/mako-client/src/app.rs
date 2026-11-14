@@ -438,6 +438,32 @@ pub fn cloud_settings(options: &GameOptions) -> CloudSettings {
     }
 }
 
+fn fullscreen_mode(window: &Window) -> Fullscreen {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let wayland = window
+        .window_handle()
+        .is_ok_and(|handle| matches!(handle.as_raw(), RawWindowHandle::Wayland(_)));
+    if wayland {
+        return Fullscreen::Borderless(None);
+    }
+    let Some(monitor) = window.current_monitor() else {
+        return Fullscreen::Borderless(None);
+    };
+    let desktop = monitor.size();
+    let key = |mode: &winit::monitor::VideoModeHandle| {
+        (
+            mode.size() == desktop,
+            mode.refresh_rate_millihertz(),
+            mode.bit_depth(),
+            u64::from(mode.size().width) * u64::from(mode.size().height),
+        )
+    };
+    match monitor.video_modes().max_by_key(key) {
+        Some(mode) => Fullscreen::Exclusive(mode),
+        None => Fullscreen::Borderless(Some(monitor)),
+    }
+}
+
 pub fn apply_video_options(renderer: &mut Renderer, options: &GameOptions) {
     renderer.set_terrain_settings(TerrainSettings {
         smooth_lighting: options.smooth_lighting as u8,
@@ -1134,7 +1160,11 @@ impl App {
         let want_fs = options.fullscreen || self.frame_stats.as_ref().is_some_and(|s| s.fullscreen);
         if !self.options.smoke && gfx.window.fullscreen().is_some() != want_fs {
             gfx.window
-                .set_fullscreen(want_fs.then_some(Fullscreen::Borderless(None)));
+                .set_fullscreen(want_fs.then(|| fullscreen_mode(&gfx.window)));
+            if want_fs && gfx.window.fullscreen().is_none() {
+                gfx.window
+                    .set_fullscreen(Some(Fullscreen::Borderless(None)));
+            }
         }
         gfx.renderer.set_fullscreen(want_fs);
     }
