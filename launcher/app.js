@@ -285,7 +285,7 @@ function renderUpdate() {
   if (!update) return;
   const version = update.current_version;
   $("#about-version").textContent = version;
-  $("#footer-version").textContent = `Mako Client ${version}`;
+  $("#footer-version").textContent = `Mako Launcher ${version}`;
   $("#build-title").textContent = `Changelog · ${version}`;
   const badge = environment(version);
   $("#env-badge").hidden = !badge;
@@ -326,7 +326,7 @@ function renderUpdate() {
     if (ready && auto && !running && pending !== "launch")
       message = `Update ${update.version} ready. Restarting shortly…`;
     if (phase === "installing")
-      message = "Installing update. Mako Client will reopen.";
+      message = "Installing update. Mako Launcher will reopen.";
   }
   if (message !== updateNotice) {
     updateNotice = message;
@@ -990,7 +990,7 @@ try {
   renderPreferences();
   fillSettings();
   if (state.updated_to)
-    notify(`Updated to Mako Client ${state.updated_to}.`, 8000);
+    notify(`Updated to Mako Launcher ${state.updated_to}.`, 8000);
   document.body.dataset.ready = "true";
   setInterval(() => {
     if (!document.hidden) refresh();

@@ -46,7 +46,7 @@ The fixture validates the launcher-to-client flow; it is not a vanilla different
 - `python tools/install-launcher.py` installs both binaries into `~/.local/lib/mako-client`, plus the desktop entry and Mako icon. The launcher resolves its game executable beside itself, so Play uses this newly built game rather than an old build directory.
 - Enabled the GTK application ID matching `eu.makomc.launcher.desktop` for GNOME application/window matching.
 - The installed, stripped binaries pass the full native launch flow on Wayland and X11, including actual client login/movement against the test fixture, demo start/stop and preference persistence.
-- The installed desktop entry passes `desktop-file-validate`; GIO discovers and launches Mako Client, the icon theme resolves its icon, and the launched process registers the expected GTK application ID.
+- The installed desktop entry passes `desktop-file-validate`; GIO discovers and launches Mako Launcher, the icon theme resolves its icon, and the launched process registers the expected GTK application ID.
 - The combined workspace passes build, formatting, Clippy and 226 tests (two intentional skips). Dependency/license/advisory checks pass with the pre-existing unused `BSL-1.0` allowance warning.
 
 
@@ -84,10 +84,10 @@ Validation: formatting, Clippy and all 288 workspace tests pass (two intentional
 
 Installer behaviour (settings in `crates/mako-launcher/tauri.conf.json`):
 
-- Installs per user into `%LOCALAPPDATA%\Mako Client` without administrator rights.
-- Creates the "Mako Client" Start Menu shortcut and, on the finish page or in silent mode, the desktop shortcut.
+- Installs per user into `%LOCALAPPDATA%\Mako Launcher` without administrator rights.
+- Creates the "Mako Launcher" Start Menu shortcut and, on the finish page or in silent mode, the desktop shortcut.
 - The launcher exe, the shortcuts, the installer, the uninstaller and the Apps list entry use the Mako icon. Publisher "Mako Client".
-- The launcher exe carries version info: product and description "Mako Client", company "Mako Client", file and product version from `tauri.conf.json`, copyright.
+- The launcher exe carries version info: product and description "Mako Launcher", company "Mako Client", file and product version from `tauri.conf.json`, copyright.
 - The uninstaller removes the program files, both shortcuts, the Apps list entry and the remembered install folder (`windows/installer-hooks.nsh`). Player settings (`%APPDATA%\eu.makomc.launcher`) and logs and WebView data (`%LOCALAPPDATA%\eu.makomc.launcher`) stay unless the player ticks "Delete the application data".
 - Silent install: `MakoClient-<version>-windows-x64-setup.exe /S /D=<folder>`. Silent uninstall: `"<folder>\uninstall.exe" /S`.
 - On ARM64 the same scripts name the files `MakoClient-<version>-windows-arm64` and `MakoClient-<version>-linux-aarch64`, and the update manifest uses `windows-aarch64` / `linux-aarch64`.
@@ -265,9 +265,9 @@ For testing while Mojang has not approved the app. Cargo feature `dev` on `mako-
 - Starts the game without sign-in, with the offline player name, like before.
 - Shows a **DEV** mark in the top bar. Sign-in still works there.
 - Updater off.
-- Own product name **Mako Client Dev** and identifier `eu.makomc.launcher.dev`: its own install folder, Start Menu entry, data folder, settings and single-instance lock, so it installs next to the normal app.
+- Own product name **Mako Launcher Dev** and identifier `eu.makomc.launcher.dev`: its own install folder, Start Menu entry, data folder, settings and single-instance lock, so it installs next to the normal app.
 - Windows installer: `tools\package-launcher-windows.ps1 -Dev -Installer` writes `.local\launcher-windows\MakoClient-Dev-<version>-windows-x64-setup.exe` (and the portable `MakoClient-Dev-<version>-windows-x64.zip`). `-Dev` refuses `-Release`, and `tools\publish-updates.ps1` refuses any release folder that contains a Dev file.
-- Linux install: `python tools/install-launcher.py --dev` installs it as **Mako Client Dev** in `~/.local/lib/mako-client-dev` with its own menu entry, next to the normal app. Add `--release` for optimized binaries.
+- Linux install: `python tools/install-launcher.py --dev` installs it as **Mako Launcher Dev** in `~/.local/lib/mako-client-dev` with its own menu entry, next to the normal app. Add `--release` for optimized binaries.
 - Local runs: `cargo run -p mako-launcher --features dev`. `python tools/test-launcher.py` needs a Dev launcher (`cargo build -p mako-client -p mako-launcher --features mako-launcher/dev`) because it plays offline against its fixture.
 
 ### Tested (mock servers only, no real Microsoft calls)

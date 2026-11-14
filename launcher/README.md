@@ -65,7 +65,7 @@ The window has no system title bar. The top bar is the drag region (double-click
 python tools/install-launcher.py
 ```
 
-This builds the current workspace and installs stripped copies of both executables in `~/.local/lib/mako-client`. It registers **Mako Client** in the current user's applications menu with the Mako icon. No sudo is needed. Search for Mako Client in GNOME Activities; pin it to the dash if wanted.
+This builds the current workspace and installs stripped copies of both executables in `~/.local/lib/mako-client`. It registers **Mako Launcher** in the current user's applications menu with the Mako icon. No sudo is needed. Search for Mako Client in GNOME Activities; pin it to the dash if wanted.
 
 Run the command again after updating the source to refresh both the launcher and game. Use `--release` for an optimized release build. Installed copies remain usable when the repository's build folder is cleaned. The launcher uses its GTK application ID so GNOME associates the window with the correct application and icon.
 
