@@ -81,7 +81,7 @@ fn publishes_the_running_java_server_and_reads_its_statistics() {
         .unwrap();
     wait_for(
         &guest,
-        |event| matches!(event, ServerEvent::Chat(text) if text.contains("commands.time.set")),
+        |event| matches!(event, ServerEvent::Chat(text, _) if text.contains("commands.time.set")),
     );
 
     assert_eq!(local.stop(), StopOutcome::Clean);

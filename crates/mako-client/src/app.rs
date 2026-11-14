@@ -2369,6 +2369,7 @@ impl App {
                         let message = format!("Local game hosted on port {port}");
                         self.hud.push_chat(
                             crate::chat::legacy(&message, mako_render::rgb(0xffffff)),
+                            1,
                             Instant::now(),
                         );
                         self.open_screen(Screen::Playing);
