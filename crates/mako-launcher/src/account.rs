@@ -10,12 +10,14 @@ use mako_auth::{Account, Auth, AuthError, Endpoints, GameSession};
 use serde::Serialize;
 
 use crate::keychain::TokenStore;
+use crate::roster::Roster;
 
 pub const DEFAULT_CLIENT_ID: &str = "da60a994-91b6-429f-b875-ae0dbd7a5baa";
 const REFRESH_MARGIN: Duration = Duration::from_secs(60 * 60);
 const MAX_SKIN_BYTES: u64 = 256 * 1024;
 const NO_SIGN_IN: &str =
     "This build of the launcher has no Microsoft sign-in, so it cannot start the game.";
+const KEYCHAIN_REMOVE: &str = "The saved sign-in could not be removed from the system keychain.";
 const SIGN_IN_TO_PLAY: &str =
     "Sign in with a Microsoft account that owns Minecraft: Java Edition to play.";
 
@@ -60,8 +62,16 @@ pub enum Phase {
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct Listed {
+    pub uuid: String,
+    pub name: String,
+    pub active: bool,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct View {
     pub available: bool,
+    pub accounts: Vec<Listed>,
     pub dev_build: bool,
     pub warning: Option<String>,
     #[serde(flatten)]
@@ -74,6 +84,7 @@ struct Inner {
     attempt: u64,
     cancel: Arc<AtomicBool>,
     warning: Option<String>,
+    roster: Roster,
 }
 
 pub struct Accounts {
@@ -82,6 +93,7 @@ pub struct Accounts {
     endpoints: Endpoints,
     store: TokenStore,
     skin_cache: Option<PathBuf>,
+    roster_path: Option<PathBuf>,
     inner: Mutex<Inner>,
 }
 
@@ -187,21 +199,39 @@ impl Accounts {
         endpoints: Endpoints,
         store: TokenStore,
         skin_cache: Option<PathBuf>,
+        roster_path: Option<PathBuf>,
     ) -> Self {
+        let roster = roster_path.as_deref().map(Roster::load).unwrap_or_default();
         Self {
             client_id,
             dev_build,
             endpoints,
             store,
             skin_cache,
+            roster_path,
             inner: Mutex::new(Inner {
                 phase: Phase::SignedOut,
                 account: None,
                 attempt: 0,
                 cancel: Arc::new(AtomicBool::new(false)),
                 warning: None,
+                roster,
             }),
         }
+    }
+
+    fn persist_roster(&self) {
+        if let (Some(path), Some(roster)) = (
+            self.roster_path.as_deref(),
+            self.with(|inner| inner.roster.clone()),
+        ) {
+            let _ = roster.save(path);
+        }
+    }
+
+    fn active_id(&self) -> Option<String> {
+        self.with(|inner| inner.roster.active().map(str::to_string))
+            .flatten()
     }
 
     fn with<T>(&self, action: impl FnOnce(&mut Inner) -> T) -> Option<T> {
@@ -209,11 +239,25 @@ impl Accounts {
     }
 
     pub fn view(&self) -> View {
-        let (phase, warning) = self
-            .with(|inner| (inner.phase.clone(), inner.warning.clone()))
-            .unwrap_or((Phase::SignedOut, None));
+        let (phase, warning, accounts) = self
+            .with(|inner| {
+                let active = inner.roster.active();
+                let accounts = inner
+                    .roster
+                    .entries()
+                    .iter()
+                    .map(|entry| Listed {
+                        uuid: entry.uuid.clone(),
+                        name: entry.name.clone(),
+                        active: active == Some(entry.uuid.as_str()),
+                    })
+                    .collect();
+                (inner.phase.clone(), inner.warning.clone(), accounts)
+            })
+            .unwrap_or((Phase::SignedOut, None, Vec::new()));
         View {
             available: self.client_id.is_some(),
+            accounts,
             dev_build: self.dev_build,
             warning,
             phase,
@@ -277,10 +321,31 @@ impl Accounts {
         .unwrap_or(false)
     }
 
-    fn signed_in(&self, attempt: u64, account: Account) {
+    fn signed_in(&self, attempt: u64, account: Account) -> bool {
+        if self.with(|inner| inner.attempt != attempt).unwrap_or(true) {
+            return false;
+        }
+        let uuid = account.profile.uuid.clone();
+        let listed = self
+            .with(|inner| inner.roster.add(&uuid, &account.profile.name))
+            .unwrap_or(false);
+        if !listed {
+            self.with(|inner| {
+                if inner.attempt == attempt {
+                    inner.account = None;
+                    inner.phase = Phase::Failed {
+                        message:
+                            "The account list is full. Remove an account before adding another."
+                                .into(),
+                    };
+                }
+            });
+            return false;
+        }
+        self.persist_roster();
         let warning = self
             .store
-            .save(&account.refresh_token)
+            .save(Some(&uuid), &account.refresh_token)
             .err()
             .map(|_| "Your sign-in could not be saved in the system keychain, so you will need to sign in again next time.".to_string());
         let head = account
@@ -300,11 +365,20 @@ impl Accounts {
             inner.account = Some(account);
             inner.warning = warning;
         });
+        true
     }
 
-    fn failed(&self, attempt: u64, error: &AuthError) {
-        if *error == AuthError::SignInExpired {
-            let _ = self.store.delete();
+    fn failed(&self, attempt: u64, error: &AuthError, account: Option<&str>) {
+        if *error == AuthError::SignInExpired
+            && let Some(uuid) = account
+        {
+            let _ = self.store.delete(Some(uuid));
+            if self
+                .with(|inner| inner.roster.remove(uuid))
+                .unwrap_or(false)
+            {
+                self.persist_roster();
+            }
         }
         self.with(|inner| {
             if inner.attempt == attempt {
@@ -363,42 +437,96 @@ impl Accounts {
                 auth.complete_sign_in(tokens)
             };
             match run() {
-                Ok(account) => accounts.signed_in(attempt, account),
-                Err(error) => accounts.failed(attempt, &error),
+                Ok(account) => {
+                    accounts.signed_in(attempt, account);
+                }
+                Err(error) => accounts.failed(attempt, &error, None),
             }
         });
         Ok(())
     }
 
-    pub fn cancel_sign_in(&self) {
-        self.with(|inner| {
-            if matches!(
-                inner.phase,
-                Phase::Starting | Phase::Browser | Phase::Waiting { .. }
-            ) {
-                inner.cancel.store(true, Ordering::SeqCst);
-                inner.attempt += 1;
-                inner.phase = Phase::SignedOut;
-            }
-        });
+    pub fn cancel_sign_in(self: &Arc<Self>) {
+        let cancelled = self
+            .with(|inner| {
+                if matches!(
+                    inner.phase,
+                    Phase::Starting | Phase::Browser | Phase::Waiting { .. }
+                ) {
+                    inner.cancel.store(true, Ordering::SeqCst);
+                    inner.attempt += 1;
+                    inner.phase = Phase::SignedOut;
+                    return true;
+                }
+                false
+            })
+            .unwrap_or(false);
+        if cancelled && self.active_id().is_some() {
+            self.restore();
+        }
     }
 
-    pub fn sign_out(&self) -> Result<(), String> {
-        self.next_attempt(Phase::SignedOut);
+    pub fn sign_out(self: &Arc<Self>) -> Result<(), String> {
+        match self.active_id() {
+            Some(uuid) => self.remove_account(&uuid),
+            None => {
+                self.next_attempt(Phase::SignedOut);
+                self.with(|inner| {
+                    inner.account = None;
+                    inner.warning = None;
+                });
+                self.store.delete(None).map_err(|_| KEYCHAIN_REMOVE.into())
+            }
+        }
+    }
+
+    pub fn remove_account(self: &Arc<Self>, uuid: &str) -> Result<(), String> {
+        let (removed, was_active) = self
+            .with(|inner| {
+                let was_active = inner.roster.active() == Some(uuid);
+                (inner.roster.remove(uuid), was_active)
+            })
+            .unwrap_or((false, false));
+        if !removed {
+            return Err("That account is not in the list.".into());
+        }
+        self.persist_roster();
+        let deleted = self.store.delete(Some(uuid));
+        if was_active {
+            self.next_attempt(Phase::SignedOut);
+            self.with(|inner| {
+                inner.account = None;
+                inner.warning = None;
+            });
+            if self.active_id().is_some() {
+                self.restore();
+            }
+        }
+        deleted.map_err(|_| KEYCHAIN_REMOVE.into())
+    }
+
+    pub fn switch_account(self: &Arc<Self>, uuid: &str) -> Result<(), String> {
+        let switched = self
+            .with(|inner| inner.roster.switch(uuid))
+            .unwrap_or(false);
+        if !switched {
+            return Err("That account is not in the list.".into());
+        }
+        self.persist_roster();
         self.with(|inner| {
             inner.account = None;
             inner.warning = None;
         });
-        self.store
-            .delete()
-            .map_err(|_| "The saved sign-in could not be removed from the system keychain.".into())
+        self.restore();
+        Ok(())
     }
 
     pub fn restore(self: &Arc<Self>) {
         let Some(client_id) = self.client_id.clone() else {
             return;
         };
-        let Ok(Some(token)) = self.store.load() else {
+        let active = self.active_id();
+        let Ok(Some(token)) = self.store.load(active.as_deref()) else {
             return;
         };
         let Some((attempt, _)) = self.next_attempt(Phase::Checking) else {
@@ -410,8 +538,17 @@ impl Accounts {
                 .auth()
                 .and_then(|auth| auth.refresh_account(&client_id, &token))
             {
-                Ok(account) => accounts.signed_in(attempt, account),
-                Err(error) => accounts.failed(attempt, &error),
+                Ok(account) => {
+                    if accounts.signed_in(attempt, account) && active.is_none() {
+                        let _ = accounts.store.delete(None);
+                    }
+                }
+                Err(error) => {
+                    if active.is_none() && error == AuthError::SignInExpired {
+                        let _ = accounts.store.delete(None);
+                    }
+                    accounts.failed(attempt, &error, active.as_deref());
+                }
             }
         });
     }
@@ -432,6 +569,7 @@ impl Accounts {
         let (attempt, current) = self
             .with(|inner| (inner.attempt, inner.account.clone()))
             .ok_or("Sign-in state is unavailable.")?;
+        let active = self.active_id();
         let result = (|| -> Result<Account, AuthError> {
             let auth = self.auth()?;
             match current {
@@ -443,7 +581,7 @@ impl Accounts {
                 None => {
                     let token = self
                         .store
-                        .load()
+                        .load(active.as_deref())
                         .ok()
                         .flatten()
                         .ok_or(AuthError::NotConfigured)?;
@@ -472,7 +610,7 @@ impl Accounts {
             Err(AuthError::NotConfigured) => Err(SIGN_IN_TO_PLAY.into()),
             Err(AuthError::Offline) => Err(format!("{} {SIGN_IN_TO_PLAY}", AuthError::Offline)),
             Err(error) => {
-                self.failed(attempt, &error);
+                self.failed(attempt, &error, active.as_deref());
                 Err(error.to_string())
             }
         }
@@ -509,7 +647,7 @@ mod tests {
     fn only_dev_builds_start_the_game_without_an_owner() {
         assert_eq!(DEV_BUILD, cfg!(feature = "dev"));
         let store = || TokenStore::new(Box::new(MemoryItems::default()));
-        let normal = Accounts::new(None, false, Endpoints::default(), store(), None);
+        let normal = Accounts::new(None, false, Endpoints::default(), store(), None, None);
         assert_eq!(normal.launch_session(), Err(NO_SIGN_IN.to_string()));
         assert!(!normal.view().dev_build);
         let signed_out = Accounts::new(
@@ -518,12 +656,13 @@ mod tests {
             Endpoints::default(),
             store(),
             None,
+            None,
         );
         assert_eq!(
             signed_out.launch_session(),
             Err(SIGN_IN_TO_PLAY.to_string())
         );
-        let dev = Accounts::new(None, true, Endpoints::default(), store(), None);
+        let dev = Accounts::new(None, true, Endpoints::default(), store(), None, None);
         assert_eq!(dev.launch_session(), Ok(None));
         assert!(dev.view().dev_build);
     }
@@ -588,6 +727,7 @@ mod tests {
             Endpoints::local(&mock.base),
             TokenStore::new(Box::new(MemoryItems::default())),
             Some(cache.clone()),
+            None,
         );
         let fetched = accounts
             .head("https://textures.minecraft.net/texture/abc123")
@@ -682,14 +822,24 @@ mod tests {
         Mock { base }
     }
 
-    fn accounts(mock: &Mock, items: &MemoryItems, client: Option<&str>) -> Arc<Accounts> {
+    fn accounts_with(
+        mock: &Mock,
+        items: &MemoryItems,
+        client: Option<&str>,
+        roster: Option<&Path>,
+    ) -> Arc<Accounts> {
         Arc::new(Accounts::new(
             client.map(str::to_string),
             false,
             Endpoints::local(&mock.base),
             TokenStore::new(Box::new(items.clone())),
             None,
+            roster.map(Path::to_path_buf),
         ))
+    }
+
+    fn accounts(mock: &Mock, items: &MemoryItems, client: Option<&str>) -> Arc<Accounts> {
+        accounts_with(mock, items, client, None)
     }
 
     fn wait_for(accounts: &Accounts, done: impl Fn(&Phase) -> bool) -> Phase {
@@ -707,7 +857,8 @@ mod tests {
     fn sign_in_saves_only_the_refresh_token_and_launch_gets_a_session() {
         let mock = mock(true);
         let items = MemoryItems::default();
-        let accounts = accounts(&mock, &items, Some(DEFAULT_CLIENT_ID));
+        let path = temp_roster("sign-in");
+        let accounts = accounts_with(&mock, &items, Some(DEFAULT_CLIENT_ID), Some(&path));
         assert!(accounts.session_for_launch().is_err());
         accounts.sign_in_with(true, |_| Ok(())).unwrap();
         let phase = wait_for(&accounts, |p| {
@@ -730,7 +881,7 @@ mod tests {
         let view = serde_json::to_string(&accounts.view()).unwrap();
         assert!(!view.contains("\"MC\"") && !view.contains("\"R"));
 
-        let restored = self::accounts(&mock, &items, Some(DEFAULT_CLIENT_ID));
+        let restored = accounts_with(&mock, &items, Some(DEFAULT_CLIENT_ID), Some(&path));
         restored.restore();
         assert!(matches!(
             wait_for(&restored, |p| matches!(p, Phase::SignedIn { .. })),
@@ -740,6 +891,7 @@ mod tests {
         assert!(items.0.lock().unwrap().is_empty());
         assert_eq!(restored.view().phase, Phase::SignedOut);
         assert!(restored.session_for_launch().is_err());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
@@ -750,6 +902,7 @@ mod tests {
             true,
             Endpoints::local(&mock.base),
             TokenStore::new(Box::new(MemoryItems::default())),
+            None,
             None,
         ));
         assert_eq!(dev.launch_session(), Ok(None));
@@ -799,5 +952,101 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(accounts.view().phase, Phase::SignedOut);
         assert!(items.0.lock().unwrap().is_empty());
+    }
+
+    const NOTCH: &str = "069a79f444e94726a5befca90e38aaf5";
+
+    fn temp_roster(name: &str) -> PathBuf {
+        let directory = std::env::temp_dir().join(format!("mako-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        directory.join("accounts.json")
+    }
+
+    fn token_keys(items: &MemoryItems) -> Vec<String> {
+        let mut keys: Vec<String> = items.0.lock().unwrap().keys().cloned().collect();
+        keys.sort();
+        keys
+    }
+
+    #[test]
+    fn the_old_single_sign_in_moves_to_a_per_profile_entry() {
+        let mock = mock(true);
+        let items = MemoryItems::default();
+        items
+            .0
+            .lock()
+            .unwrap()
+            .insert("microsoft-refresh-token".into(), b"Rold".to_vec());
+        let path = temp_roster("migrate");
+        let accounts = accounts_with(&mock, &items, Some(DEFAULT_CLIENT_ID), Some(&path));
+        accounts.restore();
+        assert!(matches!(
+            wait_for(&accounts, |p| matches!(
+                p,
+                Phase::SignedIn { .. } | Phase::Failed { .. }
+            )),
+            Phase::SignedIn { .. }
+        ));
+        assert_eq!(
+            token_keys(&items),
+            vec![format!("microsoft-refresh-token.{NOTCH}")]
+        );
+        let listed = accounts.view().accounts;
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].active && listed[0].uuid == NOTCH);
+        assert_eq!(Roster::load(&path).active(), Some(NOTCH));
+        let again = accounts_with(&mock, &items, Some(DEFAULT_CLIENT_ID), Some(&path));
+        assert_eq!(again.view().accounts, listed);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn accounts_can_be_switched_and_removed_and_each_token_has_its_own_entry() {
+        let mock = mock(true);
+        let items = MemoryItems::default();
+        let path = temp_roster("switch");
+        let mut roster = Roster::default();
+        roster.add(NOTCH, "Notch");
+        roster.add("bbbb", "Other");
+        roster.save(&path).unwrap();
+        for id in [NOTCH, "bbbb"] {
+            items
+                .0
+                .lock()
+                .unwrap()
+                .insert(format!("microsoft-refresh-token.{id}"), b"R1".to_vec());
+        }
+        let accounts = accounts_with(&mock, &items, Some(DEFAULT_CLIENT_ID), Some(&path));
+        let view = accounts.view();
+        assert_eq!(view.accounts.len(), 2);
+        assert!(view.accounts[1].active);
+        assert!(accounts.switch_account("cccc").is_err());
+        accounts.switch_account(NOTCH).unwrap();
+        assert!(matches!(
+            wait_for(&accounts, |p| matches!(
+                p,
+                Phase::SignedIn { .. } | Phase::Failed { .. }
+            )),
+            Phase::SignedIn { .. }
+        ));
+        assert!(accounts.view().accounts[0].active);
+        assert_eq!(Roster::load(&path).active(), Some(NOTCH));
+        assert_eq!(accounts.session_for_launch().unwrap().name, "Notch");
+
+        accounts.remove_account("bbbb").unwrap();
+        assert_eq!(
+            token_keys(&items),
+            vec![format!("microsoft-refresh-token.{NOTCH}")]
+        );
+        assert_eq!(accounts.view().accounts.len(), 1);
+        assert!(matches!(accounts.view().phase, Phase::SignedIn { .. }));
+        assert!(accounts.remove_account("bbbb").is_err());
+
+        accounts.remove_account(NOTCH).unwrap();
+        assert!(items.0.lock().unwrap().is_empty());
+        assert!(accounts.view().accounts.is_empty());
+        assert_eq!(accounts.view().phase, Phase::SignedOut);
+        assert!(Roster::load(&path).entries().is_empty());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

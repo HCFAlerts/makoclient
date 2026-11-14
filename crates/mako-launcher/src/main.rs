@@ -5,6 +5,7 @@ mod keychain;
 mod mods;
 mod preferences;
 mod process;
+mod roster;
 mod update;
 mod versions;
 
@@ -178,6 +179,28 @@ fn cancel_sign_in(state: State<'_, Mutex<Launcher>>) -> CommandResult {
 fn sign_out(state: State<'_, Mutex<Launcher>>) -> CommandResult {
     with_launcher(state, |launcher| {
         launcher.accounts.sign_out().map_err(anyhow::Error::msg)?;
+        launcher.snapshot()
+    })
+}
+
+#[tauri::command]
+fn switch_account(state: State<'_, Mutex<Launcher>>, uuid: String) -> CommandResult {
+    with_launcher(state, |launcher| {
+        launcher
+            .accounts
+            .switch_account(&uuid)
+            .map_err(anyhow::Error::msg)?;
+        launcher.snapshot()
+    })
+}
+
+#[tauri::command]
+fn remove_account(state: State<'_, Mutex<Launcher>>, uuid: String) -> CommandResult {
+    with_launcher(state, |launcher| {
+        launcher
+            .accounts
+            .remove_account(&uuid)
+            .map_err(anyhow::Error::msg)?;
         launcher.snapshot()
     })
 }
@@ -379,6 +402,7 @@ fn main() -> Result<()> {
                 mako_auth::Endpoints::default(),
                 keychain::TokenStore::new(Box::new(keychain::SystemKeychain)),
                 app.path().app_cache_dir().ok().map(|dir| dir.join("skins")),
+                config_path.with_file_name("accounts.json").into(),
             ));
             app.manage(Mutex::new(Launcher {
                 preferences,
@@ -398,7 +422,7 @@ fn main() -> Result<()> {
             accounts.restore();
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, sign_in, cancel_sign_in, sign_out, stop_client, read_client_log, check_for_updates, install_update])
+        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, sign_in, cancel_sign_in, sign_out, switch_account, remove_account, stop_client, read_client_log, check_for_updates, install_update])
         .run(tauri::generate_context!())
         .context("Could not run Mako launcher.")
 }

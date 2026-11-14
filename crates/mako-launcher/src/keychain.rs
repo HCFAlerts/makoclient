@@ -45,12 +45,20 @@ impl Items for SystemKeychain {
     }
 }
 
-fn piece_name(index: usize) -> String {
+fn piece_name(account: Option<&str>, index: usize) -> String {
+    let base = match account {
+        Some(uuid) => format!("{ITEM}.{uuid}"),
+        None => ITEM.to_string(),
+    };
     if index == 0 {
-        ITEM.to_string()
+        base
     } else {
-        format!("{ITEM}.{index}")
+        format!("{base}.{index}")
     }
+}
+
+pub fn valid_profile_id(id: &str) -> bool {
+    (1..=36).contains(&id.len()) && id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
 }
 
 pub struct TokenStore {
@@ -62,10 +70,10 @@ impl TokenStore {
         Self { items }
     }
 
-    pub fn load(&self) -> Result<Option<Secret>, String> {
+    pub fn load(&self, account: Option<&str>) -> Result<Option<Secret>, String> {
         let mut bytes = Zeroizing::new(Vec::new());
         for index in 0..MAX_PIECES {
-            match self.items.get(&piece_name(index))? {
+            match self.items.get(&piece_name(account, index))? {
                 Some(piece) => bytes.extend_from_slice(&Zeroizing::new(piece)),
                 None if index == 0 => return Ok(None),
                 None => break,
@@ -78,23 +86,26 @@ impl TokenStore {
         Ok(Some(Secret::new(text.to_string())))
     }
 
-    pub fn save(&self, token: &Secret) -> Result<(), String> {
+    pub fn save(&self, account: Option<&str>, token: &Secret) -> Result<(), String> {
+        if account.is_some_and(|id| !valid_profile_id(id)) {
+            return Err("The account id is not valid.".into());
+        }
         let pieces: Vec<&[u8]> = token.expose().as_bytes().chunks(PIECE_BYTES).collect();
         if pieces.is_empty() || pieces.len() > MAX_PIECES {
             return Err("The sign-in is too large for the system keychain.".into());
         }
         for (index, piece) in pieces.iter().enumerate() {
-            self.items.set(&piece_name(index), piece)?;
+            self.items.set(&piece_name(account, index), piece)?;
         }
         for index in pieces.len()..MAX_PIECES {
-            self.items.delete(&piece_name(index))?;
+            self.items.delete(&piece_name(account, index))?;
         }
         Ok(())
     }
 
-    pub fn delete(&self) -> Result<(), String> {
+    pub fn delete(&self, account: Option<&str>) -> Result<(), String> {
         for index in 0..MAX_PIECES {
-            self.items.delete(&piece_name(index))?;
+            self.items.delete(&piece_name(account, index))?;
         }
         Ok(())
     }
@@ -131,22 +142,39 @@ pub mod tests {
     fn long_tokens_are_split_and_joined_and_old_pieces_are_removed() {
         let items = MemoryItems::default();
         let store = TokenStore::new(Box::new(items.clone()));
-        assert_eq!(store.load().unwrap(), None);
+        assert_eq!(store.load(None).unwrap(), None);
         let long = Secret::new("M.C5".repeat(1500));
-        store.save(&long).unwrap();
+        store.save(None, &long).unwrap();
         assert_eq!(items.0.lock().unwrap().len(), 3);
-        assert_eq!(store.load().unwrap(), Some(long));
+        assert_eq!(store.load(None).unwrap(), Some(long));
         let short = Secret::new("short-token".into());
-        store.save(&short).unwrap();
+        store.save(None, &short).unwrap();
         assert_eq!(items.0.lock().unwrap().len(), 1);
-        assert_eq!(store.load().unwrap(), Some(short));
-        store.delete().unwrap();
+        assert_eq!(store.load(None).unwrap(), Some(short));
+        store.delete(None).unwrap();
         assert!(items.0.lock().unwrap().is_empty());
-        assert_eq!(store.load().unwrap(), None);
+        assert_eq!(store.load(None).unwrap(), None);
         assert!(
             store
-                .save(&Secret::new("x".repeat(PIECE_BYTES * MAX_PIECES + 1)))
+                .save(None, &Secret::new("x".repeat(PIECE_BYTES * MAX_PIECES + 1)))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn each_account_has_its_own_entry_and_the_old_single_entry_stays_apart() {
+        let items = MemoryItems::default();
+        let store = TokenStore::new(Box::new(items.clone()));
+        let (first, second) = (Some("aaaa"), Some("bbbb"));
+        store.save(first, &Secret::new("one".into())).unwrap();
+        store.save(second, &Secret::new("two".into())).unwrap();
+        store.save(None, &Secret::new("old".into())).unwrap();
+        assert_eq!(store.load(first).unwrap(), Some(Secret::new("one".into())));
+        assert_eq!(store.load(second).unwrap(), Some(Secret::new("two".into())));
+        assert_eq!(store.load(None).unwrap(), Some(Secret::new("old".into())));
+        store.delete(first).unwrap();
+        assert_eq!(store.load(first).unwrap(), None);
+        assert_eq!(store.load(second).unwrap(), Some(Secret::new("two".into())));
+        assert!(store.save(Some("../x"), &Secret::new("x".into())).is_err());
     }
 }
