@@ -10,7 +10,8 @@ use mako_physics::{
 };
 use mako_protocol::chunk::has_sky_light;
 use mako_protocol::client::{
-    ClientConfig, Connection, ServerEvent, connect_offline_with, connect_online_with,
+    ClientConfig, ClientSettingsConfig, Connection, ServerEvent, connect_offline_with,
+    connect_online_with,
 };
 use mako_protocol::codec::Position;
 use mako_protocol::nbt::Nbt;
@@ -28,8 +29,8 @@ use mako_protocol::play::serverbound::{
     Animation, Chat, ClientStatus, DigStatus as DigStatusPacket,
     EntityAction as EntityActionPacket, EntityActionKind, HeldItemChange, Player,
     PlayerAbilities as PlayerAbilitiesPacket, PlayerBlockPlacement, PlayerDigging, PlayerLook,
-    PlayerPosition, PlayerPositionAndLook, STEER_JUMP, STEER_UNMOUNT, SteerVehicle, UseAction,
-    UseEntity,
+    PlayerPosition, PlayerPositionAndLook, STEER_JUMP, STEER_UNMOUNT, SteerVehicle, TabComplete,
+    UseAction, UseEntity,
 };
 use mako_protocol::tile_data;
 use mako_world::inventory::HOTBAR_SIZE;
@@ -51,6 +52,7 @@ pub struct Target {
     pub session: Option<GameSession>,
     pub view_distance: Option<u8>,
     pub read_timeout: Option<std::time::Duration>,
+    pub client_settings: Option<ClientSettingsConfig>,
 }
 
 impl Target {
@@ -66,6 +68,7 @@ impl Target {
             session: None,
             view_distance: None,
             read_timeout: None,
+            client_settings: None,
         })
     }
 
@@ -208,12 +211,14 @@ pub enum UiEvent {
 
 #[derive(Debug, Default)]
 pub struct Changes {
+    pub statistics: Vec<Vec<(String, i32)>>,
     pub windows: Vec<WindowUpdate>,
     pub dirty: Vec<SectionPos>,
     pub player: Vec<PlayerUpdate>,
     pub food: Option<i32>,
     pub health: Option<f32>,
-    pub chat: Vec<String>,
+    pub chat: Vec<(String, i8)>,
+    pub tab_complete: Option<Vec<String>>,
     pub experience: Option<(f32, i32)>,
     pub gamemode: Option<u8>,
     pub vehicle: Option<i32>,
@@ -225,6 +230,7 @@ pub struct Changes {
     pub air: Option<i16>,
     pub absorption: Option<f32>,
     pub difficulty: Option<u8>,
+    pub reduced_debug: Option<bool>,
     pub time_of_day: Option<i64>,
     pub dimension: Option<i32>,
     pub respawned: bool,
@@ -294,6 +300,9 @@ impl NetSession {
     pub fn connect(target: &Target) -> Result<Self> {
         let connection =
             open(target).with_context(|| format!("cannot join {}:{}", target.host, target.port))?;
+        if let Some(settings) = &target.client_settings {
+            connection.set_client_settings(settings.clone())?;
+        }
         log::info!(
             "logged in to {}:{} as {}",
             target.host,
@@ -310,10 +319,8 @@ impl NetSession {
         })
     }
 
-    pub fn set_view_distance(&mut self, chunks: u8) -> Result<()> {
-        Ok(self
-            .connection
-            .set_view_distance(i8::try_from(chunks).unwrap_or(i8::MAX))?)
+    pub fn set_client_settings(&mut self, settings: ClientSettingsConfig) -> Result<()> {
+        Ok(self.connection.set_client_settings(settings)?)
     }
 
     pub fn stats(&self) -> NetStats {
@@ -326,6 +333,10 @@ impl NetSession {
 
     pub fn uuid(&self) -> Option<u128> {
         self.uuid
+    }
+
+    pub fn entity_id(&self) -> i32 {
+        self.entity_id
     }
 
     pub fn poll(&mut self, world: &mut World) -> Result<Changes> {
@@ -350,14 +361,17 @@ impl NetSession {
         changes: &mut Changes,
     ) -> Result<()> {
         match event {
+            ServerEvent::Statistics(entries) => changes.statistics.push(entries),
             ServerEvent::Joined {
                 entity_id,
                 gamemode,
                 dimension,
                 difficulty,
+                reduced_debug,
                 ..
             } => {
                 changes.difficulty = Some(difficulty);
+                changes.reduced_debug = Some(reduced_debug);
                 self.joined = true;
                 self.entity_id = entity_id;
                 self.dimension = i32::from(dimension);
@@ -479,10 +493,11 @@ impl NetSession {
                     world.breaks.set(id, position, stage);
                 }
             }
-            ServerEvent::Chat(json) => {
+            ServerEvent::Chat(json, position) => {
                 log::info!("chat: {json}");
-                changes.chat.push(json);
+                changes.chat.push((json, position));
             }
+            ServerEvent::TabComplete(matches) => changes.tab_complete = Some(matches),
             ServerEvent::Respawn {
                 dimension,
                 difficulty,
@@ -853,6 +868,19 @@ impl NetSession {
             .context("cannot send chat")
     }
 
+    pub fn send_tab_complete(
+        &mut self,
+        text: &str,
+        looked_at_block: Option<Position>,
+    ) -> Result<()> {
+        self.connection
+            .send(ClientPacket::TabComplete(TabComplete {
+                text: text.to_owned(),
+                looked_at_block,
+            }))
+            .context("cannot send tab complete")
+    }
+
     pub fn send_swing(&mut self) -> Result<()> {
         if !self.joined {
             return Ok(());
@@ -1142,6 +1170,26 @@ fn apply_attributes(own: bool, id: i32, properties: &[EntityProperty], changes: 
     }
 }
 
+pub fn drop_packets(presses: u32, ctrl: bool, spectator: bool) -> Vec<ClientPacket> {
+    if spectator {
+        return Vec::new();
+    }
+    let status = if ctrl {
+        DigStatusPacket::DropStack
+    } else {
+        DigStatusPacket::DropItem
+    };
+    (0..presses)
+        .map(|_| {
+            ClientPacket::PlayerDigging(PlayerDigging {
+                status,
+                position: Position { x: 0, y: 0, z: 0 },
+                face: 0,
+            })
+        })
+        .collect()
+}
+
 fn merge(existing: Option<Column>, update: Column) -> Column {
     let Some(mut column) = existing else {
         return update;
@@ -1301,5 +1349,60 @@ mod tests {
         abilities.invulnerable = true;
         abilities.creative_mode = true;
         assert_eq!(ability_flags(&abilities), 0x0f);
+    }
+
+    fn digging(status: DigStatusPacket) -> ClientPacket {
+        ClientPacket::PlayerDigging(PlayerDigging {
+            status,
+            position: Position { x: 0, y: 0, z: 0 },
+            face: 0,
+        })
+    }
+
+    #[test]
+    fn drop_press_sends_one_drop_item_packet() {
+        assert_eq!(
+            drop_packets(1, false, false),
+            vec![digging(DigStatusPacket::DropItem)]
+        );
+    }
+
+    #[test]
+    fn control_drop_sends_the_whole_stack() {
+        assert_eq!(
+            drop_packets(1, true, false),
+            vec![digging(DigStatusPacket::DropStack)]
+        );
+    }
+
+    #[test]
+    fn key_repeat_drops_once_per_press() {
+        assert_eq!(drop_packets(3, false, false).len(), 3);
+        assert_eq!(drop_packets(3, true, false).len(), 3);
+        assert!(
+            drop_packets(3, false, false)
+                .iter()
+                .all(|p| *p == digging(DigStatusPacket::DropItem))
+        );
+    }
+
+    #[test]
+    fn spectators_and_idle_hands_send_nothing() {
+        assert!(drop_packets(1, false, true).is_empty());
+        assert!(drop_packets(1, true, true).is_empty());
+        assert!(drop_packets(0, false, false).is_empty());
+        assert!(drop_packets(0, true, false).is_empty());
+    }
+
+    #[test]
+    fn drop_packets_match_the_vanilla_wire_bytes() {
+        assert_eq!(
+            drop_packets(1, false, false)[0].encode().unwrap(),
+            vec![0x07, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
+        assert_eq!(
+            drop_packets(1, true, false)[0].encode().unwrap(),
+            vec![0x07, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
     }
 }

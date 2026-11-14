@@ -95,13 +95,24 @@ fn pixel(name: &str, x: u32, y: u32) -> [u8; 4] {
     [c[0], c[1], c[2], alpha]
 }
 
+fn cell_pixel(name: &str, x: u32, y: u32) -> [u8; 4] {
+    if let Some(base) = name.strip_suffix("_opaque") {
+        let mut p = pixel(base, x, y);
+        p[3] = 255;
+        p
+    } else {
+        pixel(name, x, y)
+    }
+}
+
 pub fn checker_atlas() -> BlockAtlas {
-    let names: Vec<&str> = render_tables()
-        .texture_names()
-        .iter()
-        .skip(1)
-        .map(String::as_str)
-        .collect();
+    let mut names: Vec<String> = Vec::new();
+    for name in render_tables().texture_names().iter().skip(1) {
+        names.push(name.clone());
+        if name.starts_with("leaves_") {
+            names.push(format!("{name}_opaque"));
+        }
+    }
     let columns = (names.len() as f32).sqrt().ceil() as u32;
     let rows = (names.len() as u32).div_ceil(columns);
     let width = columns * TILE;
@@ -112,7 +123,7 @@ pub fn checker_atlas() -> BlockAtlas {
         for y in 0..TILE {
             for x in 0..TILE {
                 let at = (((cy * TILE + y) * width + cx * TILE + x) * 4) as usize;
-                rgba[at..at + 4].copy_from_slice(&pixel(name, x, y));
+                rgba[at..at + 4].copy_from_slice(&cell_pixel(name, x, y));
             }
         }
     }
@@ -127,7 +138,7 @@ pub fn checker_atlas() -> BlockAtlas {
                 u1: (cx + 1) as f32 / columns as f32,
                 v1: (cy + 1) as f32 / rows as f32,
             };
-            ((*name).to_owned(), rect)
+            (name.clone(), rect)
         })
         .collect::<HashMap<_, _>>();
     BlockAtlas {
@@ -137,6 +148,67 @@ pub fn checker_atlas() -> BlockAtlas {
             rgba,
         },
         tiles,
+    }
+}
+
+pub fn mip_chain(base: &Image, levels: u8) -> Vec<Image> {
+    let mut chain = vec![base.clone()];
+    let mut current = base.clone();
+    for _ in 0..levels {
+        if current.width <= 1 && current.height <= 1 {
+            break;
+        }
+        current = downsample(&current);
+        chain.push(current.clone());
+    }
+    chain
+}
+
+fn downsample(src: &Image) -> Image {
+    let width = (src.width / 2).max(1);
+    let height = (src.height / 2).max(1);
+    let mut rgba = vec![0u8; (width * height * 4) as usize];
+    let px = |x: u32, y: u32| -> [u8; 4] {
+        let x = x.min(src.width - 1);
+        let y = y.min(src.height - 1);
+        let i = ((y * src.width + x) * 4) as usize;
+        [
+            src.rgba[i],
+            src.rgba[i + 1],
+            src.rgba[i + 2],
+            src.rgba[i + 3],
+        ]
+    };
+    for y in 0..height {
+        for x in 0..width {
+            let group = [
+                px(2 * x, 2 * y),
+                px(2 * x + 1, 2 * y),
+                px(2 * x, 2 * y + 1),
+                px(2 * x + 1, 2 * y + 1),
+            ];
+            let sum_a: u32 = group.iter().map(|p| u32::from(p[3])).sum();
+            let mut out = [0u8; 4];
+            out[3] = ((sum_a + 2) / 4).min(255) as u8;
+            for (c, slot) in out.iter_mut().enumerate().take(3) {
+                let weighted: u32 = group
+                    .iter()
+                    .map(|p| u32::from(p[c]) * u32::from(p[3]))
+                    .sum();
+                let plain: u32 = group.iter().map(|p| u32::from(p[c])).sum();
+                let value = (weighted + sum_a / 2)
+                    .checked_div(sum_a)
+                    .unwrap_or((plain + 2) / 4);
+                *slot = value.min(255) as u8;
+            }
+            let i = ((y * width + x) * 4) as usize;
+            rgba[i..i + 4].copy_from_slice(&out);
+        }
+    }
+    Image {
+        width,
+        height,
+        rgba,
     }
 }
 
@@ -163,5 +235,76 @@ mod tests {
         assert_eq!(pixel("leaves_oak", CELL, 0)[3], 0);
         assert_eq!(pixel("stone", CELL, 0)[3], 255);
         assert_eq!(pixel("water_still", 0, 0)[3], 170);
+    }
+
+    #[test]
+    fn checker_atlas_has_opaque_leaves() {
+        let atlas = checker_atlas();
+        assert!(atlas.tiles.contains_key("leaves_oak"));
+        assert!(atlas.tiles.contains_key("leaves_oak_opaque"));
+        for y in 0..TILE {
+            for x in 0..TILE {
+                assert_eq!(cell_pixel("leaves_oak_opaque", x, y)[3], 255);
+            }
+        }
+        assert_eq!(cell_pixel("leaves_oak", CELL, 0)[3], 0);
+    }
+
+    fn solid_image(size: u32, rgba: [u8; 4]) -> Image {
+        Image {
+            width: size,
+            height: size,
+            rgba: rgba.repeat((size * size) as usize),
+        }
+    }
+
+    #[test]
+    fn mip_chain_halves_down_to_one_texel() {
+        let base = solid_image(16, [9, 9, 9, 255]);
+        let chain = mip_chain(&base, 4);
+        let sizes: Vec<u32> = chain.iter().map(|i| i.width).collect();
+        assert_eq!(sizes, vec![16, 8, 4, 2, 1]);
+        assert_eq!(mip_chain(&base, 0).len(), 1);
+        assert_eq!(mip_chain(&base, 8).len(), 5);
+    }
+
+    #[test]
+    fn mip_average_of_four_opaque_texels() {
+        let base = Image {
+            width: 2,
+            height: 2,
+            rgba: vec![
+                10, 0, 0, 255, 20, 0, 0, 255, //
+                30, 0, 0, 255, 40, 0, 0, 255,
+            ],
+        };
+        let chain = mip_chain(&base, 1);
+        assert_eq!(chain.len(), 2);
+        assert_eq!((chain[1].width, chain[1].height), (1, 1));
+        assert_eq!(chain[1].rgba, vec![25, 0, 0, 255]);
+    }
+
+    #[test]
+    fn mip_transparent_texels_do_not_darken_edges() {
+        let base = Image {
+            width: 2,
+            height: 2,
+            rgba: vec![
+                255, 255, 255, 255, 0, 0, 0, 0, //
+                255, 255, 255, 255, 255, 255, 255, 255,
+            ],
+        };
+        let chain = mip_chain(&base, 1);
+        assert_eq!(chain[1].rgba[3], 191);
+        assert_eq!(chain[1].rgba[0], 255);
+        assert_eq!(chain[1].rgba[1], 255);
+        assert_eq!(chain[1].rgba[2], 255);
+    }
+
+    #[test]
+    fn mip_fully_transparent_group_stays_transparent() {
+        let base = solid_image(2, [7, 8, 9, 0]);
+        let chain = mip_chain(&base, 1);
+        assert_eq!(chain[1].rgba, vec![7, 8, 9, 0]);
     }
 }

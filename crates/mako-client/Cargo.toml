@@ -8,9 +8,11 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+base64.workspace = true
 env_logger.workspace = true
 glam.workspace = true
 itoa = "1"
+jiff.workspace = true
 log.workspace = true
 mako-assets.workspace = true
 mako-audio.workspace = true
@@ -34,6 +36,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha1 = "0.11"
 tempfile = "3"
+socket2 = "0.6"
 wgpu.workspace = true
 winit.workspace = true
 

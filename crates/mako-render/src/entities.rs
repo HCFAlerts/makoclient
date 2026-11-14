@@ -1,8 +1,9 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Mat4, Vec3};
 use mako_assets::{
-    ARMOUR_HEIGHT, ARMOUR_TEXTURES, ARMOUR_WIDTH, GLINT_SIZE, GUI_ATLAS_SIZE, GUI_FONT, HeldModel,
-    Image, MOB_AREA_HEIGHT, MOB_ORIGINS, MOB_TEXTURE_COUNT, MOB_TEXTURES, TINT_NONE,
+    ARMOUR_HEIGHT, ARMOUR_TEXTURES, ARMOUR_WIDTH, GLINT_SIZE, GUI_ATLAS_HEIGHT, GUI_ATLAS_SIZE,
+    GUI_FONT, HeldModel, Image, MOB_AREA_HEIGHT, MOB_ORIGINS, MOB_TEXTURE_COUNT, MOB_TEXTURES,
+    TINT_NONE,
 };
 use mako_world::SkinModel;
 use wgpu::util::DeviceExt;
@@ -1053,7 +1054,7 @@ impl EntityRenderer {
     }
 
     pub fn set_font(&self, queue: &GatedQueue, gui_rgba: &[u8]) -> bool {
-        if gui_rgba.len() != (GUI_ATLAS_SIZE * GUI_ATLAS_SIZE * 4) as usize {
+        if gui_rgba.len() != (GUI_ATLAS_SIZE * GUI_ATLAS_HEIGHT * 4) as usize {
             return false;
         }
         let layout = Region {

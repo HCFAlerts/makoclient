@@ -4,8 +4,9 @@ use mako_assets::{
     GUI_ANVIL, GUI_BREWING, GUI_CHEST, GUI_CRAFTING, GUI_DISPENSER, GUI_ENCHANTING, GUI_FURNACE,
     GUI_HOPPER, GUI_INVENTORY, GuiSheet,
 };
+use mako_inventory::creative::{self, Creative, KeyPress, Tooltips};
 use mako_inventory::progress::{self, AnvilCost, RowState};
-use mako_inventory::{Key, Kind, Session};
+use mako_inventory::{Kind, Session, TABS};
 use mako_protocol::play::ClientPacket;
 use mako_protocol::play::serverbound::EnchantItem;
 use mako_render::{Ui, rgb, rgba};
@@ -47,14 +48,16 @@ pub struct PlayerPreview {
 
 pub struct ContainerUi {
     session: Session,
+    creative: Creative,
+    creative_mode: bool,
+    level: i32,
     title: String,
     mouse: (i32, i32),
+    screen: (i32, i32),
     shift: bool,
     ctrl: bool,
     started: Instant,
     dragging: bool,
-    creative: bool,
-    level: i32,
 }
 
 fn sheet_for(kind: Kind) -> GuiSheet {
@@ -75,23 +78,26 @@ impl ContainerUi {
     pub fn new() -> Self {
         Self {
             session: Session::new(),
+            creative: Creative::new(),
+            creative_mode: false,
+            level: 0,
             title: String::new(),
             mouse: (0, 0),
+            screen: (427, 240),
             shift: false,
             ctrl: false,
             started: Instant::now(),
             dragging: false,
-            creative: false,
-            level: 0,
         }
     }
 
     pub fn is_open(&self) -> bool {
-        self.session.is_open()
+        self.creative.is_open() || self.session.is_open()
     }
 
     pub fn reset(&mut self) {
         self.session.reset();
+        self.creative.reset();
         self.title.clear();
         self.dragging = false;
     }
@@ -100,9 +106,20 @@ impl ContainerUi {
         self.level = level;
     }
 
-    pub fn set_creative(&mut self, creative: bool) {
-        self.creative = creative;
+    pub fn set_creative(&mut self, creative: bool, inv: &mut Inventory) -> Vec<ClientPacket> {
+        self.creative_mode = creative;
         self.session.set_creative(creative);
+        let inventory_shown = self.session.is_open() && self.session.window().id == 0;
+        if creative && inventory_shown {
+            self.session.server_close(inv);
+            self.dragging = false;
+            return self.creative.show(inv);
+        }
+        if !creative && self.creative.is_open() {
+            self.creative.server_close();
+            self.session.show_inventory();
+        }
+        Vec::new()
     }
 
     pub fn set_shift(&mut self, down: bool) {
@@ -128,6 +145,11 @@ impl ContainerUi {
             match update {
                 WindowUpdate::Joined => self.reset(),
                 WindowUpdate::SetSlot {
+                    window_id: -1,
+                    item,
+                    ..
+                } if self.creative.is_open() => self.creative.set_cursor(item),
+                WindowUpdate::SetSlot {
                     window_id,
                     slot,
                     item,
@@ -141,11 +163,15 @@ impl ContainerUi {
                     title,
                     slots,
                 } => {
+                    self.creative.server_close();
                     if self.session.server_open(inv, id, &kind, usize::from(slots)) {
                         self.title = chat::plain(&chat::parse(&title, lang));
                     }
                 }
-                WindowUpdate::Close => self.session.server_close(inv),
+                WindowUpdate::Close => {
+                    self.creative.server_close();
+                    self.session.server_close(inv);
+                }
                 WindowUpdate::Property {
                     window_id,
                     property,
@@ -161,8 +187,15 @@ impl ContainerUi {
         out
     }
 
-    pub fn open_inventory(&mut self) -> Vec<ClientPacket> {
-        self.session.open_inventory()
+    pub fn open_inventory(&mut self, inv: &Inventory) -> Vec<ClientPacket> {
+        if self.is_open() {
+            return Vec::new();
+        }
+        if self.creative_mode {
+            self.creative.open(inv)
+        } else {
+            self.session.open_inventory()
+        }
     }
 
     pub fn mouse_moved(&mut self, x: f32, y: f32) {
@@ -170,7 +203,7 @@ impl ContainerUi {
     }
 
     pub fn drag(&mut self, inv: &Inventory) {
-        if self.dragging {
+        if self.dragging && !self.creative.is_open() {
             self.session.mouse_drag(inv, self.mouse.0, self.mouse.1);
         }
     }
@@ -181,6 +214,17 @@ impl ContainerUi {
         button: i32,
         pressed: bool,
     ) -> Vec<ClientPacket> {
+        if self.creative.is_open() {
+            if button == 0 {
+                self.dragging = pressed;
+            }
+            let (x, y) = self.creative_mouse();
+            return if pressed {
+                self.creative.mouse_press(inv, x, y, button, self.shift)
+            } else {
+                self.creative.mouse_release(inv, x, y, button, self.shift)
+            };
+        }
         let (x, y) = self.mouse;
         if pressed
             && button == 0
@@ -219,15 +263,54 @@ impl ContainerUi {
                     row,
                     self.session.property(row),
                     self.level,
-                    self.creative,
+                    self.creative_mode,
                     lapis,
                 ) == RowState::Available
         })
     }
 
-    pub fn key(&mut self, inv: &mut Inventory, key: Key) -> Vec<ClientPacket> {
+    pub fn key(
+        &mut self,
+        inv: &mut Inventory,
+        press: KeyPress,
+        lang: &Translations,
+    ) -> Vec<ClientPacket> {
+        if self.creative.is_open() {
+            let (x, y) = self.creative_mouse();
+            let focus = self.creative.slot_at(x, y);
+            let press = KeyPress {
+                ctrl: self.ctrl,
+                ..press
+            };
+            return self
+                .creative
+                .key_pressed(inv, press, focus, &ClientTooltips { lang });
+        }
         let focus = self.session.window().slot_at(self.mouse.0, self.mouse.1);
-        self.session.key_pressed(inv, key, self.ctrl, focus)
+        self.session.key_pressed(inv, press.key, self.ctrl, focus)
+    }
+
+    pub fn wheel(&mut self, notches: i32) {
+        self.creative.wheel(notches);
+    }
+
+    pub fn wants_text(&self) -> bool {
+        self.creative.is_open() && self.creative.tab() == creative::SEARCH_TAB
+    }
+
+    pub fn set_creative_tab(&mut self, tab: usize) {
+        self.creative.switch_tab(tab);
+    }
+
+    pub fn set_creative_search(&mut self, text: String, lang: &Translations) {
+        self.creative.set_search(text, &ClientTooltips { lang });
+    }
+
+    fn creative_mouse(&self) -> (i32, i32) {
+        let (w, h) = (self.screen.0, self.screen.1);
+        let ox = (w - creative::WIDTH) / 2;
+        let oy = (h - creative::HEIGHT) / 2;
+        (self.mouse.0 - ox, self.mouse.1 - oy)
     }
 
     pub fn draw(
@@ -239,11 +322,15 @@ impl ContainerUi {
         lang: &Translations,
         effects: &Effects,
     ) -> Option<PlayerPreview> {
+        let (w, h) = ui.size();
+        self.screen = (w as i32, h as i32);
+        if self.creative.is_open() {
+            return self.draw_creative(ui, font, inv, icons, lang);
+        }
         if !self.session.is_open() {
             return None;
         }
         let mut preview = None;
-        let (w, h) = ui.size();
         self.session.set_effects_shown(!effects.is_empty());
         self.session.set_screen_size(w as i32, h as i32);
         ui.rect(0.0, 0.0, w, h, rgba(0x101010, 0.75), 0.0);
@@ -385,7 +472,7 @@ impl ContainerUi {
                 let text = match progress::anvil_cost(
                     property(0),
                     self.level,
-                    self.creative,
+                    self.creative_mode,
                     has_output,
                 ) {
                     AnvilCost::Hidden => None,
@@ -419,8 +506,13 @@ impl ContainerUi {
                 let (mx, my) = (self.mouse.0 as f32 - ox, self.mouse.1 as f32 - oy);
                 for row in 0..3usize {
                     let cost = property(row);
-                    let state =
-                        progress::enchant_row_state(row, cost, self.level, self.creative, lapis);
+                    let state = progress::enchant_row_state(
+                        row,
+                        cost,
+                        self.level,
+                        self.creative_mode,
+                        lapis,
+                    );
                     let y = 14.0 + 19.0 * row as f32;
                     let hover = (60.0..168.0).contains(&mx) && (y..y + 19.0).contains(&my);
                     let (v, icon_v, color) = match state {
@@ -456,6 +548,118 @@ impl ContainerUi {
         }
     }
 
+    fn draw_creative(
+        &mut self,
+        ui: &mut Ui,
+        font: &BitmapFont,
+        inv: &Inventory,
+        icons: &ItemIcons,
+        lang: &Translations,
+    ) -> Option<PlayerPreview> {
+        let (w, h) = ui.size();
+        let (rx, ry) = self.creative_mouse();
+        self.creative.pointer(rx, ry, self.dragging);
+        ui.rect(0.0, 0.0, w, h, rgba(0x101010, 0.75), 0.0);
+        let tab = self.creative.tab();
+        let ox = ((w as i32 - creative::WIDTH) / 2) as f32;
+        let oy = ((h as i32 - creative::HEIGHT) / 2) as f32;
+        let gw = creative::WIDTH as f32;
+        let gh = creative::HEIGHT as f32;
+        ui.rect(ox - 1.0, oy - 1.0, gw + 2.0, gh + 2.0, rgb(0x000000), 0.0);
+        ui.rect(ox, oy, gw, gh, rgb(0xc6c6c6), 0.0);
+        let mut preview = None;
+        if tab == creative::INVENTORY_TAB {
+            ui.rect(ox + 1.0, oy + 1.0, gw - 2.0, gh - 2.0, rgb(0xc6c6c6), 0.0);
+            ui.split_for_models();
+            let anchor = (ox + 43.0, oy + 45.0);
+            preview = Some(PlayerPreview {
+                anchor,
+                mouse: (
+                    anchor.0 - self.mouse.0 as f32,
+                    anchor.1 - 30.0 - self.mouse.1 as f32,
+                ),
+            });
+        }
+        for (i, tab_def) in TABS.iter().enumerate() {
+            let (tx, ty, tw, th) = creative::tab_rect(i);
+            let (x, y) = (ox + tx as f32, oy + ty as f32);
+            let selected = i == tab;
+            let color = if selected { 0xc6c6c6 } else { 0x8b8b8b };
+            ui.rect(x, y, tw as f32, th as f32, rgb(color), 0.0);
+            ui.rect(x, y, tw as f32, 1.0, rgb(0xffffff), 0.0);
+            let (item, damage) = tab_def.icon;
+            let icon = ItemStack::new(item, 1, damage);
+            draw_stack(ui, font, icons, x + 6.0, y + 8.0, &icon);
+        }
+        let slots = self.creative.slots(inv);
+        let positions = TABS[tab].slots;
+        let hover = self.creative.slot_at(rx, ry);
+        for (i, &(sx, sy)) in positions.iter().enumerate() {
+            if sx == -2000 {
+                continue;
+            }
+            let (x, y) = (ox + f32::from(sx), oy + f32::from(sy));
+            ui.rect(x - 1.0, y - 1.0, 18.0, 18.0, rgb(0x8b8b8b), 0.0);
+            ui.rect(x, y, 16.0, 16.0, rgb(0x373737), 0.0);
+            if let Some(stack) = slots.get(i).and_then(|s| s.as_ref()) {
+                draw_stack(ui, font, icons, x, y, stack);
+            }
+            if hover == Some(i) {
+                ui.rect(x, y, 16.0, 16.0, rgba(0xffffff, 0.5), 0.0);
+            }
+        }
+        if TABS[tab].scrollbar {
+            let (bx, by, bw, bh, kh) = creative::SCROLLBAR;
+            let (x, y) = (ox + bx as f32, oy + by as f32);
+            ui.rect(x, y, bw as f32, bh as f32, rgb(0x000000), 0.0);
+            ui.rect(
+                x + 1.0,
+                y + 1.0,
+                bw as f32 - 2.0,
+                bh as f32 - 2.0,
+                rgb(0x373737),
+                0.0,
+            );
+            let ky = y + self.creative.knob_offset() as f32;
+            let knob = if self.creative.needs_scrollbar() {
+                0xc6c6c6
+            } else {
+                0x8b8b8b
+            };
+            ui.rect(x, ky, bw as f32, kh as f32, rgb(knob), 0.0);
+        }
+        if tab != creative::INVENTORY_TAB {
+            let title = translate(lang, TABS[tab].key);
+            font.draw_flat(ui, ox + 8.0, oy + 6.0, &title, rgb(TEXT));
+        }
+        if tab == creative::SEARCH_TAB {
+            let (fx, fy, fw) = creative::SEARCH_FIELD;
+            let (x, y) = (ox + fx as f32, oy + fy as f32);
+            ui.rect(x - 1.0, y - 1.0, fw as f32 + 2.0, 12.0, rgb(0xa0a0a0), 0.0);
+            ui.rect(x, y, fw as f32, 10.0, rgb(0x000000), 0.0);
+            let text = self.creative.search();
+            font.draw_flat(ui, x + 2.0, y + 1.0, text, rgb(0xe0e0e0));
+            let cursor_x = x + 2.0 + font.width(text);
+            ui.rect(cursor_x, y + 1.0, 1.0, 8.0, rgb(0xe0e0e0), 0.0);
+        }
+        let (mx, my) = (self.mouse.0 as f32, self.mouse.1 as f32);
+        if let Some(stack) = self.creative.cursor() {
+            draw_stack(ui, font, icons, mx - 8.0, my - 8.0, stack);
+        } else if let Some(stack) = hover.and_then(|i| slots.get(i)).and_then(|s| s.as_ref()) {
+            Self::tooltip(ui, font, lang, stack, mx, my, (w, h));
+        } else if let Some(i) = self.creative.tab_at(rx, ry)
+            && TABS[i].tooltip
+        {
+            let name = translate(lang, TABS[i].key);
+            let line = tooltip::Line {
+                text: name,
+                color: rgb(WHITE),
+            };
+            Self::tooltip_lines(ui, font, &[line], mx, my, (w, h));
+        }
+        preview
+    }
+
     fn tooltip(
         ui: &mut Ui,
         font: &BitmapFont,
@@ -466,6 +670,17 @@ impl ContainerUi {
         (w, h): (f32, f32),
     ) {
         let lines = tooltip::lines(stack, lang);
+        Self::tooltip_lines(ui, font, &lines, x, y, (w, h));
+    }
+
+    fn tooltip_lines(
+        ui: &mut Ui,
+        font: &BitmapFont,
+        lines: &[tooltip::Line],
+        x: f32,
+        y: f32,
+        (w, h): (f32, f32),
+    ) {
         let width = lines
             .iter()
             .map(|l| font.width(&l.text))
@@ -518,6 +733,19 @@ fn cost_text(lang: &Translations, cost: i32) -> String {
 fn translate(lang: &Translations, key: &str) -> String {
     let json = serde_json::json!({ "translate": key }).to_string();
     chat::plain(&chat::parse(&json, lang))
+}
+
+struct ClientTooltips<'a> {
+    lang: &'a Translations,
+}
+
+impl Tooltips for ClientTooltips<'_> {
+    fn lines(&self, stack: &ItemStack) -> Vec<String> {
+        tooltip::lines(stack, self.lang)
+            .into_iter()
+            .map(|line| line.text)
+            .collect()
+    }
 }
 
 fn draw_stack(

@@ -29,6 +29,7 @@ import eu.makoclient.oracle.mixin.EntityAccessor;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.screen.ingame.HandledScreen;
+import net.minecraft.client.gui.screen.ingame.SignEditScreen;
 import net.minecraft.client.sound.SoundCategory;
 import net.minecraft.client.sound.SoundInstance;
 import net.minecraft.client.option.GameOptions;
@@ -53,6 +54,7 @@ import net.minecraft.network.packet.c2s.play.ClickWindowC2SPacket;
 import net.minecraft.network.packet.c2s.play.ClientCommandC2SPacket;
 import net.minecraft.network.packet.c2s.play.ClientStatusC2SPacket;
 import net.minecraft.network.packet.c2s.play.ConfirmGuiActionC2SPacket;
+import net.minecraft.network.packet.c2s.play.CreativeInventoryActionC2SPacket;
 import net.minecraft.network.packet.c2s.play.GuiCloseC2SPacket;
 import net.minecraft.network.packet.c2s.play.HandSwingC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerInteractEntityC2SPacket;
@@ -62,11 +64,13 @@ import net.minecraft.util.PacketByteBuf;
 import net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket;
 import net.minecraft.network.packet.s2c.play.BlockUpdateS2CPacket;
+import net.minecraft.network.packet.s2c.play.ChatMessageS2CPacket;
 import net.minecraft.network.packet.s2c.play.ChunkDeltaUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.CloseScreenS2CPacket;
 import net.minecraft.network.packet.s2c.play.ConfirmGuiActionS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityStatusS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityVelocityUpdateS2CPacket;
+import net.minecraft.network.packet.s2c.play.EntityAnimationS2CPacket;
 import net.minecraft.network.packet.s2c.play.GameStateChangeS2CPacket;
 import net.minecraft.network.packet.s2c.play.HealthUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.InventoryS2CPacket;
@@ -79,6 +83,7 @@ import net.minecraft.screen.NamedScreenHandlerFactory;
 import net.minecraft.screen.ScreenHandler;
 import net.minecraft.server.integrated.IntegratedServer;
 import net.minecraft.server.world.ServerWorld;
+import net.minecraft.text.TranslatableText;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
@@ -98,6 +103,7 @@ public final class Oracle {
 	private final List<File> scenarioFiles = new ArrayList<>();
 	private final File outDir;
 	private final boolean enabled;
+	private final String outlineOut = System.getProperty("mako.oracle.outlines");
 
 	private Phase phase = Phase.BOOT;
 	private int index = -1;
@@ -162,6 +168,12 @@ public final class Oracle {
 				break;
 			case WAIT_WORLD:
 				if (mc.player != null && mc.world != null && serverPlayer(mc) != null) {
+					if (outlineOut != null) {
+						OutlineProbe.record(mc, outlineOut);
+					}
+					if (Dump.target() != null) {
+						Dump.run(mc);
+					}
 					next(mc);
 				}
 				break;
@@ -200,6 +212,7 @@ public final class Oracle {
 				if (++waited > MAX_WAIT_TICKS) {
 					fail(mc, "scenario setup did not reach the client");
 				} else if (setupVisible(mc)) {
+					Creative.reset(mc);
 					phase = Phase.SETTLE;
 					settled = 0;
 					yaw = scenario.start.yaw;
@@ -258,6 +271,9 @@ public final class Oracle {
 				capturing = false;
 				Map<String, Object> state = snapshot(mc.player, tick, scenario.fall);
 				state.put("packets", packets);
+				if (mc.currentScreen instanceof SignEditScreen) {
+					state.put("sign_editor", true);
+				}
 				if (scenario.sounds) {
 					state.put("sounds", sounds);
 				}
@@ -310,6 +326,10 @@ public final class Oracle {
 						}
 					}
 					state.put("particles", alive);
+				}
+				if (scenario.hitParticles) {
+					state.put("hit_particles", births);
+					births = new ArrayList<>();
 				}
 				if (combat) {
 					state.put("entities", boxes);
@@ -372,8 +392,12 @@ public final class Oracle {
 		shiftNow = action.shift;
 		controlNow = action.ctrl;
 		try {
-			if (action.mouse != null) {
-				int[] at = slotPosition(screen, action.slot);
+			if (action.scroll != null) {
+				Creative.scroll(screen, action.scroll);
+			} else if (action.mouse != null) {
+				int[] at = action.at != null
+						? new int[] {accessor.makoX() + action.at[0], accessor.makoY() + action.at[1]}
+						: slotPosition(screen, action.slot);
 				if ("press".equals(action.mouse)) {
 					accessor.makoClicked(at[0], at[1], action.button);
 				} else if ("drag".equals(action.mouse)) {
@@ -418,6 +442,7 @@ public final class Oracle {
 			slots.add(stackWire(slot.getStack()));
 		}
 		ui.put("slots", slots);
+		Creative.state(screen, ui);
 		if (screen instanceof HandledScreen && screen != lastScreen) {
 			HandledScreenAccessor accessor = (HandledScreenAccessor) screen;
 			Map<String, Object> gui = new LinkedHashMap<>();
@@ -432,6 +457,10 @@ public final class Oracle {
 		}
 		lastScreen = screen;
 		return ui;
+	}
+
+	static String wire(ItemStack stack) {
+		return stackWire(stack);
 	}
 
 	private static String stackWire(ItemStack stack) {
@@ -588,6 +617,15 @@ public final class Oracle {
 				continue;
 			}
 			IntegratedServer server = mc.getServer();
+			if (event.hitAnimation != null) {
+				mc.getNetworkHandler().onEntityAnimation(
+						new EntityAnimationS2CPacket(targets.get(0), event.hitAnimation));
+			}
+			if (event.fallingHit != null) {
+				mc.player.fallDistance = event.fallingHit ? 2.0F : 0.0F;
+				mc.player.onGround = !event.fallingHit;
+				mc.interactionManager.attackEntity(mc.player, targets.get(0));
+			}
 			if (event.replace != null) {
 				Scenario.Stack spec = event.replace;
 				server.submit(() -> serverPlayer(mc).inventory.setInvStack(spec.slot, stack(spec)));
@@ -638,6 +676,13 @@ public final class Oracle {
 				Scenario.Effect effect = event.clientEffect;
 				mc.player.addStatusEffect(new StatusEffectInstance(effect.id, effect.duration, effect.amplifier, false, false));
 			}
+		}
+	}
+
+	public void addedHitParticle(Particle particle) {
+		if (receiving() && scenario.hitParticles
+				&& "DamageParticle".equals(particle.getClass().getSimpleName())) {
+			births.add(ParticleProbe.state(particle, true));
 		}
 	}
 
@@ -820,6 +865,9 @@ public final class Oracle {
 		}
 		if (input.click) {
 			KeyBinding.onKeyPressed(o.attackKey.getCode());
+		}
+		if (input.pick) {
+			KeyBinding.onKeyPressed(o.pickItemKey.getCode());
 		}
 		if (input.yaw != null) {
 			yaw = input.yaw;
@@ -1038,6 +1086,22 @@ public final class Oracle {
 		}
 	}
 
+	public void receivedChat(ChatMessageS2CPacket packet) {
+		if (!receiving() || !(packet.getMessage() instanceof TranslatableText)) {
+			return;
+		}
+		TranslatableText message = (TranslatableText) packet.getMessage();
+		if (!"build.tooHigh".equals(message.getKey())) {
+			return;
+		}
+		Map<String, Object> r = new LinkedHashMap<>();
+		r.put("type", "chat");
+		r.put("key", message.getKey());
+		r.put("args", message.getArgs());
+		r.put("wire", packetWire(packet));
+		received.add(r);
+	}
+
 	private void receivedBlock(BlockPos at, BlockState state) {
 		Map<String, Object> r = new LinkedHashMap<>();
 		Block block = state.getBlock();
@@ -1127,6 +1191,10 @@ public final class Oracle {
 			p.put("mode", click.getActionType());
 			p.put("action", (int) click.getTransactionId());
 			p.put("wire", packetWire(click));
+		} else if (packet instanceof CreativeInventoryActionC2SPacket) {
+			p.put("type", "creative_action");
+			p.put("slot", ((CreativeInventoryActionC2SPacket) packet).getSlot());
+			p.put("wire", packetWire(packet));
 		} else if (packet instanceof GuiCloseC2SPacket) {
 			p.put("type", "close_window");
 			p.put("wire", packetWire(packet));

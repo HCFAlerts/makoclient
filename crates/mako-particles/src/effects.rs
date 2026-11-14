@@ -87,7 +87,14 @@ pub fn sprint_dust(
     add(system, spawn::BLOCK_CRACK, pos, vel, texture);
 }
 
-pub fn critical(system: &mut ParticleSystem, centre: [f64; 3], magic: bool) {
+pub fn critical_wave(
+    system: &mut ParticleSystem,
+    world: &World,
+    centre: [f64; 3],
+    width: f32,
+    height: f32,
+    magic: bool,
+) {
     let id = if magic {
         spawn::CRIT_MAGIC
     } else {
@@ -95,16 +102,20 @@ pub fn critical(system: &mut ParticleSystem, centre: [f64; 3], magic: bool) {
     };
     for _ in 0..16 {
         let rng = &mut system.rng;
-        let mut v = [rng.signed(), rng.signed(), rng.signed()];
-        while v[0] * v[0] + v[1] * v[1] + v[2] * v[2] > 1.0 {
-            v = [rng.signed(), rng.signed(), rng.signed()];
+        let v = [rng.signed(), rng.signed(), rng.signed()];
+        if v.iter().map(|axis| axis * axis).sum::<f64>() > 1.0 {
+            continue;
         }
         let pos = [
-            centre[0] + v[0] * 0.3,
-            centre[1] + v[1] * 0.3,
-            centre[2] + v[2] * 0.3,
+            centre[0] + v[0] * f64::from(width) / 2.0,
+            centre[1] + v[1] * f64::from(height) / 4.0,
+            centre[2] + v[2] * f64::from(width) / 2.0,
         ];
-        add(system, id, pos, v, None);
+        let vel = [v[0], v[1] + 0.2, v[2]];
+        if let Some(mut particle) = make(id, pos, vel, None, &mut system.rng) {
+            crate::step(&mut particle, world, &mut system.boxes, &mut system.rng);
+            system.push(particle);
+        }
     }
 }
 
@@ -374,10 +385,16 @@ mod tests {
     }
 
     #[test]
-    fn a_crit_spawns_sixteen_sparks() {
-        let mut system = ParticleSystem::new(1);
-        critical(&mut system, [0.0, 5.0, 0.0], false);
-        assert_eq!(system.len(), 16);
+    fn critical_waves_use_the_damage_particle_sprites_at_age_one() {
+        for (magic, cell) in [(false, [1, 4]), (true, [2, 4])] {
+            let mut system = ParticleSystem::new(1);
+            critical_wave(&mut system, &world(), [0.0, 5.0, 0.0], 0.6, 1.8, magic);
+            assert!((1..=16).contains(&system.len()));
+            for spark in system.particles() {
+                assert_eq!(spark.sprite, crate::Sprite::Sheet { cell });
+                assert_eq!(spark.age, 1);
+            }
+        }
     }
 
     #[test]

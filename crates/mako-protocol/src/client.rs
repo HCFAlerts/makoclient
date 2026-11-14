@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::io::{BufReader, Write};
 use std::net::{Shutdown, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicI8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -53,6 +53,7 @@ const CHAT_ACTION_BAR: i8 = 2;
 #[derive(Debug, Clone)]
 pub enum ServerEvent {
     ResourcePack(crate::play::clientbound::ResourcePackSend),
+    Statistics(Vec<(String, i32)>),
     Joined {
         entity_id: i32,
         gamemode: u8,
@@ -84,7 +85,7 @@ pub enum ServerEvent {
         position: [i32; 3],
         stage: i8,
     },
-    Chat(String),
+    Chat(String, i8),
     Health {
         health: f32,
         food: i32,
@@ -304,6 +305,7 @@ pub enum ServerEvent {
         header: String,
         footer: String,
     },
+    TabComplete(Vec<String>),
     Title(TitleAction),
     ActionBar(String),
     BossData {
@@ -325,7 +327,7 @@ struct Shared {
     skipped: AtomicU64,
     closing: AtomicBool,
     joined: AtomicBool,
-    view_distance: AtomicI8,
+    settings: Mutex<ClientSettingsConfig>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -343,19 +345,70 @@ impl Default for ClientConfig {
     }
 }
 
-fn client_settings(view_distance: i8) -> ClientSettings {
-    ClientSettings {
-        locale: "en_US".into(),
-        view_distance,
-        chat_mode: 0,
-        chat_colors: true,
-        skin_parts: SKIN_PARTS_ALL,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientSettingsConfig {
+    pub locale: String,
+    pub view_distance: i8,
+    pub chat_mode: u8,
+    pub chat_colors: bool,
+    pub skin_parts: u8,
+}
+
+impl Default for ClientSettingsConfig {
+    fn default() -> Self {
+        Self {
+            locale: "en_US".into(),
+            view_distance: VIEW_DISTANCE,
+            chat_mode: 0,
+            chat_colors: true,
+            skin_parts: SKIN_PARTS_ALL,
+        }
     }
+}
+
+impl ClientSettingsConfig {
+    fn sanitized(mut self) -> Self {
+        self.locale = truncate_locale(&self.locale);
+        self.chat_mode = self.chat_mode.min(2);
+        self.skin_parts &= 0x7f;
+        self
+    }
+}
+
+impl From<ClientSettingsConfig> for ClientSettings {
+    fn from(settings: ClientSettingsConfig) -> Self {
+        let settings = settings.sanitized();
+        Self {
+            locale: settings.locale,
+            view_distance: settings.view_distance,
+            chat_mode: settings.chat_mode as i8,
+            chat_colors: settings.chat_colors,
+            skin_parts: settings.skin_parts,
+        }
+    }
+}
+
+fn truncate_locale(locale: &str) -> String {
+    let mut units = 0;
+    let mut end = 0;
+    for (index, ch) in locale.char_indices() {
+        let width = ch.len_utf16();
+        if units + width > serverbound::MAX_LOCALE_CHARS {
+            break;
+        }
+        units += width;
+        end = index + ch.len_utf8();
+    }
+    locale[..end].to_owned()
 }
 
 impl Shared {
     fn pose(&self) -> MutexGuard<'_, Pose> {
         self.pose.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn settings(&self) -> MutexGuard<'_, ClientSettingsConfig> {
+        self.settings.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -418,11 +471,23 @@ impl Connection {
     }
 
     pub fn set_view_distance(&self, chunks: i8) -> Result<()> {
-        self.shared.view_distance.store(chunks, Ordering::SeqCst);
+        let mut settings = self.shared.settings().clone();
+        settings.view_distance = chunks;
+        self.set_client_settings(settings)
+    }
+
+    pub fn set_client_settings(&self, settings: ClientSettingsConfig) -> Result<()> {
+        let settings = settings.sanitized();
+        let mut current = self.shared.settings();
+        if *current == settings {
+            return Ok(());
+        }
+        *current = settings.clone();
+        drop(current);
         if !self.shared.joined.load(Ordering::SeqCst) {
             return Ok(());
         }
-        self.send(ClientPacket::ClientSettings(client_settings(chunks)))
+        self.send(ClientPacket::ClientSettings(settings.into()))
     }
 
     pub fn skipped_packets(&self) -> u64 {
@@ -590,7 +655,10 @@ fn connect(
         skipped: AtomicU64::new(0),
         closing: AtomicBool::new(false),
         joined: AtomicBool::new(false),
-        view_distance: AtomicI8::new(config.view_distance),
+        settings: Mutex::new(ClientSettingsConfig {
+            view_distance: config.view_distance,
+            ..ClientSettingsConfig::default()
+        }),
     });
     let (event_tx, event_rx) = mpsc::channel();
     let (out_tx, out_rx) = mpsc::channel();
@@ -700,8 +768,8 @@ impl ReadLoop {
                 self.dimension = i32::from(p.dimension);
                 self.queue(&brand_message()?)?;
                 self.shared.joined.store(true, Ordering::SeqCst);
-                let view_distance = self.shared.view_distance.load(Ordering::SeqCst);
-                self.queue(&client_settings(view_distance))?;
+                let settings = self.shared.settings().clone();
+                self.queue(&ClientSettings::from(settings))?;
                 self.emit(ServerEvent::Joined {
                     entity_id: p.entity_id,
                     gamemode: p.gamemode,
@@ -715,7 +783,7 @@ impl ReadLoop {
             ClientboundPacket::Chat(p) if p.position == CHAT_ACTION_BAR => {
                 self.emit(ServerEvent::ActionBar(p.json))?;
             }
-            ClientboundPacket::Chat(p) => self.emit(ServerEvent::Chat(p.json))?,
+            ClientboundPacket::Chat(p) => self.emit(ServerEvent::Chat(p.json, p.position))?,
             ClientboundPacket::TimeUpdate(p) => self.emit(ServerEvent::TimeUpdate {
                 world_age: p.world_age,
                 time_of_day: p.time_of_day,
@@ -870,8 +938,6 @@ impl ReadLoop {
             ClientboundPacket::UseBed(_)
             | ClientboundPacket::Map(_)
             | ClientboundPacket::SignEditorOpen(_)
-            | ClientboundPacket::Statistics(_)
-            | ClientboundPacket::TabComplete(_)
             | ClientboundPacket::Camera(_)
             | ClientboundPacket::WorldBorder(_) => {
                 self.shared.skipped.fetch_add(1, Ordering::Relaxed);
@@ -1169,7 +1235,9 @@ impl ReadLoop {
                 })?;
             }
             ClientboundPacket::ResourcePackSend(p) => self.emit(ServerEvent::ResourcePack(p))?,
+            ClientboundPacket::TabComplete(p) => self.emit(ServerEvent::TabComplete(p.matches))?,
             ClientboundPacket::Title(p) => self.emit(ServerEvent::Title(p.action))?,
+            ClientboundPacket::Statistics(p) => self.emit(ServerEvent::Statistics(p.entries))?,
             ClientboundPacket::Unknown(_) => {
                 self.shared.skipped.fetch_add(1, Ordering::Relaxed);
             }
@@ -1220,6 +1288,14 @@ mod tests {
 
         fn read(&mut self) -> Vec<u8> {
             self.codec.read_frame(&mut self.reader).unwrap()
+        }
+
+        fn expect_silence(&mut self) {
+            std::thread::sleep(Duration::from_millis(200));
+            self.stream.get_ref().set_nonblocking(true).unwrap();
+            let read = self.codec.read_frame(&mut self.reader);
+            self.stream.get_ref().set_nonblocking(false).unwrap();
+            assert!(read.is_err());
         }
 
         fn send<P: Packet>(&mut self, packet: &P) {
@@ -1282,6 +1358,33 @@ mod tests {
 
     fn expect_event(conn: &Connection) -> ServerEvent {
         conn.recv_timeout(WAIT).unwrap()
+    }
+
+    fn expect_chat(conn: &Connection, text: &str) {
+        let ServerEvent::Chat(message, _) = expect_event(conn) else {
+            panic!("expected Chat");
+        };
+        assert_eq!(message, text);
+    }
+
+    fn client_settings(view_distance: i8) -> ClientSettings {
+        ClientSettingsConfig {
+            view_distance,
+            ..ClientSettingsConfig::default()
+        }
+        .into()
+    }
+
+    fn join_game() -> cb::JoinGame {
+        cb::JoinGame {
+            entity_id: 1,
+            gamemode: 0,
+            dimension: 0,
+            difficulty: 0,
+            max_players: 10,
+            level_type: "default".into(),
+            reduced_debug_info: false,
+        }
     }
 
     #[test]
@@ -1380,6 +1483,167 @@ mod tests {
     }
 
     #[test]
+    fn client_settings_configured_before_join_are_sent_once() {
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login_with_compression();
+            s.send(&cb::ChatMessage {
+                json: "configure".into(),
+                position: 0,
+            });
+            s.expect_silence();
+            s.send(&join_game());
+            let _brand = s.read();
+            let settings = ClientSettings::decode(&s.read()).unwrap();
+            s.finish();
+            settings
+        });
+        let conn = connect_offline_with(
+            "127.0.0.1",
+            port,
+            "Tester",
+            ClientConfig {
+                view_distance: 5,
+                ..ClientConfig::default()
+            },
+        )
+        .unwrap();
+        expect_chat(&conn, "configure");
+        conn.set_view_distance(9).unwrap();
+        conn.set_client_settings(ClientSettingsConfig {
+            locale: "cs_CZ".into(),
+            view_distance: 12,
+            chat_mode: 1,
+            chat_colors: false,
+            skin_parts: 0x05,
+        })
+        .unwrap();
+        assert!(matches!(expect_event(&conn), ServerEvent::Joined { .. }));
+        assert_eq!(
+            server.join().unwrap(),
+            ClientSettings {
+                locale: "cs_CZ".into(),
+                view_distance: 12,
+                chat_mode: 1,
+                chat_colors: false,
+                skin_parts: 0x05,
+            }
+        );
+    }
+
+    #[test]
+    fn client_settings_resend_only_on_change() {
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login_with_compression();
+            s.send(&join_game());
+            let _brand = s.read();
+            let first = ClientSettings::decode(&s.read()).unwrap();
+            s.expect_silence();
+            s.send(&cb::ChatMessage {
+                json: "step1".into(),
+                position: 0,
+            });
+            let second = ClientSettings::decode(&s.read()).unwrap();
+            s.expect_silence();
+            s.send(&cb::ChatMessage {
+                json: "step2".into(),
+                position: 0,
+            });
+            let third = ClientSettings::decode(&s.read()).unwrap();
+            s.expect_silence();
+            s.send(&cb::ChatMessage {
+                json: "step3".into(),
+                position: 0,
+            });
+            s.finish();
+            (first, second, third)
+        });
+        let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        assert!(matches!(expect_event(&conn), ServerEvent::Joined { .. }));
+        conn.set_client_settings(ClientSettingsConfig::default())
+            .unwrap();
+        expect_chat(&conn, "step1");
+        conn.set_client_settings(ClientSettingsConfig {
+            chat_colors: false,
+            ..ClientSettingsConfig::default()
+        })
+        .unwrap();
+        conn.set_view_distance(8).unwrap();
+        expect_chat(&conn, "step2");
+        conn.set_view_distance(14).unwrap();
+        conn.set_client_settings(ClientSettingsConfig {
+            view_distance: 14,
+            chat_colors: false,
+            ..ClientSettingsConfig::default()
+        })
+        .unwrap();
+        expect_chat(&conn, "step3");
+        let (first, second, third) = server.join().unwrap();
+        assert_eq!(first, client_settings(8));
+        assert_eq!(
+            second,
+            ClientSettings {
+                chat_colors: false,
+                ..client_settings(8)
+            }
+        );
+        assert_eq!(
+            third,
+            ClientSettings {
+                view_distance: 14,
+                chat_colors: false,
+                ..client_settings(8)
+            }
+        );
+    }
+
+    #[test]
+    fn client_settings_are_sanitized_before_sending() {
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login_with_compression();
+            s.send(&join_game());
+            let _brand = s.read();
+            let _first = ClientSettings::decode(&s.read()).unwrap();
+            let second = ClientSettings::decode(&s.read()).unwrap();
+            s.finish();
+            second
+        });
+        let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        assert!(matches!(expect_event(&conn), ServerEvent::Joined { .. }));
+        conn.set_client_settings(ClientSettingsConfig {
+            locale: "cs_CZ_with_a_long_suffix".into(),
+            view_distance: 12,
+            chat_mode: 9,
+            chat_colors: false,
+            skin_parts: 0xff,
+        })
+        .unwrap();
+        assert_eq!(
+            server.join().unwrap(),
+            ClientSettings {
+                locale: "cs_CZ_w".into(),
+                view_distance: 12,
+                chat_mode: 2,
+                chat_colors: false,
+                skin_parts: 0x7f,
+            }
+        );
+    }
+
+    #[test]
+    fn locale_truncation_counts_utf16_units() {
+        assert_eq!(truncate_locale("en_US"), "en_US");
+        assert_eq!(truncate_locale("cs_CZ_with_a_long_suffix"), "cs_CZ_w");
+        assert_eq!(truncate_locale("aaaaa\u{1F4A1}"), "aaaaa\u{1F4A1}");
+        assert_eq!(truncate_locale("aaaaaa\u{1F4A1}b"), "aaaaaa");
+    }
+
+    #[test]
     fn full_session_against_fake_server() {
         let (listener, port) = listener();
         let chunk_column = terrain_column(1);
@@ -1457,7 +1721,7 @@ mod tests {
                 });
 
                 let mut received = Vec::new();
-                for _ in 0..5 {
+                for _ in 0..6 {
                     received.push(s.read());
                 }
                 s.send(&cb::Disconnect {
@@ -1545,6 +1809,11 @@ mod tests {
             message: "hello".into(),
         }))
         .unwrap();
+        conn.send(ClientPacket::TabComplete(serverbound::TabComplete {
+            text: "/give Not".into(),
+            looked_at_block: Some(Position { x: 1, y: 64, z: -2 }),
+        }))
+        .unwrap();
 
         let ServerEvent::Disconnected(reason) = expect_event(&conn) else {
             panic!("expected Disconnected");
@@ -1579,6 +1848,13 @@ mod tests {
         assert_eq!(
             serverbound::Chat::decode(&received[4]).unwrap().message,
             "hello"
+        );
+        assert_eq!(
+            serverbound::TabComplete::decode(&received[5]).unwrap(),
+            serverbound::TabComplete {
+                text: "/give Not".into(),
+                looked_at_block: Some(Position { x: 1, y: 64, z: -2 }),
+            }
         );
     }
 
@@ -1884,6 +2160,9 @@ mod tests {
                 header: "h".into(),
                 footer: "f".into(),
             });
+            s.send(&cb::TabComplete {
+                matches: vec!["/gamemode".into(), "/give".into()],
+            });
             s.send(&ui::Title {
                 action: TitleAction::Reset,
             });
@@ -1928,10 +2207,11 @@ mod tests {
             panic!("expected ActionBar");
         };
         assert_eq!(bar, "{\"text\":\"bar\"}");
-        let ServerEvent::Chat(system) = expect_event(&conn) else {
+        let ServerEvent::Chat(system, position) = expect_event(&conn) else {
             panic!("expected Chat");
         };
         assert_eq!(system, "{\"text\":\"system\"}");
+        assert_eq!(position, 1);
         assert!(matches!(
             expect_event(&conn),
             ServerEvent::Objective {
@@ -1961,6 +2241,10 @@ mod tests {
             expect_event(&conn),
             ServerEvent::TabHeaderFooter { .. }
         ));
+        let ServerEvent::TabComplete(matches) = expect_event(&conn) else {
+            panic!("expected TabComplete");
+        };
+        assert_eq!(matches, vec!["/gamemode", "/give"]);
         assert!(matches!(
             expect_event(&conn),
             ServerEvent::Title(TitleAction::Reset)

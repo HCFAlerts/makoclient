@@ -11,8 +11,6 @@ use crate::packet::Packet;
 
 pub const MAX_MAP_ICONS: usize = 1 << 12;
 pub const MAX_MAP_DATA: usize = 128 * 128;
-pub const MAX_STATISTICS: usize = 1 << 16;
-pub const MAX_TAB_MATCHES: usize = 1 << 16;
 
 fn read_count<R: Read>(r: &mut R, max: usize) -> Result<usize> {
     let count = read_var_int(r)?;
@@ -198,59 +196,6 @@ impl Packet for SignEditorOpen {
         Ok(Self {
             position: read_position(r)?,
         })
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Statistics {
-    pub entries: Vec<(String, i32)>,
-}
-
-impl Packet for Statistics {
-    const ID: i32 = 0x37;
-
-    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
-        write_count(out, self.entries.len(), MAX_STATISTICS)?;
-        for (name, value) in &self.entries {
-            write_string(out, name, MAX_STRING_CHARS)?;
-            write_var_int(out, *value);
-        }
-        Ok(())
-    }
-
-    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
-        let count = read_count(r, MAX_STATISTICS)?;
-        let mut entries = Vec::with_capacity(count.min(256));
-        for _ in 0..count {
-            entries.push((read_string(r, MAX_STRING_CHARS)?, read_var_int(r)?));
-        }
-        Ok(Self { entries })
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TabCompleteResponse {
-    pub matches: Vec<String>,
-}
-
-impl Packet for TabCompleteResponse {
-    const ID: i32 = 0x3a;
-
-    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
-        write_count(out, self.matches.len(), MAX_TAB_MATCHES)?;
-        for entry in &self.matches {
-            write_string(out, entry, MAX_STRING_CHARS)?;
-        }
-        Ok(())
-    }
-
-    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
-        let count = read_count(r, MAX_TAB_MATCHES)?;
-        let mut matches = Vec::with_capacity(count.min(256));
-        for _ in 0..count {
-            matches.push(read_string(r, MAX_STRING_CHARS)?);
-        }
-        Ok(Self { matches })
     }
 }
 
@@ -602,36 +547,6 @@ mod tests {
         assert!(matches!(
             Map::decode(&big_patch),
             Err(Error::ArrayTooLong { .. })
-        ));
-    }
-
-    #[test]
-    fn statistics_and_tab_complete_lists() {
-        let stats = round_trip(Statistics {
-            entries: vec![
-                ("stat.jump".into(), 12),
-                ("achievement.openInventory".into(), 1),
-            ],
-        });
-        assert_eq!(&stats[..4], &[0x37, 2, 9, b's']);
-        round_trip(Statistics {
-            entries: Vec::new(),
-        });
-        let tab = round_trip(TabCompleteResponse {
-            matches: vec!["/help".into(), "Notch".into()],
-        });
-        assert_eq!(&tab[..3], &[0x3a, 2, 5]);
-        let mut negative = vec![0x37];
-        crate::codec::write_var_int(&mut negative, -1);
-        assert!(matches!(
-            Statistics::decode(&negative),
-            Err(Error::NegativeLength(-1))
-        ));
-        let mut many = vec![0x3a];
-        crate::codec::write_var_int(&mut many, (MAX_TAB_MATCHES + 1) as i32);
-        assert!(matches!(
-            TabCompleteResponse::decode(&many),
-            Err(Error::TooManyEntries { .. })
         ));
     }
 

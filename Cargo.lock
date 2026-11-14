@@ -3117,10 +3117,12 @@ name = "mako-client"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "env_logger",
  "glam",
  "image-webp",
  "itoa",
+ "jiff",
  "log",
  "mako-assets",
  "mako-audio",
@@ -3142,6 +3144,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1",
+ "socket2",
  "tempfile",
  "wgpu",
  "winit",
@@ -3151,6 +3154,7 @@ dependencies = [
 name = "mako-difftest"
 version = "0.1.0"
 dependencies = [
+ "mako-assets",
  "mako-inventory",
  "mako-mods",
  "mako-particles",
@@ -3195,6 +3199,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "log",
+ "mako-protocol",
  "reqwest",
  "serde",
  "serde_json",

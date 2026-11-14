@@ -16,17 +16,19 @@ use crate::daylight::{
     weathered_sun_brightness,
 };
 use crate::entities::{EntityMesh, EntityRenderer};
-use crate::first_person::hand_projection;
+use crate::first_person::{camera_bob, hand_bob_correction, hand_projection};
 use crate::frame_arena::FrameArena;
 use crate::frame_uniforms::FrameUniforms;
 use crate::outline::OutlineRenderer;
 use crate::pacing::{InFlight, MAX_FRAMES_IN_FLIGHT, PresentPacer};
+use crate::panorama::{self, PanoramaRenderer};
 use crate::particles::{ParticleBatch, ParticleRenderer};
 use crate::queue_gate::{Gate, GatedQueue, SPIN};
+use crate::shadows::{ShadowRenderer, Shadows};
 use crate::sky::SkyRenderer;
 use crate::tile_mesh::TileVertex;
 use crate::tiles::TileRenderer;
-use crate::ui::{Ui, UiRenderer};
+use crate::ui::{ICON_SIZE, Ui, UiRenderer};
 use crate::weather::{Bolt, RainColumn, WeatherRenderer};
 use crate::world_renderer::WorldRenderer;
 
@@ -92,6 +94,15 @@ pub struct Renderer {
     cloud_weather: Weather,
     particles: ParticleRenderer,
     particle_batch: ParticleBatch,
+    shadows: Shadows,
+    shadow_renderer: ShadowRenderer,
+    entity_shadows: bool,
+    view_bobbing: bool,
+    view_walked: f32,
+    view_bob: f32,
+    panorama: PanoramaRenderer,
+    panorama_active: bool,
+    panorama_time: f64,
     cracks: Option<CrackRenderer>,
     crack_list: Vec<Crack>,
     tiles: TileRenderer,
@@ -504,9 +515,11 @@ impl Renderer {
         );
         let weather_renderer = WeatherRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
         let clouds = CloudRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
+        let shadow_renderer = ShadowRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
         let mut particles = ParticleRenderer::new(&device, config.format, DEPTH_FORMAT);
         particles.set_atlas(&device, world.atlas_view());
         let tiles = TileRenderer::new(&device, config.format, DEPTH_FORMAT);
+        let panorama = PanoramaRenderer::new(&device, &queue, config.format);
         let depth_view = create_depth_view(&device, config.width, config.height);
         log::info!("renderer ready, format {:?}", config.format);
         Self {
@@ -538,6 +551,15 @@ impl Renderer {
             cloud_weather: Weather::default(),
             particles,
             particle_batch: ParticleBatch::default(),
+            shadows: Shadows::default(),
+            shadow_renderer,
+            entity_shadows: true,
+            view_bobbing: true,
+            view_walked: 0.0,
+            view_bob: 0.0,
+            panorama,
+            panorama_active: false,
+            panorama_time: 0.0,
             cracks,
             crack_list: Vec::new(),
             tiles,
@@ -637,6 +659,12 @@ impl Renderer {
         self.last_timings
     }
 
+    pub fn set_terrain_settings(&mut self, settings: crate::mesher::TerrainSettings) {
+        self.world.set_terrain_settings(settings);
+        self.particles
+            .set_atlas(&self.device, self.world.atlas_view());
+    }
+
     pub fn adapter_info(&self) -> &wgpu::AdapterInfo {
         &self.adapter_info
     }
@@ -668,6 +696,8 @@ impl Renderer {
             return Err(RenderError::InvalidAtlas);
         }
         self.world.set_atlas(atlas);
+        self.particles
+            .set_atlas(&self.device, self.world.atlas_view());
         self.cracks = CrackRenderer::new(
             &self.device,
             &self.frame_uniforms,
@@ -745,6 +775,36 @@ impl Renderer {
         self.cloud_weather = Weather { rain, thunder };
     }
 
+    pub fn set_entity_shadows(&mut self, enabled: bool) {
+        self.entity_shadows = enabled;
+    }
+
+    pub fn set_shadow_texture(&mut self, image: &Image) -> bool {
+        self.shadow_renderer.set_texture(image)
+    }
+
+    pub fn shadows_mut(&mut self) -> &mut Shadows {
+        &mut self.shadows
+    }
+
+    pub fn set_view_bobbing(&mut self, enabled: bool) {
+        self.view_bobbing = enabled;
+    }
+
+    pub fn set_view_bob(&mut self, walked: f32, bob: f32) {
+        self.view_walked = walked;
+        self.view_bob = bob;
+    }
+
+    pub fn set_panorama_textures(&mut self, faces: &[Image; 6]) -> bool {
+        self.panorama.set_textures(faces)
+    }
+
+    pub fn set_panorama(&mut self, active: bool, seconds: f64) {
+        self.panorama_active = active;
+        self.panorama_time = seconds;
+    }
+
     pub fn set_armour_textures(&self, textures: &[Option<Image>]) {
         self.entity_renderer.set_armour(&self.queue, textures);
     }
@@ -763,6 +823,12 @@ impl Renderer {
 
     pub fn set_skin_slot(&self, slot: u16, image: &Image) -> bool {
         self.entity_renderer.set_slot(&self.queue, slot, image)
+    }
+
+    pub fn set_server_icon(&self, slot: u16, image: &Image) -> bool {
+        image.width == ICON_SIZE
+            && image.height == ICON_SIZE
+            && self.ui_renderer.set_icon(&self.queue, slot, &image.rgba)
     }
 
     pub fn entities_mut(&mut self) -> &mut EntityMesh {
@@ -936,7 +1002,7 @@ impl Renderer {
                 .as_ref()
                 .is_none_or(|blur| blur.size() != size)
             {
-                let blur = BackgroundBlur::new(&self.device, self.config.format, size);
+                let blur = BackgroundBlur::new(&self.device, self.config.format, size, false);
                 self.ui_renderer.set_backdrop(&self.device, blur.blurred());
                 self.background_blur = Some(blur);
             }
@@ -946,7 +1012,8 @@ impl Renderer {
         };
         let world_view = blur.map_or(view, |blur| &blur.scene);
         let aspect = self.config.width as f32 / self.config.height as f32;
-        let view_proj = camera.view_proj(aspect);
+        let bob = camera_bob(self.view_bobbing, self.view_walked, self.view_bob);
+        let view_proj = bob * camera.view_proj(aspect);
         let environment =
             Environment::with_weather(self.sky_state, self.world.render_distance(), self.weather);
         let sun = weathered_sun_brightness(environment.angle, environment.weather);
@@ -970,7 +1037,7 @@ impl Renderer {
         );
         self.sky.prepare(
             &mut self.frame_uniforms,
-            &camera.sky_view_proj(aspect, SKY_NEAR, SKY_FAR),
+            &(bob * camera.sky_view_proj(aspect, SKY_NEAR, SKY_FAR)),
             &environment,
             self.sky_state.time,
         );
@@ -989,6 +1056,9 @@ impl Renderer {
             sun,
             self.sky_state.dimension == Dimension::Overworld,
         );
+        if self.entity_shadows {
+            self.shadow_renderer.prepare(&view_proj, &self.shadows);
+        }
         self.world.prepare(
             &mut self.frame_uniforms,
             &mut self.frame_arena,
@@ -1047,7 +1117,8 @@ impl Renderer {
         self.entity_renderer.prepare_hand(
             &mut self.frame_uniforms,
             &mut self.frame_arena,
-            &hand_projection(aspect),
+            &(hand_projection(aspect)
+                * hand_bob_correction(self.view_bobbing, self.view_walked, self.view_bob)),
             &self.hand_entities,
         );
         let merge_overlay = blur.is_none() && !self.entity_renderer.has_gui();
@@ -1088,6 +1159,9 @@ impl Renderer {
             self.sky.draw(&mut pass);
             self.world.draw_solid(&mut pass);
             self.box_renderer.draw(&mut pass);
+            if self.entity_shadows {
+                self.shadow_renderer.draw(&mut pass);
+            }
             self.entity_renderer.draw(&mut pass);
             self.tiles.draw_opaque(&mut pass);
             if let Some(cracks) = &self.cracks {
@@ -1133,6 +1207,14 @@ impl Renderer {
                 ..Default::default()
             });
             self.entity_renderer.draw_hand(&mut pass);
+        }
+        if self.panorama_active {
+            self.panorama.draw(
+                &mut encoder,
+                view,
+                self.size(),
+                &panorama::view_proj(self.panorama_time, aspect),
+            );
         }
         if let Some(blur) = blur {
             blur.draw(&mut encoder, view, full_blur);

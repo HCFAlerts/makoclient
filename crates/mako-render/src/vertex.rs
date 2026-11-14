@@ -11,6 +11,8 @@ pub const TILE_MASK: u32 = (1 << TILE_BITS) - 1;
 pub const OVERLAY_SHIFT: u32 = 12;
 pub const TINT_SHIFT: u32 = 24;
 pub const TINT_MASK: u32 = 0xF;
+pub const ROT_SHIFT: u32 = 28;
+pub const ROT_MASK: u32 = 3;
 pub const LIGHT_MASK: u32 = 0xFF;
 pub const BLOCK_LIGHT_SHIFT: u32 = 8;
 pub const AO_SHIFT: u32 = 16;
@@ -36,6 +38,7 @@ pub struct VertexFields {
     pub tile: u32,
     pub overlay: u32,
     pub tint: u32,
+    pub rotation: u32,
     pub sky: u32,
     pub block: u32,
     pub ao: u32,
@@ -51,7 +54,8 @@ impl PackedVertex {
                 | ((f.face & 7) << FACE_SHIFT),
             w1: (f.tile & TILE_MASK)
                 | ((f.overlay & TILE_MASK) << OVERLAY_SHIFT)
-                | ((f.tint & TINT_MASK) << TINT_SHIFT),
+                | ((f.tint & TINT_MASK) << TINT_SHIFT)
+                | ((f.rotation & ROT_MASK) << ROT_SHIFT),
             w2: (f.sky & LIGHT_MASK)
                 | ((f.block & LIGHT_MASK) << BLOCK_LIGHT_SHIFT)
                 | ((f.ao & AO_MASK) << AO_SHIFT),
@@ -68,6 +72,7 @@ impl PackedVertex {
             tile: self.w1 & TILE_MASK,
             overlay: (self.w1 >> OVERLAY_SHIFT) & TILE_MASK,
             tint: (self.w1 >> TINT_SHIFT) & TINT_MASK,
+            rotation: (self.w1 >> ROT_SHIFT) & ROT_MASK,
             sky: self.w2 & LIGHT_MASK,
             block: (self.w2 >> BLOCK_LIGHT_SHIFT) & LIGHT_MASK,
             ao: (self.w2 >> AO_SHIFT) & AO_MASK,
@@ -88,6 +93,16 @@ pub fn corner_uv(face: u32, corner: u32) -> [f32; 2] {
         0 => [lo, 1.0 - hi],
         1 => [lo, hi],
         _ => [hi, lo],
+    }
+}
+
+pub fn rotate_uv(uv: [f32; 2], rotation: u32) -> [f32; 2] {
+    let [u, v] = uv;
+    match rotation & 3 {
+        1 => [v, 1.0 - u],
+        2 => [1.0 - u, 1.0 - v],
+        3 => [1.0 - v, u],
+        _ => [u, v],
     }
 }
 
@@ -123,6 +138,7 @@ mod tests {
                         tile: 1023 + face,
                         overlay: 4095 - corner,
                         tint: 15 - corner,
+                        rotation: (corner + face) & 3,
                         sky: 240 - corner * 4,
                         block: 17 + face,
                         ao: corner + face % 2,
@@ -144,14 +160,52 @@ mod tests {
             tile: 7,
             overlay: 9,
             tint: 2,
+            rotation: 3,
             sky: 200,
             block: 33,
             ao: 3,
         });
         assert_eq!(v.w0, 1 | (2 << 9) | (3 << 18) | (3 << 27) | (5 << 29));
-        assert_eq!(v.w1, 7 | (9 << 12) | (2 << 24));
+        assert_eq!(v.w1, 7 | (9 << 12) | (2 << 24) | (3 << 28));
         assert_eq!(v.w2, 200 | (33 << 8) | (3 << 16));
         assert_eq!(v.local_position(), [1.0 / 16.0, 2.0 / 16.0, 3.0 / 16.0]);
+    }
+
+    #[test]
+    fn rotation_stays_in_the_top_two_bits_of_w1() {
+        for rotation in 0..4 {
+            let v = PackedVertex::pack(VertexFields {
+                x: 0,
+                y: 0,
+                z: 0,
+                corner: 0,
+                face: 0,
+                tile: 0xFFF,
+                overlay: 0xFFF,
+                tint: 0xF,
+                rotation,
+                sky: 0,
+                block: 0,
+                ao: 0,
+            });
+            assert_eq!(v.unpack().rotation, rotation);
+            assert_eq!(v.w1 & 0x0FFF_FFFF, 0x0FFF_FFFF);
+        }
+    }
+
+    #[test]
+    fn rotate_uv_cycles_the_unit_square() {
+        let uv = [0.25, 0.75];
+        assert_eq!(rotate_uv(uv, 0), uv);
+        assert_eq!(rotate_uv(uv, 4), uv);
+        let mut seen = vec![uv];
+        for r in 1..4 {
+            let next = rotate_uv(uv, r);
+            assert!(!seen.contains(&next));
+            seen.push(next);
+        }
+        assert_eq!(rotate_uv(rotate_uv(uv, 1), 3), uv);
+        assert_eq!(rotate_uv(uv, 2), [0.75, 0.25]);
     }
 
     #[test]
@@ -166,6 +220,7 @@ mod tests {
             "w1 & 0xFFFu",
             "(w1 >> 12u) & 0xFFFu",
             "(w1 >> 24u) & 0xFu",
+            "(w1 >> 28u) & 3u",
             "w2 & 0xFFu",
             "(w2 >> 8u) & 0xFFu",
             "(w2 >> 16u) & 7u",

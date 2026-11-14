@@ -888,6 +888,42 @@ fn write_delta(out: &mut Vec<u8>, d: [i8; 3]) {
     }
 }
 
+const MAX_STATISTICS: usize = 4096;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Statistics {
+    pub entries: Vec<(String, i32)>,
+}
+
+impl Packet for Statistics {
+    const ID: i32 = 0x37;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        let count = self.entries.len();
+        if count > MAX_STATISTICS {
+            return Err(Error::TooManyEntries {
+                len: count,
+                max: MAX_STATISTICS,
+            });
+        }
+        write_var_int(out, count as i32);
+        for (key, value) in &self.entries {
+            write_string(out, key, MAX_STRING_CHARS)?;
+            write_var_int(out, *value);
+        }
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        let count = read_count(r, MAX_STATISTICS)?;
+        let mut entries = Vec::with_capacity(count.min(256));
+        for _ in 0..count {
+            entries.push((read_string(r, MAX_STRING_CHARS)?, read_var_int(r)?));
+        }
+        Ok(Self { entries })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpawnPlayer {
     pub entity_id: i32,
@@ -1553,5 +1589,39 @@ impl Packet for EntityProperties {
             entity_id,
             properties,
         })
+    }
+}
+
+pub const MAX_TAB_MATCHES: usize = 1 << 14;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabComplete {
+    pub matches: Vec<String>,
+}
+
+impl Packet for TabComplete {
+    const ID: i32 = 0x3a;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        if self.matches.len() > MAX_TAB_MATCHES {
+            return Err(Error::TooManyEntries {
+                len: self.matches.len(),
+                max: MAX_TAB_MATCHES,
+            });
+        }
+        write_var_int(out, self.matches.len() as i32);
+        for m in &self.matches {
+            write_string(out, m, MAX_STRING_CHARS)?;
+        }
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        let count = read_count(r, MAX_TAB_MATCHES)?;
+        let mut matches = Vec::with_capacity(count.min(256));
+        for _ in 0..count {
+            matches.push(read_string(r, MAX_STRING_CHARS)?);
+        }
+        Ok(Self { matches })
     }
 }

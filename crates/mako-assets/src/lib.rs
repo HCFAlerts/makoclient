@@ -3,6 +3,7 @@
 mod animation;
 mod atlas;
 mod items;
+mod lang;
 mod mobs;
 mod pack;
 mod skin;
@@ -20,6 +21,7 @@ pub use atlas::{MAX_ATLAS_SIZE, pack_atlas};
 pub use items::{
     GuiQuad, HeldModel, HeldQuad, ICON, ItemDisplay, ItemModel, ItemModels, Layer, TINT_NONE,
 };
+pub use lang::{LanguageInfo, languages, read_language};
 pub use mobs::{
     GLINT_SIZE, MOB_AREA_HEIGHT, MOB_AREA_WIDTH, MOB_ORIGINS, MOB_TEXTURE_COUNT, MOB_TEXTURES,
     MobTexture, MobTextureSpec,
@@ -283,6 +285,7 @@ impl VersionJar {
 }
 
 pub const GUI_ATLAS_SIZE: u32 = 1024;
+pub const GUI_ATLAS_HEIGHT: u32 = 1280;
 pub const GUI_ICONS_TOP: u32 = 768;
 const GRASS_COLORMAP: &str = "assets/minecraft/textures/colormap/grass.png";
 const FOLIAGE_COLORMAP: &str = "assets/minecraft/textures/colormap/foliage.png";
@@ -379,7 +382,19 @@ pub const GUI_HOPPER: GuiSheet = container_sheet(
     768,
     512,
 );
-pub const GUI_SHEETS: [GuiSheet; 13] = [
+pub const GUI_ACHIEVEMENT_MAP: GuiSheet = container_sheet(
+    "assets/minecraft/textures/gui/achievement/achievement_background.png",
+    0,
+    1024,
+);
+pub const GUI_STATS: GuiSheet = GuiSheet {
+    path: "assets/minecraft/textures/gui/container/stats_icons.png",
+    x: 256,
+    y: 1024,
+    size: 128,
+};
+
+pub const GUI_SHEETS: [GuiSheet; 15] = [
     GUI_WIDGETS,
     GUI_ICONS,
     GUI_FONT,
@@ -393,6 +408,8 @@ pub const GUI_SHEETS: [GuiSheet; 13] = [
     GUI_ENCHANTING,
     GUI_BREWING,
     GUI_HOPPER,
+    GUI_ACHIEVEMENT_MAP,
+    GUI_STATS,
 ];
 
 fn colormap_center(jar: &mut VersionJar, path: &str, fallback: u32) -> u32 {
@@ -425,7 +442,7 @@ impl VersionJar {
 
     fn gui_sheets(&mut self) -> Result<Image> {
         let size = GUI_ATLAS_SIZE as usize;
-        let mut rgba = vec![0u8; size * size * 4];
+        let mut rgba = vec![0u8; size * GUI_ATLAS_HEIGHT as usize * 4];
         for sheet in GUI_SHEETS {
             let image = decode_png(&self.read(sheet.path)?)?;
             let scale = image.width / sheet.size;
@@ -442,7 +459,7 @@ impl VersionJar {
         }
         Ok(Image {
             width: GUI_ATLAS_SIZE,
-            height: GUI_ATLAS_SIZE,
+            height: GUI_ATLAS_HEIGHT,
             rgba,
         })
     }
@@ -489,6 +506,7 @@ pub const SUN_TEXTURE: &str = "assets/minecraft/textures/environment/sun.png";
 pub const MOON_PHASES_TEXTURE: &str = "assets/minecraft/textures/environment/moon_phases.png";
 pub const RAIN_TEXTURE: &str = "assets/minecraft/textures/environment/rain.png";
 pub const SNOW_TEXTURE: &str = "assets/minecraft/textures/environment/snow.png";
+pub const SHADOW_TEXTURE: &str = "assets/minecraft/textures/misc/shadow.png";
 
 impl VersionJar {
     pub fn sky_textures(&mut self) -> Result<(Image, Image)> {
@@ -513,6 +531,10 @@ pub const CLOUDS_TEXTURE: &str = "assets/minecraft/textures/environment/clouds.p
 impl VersionJar {
     pub fn cloud_texture(&mut self) -> Result<Image> {
         decode_png(&self.read(CLOUDS_TEXTURE)?)
+    }
+
+    pub fn shadow_texture(&mut self) -> Result<Image> {
+        decode_png(&self.read(SHADOW_TEXTURE)?)
     }
 }
 

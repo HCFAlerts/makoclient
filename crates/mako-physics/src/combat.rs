@@ -346,9 +346,20 @@ impl Clicker {
                     let stack = world.inventory.held().cloned();
                     if !(env.sneaking && stack.is_some()) {
                         let activation = activate(state, env.yaw);
-                        if let Some(changed) = activation.change {
-                            world.set_block(block[0], block[1], block[2], changed);
-                            out.push(ClickAction::Changed { block });
+                        let [x, y, z] = block;
+                        let change =
+                            if state.meta() & 8 != 0 && matches!(state.id(), 64 | 193..=197) {
+                                let lower = world.block(x, y - 1, z);
+                                (lower.id() == state.id())
+                                    .then(|| activate(lower, env.yaw).change)
+                                    .flatten()
+                                    .map(|changed| ([x, y - 1, z], changed))
+                            } else {
+                                activation.change.map(|changed| (block, changed))
+                            };
+                        if let Some(([x, y, z], changed)) = change {
+                            world.set_block(x, y, z, changed);
+                            out.push(ClickAction::Changed { block: [x, y, z] });
                         }
                         if activation.swing {
                             out.push(ClickAction::UseOnBlock {
@@ -926,9 +937,15 @@ struct BlockTrace {
     passed: Option<Point>,
 }
 
-fn target_boxes(world: &World, cell: [i32; 3], state: BlockState, boxes: &mut Vec<Aabb>) {
+fn target_boxes(
+    world: &World,
+    cell: [i32; 3],
+    state: BlockState,
+    for_ray: bool,
+    boxes: &mut Vec<Aabb>,
+) {
     boxes.clear();
-    if !selection_boxes(world, cell[0], cell[1], cell[2], state, boxes) {
+    if !selection_boxes(world, cell[0], cell[1], cell[2], state, for_ray, boxes) {
         let [x, y, z] = cell.map(f64::from);
         let mask = Aabb::new(x - 1.0, y - 1.0, z - 1.0, x + 2.0, y + 2.0, z + 2.0);
         collision_boxes(world, cell[0], cell[1], cell[2], state, &mask, boxes);
@@ -940,7 +957,7 @@ pub fn outline_box(world: &World, block: [i32; 3], scratch: &mut Vec<Aabb>) -> O
     if state.id() == 0 {
         return None;
     }
-    target_boxes(world, block, state, scratch);
+    target_boxes(world, block, state, false, scratch);
     scratch.iter().copied().reduce(|a, b| Aabb {
         min_x: a.min_x.min(b.min_x),
         min_y: a.min_y.min(b.min_y),
@@ -999,7 +1016,7 @@ fn hit_block(
             origin[2] + 1.0,
         ));
     } else {
-        target_boxes(world, cell, state, boxes);
+        target_boxes(world, cell, state, true, boxes);
         if mode == TraceMode::Solid && !has_collision(world, cell, state) {
             return Err(());
         }

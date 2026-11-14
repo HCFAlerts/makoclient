@@ -3,6 +3,7 @@ mod error;
 mod eula;
 mod fetch;
 mod fsutil;
+mod lan;
 mod manifest;
 mod paths;
 mod properties;
@@ -22,7 +23,7 @@ pub use fsutil::now_ms;
 pub use manifest::{GAME_VERSION, platform_key, platform_key_for};
 pub use paths::Dirs;
 pub use properties::Properties;
-pub use server::{LocalServer, ServerConfig, StopOutcome, Timeouts};
+pub use server::{LanMode, LocalServer, ServerConfig, StopOutcome, Timeouts};
 pub use session::{Event, Launch, LaunchRequest, Local};
 pub use worlds::{
     GameMode, MAX_NAME_CHARS, MAX_SEED_CHARS, MAX_WORLDS, NewWorld, WorldInfo, WorldStore,

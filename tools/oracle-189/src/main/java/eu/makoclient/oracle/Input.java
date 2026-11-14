@@ -12,6 +12,7 @@ final class Input {
 	final boolean click;
 	final boolean useHeld;
 	final boolean useClick;
+	final boolean pick;
 	final Float yaw;
 	final Float pitch;
 	final double[] velocity;
@@ -30,6 +31,7 @@ final class Input {
 		click = keys.indexOf('C') >= 0 || attackHeld && first;
 		useHeld = keys.indexOf('U') >= 0;
 		useClick = keys.indexOf('V') >= 0 || useHeld && first;
+		pick = keys.indexOf('M') >= 0 && first;
 		yaw = step.yaw;
 		pitch = step.pitch;
 		velocity = first ? step.velocity : null;

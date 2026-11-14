@@ -3476,6 +3476,9 @@ mod tests {
         assert_eq!(chips, mako_mods::Wallpaper::COUNT);
         click(&mut menu, &mut mods, &fixture, Hit::Wallpaper(1));
         assert_eq!(mods.config.wallpaper, mako_mods::Wallpaper::Off);
+        click(&mut menu, &mut mods, &fixture, Hit::Wallpaper(2));
+        assert_eq!(mods.config.wallpaper, mako_mods::Wallpaper::Panorama);
+        assert_eq!(mako_mods::Wallpaper::from_index(2).label(), "Panorama");
         let last = mako_mods::Wallpaper::COUNT - 1;
         click(&mut menu, &mut mods, &fixture, Hit::Wallpaper(last));
         assert_eq!(

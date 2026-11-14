@@ -118,6 +118,72 @@ pub fn has_subtypes(id: u16) -> bool {
     }
 }
 
+fn block_damage(block: u16, meta: i16) -> i16 {
+    if block == 38 {
+        return meta & 15;
+    }
+    match block_def(block).map(|d| d.2) {
+        Some(Naming::Color) => meta & 15,
+        Some(Naming::Multi3(_)) => meta & 3,
+        Some(Naming::Multi7(_)) => meta & 7,
+        Some(Naming::Quartz) => meta.min(2),
+        Some(Naming::Anvil) => (meta >> 2) & 3,
+        Some(Naming::Multi(_)) => meta & 7,
+        _ => 0,
+    }
+}
+
+pub fn pick_block_item(block: u16, meta: u8) -> Option<(u16, i16)> {
+    let meta = i16::from(meta);
+    if let Some(special) = pick_special(block, meta) {
+        return Some(special);
+    }
+    let (item, damage) = match block {
+        0 | 8 | 9 | 10 | 11 | 34 | 36 | 51 | 90 | 119 => return None,
+        16 => (263, 0),
+        21 => (351, 4),
+        56 => (264, 0),
+        73 | 74 => (331, 0),
+        129 => (388, 0),
+        153 => (406, 0),
+        60 | 62 => (3, 0),
+        75 => (76, 0),
+        43 => (44, meta & 7),
+        125 => (126, meta & 7),
+        181 => (182, meta & 7),
+        _ => (block, block_damage(block, meta)),
+    };
+    Some((item, damage))
+}
+
+fn pick_special(block: u16, meta: i16) -> Option<(u16, i16)> {
+    Some(match block {
+        55 => (331, 0),
+        26 => (355, 0),
+        64 => (324, 0),
+        71 => (330, 0),
+        63 | 68 => (323, 0),
+        92 => (354, 0),
+        118 => (380, 0),
+        117 => (379, 0),
+        140 => (390, 0),
+        93 | 94 => (356, 0),
+        149 | 150 => (404, 0),
+        59 => (295, 0),
+        141 => (391, 0),
+        142 => (392, 0),
+        115 => (372, 0),
+        132 => (287, 0),
+        144 => (397, meta & 7),
+        83 => (338, 0),
+        104 => (361, 0),
+        105 => (362, 0),
+        127 => (351, 3),
+        176 | 177 => (425, meta & 15),
+        _ => return None,
+    })
+}
+
 pub fn armor_slot(id: u16) -> Option<u8> {
     match id {
         298..=317 => Some(((id - 298) % 4) as u8),
@@ -139,6 +205,13 @@ pub fn armor_points(id: u16) -> u8 {
             POINTS[offset / 4][offset % 4]
         }
         _ => 0,
+    }
+}
+
+pub fn container_item(id: u16) -> Option<u16> {
+    match id {
+        326 | 327 | 335 => Some(325),
+        _ => None,
     }
 }
 
@@ -290,5 +363,48 @@ mod tests {
         assert!(can_merge(&stack(35, 1), &stack(35, 1)));
         assert!(!can_merge(&stack(35, 1), &stack(35, 2)));
         assert!(can_merge(&stack(260, 0), &stack(260, 5)));
+    }
+
+    #[test]
+    fn pick_block_maps_blocks_to_items() {
+        assert_eq!(pick_block_item(1, 0), Some((1, 0)));
+        assert_eq!(pick_block_item(1, 3), Some((1, 3)));
+        assert_eq!(pick_block_item(35, 5), Some((35, 5)));
+        assert_eq!(pick_block_item(35, 14), Some((35, 14)));
+        assert_eq!(pick_block_item(5, 2), Some((5, 2)));
+        assert_eq!(pick_block_item(17, 3), Some((17, 3)));
+        assert_eq!(pick_block_item(44, 7), Some((44, 7)));
+        assert_eq!(pick_block_item(43, 7), Some((44, 7)));
+        assert_eq!(pick_block_item(125, 1), Some((126, 1)));
+        assert_eq!(pick_block_item(55, 0), Some((331, 0)));
+        assert_eq!(pick_block_item(26, 0), Some((355, 0)));
+        assert_eq!(pick_block_item(64, 0), Some((324, 0)));
+        assert_eq!(pick_block_item(71, 0), Some((330, 0)));
+        assert_eq!(pick_block_item(63, 0), Some((323, 0)));
+        assert_eq!(pick_block_item(68, 0), Some((323, 0)));
+        assert_eq!(pick_block_item(92, 0), Some((354, 0)));
+        assert_eq!(pick_block_item(118, 0), Some((380, 0)));
+        assert_eq!(pick_block_item(117, 0), Some((379, 0)));
+        assert_eq!(pick_block_item(140, 0), Some((390, 0)));
+        assert_eq!(pick_block_item(93, 0), Some((356, 0)));
+        assert_eq!(pick_block_item(94, 0), Some((356, 0)));
+        assert_eq!(pick_block_item(149, 0), Some((404, 0)));
+        assert_eq!(pick_block_item(150, 0), Some((404, 0)));
+        assert_eq!(pick_block_item(59, 7), Some((295, 0)));
+        assert_eq!(pick_block_item(141, 0), Some((391, 0)));
+        assert_eq!(pick_block_item(142, 0), Some((392, 0)));
+        assert_eq!(pick_block_item(115, 0), Some((372, 0)));
+        assert_eq!(pick_block_item(132, 0), Some((287, 0)));
+        assert_eq!(pick_block_item(144, 1), Some((397, 1)));
+        assert_eq!(pick_block_item(83, 0), Some((338, 0)));
+        assert_eq!(pick_block_item(127, 0), Some((351, 3)));
+        assert_eq!(pick_block_item(16, 0), Some((263, 0)));
+        assert_eq!(pick_block_item(21, 0), Some((351, 4)));
+        assert_eq!(pick_block_item(56, 0), Some((264, 0)));
+        assert_eq!(pick_block_item(73, 0), Some((331, 0)));
+        assert_eq!(pick_block_item(129, 0), Some((388, 0)));
+        assert_eq!(pick_block_item(153, 0), Some((406, 0)));
+        assert_eq!(pick_block_item(0, 0), None);
+        assert_eq!(pick_block_item(8, 0), None);
     }
 }

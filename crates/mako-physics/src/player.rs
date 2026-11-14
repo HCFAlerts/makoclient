@@ -635,7 +635,7 @@ impl<R: Ruleset> Player<R> {
         R::slipperiness(id)
     }
 
-    fn is_on_ladder(&self, world: &World) -> bool {
+    pub fn is_on_ladder(&self, world: &World) -> bool {
         if self.spectator {
             return false;
         }

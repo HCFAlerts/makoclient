@@ -33,7 +33,7 @@ Right Shift opens the HUD editor. Its middle shows the large shark mark (no name
 - The selected theme is saved per player and applies to the title screen, the Mods menu and the HUD editor.
 - Every other screen keeps the vanilla 1.8.9 look: the server list, Add Server, Direct Connect, connecting, disconnected, Options, Video Settings, Controls, Music & Sound and the pause menu. They use the dirt background (a dark overlay in game), the button and slider pictures from the player's jar and the vanilla font.
 - Title screen: the brand, then Multiplayer, Demo World and Themes, and Options... and Quit Game side by side, in the vanilla 1.8.9 places. The buttons are square and almost opaque (86 %) in the theme colour over the wallpaper, with a black outline, a thin light edge and the vanilla font. On hover the edge turns white and the text yellow, as in vanilla (Sakura: pink edge, pale pink text).
-- Wallpapers: the 16 landscape pictures from [the wallpaper gallery](images/wallpapers/README.md) ship inside the client. The Themes tab shows a live preview of the title screen (wallpaper, brand and buttons in the chosen theme) with the Default and Sakura tiles under it, and a Wallpaper list on the right with one chip per choice: Match theme (default: each theme shows its own landscape, for example Sakura shows the blossoms), None, or any of the 16. The title screen shows the wallpaper in full (slightly darkened for the text); Themes opened from the title screen draws it in full behind its window so the title buttons do not show through; in game it shows behind the mod window at 60 % over the blurred world. The HUD editor never shows it. Pictures are decoded on a background thread, halved to at most 2048 pixels wide, fade in over 0.35 s and fill the screen without stretching. The choice is saved as `wallpaper` in the settings file.
+- Wallpapers: the 16 landscape pictures from [the wallpaper gallery](images/wallpapers/README.md) ship inside the client. The Themes tab shows a live preview of the title screen (wallpaper, brand and buttons in the chosen theme) with the Default and Sakura tiles under it, and a Wallpaper list on the right with one chip per choice: Match theme (default: each theme shows its own landscape, for example Sakura shows the blossoms), None, Panorama, or any of the 16. Panorama spins the six title panorama faces from the player's 1.8.9 jar behind the title screen and the server list (softly blurred, with a light overlay); without the jar it falls back to the theme wallpaper. The title screen shows the wallpaper in full (slightly darkened for the text); Themes opened from the title screen draws it in full behind its window so the title buttons do not show through; in game it shows behind the mod window at 60 % over the blurred world. The HUD editor never shows it. Pictures are decoded on a background thread, halved to at most 2048 pixels wide, fade in over 0.35 s and fill the screen without stretching. The choice is saved as `wallpaper` in the settings file.
 
 ## Order
 
@@ -74,7 +74,11 @@ Screenshots (1280x720, GUI scale 3, `mako-client --screenshot out.png --scene <n
 | --- | --- |
 | `title` | [title screen with the brand, the Default wallpaper and square buttons](images/title.png) |
 | `title-sakura` | [title screen in Sakura](images/title-sakura.png) |
-| `servers` | [vanilla server list](images/servers.png) |
+| `servers` | [vanilla server list with a favicon, the default picture and a LAN world](images/servers.png) |
+| `servers-drag` | server list with a row mid-drag and the drop indicator |
+| `servers-hover` | server list with the move-up and move-down arrows on a hovered icon |
+| `title-panorama` | [title screen over the spinning 1.8.9 panorama](images/title-panorama.png) |
+| `servers-panorama` | server list over the spinning 1.8.9 panorama |
 | `pause` | [vanilla pause menu](images/pause.png) |
 | `options-title` | [vanilla Options from the title screen](images/options-title.png) |
 | `mods-menu` | [mod menu](images/mods-menu.png) |

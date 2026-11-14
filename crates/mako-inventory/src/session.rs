@@ -141,11 +141,15 @@ impl Session {
         if self.open {
             return Vec::new();
         }
-        self.open = true;
-        self.gui = Gui::default();
+        self.show_inventory();
         vec![ClientPacket::ClientStatus(ClientStatus {
             action: OPEN_INVENTORY_STATUS,
         })]
+    }
+
+    pub fn show_inventory(&mut self) {
+        self.open = true;
+        self.gui = Gui::default();
     }
 
     pub fn close(&mut self, inv: &mut Inventory) -> Vec<ClientPacket> {
@@ -219,7 +223,14 @@ impl Session {
         if window_id == 0 && (HOTBAR_START..HOTBAR_START + 9).contains(&slot) {
             self.player.set_stack(inv, slot, item);
         } else if i16::from(window_id) == open_id {
-            self.active().set_stack(inv, slot, item);
+            let window = self.active();
+            window.set_stack(inv, slot, item);
+            if window
+                .crafting_columns()
+                .is_some_and(|columns| (1..=columns * columns).contains(&slot))
+            {
+                window.predict_crafting(inv);
+            }
         }
     }
 
@@ -239,8 +250,12 @@ impl Session {
         } else {
             return;
         };
+        let written = items.len().min(target.len());
         for (slot, item) in items.into_iter().enumerate().take(target.len()) {
             target.set_stack(inv, slot, item);
+        }
+        if written > 1 {
+            target.predict_crafting(inv);
         }
     }
 
@@ -563,5 +578,73 @@ mod tests {
     fn moved_right_with_effects() {
         assert_eq!(player_left(854, 176, true), 160 + (854 - 176 - 200) / 2);
         assert_eq!(player_left(427, 176, true), 185);
+    }
+
+    fn open_player() -> (Session, Inventory) {
+        let mut session = Session::new();
+        let inv = Inventory::default();
+        session.open_inventory();
+        (session, inv)
+    }
+
+    fn result(session: &Session, inv: &Inventory) -> Option<ItemStack> {
+        session.window().stack(inv, 0).cloned()
+    }
+
+    #[test]
+    fn a_server_set_slot_on_the_grid_predicts_the_result() {
+        let (mut session, mut inv) = open_player();
+        session.server_set_slot(&mut inv, 0, 1, Some(ItemStack::new(17, 1, 0)));
+        assert_eq!(result(&session, &inv), Some(ItemStack::new(5, 4, 0)));
+        session.server_set_slot(&mut inv, 0, 1, None);
+        assert_eq!(result(&session, &inv), None);
+    }
+
+    #[test]
+    fn a_server_set_slot_on_the_result_is_kept() {
+        let (mut session, mut inv) = open_player();
+        session.server_set_slot(&mut inv, 0, 0, Some(ItemStack::new(58, 1, 0)));
+        assert_eq!(result(&session, &inv), Some(ItemStack::new(58, 1, 0)));
+    }
+
+    #[test]
+    fn window_items_predict_the_player_result() {
+        let (mut session, mut inv) = open_player();
+        let mut items = vec![None; PLAYER_WINDOW_SLOTS];
+        items[1] = Some(ItemStack::new(17, 2, 0));
+        session.server_window_items(&mut inv, 0, items);
+        assert_eq!(result(&session, &inv), Some(ItemStack::new(5, 4, 0)));
+    }
+
+    #[test]
+    fn window_items_with_only_the_result_keep_it() {
+        let (mut session, mut inv) = open_player();
+        session.server_window_items(&mut inv, 0, vec![Some(ItemStack::new(58, 1, 0))]);
+        assert_eq!(result(&session, &inv), Some(ItemStack::new(58, 1, 0)));
+    }
+
+    #[test]
+    fn a_crafting_table_predicts_from_server_packets() {
+        let (mut session, mut inv) = open_player();
+        assert!(session.server_open(&mut inv, 9, "minecraft:crafting_table", 10));
+        let mut items = vec![None; 46];
+        for slot in [1, 2, 3] {
+            items[slot] = Some(ItemStack::new(4, 1, 0));
+        }
+        items[5] = Some(ItemStack::new(280, 1, 0));
+        items[8] = Some(ItemStack::new(280, 1, 0));
+        session.server_window_items(&mut inv, 9, items);
+        assert_eq!(result(&session, &inv), Some(ItemStack::new(274, 1, 0)));
+        session.server_set_slot(&mut inv, 9, 2, None);
+        assert_eq!(result(&session, &inv), None);
+    }
+
+    #[test]
+    fn a_hotbar_set_slot_leaves_the_open_table_result_alone() {
+        let (mut session, mut inv) = open_player();
+        assert!(session.server_open(&mut inv, 9, "minecraft:crafting_table", 10));
+        session.server_set_slot(&mut inv, 9, 1, Some(ItemStack::new(17, 1, 0)));
+        session.server_set_slot(&mut inv, 0, 36, Some(ItemStack::new(3, 1, 0)));
+        assert_eq!(result(&session, &inv), Some(ItemStack::new(5, 4, 0)));
     }
 }
