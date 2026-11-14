@@ -32,7 +32,10 @@ pub use freelook::FreeLook;
 pub use glint::{GlintStyle, VANILLA_TINT, is_shiny_potion};
 pub use keys::{Capture, KeyBind, KeyCapture};
 pub use motion_blur::{blend_weight, strength as motion_blur_strength};
-pub use nick::{DEFAULT_NICK, MAX_NICK_CHARS, clean_nick_text, replace_name};
+pub use nick::{
+    DEFAULT_NICK, MAX_NICK_CHARS, ampersand_to_codes, clean_nick_text, codes_to_ampersand,
+    name_matches,
+};
 pub use old_animations::{OldAnimations, block_hit_swing};
 pub use sneak::SneakToggle;
 pub use sprint::SprintToggle;

@@ -1,6 +1,4 @@
-use std::borrow::Cow;
-
-use mako_mods::replace_name;
+use mako_mods::name_matches;
 use mako_render::{Ui, rgb};
 use mako_world::scoreboard::{SLOT_BELOW_NAME, Scoreboard};
 use mako_world::{Entity, World};
@@ -21,15 +19,39 @@ pub struct TagSpans {
     pub below: Option<Vec<Span>>,
 }
 
-pub fn mask_spans(spans: &mut [Span], local: &str, nick: Option<&str>) {
+fn push_text(out: &mut Vec<Span>, span: &Span, range: std::ops::Range<usize>) {
+    if !range.is_empty() {
+        out.push(Span {
+            text: span.text[range].to_string(),
+            color: span.color,
+        });
+    }
+}
+
+fn mask_span(span: Span, local: &str, shown: &str) -> Vec<Span> {
+    let matches = name_matches(&span.text, local);
+    if matches.is_empty() {
+        return vec![span];
+    }
+    let mut out = Vec::with_capacity(matches.len() * 2 + 1);
+    let mut last = 0;
+    for range in matches {
+        push_text(&mut out, &span, last..range.start);
+        out.extend(chat::legacy(shown, span.color));
+        last = range.end;
+    }
+    push_text(&mut out, &span, last..span.text.len());
+    out
+}
+
+pub fn mask_spans(spans: &mut Vec<Span>, local: &str, nick: Option<&str>) {
     let Some(shown) = nick else {
         return;
     };
-    for span in spans {
-        if let Cow::Owned(text) = replace_name(&span.text, local, shown) {
-            span.text = text;
-        }
-    }
+    *spans = std::mem::take(spans)
+        .into_iter()
+        .flat_map(|span| mask_span(span, local, shown))
+        .collect();
 }
 
 #[derive(Debug, Default)]
@@ -128,14 +150,23 @@ impl ServerUi {
         self.nick = text.map(str::to_owned);
     }
 
-    pub fn mask_chat(&self, pieces: &mut [Styled]) {
-        for piece in pieces {
-            mask_spans(
-                std::slice::from_mut(&mut piece.span),
-                &self.local_name,
-                self.nick.as_deref(),
-            );
-        }
+    pub fn mask_chat(&self, pieces: &mut Vec<Styled>) {
+        let Some(shown) = self.nick.as_deref() else {
+            return;
+        };
+        *pieces = std::mem::take(pieces)
+            .into_iter()
+            .flat_map(|piece| {
+                let Styled { span, click, hover } = piece;
+                mask_span(span, &self.local_name, shown)
+                    .into_iter()
+                    .map(move |span| Styled {
+                        span,
+                        click: click.clone(),
+                        hover: hover.clone(),
+                    })
+            })
+            .collect();
     }
 
     pub fn set_tab_down(&mut self, down: bool) {
@@ -173,13 +204,15 @@ impl ServerUi {
         self.titles.advance(dt);
         self.action_bar.advance(dt);
         self.boss.update(&world.entities, lang, boss_visible);
-        self.sidebar.sync(&world.scoreboard, &self.local_name, font);
-        self.tags
-            .sync(world, &self.local_name, self.nick.as_deref());
+        let nick = self.nick.as_deref();
+        self.sidebar
+            .sync(&world.scoreboard, &self.local_name, nick, font);
+        self.tags.sync(world, &self.local_name, nick);
         if self.tab_down {
             self.tab.sync(
                 &world.players,
                 &world.scoreboard,
+                (&self.local_name, nick),
                 (self.header_generation, &self.header, &self.footer),
                 width,
                 font,
@@ -283,6 +316,30 @@ mod tests {
         let below = tags.get(9).unwrap().below.as_ref().unwrap();
         assert_eq!(chat::plain(below), "17 HP");
         assert!(tags.get(10).is_none());
+    }
+
+    #[test]
+    fn own_name_in_chat_is_replaced_with_coloured_text() {
+        let mut ui = ServerUi::default();
+        ui.set_local_name("Notch");
+        ui.set_nick(Some("§cYou§r"));
+        let mut pieces = vec![Styled {
+            span: Span {
+                text: "<Notch> hi Notchy".into(),
+                color: rgb(0xffffff),
+            },
+            click: None,
+            hover: None,
+        }];
+        ui.mask_chat(&mut pieces);
+        let text: String = pieces.iter().map(|p| p.span.text.as_str()).collect();
+        assert_eq!(text, "<You> hi Notchy");
+        assert_eq!(pieces[1].span.text, "You");
+        assert_ne!(pieces[1].span.color, pieces[0].span.color);
+        ui.set_nick(None);
+        ui.mask_chat(&mut pieces);
+        let text: String = pieces.iter().map(|p| p.span.text.as_str()).collect();
+        assert_eq!(text, "<You> hi Notchy");
     }
 
     #[test]
