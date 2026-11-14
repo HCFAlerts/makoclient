@@ -22,6 +22,9 @@ use crate::packet::{
     EncryptionRequest, EncryptionResponse, Handshake, LoginDisconnect, LoginStart, LoginSuccess,
     NextState, PROTOCOL_VERSION, Packet, SetCompression as LoginSetCompression, packet_id,
 };
+use crate::play::clientbound::{
+    ABILITY_ALLOW_FLYING, ABILITY_CREATIVE_MODE, ABILITY_FLYING, ABILITY_INVULNERABLE,
+};
 use crate::play::players::{
     METADATA_ABSORPTION, METADATA_AIR, METADATA_SCORE, METADATA_SKIN_PARTS, metadata_byte,
     metadata_flags, metadata_float, metadata_int, metadata_short,
@@ -220,6 +223,14 @@ pub enum ServerEvent {
         status: i8,
     },
     PlayerList(PlayerListUpdate),
+    Abilities {
+        invulnerable: bool,
+        flying: bool,
+        allow_flying: bool,
+        creative_mode: bool,
+        fly_speed: f32,
+        walk_speed: f32,
+    },
     Experience {
         bar: f32,
         level: i32,
@@ -921,6 +932,14 @@ impl ReadLoop {
                 total: p.total,
             })?,
             ClientboundPacket::PlayerListItem(p) => self.emit(ServerEvent::PlayerList(p.update))?,
+            ClientboundPacket::PlayerAbilities(p) => self.emit(ServerEvent::Abilities {
+                invulnerable: p.flags & ABILITY_INVULNERABLE != 0,
+                flying: p.flags & ABILITY_FLYING != 0,
+                allow_flying: p.flags & ABILITY_ALLOW_FLYING != 0,
+                creative_mode: p.flags & ABILITY_CREATIVE_MODE != 0,
+                fly_speed: p.fly_speed,
+                walk_speed: p.walk_speed,
+            })?,
             ClientboundPacket::Animation(p) => self.emit(ServerEvent::EntityAnimation {
                 id: p.entity_id,
                 animation: p.animation,
@@ -1159,6 +1178,63 @@ mod tests {
         let (first, second) = server.join().unwrap();
         assert_eq!(first, client_settings(5));
         assert_eq!(second, client_settings(14));
+    }
+
+    #[test]
+    fn player_abilities_are_received_and_sent() {
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login_with_compression();
+            s.send(&cb::JoinGame {
+                entity_id: 1,
+                gamemode: 0,
+                dimension: 0,
+                difficulty: 1,
+                max_players: 20,
+                level_type: "default".into(),
+                reduced_debug_info: false,
+            });
+            s.send(&cb::PlayerAbilities {
+                flags: cb::ABILITY_INVULNERABLE
+                    | cb::ABILITY_ALLOW_FLYING
+                    | cb::ABILITY_CREATIVE_MODE,
+                fly_speed: 0.1,
+                walk_speed: 0.2,
+            });
+            let _brand = s.read();
+            let _settings = s.read();
+            let sent = s.read();
+            s.finish();
+            sent
+        });
+        let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        assert!(matches!(expect_event(&conn), ServerEvent::Joined { .. }));
+        let ServerEvent::Abilities {
+            invulnerable,
+            flying,
+            allow_flying,
+            creative_mode,
+            fly_speed,
+            walk_speed,
+        } = expect_event(&conn)
+        else {
+            panic!("expected Abilities");
+        };
+        assert!(invulnerable && !flying && allow_flying && creative_mode);
+        assert_eq!((fly_speed, walk_speed), (0.1, 0.2));
+        conn.send(ClientPacket::PlayerAbilities(
+            serverbound::PlayerAbilities {
+                flags: cb::ABILITY_FLYING | cb::ABILITY_ALLOW_FLYING | cb::ABILITY_CREATIVE_MODE,
+                fly_speed: 0.1,
+                walk_speed: 0.2,
+            },
+        ))
+        .unwrap();
+        assert_eq!(
+            server.join().unwrap(),
+            vec![0x13, 0x0e, 0x3d, 0xcc, 0xcc, 0xcd, 0x3e, 0x4c, 0xcc, 0xcd]
+        );
     }
 
     #[test]

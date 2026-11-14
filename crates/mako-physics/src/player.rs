@@ -39,17 +39,23 @@ pub struct Effects {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Abilities {
-    pub allow_flying: bool,
+    pub invulnerable: bool,
     pub flying: bool,
+    pub allow_flying: bool,
+    pub creative_mode: bool,
     pub fly_speed: f32,
+    pub walk_speed: f32,
 }
 
 impl Default for Abilities {
     fn default() -> Self {
         Self {
-            allow_flying: false,
+            invulnerable: false,
             flying: false,
+            allow_flying: false,
+            creative_mode: false,
             fly_speed: 0.05,
+            walk_speed: WALK_SPEED,
         }
     }
 }
@@ -104,6 +110,7 @@ pub struct SentState {
 pub struct TickOutput {
     pub sprint_action: Option<EntityAction>,
     pub sneak_action: Option<EntityAction>,
+    pub abilities: Option<Abilities>,
     pub packet: MovePacket,
 }
 
@@ -132,6 +139,7 @@ pub struct Player<R: Ruleset = V189> {
     pub food_level: i32,
     pub effects: Effects,
     pub abilities: Abilities,
+    pub spectator: bool,
     pub sensitivity: f32,
     in_web: bool,
     jump_input: bool,
@@ -139,6 +147,8 @@ pub struct Player<R: Ruleset = V189> {
     move_forward: f32,
     jump_ticks: i32,
     sprint_toggle_timer: i32,
+    fly_toggle_timer: i32,
+    send_abilities: bool,
     jump_movement_factor: f32,
     ai_move_speed: f32,
     last_x: f64,
@@ -215,6 +225,7 @@ impl<R: Ruleset> Player<R> {
             food_level: 20,
             effects: Effects::default(),
             abilities: Abilities::default(),
+            spectator: false,
             sensitivity: 0.5,
             in_web: false,
             jump_input: false,
@@ -222,6 +233,8 @@ impl<R: Ruleset> Player<R> {
             move_forward: 0.0,
             jump_ticks: 0,
             sprint_toggle_timer: 0,
+            fly_toggle_timer: 0,
+            send_abilities: false,
             jump_movement_factor: SPEED_IN_AIR,
             ai_move_speed: WALK_SPEED,
             last_x: 0.0,
@@ -383,6 +396,9 @@ impl<R: Ruleset> Player<R> {
         if self.sprint_toggle_timer > 0 {
             self.sprint_toggle_timer -= 1;
         }
+        if self.fly_toggle_timer > 0 {
+            self.fly_toggle_timer -= 1;
+        }
         let was_sneaking = self.sneaking;
         let was_forward = self.move_forward >= 0.8f32;
 
@@ -400,6 +416,7 @@ impl<R: Ruleset> Player<R> {
         if input.right {
             self.move_strafe -= 1.0;
         }
+        let was_jump = self.jump_input;
         self.jump_input = input.jump;
         self.sneaking = input.sneak;
         if self.sneaking {
@@ -440,6 +457,16 @@ impl<R: Ruleset> Player<R> {
             && (self.move_forward < threshold || self.collided_horizontally || !can_sprint)
         {
             self.sprinting = false;
+        }
+
+        if self.abilities.allow_flying && !self.spectator && self.jump_input && !was_jump {
+            if self.fly_toggle_timer == 0 {
+                self.fly_toggle_timer = 7;
+            } else {
+                self.fly_toggle_timer = 0;
+                self.set_flying(!self.abilities.flying);
+                self.send_abilities = true;
+            }
         }
 
         if self.abilities.flying {
@@ -486,8 +513,9 @@ impl<R: Ruleset> Player<R> {
             self.jump_movement_factor =
                 (f64::from(self.jump_movement_factor) + f64::from(SPEED_IN_AIR) * 0.3) as f32;
         }
-        if self.abilities.flying && self.on_ground {
+        if self.abilities.flying && self.on_ground && !self.spectator {
             self.abilities.flying = false;
+            self.send_abilities = true;
         }
     }
 
@@ -884,6 +912,11 @@ impl<R: Ruleset> Player<R> {
             });
             self.server_sneak = self.sneaking;
         }
+        let mut abilities = None;
+        if self.send_abilities {
+            self.send_abilities = false;
+            abilities = Some(self.abilities);
+        }
 
         let dx = self.x - self.last_x;
         let dy = self.bb.min_y - self.last_y;
@@ -925,6 +958,7 @@ impl<R: Ruleset> Player<R> {
         TickOutput {
             sprint_action,
             sneak_action,
+            abilities,
             packet,
         }
     }

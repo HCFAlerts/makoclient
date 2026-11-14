@@ -2,13 +2,16 @@ use std::sync::mpsc::TryRecvError;
 
 use anyhow::{Context, Result, anyhow};
 use mako_auth::{Auth, Endpoints, GameSession};
-use mako_physics::{DigStatus, EntityAction, MovePacket, TickOutput};
+use mako_physics::{Abilities, DigStatus, EntityAction, MovePacket, TickOutput};
 use mako_protocol::chunk::has_sky_light;
 use mako_protocol::client::{
     ClientConfig, Connection, ServerEvent, connect_offline_with, connect_online_with,
 };
 use mako_protocol::codec::Position;
 use mako_protocol::play::ClientPacket;
+use mako_protocol::play::clientbound::{
+    ABILITY_ALLOW_FLYING, ABILITY_CREATIVE_MODE, ABILITY_FLYING, ABILITY_INVULNERABLE,
+};
 use mako_protocol::play::players::{
     ANIMATION_SWING_ARM, ANIMATION_TAKE_DAMAGE, STATUS_HURT, STATUS_ITEM_USE_FINISHED,
 };
@@ -16,8 +19,8 @@ use mako_protocol::play::server_ui::TitleAction;
 use mako_protocol::play::serverbound::{
     Animation, Chat, ClientStatus, DigStatus as DigStatusPacket,
     EntityAction as EntityActionPacket, EntityActionKind, HeldItemChange, Player,
-    PlayerBlockPlacement, PlayerDigging, PlayerLook, PlayerPosition, PlayerPositionAndLook,
-    UseAction, UseEntity,
+    PlayerAbilities as PlayerAbilitiesPacket, PlayerBlockPlacement, PlayerDigging, PlayerLook,
+    PlayerPosition, PlayerPositionAndLook, UseAction, UseEntity,
 };
 use mako_world::inventory::HOTBAR_SIZE;
 use mako_world::{
@@ -125,6 +128,7 @@ pub enum PlayerUpdate {
     Teleport(Teleport),
     SetMotion([f64; 3]),
     AddMotion([f64; 3]),
+    Abilities(Abilities),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -341,6 +345,23 @@ impl NetSession {
             }
             ServerEvent::GameState { reason: 3, value } => {
                 changes.gamemode = Some(value as u8);
+            }
+            ServerEvent::Abilities {
+                invulnerable,
+                flying,
+                allow_flying,
+                creative_mode,
+                fly_speed,
+                walk_speed,
+            } => {
+                changes.player.push(PlayerUpdate::Abilities(Abilities {
+                    invulnerable,
+                    flying,
+                    allow_flying,
+                    creative_mode,
+                    fly_speed,
+                    walk_speed,
+                }));
             }
             ServerEvent::ChunkLoaded(pos, column) => {
                 world.insert_column(pos, column);
@@ -781,6 +802,15 @@ impl NetSession {
         if !self.joined {
             return Ok(());
         }
+        if let Some(abilities) = output.abilities {
+            self.connection
+                .send(ClientPacket::PlayerAbilities(PlayerAbilitiesPacket {
+                    flags: ability_flags(&abilities),
+                    fly_speed: abilities.fly_speed,
+                    walk_speed: abilities.walk_speed,
+                }))
+                .context("cannot send abilities")?;
+        }
         for action in [output.sprint_action, output.sneak_action]
             .into_iter()
             .flatten()
@@ -831,6 +861,23 @@ impl NetSession {
         };
         self.connection.send(packet).context("cannot send movement")
     }
+}
+
+fn ability_flags(abilities: &Abilities) -> u8 {
+    let mut flags = 0;
+    if abilities.invulnerable {
+        flags |= ABILITY_INVULNERABLE;
+    }
+    if abilities.flying {
+        flags |= ABILITY_FLYING;
+    }
+    if abilities.allow_flying {
+        flags |= ABILITY_ALLOW_FLYING;
+    }
+    if abilities.creative_mode {
+        flags |= ABILITY_CREATIVE_MODE;
+    }
+    flags
 }
 
 fn merge(existing: Option<Column>, update: Column) -> Column {
@@ -914,5 +961,17 @@ mod tests {
         assert_eq!(out.len(), 5 * SECTIONS_PER_COLUMN);
         assert!(out.contains(&SectionPos { x: 3, y: 15, z: -3 }));
         assert!(out.contains(&SectionPos { x: 2, y: 0, z: -4 }));
+    }
+
+    #[test]
+    fn ability_flags_match_the_protocol_bits() {
+        let mut abilities = Abilities::default();
+        assert_eq!(ability_flags(&abilities), 0);
+        abilities.flying = true;
+        abilities.allow_flying = true;
+        assert_eq!(ability_flags(&abilities), 0x06);
+        abilities.invulnerable = true;
+        abilities.creative_mode = true;
+        assert_eq!(ability_flags(&abilities), 0x0f);
     }
 }

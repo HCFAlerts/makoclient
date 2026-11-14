@@ -476,6 +476,32 @@ impl Packet for ClientStatus {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlayerAbilities {
+    pub flags: u8,
+    pub fly_speed: f32,
+    pub walk_speed: f32,
+}
+
+impl Packet for PlayerAbilities {
+    const ID: i32 = 0x13;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_u8(out, self.flags);
+        write_f32(out, self.fly_speed);
+        write_f32(out, self.walk_speed);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            flags: read_u8(r)?,
+            fly_speed: read_f32(r)?,
+            walk_speed: read_f32(r)?,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginMessage {
     pub channel: String,
