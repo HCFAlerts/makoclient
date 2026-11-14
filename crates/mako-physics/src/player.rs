@@ -189,6 +189,7 @@ pub struct Player<R: Ruleset = V189> {
     pub abilities: Abilities,
     pub sensitivity: f32,
     pub spectator: bool,
+    pub speed_base: f64,
     in_web: bool,
     jump_input: bool,
     fly_toggle_timer: i32,
@@ -275,6 +276,7 @@ impl<R: Ruleset> Player<R> {
             abilities: Abilities::default(),
             sensitivity: 0.5,
             spectator: false,
+            speed_base: f64::from(WALK_SPEED),
             in_web: false,
             jump_input: false,
             fly_toggle_timer: 0,
@@ -577,7 +579,7 @@ impl<R: Ruleset> Player<R> {
     }
 
     fn speed_attribute(&self) -> f64 {
-        let mut value = f64::from(WALK_SPEED);
+        let mut value = self.speed_base;
         if self.sprinting {
             value *= 1.0 + SPRINT_MODIFIER;
         }

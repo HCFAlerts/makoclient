@@ -32,6 +32,7 @@ pub enum ClientboundPacket {
     ChangeGameState(clientbound::ChangeGameState),
     PlayerAbilities(clientbound::PlayerAbilities),
     AttachEntity(clientbound::AttachEntity),
+    EntityProperties(clientbound::EntityProperties),
     PluginMessage(clientbound::PluginMessage),
     Disconnect(clientbound::Disconnect),
     SetCompression(clientbound::SetCompression),
@@ -103,6 +104,9 @@ impl ClientboundPacket {
             c::ChangeGameState::ID => Self::ChangeGameState(c::ChangeGameState::decode(payload)?),
             c::PlayerAbilities::ID => Self::PlayerAbilities(c::PlayerAbilities::decode(payload)?),
             c::AttachEntity::ID => Self::AttachEntity(c::AttachEntity::decode(payload)?),
+            c::EntityProperties::ID => {
+                Self::EntityProperties(c::EntityProperties::decode(payload)?)
+            }
             c::PluginMessage::ID => Self::PluginMessage(c::PluginMessage::decode(payload)?),
             c::Disconnect::ID => Self::Disconnect(c::Disconnect::decode(payload)?),
             c::SetCompression::ID => Self::SetCompression(c::SetCompression::decode(payload)?),
@@ -387,6 +391,18 @@ mod tests {
             flags: 0x0d,
             fly_speed: 0.05,
             walk_speed: 0.1,
+        });
+        round_trip(c::EntityProperties {
+            entity_id: 3,
+            properties: vec![c::EntityProperty {
+                key: "generic.movementSpeed".into(),
+                value: 0.1,
+                modifiers: vec![c::AttributeModifier {
+                    uuid: 7,
+                    amount: 0.3,
+                    operation: 2,
+                }],
+            }],
         });
         round_trip(c::AttachEntity {
             entity_id: 7,

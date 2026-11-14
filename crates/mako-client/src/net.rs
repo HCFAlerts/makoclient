@@ -191,6 +191,7 @@ pub struct Changes {
     pub gamemode: Option<u8>,
     pub abilities: Option<(u8, f32, f32)>,
     pub vehicle: Option<i32>,
+    pub movement_speed: Option<f64>,
     pub hardcore: Option<bool>,
     pub score: Option<i32>,
     pub saturation: Option<f32>,
@@ -343,6 +344,9 @@ impl NetSession {
             }
             ServerEvent::GameState { reason: 3, value } => {
                 changes.gamemode = Some(value as u8);
+            }
+            ServerEvent::MovementSpeed { id, base } if id == self.entity_id => {
+                changes.movement_speed = Some(base);
             }
             ServerEvent::EntityAttached { id, vehicle, .. } if id == self.entity_id => {
                 changes.vehicle = Some(vehicle);

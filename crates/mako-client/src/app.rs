@@ -757,6 +757,9 @@ impl App {
             self.containers.set_creative(self.gamemode == 1);
             self.sim.set_gamemode(gamemode);
         }
+        if let Some(base) = changes.movement_speed {
+            self.sim.player.speed_base = base;
+        }
         if let Some(vehicle) = changes.vehicle {
             self.vehicle = (vehicle >= 0).then_some(vehicle);
         }

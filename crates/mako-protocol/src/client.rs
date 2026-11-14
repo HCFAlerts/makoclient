@@ -145,6 +145,10 @@ pub enum ServerEvent {
         fly_speed: f32,
         walk_speed: f32,
     },
+    MovementSpeed {
+        id: i32,
+        base: f64,
+    },
     EntityAttached {
         id: i32,
         vehicle: i32,
@@ -813,6 +817,18 @@ impl ReadLoop {
                 fly_speed: p.fly_speed,
                 walk_speed: p.walk_speed,
             })?,
+            ClientboundPacket::EntityProperties(p) => {
+                if let Some(speed) = p
+                    .properties
+                    .iter()
+                    .find(|property| property.key == "generic.movementSpeed")
+                {
+                    self.emit(ServerEvent::MovementSpeed {
+                        id: p.entity_id,
+                        base: speed.value,
+                    })?;
+                }
+            }
             ClientboundPacket::AttachEntity(p) => self.emit(ServerEvent::EntityAttached {
                 id: p.entity_id,
                 vehicle: p.vehicle_id,

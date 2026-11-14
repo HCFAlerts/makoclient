@@ -1088,3 +1088,12 @@ fn mount_offsets_by_vehicle() {
     assert_eq!(crate::mounted_offset(Some(10), None), 0.0);
     assert_eq!(crate::mounted_offset(None, Some(100)), 0.95);
 }
+
+#[test]
+fn server_movement_speed_base_replaces_the_default() {
+    let world = flat_world();
+    let mut p = settled(&world);
+    p.speed_base = 0.2;
+    p.tick(&world, &walk());
+    assert!((f64::from(p.ai_move_speed()) - 0.2).abs() < 1e-6);
+}
