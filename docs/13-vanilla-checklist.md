@@ -161,7 +161,7 @@ The [movement dev scene](images/movement-blocks-189.png) shows collision boxes a
 | Item | Status | Parity | Who |
 | --- | --- | --- | --- |
 | Offline login, compression, keep-alive | ✅ | server | |
-| Online mode: Microsoft login, encryption, session join | ⬜ | | |
+| Online mode: Microsoft login, encryption, session join | ✅ | server (founder's live test, 2026-11-14) | |
 | Every protocol 47 play packet id decodes: clientbound 0x00–0x49 (none fall back to Unknown) and serverbound 0x00–0x19 (Update Sign 0x12 and Spectate 0x18 added). Lists are bounded, NBT is limited to depth 512 like vanilla, and a malformed body disconnects like vanilla. Handled: Collect Item (pickup sound, entity removed), Server Difficulty, Entity Properties. Decoded and skipped: Use Bed, Map, Sign Editor Open, Camera, World Border, Entity, Combat Event, Update Entity NBT. Gaps: sleeping pose, map rendering, sign editor, spectator camera, world border rendering. | 🟡 | unit tests (wire bytes, truncation, limits) | |
 | Server Resource Pack Send (0x48) and Resource Pack Status (0x19). Prompt for consent, echo the request hash, and report acceptance, decline, success or failure. Accepted HTTP(S) packs download in the background with a 50 MiB limit and SHA-1 verification for full hex digests. Clear the server layer on disconnect ([screenshot](images/server-resource-pack.png)). Gaps: server preference persistence and local-world level:// URLs. | 🟡 | Java packet bodies, loopback protocol and HTTP tests, dev scene | |
 | Plugin channels (`MC|Brand`, BungeeCord) | 🟡 | server | |
@@ -176,7 +176,7 @@ The [movement dev scene](images/movement-blocks-189.png) shows collision boxes a
 | Mouse: raw input, sensitivity setting and invert mouse with the vanilla formula; gap: cinematic camera | 🟡 | oracle | |
 | FPS limit (Max Framerate) and VSync from the options; gap: vanilla caps menus without a world to 30 FPS | 🟡 | | |
 | Screenshots (F2 in game saves a PNG; offscreen `--screenshot` of the demo scene) | ✅ | | |
-| Crash handler and log file | ⬜ | | |
+| Crash handler and log file: the log file is done (the launcher sends client output to `client.log` in its log folder); the crash handler (panic hook that writes a crash report) is missing | 🟡 | | |
 | Release build profile benchmarked against vanilla and Lunar | 🟡 | bench (vanilla 1.8.9 done, Lunar not yet) | |
 
 ## How to work on an item
