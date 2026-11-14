@@ -185,11 +185,9 @@ pub struct App {
     game_frames: u32,
     capture_requested: bool,
     fps: u32,
-    fps_shown: u32,
     fps_presented: u64,
     last_frame: Instant,
     fps_since: Instant,
-    fps_frames: u32,
     frames: u32,
     error: Option<anyhow::Error>,
     settings: Settings,
@@ -421,11 +419,9 @@ impl App {
             game_frames: 0,
             capture_requested: false,
             fps: 0,
-            fps_shown: 0,
             fps_presented: 0,
             last_frame: now,
             fps_since: now,
-            fps_frames: 0,
             frames: 0,
             error: None,
             settings,
@@ -1896,7 +1892,6 @@ impl App {
         let active = self.sim.is_active();
         HudInfo {
             fps: self.fps,
-            fps_shown: self.fps_shown,
             position: active.then_some((player.x, player.y, player.z)),
             yaw: player.yaw,
             pitch: player.pitch,
@@ -2313,7 +2308,6 @@ impl App {
             t_phase = Instant::now();
         }
         self.frames += 1;
-        self.fps_frames += 1;
         #[cfg(feature = "frame-log")]
         if let Some(log) = &mut self.frame_log {
             let chunks = self.net.as_ref().map_or(0, |n| n.stats().chunks_loaded);
@@ -2323,18 +2317,12 @@ impl App {
         }
         let elapsed = now.duration_since(self.fps_since);
         if elapsed >= Duration::from_secs(1) {
-            let fps = self.fps_frames as f32 / elapsed.as_secs_f32();
-            self.fps = fps.round() as u32;
             let presented = gfx.renderer.presented_frames();
             let shown = presented.saturating_sub(self.fps_presented) as f32 / elapsed.as_secs_f32();
             self.fps_presented = presented;
-            self.fps_shown = shown.round() as u32;
-            gfx.window.set_title(&format!(
-                "{TITLE} - {}",
-                crate::hud::fps_label(self.fps, self.fps_shown)
-            ));
+            self.fps = shown.round() as u32;
+            gfx.window.set_title(&format!("{TITLE} - {} FPS", self.fps));
             self.fps_since = now;
-            self.fps_frames = 0;
         }
         if let Some(s) = &mut self.frame_stats {
             s.phase(10, t_phase.elapsed());
