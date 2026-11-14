@@ -632,7 +632,7 @@ impl Renderer {
         self.box_renderer.set_fog(&self.queue, &fog);
         self.entity_renderer.set_fog(&self.queue, &fog);
         self.tiles.set_fog(&self.queue, &fog);
-        let [sun, gamma, ambient] = self.world.light_params();
+        let [sun, gamma, ambient, _] = self.world.light_params();
         self.tiles.prepare(
             &self.queue,
             &view_proj,

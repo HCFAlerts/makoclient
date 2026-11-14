@@ -1,9 +1,7 @@
 use std::sync::mpsc::TryRecvError;
 
-use crate::particles::ParticleEvent;
-}
-
 use crate::chat::{self, Translations};
+use crate::particles::ParticleEvent;
 use anyhow::{Context, Result, anyhow};
 use mako_auth::{Auth, Endpoints, GameSession};
 use mako_physics::{Abilities, DigStatus, EntityAction, MovePacket, TickOutput};
