@@ -7,6 +7,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::survival::rng::Rng;
 
 mod falling;
+mod growth;
 mod leaves;
 mod liquid;
 
@@ -15,7 +16,7 @@ type Pos = [i32; 3];
 const RANDOM_RADIUS: i32 = 4;
 const RANDOM_PICKS: usize = 3;
 const MAX_SCHEDULED_PER_TICK: usize = 1000;
-const RANDOM_BLOCKS: &[u16] = &[18, 161];
+const RANDOM_BLOCKS: &[u16] = &[2, 6, 18, 161, 59, 60, 81, 83, 141, 142];
 const NEIGHBOURS: [Pos; 7] = [
     [0, 0, 0],
     [1, 0, 0],
@@ -150,12 +151,13 @@ impl BlockTicks {
         }
     }
 
-    fn random_tick(&mut self, world: &mut World, at: Pos, _sky_dim: u8) {
+    fn random_tick(&mut self, world: &mut World, at: Pos, sky_dim: u8) {
         let Some(state) = state_at(world, at) else {
             return;
         };
         match state.id() {
             id if leaves::is_leaves(id) => self.leaves_tick(world, at, state),
+            _ if growth::grows(state.id()) => self.growth_tick(world, at, state, sky_dim),
             _ => {}
         }
     }
@@ -176,6 +178,13 @@ pub fn sky_dimming(time_of_day: f64) -> u8 {
     let angle = mako_render::daylight::celestial_angle(time_of_day);
     let dark = (1.0 - ((angle * std::f32::consts::TAU).cos() * 2.0 + 0.2)).clamp(0.0, 1.0);
     (dark * 11.0) as u8
+}
+
+fn light_at(world: &World, at: Pos, sky_dim: u8) -> u8 {
+    world
+        .sky_light_at(at[0], at[1], at[2])
+        .saturating_sub(sky_dim)
+        .max(world.block_light_at(at[0], at[1], at[2]))
 }
 
 fn state_at(world: &World, at: Pos) -> Option<BlockState> {

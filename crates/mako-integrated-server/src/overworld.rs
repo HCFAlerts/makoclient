@@ -186,20 +186,36 @@ impl Terrain {
     }
 }
 
-fn tree(column: &mut ChunkColumn, x: i32, z: i32, top: i32) {
-    for y in top + 1..top + 5 {
-        column.set(x, y, z, encode_state(LOG, 0));
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TreePart {
+    Log,
+    Leaves,
+}
+
+pub fn tree_shape(mut place: impl FnMut([i32; 3], TreePart)) {
+    for y in 1..5 {
+        place([0, y, 0], TreePart::Log);
     }
-    for y in top + 3..top + 6 {
+    for y in 3..6 {
         for dx in -1..=1 {
             for dz in -1..=1 {
-                if dx == 0 && dz == 0 && y < top + 5 {
+                if dx == 0 && dz == 0 && y < 5 {
                     continue;
                 }
-                column.set(x + dx, y, z + dz, encode_state(LEAVES, 0));
+                place([dx, y, dz], TreePart::Leaves);
             }
         }
     }
+}
+
+fn tree(column: &mut ChunkColumn, x: i32, z: i32, top: i32) {
+    tree_shape(|[dx, dy, dz], part| {
+        let id = match part {
+            TreePart::Log => LOG,
+            TreePart::Leaves => LEAVES,
+        };
+        column.set(x + dx, top + dy, z + dz, encode_state(id, 0));
+    });
 }
 
 fn fade(t: f32) -> f32 {
