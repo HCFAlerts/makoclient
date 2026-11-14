@@ -161,6 +161,9 @@ const DRAW_IN_ABOUT_TO_WAIT: bool = cfg!(windows);
 const LIMITER_SPIN: Duration = Duration::from_micros(1500);
 const PLAYER_CULL_BELOW: Vec3 = Vec3::new(2.0, 1.0, 2.0);
 const PLAYER_CULL_ABOVE: Vec3 = Vec3::new(2.0, 3.5, 2.0);
+const MOB_CULL_MIN: f32 = 3.0;
+const MOB_CULL_SCALE: f32 = 2.0;
+const MOB_CULL_BELOW: f32 = 2.0;
 
 pub struct App {
     options: Options,
@@ -2837,11 +2840,12 @@ impl App {
         }
     }
 
-    fn push_mobs(&self, mesh: &mut EntityMesh, lighting: Lighting) {
+    fn push_mobs(&self, mesh: &mut EntityMesh, lighting: Lighting, camera: &Camera) {
         if !self.mobs_loaded {
             return;
         }
         let t = self.animator.partial();
+        let frustum = self.view_frustum(camera);
         for (id, entity) in self.world.entities.iter() {
             let Some((kind, look)) = MobLook::from_entity(entity) else {
                 continue;
@@ -2850,11 +2854,21 @@ impl App {
                 continue;
             };
             let sample = motion.sample(t);
-            let height = mob_size(match entity.kind {
+            let size = mob_size(match entity.kind {
                 EntityKind::Mob { kind } => kind,
                 _ => 0,
-            })
-            .map_or(1.0, |size| size.height);
+            });
+            let height = size.map_or(1.0, |size| size.height);
+            let reach = size.map_or(0.0, |size| size.width.max(size.height) * MOB_CULL_SCALE);
+            let margin =
+                Vec3::new(MOB_CULL_MIN, 0.0, MOB_CULL_MIN).max(Vec3::new(reach, 0.0, reach));
+            let above = Vec3::Y * MOB_CULL_MIN.max(reach);
+            if !frustum.intersects_aabb(
+                sample.position - margin - Vec3::Y * MOB_CULL_BELOW,
+                sample.position + margin + above,
+            ) {
+                continue;
+            }
             let at = sample.position + Vec3::Y * (height * 0.66);
             let (bx, by, bz) = (
                 at.x.floor() as i32,
@@ -2899,6 +2913,12 @@ impl App {
         let right = forward.cross(Vec3::Y).normalize_or_zero();
         let up = right.cross(forward).normalize_or_zero();
         for (id, entity) in self.world.entities.iter() {
+            if matches!(
+                entity.kind,
+                EntityKind::Player { .. } | EntityKind::Mob { .. }
+            ) {
+                continue;
+            }
             let Some(motion) = self.animator.get(*id) else {
                 continue;
             };
@@ -3867,7 +3887,7 @@ impl App {
             .as_ref()
             .map_or(Lighting::FULL, |gfx| gfx.renderer.world().lighting());
         self.push_players(&mut figures, &render_camera, lighting);
-        self.push_mobs(&mut figures, lighting);
+        self.push_mobs(&mut figures, lighting, &render_camera);
         self.push_objects(&mut figures, lighting, &render_camera);
         self.push_leashes(&mut figures, lighting, &render_camera);
         self.push_fire(&mut figures, &render_camera);

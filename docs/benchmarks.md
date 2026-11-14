@@ -362,3 +362,16 @@ Turn scene, RX 6650 XT, Dx12, Immediate, release, medians of 3 (full table and e
 | Borderless fullscreen, now (every 0.5 ms) | 4675 | 1685 | 0.87 ms | 0.63 / 1.53 ms |
 
 Limits: one `queue.submit` costs about 0.05 ms, so about 10,000-16,000 frames drawn per second is the ceiling with one submit per frame. DXGI present calls block when presents come closer than about 1 ms (window) or 0.5 ms (fullscreen) on this PC.
+
+## Mob culling in the frame build (2026-11-14, Windows)
+
+Scene: `MAKO_FRAME_STATS=1 MAKO_FRAME_STATS_SCENE=heavy` (200 players, 100 mobs, moving), 1280x720, `--no-vsync`, release with `dev`, 10 s after a 4 s warm-up. Temporary per-step timers (removed) showed the frame build cost 0.30 ms of 0.48 ms, and `push_mobs` alone 0.19 ms: every mob was built into the entity mesh even when it was outside the view. `push_objects` also looked up the held item of every player and mob (0.016 ms) before skipping them.
+
+Change: `push_mobs` skips mobs whose box (size-scaled, generous margin) is outside the view frustum, as `push_players` already did; `push_objects` skips players and mobs first. Entity quads per frame fell from 4644 to about 1040, which also shrank the entity mesh prepare (0.034 to 0.008 ms) and the arena flush (0.049 to 0.019 ms).
+
+| metric | before | after (2 runs) |
+| --- | --- | --- |
+| FPS drawn | 2063 | 3816 / 4044 |
+| avg frame ms | 0.485 | 0.262 / 0.247 |
+| `push_mobs` ms | 0.1915 | 0.0258 / 0.0247 |
+| `push_objects` ms | 0.0161 | 0.0004 / 0.0004 |
