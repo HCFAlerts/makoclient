@@ -754,6 +754,9 @@ impl App {
             self.containers.set_creative(self.gamemode == 1);
             self.sim.set_gamemode(gamemode);
         }
+        if let Some((flags, fly_speed, walk_speed)) = changes.abilities {
+            self.sim.set_abilities(flags, fly_speed, walk_speed);
+        }
         if let Some(experience) = changes.experience {
             self.experience = Some(experience);
         }
@@ -1052,7 +1055,7 @@ impl App {
                 Phase::After(output, player, world) => {
                     sounds.end_tick(player, world);
                     match net {
-                        Some(net) => net.send_tick(output),
+                        Some(net) => net.send_tick(output, &player.abilities),
                         None => Ok(()),
                     }
                 }
@@ -2280,10 +2283,6 @@ impl ApplicationHandler for App {
                                 self.open_screen(Screen::Chat(String::new()));
                             }
                             KeyCode::KeyF => self.toggle_free_fly(),
-                            KeyCode::KeyG => {
-                                let flying = self.sim.player.abilities.flying;
-                                self.sim.player.set_flying(!flying);
-                            }
                             _ => {}
                         }
                     }

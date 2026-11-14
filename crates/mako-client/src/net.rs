@@ -2,7 +2,7 @@ use std::sync::mpsc::TryRecvError;
 
 use anyhow::{Context, Result, anyhow};
 use mako_auth::{Auth, Endpoints, GameSession};
-use mako_physics::{DigStatus, EntityAction, MovePacket, TickOutput};
+use mako_physics::{Abilities, DigStatus, EntityAction, MovePacket, TickOutput};
 use mako_protocol::chunk::has_sky_light;
 use mako_protocol::client::{
     ClientConfig, Connection, ServerEvent, connect_offline_with, connect_online_with,
@@ -15,7 +15,7 @@ use mako_protocol::play::players::{
 use mako_protocol::play::server_ui::TitleAction;
 use mako_protocol::play::serverbound::{
     Animation, Chat, ClientStatus, DigStatus as DigStatusPacket,
-    EntityAction as EntityActionPacket, EntityActionKind, HeldItemChange, Player,
+    EntityAction as EntityActionPacket, EntityActionKind, HeldItemChange, Player, PlayerAbilities,
     PlayerBlockPlacement, PlayerDigging, PlayerLook, PlayerPosition, PlayerPositionAndLook,
     UseAction, UseEntity,
 };
@@ -189,6 +189,7 @@ pub struct Changes {
     pub chat: Vec<String>,
     pub experience: Option<(f32, i32)>,
     pub gamemode: Option<u8>,
+    pub abilities: Option<(u8, f32, f32)>,
     pub hardcore: Option<bool>,
     pub score: Option<i32>,
     pub saturation: Option<f32>,
@@ -341,6 +342,13 @@ impl NetSession {
             }
             ServerEvent::GameState { reason: 3, value } => {
                 changes.gamemode = Some(value as u8);
+            }
+            ServerEvent::Abilities {
+                flags,
+                fly_speed,
+                walk_speed,
+            } => {
+                changes.abilities = Some((flags, fly_speed, walk_speed));
             }
             ServerEvent::ChunkLoaded(pos, column) => {
                 world.insert_column(pos, column);
@@ -777,9 +785,18 @@ impl NetSession {
             .context("cannot send attack")
     }
 
-    pub fn send_tick(&mut self, output: &TickOutput) -> Result<()> {
+    pub fn send_tick(&mut self, output: &TickOutput, abilities: &Abilities) -> Result<()> {
         if !self.joined {
             return Ok(());
+        }
+        if output.send_abilities {
+            self.connection
+                .send(ClientPacket::Abilities(PlayerAbilities {
+                    flags: abilities.flags(),
+                    fly_speed: abilities.fly_speed,
+                    walk_speed: abilities.walk_speed,
+                }))
+                .context("cannot send abilities")?;
         }
         for action in [output.sprint_action, output.sneak_action]
             .into_iter()

@@ -75,9 +75,15 @@ impl Sim {
     }
 
     pub fn set_gamemode(&mut self, gamemode: u8) {
-        let mode = gamemode & 7;
-        self.player.abilities.allow_flying = mode == 1 || mode == 3;
-        self.player.abilities.flying = mode == 3;
+        self.player.spectator = gamemode & 7 == 3;
+        self.player.abilities.configure(gamemode);
+    }
+
+    pub fn set_abilities(&mut self, flags: u8, fly_speed: f32, walk_speed: f32) {
+        let abilities = &mut self.player.abilities;
+        abilities.apply_flags(flags);
+        abilities.fly_speed = fly_speed;
+        abilities.walk_speed = walk_speed;
     }
 
     pub fn place_feet_at(&mut self, position: Vec3) {
