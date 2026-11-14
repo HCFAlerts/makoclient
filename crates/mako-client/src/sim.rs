@@ -77,6 +77,14 @@ impl Sim {
         self.accumulator = 0.0;
     }
 
+    pub fn respawn(&mut self) {
+        let sensitivity = self.player.sensitivity;
+        self.player = Player::new(0.0, 0.0, 0.0, 0.0, 0.0);
+        self.player.sensitivity = sensitivity;
+        self.ride = None;
+        self.deactivate();
+    }
+
     pub fn set_gamemode(&mut self, gamemode: u8) {
         let mode = gamemode & 7;
         self.player.spectator = mode == 3;
@@ -214,6 +222,27 @@ mod tests {
         assert_eq!((p.motion_x, p.motion_y, p.motion_z), (0.0, 0.0, 0.0));
         sim.apply(&PlayerUpdate::SetMotion([0.0, 0.5, 0.0]));
         assert_eq!(sim.player.motion_y, 0.5);
+    }
+
+    #[test]
+    fn respawn_starts_a_fresh_player_and_keeps_the_settings() {
+        let mut sim = Sim::new();
+        sim.spawn(0.5, 64.0, 0.5, 0.0, 0.0);
+        sim.player.sensitivity = 0.9;
+        sim.player.motion_x = 0.4;
+        sim.player.fall_distance = 3.0;
+        sim.player.food_level = 4;
+        sim.player.movement_speed.base = 0.3;
+        sim.player.set_sprinting(true);
+        sim.ride = Some(([0.0; 3], 1.0));
+        sim.respawn();
+        assert!(!sim.is_active());
+        assert!(sim.ride.is_none());
+        let p = &sim.player;
+        assert_eq!(p.sensitivity, 0.9);
+        assert_eq!((p.motion_x, p.fall_distance, p.food_level), (0.0, 0.0, 20));
+        assert!(!p.sprinting);
+        assert_eq!(p.movement_speed, mako_physics::Attribute::movement_speed());
     }
 
     #[test]

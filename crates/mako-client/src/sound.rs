@@ -16,6 +16,7 @@ const ASSET_INDEX: &str = "1.8";
 const UI_CLICK_VOLUME: f32 = 0.25;
 const EXPLOSION_VOLUME: f32 = 4.0;
 const EXPLOSION_PITCH: f32 = 0.7;
+const PICKUP_VOLUME: f32 = 0.2;
 
 pub struct Rng(u64);
 
@@ -222,6 +223,11 @@ impl Sounds {
                     let pitch = world_sounds::piston_pitch(self.rng.next_f32());
                     self.named(event, centre(*at), world_sounds::PISTON_VOLUME, pitch);
                 }
+            }
+            NetSound::Pickup { at, orb } => {
+                let event = if *orb { "random.orb" } else { "random.pop" };
+                let pitch = (self.rng.spread(0.7) + 1.0) * 2.0;
+                self.audio.play(event, Some(*at), PICKUP_VOLUME, pitch);
             }
         }
     }

@@ -328,6 +328,26 @@ fn can_place_chest(world: &World, at: [i32; 3], id: u16) -> bool {
     })
 }
 
+fn chest_placement(world: &World, at: [i32; 3], id: u16, facing: usize) -> Placement {
+    let mut first = BlockState::new(id, OPPOSITE_FACING_META[facing]);
+    let mut second = None;
+    for (side, [dx, dz]) in HORIZONTAL_OFFSETS.into_iter().enumerate() {
+        let neighbour = [at[0] + dx, at[1], at[2] + dz];
+        if block_at(world, neighbour).id() == id {
+            if side % 2 == facing % 2 {
+                first = BlockState::new(id, OPPOSITE_FACING_META[(side + 2) & 3]);
+            } else {
+                second = Some((neighbour, first));
+            }
+            break;
+        }
+    }
+    Placement::Placed {
+        first: (at, first),
+        second,
+    }
+}
+
 fn can_place_at(world: &World, item: u16, at: [i32; 3], face: u8) -> bool {
     match item {
         50 | 76 => torch_any_support(world, at),
@@ -386,7 +406,7 @@ fn placed_state(
         }
         50 | 76 => torch_state(world, item, at, face),
         65 => ladder_state(world, at, face),
-        61 | 54 | 146 | 130 => BlockState::new(item, OPPOSITE_FACING_META[facing]),
+        61 | 130 => BlockState::new(item, OPPOSITE_FACING_META[facing]),
         23 | 158 | 29 | 33 => BlockState::new(item, piston_facing(view, at)),
         86 | 91 => BlockState::new(item, ((facing + 2) & 3) as u8),
         96 | 167 => {
@@ -457,9 +477,6 @@ impl Context<'_> {
     }
 
     fn can_be_placed(&self, at: [i32; 3], face: u8, id: u16) -> bool {
-        if !(0..WORLD_TOP).contains(&at[1]) {
-            return false;
-        }
         if is_blocked(self.world, at, id, self.player_box, self.blockers) {
             return false;
         }
@@ -480,6 +497,17 @@ impl Context<'_> {
         }
         if self.view.adventure {
             return Placement::Declined;
+        }
+        if !(0..WORLD_TOP).contains(&at[1]) {
+            return Placement::Swing;
+        }
+        if matches!(item, 54 | 146) {
+            return chest_placement(
+                self.world,
+                at,
+                item,
+                usize::from(horizontal_facing(self.view.yaw)),
+            );
         }
         match placed_state(self.world, item, self.stack.damage, at, face, self.view) {
             Some(state) => Placement::Placed {
@@ -524,6 +552,9 @@ impl Context<'_> {
         }
         let (at, face) = self.target();
         if !self.can_be_placed(at, face, item) {
+            return Placement::Swing;
+        }
+        if !(0..WORLD_TOP).contains(&at[1]) {
             return Placement::Swing;
         }
         match placed_state(self.world, item, self.stack.damage, at, face, self.view) {
@@ -1064,11 +1095,11 @@ mod tests {
     }
 
     #[test]
-    fn height_limit_refuses_the_cell_above_the_world() {
+    fn height_limit_allows_the_swing_without_placing_above_the_world() {
         let mut w = world();
         w.set_block(2, 255, 2, BlockState::new(STONE, 0));
         let v = view(0.0);
-        assert_eq!(put(&w, STONE, 0, [2, 255, 2], 1, &v), Placement::Refused);
+        assert_eq!(put(&w, STONE, 0, [2, 255, 2], 1, &v), Placement::Swing);
         assert!(matches!(
             put(&w, STONE, 0, [2, 254, 2], 1, &v),
             Placement::Placed { .. }

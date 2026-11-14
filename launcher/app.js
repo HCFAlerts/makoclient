@@ -5,17 +5,22 @@ const invoke = window.__TAURI__?.core?.invoke;
 const preview = !invoke;
 const previewOptions = new URLSearchParams(location.search);
 const appWindow = window.__TAURI__?.window?.getCurrentWindow?.();
+const PAGES = ["play", "servers", "mods", "settings"];
+const LOG_POLL = 1000;
+const STATE_POLL = 1500;
 let state;
 let pending = null;
 let settingsWrites = Promise.resolve();
 let savingSettings = 0;
 let settingsError = null;
 let toastTimer;
-let logAvailable = false;
+let logTimer = null;
 let stateVersion = 0;
 let pollFailed = false;
 let polling = false;
 let updateNotice = null;
+let sessionNotice = null;
+let launchAfterSignIn = false;
 
 const defaults = {
   player_name: "MakoDev",
@@ -32,14 +37,14 @@ const previewCatalogue = {
     {
       id: "1.8.9",
       name: "Minecraft 1.8.9",
-      summary: "PvP",
+      summary: "Legacy PvP",
       protocol: 47,
       available: true,
     },
     {
       id: "1.21.11",
       name: "Minecraft 1.21.11",
-      summary: "Latest release",
+      summary: "Modern SMP",
       protocol: 774,
       available: false,
     },
@@ -93,15 +98,8 @@ const artObserver = new ResizeObserver((entries) => {
   for (const entry of entries) fitArt(entry.target);
 });
 
-function watchArt(root = document) {
-  root.querySelectorAll("[data-art]").forEach((element) => {
-    artObserver.observe(element);
-  });
-}
-
-watchArt();
-window.addEventListener("resize", () => {
-  document.querySelectorAll("[data-art]").forEach(fitArt);
+document.querySelectorAll("[data-art]").forEach((element) => {
+  artObserver.observe(element);
 });
 
 function notify(message, duration = 3500) {
@@ -119,8 +117,12 @@ function notice(message, error = false) {
   $("#notice").classList.toggle("error", error);
 }
 
+function errorText(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
 function page(name) {
-  if (!["play", "mods", "settings"].includes(name)) return;
+  if (!PAGES.includes(name)) return;
   document.querySelectorAll(".page").forEach((section) => {
     section.hidden = section.id !== `page-${name}`;
   });
@@ -135,22 +137,40 @@ function page(name) {
   $("main").scrollTo(0, 0);
 }
 
+function settingInputs() {
+  return document.querySelectorAll("#settings-form input, #instance-dialog input");
+}
+
 function fillSettings(includeName = true) {
   if (!state) return;
-  if (includeName) $("#player-name").value = state.preferences.player_name;
-  $("#vsync").checked = state.preferences.vsync;
-  $("#checker").checked = state.preferences.checker;
-  $("#auto-update").checked = state.preferences.auto_update;
-  const channel = state.preferences.update_channel ?? "stable";
+  const preferences = state.preferences;
+  if (includeName) $("#player-name").value = preferences.player_name;
+  $("#vsync").checked = preferences.vsync;
+  $("#instance-vsync").checked = preferences.vsync;
+  $("#checker").checked = preferences.checker;
+  $("#instance-checker").checked = preferences.checker;
+  $("#auto-update").checked = preferences.auto_update;
+  const channel = preferences.update_channel ?? "stable";
   for (const radio of document.querySelectorAll("input[name=update-channel]"))
     radio.checked = radio.value === channel;
   syncStateLabels();
 }
 
+function syncStateLabels() {
+  for (const box of document.querySelectorAll(
+    ".setting-control input[type=checkbox]",
+  )) {
+    const label = box.nextElementSibling;
+    if (label?.classList.contains("state-label"))
+      label.textContent = box.checked ? "On" : "Off";
+  }
+}
+
 function settingsFeedback(message, tone = "") {
-  const feedback = $("#settings-feedback");
-  feedback.textContent = message;
-  feedback.dataset.tone = tone;
+  for (const feedback of [$("#settings-feedback"), $("#instance-feedback")]) {
+    feedback.textContent = message;
+    feedback.dataset.tone = tone;
+  }
 }
 
 function actionPending() {
@@ -161,48 +181,57 @@ function actionBusy() {
   return actionPending() || state?.update.phase === "installing";
 }
 
-function sessionMessage(session) {
+function currentVersion() {
+  return state.catalogue.versions.find(
+    (version) => version.id === state.preferences.game_version,
+  );
+}
+
+function exitMessage(session) {
   if (session.failed)
     return session.exit_code !== null
-      ? `Game exited with code ${session.exit_code}`
-      : "Game stopped unexpectedly";
-  if (!state.client_available) return "Game executable not found";
-  if (session.exit_code === 0) return "Game closed";
-  return "";
+      ? `Game exited with code ${session.exit_code}. Open Client Log for details.`
+      : "Game stopped unexpectedly. Open Client Log for details.";
+  if (!state.client_available) return "Game executable not found.";
+  return null;
+}
+
+function renderSessionNotice(session) {
+  const message = session.running ? null : exitMessage(session);
+  if (message === sessionNotice) return;
+  if (message) notice(message, true);
+  else if ($("#notice").textContent === sessionNotice) notice(null);
+  sessionNotice = message;
+}
+
+function launchLabel(session) {
+  if (session.running) return ["running", "Running"];
+  if (pending === "launch" || launchAfterSignIn)
+    return ["starting", "Launching..."];
+  return ["idle", "Launch Mako"];
 }
 
 function updateSession() {
   if (!state) return;
   const session = state.session;
-  const launching = pending === "launch";
-  const stopping = pending === "stop";
   const busy = actionBusy();
-  $("#launch").disabled = busy || !state.client_available || session.running;
-  $("#launch-label").textContent = session.running
-    ? "Running"
-    : launching
-      ? "Starting…"
-      : "Launch";
-  $("#launch").dataset.state = session.running
-    ? "running"
-    : launching
-      ? "starting"
-      : "idle";
-  $("#stop").hidden = !session.running;
+  const [phase, label] = launchLabel(session);
+  const launch = $("#launch");
+  launch.disabled =
+    (busy && !launchAfterSignIn) || !state.client_available || session.running;
+  launch.dataset.state = phase;
+  $("#launch-label").textContent = label;
+  $("#servers-launch").disabled = launch.disabled;
+  $("#launch-status").hidden = !session.running;
+  $("#session-status").textContent = `Running • ${state.preferences.game_version}`;
   $("#stop").disabled = busy;
-  $("#stop-label").textContent = stopping ? "Stopping…" : "Stop game";
-  if (session.running || session.failed || session.exit_code !== null)
-    logAvailable = true;
-  $("#view-log").hidden = !logAvailable;
-  const message = session.running ? "" : sessionMessage(session);
-  $("#launch-status").hidden = !message && !logAvailable;
-  $("#launch-status").dataset.tone = session.failed ? "error" : "";
+  $("#game-version").disabled = busy || session.running;
+  renderSessionNotice(session);
   renderUpdate();
-  $("#session-status").textContent = message;
-  $("#session-status").hidden = !message;
-  $("#game-version").disabled = busy;
-  for (const input of $("#settings-form").querySelectorAll("input")) {
-    const devOnly = input.id === "player-name" || input.id === "checker";
+  for (const input of settingInputs()) {
+    const devOnly = ["player-name", "checker", "instance-checker"].includes(
+      input.id,
+    );
     input.disabled =
       pending !== null ||
       state.update.phase === "installing" ||
@@ -244,14 +273,27 @@ function updateText(update) {
   }
 }
 
+function environment(version) {
+  if (state.account?.dev_build)
+    return ["DEV", "Dev build: no sign-in needed, no updates"];
+  if (/^0\.|-/.test(version)) return ["BETA", "Beta build"];
+  return null;
+}
+
 function renderUpdate() {
   const update = state?.update;
   if (!update) return;
   const version = update.current_version;
   $("#about-version").textContent = version;
   $("#footer-version").textContent = `Mako Client ${version}`;
-  $(".release-version").textContent = version;
   $("#build-title").textContent = `Changelog · ${version}`;
+  const badge = environment(version);
+  $("#env-badge").hidden = !badge;
+  if (badge) {
+    $("#env-badge").textContent = badge[0];
+    $("#env-badge").title = badge[1];
+    $("#env-badge").dataset.kind = badge[0].toLowerCase();
+  }
   for (const element of document.querySelectorAll(
     "#update-section, [data-updates]",
   ))
@@ -292,46 +334,31 @@ function renderUpdate() {
   }
 }
 
-async function checkUpdates() {
+async function run(name, command, args, done) {
   if (preview || actionBusy()) return;
-  pending = "check";
+  pending = name;
   updateSession();
   try {
-    state = await invoke("check_for_updates");
+    state = await invoke(command, args);
     stateVersion += 1;
+    done?.();
   } catch (error) {
     notice(errorText(error), true);
   } finally {
     pending = null;
+    renderAccount();
     updateSession();
   }
 }
 
-async function installUpdate() {
-  if (preview || actionBusy()) return;
-  pending = "install";
-  updateSession();
-  try {
-    state = await invoke("install_update");
-    stateVersion += 1;
-  } catch (error) {
-    notice(errorText(error), true);
-  } finally {
-    pending = null;
-    updateSession();
-  }
-}
+$("#check-updates").addEventListener("click", () =>
+  run("check", "check_for_updates"),
+);
+$("#restart-update").addEventListener("click", () =>
+  run("install", "install_update"),
+);
 
-$("#check-updates").addEventListener("click", checkUpdates);
-$("#restart-update").addEventListener("click", installUpdate);
-
-function currentVersion() {
-  return state.catalogue.versions.find(
-    (version) => version.id === state.preferences.game_version,
-  );
-}
-
-function popover(button, panel) {
+function popover(button, panel, allowed = () => true) {
   const items = () => [
     ...panel.querySelectorAll("[role=option], [role=menuitem]"),
   ];
@@ -357,9 +384,14 @@ function popover(button, panel) {
     );
     (chosen ?? list[last ? list.length - 1 : 0])?.focus();
   };
-  button.addEventListener("click", () => (panel.hidden ? open() : close()));
+  button.addEventListener("click", () => {
+    if (!allowed()) return;
+    if (panel.hidden) open();
+    else close();
+  });
   button.addEventListener("keydown", (event) => {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    if (!allowed()) return;
     event.preventDefault();
     open(event.key === "ArrowUp");
   });
@@ -393,43 +425,47 @@ function popover(button, panel) {
 
 const versionMenu = popover($("#game-version"), $("#version-list"));
 
+function versionOption(version, selected) {
+  const item = document.createElement("li");
+  item.className = "menu-item version-option";
+  item.setAttribute("role", "option");
+  item.tabIndex = -1;
+  item.dataset.value = version.id;
+  item.setAttribute("aria-selected", String(version.id === selected));
+  if (!version.available) item.setAttribute("aria-disabled", "true");
+  const text = document.createElement("span");
+  text.className = "option-text";
+  text.append(
+    Object.assign(document.createElement("span"), {
+      className: "option-name",
+      textContent: version.name,
+    }),
+    Object.assign(document.createElement("span"), {
+      className: "option-summary",
+      textContent: version.summary,
+    }),
+  );
+  const mark = document.createElement("span");
+  mark.className = "option-state";
+  if (!version.available) mark.textContent = "Coming soon";
+  else if (version.id === selected) mark.dataset.icon = "check";
+  item.append(text, mark);
+  return item;
+}
+
 function renderVersions() {
   const selected = state.preferences.game_version;
   $("#version-list").replaceChildren(
-    ...state.catalogue.versions.map((version) => {
-      const item = document.createElement("li");
-      item.className = "menu-item version-option";
-      item.setAttribute("role", "option");
-      item.tabIndex = -1;
-      item.dataset.value = version.id;
-      item.setAttribute("aria-selected", String(version.id === selected));
-      if (!version.available) item.setAttribute("aria-disabled", "true");
-      const text = document.createElement("span");
-      text.className = "option-text";
-      text.append(
-        Object.assign(document.createElement("span"), {
-          className: "option-name",
-          textContent: version.name,
-        }),
-        Object.assign(document.createElement("span"), {
-          className: "option-summary",
-          textContent: version.summary,
-        }),
-      );
-      const mark = document.createElement("span");
-      mark.className = "option-state";
-      if (!version.available) mark.textContent = "Coming soon";
-      else if (version.id === selected) mark.dataset.icon = "check";
-      item.append(text, mark);
-      return item;
-    }),
+    ...state.catalogue.versions.map((version) =>
+      versionOption(version, selected),
+    ),
   );
   decorate($("#version-list"));
-  const current = currentVersion();
-  const name = current?.name ?? selected;
+  const name = currentVersion()?.name ?? `Minecraft ${selected}`;
   $("#game-version").dataset.value = selected;
   $("#version-name").textContent = name;
-  $("#version-title").textContent = name;
+  $("#instance-version").textContent = name;
+  $("#about-game").textContent = selected;
 }
 
 $("#version-list").addEventListener("click", async (event) => {
@@ -442,14 +478,10 @@ $("#version-list").addEventListener("click", async (event) => {
   versionMenu.close();
   if (actionBusy() || item.dataset.value === state.preferences.game_version)
     return;
-  const preferences = {
-    ...structuredClone(state.preferences),
-    game_version: item.dataset.value,
-  };
   pending = "version";
   updateSession();
   try {
-    await save(preferences);
+    await save({ ...state.preferences, game_version: item.dataset.value });
     notify(`${currentVersion().name} selected.`);
   } catch (error) {
     notice(errorText(error), true);
@@ -463,54 +495,94 @@ $("#version-list").addEventListener("click", async (event) => {
 let lastAccountError = null;
 const accountDrawer = $("#account-drawer");
 
+function account() {
+  return (
+    state?.account ?? {
+      available: false,
+      dev_build: false,
+      phase: "signed_out",
+    }
+  );
+}
+
+function signedIn() {
+  return account().phase === "signed_in";
+}
+
+function offlineOnly() {
+  const current = account();
+  return current.dev_build && !current.available;
+}
+
+function needsSignIn() {
+  const current = account();
+  return !current.dev_build && current.available && !signedIn();
+}
+
+const accountMenu = popover($("#account-button"), $("#account-menu"), signedIn);
+
 function setHead(image, empty, url) {
   image.hidden = !url;
   if (url && image.getAttribute("src") !== url) image.src = url;
-  empty.hidden = !image.hidden;
+  if (empty) empty.hidden = !image.hidden;
+}
+
+function accountLabel(current) {
+  if (current.phase === "signed_in") return current.name;
+  if (offlineOnly()) return state.preferences.player_name;
+  if (
+    pending === "sign_in" ||
+    ["starting", "checking", "waiting", "browser"].includes(current.phase)
+  )
+    return "Signing in…";
+  return "Sign in";
+}
+
+function resumeLaunch(current) {
+  if (!launchAfterSignIn || pending !== null) return;
+  if (current.phase === "signed_in") {
+    launchAfterSignIn = false;
+    if (accountDrawer.open) accountDrawer.close();
+    setTimeout(launch);
+  } else if (["signed_out", "failed"].includes(current.phase)) {
+    launchAfterSignIn = false;
+  }
 }
 
 function renderAccount() {
-  const account = state.account ?? {
-    available: false,
-    dev_build: false,
-    phase: "signed_out",
-  };
-  const signedIn = account.phase === "signed_in";
-  const waiting = account.phase === "waiting";
-  const browser = account.phase === "browser";
+  const current = account();
+  const isSignedIn = current.phase === "signed_in";
+  const waiting = current.phase === "waiting";
+  const browser = current.phase === "browser";
   const busy =
-    pending === "sign_in" || ["starting", "checking"].includes(account.phase);
-  const devOnly = account.dev_build && !account.available;
-  $("#dev-mark").hidden = !account.dev_build;
-  $("#checker-setting").hidden = !account.dev_build;
-  $("#player-name-setting").hidden = !account.dev_build;
+    pending === "sign_in" || ["starting", "checking"].includes(current.phase);
+  $("#checker-setting").hidden = !current.dev_build;
+  $("#instance-checker-setting").hidden = !current.dev_build;
+  $("#player-name-setting").hidden = !current.dev_build;
 
   const button = $("#account-button");
-  button.hidden = !account.available && !account.dev_build;
-  const label = signedIn
-    ? account.name
-    : devOnly
-      ? state.preferences.player_name
-      : waiting || browser || busy
-        ? "Signing in…"
-        : "Sign in";
-  $("#account-name").textContent = label;
+  button.hidden = !current.available && !current.dev_build;
+  button.dataset.signedIn = String(isSignedIn);
+  $("#account-name").textContent = accountLabel(current);
   button.setAttribute(
     "aria-label",
-    signedIn
-      ? `Account: ${account.name}`
-      : devOnly
+    isSignedIn
+      ? `Account: ${current.name}`
+      : offlineOnly()
         ? "Player settings"
-        : "Account",
+        : "Sign in",
   );
-  button.setAttribute("aria-haspopup", devOnly ? "false" : "dialog");
-  const head = signedIn ? account.head : null;
+  button.setAttribute(
+    "aria-haspopup",
+    isSignedIn ? "menu" : offlineOnly() ? "false" : "dialog",
+  );
+  const head = isSignedIn ? current.head : null;
   setHead($("#account-head"), $("#account-head-empty"), head);
-  setHead($("#account-row-head"), $("#account-row-head-empty"), head);
+  setHead($("#account-menu-head"), null, head);
+  $("#account-menu-name").textContent = isSignedIn ? current.name : "";
+  if (!isSignedIn) accountMenu.close(false);
 
-  $("#account-row").hidden = !signedIn;
-  $("#account-row-name").textContent = signedIn ? account.name : "";
-  $("#account").hidden = signedIn || !account.available;
+  $("#account").hidden = !current.available;
   $("#account-empty").hidden = waiting;
   const signIn = $("#account-sign-in");
   signIn.hidden = waiting;
@@ -531,22 +603,20 @@ function renderAccount() {
     code.replaceChildren(
       "Enter ",
       Object.assign(document.createElement("strong"), {
-        textContent: account.user_code,
+        textContent: current.user_code,
       }),
-      ` at ${account.verification_uri.replace(/^https:\/\/(www\.)?/, "")}`,
+      ` at ${current.verification_uri.replace(/^https:\/\/(www\.)?/, "")}`,
     );
   }
-  const error = account.phase === "failed" ? account.message : account.warning;
+  if (isSignedIn && accountDrawer.open && !launchAfterSignIn)
+    accountDrawer.close();
+  const error = current.phase === "failed" ? current.message : current.warning;
   if (error && error !== lastAccountError) notice(error, true);
   lastAccountError = error ?? null;
+  resumeLaunch(current);
 }
 
 function openAccountDrawer() {
-  const account = state.account ?? {};
-  if (account.dev_build && !account.available) {
-    page("settings");
-    return;
-  }
   if (!accountDrawer.open) accountDrawer.showModal();
   $("#account-button").setAttribute("aria-expanded", "true");
 }
@@ -557,7 +627,11 @@ accountDrawer.addEventListener("close", () =>
 accountDrawer.addEventListener("click", (event) => {
   if (event.target === accountDrawer) accountDrawer.close();
 });
-$("#account-button").addEventListener("click", openAccountDrawer);
+$("#account-button").addEventListener("click", () => {
+  if (signedIn()) return;
+  if (offlineOnly()) page("settings");
+  else openAccountDrawer();
+});
 $("#close-account-drawer").addEventListener("click", () =>
   accountDrawer.close(),
 );
@@ -606,6 +680,11 @@ function previewAccount(command) {
   return { phase: "signed_out" };
 }
 
+const accountNotes = {
+  cancel_sign_in: "Sign-in canceled.",
+  sign_out: "Signed out.",
+};
+
 async function accountAction(command, viaLink = false) {
   if (actionBusy()) return;
   if (preview) {
@@ -614,26 +693,15 @@ async function accountAction(command, viaLink = false) {
       ...previewAccount(viaLink ? "waiting" : command),
     };
     renderAccount();
+    updateSession();
     return;
   }
-  pending = command;
-  renderAccount();
-  updateSession();
-  try {
-    state = await invoke(
-      command,
-      command === "sign_in" ? { viaLink } : undefined,
-    );
-    stateVersion += 1;
-    if (command === "cancel_sign_in") notify("Sign-in canceled.");
-    if (command === "sign_out") notify("Signed out.");
-  } catch (error) {
-    notice(errorText(error), true);
-  } finally {
-    pending = null;
-    renderAccount();
-    updateSession();
-  }
+  await run(
+    command,
+    command,
+    command === "sign_in" ? { viaLink } : undefined,
+    () => accountNotes[command] && notify(accountNotes[command]),
+  );
 }
 
 $("#account-sign-in").addEventListener("click", () => accountAction("sign_in"));
@@ -643,15 +711,24 @@ $("#account-sign-in-link").addEventListener("click", () =>
 $("#account-cancel").addEventListener("click", () =>
   accountAction("cancel_sign_in"),
 );
-$("#account-sign-out").addEventListener("click", () =>
-  accountAction("sign_out"),
-);
+$("#account-sign-out").addEventListener("click", () => {
+  accountMenu.close(false);
+  accountAction("sign_out");
+});
+$("#account-switch").addEventListener("click", async () => {
+  accountMenu.close(false);
+  await accountAction("sign_out");
+  if (signedIn()) return;
+  openAccountDrawer();
+  await accountAction("sign_in");
+});
 
 function renderPreferences() {
   renderAccount();
   renderVersions();
   updateSession();
 }
+
 async function save(preferences) {
   if (preview) {
     state.preferences = structuredClone(preferences);
@@ -664,52 +741,87 @@ async function save(preferences) {
 }
 
 async function launch() {
-  if (actionBusy() || state.session.running) return;
+  if (state.session.running) return;
+  if (needsSignIn()) {
+    launchAfterSignIn = true;
+    openAccountDrawer();
+    updateSession();
+    if (["signed_out", "failed"].includes(account().phase))
+      await accountAction("sign_in");
+    return;
+  }
+  if (actionBusy()) return;
   if (preview) {
     state.session = { running: true, exit_code: null, failed: false };
     updateSession();
     return;
   }
-  pending = "launch";
-  updateSession();
-  try {
-    state = await invoke("launch_client");
-    stateVersion += 1;
-    notice(null);
-  } catch (error) {
-    notice(String(error), true);
-  } finally {
-    pending = null;
-    updateSession();
-  }
+  await run("launch", "launch_client", undefined, () => notice(null));
 }
 
-function errorText(error) {
-  return error instanceof Error ? error.message : String(error);
-}
+$("#launch").addEventListener("click", launch);
+$("#servers-launch").addEventListener("click", launch);
 
-async function readLog() {
+$("#stop").addEventListener("click", async () => {
   if (preview) {
-    $("#client-log").textContent = "The browser preview has no client log.";
+    state.session = { running: false, exit_code: 0, failed: false };
+    updateSession();
     return;
   }
-  $("#refresh-log").disabled = true;
-  try {
-    $("#client-log").textContent =
-      (await invoke("read_client_log")) || "No output yet.";
-  } catch (error) {
-    $("#client-log").textContent = errorText(error);
-  } finally {
-    $("#refresh-log").disabled = false;
+  await run("stop", "stop_client", undefined, () => notify("Game stopped."));
+});
+
+async function readLog(manual = false) {
+  const output = $("#client-log");
+  if (preview) {
+    output.textContent = "The browser preview has no client log.";
+    return;
   }
+  if (manual) $("#refresh-log").disabled = true;
+  const following =
+    output.scrollHeight - output.scrollTop - output.clientHeight < 24;
+  try {
+    const text = (await invoke("read_client_log")) || "No output yet.";
+    if (output.textContent !== text) output.textContent = text;
+  } catch (error) {
+    output.textContent = errorText(error);
+  } finally {
+    if (manual) $("#refresh-log").disabled = false;
+    if (following) output.scrollTop = output.scrollHeight;
+  }
+}
+
+function stopLogPolling() {
+  clearInterval(logTimer);
+  logTimer = null;
 }
 
 $("#view-log").addEventListener("click", () => {
   $("#log-dialog").showModal();
-  readLog();
+  readLog(true);
+  stopLogPolling();
+  logTimer = setInterval(() => {
+    if (!document.hidden) readLog();
+  }, LOG_POLL);
 });
+$("#log-dialog").addEventListener("close", stopLogPolling);
 $("#close-log").addEventListener("click", () => $("#log-dialog").close());
-$("#refresh-log").addEventListener("click", readLog);
+$("#refresh-log").addEventListener("click", () => readLog(true));
+
+$("#instance-settings").addEventListener("click", () => {
+  fillSettings(false);
+  $("#instance-dialog").showModal();
+});
+$("#close-instance").addEventListener("click", () =>
+  $("#instance-dialog").close(),
+);
+
+for (const dialog of document.querySelectorAll("dialog")) {
+  if (dialog === accountDrawer) continue;
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog) dialog.close();
+  });
+}
 
 document.querySelectorAll("[data-page]").forEach((button) => {
   button.addEventListener("click", () => page(button.dataset.page));
@@ -719,6 +831,7 @@ $(".brand").addEventListener("click", (event) => {
   page("play");
 });
 if (appWindow) {
+  document.body.dataset.frame = "custom";
   $("#window-controls").hidden = false;
   $("#window-minimize").addEventListener("click", () => appWindow.minimize());
   $("#window-maximize").addEventListener("click", () =>
@@ -726,27 +839,6 @@ if (appWindow) {
   );
   $("#window-close").addEventListener("click", () => appWindow.close());
 }
-$("#launch").addEventListener("click", launch);
-$("#stop").addEventListener("click", async () => {
-  if (actionBusy()) return;
-  if (preview) {
-    state.session = { running: false, exit_code: 0, failed: false };
-    updateSession();
-    return;
-  }
-  pending = "stop";
-  updateSession();
-  try {
-    state = await invoke("stop_client");
-    stateVersion += 1;
-    notify("Game stopped.");
-  } catch (error) {
-    notice(errorText(error), true);
-  } finally {
-    pending = null;
-    updateSession();
-  }
-});
 $("#whats-new").addEventListener("click", () => $("#build-dialog").showModal());
 $("#close-build").addEventListener("click", () => $("#build-dialog").close());
 $("#build-done").addEventListener("click", () => $("#build-dialog").close());
@@ -785,7 +877,9 @@ function saveSetting(key, value, label) {
 
 const settings = {
   vsync: ["vsync", "vertical sync"],
+  "instance-vsync": ["vsync", "vertical sync"],
   checker: ["checker", "checker textures"],
+  "instance-checker": ["checker", "checker textures"],
   "auto-update": ["auto_update", "automatic updates"],
 };
 for (const [id, [key, label]] of Object.entries(settings)) {
@@ -843,11 +937,11 @@ async function refresh() {
     state.client_available = fresh.client_available;
     state.update = fresh.update;
     state.account = fresh.account;
-    renderAccount();
     if (pollFailed) {
       pollFailed = false;
       notice(state.warning, Boolean(state.warning));
     }
+    renderAccount();
     updateSession();
   } catch (error) {
     if (actionPending() || version !== stateVersion) return;
@@ -859,63 +953,51 @@ async function refresh() {
   }
 }
 
+function previewState() {
+  const session = previewOptions.get("session");
+  return {
+    preferences: structuredClone(defaults),
+    catalogue: previewCatalogue,
+    client_available: true,
+    session: {
+      running: session === "running",
+      exit_code: session === "failed" ? 1 : null,
+      failed: session === "failed",
+    },
+    warning: null,
+    update: {
+      enabled: false,
+      can_install: false,
+      current_version: "0.1.0",
+      phase: "idle",
+    },
+    account: {
+      available: true,
+      dev_build: previewOptions.has("dev"),
+      warning: null,
+      ...previewAccount(
+        { "signed-in": "sign_in", waiting: "waiting" }[
+          previewOptions.get("account")
+        ],
+      ),
+    },
+  };
+}
+
 try {
-  state = preview
-    ? {
-        preferences: structuredClone(defaults),
-        catalogue: previewCatalogue,
-        client_available: true,
-        session: {
-          running: previewOptions.get("session") === "running",
-          exit_code: previewOptions.get("session") === "failed" ? 1 : null,
-          failed: previewOptions.get("session") === "failed",
-        },
-        warning: null,
-        update: {
-          enabled: false,
-          can_install: false,
-          current_version: "0.1.0",
-          phase: "idle",
-        },
-        account: {
-          available: true,
-          dev_build: previewOptions.has("dev"),
-          warning: null,
-          ...previewAccount(
-            { "signed-in": "sign_in", waiting: "waiting" }[
-              previewOptions.get("account")
-            ],
-          ),
-        },
-      }
-    : await invoke("get_state");
+  state = preview ? previewState() : await invoke("get_state");
   if (state.warning) notice(state.warning, true);
   renderPreferences();
   fillSettings();
-  renderUpdate();
   if (state.updated_to)
     notify(`Updated to Mako Client ${state.updated_to}.`, 8000);
   document.body.dataset.ready = "true";
   setInterval(() => {
     if (!document.hidden) refresh();
-  }, 1500);
+  }, STATE_POLL);
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) refresh();
   });
 } catch (error) {
   notice(`Launcher could not initialize: ${errorText(error)}`, true);
-  $("#session-status").textContent = "Launcher unavailable";
-  $("#session-status").hidden = false;
-  $("#launch-status").dataset.tone = "error";
-  $("#launch-status").hidden = false;
-}
-
-function syncStateLabels() {
-  for (const box of document.querySelectorAll(
-    ".setting-control input[type=checkbox]",
-  )) {
-    const label = box.nextElementSibling;
-    if (label?.classList.contains("state-label"))
-      label.textContent = box.checked ? "On" : "Off";
-  }
 }

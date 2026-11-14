@@ -11,6 +11,8 @@ use mako_render::{Renderer, SKIN_SLOTS};
 use mako_world::{SkinModel, SkinTextures};
 use rustc_hash::FxHashMap;
 
+use crate::heads;
+
 const WORKERS: usize = 3;
 const MAX_KNOWN: usize = 4096;
 const UPLOADS_PER_FRAME: usize = 8;
@@ -330,6 +332,17 @@ impl Skins {
                 continue;
             };
             if renderer.set_skin_slot(slot, &image) {
+                if key.0 == Kind::Skin
+                    && let (Some(face), Some(origin)) =
+                        (heads::face(&image), heads::slot_origin(slot))
+                {
+                    let face = mako_assets::Image {
+                        width: heads::HEAD_SIZE,
+                        height: heads::HEAD_SIZE,
+                        rgba: face.to_vec(),
+                    };
+                    renderer.set_gui_region(origin.0, origin.1, &face);
+                }
                 let frame = inner.frame;
                 inner.slots[usize::from(slot)] = Some((key.clone(), frame));
                 inner.states.insert(key, State::Ready(slot));

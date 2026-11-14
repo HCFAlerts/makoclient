@@ -10,6 +10,7 @@ struct Screen {
 @group(0) @binding(4) var backdrop: texture_2d<f32>;
 @group(0) @binding(5) var linear_sampler: sampler;
 @group(0) @binding(6) var theme: texture_2d<f32>;
+@group(0) @binding(7) var icons: texture_2d<f32>;
 
 struct VertexIn {
     @location(0) pos: vec2<f32>,
@@ -51,6 +52,10 @@ fn rounded_coverage(v: VertexOut) -> f32 {
 
 @fragment
 fn fs_main(v: VertexOut) -> @location(0) vec4<f32> {
+    if (v.shape.y > 4.5) {
+        let texel = textureSample(icons, glyph_sampler, v.uv);
+        return texel * v.color;
+    }
     if (v.shape.y > 3.5) {
         let texel = textureSample(theme, linear_sampler, v.uv);
         return texel * v.color * vec4<f32>(1.0, 1.0, 1.0, rounded_coverage(v));

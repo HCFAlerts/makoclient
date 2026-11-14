@@ -327,6 +327,7 @@ impl WorldStore {
         enforce_local_only(&mut properties, port);
         properties.save(&path)?;
         write_eula_file(&dir, proof)?;
+        write_atomic(&dir.join("ops.json"), b"[]")?;
         Ok((dir, info))
     }
 }
@@ -368,6 +369,7 @@ fn enforce_local_only(properties: &mut Properties, port: u16) {
     properties.set("max-tick-time", "-1");
     properties.set("enable-query", "false");
     properties.set("enable-rcon", "false");
+    properties.set("op-permission-level", "2");
     properties.set("level-name", "world");
 }
 

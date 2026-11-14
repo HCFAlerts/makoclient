@@ -20,6 +20,7 @@ pub mod objects;
 pub mod occlusion;
 pub mod outline;
 pub mod pacing;
+pub mod panorama;
 pub mod particles;
 pub mod player_model;
 pub mod queue_gate;

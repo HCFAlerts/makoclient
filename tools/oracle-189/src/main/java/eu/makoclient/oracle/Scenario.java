@@ -12,6 +12,9 @@ final class Scenario {
 	boolean adventure;
 	boolean sounds;
 	boolean fall;
+	@SerializedName("hit_particles")
+	boolean hitParticles;
+	boolean projectiles;
 	int selected;
 	int food = 20;
 	int[][] probe = new int[0][];
@@ -62,6 +65,10 @@ final class Scenario {
 		@SerializedName("server_close")
 		boolean serverClose;
 		Spawn particle;
+		@SerializedName("hit_animation")
+		Integer hitAnimation;
+		@SerializedName("falling_hit")
+		Boolean fallingHit;
 	}
 
 	static final class Spawn {
@@ -90,6 +97,8 @@ final class Scenario {
 		Integer key;
 		String ch;
 		Integer hover;
+		int[] at;
+		Float scroll;
 	}
 
 	static final class Box {
@@ -167,8 +176,8 @@ final class Scenario {
 			}
 		}
 		for (Step step : steps) {
-			if (step.ticks <= 0 || !step.keys.matches("[WASDJNRLCUV]*")) {
-				throw new IllegalStateException(file + ": steps need ticks > 0 and keys from WASDJNRLCUV");
+			if (step.ticks <= 0 || !step.keys.matches("[WASDJNRLCUVM]*")) {
+				throw new IllegalStateException(file + ": steps need ticks > 0 and keys from WASDJNRLCUVM");
 			}
 			if (step.slot != null && (step.slot < 0 || step.slot > 8)) {
 				throw new IllegalStateException(file + ": step slot needs 0..8");

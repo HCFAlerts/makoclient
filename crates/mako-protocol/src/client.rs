@@ -24,6 +24,7 @@ use crate::packet::{
 };
 use crate::play::clientbound::{
     ABILITY_ALLOW_FLYING, ABILITY_CREATIVE_MODE, ABILITY_FLYING, ABILITY_INVULNERABLE,
+    EntityProperty,
 };
 use crate::play::players::{
     METADATA_ABSORPTION, METADATA_AIR, METADATA_SCORE, METADATA_SKIN_PARTS, metadata_byte,
@@ -52,6 +53,7 @@ const CHAT_ACTION_BAR: i8 = 2;
 #[derive(Debug, Clone)]
 pub enum ServerEvent {
     ResourcePack(crate::play::clientbound::ResourcePackSend),
+    Statistics(Vec<(String, i32)>),
     Joined {
         entity_id: i32,
         gamemode: u8,
@@ -145,10 +147,15 @@ pub enum ServerEvent {
         reason: u8,
         value: f32,
     },
-    MovementSpeed {
+    Attributes {
         id: i32,
-        base: f64,
+        properties: Vec<EntityProperty>,
     },
+    ItemCollected {
+        collected: i32,
+        collector: i32,
+    },
+    Difficulty(u8),
     EntityAttached {
         id: i32,
         vehicle: i32,
@@ -298,6 +305,7 @@ pub enum ServerEvent {
         header: String,
         footer: String,
     },
+    TabComplete(Vec<String>),
     Title(TitleAction),
     ActionBar(String),
     BossData {
@@ -913,17 +921,26 @@ impl ReadLoop {
                 reason: p.reason,
                 value: p.value,
             })?,
-            ClientboundPacket::EntityProperties(p) => {
-                if let Some(speed) = p
-                    .properties
-                    .iter()
-                    .find(|property| property.key == "generic.movementSpeed")
-                {
-                    self.emit(ServerEvent::MovementSpeed {
-                        id: p.entity_id,
-                        base: speed.value,
-                    })?;
-                }
+            ClientboundPacket::EntityProperties(p) => self.emit(ServerEvent::Attributes {
+                id: p.entity_id,
+                properties: p.properties,
+            })?,
+            ClientboundPacket::CollectItem(p) => self.emit(ServerEvent::ItemCollected {
+                collected: p.collected_id,
+                collector: p.collector_id,
+            })?,
+            ClientboundPacket::ServerDifficulty(p) => {
+                self.emit(ServerEvent::Difficulty(p.difficulty))?
+            }
+            ClientboundPacket::EntityIdle(_)
+            | ClientboundPacket::CombatEvent(_)
+            | ClientboundPacket::UpdateEntityNbt(_) => {}
+            ClientboundPacket::UseBed(_)
+            | ClientboundPacket::Map(_)
+            | ClientboundPacket::SignEditorOpen(_)
+            | ClientboundPacket::Camera(_)
+            | ClientboundPacket::WorldBorder(_) => {
+                self.shared.skipped.fetch_add(1, Ordering::Relaxed);
             }
             ClientboundPacket::AttachEntity(p) => self.emit(ServerEvent::EntityAttached {
                 id: p.entity_id,
@@ -967,9 +984,8 @@ impl ReadLoop {
                     entity,
                 })?;
             }
-            ClientboundPacket::SpawnObject(p) => self.emit(ServerEvent::EntitySpawned {
-                id: p.entity_id,
-                entity: Entity::new(
+            ClientboundPacket::SpawnObject(p) => {
+                let mut entity = Entity::new(
                     EntityKind::Object {
                         kind: p.kind,
                         data: p.data,
@@ -977,8 +993,13 @@ impl ReadLoop {
                     p.pos,
                     p.yaw,
                     p.pitch,
-                ),
-            })?,
+                );
+                entity.velocity = p.velocity.unwrap_or_default();
+                self.emit(ServerEvent::EntitySpawned {
+                    id: p.entity_id,
+                    entity,
+                })?;
+            }
             ClientboundPacket::SpawnPainting(p) => {
                 if let Some(motive) = painting_motive(&p.title) {
                     let pos = FixedPos {
@@ -1218,7 +1239,9 @@ impl ReadLoop {
                 })?;
             }
             ClientboundPacket::ResourcePackSend(p) => self.emit(ServerEvent::ResourcePack(p))?,
+            ClientboundPacket::TabComplete(p) => self.emit(ServerEvent::TabComplete(p.matches))?,
             ClientboundPacket::Title(p) => self.emit(ServerEvent::Title(p.action))?,
+            ClientboundPacket::Statistics(p) => self.emit(ServerEvent::Statistics(p.entries))?,
             ClientboundPacket::Unknown(_) => {
                 self.shared.skipped.fetch_add(1, Ordering::Relaxed);
             }
@@ -1665,7 +1688,7 @@ mod tests {
                     .unwrap(),
                 );
                 s.codec
-                    .write_frame(&mut s.stream, &[0x49, 9, 9, 9])
+                    .write_frame(&mut s.stream, &[0x4a, 9, 9, 9])
                     .unwrap();
                 s.send(&cb::BlockChange {
                     position: Position {
@@ -1702,7 +1725,7 @@ mod tests {
                 });
 
                 let mut received = Vec::new();
-                for _ in 0..5 {
+                for _ in 0..6 {
                     received.push(s.read());
                 }
                 s.send(&cb::Disconnect {
@@ -1790,6 +1813,11 @@ mod tests {
             message: "hello".into(),
         }))
         .unwrap();
+        conn.send(ClientPacket::TabComplete(serverbound::TabComplete {
+            text: "/give Not".into(),
+            looked_at_block: Some(Position { x: 1, y: 64, z: -2 }),
+        }))
+        .unwrap();
 
         let ServerEvent::Disconnected(reason) = expect_event(&conn) else {
             panic!("expected Disconnected");
@@ -1824,6 +1852,13 @@ mod tests {
         assert_eq!(
             serverbound::Chat::decode(&received[4]).unwrap().message,
             "hello"
+        );
+        assert_eq!(
+            serverbound::TabComplete::decode(&received[5]).unwrap(),
+            serverbound::TabComplete {
+                text: "/give Not".into(),
+                looked_at_block: Some(Position { x: 1, y: 64, z: -2 }),
+            }
         );
     }
 
@@ -2129,6 +2164,9 @@ mod tests {
                 header: "h".into(),
                 footer: "f".into(),
             });
+            s.send(&cb::TabComplete {
+                matches: vec!["/gamemode".into(), "/give".into()],
+            });
             s.send(&ui::Title {
                 action: TitleAction::Reset,
             });
@@ -2207,6 +2245,10 @@ mod tests {
             expect_event(&conn),
             ServerEvent::TabHeaderFooter { .. }
         ));
+        let ServerEvent::TabComplete(matches) = expect_event(&conn) else {
+            panic!("expected TabComplete");
+        };
+        assert_eq!(matches, vec!["/gamemode", "/give"]);
         assert!(matches!(
             expect_event(&conn),
             ServerEvent::Title(TitleAction::Reset)
@@ -2237,6 +2279,67 @@ mod tests {
             panic!("expected BossData");
         };
         assert_eq!((id, name.as_deref(), health), (9, Some("Hi"), None));
+        assert!(matches!(expect_event(&conn), ServerEvent::Disconnected(_)));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn spawned_objects_keep_their_velocity() {
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login_with_compression();
+            s.send(&cb::SpawnObject {
+                entity_id: 20,
+                kind: 60,
+                pos: FixedPos {
+                    x: 32,
+                    y: 2080,
+                    z: -16,
+                },
+                pitch: -10,
+                yaw: 64,
+                data: 8,
+                velocity: Some([12000, 1600, -400]),
+            });
+            s.send(&cb::SpawnObject {
+                entity_id: 21,
+                kind: 61,
+                pos: FixedPos {
+                    x: 0,
+                    y: 2080,
+                    z: 0,
+                },
+                pitch: 0,
+                yaw: 0,
+                data: 0,
+                velocity: None,
+            });
+            s.send(&cb::EntityVelocity {
+                entity_id: 21,
+                velocity: [4000, 800, 0],
+            });
+            s.finish();
+        });
+
+        let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        let ServerEvent::EntitySpawned { id: 20, entity } = expect_event(&conn) else {
+            panic!("expected the arrow");
+        };
+        assert_eq!(entity.kind, EntityKind::Object { kind: 60, data: 8 });
+        assert_eq!(entity.velocity, [12000, 1600, -400]);
+        assert_eq!((entity.yaw, entity.pitch), (64, -10));
+        let ServerEvent::EntitySpawned { id: 21, entity } = expect_event(&conn) else {
+            panic!("expected the snowball");
+        };
+        assert_eq!(entity.velocity, [0; 3]);
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::EntityVelocity {
+                id: 21,
+                velocity: [4000, 800, 0]
+            }
+        ));
         assert!(matches!(expect_event(&conn), ServerEvent::Disconnected(_)));
         server.join().unwrap();
     }

@@ -115,8 +115,16 @@ fn save_preferences(
     })
 }
 
+fn client_running(app: &tauri::AppHandle) -> bool {
+    app.state::<Mutex<Launcher>>()
+        .lock()
+        .ok()
+        .and_then(|mut launcher| launcher.process.status().ok())
+        .is_some_and(|session| session.running)
+}
+
 #[tauri::command]
-async fn launch_client(state: State<'_, Mutex<Launcher>>) -> CommandResult {
+async fn launch_client(app: tauri::AppHandle, state: State<'_, Mutex<Launcher>>) -> CommandResult {
     let accounts = with_launcher(state.clone(), |launcher| {
         if launcher.updates.installing() {
             anyhow::bail!("Wait for the launcher update to finish.");
@@ -131,7 +139,7 @@ async fn launch_client(state: State<'_, Mutex<Launcher>>) -> CommandResult {
         .await
         .map_err(|_| "Could not check the sign-in.".to_string())
         .and_then(|session| session);
-    with_launcher(state, |launcher| {
+    let snapshot = with_launcher(state, |launcher| {
         launcher.launch_in_progress = false;
         let session = session.map_err(anyhow::Error::msg)?;
         let args = process::arguments(&launcher.preferences, session.as_ref())?;
@@ -142,7 +150,9 @@ async fn launch_client(state: State<'_, Mutex<Launcher>>) -> CommandResult {
             session.as_ref(),
         )?;
         launcher.snapshot()
-    })
+    })?;
+    process::hide_until_exit(&app, client_running);
+    Ok(snapshot)
 }
 
 #[tauri::command]
@@ -315,10 +325,7 @@ fn main() -> Result<()> {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
+            process::show_main_window(app);
         }))
         .setup(|app| {
             let config_path = app.path().app_config_dir()?.join("preferences.json");

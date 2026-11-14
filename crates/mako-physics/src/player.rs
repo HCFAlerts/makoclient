@@ -3,6 +3,9 @@ use std::marker::PhantomData;
 use mako_world::{ColumnPos, World};
 
 use crate::aabb::Aabb;
+use crate::attribute::{
+    Attribute, Modifier, OP_MULTIPLY, SLOWNESS_POTION_UUID, SPEED_POTION_UUID, SPRINT_UUID,
+};
 use crate::liquid;
 use crate::math::{cos, floor_double, sin, sqrt_float};
 use crate::rules::{BlockEffect, Ruleset, V189};
@@ -164,7 +167,7 @@ pub struct Player<R: Ruleset = V189> {
     pub abilities: Abilities,
     pub spectator: bool,
     pub sensitivity: f32,
-    pub speed_base: f64,
+    pub movement_speed: Attribute,
     in_web: bool,
     jump_input: bool,
     fly_toggle_timer: i32,
@@ -251,7 +254,7 @@ impl<R: Ruleset> Player<R> {
             abilities: Abilities::default(),
             spectator: false,
             sensitivity: 0.5,
-            speed_base: f64::from(WALK_SPEED),
+            movement_speed: Attribute::movement_speed(),
             in_web: false,
             jump_input: false,
             fly_toggle_timer: 0,
@@ -322,7 +325,7 @@ impl<R: Ruleset> Player<R> {
         if target_is_player && self.sprinting {
             self.motion_x *= 0.6;
             self.motion_z *= 0.6;
-            self.sprinting = false;
+            self.set_sprinting(false);
         }
     }
 
@@ -376,7 +379,7 @@ impl<R: Ruleset> Player<R> {
     }
 
     pub fn tick(&mut self, world: &World, input: &Input) -> TickOutput {
-        self.effects = Effects::of(&world.effects);
+        self.update_effects(Effects::of(&world.effects));
         if self.spectator {
             self.on_ground = false;
         }
@@ -472,7 +475,7 @@ impl<R: Ruleset> Player<R> {
             if self.sprint_toggle_timer <= 0 && !input.sprint {
                 self.sprint_toggle_timer = 7;
             } else {
-                self.sprinting = true;
+                self.set_sprinting(true);
             }
         }
         if !self.sprinting
@@ -482,12 +485,12 @@ impl<R: Ruleset> Player<R> {
             && !self.effects.blindness
             && input.sprint
         {
-            self.sprinting = true;
+            self.set_sprinting(true);
         }
         if self.sprinting
             && (self.move_forward < threshold || self.collided_horizontally || !can_sprint)
         {
-            self.sprinting = false;
+            self.set_sprinting(false);
         }
 
         if self.abilities.allow_flying && !self.spectator && self.jump_input && !was_jump {
@@ -551,17 +554,48 @@ impl<R: Ruleset> Player<R> {
     }
 
     fn speed_attribute(&self) -> f64 {
-        let mut value = self.speed_base;
-        if self.sprinting {
-            value *= 1.0 + SPRINT_MODIFIER;
+        self.movement_speed.value()
+    }
+
+    pub fn set_sprinting(&mut self, sprinting: bool) {
+        self.sprinting = sprinting;
+        self.movement_speed.remove(SPRINT_UUID);
+        if sprinting {
+            self.movement_speed.apply(Modifier {
+                uuid: SPRINT_UUID,
+                amount: SPRINT_MODIFIER,
+                operation: OP_MULTIPLY,
+            });
         }
-        if self.effects.speed != 0 {
-            value *= 1.0 + SPEED_MODIFIER * f64::from(self.effects.speed);
+    }
+
+    fn update_effects(&mut self, effects: Effects) {
+        for (uuid, old, new, per_level) in [
+            (
+                SPEED_POTION_UUID,
+                self.effects.speed,
+                effects.speed,
+                SPEED_MODIFIER,
+            ),
+            (
+                SLOWNESS_POTION_UUID,
+                self.effects.slowness,
+                effects.slowness,
+                SLOWNESS_MODIFIER,
+            ),
+        ] {
+            if old != new {
+                self.movement_speed.remove(uuid);
+                if new != 0 {
+                    self.movement_speed.apply(Modifier {
+                        uuid,
+                        amount: per_level * f64::from(new),
+                        operation: OP_MULTIPLY,
+                    });
+                }
+            }
         }
-        if self.effects.slowness != 0 {
-            value *= 1.0 + SLOWNESS_MODIFIER * f64::from(self.effects.slowness);
-        }
-        value.max(0.0)
+        self.effects = effects;
     }
 
     fn jump(&mut self) {
@@ -601,7 +635,7 @@ impl<R: Ruleset> Player<R> {
         R::slipperiness(id)
     }
 
-    fn is_on_ladder(&self, world: &World) -> bool {
+    pub fn is_on_ladder(&self, world: &World) -> bool {
         if self.spectator {
             return false;
         }

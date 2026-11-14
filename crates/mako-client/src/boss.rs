@@ -46,6 +46,7 @@ fn default_name(kind: u8) -> &'static str {
 struct Tracked {
     name: Option<String>,
     health: f32,
+    max_health: Option<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -69,12 +70,19 @@ impl BossBar {
         let entry = self.tracked.entry(id).or_insert(Tracked {
             name: None,
             health: DEFAULT_HEALTH,
+            max_health: None,
         });
         if name.is_some() {
             entry.name = name;
         }
         if let Some(health) = health {
             entry.health = health;
+        }
+    }
+
+    pub fn set_max_health(&mut self, id: i32, max: f32) {
+        if let Some(entry) = self.tracked.get_mut(&id) {
+            entry.max_health = Some(max);
         }
     }
 
@@ -104,7 +112,8 @@ impl BossBar {
             best = Some((*id, kind));
         }
         if let Some((id, kind)) = best
-            && let (Some(tracked), Some(max)) = (self.tracked.get(&id), max_health(kind))
+            && let Some(tracked) = self.tracked.get(&id)
+            && let Some(max) = tracked.max_health.or(max_health(kind))
         {
             let name = match &tracked.name {
                 Some(custom) => chat::legacy(custom, rgb(WHITE)),
@@ -197,6 +206,22 @@ mod tests {
         assert!((shown.ratio - 0.5).abs() < 1e-6);
         assert_eq!(chat::plain(&shown.name), "Wither");
         assert!(bar.is_showing());
+    }
+
+    #[test]
+    fn server_max_health_replaces_the_default_maximum() {
+        let mut entities = Entities::default();
+        spawn(&mut entities, 5, MOB_WITHER);
+        let mut bar = BossBar::default();
+        bar.set_max_health(5, 600.0);
+        bar.apply(5, None, Some(150.0));
+        bar.update(&entities, &lang(), |_| true);
+        assert!((bar.shown.as_ref().unwrap().ratio - 0.5).abs() < 1e-6);
+        bar.set_max_health(5, 600.0);
+        bar.update(&entities, &lang(), |_| true);
+        assert!((bar.shown.as_ref().unwrap().ratio - 0.25).abs() < 1e-6);
+        bar.set_max_health(99, 1.0);
+        assert!(!bar.tracked.contains_key(&99));
     }
 
     #[test]

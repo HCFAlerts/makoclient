@@ -4,7 +4,10 @@ use crate::chat::{self, Translations};
 use crate::particles::ParticleEvent;
 use anyhow::{Context, Result, anyhow};
 use mako_auth::{Auth, Endpoints, GameSession};
-use mako_physics::{Abilities, DigStatus, EntityAction, MovePacket, TickOutput};
+use mako_physics::{
+    Abilities, Attribute, DigStatus, EntityAction, MAX_HEALTH_KEY, MOVEMENT_SPEED_KEY, Modifier,
+    MovePacket, TickOutput,
+};
 use mako_protocol::chunk::has_sky_light;
 use mako_protocol::client::{
     ClientConfig, ClientSettingsConfig, Connection, ServerEvent, connect_offline_with,
@@ -15,6 +18,7 @@ use mako_protocol::nbt::Nbt;
 use mako_protocol::play::ClientPacket;
 use mako_protocol::play::clientbound::{
     ABILITY_ALLOW_FLYING, ABILITY_CREATIVE_MODE, ABILITY_FLYING, ABILITY_INVULNERABLE,
+    EntityProperty,
 };
 use mako_protocol::play::players::{
     ANIMATION_CRITICAL_EFFECT, ANIMATION_MAGIC_CRITICAL_EFFECT, ANIMATION_SWING_ARM,
@@ -25,8 +29,8 @@ use mako_protocol::play::serverbound::{
     Animation, Chat, ClientStatus, DigStatus as DigStatusPacket,
     EntityAction as EntityActionPacket, EntityActionKind, HeldItemChange, Player,
     PlayerAbilities as PlayerAbilitiesPacket, PlayerBlockPlacement, PlayerDigging, PlayerLook,
-    PlayerPosition, PlayerPositionAndLook, STEER_JUMP, STEER_UNMOUNT, SteerVehicle, UseAction,
-    UseEntity,
+    PlayerPosition, PlayerPositionAndLook, STEER_JUMP, STEER_UNMOUNT, SteerVehicle, TabComplete,
+    UseAction, UseEntity,
 };
 use mako_protocol::tile_data;
 use mako_world::inventory::HOTBAR_SIZE;
@@ -199,20 +203,27 @@ pub enum UiEvent {
         name: Option<String>,
         health: Option<f32>,
     },
+    BossMaxHealth {
+        id: i32,
+        max: f32,
+    },
 }
 
 #[derive(Debug, Default)]
 pub struct Changes {
+    pub statistics: Vec<Vec<(String, i32)>>,
     pub windows: Vec<WindowUpdate>,
     pub dirty: Vec<SectionPos>,
     pub player: Vec<PlayerUpdate>,
     pub food: Option<i32>,
     pub health: Option<f32>,
     pub chat: Vec<(String, i8)>,
+    pub tab_complete: Option<Vec<String>>,
     pub experience: Option<(f32, i32)>,
     pub gamemode: Option<u8>,
     pub vehicle: Option<i32>,
-    pub movement_speed: Option<f64>,
+    pub movement_speed: Option<(f64, Vec<Modifier>)>,
+    pub max_health: Option<f32>,
     pub hardcore: Option<bool>,
     pub score: Option<i32>,
     pub saturation: Option<f32>,
@@ -269,6 +280,10 @@ pub enum NetSound {
         at: [i32; 3],
         block: i32,
         action: u8,
+    },
+    Pickup {
+        at: [f64; 3],
+        orb: bool,
     },
 }
 
@@ -346,6 +361,7 @@ impl NetSession {
         changes: &mut Changes,
     ) -> Result<()> {
         match event {
+            ServerEvent::Statistics(entries) => changes.statistics.push(entries),
             ServerEvent::Joined {
                 entity_id,
                 gamemode,
@@ -401,8 +417,24 @@ impl NetSession {
             ServerEvent::GameState { reason: 3, value } => {
                 changes.gamemode = Some(value as u8);
             }
-            ServerEvent::MovementSpeed { id, base } if id == self.entity_id => {
-                changes.movement_speed = Some(base);
+            ServerEvent::Attributes { id, properties } => {
+                apply_attributes(
+                    self.joined && id == self.entity_id,
+                    id,
+                    &properties,
+                    changes,
+                );
+            }
+            ServerEvent::Difficulty(difficulty) => changes.difficulty = Some(difficulty),
+            ServerEvent::ItemCollected { collected, .. } => {
+                if let Some(entity) = world.entities.get(collected) {
+                    let (x, y, z) = entity.pos.to_blocks();
+                    changes.sounds.push(NetSound::Pickup {
+                        at: [x, y, z],
+                        orb: matches!(entity.kind, EntityKind::XpOrb { .. }),
+                    });
+                    world.entities.remove(collected);
+                }
             }
             ServerEvent::EntityAttached { id, vehicle, .. } if id == self.entity_id => {
                 changes.vehicle = Some(vehicle);
@@ -465,28 +497,18 @@ impl NetSession {
                 log::info!("chat: {json}");
                 changes.chat.push((json, position));
             }
+            ServerEvent::TabComplete(matches) => changes.tab_complete = Some(matches),
             ServerEvent::Respawn {
                 dimension,
+                difficulty,
                 gamemode,
                 ..
             } => {
                 log::info!("respawn in dimension {dimension}");
-                if dimension != self.dimension {
-                    world.scoreboard.clear();
-                }
+                apply_respawn(world, changes, self.dimension, dimension);
                 self.dimension = dimension;
-                world.set_has_sky_light(has_sky_light(dimension));
-                changes.dimension = Some(dimension);
-                changes.respawned = true;
-                world.effects.clear();
+                changes.difficulty = Some(difficulty);
                 changes.gamemode = Some(gamemode);
-                world.entities.clear();
-                world.breaks.clear();
-                let loaded: Vec<ColumnPos> = world.columns().map(|(pos, _)| *pos).collect();
-                for pos in loaded {
-                    world.remove_column(pos);
-                    mark_column(pos, &mut changes.dirty);
-                }
             }
             ServerEvent::TimeUpdate { time_of_day, .. } => {
                 changes.time_of_day = Some(time_of_day);
@@ -722,6 +744,8 @@ impl NetSession {
                         velocity.map(|v| f64::from(v) / 8000.0),
                     ));
                     self.stats.knockbacks += 1;
+                } else {
+                    world.entities.set_velocity(id, velocity);
                 }
             }
             ServerEvent::Explosion {
@@ -836,6 +860,19 @@ impl NetSession {
         self.connection
             .send(ClientPacket::Chat(Chat { message }))
             .context("cannot send chat")
+    }
+
+    pub fn send_tab_complete(
+        &mut self,
+        text: &str,
+        looked_at_block: Option<Position>,
+    ) -> Result<()> {
+        self.connection
+            .send(ClientPacket::TabComplete(TabComplete {
+                text: text.to_owned(),
+                looked_at_block,
+            }))
+            .context("cannot send tab complete")
     }
 
     pub fn send_swing(&mut self) -> Result<()> {
@@ -1088,6 +1125,80 @@ fn sign_line(json: &str) -> String {
     chat::plain(&chat::parse(json, &translations))
 }
 
+fn apply_respawn(world: &mut World, changes: &mut Changes, from: i32, to: i32) {
+    if to != from {
+        unload_world(world, &mut changes.dirty);
+        changes.dimension = Some(to);
+    }
+    world.set_has_sky_light(has_sky_light(to));
+    changes.respawned = true;
+    changes.movement_speed = None;
+    changes.max_health = None;
+    changes.vehicle = None;
+    world.effects.clear();
+    world.inventory = Inventory::default();
+    changes.windows.push(WindowUpdate::Joined);
+}
+
+fn unload_world(world: &mut World, dirty: &mut Vec<SectionPos>) {
+    world.entities.clear();
+    world.breaks.clear();
+    let loaded: Vec<ColumnPos> = world.columns().map(|(pos, _)| *pos).collect();
+    for pos in loaded {
+        world.remove_column(pos);
+        mark_column(pos, dirty);
+    }
+}
+
+fn modifiers(property: &EntityProperty) -> impl Iterator<Item = Modifier> + '_ {
+    property.modifiers.iter().map(|m| Modifier {
+        uuid: m.uuid,
+        amount: m.amount,
+        operation: m.operation as u8,
+    })
+}
+
+fn apply_attributes(own: bool, id: i32, properties: &[EntityProperty], changes: &mut Changes) {
+    for property in properties {
+        match property.key.as_str() {
+            MOVEMENT_SPEED_KEY if own => {
+                changes.movement_speed = Some((property.value, modifiers(property).collect()));
+            }
+            MAX_HEALTH_KEY => {
+                let mut health = Attribute::max_health();
+                health.replace(property.value, modifiers(property));
+                let max = health.value() as f32;
+                if own {
+                    changes.max_health = Some(max);
+                } else {
+                    changes.ui.push(UiEvent::BossMaxHealth { id, max });
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+pub fn drop_packets(presses: u32, ctrl: bool, spectator: bool) -> Vec<ClientPacket> {
+    if spectator {
+        return Vec::new();
+    }
+    let status = if ctrl {
+        DigStatusPacket::DropStack
+    } else {
+        DigStatusPacket::DropItem
+    };
+    (0..presses)
+        .map(|_| {
+            ClientPacket::PlayerDigging(PlayerDigging {
+                status,
+                position: Position { x: 0, y: 0, z: 0 },
+                face: 0,
+            })
+        })
+        .collect()
+}
+
 fn merge(existing: Option<Column>, update: Column) -> Column {
     let Some(mut column) = existing else {
         return update;
@@ -1186,6 +1297,107 @@ mod tests {
         assert!(world.tiles.get([9, 9, 9]).is_none());
     }
 
+    fn loaded_world() -> World {
+        let mut world = World::new();
+        world.insert_column(ColumnPos { x: 0, z: 0 }, Column::empty());
+        world.effects.apply(Effect {
+            id: 1,
+            amplifier: 0,
+            duration: 100,
+        });
+        world.inventory.select(4);
+        world
+    }
+
+    fn stale_changes() -> Changes {
+        Changes {
+            movement_speed: Some((0.3, Vec::new())),
+            max_health: Some(40.0),
+            vehicle: Some(7),
+            ..Changes::default()
+        }
+    }
+
+    #[test]
+    fn respawn_in_the_same_dimension_keeps_the_world() {
+        let mut world = loaded_world();
+        let mut changes = stale_changes();
+        apply_respawn(&mut world, &mut changes, 0, 0);
+        assert_eq!(world.columns().count(), 1);
+        assert!(changes.dimension.is_none());
+        assert!(changes.dirty.is_empty());
+        assert!(changes.respawned);
+        assert!(world.effects.is_empty());
+        assert_eq!(world.inventory.selected(), 0);
+        assert!(changes.movement_speed.is_none());
+        assert!(changes.max_health.is_none());
+        assert!(changes.vehicle.is_none());
+        assert!(matches!(changes.windows[..], [WindowUpdate::Joined]));
+    }
+
+    #[test]
+    fn respawn_in_another_dimension_unloads_the_world() {
+        for (from, to, sky) in [(0, -1, false), (-1, 1, false), (1, 0, true)] {
+            let mut world = loaded_world();
+            let mut changes = stale_changes();
+            apply_respawn(&mut world, &mut changes, from, to);
+            assert_eq!(world.columns().count(), 0);
+            assert_eq!(changes.dimension, Some(to));
+            assert!(!changes.dirty.is_empty());
+            assert_eq!(world.has_sky_light(), sky);
+            assert!(world.effects.is_empty());
+        }
+    }
+
+    fn property(key: &str, value: f64, modifiers: &[(u128, f64, i8)]) -> EntityProperty {
+        EntityProperty {
+            key: key.into(),
+            value,
+            modifiers: modifiers
+                .iter()
+                .map(|&(uuid, amount, operation)| {
+                    mako_protocol::play::clientbound::AttributeModifier {
+                        uuid,
+                        amount,
+                        operation,
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn attributes_reach_the_player_and_the_boss_bar() {
+        let properties = [
+            property(MOVEMENT_SPEED_KEY, 0.1, &[(1, 0.5, 2)]),
+            property(MAX_HEALTH_KEY, 20.0, &[(2, 10.0, 0), (3, 1.0, 1)]),
+            property("generic.followRange", 16.0, &[]),
+        ];
+        let mut changes = Changes::default();
+        apply_attributes(true, 5, &properties, &mut changes);
+        let (base, modifiers) = changes.movement_speed.clone().unwrap();
+        assert_eq!(base, 0.1);
+        assert_eq!(
+            modifiers,
+            vec![Modifier {
+                uuid: 1,
+                amount: 0.5,
+                operation: 2
+            }]
+        );
+        assert_eq!(changes.max_health, Some(60.0));
+        assert!(changes.ui.is_empty());
+
+        let mut changes = Changes::default();
+        apply_attributes(false, 9, &properties, &mut changes);
+        assert!(changes.movement_speed.is_none());
+        assert!(changes.max_health.is_none());
+        assert!(matches!(
+            changes.ui[..],
+            [UiEvent::BossMaxHealth { id: 9, max }] if max == 60.0
+        ));
+    }
+
     #[test]
     fn parses_targets() {
         let t = Target::parse("localhost:25570", "Tester").unwrap();
@@ -1247,5 +1459,60 @@ mod tests {
         abilities.invulnerable = true;
         abilities.creative_mode = true;
         assert_eq!(ability_flags(&abilities), 0x0f);
+    }
+
+    fn digging(status: DigStatusPacket) -> ClientPacket {
+        ClientPacket::PlayerDigging(PlayerDigging {
+            status,
+            position: Position { x: 0, y: 0, z: 0 },
+            face: 0,
+        })
+    }
+
+    #[test]
+    fn drop_press_sends_one_drop_item_packet() {
+        assert_eq!(
+            drop_packets(1, false, false),
+            vec![digging(DigStatusPacket::DropItem)]
+        );
+    }
+
+    #[test]
+    fn control_drop_sends_the_whole_stack() {
+        assert_eq!(
+            drop_packets(1, true, false),
+            vec![digging(DigStatusPacket::DropStack)]
+        );
+    }
+
+    #[test]
+    fn key_repeat_drops_once_per_press() {
+        assert_eq!(drop_packets(3, false, false).len(), 3);
+        assert_eq!(drop_packets(3, true, false).len(), 3);
+        assert!(
+            drop_packets(3, false, false)
+                .iter()
+                .all(|p| *p == digging(DigStatusPacket::DropItem))
+        );
+    }
+
+    #[test]
+    fn spectators_and_idle_hands_send_nothing() {
+        assert!(drop_packets(1, false, true).is_empty());
+        assert!(drop_packets(1, true, true).is_empty());
+        assert!(drop_packets(0, false, false).is_empty());
+        assert!(drop_packets(0, true, false).is_empty());
+    }
+
+    #[test]
+    fn drop_packets_match_the_vanilla_wire_bytes() {
+        assert_eq!(
+            drop_packets(1, false, false)[0].encode().unwrap(),
+            vec![0x07, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
+        assert_eq!(
+            drop_packets(1, true, false)[0].encode().unwrap(),
+            vec![0x07, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
     }
 }

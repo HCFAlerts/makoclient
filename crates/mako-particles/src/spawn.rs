@@ -165,12 +165,12 @@ pub fn make(
             let mut p = base(pos, [0.0; 3], rng, Behaviour::Crit);
             p.vel = jitter(rng, vel, 0.4, 0.02);
             p.colour = [(rng.unit() * 0.3 + 0.6) as f32; 3];
-            p.max_age = 3 + rng.below(4) as i32;
+            p.max_age = (6.0 / (rng.unit() * 0.8 + 0.6)) as i32;
             if id == CRIT_MAGIC {
                 p.colour[0] *= 0.3;
                 p.colour[1] *= 0.8;
             }
-            p.set_index(65);
+            p.set_index(if id == CRIT_MAGIC { 66 } else { 65 });
             p
         }
         SMOKE | SMOKE_LARGE => {

@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 use glam::Vec3;
+use mako_physics::{ClickEnv, ClickInput, Clicker, Pick, Player};
 use mako_render::first_person::HandPose;
 use mako_render::objects::{arrow_direction, tnt_flash, tnt_swell};
 use mako_render::player_model::display_matrix;
@@ -15,8 +16,8 @@ use mako_render::{
 
 use crate::app::{
     apply_video_options, block_outline, collect_cracks, load_armour, load_atlas,
-    load_cloud_texture, load_gui_atlas, load_mobs, load_shadow_texture, load_skins,
-    load_sky_textures, load_weather_textures,
+    load_cloud_texture, load_gui_atlas, load_mobs, load_panorama_textures, load_shadow_texture,
+    load_skins, load_sky_textures, load_weather_textures,
 };
 use crate::chat::Translations;
 use crate::containers::ContainerUi;
@@ -32,12 +33,14 @@ use crate::mod_menu::{ModMenu, Page as ModPage, Viewport};
 use crate::mods::Mods;
 use crate::net::WindowUpdate;
 use crate::options_menu::{OptionsMenu, Page};
+use crate::particles::{ParticleEvent, Particles};
 use crate::sim::Sim;
 use crate::weather::{FANCY_RADIUS, collect_columns};
 use crate::widgets::Field;
 use mako_world::{
-    BlockState, ColumnPos, EQUIPMENT_SLOTS, Effect, Effects, Inventory, ItemStack, SKIN_PARTS_ALL,
-    SLOT_HELD, SkinModel, World, Worn,
+    BlockState, Column, ColumnPos, EQUIPMENT_SLOTS, Effect, Effects, Entity, EntityKind, FixedPos,
+    Inventory, ItemStack, SKIN_PARTS_ALL, SLOT_HELD, SkinModel, World, Worn,
+    inventory::HOTBAR_START,
 };
 
 pub struct Scene<'a> {
@@ -154,7 +157,21 @@ fn windows(scene: &Scene, inv: &mut Inventory, lang: &Translations) -> Container
             });
         }
         Some("inventory" | "inventory-effects" | "tile-items") => {
-            ui.open_inventory();
+            ui.open_inventory(inv);
+        }
+        Some("creative" | "creative-search" | "creative-inventory") => {
+            ui.set_creative(true, inv);
+            ui.open_inventory(inv);
+            match scene.name {
+                Some("creative-search") => {
+                    ui.set_creative_tab(mako_inventory::creative::SEARCH_TAB);
+                    ui.set_creative_search("wool".into(), lang);
+                }
+                Some("creative-inventory") => {
+                    ui.set_creative_tab(mako_inventory::creative::INVENTORY_TAB);
+                }
+                _ => {}
+            }
         }
         Some(
             name @ ("furnace-progress" | "brewing-progress" | "anvil-cost" | "enchant-levels"),
@@ -318,6 +335,90 @@ fn set_biome(world: &mut World, biome: u8) {
     }
 }
 
+fn scene_icon() -> mako_assets::Image {
+    let size = crate::favicon::SIZE;
+    let mut rgba = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            let border = x < 2 || y < 2 || x >= size - 2 || y >= size - 2;
+            let pixel = if border {
+                [0xe0, 0xf7, 0xfa, 0xff]
+            } else if (x + y) / 10 % 2 == 0 {
+                [0x2e, 0xc4, 0xb6, 0xff]
+            } else {
+                [0x0d, 0x1b, 0x2a, 0xff]
+            };
+            rgba.extend_from_slice(&pixel);
+        }
+    }
+    mako_assets::Image {
+        width: size,
+        height: size,
+        rgba,
+    }
+}
+
+fn scene_ping(
+    motd: &str,
+    online: i32,
+    max: i32,
+    millis: u128,
+    lang: &Translations,
+) -> crate::menu::Ping {
+    let json = serde_json::json!({ "text": motd }).to_string();
+    crate::menu::Ping::Online {
+        motd: crate::chat::parse(&json, lang),
+        online,
+        max,
+        millis,
+        version: "1.8.9".into(),
+        protocol: mako_protocol::PROTOCOL_VERSION,
+        favicon: None,
+    }
+}
+
+fn servers_scene(
+    menu: &mut crate::menu::Menu,
+    name: &str,
+    size: (f32, f32),
+    lang: &Arc<Translations>,
+) {
+    let entry = |name: &str, address: &str, icon: Option<String>| crate::menu::ServerEntry {
+        name: name.into(),
+        address: address.into(),
+        icon,
+    };
+    let icon = crate::favicon::data_url(&scene_icon()).unwrap_or_default();
+    let mut servers = vec![
+        entry("Local test server", "127.0.0.1:25570", Some(icon)),
+        entry("Practice", "practice.example.net", None),
+    ];
+    if name != "servers" {
+        servers.push(entry("Duels", "duels.example.net", None));
+    }
+    menu.servers = servers;
+    menu.set_ping(0, scene_ping("Mako practice and duels", 12, 100, 24, lang));
+    menu.set_ping(1, scene_ping("Waiting for players", 3, 20, 180, lang));
+    if name == "servers" {
+        let address = std::net::SocketAddrV4::new(std::net::Ipv4Addr::new(192, 168, 1, 42), 25565);
+        menu.set_lan_games(vec![crate::lan::Game::new("My World", address)]);
+    }
+    menu.page = crate::menu::Page::Servers { selected: Some(0) };
+    let left = size.0 / 2.0 - 152.5;
+    match name {
+        "servers-drag" => {
+            menu.set_cursor(left + 150.0, 50.0);
+            menu.click(size, lang);
+            menu.set_cursor(left + 150.0, 122.0);
+            menu.drag_move(size);
+        }
+        "servers-hover" => menu.set_cursor(left + 18.0, 86.0),
+        _ => {}
+    }
+}
+
+const PANORAMA_SCENE_SECONDS: f64 = 12.5;
+
 fn sky_scene(name: Option<&str>) -> Option<(f64, f32, f32)> {
     match name? {
         "sky-noon" => Some((6000.0, 0.0, 1.2)),
@@ -479,6 +580,7 @@ const CRACK_SPAWN: (f64, f64, f64, f32, f32) = (17.5, 61.0, 16.0, 180.0, 12.0);
 const CRACK_ROW_Z: i32 = 12;
 const CRACK_FIRST_X: i32 = 15;
 const CRACK_BOTTOM_Y: i32 = 61;
+const INTERACTION_SPAWN: (f64, f64, f64, f32, f32) = (0.5, 61.0, 0.5, 0.0, 14.0);
 
 fn crack_blocks(world: &mut World) {
     let stone = BlockState::new(1, 0);
@@ -588,6 +690,117 @@ fn tile_blocks(world: &mut World) {
         world.tiles.tick();
     }
     world.compute_light();
+}
+
+fn interaction_world() -> Result<World> {
+    let mut world = World::new();
+    let bricks = BlockState::new(98, 0);
+    for x in -1..=0 {
+        for z in -1..=0 {
+            world.insert_column(ColumnPos { x, z }, Column::empty());
+        }
+    }
+    for x in -16..16 {
+        for z in -16..16 {
+            let state = if (-6..=6).contains(&x) && (-1..=9).contains(&z) {
+                bricks
+            } else {
+                BlockState::new(2, 0)
+            };
+            world.set_block(x, 60, z, state);
+        }
+    }
+    for (x, y, z) in [(0, 61, 5), (-4, 61, 7), (3, 61, 5)] {
+        world.set_block(x, y, z, bricks);
+    }
+    let (x, y, z, yaw, pitch) = INTERACTION_SPAWN;
+    let player = Player::new(x, y, z, yaw, pitch);
+    let env = ClickEnv {
+        creative: true,
+        on_ground: true,
+        eye: player.eye_position(),
+        food: 20,
+        player_box: player.bb,
+        blockers: &[],
+        sneaking: false,
+        yaw,
+        pitch,
+        adventure: false,
+    };
+    let input = ClickInput {
+        use_clicks: 1,
+        ..ClickInput::default()
+    };
+    let mut clicker = Clicker::default();
+    let mut actions = Vec::new();
+    for (item, block @ [x, y, z], face, offset) in [
+        (44, [-3, 60, 4], 1, [0.5, 1.0, 0.5]),
+        (44, [-3, 61, 4], 1, [0.5, 0.5, 0.5]),
+        (17, [-4, 61, 7], 2, [0.5, 0.5, 0.0]),
+        (17, [-4, 60, 5], 1, [0.5, 1.0, 0.5]),
+        (96, [0, 61, 5], 2, [0.5, 0.25, 0.0]),
+        (17, [3, 61, 5], 4, [0.0, 0.5, 0.5]),
+        (61, [4, 60, 5], 1, [0.5, 1.0, 0.5]),
+        (0, [0, 61, 4], 2, [0.5, 0.1, 0.0]),
+    ] {
+        let held = (item != 0).then(|| ItemStack::new(item, 1, 0));
+        world.inventory.set_slot(HOTBAR_START, held);
+        let pick = Pick::Block {
+            block,
+            face,
+            pos: [
+                f64::from(x) + offset[0],
+                f64::from(y) + offset[1],
+                f64::from(z) + offset[2],
+            ],
+        };
+        clicker.tick(&mut world, &pick, input, &env, &mut actions);
+        anyhow::ensure!(
+            actions
+                .iter()
+                .any(|action| matches!(action, mako_physics::ClickAction::Changed { .. })),
+            "interaction scene: item {item} did not change the world at {block:?}"
+        );
+        actions.clear();
+    }
+    world.compute_light();
+    Ok(world)
+}
+
+fn interaction_particles(
+    renderer: &mut Renderer,
+    world: &mut World,
+    eye: [f64; 3],
+    textured: bool,
+) {
+    let mut particles = Particles::new();
+    let mut events = Vec::new();
+    for (id, x, model, kind) in [(1, -1, SkinModel::Classic, 4), (2, 2, SkinModel::Slim, 5)] {
+        let pos = FixedPos {
+            x: x * 32,
+            y: 61 * 32,
+            z: 5 * 32 + 8,
+        };
+        let entity = Entity::new(EntityKind::Player { uuid: id as u128 }, pos, -128, 0);
+        world.entities.spawn(id, entity);
+        events.push(ParticleEvent::Animation { entity: id, kind });
+        let (x, y, z) = pos.to_blocks();
+        let mut player = snapshot_player(
+            Vec3::new(x as f32, y as f32, z as f32),
+            180.0,
+            model,
+            (None, None),
+            textured,
+        );
+        player.pose = PlayerPose::default();
+        player.hurt = true;
+        renderer.entities_mut().player(&player);
+    }
+    particles.apply(&events, eye, world);
+    for _ in 0..2 {
+        particles.tick(world);
+    }
+    particles.system.fill(renderer.particle_batch_mut(), 0.5);
 }
 
 const SKIN_SLOT: u16 = 0;
@@ -1392,7 +1605,13 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         let scale = gui_scale(width, height);
         let ui = renderer.ui_mut();
         ui.begin(width, height, scale);
-        menu.draw(ui, &font, Instant::now(), mako_mods::DEFAULT_ACCENT);
+        menu.draw(
+            ui,
+            &font,
+            Instant::now(),
+            mako_mods::DEFAULT_ACCENT,
+            &Arc::new(Translations::default()),
+        );
         let image = renderer.capture(&Camera::new(Vec3::ZERO, 0.0, 0.0))?;
         let png = mako_assets::encode_png(&image)?;
         std::fs::write(path, png).with_context(|| format!("cannot write {}", path.display()))?;
@@ -1401,12 +1620,14 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     let lit_scene = matches!(scene.name, Some("lighting" | "lighting-night"));
     let breaking = scene.name == Some("break-crack");
+    let interaction = scene.name == Some("interaction-189");
     let movement_scene = cfg!(feature = "dev") && scene.name == Some("movement-blocks");
     let (mut world, mut spawn) = match scene.name {
         #[cfg(feature = "dev")]
         Some("movement-blocks") => (crate::demo::movement_world(), crate::demo::MOVEMENT_SPAWN),
         _ if lit_scene => (lighting_world(), LIGHTING_SPAWN),
         _ if breaking => (demo_world(), CRACK_SPAWN),
+        _ if interaction => (interaction_world()?, INTERACTION_SPAWN),
         _ => (demo_world(), SPAWN),
     };
     let weather = weather_scene(scene.name);
@@ -1452,6 +1673,8 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     if scene.name == Some("outline") {
         sim.player.yaw = OUTLINE_LOOK.0;
         sim.player.pitch = OUTLINE_LOOK.1;
+    }
+    if scene.name == Some("outline") || interaction {
         let mut scratch = Vec::new();
         let player = &sim.player;
         let target = block_outline(
@@ -1460,6 +1683,10 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             (player.yaw, player.pitch),
             false,
             &mut scratch,
+        );
+        anyhow::ensure!(
+            !interaction || target.is_some(),
+            "interaction scene: open trapdoor outline is missing"
         );
         renderer.set_outline(target);
     }
@@ -1545,6 +1772,64 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         survival: true,
         ..HudInfo::default()
     };
+    if let Some(
+        name @ ("pause" | "achievements" | "achievement-toast" | "statistics" | "statistics-blocks"
+        | "statistics-items" | "statistics-mobs" | "open-to-lan"),
+    ) = scene.name
+    {
+        use crate::hud::Screen;
+        use crate::statistics::Tab;
+
+        hud.set_lang(lang.clone());
+        hud.local = true;
+        hud.screen = match name {
+            "pause" => Screen::Paused,
+            "open-to-lan" => Screen::Lan,
+            "achievements" => Screen::Achievements,
+            "achievement-toast" => Screen::Playing,
+            _ => Screen::Statistics,
+        };
+        let now = Instant::now() - std::time::Duration::from_millis(900);
+        let entries = [
+            ("achievement.openInventory", 1),
+            ("achievement.mineWood", 1),
+            ("achievement.buildWorkBench", 1),
+            ("achievement.buildPickaxe", 1),
+            ("stat.playOneMinute", 12345),
+            ("stat.walkOneCm", 28312),
+            ("stat.sprintOneCm", 8240),
+            ("stat.jump", 41),
+            ("stat.mineBlock.minecraft.log", 22),
+            ("stat.mineBlock.minecraft.stone", 90),
+            ("stat.craftItem.minecraft.planks", 32),
+            ("stat.useItem.minecraft.planks", 15),
+            ("stat.craftItem.minecraft.stone_pickaxe", 3),
+            ("stat.useItem.minecraft.stone_pickaxe", 129),
+            ("stat.breakItem.minecraft.stone_pickaxe", 1),
+            ("stat.killEntity.Zombie", 3),
+            ("stat.entityKilledBy.Skeleton", 1),
+        ];
+        hud.stats.apply(
+            entries
+                .into_iter()
+                .map(|(key, value)| (key.into(), value))
+                .collect(),
+            now,
+        );
+        if name == "achievement-toast" {
+            hud.stats
+                .apply(vec![("achievement.buildFurnace".into(), 1)], now);
+        }
+        match name {
+            "statistics-blocks" => hud.stats.select(Tab::Blocks),
+            "statistics-items" => hud.stats.select(Tab::Items),
+            "statistics-mobs" => hud.stats.select(Tab::Mobs),
+            _ => {}
+        }
+        if let Some((x, y)) = scene.cursor {
+            hud.set_cursor(x, y);
+        }
+    }
     let menu = options_scene(scene);
     if menu.is_some() {
         hud.screen = crate::hud::Screen::Paused;
@@ -1598,6 +1883,16 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         load_cloud_texture(&mut renderer);
         load_shadow_texture(&mut renderer);
         apply_video_options(&mut renderer, &options);
+    }
+    if interaction {
+        crate::app::load_particle_assets(&mut renderer, &atlas);
+        interaction_particles(
+            &mut renderer,
+            &mut world,
+            sim.player.eye_position(),
+            textured,
+        );
+        hand_scene(&mut renderer, &icons, "hand-sword", textured);
     }
     if matches!(scene.name, Some("players" | "players-slim")) {
         push_players(&mut renderer, scene, textured)?;
@@ -1656,7 +1951,14 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     } else {
         mako_mods::MenuTheme::default()
     };
-    let title_wallpaper = if matches!(scene.name, Some("title" | "title-sakura")) {
+    let panorama_scene = matches!(scene.name, Some("title-panorama" | "servers-panorama"));
+    let panorama_ready = panorama_scene && load_panorama_textures(&mut renderer);
+    if panorama_ready {
+        renderer.set_panorama(true, PANORAMA_SCENE_SECONDS);
+    }
+    let title_wallpaper = if matches!(scene.name, Some("title" | "title-sakura"))
+        || (scene.name == Some("title-panorama") && !panorama_ready)
+    {
         load_wallpaper(
             &mut renderer,
             title_theme,
@@ -1739,7 +2041,14 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     };
     let ui = renderer.ui_mut();
     ui.begin(width, height, scale);
-    if sky.is_none() && weather.is_none() && !movement_scene && scene.name != Some("themes-title") {
+    if sky.is_none()
+        && weather.is_none()
+        && !movement_scene
+        && !matches!(
+            scene.name,
+            Some("themes-title" | "title-panorama" | "servers-panorama")
+        )
+    {
         hud.editing_layout = mod_scene.as_ref().is_some_and(|(_, menu)| menu.is_some());
         let crosshair = mod_scene.as_ref().and_then(|(mods, _)| mods.crosshair);
         hud.draw(ui, &info, &inventory, Instant::now(), crosshair);
@@ -1768,21 +2077,21 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         let volumes = mako_audio::Volumes::default();
         menu.draw(ui, &font, &GameOptions::default(), &volumes);
     }
-    if let Some(name @ ("title" | "title-sakura" | "servers")) = scene.name {
+    if let Some(
+        name @ ("title" | "title-sakura" | "servers" | "servers-drag" | "servers-hover"
+        | "title-panorama" | "servers-panorama"),
+    ) = scene.name
+    {
         let mut title = crate::menu::Menu::new("MakoDev");
         title.set_wallpaper(title_wallpaper);
-        if name == "servers" {
-            title.servers = vec![
-                crate::menu::ServerEntry {
-                    name: "Local test server".into(),
-                    address: "127.0.0.1:25570".into(),
-                },
-                crate::menu::ServerEntry {
-                    name: "Practice".into(),
-                    address: "practice.example.net".into(),
-                },
-            ];
-            title.page = crate::menu::Page::Servers { selected: Some(0) };
+        title.set_panorama(panorama_ready);
+        if name.starts_with("servers") {
+            servers_scene(
+                &mut title,
+                name,
+                (width as f32 / scale, height as f32 / scale),
+                &lang,
+            );
         }
         if let Some((x, y)) = scene.cursor {
             title.set_cursor(x, y);
@@ -1792,7 +2101,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             &font,
             std::time::Instant::now(),
             mako_mods::DEFAULT_ACCENT,
+            &Arc::new(Translations::default()),
         );
+        title.pump_icons(&renderer);
     }
     if let Some(preview) = preview {
         let mut own = snapshot_player(Vec3::ZERO, 0.0, SkinModel::Classic, custom, textured);

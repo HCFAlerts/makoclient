@@ -186,7 +186,7 @@ enum Hit {
     TabMods,
     TabSettings,
     Theme(MenuTheme),
-    WallpaperToggle,
+    WallpaperMode(Wallpaper),
     Preset(ColorTarget, usize),
     Swatch(ColorTarget),
     Slider(SliderTarget),
@@ -222,7 +222,7 @@ impl Hit {
                 | Self::Gear(_)
                 | Self::Favorite(_)
                 | Self::EditHud
-                | Self::WallpaperToggle
+                | Self::WallpaperMode(_)
                 | Self::Preset(..)
                 | Self::Swatch(_)
                 | Self::KeyChip(..)
@@ -1787,12 +1787,8 @@ impl ModMenu {
             | Hit::Cosmetics
             | Hit::Picker
             | Hit::Slider(_) => outcome.click = false,
-            Hit::WallpaperToggle => {
-                mods.config.wallpaper = if mods.config.wallpaper == Wallpaper::Off {
-                    Wallpaper::Theme
-                } else {
-                    Wallpaper::Off
-                };
+            Hit::WallpaperMode(mode) => {
+                mods.config.wallpaper = mode;
                 mods.save();
             }
             Hit::Preset(target, n) => {
@@ -2830,6 +2826,31 @@ impl ModMenu {
         centered_text(ui, control, &value, 5.0, Weight::SemiBold, rgb(TEXT));
     }
 
+    fn segmented(&mut self, ui: &mut Ui, seg: Rect, parts: &[(Hit, &str, bool)]) {
+        ui.rect(seg.x, seg.y, seg.w, seg.h, self.palette.well, 3.0);
+        let width = seg.w / parts.len().max(1) as f32;
+        for (n, &(hit, label, current)) in parts.iter().enumerate() {
+            let part = Rect::new(seg.x + n as f32 * width, seg.y, width, seg.h);
+            if current {
+                let fill = alpha(self.palette.accent, 0.85);
+                ui.rect(part.x, part.y, part.w, part.h, fill, 3.0);
+            } else if self.is_hovered(hit) {
+                let fill = self.palette.control_hover;
+                ui.rect(part.x, part.y, part.w, part.h, fill, 3.0);
+            }
+            if self.is_focused(hit) {
+                outline(ui, part, self.palette.accent, 3.0);
+            }
+            let color = if current {
+                rgb(TEXT)
+            } else {
+                self.palette.muted
+            };
+            centered_text(ui, part, label, 5.0, Weight::SemiBold, color);
+            self.push(part, hit);
+        }
+    }
+
     fn draw_settings(&mut self, ui: &mut Ui, body: Rect, mods: &Mods) {
         let row_h = 20.0;
         let step = row_h + ROW_GAP;
@@ -2850,49 +2871,34 @@ impl ModMenu {
         let row = Rect::new(left_x, y, col_w, row_h);
         self.setting_row(ui, row, "Theme", Some("Picks the menu picture"));
         let seg = Self::right_control(row, 76.0, 12.0);
-        ui.rect(seg.x, seg.y, seg.w, seg.h, self.palette.well, 3.0);
-        for (n, theme) in MenuTheme::ALL.into_iter().enumerate() {
-            let part = Rect::new(seg.x + n as f32 * seg.w / 2.0, seg.y, seg.w / 2.0, seg.h);
-            let hit = Hit::Theme(theme);
-            let current = mods.config.menu_theme == theme;
-            if current {
-                let fill = alpha(self.palette.accent, 0.85);
-                ui.rect(part.x, part.y, part.w, part.h, fill, 3.0);
-            } else if self.is_hovered(hit) {
-                let fill = self.palette.control_hover;
-                ui.rect(part.x, part.y, part.w, part.h, fill, 3.0);
-            }
-            if self.is_focused(hit) {
-                outline(ui, part, self.palette.accent, 3.0);
-            }
+        let themes = MenuTheme::ALL.map(|theme| {
             let label = match theme {
                 MenuTheme::Default => "Dark",
                 MenuTheme::Sakura => "Sakura",
             };
-            let color = if current {
-                rgb(TEXT)
-            } else {
-                self.palette.muted
-            };
-            centered_text(ui, part, label, 5.0, Weight::SemiBold, color);
-            self.push(part, hit);
-        }
+            (Hit::Theme(theme), label, mods.config.menu_theme == theme)
+        });
+        self.segmented(ui, seg, &themes);
         y += step;
 
         let row = Rect::new(left_x, y, col_w, row_h);
-        self.setting_row(
-            ui,
-            row,
-            "Wallpaper",
-            Some("Blurred picture behind the menu"),
-        );
-        let on = mods.config.wallpaper != Wallpaper::Off;
-        self.toggle(
-            ui,
-            Self::right_control(row, 18.0, 9.0),
-            Hit::WallpaperToggle,
-            on,
-        );
+        let hint = "Blurred picture, or the title panorama";
+        self.setting_row(ui, row, "Wallpaper", Some(hint));
+        let seg = Self::right_control(row, 108.0, 12.0);
+        let current = mods.config.wallpaper;
+        let modes = [
+            (Wallpaper::Theme, "Picture"),
+            (Wallpaper::Panorama, "Panorama"),
+            (Wallpaper::Off, "Off"),
+        ]
+        .map(|(mode, label)| {
+            let on = match mode {
+                Wallpaper::Theme => matches!(current, Wallpaper::Theme | Wallpaper::Picture(_)),
+                other => current == other,
+            };
+            (Hit::WallpaperMode(mode), label, on)
+        });
+        self.segmented(ui, seg, &modes);
         y += step;
 
         let row = Rect::new(left_x, y, col_w, row_h);
@@ -4107,9 +4113,33 @@ mod tests {
         let mut menu = ModMenu::new();
         menu.open(Page::Settings);
         draw(&mut menu, &mods, &fixture);
-        click(&mut menu, &mut mods, &fixture, Hit::WallpaperToggle);
+        let modes = menu
+            .hits
+            .iter()
+            .filter(|(_, hit)| matches!(hit, Hit::WallpaperMode(_)))
+            .count();
+        assert_eq!(modes, 3);
+        click(
+            &mut menu,
+            &mut mods,
+            &fixture,
+            Hit::WallpaperMode(Wallpaper::Off),
+        );
         assert_eq!(mods.config.wallpaper, Wallpaper::Off);
-        click(&mut menu, &mut mods, &fixture, Hit::WallpaperToggle);
+        click(
+            &mut menu,
+            &mut mods,
+            &fixture,
+            Hit::WallpaperMode(Wallpaper::Panorama),
+        );
+        assert_eq!(mods.config.wallpaper, Wallpaper::Panorama);
+        assert_eq!(Wallpaper::from_index(2).label(), "Panorama");
+        click(
+            &mut menu,
+            &mut mods,
+            &fixture,
+            Hit::WallpaperMode(Wallpaper::Theme),
+        );
         assert_eq!(mods.config.wallpaper, Wallpaper::Theme);
         click(
             &mut menu,

@@ -1,9 +1,10 @@
 use std::io::Read;
 
 use crate::codec::{
-    Position, read_bool, read_f32, read_f64, read_i8, read_i16, read_position, read_remaining,
-    read_string, read_u8, read_var_int, write_bool, write_f32, write_f64, write_i8, write_i16,
-    write_position, write_string, write_u8, write_var_int,
+    MAX_STRING_CHARS, Position, read_bool, read_f32, read_f64, read_i8, read_i16, read_position,
+    read_remaining, read_string, read_u8, read_uuid, read_var_int, write_bool, write_f32,
+    write_f64, write_i8, write_i16, write_position, write_string, write_u8, write_uuid,
+    write_var_int,
 };
 use crate::error::{Error, Result};
 use crate::packet::Packet;
@@ -421,6 +422,38 @@ impl Packet for EntityAction {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabComplete {
+    pub text: String,
+    pub looked_at_block: Option<Position>,
+}
+
+impl Packet for TabComplete {
+    const ID: i32 = 0x14;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_string(out, &self.text, MAX_STRING_CHARS)?;
+        write_bool(out, self.looked_at_block.is_some());
+        if let Some(position) = self.looked_at_block {
+            write_position(out, position);
+        }
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        let text = read_string(r, MAX_STRING_CHARS)?;
+        let looked_at_block = if read_bool(r)? {
+            Some(read_position(r)?)
+        } else {
+            None
+        };
+        Ok(Self {
+            text,
+            looked_at_block,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientSettings {
     pub locale: String,
     pub view_distance: i8,
@@ -645,6 +678,57 @@ impl Packet for EnchantItem {
         Ok(Self {
             window_id: read_u8(r)?,
             enchantment: read_u8(r)?,
+        })
+    }
+}
+
+pub const MAX_SIGN_LINE_CHARS: usize = 384;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateSign {
+    pub position: Position,
+    pub lines: [String; 4],
+}
+
+impl Packet for UpdateSign {
+    const ID: i32 = 0x12;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_position(out, self.position);
+        for line in &self.lines {
+            write_string(out, line, MAX_SIGN_LINE_CHARS)?;
+        }
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        let position = read_position(r)?;
+        let lines = [
+            read_string(r, MAX_SIGN_LINE_CHARS)?,
+            read_string(r, MAX_SIGN_LINE_CHARS)?,
+            read_string(r, MAX_SIGN_LINE_CHARS)?,
+            read_string(r, MAX_SIGN_LINE_CHARS)?,
+        ];
+        Ok(Self { position, lines })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Spectate {
+    pub target: u128,
+}
+
+impl Packet for Spectate {
+    const ID: i32 = 0x18;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_uuid(out, self.target);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            target: read_uuid(r)?,
         })
     }
 }

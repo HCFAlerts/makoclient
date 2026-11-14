@@ -1,11 +1,17 @@
 mod click;
+pub mod crafting;
+pub mod creative;
+mod creative_table;
 mod item_table;
 pub mod items;
 pub mod progress;
+mod recipe_table;
 mod rules;
 pub mod session;
 pub mod window;
 
+pub use creative_table::TABS;
 pub use items::{ItemDef, Naming};
+pub use recipe_table::RECIPES;
 pub use session::{Key, Session};
 pub use window::{Kind, Layout, Window};

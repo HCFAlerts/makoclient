@@ -21,13 +21,14 @@ use crate::frame_arena::FrameArena;
 use crate::frame_uniforms::FrameUniforms;
 use crate::outline::OutlineRenderer;
 use crate::pacing::{InFlight, MAX_FRAMES_IN_FLIGHT, PresentPacer};
+use crate::panorama::{self, PanoramaRenderer};
 use crate::particles::{ParticleBatch, ParticleRenderer};
 use crate::queue_gate::{Gate, GatedQueue, SPIN};
 use crate::shadows::{ShadowRenderer, Shadows};
 use crate::sky::SkyRenderer;
 use crate::tile_mesh::TileVertex;
 use crate::tiles::TileRenderer;
-use crate::ui::{Ui, UiRenderer};
+use crate::ui::{ICON_SIZE, Ui, UiRenderer};
 use crate::weather::{Bolt, RainColumn, WeatherRenderer};
 use crate::world_renderer::WorldRenderer;
 
@@ -99,6 +100,9 @@ pub struct Renderer {
     view_bobbing: bool,
     view_walked: f32,
     view_bob: f32,
+    panorama: PanoramaRenderer,
+    panorama_active: bool,
+    panorama_time: f64,
     cracks: Option<CrackRenderer>,
     crack_list: Vec<Crack>,
     tiles: TileRenderer,
@@ -515,6 +519,7 @@ impl Renderer {
         let mut particles = ParticleRenderer::new(&device, config.format, DEPTH_FORMAT);
         particles.set_atlas(&device, world.atlas_view());
         let tiles = TileRenderer::new(&device, config.format, DEPTH_FORMAT);
+        let panorama = PanoramaRenderer::new(&device, &queue, config.format);
         let depth_view = create_depth_view(&device, config.width, config.height);
         log::info!("renderer ready, format {:?}", config.format);
         Self {
@@ -552,6 +557,9 @@ impl Renderer {
             view_bobbing: true,
             view_walked: 0.0,
             view_bob: 0.0,
+            panorama,
+            panorama_active: false,
+            panorama_time: 0.0,
             cracks,
             crack_list: Vec::new(),
             tiles,
@@ -788,6 +796,15 @@ impl Renderer {
         self.view_bob = bob;
     }
 
+    pub fn set_panorama_textures(&mut self, faces: &[Image; 6]) -> bool {
+        self.panorama.set_textures(faces)
+    }
+
+    pub fn set_panorama(&mut self, active: bool, seconds: f64) {
+        self.panorama_active = active;
+        self.panorama_time = seconds;
+    }
+
     pub fn set_armour_textures(&self, textures: &[Option<Image>]) {
         self.entity_renderer.set_armour(&self.queue, textures);
     }
@@ -806,6 +823,12 @@ impl Renderer {
 
     pub fn set_skin_slot(&self, slot: u16, image: &Image) -> bool {
         self.entity_renderer.set_slot(&self.queue, slot, image)
+    }
+
+    pub fn set_server_icon(&self, slot: u16, image: &Image) -> bool {
+        image.width == ICON_SIZE
+            && image.height == ICON_SIZE
+            && self.ui_renderer.set_icon(&self.queue, slot, &image.rgba)
     }
 
     pub fn entities_mut(&mut self) -> &mut EntityMesh {
@@ -979,7 +1002,7 @@ impl Renderer {
                 .as_ref()
                 .is_none_or(|blur| blur.size() != size)
             {
-                let blur = BackgroundBlur::new(&self.device, self.config.format, size);
+                let blur = BackgroundBlur::new(&self.device, self.config.format, size, false);
                 self.ui_renderer.set_backdrop(&self.device, blur.blurred());
                 self.background_blur = Some(blur);
             }
@@ -1184,6 +1207,14 @@ impl Renderer {
                 ..Default::default()
             });
             self.entity_renderer.draw_hand(&mut pass);
+        }
+        if self.panorama_active {
+            self.panorama.draw(
+                &mut encoder,
+                view,
+                self.size(),
+                &panorama::view_proj(self.panorama_time, aspect),
+            );
         }
         if let Some(blur) = blur {
             blur.draw(&mut encoder, view, full_blur);

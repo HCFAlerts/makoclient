@@ -6,9 +6,9 @@ use crate::codec::{
 };
 use crate::error::{Error, Result};
 
-pub const MAX_DEPTH: usize = 16;
-pub const MAX_NODES: usize = 4096;
-pub const MAX_BYTES: usize = 32768;
+pub const MAX_DEPTH: usize = 512;
+pub const MAX_NODES: usize = 32768;
+pub const MAX_BYTES: usize = 262_144;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Nbt {
@@ -296,10 +296,25 @@ mod tests {
     #[test]
     fn deep_nesting_is_rejected() {
         let mut bytes = vec![10, 0, 0];
-        for _ in 0..40 {
+        for _ in 0..=MAX_DEPTH {
             bytes.extend_from_slice(&[10, 0, 1, b'a']);
         }
         assert!(matches!(read_root(&mut &bytes[..]), Err(Error::NbtTooDeep)));
+    }
+
+    #[test]
+    fn command_block_sized_strings_are_accepted() {
+        let command = "a".repeat(crate::codec::MAX_STRING_CHARS);
+        let tag = Nbt::Compound(vec![("Command".into(), Nbt::String(command))]);
+        let mut out = Vec::new();
+        write_root(&mut out, Some(&tag));
+        assert_eq!(read_root(&mut &out[..]).unwrap(), Some(tag));
+        let mut nested = vec![10, 0, 0];
+        for _ in 0..64 {
+            nested.extend_from_slice(&[10, 0, 1, b'a']);
+        }
+        nested.extend(std::iter::repeat_n(0, 65));
+        assert!(read_root(&mut &nested[..]).unwrap().is_some());
     }
 
     #[test]

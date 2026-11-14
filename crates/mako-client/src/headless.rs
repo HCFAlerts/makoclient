@@ -37,10 +37,13 @@ pub fn run(config: &Config) -> Result<()> {
         if let Some(net) = &mut net {
             let changes = net.poll(&mut world)?;
             if changes.respawned {
-                sim.deactivate();
+                sim.respawn();
             }
             if let Some(gamemode) = changes.gamemode {
                 sim.set_gamemode(gamemode);
+            }
+            if let Some((base, modifiers)) = changes.movement_speed {
+                sim.player.movement_speed.replace(base, modifiers);
             }
             if let Some(food) = changes.food {
                 sim.player.food_level = food;

@@ -1,4 +1,5 @@
 pub mod clientbound;
+pub mod misc;
 pub mod particle;
 pub mod players;
 pub mod server_ui;
@@ -74,6 +75,18 @@ pub enum ClientboundPacket {
     PlayerListHeaderFooter(server_ui::PlayerListHeaderFooter),
     Title(server_ui::Title),
     ResourcePackSend(clientbound::ResourcePackSend),
+    UseBed(misc::UseBed),
+    CollectItem(misc::CollectItem),
+    EntityIdle(misc::EntityIdle),
+    Map(misc::Map),
+    SignEditorOpen(misc::SignEditorOpen),
+    Statistics(clientbound::Statistics),
+    TabComplete(clientbound::TabComplete),
+    ServerDifficulty(misc::ServerDifficulty),
+    CombatEvent(misc::CombatEvent),
+    Camera(misc::Camera),
+    WorldBorder(misc::WorldBorder),
+    UpdateEntityNbt(misc::UpdateEntityNbt),
     Unknown(i32),
 }
 
@@ -184,6 +197,24 @@ impl ClientboundPacket {
             c::ResourcePackSend::ID => {
                 Self::ResourcePackSend(c::ResourcePackSend::decode(payload)?)
             }
+            misc::UseBed::ID => Self::UseBed(misc::UseBed::decode(payload)?),
+            misc::CollectItem::ID => Self::CollectItem(misc::CollectItem::decode(payload)?),
+            misc::EntityIdle::ID => Self::EntityIdle(misc::EntityIdle::decode(payload)?),
+            misc::Map::ID => Self::Map(misc::Map::decode(payload)?),
+            misc::SignEditorOpen::ID => {
+                Self::SignEditorOpen(misc::SignEditorOpen::decode(payload)?)
+            }
+            c::Statistics::ID => Self::Statistics(c::Statistics::decode(payload)?),
+            c::TabComplete::ID => Self::TabComplete(c::TabComplete::decode(payload)?),
+            misc::ServerDifficulty::ID => {
+                Self::ServerDifficulty(misc::ServerDifficulty::decode(payload)?)
+            }
+            misc::CombatEvent::ID => Self::CombatEvent(misc::CombatEvent::decode(payload)?),
+            misc::Camera::ID => Self::Camera(misc::Camera::decode(payload)?),
+            misc::WorldBorder::ID => Self::WorldBorder(misc::WorldBorder::decode(payload)?),
+            misc::UpdateEntityNbt::ID => {
+                Self::UpdateEntityNbt(misc::UpdateEntityNbt::decode(payload)?)
+            }
             other => Self::Unknown(other),
         })
     }
@@ -205,6 +236,7 @@ pub enum ClientPacket {
     EntityAction(serverbound::EntityAction),
     ConfirmTransaction(serverbound::ConfirmTransaction),
     PlayerAbilities(serverbound::PlayerAbilities),
+    TabComplete(serverbound::TabComplete),
     ClientSettings(serverbound::ClientSettings),
     ClientStatus(serverbound::ClientStatus),
     PluginMessage(serverbound::PluginMessage),
@@ -214,6 +246,9 @@ pub enum ClientPacket {
     SteerVehicle(serverbound::SteerVehicle),
     CreativeInventory(serverbound::CreativeInventoryAction),
     EnchantItem(serverbound::EnchantItem),
+    CreativeInventoryAction(window::CreativeInventoryAction),
+    UpdateSign(serverbound::UpdateSign),
+    Spectate(serverbound::Spectate),
 }
 
 impl ClientPacket {
@@ -233,6 +268,7 @@ impl ClientPacket {
             Self::EntityAction(p) => p.encode(),
             Self::ConfirmTransaction(p) => p.encode(),
             Self::PlayerAbilities(p) => p.encode(),
+            Self::TabComplete(p) => p.encode(),
             Self::ClientSettings(p) => p.encode(),
             Self::ClientStatus(p) => p.encode(),
             Self::PluginMessage(p) => p.encode(),
@@ -242,6 +278,9 @@ impl ClientPacket {
             Self::SteerVehicle(p) => p.encode(),
             Self::CreativeInventory(p) => p.encode(),
             Self::EnchantItem(p) => p.encode(),
+            Self::CreativeInventoryAction(p) => p.encode(),
+            Self::UpdateSign(p) => p.encode(),
+            Self::Spectate(p) => p.encode(),
         }
     }
 }
@@ -303,6 +342,33 @@ mod tests {
         assert_eq!(P::decode(&bytes).unwrap(), p);
     }
 
+    #[test]
+    fn protocol_47_statistics_packet() {
+        let payload = b"\x37\x03\x14achievement.mineWood\x01\x09stat.jump\xac\x02\x1cstat.mineBlock.minecraft.log\x04";
+        let statistics = c::Statistics {
+            entries: vec![
+                ("achievement.mineWood".into(), 1),
+                ("stat.jump".into(), 300),
+                ("stat.mineBlock.minecraft.log".into(), 4),
+            ],
+        };
+        assert_eq!(
+            ClientboundPacket::decode(payload).unwrap(),
+            ClientboundPacket::Statistics(statistics.clone()),
+        );
+        assert_eq!(statistics.encode().unwrap(), payload);
+        for invalid in [b"\x37\x81\x20".as_slice(), b"\x37\x01\x09stat.jump"] {
+            assert!(ClientboundPacket::decode(invalid).is_err());
+        }
+        assert_eq!(
+            s::ClientStatus {
+                action: s::ClientStatus::REQUEST_STATS
+            }
+            .encode()
+            .unwrap(),
+            [0x16, 1],
+        );
+    }
     #[test]
     fn clientbound_round_trips() {
         round_trip(c::KeepAlive { id: 300 });
@@ -476,6 +542,12 @@ mod tests {
             fly_speed: 0.5,
             walk_speed: 1.5,
         });
+        round_trip(c::TabComplete {
+            matches: vec!["/gamemode".into(), "/give".into()],
+        });
+        round_trip(c::TabComplete {
+            matches: Vec::new(),
+        });
     }
 
     #[test]
@@ -553,6 +625,36 @@ mod tests {
             vec![0x07, 0, 0, 0, 0, 0, 0x10, 0, 0, 2, 3]
         );
         assert!(s::PlayerDigging::decode(&[0x07, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0]).is_err());
+        round_trip(s::PlayerDigging {
+            status: s::DigStatus::DropItem,
+            position: Position { x: 0, y: 0, z: 0 },
+            face: 0,
+        });
+        round_trip(s::PlayerDigging {
+            status: s::DigStatus::DropStack,
+            position: Position { x: 0, y: 0, z: 0 },
+            face: 0,
+        });
+        assert_eq!(
+            s::PlayerDigging {
+                status: s::DigStatus::DropItem,
+                position: Position { x: 0, y: 0, z: 0 },
+                face: 0,
+            }
+            .encode()
+            .unwrap(),
+            vec![0x07, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
+        assert_eq!(
+            s::PlayerDigging {
+                status: s::DigStatus::DropStack,
+                position: Position { x: 0, y: 0, z: 0 },
+                face: 0,
+            }
+            .encode()
+            .unwrap(),
+            vec![0x07, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
         round_trip(s::ConfirmTransaction {
             window_id: 0,
             action: -42,
@@ -589,6 +691,18 @@ mod tests {
             vec![0x0b, 7, 1, 0]
         );
         assert!(s::EntityAction::decode(&[0x0b, 1, 9, 0]).is_err());
+        round_trip(s::TabComplete {
+            text: "/give Not".into(),
+            looked_at_block: None,
+        });
+        round_trip(s::TabComplete {
+            text: String::new(),
+            looked_at_block: Some(Position {
+                x: -3,
+                y: 64,
+                z: 1025,
+            }),
+        });
         round_trip(s::ClientSettings {
             locale: "en_US".into(),
             view_distance: 8,
@@ -619,6 +733,96 @@ mod tests {
             .encode()
             .is_err()
         );
+    }
+
+    #[test]
+    fn entity_properties_wire_bytes_and_limits() {
+        let sprint = 0x662a_6b8d_da3e_4c1c_8813_96ea_6097_278d_u128;
+        let packet = c::EntityProperties {
+            entity_id: 300,
+            properties: vec![c::EntityProperty {
+                key: "generic.movementSpeed".into(),
+                value: 0.10000000149011612,
+                modifiers: vec![c::AttributeModifier {
+                    uuid: sprint,
+                    amount: 0.30000001192092896,
+                    operation: 2,
+                }],
+            }],
+        };
+        let mut expected = vec![0x20, 0xac, 0x02, 0, 0, 0, 1, 21];
+        expected.extend_from_slice(b"generic.movementSpeed");
+        expected.extend_from_slice(&0.10000000149011612f64.to_be_bytes());
+        expected.push(1);
+        expected.extend_from_slice(&sprint.to_be_bytes());
+        expected.extend_from_slice(&0.30000001192092896f64.to_be_bytes());
+        expected.push(2);
+        assert_eq!(packet.encode().unwrap(), expected);
+        assert_eq!(
+            ClientboundPacket::decode(&expected).unwrap(),
+            ClientboundPacket::EntityProperties(packet)
+        );
+        for len in 1..expected.len() {
+            assert!(c::EntityProperties::decode(&expected[..len]).is_err());
+        }
+        let many = [0x20, 1, 0x7f, 0xff, 0xff, 0xff];
+        assert!(matches!(
+            c::EntityProperties::decode(&many),
+            Err(Error::TooManyEntries { .. })
+        ));
+        assert!(c::EntityProperties::decode(&[0x20, 1, 0xff, 0xff, 0xff, 0xff]).is_err());
+        let mut lots = vec![0x20, 1, 0, 0, 0x01, 0];
+        for _ in 0..256 {
+            lots.extend_from_slice(&[1, b'k']);
+            lots.extend_from_slice(&1.0f64.to_be_bytes());
+            lots.push(0);
+        }
+        let ClientboundPacket::EntityProperties(decoded) =
+            ClientboundPacket::decode(&lots).unwrap()
+        else {
+            panic!("not entity properties");
+        };
+        assert_eq!(decoded.properties.len(), 256);
+        let mut long_key = vec![0x20, 1, 0, 0, 0, 1, 65];
+        long_key.extend([b'a'; 65]);
+        assert!(c::EntityProperties::decode(&long_key).is_err());
+    }
+
+    #[test]
+    fn sign_and_spectate_use_the_1_8_wire_format() {
+        let sign = s::UpdateSign {
+            position: Position { x: 0, y: 4, z: 2 },
+            lines: ["\"a\"".into(), "\"\"".into(), "\"\"".into(), "\"\"".into()],
+        };
+        let bytes = ClientPacket::UpdateSign(sign.clone()).encode().unwrap();
+        assert_eq!(
+            bytes,
+            [
+                &[0x12, 0, 0, 0, 0, 0x10, 0, 0, 2][..],
+                &[3, b'"', b'a', b'"'],
+                &[2, b'"', b'"'],
+                &[2, b'"', b'"'],
+                &[2, b'"', b'"'],
+            ]
+            .concat()
+        );
+        round_trip(sign);
+        assert!(
+            s::UpdateSign {
+                position: Position { x: 0, y: 0, z: 0 },
+                lines: std::array::from_fn(|_| "a".repeat(s::MAX_SIGN_LINE_CHARS + 1)),
+            }
+            .encode()
+            .is_err()
+        );
+        let spectate = s::Spectate {
+            target: 0x0011_2233_4455_6677_8899_aabb_ccdd_eeff,
+        };
+        let bytes = ClientPacket::Spectate(spectate).encode().unwrap();
+        assert_eq!(bytes[0], 0x18);
+        assert_eq!(&bytes[1..], &spectate.target.to_be_bytes());
+        round_trip(spectate);
+        assert!(s::Spectate::decode(&bytes[..16]).is_err());
     }
 
     #[test]
@@ -1129,6 +1333,103 @@ mod tests {
             s::UseEntity::decode(&[0x02, 1, 3]),
             Err(Error::InvalidUseAction(3))
         ));
+    }
+
+    #[test]
+    fn tab_complete_wire_and_limits() {
+        assert_eq!(
+            s::TabComplete {
+                text: "ab".into(),
+                looked_at_block: None,
+            }
+            .encode()
+            .unwrap(),
+            vec![0x14, 2, b'a', b'b', 0]
+        );
+        assert_eq!(
+            s::TabComplete {
+                text: String::new(),
+                looked_at_block: Some(Position { x: 0, y: 4, z: 2 }),
+            }
+            .encode()
+            .unwrap(),
+            vec![0x14, 0, 1, 0, 0, 0, 0, 0x10, 0, 0, 2]
+        );
+        assert_eq!(
+            c::TabComplete {
+                matches: vec!["ab".into(), "c".into()],
+            }
+            .encode()
+            .unwrap(),
+            vec![0x3a, 2, 2, b'a', b'b', 1, b'c']
+        );
+        assert!(matches!(
+            ClientboundPacket::decode(&[0x3a, 1, 1, b'a']).unwrap(),
+            ClientboundPacket::TabComplete(_)
+        ));
+        assert!(s::TabComplete::decode(&[0x14, 5, b'a']).is_err());
+        assert!(s::TabComplete::decode(&[0x14, 0, 1, 0, 0]).is_err());
+        assert!(
+            s::TabComplete {
+                text: "x".repeat(32768),
+                looked_at_block: None,
+            }
+            .encode()
+            .is_err()
+        );
+
+        let mut bytes = vec![0x3a];
+        crate::codec::write_var_int(&mut bytes, i32::MAX);
+        assert!(matches!(
+            c::TabComplete::decode(&bytes),
+            Err(Error::TooManyEntries { .. })
+        ));
+        let mut bytes = vec![0x3a];
+        crate::codec::write_var_int(&mut bytes, -1);
+        assert!(matches!(
+            c::TabComplete::decode(&bytes),
+            Err(Error::NegativeLength(-1))
+        ));
+        let mut bytes = vec![0x3a];
+        crate::codec::write_var_int(&mut bytes, 2);
+        bytes.extend_from_slice(&[1, b'a']);
+        assert!(matches!(
+            c::TabComplete::decode(&bytes),
+            Err(Error::UnexpectedEof)
+        ));
+        let mut bytes = vec![0x3a, 1];
+        crate::codec::write_var_int(&mut bytes, i32::MAX);
+        assert!(matches!(
+            c::TabComplete::decode(&bytes),
+            Err(Error::StringTooLong { .. })
+        ));
+        let mut trailing = c::TabComplete {
+            matches: vec!["a".into()],
+        }
+        .encode()
+        .unwrap();
+        trailing.push(0);
+        assert!(matches!(
+            c::TabComplete::decode(&trailing),
+            Err(Error::TrailingBytes(1))
+        ));
+        assert!(
+            c::TabComplete {
+                matches: vec![String::new(); c::MAX_TAB_MATCHES + 1],
+            }
+            .encode()
+            .is_err()
+        );
+        assert!(
+            c::TabComplete {
+                matches: vec!["x".repeat(32768)],
+            }
+            .encode()
+            .is_err()
+        );
+        round_trip(c::TabComplete {
+            matches: vec!["x".into(); c::MAX_TAB_MATCHES],
+        });
     }
 
     #[test]
