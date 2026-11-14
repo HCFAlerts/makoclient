@@ -767,6 +767,7 @@ impl App {
             self.sim.set_abilities(flags, fly_speed, walk_speed);
         }
         if let Some(experience) = changes.experience {
+            self.containers.set_level(experience.1);
             self.experience = Some(experience);
         }
         if let Some(food) = changes.food {
