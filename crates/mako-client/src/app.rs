@@ -3819,7 +3819,12 @@ impl App {
                     .strip_prefix("disconnected: ")
                     .unwrap_or(&reason)
                     .to_string();
-                let reason = chat::plain(&chat::parse(&reason, &self.lang));
+                let mut reason = chat::plain(&chat::parse(&reason, &self.lang));
+                if let Some(server) = &mut self.local_server
+                    && !server.is_running()
+                {
+                    reason = "The local server has stopped.".into();
+                }
                 log::info!("disconnected: {reason}");
                 self.leave_game(Page::Disconnected {
                     kind: DisconnectKind::Lost,
@@ -4453,6 +4458,7 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.update_local_pause();
         if self.options.smoke {
             self.redraw(event_loop);
             return;

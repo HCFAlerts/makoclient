@@ -64,9 +64,13 @@ const DROP_STOP_TIMEOUT: Duration = Duration::from_secs(3);
 const PULSE_EVERY: Duration = if cfg!(test) {
     Duration::from_millis(300)
 } else {
-    Duration::from_secs(15)
+    Duration::from_secs(5)
 };
-const PULSE_LEN: Duration = Duration::from_millis(150);
+const PULSE_LEN: Duration = if cfg!(test) {
+    Duration::from_millis(150)
+} else {
+    Duration::from_millis(400)
+};
 #[cfg(unix)]
 const PID_FILE: &str = "server.pid";
 

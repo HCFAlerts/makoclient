@@ -6,7 +6,7 @@ use crate::items::{
     GuiQuad, HeldModel, HeldQuad, ItemDisplay, ItemModel, ItemModels, bake_element,
     bake_held_element,
 };
-use crate::{GUI_ATLAS_SIZE, Image, VersionJar, decode_png};
+use crate::{GUI_ATLAS_HEIGHT, GUI_ATLAS_SIZE, Image, VersionJar, decode_png};
 
 const TEXTURES: &str = "assets/minecraft/textures/";
 const SPAN: f32 = 64.0;
@@ -80,7 +80,7 @@ const SLOTS: [Slot; 9] = [
 
 fn paste(rgba: &mut [u8], image: &Image, slot: Slot) -> bool {
     let size = GUI_ATLAS_SIZE as usize;
-    if rgba.len() != size * size * 4
+    if rgba.len() != size * GUI_ATLAS_HEIGHT as usize * 4
         || image.width != 64
         || image.height < slot.rows
         || image.rgba.len() != (image.width * image.height * 4) as usize
@@ -347,7 +347,7 @@ mod tests {
     #[test]
     fn pasting_rejects_wrong_sizes_and_copies_rows() {
         let slot = SLOTS[4];
-        let mut atlas = vec![0u8; (GUI_ATLAS_SIZE * GUI_ATLAS_SIZE * 4) as usize];
+        let mut atlas = vec![0u8; (GUI_ATLAS_SIZE * GUI_ATLAS_HEIGHT * 4) as usize];
         let small = Image {
             width: 16,
             height: 16,
