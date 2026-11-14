@@ -68,10 +68,12 @@ mob_textures! {
     Creeper => "entity/creeper/creeper.png", 64, 32;
     CreeperArmor => "entity/creeper/creeper_armor.png", 64, 32;
     Spider => "entity/spider/spider.png", 64, 32;
+    SpiderEyes => "entity/spider_eyes.png", 64, 32;
     CaveSpider => "entity/spider/cave_spider.png", 64, 32;
     Enderman => "entity/enderman/enderman.png", 64, 32;
     EndermanEyes => "entity/enderman/enderman_eyes.png", 64, 32;
     Pig => "entity/pig/pig.png", 64, 32;
+    PigSaddle => "entity/pig/pig_saddle.png", 64, 32;
     Cow => "entity/cow/cow.png", 64, 32;
     Mooshroom => "entity/cow/mooshroom.png", 64, 32;
     Sheep => "entity/sheep/sheep.png", 64, 32;

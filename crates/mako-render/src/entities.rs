@@ -97,9 +97,10 @@ pub(crate) enum Layer {
     DepthOnly = 2,
     Label = 3,
     Glint = 4,
+    Emissive = 5,
 }
 
-const LAYERS: usize = 5;
+const LAYERS: usize = 6;
 const GLINT_SCALE: f32 = 3.0;
 const GLINT_SCROLL: [f32; 2] = [0.07, 0.025];
 
@@ -511,6 +512,28 @@ impl EntityMesh {
                 let local = face.corners.map(|c| c * PIXEL);
                 self.glint_quad(corners, local, uv);
             }
+        }
+    }
+
+    pub(crate) fn glow_box(
+        &mut self,
+        b: &SkinBox,
+        m: Mat4,
+        origin: (u32, u32),
+        color: Color,
+        scroll: [f32; 2],
+    ) {
+        let cell = [origin.0 as f32, origin.1 as f32];
+        for face in box_faces(b) {
+            let corners = face.corners.map(|c| m.transform_point3(c * PIXEL));
+            let [u0, v0, u1, v1] = face.uv;
+            let uv = [
+                [u0 + scroll[0], v0 + scroll[1]],
+                [u1 + scroll[0], v0 + scroll[1]],
+                [u1 + scroll[0], v1 + scroll[1]],
+                [u0 + scroll[0], v1 + scroll[1]],
+            ];
+            self.quad(Layer::Emissive, corners, uv, color, cell);
         }
     }
 
@@ -950,6 +973,14 @@ impl EntityRenderer {
                 wgpu::CompareFunction::LessEqual,
                 false,
                 "fs_glint",
+                additive,
+            ),
+            make_full(
+                "emissive",
+                Some(wgpu::Face::Back),
+                wgpu::CompareFunction::LessEqual,
+                false,
+                "fs_emissive",
                 additive,
             ),
         ];
@@ -1561,6 +1592,31 @@ mod tests {
         assert_eq!(SHEET_HEIGHT, GLINT_TOP + GLINT_SIZE);
         assert!(armour_origin(ARMOUR_TEXTURES - 1).0 + ARMOUR_WIDTH <= SHEET_WIDTH);
         assert_eq!(SKIN_SLOTS, 248);
+    }
+
+    #[test]
+    fn entity_shader_parses_and_validates() {
+        use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
+        let module = wgpu::naga::front::wgsl::parse_str(include_str!("entities.wgsl")).unwrap();
+        Validator::new(ValidationFlags::all(), Capabilities::all())
+            .validate(&module)
+            .unwrap();
+        assert!(module.entry_points.iter().any(|e| e.name == "fs_emissive"));
+    }
+
+    #[test]
+    fn glowing_eyes_ignore_the_lamp_and_shading() {
+        let p = crate::mob_model::MobInstance::new(
+            crate::mob_model::MobKind::Enderman,
+            crate::mob_model::MobLook::default(),
+            glam::Vec3::ZERO,
+        );
+        let mut mesh = EntityMesh::default();
+        mesh.set_lamp([0.2; 3]);
+        mesh.mob(&p);
+        let glow = &mesh.batches[Layer::Emissive as usize].vertices;
+        assert!(!glow.is_empty());
+        assert!(glow.iter().all(|v| v.color == [1.0, 1.0, 1.0, 1.0]));
     }
 
     fn in_cell(vertices: &[EntityVertex], origin: (u32, u32), width: f32, height: f32) -> bool {
