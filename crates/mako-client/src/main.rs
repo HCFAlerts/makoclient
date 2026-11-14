@@ -2,6 +2,7 @@ mod achievements;
 mod ambient;
 mod animation;
 mod app;
+mod block_ticks;
 mod boss;
 mod bot;
 mod brand;

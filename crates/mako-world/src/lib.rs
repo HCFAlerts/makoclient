@@ -178,6 +178,7 @@ pub struct World {
     pub breaks: BlockBreaks,
     pub tiles: Tiles,
     edited: FxHashSet<ColumnPos>,
+    changes: Option<Vec<[i32; 3]>>,
 }
 
 impl World {
@@ -209,6 +210,16 @@ impl World {
 
     pub fn take_edited_columns(&mut self) -> Vec<ColumnPos> {
         self.edited.drain().collect()
+    }
+
+    pub fn track_changes(&mut self) {
+        self.changes.get_or_insert_with(Vec::new);
+    }
+
+    pub fn take_changes(&mut self, out: &mut Vec<[i32; 3]>) {
+        if let Some(changes) = &mut self.changes {
+            out.append(changes);
+        }
     }
 
     pub fn column(&self, pos: ColumnPos) -> Option<&Column> {
@@ -261,6 +272,9 @@ impl World {
             state,
         );
         self.tiles.set_block([x, y, z], state);
+        if let Some(changes) = &mut self.changes {
+            changes.push([x, y, z]);
+        }
         self.edited.insert(ColumnPos {
             x: x >> 4,
             z: z >> 4,
@@ -312,6 +326,25 @@ mod tests {
         world.set_block(17, 70, 1, stone);
         world.remove_column(ColumnPos { x: 1, z: 0 });
         assert!(world.take_edited_columns().is_empty());
+    }
+
+    #[test]
+    fn changes_are_recorded_only_after_tracking_starts() {
+        let mut world = World::new();
+        world.insert_column(ColumnPos { x: 0, z: 0 }, Column::empty());
+        let stone = BlockState::new(1, 0);
+        let mut seen = Vec::new();
+        world.set_block(1, 70, 1, stone);
+        world.take_changes(&mut seen);
+        assert!(seen.is_empty());
+        world.track_changes();
+        world.set_block(2, 70, 2, stone);
+        world.set_block(3, 71, 3, BlockState::AIR);
+        world.take_changes(&mut seen);
+        assert_eq!(seen, vec![[2, 70, 2], [3, 71, 3]]);
+        seen.clear();
+        world.take_changes(&mut seen);
+        assert!(seen.is_empty());
     }
 
     #[test]

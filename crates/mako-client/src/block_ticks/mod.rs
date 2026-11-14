@@ -1,0 +1,327 @@
+use std::collections::BTreeMap;
+
+use mako_physics::floor_double;
+use mako_world::{BlockState, ColumnPos, SectionPos, World};
+use rustc_hash::FxHashMap;
+
+use crate::survival::rng::Rng;
+
+mod liquid;
+
+type Pos = [i32; 3];
+
+const RANDOM_RADIUS: i32 = 4;
+const RANDOM_PICKS: usize = 3;
+const MAX_SCHEDULED_PER_TICK: usize = 1000;
+const RANDOM_BLOCKS: &[u16] = &[];
+const NEIGHBOURS: [Pos; 7] = [
+    [0, 0, 0],
+    [1, 0, 0],
+    [-1, 0, 0],
+    [0, 1, 0],
+    [0, -1, 0],
+    [0, 0, 1],
+    [0, 0, -1],
+];
+
+#[derive(Debug, Default)]
+pub struct Output {
+    pub dirty: Vec<SectionPos>,
+    pub broken: Vec<(Pos, BlockState)>,
+}
+
+pub struct BlockTicks {
+    now: u64,
+    queue: BTreeMap<u64, Vec<Pos>>,
+    due: FxHashMap<Pos, u64>,
+    rng: Rng,
+    changes: Vec<Pos>,
+    picks: Vec<Pos>,
+    out: Output,
+}
+
+impl BlockTicks {
+    pub fn new(world: &mut World) -> Self {
+        world.track_changes();
+        Self::with_rng(Rng::from_clock())
+    }
+
+    fn with_rng(rng: Rng) -> Self {
+        Self {
+            now: 0,
+            queue: BTreeMap::new(),
+            due: FxHashMap::default(),
+            rng,
+            changes: Vec::new(),
+            picks: Vec::new(),
+            out: Output::default(),
+        }
+    }
+
+    pub fn output(&mut self) -> &mut Output {
+        &mut self.out
+    }
+
+    pub fn tick(&mut self, world: &mut World, around: [f64; 2], sky_dim: u8) {
+        self.now += 1;
+        self.react_to_changes(world);
+        self.run_scheduled(world);
+        let centre = ColumnPos {
+            x: floor_double(around[0]) >> 4,
+            z: floor_double(around[1]) >> 4,
+        };
+        sample_random_blocks(world, centre, &mut self.rng, &mut self.picks, |id| {
+            RANDOM_BLOCKS.contains(&id)
+        });
+        let mut picks = std::mem::take(&mut self.picks);
+        for pos in picks.drain(..) {
+            self.random_tick(world, pos, sky_dim);
+        }
+        self.picks = picks;
+    }
+
+    pub fn schedule(&mut self, pos: Pos, delay: u64) {
+        let at = self.now + delay.max(1);
+        if self.due.get(&pos).is_some_and(|&queued| queued <= at) {
+            return;
+        }
+        self.due.insert(pos, at);
+        self.queue.entry(at).or_default().push(pos);
+    }
+
+    fn react_to_changes(&mut self, world: &mut World) {
+        let mut changes = std::mem::take(&mut self.changes);
+        world.take_changes(&mut changes);
+        for at in changes.drain(..) {
+            for offset in NEIGHBOURS {
+                let near = [at[0] + offset[0], at[1] + offset[1], at[2] + offset[2]];
+                self.neighbour_changed(world, near);
+            }
+        }
+        self.changes = changes;
+    }
+
+    fn neighbour_changed(&mut self, world: &mut World, at: Pos) {
+        let Some(state) = state_at(world, at) else {
+            return;
+        };
+        match state.id() {
+            id if liquid::kind(id).is_some() => self.liquid_changed(world, at, state),
+            _ => {}
+        }
+    }
+
+    fn run_scheduled(&mut self, world: &mut World) {
+        let mut budget = MAX_SCHEDULED_PER_TICK;
+        while let Some(entry) = self.queue.first_entry() {
+            let at = *entry.key();
+            if at > self.now {
+                break;
+            }
+            for pos in entry.remove() {
+                if self.due.get(&pos) != Some(&at) {
+                    continue;
+                }
+                if budget == 0 {
+                    self.due.insert(pos, self.now + 1);
+                    self.queue.entry(self.now + 1).or_default().push(pos);
+                    continue;
+                }
+                budget -= 1;
+                self.due.remove(&pos);
+                self.scheduled_tick(world, pos);
+            }
+        }
+    }
+
+    fn scheduled_tick(&mut self, world: &mut World, at: Pos) {
+        let Some(state) = state_at(world, at) else {
+            return;
+        };
+        match state.id() {
+            id if liquid::kind(id).is_some() => self.liquid_tick(world, at, state),
+            _ => {}
+        }
+    }
+
+    fn random_tick(&mut self, _world: &mut World, _at: Pos, _sky_dim: u8) {}
+
+    fn put(&mut self, world: &mut World, at: Pos, state: BlockState) -> bool {
+        world.set_block_lit(at[0], at[1], at[2], state, &mut self.out.dirty)
+    }
+
+    fn replace(&mut self, world: &mut World, at: Pos, old: BlockState, state: BlockState) -> bool {
+        if !old.is_air() {
+            self.out.broken.push((at, old));
+        }
+        self.put(world, at, state)
+    }
+}
+
+pub fn sky_dimming(time_of_day: f64) -> u8 {
+    let angle = mako_render::daylight::celestial_angle(time_of_day);
+    let dark = (1.0 - ((angle * std::f32::consts::TAU).cos() * 2.0 + 0.2)).clamp(0.0, 1.0);
+    (dark * 11.0) as u8
+}
+
+fn state_at(world: &World, at: Pos) -> Option<BlockState> {
+    if !(0..mako_world::WORLD_HEIGHT).contains(&at[1]) {
+        return None;
+    }
+    world.column(ColumnPos {
+        x: at[0] >> 4,
+        z: at[2] >> 4,
+    })?;
+    Some(world.block(at[0], at[1], at[2]))
+}
+
+fn sample_random_blocks(
+    world: &World,
+    centre: ColumnPos,
+    rng: &mut Rng,
+    picks: &mut Vec<Pos>,
+    wanted: impl Fn(u16) -> bool,
+) {
+    picks.clear();
+    for dz in -RANDOM_RADIUS..=RANDOM_RADIUS {
+        for dx in -RANDOM_RADIUS..=RANDOM_RADIUS {
+            let column = ColumnPos {
+                x: centre.x + dx,
+                z: centre.z + dz,
+            };
+            let Some(data) = world.column(column) else {
+                continue;
+            };
+            for (sy, slot) in data.sections.iter().enumerate() {
+                let Some(section) = slot.as_ref().filter(|section| !section.is_empty()) else {
+                    continue;
+                };
+                for _ in 0..RANDOM_PICKS {
+                    let bits = rng.next_u32();
+                    let (lx, ly, lz) = (
+                        (bits & 15) as usize,
+                        ((bits >> 4) & 15) as usize,
+                        ((bits >> 8) & 15) as usize,
+                    );
+                    if wanted(section.get(lx, ly, lz).id()) {
+                        picks.push([
+                            column.x * 16 + lx as i32,
+                            sy as i32 * 16 + ly as i32,
+                            column.z * 16 + lz as i32,
+                        ]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mako_world::Column;
+
+    use super::*;
+
+    pub(super) const STONE: BlockState = BlockState::new(1, 0);
+
+    pub(super) fn flat_world(floor_y: i32, half: i32) -> World {
+        let mut world = World::new();
+        for cx in -half..=half {
+            for cz in -half..=half {
+                world.insert_column(ColumnPos { x: cx, z: cz }, Column::empty());
+            }
+        }
+        for x in -half * 16..half * 16 {
+            for z in -half * 16..half * 16 {
+                world.set_block(x, floor_y, z, STONE);
+            }
+        }
+        world
+    }
+
+    pub(super) fn run(ticks: &mut BlockTicks, world: &mut World, count: u32) {
+        for _ in 0..count {
+            ticks.tick(world, [0.0, 0.0], 0);
+        }
+    }
+
+    pub(super) fn ticks(world: &mut World) -> BlockTicks {
+        let mut ticks = BlockTicks::with_rng(Rng::new(7));
+        world.track_changes();
+        ticks.out = Output::default();
+        ticks
+    }
+
+    #[test]
+    fn a_scheduled_tick_waits_for_its_delay_and_keeps_the_earliest_request() {
+        let mut world = flat_world(60, 1);
+        let mut ticks = ticks(&mut world);
+        ticks.schedule([0, 61, 0], 5);
+        ticks.schedule([0, 61, 0], 9);
+        ticks.schedule([0, 61, 0], 3);
+        assert_eq!(ticks.due.get(&[0, 61, 0]), Some(&3));
+        for _ in 0..2 {
+            ticks.tick(&mut world, [0.0, 0.0], 0);
+        }
+        assert_eq!(ticks.due.len(), 1);
+        ticks.tick(&mut world, [0.0, 0.0], 0);
+        assert!(ticks.due.is_empty());
+    }
+
+    #[test]
+    fn the_scheduled_work_per_tick_is_bounded() {
+        let mut world = flat_world(60, 1);
+        let mut ticks = ticks(&mut world);
+        for x in 0..(MAX_SCHEDULED_PER_TICK as i32 + 50) {
+            ticks.schedule([x % 16, 61 + x / 16 % 4, x / 64], 1);
+        }
+        let queued = ticks.due.len();
+        ticks.tick(&mut world, [0.0, 0.0], 0);
+        assert_eq!(ticks.due.len(), queued - MAX_SCHEDULED_PER_TICK);
+        ticks.tick(&mut world, [0.0, 0.0], 0);
+        assert!(ticks.due.is_empty());
+    }
+
+    #[test]
+    fn random_picks_cover_three_cells_per_filled_section_near_the_centre_only() {
+        let world = flat_world(60, 6);
+        let mut rng = Rng::new(3);
+        let mut picks = Vec::new();
+        sample_random_blocks(
+            &world,
+            ColumnPos { x: 0, z: 0 },
+            &mut rng,
+            &mut picks,
+            |_| true,
+        );
+        let sections = (2 * RANDOM_RADIUS + 1).pow(2) as usize;
+        assert!(picks.len() <= sections * RANDOM_PICKS);
+        assert!(picks.len() > sections);
+        for pos in &picks {
+            assert!((pos[0] >> 4).abs() <= RANDOM_RADIUS && (pos[2] >> 4).abs() <= RANDOM_RADIUS);
+            assert!((48..64).contains(&pos[1]));
+        }
+        sample_random_blocks(
+            &world,
+            ColumnPos { x: 0, z: 0 },
+            &mut rng,
+            &mut picks,
+            |id| id == 1,
+        );
+        assert!(!picks.is_empty());
+        sample_random_blocks(
+            &world,
+            ColumnPos { x: 0, z: 0 },
+            &mut rng,
+            &mut picks,
+            |id| id == 2,
+        );
+        assert!(picks.is_empty());
+    }
+
+    #[test]
+    fn the_sky_dims_at_night_and_not_at_noon() {
+        assert_eq!(sky_dimming(6000.0), 0);
+        assert!(sky_dimming(18_000.0) >= 9);
+    }
+}
