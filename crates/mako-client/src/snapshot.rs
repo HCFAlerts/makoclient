@@ -2054,9 +2054,14 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         hud.draw(ui, &info, &inventory, Instant::now(), crosshair);
     }
     if let Some((mods, menu)) = &mut mod_scene {
-        if menu.is_none() {
+        let live = menu.as_ref().is_some_and(|menu| menu.shows_hud());
+        if menu.is_none() || live {
+            let shown = hud_mods::HudFrame {
+                sample: live,
+                ..frame
+            };
             let mut layout = Vec::new();
-            hud_mods::draw_all(ui, &mods.config, |id| mods.active(id), &frame, &mut layout);
+            hud_mods::draw_all(ui, &mods.config, |id| mods.active(id), &shown, &mut layout);
         }
         if let Some(menu) = menu {
             menu.draw(ui, view, mods, &frame);

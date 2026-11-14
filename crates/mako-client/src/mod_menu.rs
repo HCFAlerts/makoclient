@@ -202,7 +202,6 @@ enum Hit {
     Back,
     Setting(usize, usize, i8),
     ResetMod(usize),
-    Options,
     ResetLayout,
     EditorMods,
     Shop,
@@ -229,7 +228,6 @@ impl Hit {
                 | Self::Back
                 | Self::Setting(..)
                 | Self::ResetMod(_)
-                | Self::Options
                 | Self::ResetLayout
                 | Self::EditorMods
                 | Self::EditorBlur
@@ -278,7 +276,6 @@ impl Viewport {
 pub struct Outcome {
     pub click: bool,
     pub closed: bool,
-    pub options: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -784,16 +781,6 @@ fn mods_icon(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, color: Color) {
     }
 }
 
-fn layout_icon(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, color: Color) {
-    let k = r * 0.45;
-    for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-        let corner = (cx + sx * r, cy + sy * r);
-        ui.line(corner, (corner.0 - sx * k, corner.1), 1.3, color);
-        ui.line(corner, (corner.0, corner.1 - sy * k), 1.3, color);
-    }
-    ui.rect(cx - r * 0.45, cy - r * 0.3, r * 0.9, r * 0.6, color, 1.0);
-}
-
 fn poly(ui: &mut Ui, points: &[(f32, f32)], width: f32, color: Color) {
     for (i, &from) in points.iter().enumerate() {
         ui.line(from, points[(i + 1) % points.len()], width, color);
@@ -1167,26 +1154,30 @@ impl ModMenu {
         });
     }
 
-    fn gear_rect(rect: Rect, screen_w: f32) -> Rect {
-        let x = if rect.x + rect.w + 4.0 + EDITOR_GEAR > screen_w {
-            rect.x - 4.0 - EDITOR_GEAR
-        } else {
-            rect.x + rect.w + 4.0
-        };
-        let y = rect.y + rect.h - EDITOR_GEAR - 0.5;
-        Rect::new(x, y, EDITOR_GEAR, EDITOR_GEAR)
+    fn gear_rect(rect: Rect) -> Rect {
+        Rect::new(
+            rect.x + rect.w - EDITOR_GEAR - 1.0,
+            rect.y + rect.h - EDITOR_GEAR - 1.0,
+            EDITOR_GEAR,
+            EDITOR_GEAR,
+        )
     }
 
-    fn gear_at(&self, point: (f32, f32), screen_w: f32) -> Option<&'static str> {
+    fn gear_at(&self, point: (f32, f32)) -> Option<&'static str> {
         self.elements
             .iter()
             .rev()
-            .find(|(_, rect, _)| Self::gear_rect(*rect, screen_w).contains(point))
+            .find(|(_, rect, _)| rect.contains(point))
+            .filter(|(_, rect, _)| Self::gear_rect(*rect).contains(point))
             .map(|(id, ..)| *id)
     }
 
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    pub fn shows_hud(&self) -> bool {
+        self.open && self.page != Page::HudEditor
     }
 
     pub fn blur_background(&self, mods: &Mods) -> bool {
@@ -1475,9 +1466,8 @@ impl ModMenu {
         let hit = self.hit_at(self.menu_point(view));
         if self.page == Page::HudEditor && button == MouseButton::Left {
             self.editor_layout(view, mods, frame);
-            let screen_w = view.gui_size().0;
             if let Some(index) = self
-                .gear_at(self.gui_point(view), screen_w)
+                .gear_at(self.gui_point(view))
                 .and_then(|id| BUILTIN.iter().position(|info| info.id == id))
             {
                 self.show(Page::Mod(index));
@@ -1876,11 +1866,6 @@ impl ModMenu {
                 }
                 mods.changed();
             }
-            Hit::Options => {
-                self.close();
-                outcome.closed = true;
-                outcome.options = true;
-            }
             Hit::ResetLayout => {
                 for id in hud_mods::hud_ids() {
                     mods.config.set_placement(id, None);
@@ -1962,7 +1947,7 @@ impl ModMenu {
         let over_mod = self.page == Page::HudEditor && {
             let point = self.gui_point(view);
             self.handle_at(point).is_some()
-                || self.gear_at(point, view.gui_size().0).is_some()
+                || self.gear_at(point).is_some()
                 || self
                     .elements
                     .iter()
@@ -2286,13 +2271,7 @@ impl ModMenu {
 
     fn draw_sidebar(&mut self, ui: &mut Ui, side: Rect, mods: &Mods) {
         ui.rect(side.x, side.y, side.w, side.h, self.palette.card, 6.0);
-        SECTION.draw(
-            ui,
-            (side.x + 9.0, side.y + 7.0),
-            "Categories",
-            self.palette.muted,
-        );
-        let mut y = side.y + 21.0;
+        let mut y = side.y + 6.0;
         for (i, (filter, label)) in FILTERS.iter().enumerate() {
             let hit = Hit::Filter(i);
             let rect = Rect::new(side.x + 4.0, y, side.w - 8.0, 17.0);
@@ -2341,37 +2320,6 @@ impl ModMenu {
             self.push(rect, hit);
             y += rect.h + 2.0;
         }
-
-        let edit = Rect::new(side.x + 4.0, side.y + side.h - 22.0, side.w - 8.0, 18.0);
-        if self.is_focused(Hit::EditHud) {
-            outline(ui, edit, self.palette.accent, 4.0);
-        }
-        let hovered = self.is_hovered(Hit::EditHud);
-        let mut fill = self.palette.accent;
-        fill[3] = if hovered { 0.34 } else { 0.2 };
-        ui.rect(edit.x, edit.y, edit.w, edit.h, fill, 4.0);
-        let mut edge = self.palette.accent;
-        edge[3] = if hovered { 0.95 } else { 0.6 };
-        ui.stroke(edit.x, edit.y, edit.w, edit.h, edge, 4.0, 0.7);
-        let label = "Edit HUD";
-        let width = LABEL.width(ui, label) + 11.0;
-        let x = edit.x + (edit.w - width) / 2.0;
-        layout_icon(
-            ui,
-            (x + 3.0, edit.y + edit.h / 2.0),
-            2.6,
-            self.palette.accent_text,
-        );
-        LABEL.draw(
-            ui,
-            (
-                x + 11.0,
-                edit.y + (edit.h - ui.line_height(LABEL.size)) / 2.0,
-            ),
-            label,
-            rgb(TEXT),
-        );
-        self.push(edit, Hit::EditHud);
     }
 
     fn draw_mods(&mut self, ui: &mut Ui, body: Rect, mods: &Mods) {
@@ -2961,48 +2909,20 @@ impl ModMenu {
             self.toggle(ui, Self::right_control(row, 18.0, 9.0), hit, on);
             y += step;
         }
-        for (label, hint, hit, action) in [
-            (
-                "HUD layout",
-                "Right Shift opens it in game",
-                Hit::EditHud,
-                "Edit",
-            ),
-            (
-                "Reset HUD layout",
-                "Every HUD mod back to its place",
-                Hit::ResetLayout,
-                "Reset",
-            ),
-        ] {
-            let row = Rect::new(right_x, y, col_w, row_h);
-            self.setting_row(ui, row, label, Some(hint));
-            self.button(ui, Self::right_control(row, 40.0, 12.0), hit, action, false);
-            y += step;
-        }
-        self.section(ui, (right_x, y), col_w, "Game");
-        y += SECTION_H;
         let row = Rect::new(right_x, y, col_w, row_h);
-        self.setting_row(ui, row, "Minecraft options", Some("Video, controls, sound"));
+        self.setting_row(
+            ui,
+            row,
+            "Reset HUD layout",
+            Some("Every HUD mod back to its place"),
+        );
         self.button(
             ui,
             Self::right_control(row, 40.0, 12.0),
-            Hit::Options,
-            "Open",
+            Hit::ResetLayout,
+            "Reset",
             false,
         );
-        y += step;
-        let limited = BUILTIN
-            .iter()
-            .filter(|m| mods.reason(m.id).is_some())
-            .count();
-        let server = match limited {
-            0 => "This server does not limit any mod".to_string(),
-            1 => "This server turned off 1 mod".to_string(),
-            n => format!("This server turned off {n} mods"),
-        };
-        let row = Rect::new(right_x, y, col_w, row_h);
-        self.setting_row(ui, row, "Server rules", Some(&server));
     }
 
     fn mod_items(info: &ModInfo) -> Vec<Item> {
@@ -3385,21 +3305,18 @@ impl ModMenu {
                 let handle = corner.handle(rect);
                 ui.rect(handle.x, handle.y, handle.w, handle.h, edge, 0.5);
             }
-            let gear = Self::gear_rect(rect, w);
-            let on_gear = gear.contains(point) && self.drag.is_none();
-            let fill = if on_gear {
-                alpha(self.palette.accent, 0.95)
-            } else {
-                rgba(0x15171b, 0.85)
-            };
-            ui.rect(gear.x, gear.y, gear.w, gear.h, fill, gear.w / 2.0);
-            let center = (gear.x + gear.w / 2.0, gear.y + gear.h / 2.0);
-            let color = if on_gear || active {
-                rgb(TEXT)
-            } else {
-                rgba(TEXT, 0.7)
-            };
-            gear_icon(ui, center, gear.w * 0.42, color);
+            if active && self.drag.is_none() {
+                let gear = Self::gear_rect(rect);
+                let on_gear = gear.contains(point);
+                let fill = if on_gear {
+                    alpha(self.palette.accent, 0.95)
+                } else {
+                    rgba(0x0c0d10, 0.82)
+                };
+                ui.rect(gear.x, gear.y, gear.w, gear.h, fill, 1.5);
+                let center = (gear.x + gear.w / 2.0, gear.y + gear.h / 2.0);
+                gear_icon(ui, center, gear.w * 0.38, rgb(TEXT));
+            }
             if active && let Some(info) = mako_mods::find(id) {
                 let label = format!("{}  {}%", info.name, (scale * 100.0).round());
                 let width = ui.text_width(&label, 5.0, Weight::SemiBold) + 8.0;
@@ -3432,7 +3349,8 @@ impl ModMenu {
     }
 
     fn draw_editor_hub(&mut self, ui: &mut Ui, (w, h): (f32, f32)) {
-        const HINT: &str = "Drag to move. Scroll to resize, Shift for big steps. The gear opens settings. Right click resets. Esc when done.";
+        const HINT: &str =
+            "Drag to move. Scroll to resize. Right click resets. The gear opens settings.";
         const BUTTON: f32 = 24.0;
         const MAIN_W: f32 = 88.0;
         let glass = |amount: f32| rgba(0x0c0d10, amount);
@@ -3968,8 +3886,27 @@ mod tests {
         draw(&mut menu, &mods, &fixture);
         click(&mut menu, &mut mods, &fixture, Hit::EditorMods);
         assert_eq!(menu.page, Page::Mods);
-        click(&mut menu, &mut mods, &fixture, Hit::EditHud);
+        draw(&mut menu, &mods, &fixture);
+        assert!(menu.shows_hud());
+        assert!(menu.hits.iter().all(|&(_, hit)| hit != Hit::EditHud));
         assert!(menu.back().closed);
+    }
+
+    #[test]
+    fn settings_tab_has_no_editor_or_options_shortcuts() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Settings);
+        draw(&mut menu, &mods, &fixture);
+        assert!(menu.shows_hud());
+        assert!(menu.hits.iter().all(|&(_, hit)| hit != Hit::EditHud));
+        assert!(menu.hits.iter().any(|&(_, hit)| hit == Hit::ResetLayout));
+        menu.show(Page::Mod(0));
+        draw(&mut menu, &mods, &fixture);
+        click(&mut menu, &mut mods, &fixture, Hit::EditHud);
+        assert_eq!(menu.page, Page::HudEditor);
+        assert!(!menu.shows_hud());
     }
 
     #[test]
@@ -4266,7 +4203,7 @@ mod tests {
         draw(&mut menu, &mods, &fixture);
         let (id, rect, _) = menu.elements[0];
         let g = VIEW.gui();
-        let gear = ModMenu::gear_rect(rect, VIEW.gui_size().0);
+        let gear = ModMenu::gear_rect(rect);
         menu.cursor(
             (gear.x + gear.w / 2.0) * g,
             (gear.y + gear.h / 2.0) * g,
