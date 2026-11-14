@@ -4,9 +4,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use mako_assets::Image;
 
-use crate::daylight::{
-    Dimension, Environment, horizon_glow, moon_phase, sky_body_alpha, star_brightness,
-};
+use crate::daylight::{Dimension, Environment, Glow, horizon_glow, moon_phase, star_brightness};
 use crate::frame_uniforms::{FrameUniforms, Slot, slot_binding};
 use crate::queue_gate::GatedQueue;
 
@@ -175,9 +173,9 @@ fn glow_vertices(color: [f32; 3], alpha: f32, east: bool) -> [SkyVertex; GLOW_VE
         let (sin, cos) = angle.sin_cos();
         SkyVertex {
             pos: [
-                side * (BODY_DISTANCE + cos * GLOW_BULGE * alpha),
-                cos * GLOW_RADIUS,
-                sin * GLOW_RADIUS,
+                side * cos * GLOW_RADIUS,
+                cos * GLOW_BULGE * alpha,
+                -side * sin * GLOW_RADIUS,
             ],
             uv: [0.0; 2],
             color: [color[0], color[1], color[2], 0.0],
@@ -508,13 +506,16 @@ impl SkyRenderer {
                 env.sky[2] * 0.6 + 0.1,
                 1.0,
             ],
-            params: [stars, env.far, sky_body_alpha(env.weather), 0.0],
+            params: [stars, env.far, env.body_alpha(), 0.0],
         };
         uniforms.set(Slot::Sky, bytemuck::bytes_of(&uniform));
         self.has_stars = stars > 0.0;
-        let glow = horizon_glow(env.angle);
-        self.has_glow = glow.is_some();
-        if let Some(glow) = glow {
+        let glow = horizon_glow(env.angle).map(|glow| Glow {
+            alpha: glow.alpha * env.body_alpha(),
+            ..glow
+        });
+        self.has_glow = glow.is_some_and(|glow| glow.alpha > 0.0);
+        if let Some(glow) = glow.filter(|glow| glow.alpha > 0.0) {
             self.queue.write_buffer(
                 &self.vertices,
                 GLOW_START as u64 * VERTEX_SIZE,
@@ -604,13 +605,49 @@ mod tests {
     }
 
     #[test]
-    fn the_glow_faces_the_sun_side() {
+    fn the_glow_centre_faces_the_sun_side() {
         let east = glow_vertices([1.0; 3], 0.5, true);
-        assert!(east.iter().all(|v| v.pos[0] > 0.0));
+        assert_eq!(east[0].pos, [BODY_DISTANCE, 0.0, 0.0]);
         let west = glow_vertices([1.0; 3], 0.5, false);
-        assert!(west.iter().all(|v| v.pos[0] < 0.0));
+        assert_eq!(west[0].pos, [-BODY_DISTANCE, 0.0, 0.0]);
         assert_eq!(east[0].color[3], 0.5);
         assert_eq!(east[1].color[3], 0.0);
+    }
+
+    #[test]
+    fn the_glow_is_a_flat_fan_that_rises_toward_the_sun() {
+        for east in [true, false] {
+            let side = if east { 1.0 } else { -1.0 };
+            let fan = glow_vertices([1.0; 3], 1.0, east);
+            let sun_side = fan
+                .iter()
+                .skip(1)
+                .step_by(3)
+                .find(|v| (v.pos[0] * side - GLOW_RADIUS).abs() < 1e-3)
+                .unwrap();
+            assert!((sun_side.pos[1] - GLOW_BULGE).abs() < 1e-3);
+            assert!(sun_side.pos[2].abs() < 1e-3);
+            let behind = fan
+                .iter()
+                .skip(1)
+                .step_by(3)
+                .find(|v| (v.pos[0] * side + GLOW_RADIUS).abs() < 1e-3)
+                .unwrap();
+            assert!((behind.pos[1] + GLOW_BULGE).abs() < 1e-3);
+            for v in fan.iter().skip(1).step_by(3) {
+                let horizontal = (v.pos[0] * v.pos[0] + v.pos[2] * v.pos[2]).sqrt();
+                assert!((horizontal - GLOW_RADIUS).abs() < 1e-3);
+            }
+        }
+    }
+
+    #[test]
+    fn a_fainter_glow_rises_less() {
+        let high = glow_vertices([1.0; 3], 1.0, true);
+        let low = glow_vertices([1.0; 3], 0.25, true);
+        let top = |fan: &[SkyVertex]| fan.iter().map(|v| v.pos[1]).fold(f32::MIN, f32::max);
+        assert!((top(&high) - GLOW_BULGE).abs() < 1e-3);
+        assert!((top(&low) - GLOW_BULGE * 0.25).abs() < 1e-3);
     }
 
     #[test]

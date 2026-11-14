@@ -1,5 +1,6 @@
 pub mod arena;
 pub mod atlas;
+pub mod biome_colors;
 pub mod block_models;
 mod blur;
 pub mod boxes;
@@ -39,7 +40,7 @@ pub use atlas::checker_atlas;
 pub use boxes::Boxes;
 pub use camera::{Camera, MoveInput};
 pub use clouds::{CloudSettings, Weather};
-pub use daylight::{DayClock, Dimension, Lighting, SkyState, WeatherView};
+pub use daylight::{DayClock, Dimension, Lighting, SkyState, TorchFlicker, WeatherView};
 pub use entities::{
     Armour, Cape, EntityMesh, HandArm, HeldItem, LEATHER_DEFAULT, PlayerInstance, SKIN_SLOTS,
 };

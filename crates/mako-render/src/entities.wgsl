@@ -27,6 +27,17 @@ struct VertexOut {
     @location(3) rel: vec3<f32>,
 };
 
+fn fog_factor(distance: f32) -> f32 {
+    if fog.eye_start.w < 0.0 {
+        return 1.0 - exp(-fog.color_end.w * distance);
+    }
+    return clamp(
+        (distance - fog.eye_start.w) / (fog.color_end.w - fog.eye_start.w),
+        0.0,
+        1.0,
+    );
+}
+
 @vertex
 fn vs_main(v: VertexIn) -> VertexOut {
     var out: VertexOut;
@@ -47,11 +58,7 @@ fn fs_main(v: VertexOut) -> @location(0) vec4<f32> {
     }
     let flash_color = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0), v.extra.y < 0.0);
     let tinted = mix(base.rgb, flash_color, abs(v.extra.y));
-    let f = clamp(
-        (length(v.rel) - fog.eye_start.w) / (fog.color_end.w - fog.eye_start.w),
-        0.0,
-        1.0,
-    );
+    let f = fog_factor(length(v.rel));
     return vec4<f32>(mix(tinted * v.color.rgb, fog.color_end.rgb, f), base.a * v.color.a);
 }
 
@@ -67,11 +74,7 @@ fn fs_glint(v: VertexOut) -> @location(0) vec4<f32> {
     let t = fract(v.uv);
     let pixel = GLINT_ORIGIN + t * 64.0;
     let g = textureSample(sheet, sheet_sampler, pixel / SHEET_SIZE);
-    let f = clamp(
-        (length(v.rel) - fog.eye_start.w) / (fog.color_end.w - fog.eye_start.w),
-        0.0,
-        1.0,
-    );
+    let f = fog_factor(length(v.rel));
     return vec4<f32>(g.rgb * vec3<f32>(0.5, 0.25, 0.8) * 0.8 * (1.0 - f), 1.0);
 }
 

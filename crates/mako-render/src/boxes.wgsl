@@ -30,12 +30,19 @@ fn vs_main(v: VertexIn) -> VertexOut {
     return out;
 }
 
-@fragment
-fn fs_main(v: VertexOut) -> @location(0) vec4<f32> {
-    let f = clamp(
-        (length(v.rel) - fog.eye_start.w) / (fog.color_end.w - fog.eye_start.w),
+fn fog_factor(distance: f32) -> f32 {
+    if fog.eye_start.w < 0.0 {
+        return 1.0 - exp(-fog.color_end.w * distance);
+    }
+    return clamp(
+        (distance - fog.eye_start.w) / (fog.color_end.w - fog.eye_start.w),
         0.0,
         1.0,
     );
+}
+
+@fragment
+fn fs_main(v: VertexOut) -> @location(0) vec4<f32> {
+    let f = fog_factor(length(v.rel));
     return vec4<f32>(mix(v.color.rgb, fog.color_end.rgb, f), v.color.a);
 }

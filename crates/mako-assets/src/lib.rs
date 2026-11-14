@@ -431,6 +431,12 @@ fn colormap_center(jar: &mut VersionJar, path: &str, fallback: u32) -> u32 {
 }
 
 impl VersionJar {
+    pub fn biome_colormaps(&mut self) -> Result<(Image, Image)> {
+        let grass = decode_png(&self.read(GRASS_COLORMAP)?)?;
+        let foliage = decode_png(&self.read(FOLIAGE_COLORMAP)?)?;
+        Ok((grass, foliage))
+    }
+
     pub fn gui_atlas(&mut self) -> Result<GuiAtlas> {
         let mut image = self.gui_sheets()?;
         let icons = items::place_icons(self, &mut image.rgba, GUI_ATLAS_SIZE, GUI_ICONS_TOP)?;

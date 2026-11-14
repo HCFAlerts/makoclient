@@ -4,7 +4,12 @@ use mako_world::World;
 use mako_world::biome::{Precipitation, precipitation};
 
 pub const FANCY_RADIUS: i32 = 10;
+pub const FAST_RADIUS: i32 = 5;
 const REFRESH_SECONDS: f32 = 0.4;
+
+pub fn rain_radius(fancy: bool) -> i32 {
+    if fancy { FANCY_RADIUS } else { FAST_RADIUS }
+}
 
 fn stops_rain(id: u16) -> bool {
     blocks_movement(id) || matches!(id, 8..=11)
@@ -100,6 +105,16 @@ mod tests {
             }
         }
         world
+    }
+
+    #[test]
+    fn fast_graphics_halve_the_rain_radius() {
+        assert_eq!(rain_radius(true), 10);
+        assert_eq!(rain_radius(false), 5);
+        let world = floor_world(1);
+        let mut out = Vec::new();
+        collect_columns(&world, [0.5, 62.0, 0.5], rain_radius(false), &mut out);
+        assert_eq!(out.len(), 121);
     }
 
     #[test]

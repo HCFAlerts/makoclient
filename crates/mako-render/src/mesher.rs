@@ -1,9 +1,10 @@
-use mako_world::blocks::{RenderKind, RenderTables, StateRender, render_tables};
+use mako_world::blocks::{RenderKind, RenderTables, StateRender, render_tables, tint};
 use mako_world::light::{MAX_LIGHT, light_tables};
 use mako_world::model_state::{self, Dynamic};
-use mako_world::{BlockState, SECTION_SIZE, Section, SectionPos, World};
+use mako_world::{BlockState, ColumnPos, SECTION_SIZE, Section, SectionPos, World};
 use rayon::prelude::*;
 
+use crate::biome_colors::{self, BiomeColors, Kind};
 use crate::block_models::{self, Model, ModelSet};
 use crate::occlusion::Connectivity;
 use crate::vertex::{FACE_CROSS, MODEL_BIAS, ModelVertexFields, PackedVertex, VertexFields};
@@ -226,6 +227,111 @@ impl Cells<'_> {
     }
 }
 
+pub const PALETTE_SIZE: usize = 16;
+const WHITE_TINT: u32 = 0xFF_FFFF;
+const BIOME_PAD: usize = SECTION_SIZE + 2;
+const COLUMNS: usize = SECTION_SIZE * SECTION_SIZE;
+
+fn pack_rgb([r, g, b]: [u8; 3]) -> u32 {
+    u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)
+}
+
+fn rgb_distance(a: u32, b: u32) -> u32 {
+    (0..3)
+        .map(|i| {
+            let d = ((a >> (i * 8)) & 255) as i32 - ((b >> (i * 8)) & 255) as i32;
+            (d * d) as u32
+        })
+        .sum()
+}
+
+struct Tinter {
+    biomes: Box<[u8; BIOME_PAD * BIOME_PAD]>,
+    columns: Box<[[u32; COLUMNS]; 3]>,
+    ready: bool,
+    colors: Option<&'static BiomeColors>,
+    palette: [u32; PALETTE_SIZE],
+    len: usize,
+}
+
+impl Tinter {
+    fn new() -> Self {
+        Self {
+            biomes: Box::new([mako_world::biome::PLAINS; BIOME_PAD * BIOME_PAD]),
+            columns: Box::new([[WHITE_TINT; COLUMNS]; 3]),
+            ready: false,
+            colors: None,
+            palette: [WHITE_TINT; PALETTE_SIZE],
+            len: 1,
+        }
+    }
+
+    fn begin(&mut self, biomes: &[u8; BIOME_PAD * BIOME_PAD]) {
+        self.biomes.copy_from_slice(biomes);
+        self.ready = false;
+        self.palette = [WHITE_TINT; PALETTE_SIZE];
+        self.len = 1;
+    }
+
+    fn average(&mut self, colors: &BiomeColors) {
+        for (index, kind) in [Kind::Grass, Kind::Foliage, Kind::Water]
+            .into_iter()
+            .enumerate()
+        {
+            for z in 0..SECTION_SIZE {
+                for x in 0..SECTION_SIZE {
+                    let mut sum = [0u32; 3];
+                    for dz in 0..3 {
+                        for dx in 0..3 {
+                            let biome = self.biomes[(z + dz) * BIOME_PAD + x + dx];
+                            let c = colors.color(kind, biome);
+                            for (s, c) in sum.iter_mut().zip(c) {
+                                *s += u32::from(c);
+                            }
+                        }
+                    }
+                    self.columns[index][z * SECTION_SIZE + x] =
+                        pack_rgb(sum.map(|s| (s / 9) as u8));
+                }
+            }
+        }
+        self.ready = true;
+    }
+
+    fn intern(&mut self, color: u32) -> u32 {
+        let used = &self.palette[..self.len];
+        if let Some(slot) = used.iter().position(|c| *c == color) {
+            return slot as u32;
+        }
+        if self.len < PALETTE_SIZE {
+            self.palette[self.len] = color;
+            self.len += 1;
+            return (self.len - 1) as u32;
+        }
+        (1..PALETTE_SIZE)
+            .min_by_key(|slot| rgb_distance(self.palette[*slot], color))
+            .map_or(0, |slot| slot as u32)
+    }
+
+    fn slot(&mut self, kind: u8, x: u32, z: u32) -> u32 {
+        let biome_kind = match kind {
+            tint::NONE => return 0,
+            tint::GRASS => Kind::Grass,
+            tint::FOLIAGE => Kind::Foliage,
+            tint::WATER => Kind::Water,
+            fixed => return self.intern(pack_rgb(tint::color(fixed))),
+        };
+        let Some(colors) = self.colors.or_else(biome_colors::installed) else {
+            return self.intern(pack_rgb(tint::color(kind)));
+        };
+        if !self.ready {
+            self.average(colors);
+        }
+        let color = self.columns[biome_kind as usize][z as usize * SECTION_SIZE + x as usize];
+        self.intern(color)
+    }
+}
+
 pub const FACE_SLOTS: usize = 7;
 pub const PASS_OPAQUE: usize = 0;
 pub const PASS_CUTOUT: usize = 1;
@@ -237,6 +343,7 @@ pub struct SectionMesh {
     pub counts: [u32; 3],
     pub face_counts: [[u32; FACE_SLOTS]; 3],
     pub connectivity: Connectivity,
+    pub tints: [u32; PALETTE_SIZE],
 }
 
 impl Default for SectionMesh {
@@ -246,6 +353,7 @@ impl Default for SectionMesh {
             counts: [0; 3],
             face_counts: [[0; FACE_SLOTS]; 3],
             connectivity: Connectivity::OPEN,
+            tints: [WHITE_TINT; PALETTE_SIZE],
         }
     }
 }
@@ -286,6 +394,7 @@ pub struct SectionSnapshot {
     pub pos: SectionPos,
     padded: Box<[BlockState; PAD_VOLUME]>,
     light: Box<[u8; PAD_VOLUME]>,
+    biomes: Box<[u8; BIOME_PAD * BIOME_PAD]>,
 }
 
 pub fn snapshot_section(world: &World, pos: SectionPos) -> Option<SectionSnapshot> {
@@ -293,7 +402,42 @@ pub fn snapshot_section(world: &World, pos: SectionPos) -> Option<SectionSnapsho
     let mut padded = Box::new([BlockState::AIR; PAD_VOLUME]);
     let mut light = Box::new([0u8; PAD_VOLUME]);
     load_padded(&mut padded, &mut light, world, pos, section);
-    Some(SectionSnapshot { pos, padded, light })
+    let mut biomes = Box::new([mako_world::biome::PLAINS; BIOME_PAD * BIOME_PAD]);
+    load_biomes(&mut biomes, world, pos);
+    Some(SectionSnapshot {
+        pos,
+        padded,
+        light,
+        biomes,
+    })
+}
+
+fn load_biomes(out: &mut [u8; BIOME_PAD * BIOME_PAD], world: &World, pos: SectionPos) {
+    let mut around: [Option<&[u8; 256]>; 9] = [None; 9];
+    for dz in -1..=1i32 {
+        for dx in -1..=1i32 {
+            around[((dz + 1) * 3 + dx + 1) as usize] = world
+                .column(ColumnPos {
+                    x: pos.x + dx,
+                    z: pos.z + dz,
+                })
+                .and_then(|column| column.biomes.as_deref());
+        }
+    }
+    let side = |a: usize| match a {
+        0 => (0usize, SECTION_SIZE - 1),
+        a if a > SECTION_SIZE => (2, 0),
+        a => (1, a - 1),
+    };
+    for pz in 0..BIOME_PAD {
+        let (cz, lz) = side(pz);
+        for px in 0..BIOME_PAD {
+            let (cx, lx) = side(px);
+            if let Some(biomes) = around[cz * 3 + cx] {
+                out[pz * BIOME_PAD + px] = biomes[lz * SECTION_SIZE + lx];
+            }
+        }
+    }
 }
 
 fn load_padded(
@@ -373,6 +517,7 @@ pub struct Mesher {
     tables: &'static RenderTables,
     flags: &'static [u32],
     flood_stack: Vec<u16>,
+    tinter: Tinter,
     settings: TerrainSettings,
     models: Option<&'static ModelSet>,
 }
@@ -396,9 +541,15 @@ impl Mesher {
             tables: render_tables(),
             flags: neighbour_flags(),
             flood_stack: Vec::new(),
+            tinter: Tinter::new(),
             models: None,
             settings,
         }
+    }
+
+    pub fn with_biome_colors(mut self, colors: &'static BiomeColors) -> Self {
+        self.tinter.colors = Some(colors);
+        self
     }
 
     pub fn with_models(mut self, models: &'static ModelSet) -> Self {
@@ -420,6 +571,7 @@ impl Mesher {
     pub fn mesh_snapshot(&mut self, snap: &SectionSnapshot) -> SectionMesh {
         self.padded.copy_from_slice(&*snap.padded);
         self.light.copy_from_slice(&*snap.light);
+        self.tinter.begin(&snap.biomes);
         for list in self.lists.iter_mut().flatten() {
             list.clear();
         }
@@ -467,6 +619,7 @@ impl Mesher {
         let padded = cells.padded;
         let models = self.models.or_else(block_models::installed);
         let lists = &mut self.lists;
+        let tinter = &mut self.tinter;
         for y in 0..SECTION_SIZE {
             for z in 0..SECTION_SIZE {
                 let row = pad_index(0, y, z);
@@ -512,6 +665,7 @@ impl Mesher {
                                     &ctx,
                                     i,
                                     origin,
+                                    tinter,
                                 );
                             }
                         }
@@ -529,11 +683,10 @@ impl Mesher {
                     let origin = [x as u32, y as u32, z as u32];
                     let lists = &mut lists[pass];
                     if info.kind == RenderKind::Cross {
+                        let (tile, kind) = cross_look(tables, padded, i, info);
+                        let tint = tinter.slot(kind, origin[0], origin[2]);
                         emit_cross(
-                            tables,
-                            padded,
-                            i,
-                            info,
+                            (tile, tint),
                             origin,
                             VertexLight::flat(cells.cell_light(i)),
                             &mut lists[FACE_CROSS as usize],
@@ -569,6 +722,7 @@ impl Mesher {
                         }
                         let lights = cells.face_lights(n, face, settings.smooth_lighting);
                         let rotation = if face == 0 { top_rotation } else { 0 };
+                        let tint = tinter.slot(info.tint[face], origin[0], origin[2]);
                         emit_face(
                             &mut lists[face_slot(face, &tops)],
                             info,
@@ -576,7 +730,7 @@ impl Mesher {
                             origin,
                             &tops,
                             &lights,
-                            rotation,
+                            (rotation, tint),
                         );
                     }
                 }
@@ -610,6 +764,7 @@ impl Mesher {
             counts,
             face_counts,
             connectivity,
+            tints: self.tinter.palette,
         }
     }
 }
@@ -629,11 +784,10 @@ fn emit_face(
     origin: [u32; 3],
     tops: &[[u32; 2]; 2],
     lights: &[VertexLight; 4],
-    rotation: u32,
+    (rotation, tint): (u32, u32),
 ) {
     let tile = u32::from(info.tex[face]);
     let overlay = u32::from(info.overlay[face]);
-    let tint = u32::from(info.tint[face]);
     for (corner, c) in FACE_CORNERS[face].iter().enumerate() {
         let light = lights[corner];
         list.push(PackedVertex::pack(VertexFields {
@@ -733,8 +887,10 @@ fn emit_model(
     ctx: &ModelContext,
     i: usize,
     origin: [u32; 3],
+    tinter: &mut Tinter,
 ) {
     let own = VertexLight::flat(ctx.cells.cell_light(i));
+    let mut tints = [None; tint::COUNT];
     let mut cached: [Option<[VertexLight; 4]>; 6] = [None; 6];
     let half = MODEL_BIAS + 64;
     let base = origin.map(|o| o * 128);
@@ -757,6 +913,9 @@ fn emit_model(
             _ => None,
         };
         let flat = neighbour.map_or(own, |n| VertexLight::flat(ctx.cells.cell_light(n)));
+        let kind = usize::from(quad.tint) & (tint::COUNT - 1);
+        let slot =
+            *tints[kind].get_or_insert_with(|| tinter.slot(kind as u8, origin[0], origin[2]));
         for (corner, uv) in quad.corners.iter().zip(&quad.uvs) {
             let light = match smooth {
                 Some(lights) => {
@@ -779,7 +938,7 @@ fn emit_model(
                 u: u32::from(uv[0]),
                 v: u32::from(uv[1]),
                 tile: u32::from(quad.tile),
-                tint: u32::from(quad.tint),
+                tint: slot,
                 shade: u32::from(quad.shade),
                 sky: light.sky,
                 block: light.block,
@@ -789,20 +948,25 @@ fn emit_model(
     }
 }
 
-fn emit_cross(
+fn cross_look(
     tables: &RenderTables,
     padded: &[BlockState; PAD_VOLUME],
     i: usize,
     info: &StateRender,
+) -> (u16, u8) {
+    if info.top_half {
+        tables.double_plant_top(padded[i - PAD_LAYER].meta() & 7)
+    } else {
+        (info.tex[0], info.tint[0])
+    }
+}
+
+fn emit_cross(
+    (tile, tint): (u16, u32),
     origin: [u32; 3],
     light: VertexLight,
     list: &mut Vec<PackedVertex>,
 ) {
-    let (tile, tint) = if info.top_half {
-        tables.double_plant_top(padded[i - PAD_LAYER].meta() & 7)
-    } else {
-        (info.tex[0], info.tint[0])
-    };
     for quad in &CROSS_QUADS {
         for (corner, c) in quad.iter().enumerate() {
             list.push(PackedVertex::pack(VertexFields {
@@ -813,7 +977,7 @@ fn emit_cross(
                 face: FACE_CROSS,
                 tile: u32::from(tile),
                 overlay: 0,
-                tint: u32::from(tint),
+                tint,
                 rotation: 0,
                 sky: light.sky,
                 block: light.block,
@@ -1091,6 +1255,164 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn colors() -> &'static BiomeColors {
+        use mako_assets::Image;
+        let map = |blue: u8| {
+            let mut rgba = Vec::with_capacity(256 * 256 * 4);
+            for y in 0..256 {
+                for x in 0..256 {
+                    rgba.extend_from_slice(&[x as u8, y as u8, blue, 255]);
+                }
+            }
+            Image {
+                width: 256,
+                height: 256,
+                rgba,
+            }
+        };
+        let colors = BiomeColors::from_images(&map(1), &map(2)).unwrap();
+        Box::leak(Box::new(colors))
+    }
+
+    fn set_biomes(w: &mut World, column: ColumnPos, biome: impl Fn(usize, usize) -> u8) {
+        let mut ids = Box::new([mako_world::biome::PLAINS; 256]);
+        for z in 0..16 {
+            for x in 0..16 {
+                ids[z * 16 + x] = biome(x, z);
+            }
+        }
+        let mut data = Column::empty();
+        data.biomes = Some(ids);
+        w.insert_column(column, data);
+    }
+
+    fn tinted_mesh(w: &World) -> SectionMesh {
+        Mesher::new()
+            .with_biome_colors(colors())
+            .mesh_section(w, SectionPos { x: 0, y: 0, z: 0 })
+    }
+
+    fn top_tint(m: &SectionMesh) -> [u8; 3] {
+        let top = fields(m).into_iter().find(|f| f.face == 0).unwrap();
+        let c = m.tints[top.tint as usize];
+        [(c >> 16) as u8, (c >> 8) as u8, c as u8]
+    }
+
+    #[test]
+    fn grass_takes_the_colour_of_its_biome() {
+        let mut w = world();
+        set_biomes(&mut w, ColumnPos { x: 0, z: 0 }, |_, _| 2);
+        w.set_block(5, 2, 5, GRASS);
+        let expected = colors().color(Kind::Grass, 2);
+        assert_eq!(top_tint(&tinted_mesh(&w)), expected);
+    }
+
+    #[test]
+    fn grass_without_a_biome_array_is_plains_green() {
+        let mut w = world();
+        w.set_block(5, 2, 5, GRASS);
+        assert_eq!(
+            top_tint(&tinted_mesh(&w)),
+            colors().color(Kind::Grass, mako_world::biome::PLAINS)
+        );
+    }
+
+    #[test]
+    fn colours_blend_over_the_three_by_three_neighbourhood() {
+        let mut w = world();
+        set_biomes(
+            &mut w,
+            ColumnPos { x: 0, z: 0 },
+            |x, _| if x < 8 { 2 } else { 1 },
+        );
+        w.set_block(8, 2, 5, GRASS);
+        let desert = colors().color(Kind::Grass, 2);
+        let plains = colors().color(Kind::Grass, 1);
+        let expected =
+            [0, 1, 2].map(|i| ((3 * u32::from(desert[i]) + 6 * u32::from(plains[i])) / 9) as u8);
+        assert_eq!(top_tint(&tinted_mesh(&w)), expected);
+    }
+
+    #[test]
+    fn blending_reaches_into_the_neighbouring_column() {
+        let mut w = world();
+        set_biomes(&mut w, ColumnPos { x: 1, z: 0 }, |_, _| 2);
+        w.set_block(15, 2, 5, GRASS);
+        let desert = colors().color(Kind::Grass, 2);
+        let plains = colors().color(Kind::Grass, 1);
+        let expected =
+            [0, 1, 2].map(|i| ((3 * u32::from(desert[i]) + 6 * u32::from(plains[i])) / 9) as u8);
+        assert_eq!(top_tint(&tinted_mesh(&w)), expected);
+    }
+
+    #[test]
+    fn swamp_water_is_greenish_and_other_water_is_untinted() {
+        let mut w = world();
+        set_biomes(
+            &mut w,
+            ColumnPos { x: 0, z: 0 },
+            |x, _| if x < 8 { 6 } else { 1 },
+        );
+        for x in [2, 12] {
+            w.set_block(x, 2, 5, WATER);
+        }
+        let m = tinted_mesh(&w);
+        let mut seen = Vec::new();
+        for f in fields(&m).into_iter().filter(|f| f.face == 0) {
+            let c = m.tints[f.tint as usize];
+            seen.push((
+                (f.x / FULL) as i32,
+                [(c >> 16) as u8, (c >> 8) as u8, c as u8],
+            ));
+        }
+        let swamp = seen.iter().find(|(x, _)| *x == 2).unwrap().1;
+        let plains = seen.iter().find(|(x, _)| *x == 12).unwrap().1;
+        assert_eq!(swamp, [0xE0, 0xFF, 0xAE]);
+        assert_eq!(plains, [0xFF, 0xFF, 0xFF]);
+    }
+
+    #[test]
+    fn leaf_kinds_use_foliage_birch_and_spruce_colours() {
+        let mut w = world();
+        set_biomes(&mut w, ColumnPos { x: 0, z: 0 }, |_, _| 2);
+        w.set_block(2, 2, 2, BlockState::new(18, 0));
+        w.set_block(6, 2, 2, BlockState::new(18, 1));
+        w.set_block(10, 2, 2, BlockState::new(18, 2));
+        let m = tinted_mesh(&w);
+        let mut by_x = std::collections::BTreeMap::new();
+        for f in fields(&m).into_iter().filter(|f| f.face == 0) {
+            let c = m.tints[f.tint as usize];
+            by_x.insert(
+                (f.x / FULL) as i32,
+                [(c >> 16) as u8, (c >> 8) as u8, c as u8],
+            );
+        }
+        assert_eq!(by_x[&2], colors().color(Kind::Foliage, 2));
+        assert_eq!(by_x[&6], tint::color(tint::SPRUCE));
+        assert_eq!(by_x[&10], tint::color(tint::BIRCH));
+    }
+
+    #[test]
+    fn a_full_palette_falls_back_to_the_nearest_colour() {
+        let mut tinter = Tinter::new();
+        for i in 1..PALETTE_SIZE as u32 {
+            assert_eq!(tinter.intern(i * 0x10_0000), i);
+        }
+        let near = tinter.intern(0x30_0001);
+        assert_eq!(near, 3);
+        assert_eq!(tinter.intern(0xFF_FFFF), 0);
+        assert_eq!(tinter.len, PALETTE_SIZE);
+    }
+
+    #[test]
+    fn untinted_faces_use_the_white_slot() {
+        let mut w = world();
+        w.set_block(2, 2, 2, STONE);
+        let m = tinted_mesh(&w);
+        assert!(fields(&m).iter().all(|f| f.tint == 0));
+        assert_eq!(m.tints[0], 0xFF_FFFF);
     }
 
     #[test]

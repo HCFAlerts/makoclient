@@ -4,7 +4,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use mako_assets::{Animator, BlockAtlas, Image};
 use mako_world::SectionPos;
-use mako_world::blocks::{render_tables, tint};
+use mako_world::blocks::render_tables;
 use wgpu::util::DeviceExt;
 
 use crate::arena::FreeList;
@@ -13,7 +13,7 @@ use crate::daylight::FogUniform;
 use crate::frame_arena::{ArenaSlice, FrameArena};
 use crate::frame_uniforms::{FrameUniforms, Slot, slot_binding};
 use crate::frustum::Frustum;
-use crate::mesher::{FACE_SLOTS, SectionMesh, TerrainSettings};
+use crate::mesher::{FACE_SLOTS, PALETTE_SIZE, SectionMesh, TerrainSettings};
 use crate::occlusion::Occlusion;
 use crate::queue_gate::GatedQueue;
 use crate::vertex::PackedVertex;
@@ -64,12 +64,12 @@ struct DrawGroup {
 struct FrameUniform {
     view_proj: [[f32; 4]; 4],
     light: [f32; 4],
+    extra: [f32; 4],
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct StaticsUniform {
-    tints: [[f32; 4]; tint::COUNT],
     tiles: [[f32; 4]; MAX_TILES],
 }
 
@@ -120,6 +120,7 @@ pub struct WorldRenderer {
     fog_buffer: wgpu::Buffer,
     statics_buffer: wgpu::Buffer,
     origin_buffer: wgpu::Buffer,
+    palette_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
     atlas: BlockAtlas,
     terrain: TerrainSettings,
@@ -134,6 +135,8 @@ pub struct WorldRenderer {
     sun_brightness: f32,
     gamma: f32,
     ambient_light: f32,
+    torch_flicker: f32,
+    end_light: bool,
     atlas_texture: wgpu::Texture,
     atlas_view: wgpu::TextureView,
     animator: Option<Animator>,
@@ -292,19 +295,6 @@ fn atlas_view_and_sampler(
     (texture, view, sampler)
 }
 
-fn tint_table() -> [[f32; 4]; tint::COUNT] {
-    let mut out = [[1.0; 4]; tint::COUNT];
-    for (i, c) in tint::COLORS.iter().enumerate() {
-        out[i] = [
-            f32::from(c[0]) / 255.0,
-            f32::from(c[1]) / 255.0,
-            f32::from(c[2]) / 255.0,
-            1.0,
-        ];
-    }
-    out
-}
-
 fn index_data() -> Vec<u32> {
     let mut out = Vec::with_capacity(MAX_QUADS_PER_SECTION as usize * 6);
     for q in 0..MAX_QUADS_PER_SECTION {
@@ -320,9 +310,9 @@ fn world_bind_group(
     view: &wgpu::TextureView,
     sampler: &wgpu::Sampler,
     frame: wgpu::BindingResource<'_>,
-    buffers: [&wgpu::Buffer; 3],
+    buffers: [&wgpu::Buffer; 4],
 ) -> wgpu::BindGroup {
-    let [statics, origins, fog] = buffers;
+    let [statics, origins, fog, palettes] = buffers;
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("world"),
         layout,
@@ -350,6 +340,10 @@ fn world_bind_group(
             wgpu::BindGroupEntry {
                 binding: 5,
                 resource: fog.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: palettes.as_entire_binding(),
             },
         ],
     })
@@ -386,7 +380,6 @@ impl WorldRenderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let statics = StaticsUniform {
-            tints: tint_table(),
             tiles: tile_table(atlas, terrain.fancy),
         };
         let statics_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -397,6 +390,12 @@ impl WorldRenderer {
         let origin_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("section origins"),
             size: (MAX_SECTION_SLOTS * 16) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let palette_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("section tints"),
+            size: (MAX_SECTION_SLOTS * PALETTE_SIZE * 4) as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -457,6 +456,16 @@ impl WorldRenderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let frame_buffer = uniforms.buffer().clone();
@@ -470,7 +479,12 @@ impl WorldRenderer {
                 Slot::World,
                 std::mem::size_of::<FrameUniform>() as u64,
             ),
-            [&statics_buffer, &origin_buffer, &fog_buffer],
+            [
+                &statics_buffer,
+                &origin_buffer,
+                &fog_buffer,
+                &palette_buffer,
+            ],
         );
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("world"),
@@ -541,6 +555,7 @@ impl WorldRenderer {
             fog_buffer,
             statics_buffer,
             origin_buffer,
+            palette_buffer,
             index_buffer,
             atlas: atlas.clone(),
             terrain,
@@ -555,6 +570,8 @@ impl WorldRenderer {
             sun_brightness: 1.0,
             gamma: 0.0,
             ambient_light: 0.0,
+            torch_flicker: 0.0,
+            end_light: false,
             atlas_texture,
             atlas_view,
             animator: None,
@@ -666,6 +683,11 @@ impl WorldRenderer {
             u64::from(slot) * 16,
             bytemuck::bytes_of(&[min.x, min.y, min.z, 0.0f32]),
         );
+        self.queue.write_buffer(
+            &self.palette_buffer,
+            u64::from(slot) * (PALETTE_SIZE * 4) as u64,
+            bytemuck::cast_slice(&mesh.tints),
+        );
         self.slots[slot as usize] = Some(GpuSection {
             pos,
             min,
@@ -705,7 +727,17 @@ impl WorldRenderer {
             sun: self.sun_brightness,
             gamma: self.gamma,
             ambient: self.ambient_light,
+            flicker: self.torch_flicker,
+            end: self.end_light,
         }
+    }
+
+    pub fn set_torch_flicker(&mut self, flicker: f32) {
+        self.torch_flicker = flicker;
+    }
+
+    pub fn set_end_light(&mut self, end: bool) {
+        self.end_light = end;
     }
 
     pub fn set_gamma(&mut self, gamma: f32) {
@@ -756,7 +788,12 @@ impl WorldRenderer {
                 Slot::World,
                 std::mem::size_of::<FrameUniform>() as u64,
             ),
-            [&self.statics_buffer, &self.origin_buffer, &self.fog_buffer],
+            [
+                &self.statics_buffer,
+                &self.origin_buffer,
+                &self.fog_buffer,
+                &self.palette_buffer,
+            ],
         );
         self.atlas_texture = texture;
         self.atlas_view = view;
@@ -764,7 +801,6 @@ impl WorldRenderer {
 
     fn update_tiles(&mut self) {
         let statics = StaticsUniform {
-            tints: tint_table(),
             tiles: tile_table(&self.atlas, self.terrain.fancy),
         };
         self.queue
@@ -838,7 +874,13 @@ impl WorldRenderer {
         profiling::scope!("world prepare");
         let uniform = FrameUniform {
             view_proj: view_proj.to_cols_array_2d(),
-            light: [self.sun_brightness, self.gamma, self.ambient_light, 0.0],
+            light: [
+                self.sun_brightness,
+                self.gamma,
+                self.ambient_light,
+                self.torch_flicker,
+            ],
+            extra: [f32::from(u8::from(self.end_light)), 0.0, 0.0, 0.0],
         };
         uniforms.set(Slot::World, bytemuck::bytes_of(&uniform));
         let frustum = Frustum::from_view_proj(view_proj);
@@ -1141,6 +1183,7 @@ mod tests {
                 counts: [4, 0, 0],
                 face_counts: [[4, 0, 0, 0, 0, 0, 0], [0; 7], [0; 7]],
                 connectivity: Connectivity::OPEN,
+                tints: [0xFF_FFFF; crate::mesher::PALETTE_SIZE],
             },
         );
         assert_eq!(r.section_count(), 1);
@@ -1162,6 +1205,7 @@ mod tests {
             counts: [4, 0, 0],
             face_counts: [[4, 0, 0, 0, 0, 0, 0], [0; 7], [0; 7]],
             connectivity: Connectivity::OPEN,
+            tints: [0xFF_FFFF; crate::mesher::PALETTE_SIZE],
         }
     }
 
