@@ -1,10 +1,12 @@
 mod catalog;
 mod clicks;
+mod combo;
 mod config;
 pub mod control;
 mod crosshair;
 mod freelook;
 pub mod keys;
+mod sneak;
 mod sprint;
 mod zoom;
 
@@ -13,6 +15,7 @@ pub use catalog::{
     find,
 };
 pub use clicks::ClickRate;
+pub use combo::Combo;
 pub use config::{
     ConfigError, DEFAULT_ACCENT, MAX_CONFIG_BYTES, MenuTheme, ModConfig, Placement, SettingValue,
     WALLPAPERS, Wallpaper, format_color, parse_color,
@@ -21,6 +24,7 @@ pub use control::{ControlError, ServerPolicy};
 pub use crosshair::{CROSSHAIR_GRID, CrosshairPixels};
 pub use freelook::FreeLook;
 pub use keys::{Capture, KeyBind, KeyCapture};
+pub use sneak::SneakToggle;
 pub use sprint::SprintToggle;
 pub use zoom::Zoom;
 
@@ -33,9 +37,14 @@ pub const ARMOR_STATUS: &str = "armor_status";
 pub const POTION_STATUS: &str = "potion_status";
 pub const COORDINATES: &str = "coordinates";
 pub const TOGGLE_SPRINT: &str = "toggle_sprint";
+pub const TOGGLE_SNEAK: &str = "toggle_sneak";
 pub const FREELOOK: &str = "freelook";
 pub const CUSTOM_CROSSHAIR: &str = "custom_crosshair";
 pub const ZOOM: &str = "zoom";
 pub const ITEM_COUNTER: &str = "item_counter";
 pub const PLAYTIME: &str = "playtime";
 pub const RECONNECT: &str = "reconnect";
+pub const COMBO: &str = "combo_counter";
+pub const CLOCK: &str = "clock";
+pub const SERVER_ADDRESS: &str = "server_address";
+pub const MEMORY: &str = "memory";

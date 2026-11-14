@@ -68,7 +68,7 @@ use crate::links;
 use crate::menu::{DisconnectKind, Menu, MenuEvent, Page, config_dir, singleplayer_dir};
 use crate::mod_menu::{ModMenu, Viewport};
 use crate::mods::{Mods, Potions, mods_path};
-use crate::net::{NetSession, PlayerUpdate, Target, drop_packets, parse_uuid};
+use crate::net::{EntityEvent, NetSession, PlayerUpdate, Target, drop_packets, parse_uuid};
 use crate::options_menu::OptionsMenu;
 use crate::pack_menu::{PACK_ICON_X, PACK_ICON_Y, PackAction, PackEntry, PackMenu, PackPrompt};
 use crate::packs;
@@ -113,6 +113,8 @@ const PLAYER_HEIGHT: f32 = 1.8;
 const PLAYER_BORDER: f32 = 0.1;
 const NAME_TAG_RANGE: f32 = 64.0;
 const SNEAKING_NAME_TAG_RANGE: f32 = 32.0;
+const FREELOOK_HOLD: usize = 0;
+const FREELOOK_SNAP: usize = 2;
 const BELOW_NAME_RANGE: f32 = 10.0;
 const CHUNK_BORDER_RADIUS: i32 = 4;
 const BELOW_NAME_LIFT: f32 = 9.0 * 1.15 * mako_render::entities::NAME_TAG_SCALE;
@@ -1461,8 +1463,12 @@ impl App {
         }
         self.animator.track(&self.world.entities);
         self.projectiles.sync(&self.world.entities);
+        let own = net.own_entity_id();
         for &(id, event) in &changes.entity_events {
             self.animator.event(id, event);
+            if event == EntityEvent::Hurt {
+                self.mods.combo.hurt(id, own, now);
+            }
         }
         if let Some(dimension) = changes.dimension
             && let Some(gfx) = self.gfx.as_mut()
@@ -1802,6 +1808,7 @@ impl App {
     fn run_physics(&mut self, dt: f32) -> Result<()> {
         let mut input = self.input.physics();
         input.sprint = self.game_focused() && self.mods.sprint.key_down(input.sprint);
+        input.sneak = self.sneak_input(input.sneak);
         let net = &mut self.net;
         let clicker = &mut self.clicker;
         let clicks = &mut self.clicks;
@@ -1837,6 +1844,7 @@ impl App {
         let ambient = &mut self.ambient;
         let ambient_sounds = &mut self.ambient_sounds;
         let sounds = &mut self.sounds;
+        let combo = &mut self.mods.combo;
         let particles = &mut self.particles;
         let dig_face = &mut self.dig_face;
         let fov_ease = &mut self.fov_ease;
@@ -1970,6 +1978,9 @@ impl App {
                             ClickAction::Attack { id, player: other } => {
                                 if let Some(net) = net {
                                     net.send_attack(id)?;
+                                }
+                                if other {
+                                    combo.attack(id, Instant::now());
                                 }
                                 particles.attack(world, player, id);
                                 player.attack(other);
@@ -2510,6 +2521,12 @@ impl App {
                 }
                 self.input.set(Action::Sprint, pressed);
             }
+            Action::Sneak if self.mods.sneak.is_enabled() => {
+                if first && !self.sneak_flying() {
+                    self.mods.sneak.press();
+                }
+                self.input.set(Action::Sneak, pressed);
+            }
             Action::PlayerList => self.hud.server_ui.set_tab_down(pressed),
             Action::Chat if first && self.net.is_some() => {
                 self.open_screen(Screen::Chat(String::new()));
@@ -2638,8 +2655,10 @@ impl App {
     }
 
     fn view_perspective(&self) -> Perspective {
-        let third = self.mods.config.flag(mako_mods::FREELOOK, "third_person");
-        if self.perspective == Perspective::First && third && self.mods.freelook.is_active() {
+        let snap = self.mods.config.choice(mako_mods::FREELOOK, "mode") == FREELOOK_SNAP;
+        let third = snap || self.mods.config.flag(mako_mods::FREELOOK, "third_person");
+        let first = snap || self.perspective == Perspective::First;
+        if first && third && self.mods.freelook.is_active() {
             Perspective::Back
         } else {
             self.perspective
@@ -2676,6 +2695,21 @@ impl App {
         }
     }
 
+    fn sneak_flying(&self) -> bool {
+        self.free_fly || self.sim.player.abilities.flying
+    }
+
+    fn sneak_input(&mut self, held: bool) -> bool {
+        if !self.mods.sneak.is_enabled() {
+            return held;
+        }
+        let flying = self.sneak_flying();
+        if flying {
+            self.mods.sneak.release();
+        }
+        self.game_focused() && self.mods.sneak.key_down(held, flying)
+    }
+
     fn freelook_key(&mut self, code: Option<i32>, pressed: bool, repeat: bool) -> bool {
         if !self.mods.active(mako_mods::FREELOOK)
             || !self.mod_key(mako_mods::FREELOOK, code, pressed)
@@ -2685,7 +2719,7 @@ impl App {
         if repeat {
             return true;
         }
-        let toggle = self.mods.config.choice(mako_mods::FREELOOK, "mode") == 1;
+        let toggle = self.mods.config.choice(mako_mods::FREELOOK, "mode") != FREELOOK_HOLD;
         if pressed {
             if toggle && self.mods.freelook.is_active() {
                 self.mods.freelook.end();
@@ -2762,6 +2796,9 @@ impl App {
         let ping = self.hud_ping();
         let keys = self.input.hud_keys(self.attack_held, self.use_held);
         let sprint = self.sprint_state();
+        let now = Instant::now();
+        let combo = self.mods.combo.value(now);
+        let memory = self.hud_memory(now);
         let frame = HudFrame {
             font: &self.font,
             items: &self.item_icons,
@@ -2771,11 +2808,15 @@ impl App {
             ping,
             item_count: self.hud_item_count(),
             playtime: self.session_started_at.elapsed().as_secs(),
+            combo,
+            server: self.server.as_deref(),
+            memory,
             cps: (0, 0),
             keys,
             position: info.position,
             yaw: info.yaw,
             sprint,
+            sneak_toggled: self.mods.sneak.is_latched(),
             potions: self.potions.lines(),
             sample: false,
         };
@@ -3651,6 +3692,13 @@ impl App {
             .then(|| hud_mods::item_count(&self.mods.config, &self.world.inventory))
     }
 
+    fn hud_memory(&mut self, now: Instant) -> Option<u64> {
+        if !self.mods.active(mako_mods::MEMORY) {
+            return None;
+        }
+        self.mods.memory.bytes(now)
+    }
+
     fn scroll_playing(&mut self, delta: MouseScrollDelta) {
         if self.mods.zoom.scroll(wheel_lines(delta)) {
             return;
@@ -3755,6 +3803,7 @@ impl App {
     fn set_grab(&mut self, grab: bool) {
         if !grab {
             self.mods.zoom.cancel();
+            self.mods.sneak.release();
         }
         let Some(gfx) = &self.gfx else { return };
         if grab {
@@ -4050,6 +4099,8 @@ impl App {
         let info = self.hud_info();
         let ping = self.hud_ping();
         let item_count = self.hud_item_count();
+        let combo = self.mods.combo.value(now);
+        let memory = self.hud_memory(now);
         self.hud.advance(dt, &info);
         let render_camera = self.render_camera(dt);
         let cps = (
@@ -4165,11 +4216,15 @@ impl App {
             playtime: now
                 .saturating_duration_since(self.session_started_at)
                 .as_secs(),
+            combo,
+            server: self.server.as_deref(),
+            memory,
             cps,
             keys,
             position: info.position,
             yaw: info.yaw,
             sprint,
+            sneak_toggled: self.mods.sneak.is_latched(),
             potions: self.potions.lines(),
             sample: false,
         };
@@ -5008,6 +5063,78 @@ mod tests {
         assert!(app.playing_bind(mouse, true, false, false));
         assert!(app.mods.freelook.is_active());
         assert_eq!(app.render_camera(0.5).fov_y, normal);
+    }
+
+    #[test]
+    fn toggle_sneak_holds_sneak_until_a_screen_flight_or_server_lock_releases_it() {
+        let mut app = zoom_app();
+        let shift = LookTrigger::Key(KeyCode::ShiftLeft);
+        app.mods.toggle(mako_mods::TOGGLE_SNEAK);
+        assert!(app.playing_bind(shift, true, false, false));
+        assert!(app.mods.sneak.is_latched());
+        assert!(app.playing_bind(shift, false, false, false));
+        let held = app.input.physics().sneak;
+        assert!(app.sneak_input(held));
+
+        app.set_grab(false);
+        assert!(!app.mods.sneak.is_latched());
+        assert!(!app.sneak_input(false));
+
+        assert!(app.playing_bind(shift, true, false, false));
+        assert!(app.mods.sneak.is_latched());
+        app.mods.receive(
+            mako_mods::control::CHANNEL,
+            br#"{"v":1,"type":"disable","mods":["toggle_sneak"]}"#,
+        );
+        assert!(!app.mods.sneak.is_latched());
+        app.mods.receive(
+            mako_mods::control::CHANNEL,
+            br#"{"v":1,"type":"allow","mods":["toggle_sneak"]}"#,
+        );
+
+        app.sim.player.abilities.flying = true;
+        assert!(app.playing_bind(shift, true, false, false));
+        assert!(!app.mods.sneak.is_latched());
+        assert!(app.sneak_input(true));
+        assert!(!app.sneak_input(false));
+        assert!(app.playing_bind(shift, false, false, false));
+        app.sim.player.abilities.flying = false;
+        assert!(!app.sneak_input(false));
+    }
+
+    #[test]
+    fn snap_freelook_switches_to_third_person_and_back_without_turning_the_player() {
+        let mut app = zoom_app();
+        let mouse = LookTrigger::Mouse(MouseButton::Back);
+        app.mods.toggle(mako_mods::FREELOOK);
+        assert!(app.mods.config.set_value(
+            mako_mods::FREELOOK,
+            "mode",
+            SettingValue::Choice(FREELOOK_SNAP),
+        ));
+        assert!(app.mods.config.set_value(
+            mako_mods::FREELOOK,
+            "key",
+            SettingValue::Key(back_button())
+        ));
+        let angles = (app.sim.player.yaw, app.sim.player.pitch);
+        assert_eq!(app.view_perspective(), Perspective::First);
+
+        assert!(app.playing_bind(mouse, true, false, false));
+        assert!(app.mods.freelook.is_active());
+        assert_eq!(app.view_perspective(), Perspective::Back);
+        assert!(app.playing_bind(mouse, false, false, false));
+        assert!(app.mods.freelook.is_active());
+        assert_eq!(app.view_perspective(), Perspective::Back);
+
+        app.mouse_motion((120.0, -40.0));
+        assert_ne!(app.mods.freelook.angles(), Some(angles));
+        assert_eq!((app.sim.player.yaw, app.sim.player.pitch), angles);
+
+        assert!(app.playing_bind(mouse, true, false, false));
+        assert!(!app.mods.freelook.is_active());
+        assert_eq!(app.view_perspective(), Perspective::First);
+        assert_eq!((app.sim.player.yaw, app.sim.player.pitch), angles);
     }
 
     fn hand_is_drawn(app: &mut App) -> bool {
