@@ -1,18 +1,20 @@
 use std::time::{Duration, Instant};
 
+use mako_world::{BlockState, Entity, EntityKind, FixedPos, SectionPos, World};
+
 pub const PHASES: [&str; 12] = [
-    "sim+net",
-    "hud prep",
-    "ui build",
-    "skins+mesh",
-    "r.acquire",
-    "r.prepare",
-    "r.encode",
-    "r.submit",
-    "r.present",
-    "r.wait",
+    "game tick",
+    "build: hud",
+    "build: ui",
+    "build: mesh",
+    "acquire",
+    "uploads",
+    "build: draw",
+    "submit",
+    "present",
+    "gpu wait",
     "title",
-    "loop gap",
+    "input",
 ];
 
 pub const LOOP_GAP: usize = 11;
@@ -20,10 +22,79 @@ pub const LOOP_GAP: usize = 11;
 const DEFAULT_SECONDS: u64 = 15;
 const DEFAULT_WARMUP_SECONDS: u64 = 4;
 const RESERVED_FRAMES: usize = 1 << 18;
+const WORST_FRAMES: usize = 8;
+const MOUSE_INTERVAL: Duration = Duration::from_millis(1);
+const TICK_INTERVAL: Duration = Duration::from_millis(50);
+const MAX_BACKLOG: Duration = Duration::from_millis(100);
+pub const MOUSE_COUNTS_PER_EVENT: f64 = 1.0;
+const HEAVY_PLAYERS: i32 = 200;
+const HEAVY_MOBS: i32 = 100;
+const HEAVY_BLOCKS_PER_TICK: i32 = 6;
+const HEAVY_MOB_KIND: u8 = 54;
+const STONE: BlockState = BlockState::new(1, 0);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scene {
+    Menu,
+    Still,
+    Turn,
+    Heavy,
+}
+
+impl Scene {
+    fn parse(name: Option<&str>, demo: bool) -> Self {
+        match name {
+            Some("still") => Self::Still,
+            Some("turn") => Self::Turn,
+            Some("heavy") => Self::Heavy,
+            _ if demo => Self::Still,
+            _ => Self::Menu,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Menu => "menu",
+            Self::Still => "still",
+            Self::Turn => "turn",
+            Self::Heavy => "heavy",
+        }
+    }
+}
+
+struct Schedule {
+    interval: Duration,
+    next: Option<Instant>,
+}
+
+impl Schedule {
+    fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            next: None,
+        }
+    }
+
+    fn due(&mut self, now: Instant) -> Option<Instant> {
+        let next = self.next.get_or_insert(now);
+        if now.saturating_duration_since(*next) > MAX_BACKLOG {
+            *next = now;
+        }
+        if *next > now {
+            return None;
+        }
+        let at = *next;
+        *next += self.interval;
+        Some(at)
+    }
+}
 
 pub struct FrameStats {
     phases: Vec<Vec<f32>>,
     intervals: Vec<f32>,
+    begins: Vec<f32>,
+    reported: bool,
+    input_delays: Vec<f32>,
     started: Instant,
     last_begin: Option<Instant>,
     last_end: Option<Instant>,
@@ -32,7 +103,10 @@ pub struct FrameStats {
     recording: bool,
     presented_start: Option<u64>,
     presented_end: u64,
-    pub auto_demo: bool,
+    mouse: Schedule,
+    ticks: Schedule,
+    tick: u64,
+    pub scene: Scene,
     pub no_hud: bool,
     pub fullscreen: bool,
     pub window: Option<(u32, u32)>,
@@ -54,12 +128,19 @@ impl FrameStats {
             let (w, h) = v.split_once('x')?;
             Some((w.parse().ok()?, h.parse().ok()?))
         });
+        let scene = Scene::parse(
+            std::env::var("MAKO_FRAME_STATS_SCENE").ok().as_deref(),
+            flag("MAKO_FRAME_STATS_DEMO"),
+        );
         Some(Self {
             phases: PHASES
                 .iter()
                 .map(|_| Vec::with_capacity(RESERVED_FRAMES))
                 .collect(),
             intervals: Vec::with_capacity(RESERVED_FRAMES),
+            begins: Vec::with_capacity(RESERVED_FRAMES),
+            reported: false,
+            input_delays: Vec::with_capacity(RESERVED_FRAMES),
             started: Instant::now(),
             last_begin: None,
             last_end: None,
@@ -68,11 +149,35 @@ impl FrameStats {
             recording: false,
             presented_start: None,
             presented_end: 0,
-            auto_demo: flag("MAKO_FRAME_STATS_DEMO"),
+            mouse: Schedule::new(MOUSE_INTERVAL),
+            ticks: Schedule::new(TICK_INTERVAL),
+            tick: 0,
+            scene,
             no_hud: flag("MAKO_FRAME_STATS_NOHUD"),
             fullscreen: flag("MAKO_FRAME_STATS_FULLSCREEN"),
             window,
         })
+    }
+
+    pub fn auto_demo(&self) -> bool {
+        self.scene != Scene::Menu
+    }
+
+    pub fn next_mouse_event(&mut self, now: Instant) -> Option<Instant> {
+        if matches!(self.scene, Scene::Turn | Scene::Heavy) {
+            self.mouse.due(now)
+        } else {
+            None
+        }
+    }
+
+    pub fn next_heavy_tick(&mut self, now: Instant) -> Option<u64> {
+        if self.scene != Scene::Heavy {
+            return None;
+        }
+        self.ticks.due(now)?;
+        self.tick += 1;
+        Some(self.tick)
     }
 
     pub fn begin(&mut self, now: Instant) {
@@ -82,6 +187,8 @@ impl FrameStats {
             if let Some(last) = self.last_begin {
                 self.intervals
                     .push(now.saturating_duration_since(last).as_secs_f32() * 1000.0);
+                self.begins
+                    .push(last.saturating_duration_since(self.started).as_secs_f32());
             }
             if let Some(end) = self.last_end {
                 self.phase(LOOP_GAP, now.saturating_duration_since(end));
@@ -96,6 +203,12 @@ impl FrameStats {
         }
     }
 
+    pub fn input_delay(&mut self, d: Duration) {
+        if self.recording {
+            self.input_delays.push(d.as_secs_f32() * 1000.0);
+        }
+    }
+
     pub fn end(&mut self, now: Instant, presented: u64) -> bool {
         self.last_end = Some(now);
         if self.recording {
@@ -105,7 +218,9 @@ impl FrameStats {
         if now.duration_since(self.started) < self.warmup + self.run {
             return false;
         }
-        self.report();
+        if !std::mem::replace(&mut self.reported, true) {
+            self.report();
+        }
         true
     }
 
@@ -116,25 +231,55 @@ impl FrameStats {
             return;
         }
         let total: f64 = self.intervals.iter().map(|&ms| f64::from(ms)).sum();
+        let average = total / frames as f64;
+        let stutters = self
+            .intervals
+            .iter()
+            .filter(|&&ms| f64::from(ms) > average * 2.0)
+            .count();
+        self.report_worst();
         self.intervals.sort_by(|a, b| b.total_cmp(a));
-        let worst = &self.intervals[..frames.div_ceil(100)];
-        let worst_total: f64 = worst.iter().map(|&ms| f64::from(ms)).sum();
+        let low = |share: usize| {
+            let worst = &self.intervals[..frames.div_ceil(share)];
+            let sum: f64 = worst.iter().map(|&ms| f64::from(ms)).sum();
+            worst.len() as f64 * 1000.0 / sum
+        };
+        let (low_1, low_01) = (low(100), low(1000));
+        let drawn = frames as f64 * 1000.0 / total;
+        let presented = self.presented_end - self.presented_start.unwrap_or(self.presented_end);
+        let shown = presented as f64 * 1000.0 / total;
         eprintln!(
-            "frame stats: {frames} frames in {:.2} s, avg {:.0} fps ({:.4} ms), 1% low {:.0} fps, worst frame {:.3} ms",
+            "frame stats ({}): {frames} frames in {:.2} s, {drawn:.0} fps drawn, {shown:.0} fps shown on screen",
+            self.scene.name(),
             total / 1000.0,
-            frames as f64 * 1000.0 / total,
-            total / frames as f64,
-            worst.len() as f64 * 1000.0 / worst_total,
+        );
+        eprintln!(
+            "frame time: avg {average:.4} ms, 1% low {low_1:.0} fps, 0.1% low {low_01:.0} fps, worst frame {:.3} ms, {stutters} frames over 2x the average",
             self.intervals[0],
         );
-        let presented = self.presented_end - self.presented_start.unwrap_or(self.presented_end);
+        self.input_delays.sort_by(f32::total_cmp);
+        let (input_avg, input_p99) = if self.input_delays.is_empty() {
+            eprintln!("input delay: no input events in this scene");
+            (f64::NAN, f64::NAN)
+        } else {
+            let n = self.input_delays.len();
+            let sum: f64 = self.input_delays.iter().map(|&ms| f64::from(ms)).sum();
+            let p99 = f64::from(self.input_delays[((n - 1) as f64 * 0.99) as usize]);
+            eprintln!(
+                "input delay (event to the present call of the first shown frame that uses it): avg {:.3} ms, p99 {p99:.3} ms, worst {:.3} ms, {n} samples",
+                sum / n as f64,
+                self.input_delays[n - 1],
+            );
+            (sum / n as f64, p99)
+        };
         eprintln!(
-            "drawn {frames} frames, presented {presented} frames ({:.0} per s), the rest are drawn but not shown",
-            presented as f64 * 1000.0 / total,
+            "summary scene={} drawn={drawn:.0} shown={shown:.0} low1={low_1:.0} low01={low_01:.0} avg_ms={average:.4} worst_ms={:.3} over2x={stutters} input_avg_ms={input_avg:.3} input_p99_ms={input_p99:.3}",
+            self.scene.name(),
+            self.intervals[0],
         );
         eprintln!(
-            "{:<12} {:>9} {:>9} {:>9} {:>7}",
-            "phase", "mean ms", "p50 ms", "p99 ms", "share"
+            "{:<12} {:>9} {:>9} {:>9} {:>7}  (submit and present run on the render thread)",
+            "stage", "mean ms", "p50 ms", "p99 ms", "share"
         );
         for (name, samples) in PHASES.iter().zip(&mut self.phases) {
             if samples.is_empty() {
@@ -152,5 +297,136 @@ impl FrameStats {
                 sum * 100.0 / total,
             );
         }
+    }
+}
+
+impl FrameStats {
+    fn report_worst(&self) {
+        let mut order: Vec<usize> = (0..self.intervals.len()).collect();
+        order.sort_by(|&a, &b| self.intervals[b].total_cmp(&self.intervals[a]));
+        for &frame in order.iter().take(WORST_FRAMES) {
+            let mut line = format!(
+                "worst frame at {:.3} s: {:.3} ms",
+                self.begins[frame], self.intervals[frame]
+            );
+            for (name, samples) in PHASES.iter().zip(&self.phases) {
+                let near = samples.iter().skip(frame).take(2).copied();
+                let ms = near.fold(0.0, f32::max);
+                if ms >= self.intervals[frame] * 0.1 {
+                    line.push_str(&format!(", {name} {ms:.3}"));
+                }
+            }
+            eprintln!("{line}");
+        }
+    }
+}
+
+fn heavy_origin(index: i32, columns: i32) -> (i32, i32) {
+    (index % columns - columns / 2, 6 + index / columns)
+}
+
+pub fn spawn_heavy(world: &mut World) {
+    let y = 61 * 32;
+    for i in 0..HEAVY_PLAYERS {
+        let (x, z) = heavy_origin(i, 20);
+        let pos = FixedPos {
+            x: x * 48,
+            y,
+            z: z * 48,
+        };
+        let kind = EntityKind::Player {
+            uuid: i as u128 + 1,
+        };
+        world.entities.spawn(i + 1, Entity::new(kind, pos, 0, 0));
+    }
+    for i in 0..HEAVY_MOBS {
+        let (x, z) = heavy_origin(i, 10);
+        let pos = FixedPos {
+            x: x * 64 + 16,
+            y,
+            z: z * 64 + 16,
+        };
+        let kind = EntityKind::Mob {
+            kind: HEAVY_MOB_KIND,
+        };
+        world
+            .entities
+            .spawn(HEAVY_PLAYERS + i + 1, Entity::new(kind, pos, 0, 0));
+    }
+}
+
+pub fn tick_heavy(world: &mut World, tick: u64, dirty: &mut Vec<SectionPos>) {
+    let phase = (tick % 40) as i32;
+    let step: i8 = if phase < 20 { 4 } else { -4 };
+    for id in 1..=HEAVY_PLAYERS + HEAVY_MOBS {
+        let delta = if id % 2 == 0 {
+            [step, 0, 0]
+        } else {
+            [0, 0, step]
+        };
+        world.entities.move_relative(id, delta, true);
+        let yaw = ((tick as i32 * 3 + id * 7) & 0xff) as u8 as i8;
+        world.entities.look(id, yaw, 0, true);
+        world.entities.head_look(id, yaw);
+    }
+    let state = if tick.is_multiple_of(2) {
+        STONE
+    } else {
+        BlockState::AIR
+    };
+    for i in 0..HEAVY_BLOCKS_PER_TICK {
+        let (x, y, z) = (-30 + i * 12, 70, 20 + (i % 2) * 14);
+        if world.set_block(x, y, z, state).is_some() {
+            mako_render::sections_affected_by(x, y, z, dirty);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scene_names_parse_and_the_demo_flag_means_still() {
+        assert_eq!(Scene::parse(Some("turn"), false), Scene::Turn);
+        assert_eq!(Scene::parse(Some("heavy"), true), Scene::Heavy);
+        assert_eq!(Scene::parse(None, true), Scene::Still);
+        assert_eq!(Scene::parse(Some("other"), false), Scene::Menu);
+    }
+
+    #[test]
+    fn a_schedule_fires_once_per_interval_and_keeps_the_planned_time() {
+        let mut schedule = Schedule::new(Duration::from_millis(1));
+        let start = Instant::now();
+        assert_eq!(schedule.due(start), Some(start));
+        assert_eq!(schedule.due(start), None);
+        let later = start + Duration::from_micros(2500);
+        assert_eq!(schedule.due(later), Some(start + Duration::from_millis(1)));
+        assert_eq!(schedule.due(later), Some(start + Duration::from_millis(2)));
+        assert_eq!(schedule.due(later), None);
+    }
+
+    #[test]
+    fn a_schedule_drops_a_long_backlog() {
+        let mut schedule = Schedule::new(Duration::from_millis(1));
+        let start = Instant::now();
+        schedule.due(start);
+        let late = start + Duration::from_secs(1);
+        assert_eq!(schedule.due(late), Some(late));
+    }
+
+    #[test]
+    fn the_heavy_scene_moves_entities_and_changes_blocks() {
+        let mut world = crate::demo::demo_world();
+        spawn_heavy(&mut world);
+        assert_eq!(world.entities.len(), (HEAVY_PLAYERS + HEAVY_MOBS) as usize);
+        let before = world.entities.get(1).map(|e| e.pos);
+        let mut dirty = Vec::new();
+        tick_heavy(&mut world, 1, &mut dirty);
+        assert_ne!(world.entities.get(1).map(|e| e.pos), before);
+        assert_eq!(world.block(-30, 70, 20), BlockState::AIR);
+        tick_heavy(&mut world, 2, &mut dirty);
+        assert!(!dirty.is_empty());
+        assert_eq!(world.block(-30, 70, 20), STONE);
     }
 }

@@ -93,6 +93,8 @@ pub struct Renderer {
     worker: Option<Worker>,
     presented: u64,
     last_timings: RenderTimings,
+    input_stamps: Vec<Instant>,
+    input_delays: Vec<Duration>,
 }
 
 impl Drop for Renderer {
@@ -105,6 +107,7 @@ struct Job {
     commands: wgpu::CommandBuffer,
     frame: Option<wgpu::SurfaceTexture>,
     limit_in_flight: bool,
+    inputs: Vec<Instant>,
 }
 
 #[derive(Default)]
@@ -126,21 +129,33 @@ struct Worker {
     sender: Option<mpsc::Sender<Job>>,
     handle: Option<thread::JoinHandle<()>>,
     stats: Arc<WorkerStats>,
+    delays: mpsc::Receiver<(Instant, Vec<Instant>)>,
 }
 
 impl Worker {
     fn spawn(device: wgpu::Device, queue: wgpu::Queue, gate: Arc<Gate>) -> Option<Self> {
         let (sender, receiver) = mpsc::channel();
+        let (delay_sender, delays) = mpsc::channel();
         let stats = Arc::new(WorkerStats::default());
         let thread_stats = stats.clone();
         let handle = thread::Builder::new()
             .name("mako-render".into())
-            .spawn(move || run_worker(&device, &queue, &gate, &thread_stats, &receiver))
+            .spawn(move || {
+                run_worker(
+                    &device,
+                    &queue,
+                    &gate,
+                    &thread_stats,
+                    &receiver,
+                    &delay_sender,
+                );
+            })
             .ok()?;
         Some(Self {
             sender: Some(sender),
             handle: Some(handle),
             stats,
+            delays,
         })
     }
 
@@ -172,6 +187,7 @@ fn run_worker(
     gate: &Gate,
     stats: &WorkerStats,
     receiver: &mpsc::Receiver<Job>,
+    delays: &mpsc::Sender<(Instant, Vec<Instant>)>,
 ) {
     let mut in_flight = InFlight::new(MAX_FRAMES_IN_FLIGHT);
     let mut limited = false;
@@ -195,6 +211,9 @@ fn run_worker(
         let submitted = Instant::now();
         let mut present = Duration::ZERO;
         if let Some(frame) = job.frame {
+            if !job.inputs.is_empty() {
+                let _ = delays.send((submitted, job.inputs));
+            }
             queue.present(frame);
             present = submitted.elapsed();
         }
@@ -498,6 +517,8 @@ impl Renderer {
             gate,
             worker: None,
             presented: 0,
+            input_stamps: Vec::new(),
+            input_delays: Vec::new(),
             refresh_millihertz: None,
             vsync: true,
         }
@@ -532,6 +553,23 @@ impl Renderer {
 
     pub fn presented_frames(&self) -> u64 {
         self.presented
+    }
+
+    pub fn mark_input(&mut self, at: Instant) {
+        self.input_stamps.push(at);
+    }
+
+    pub fn take_input_delays(&mut self, mut each: impl FnMut(Duration)) {
+        if let Some(worker) = &self.worker {
+            while let Ok((presented, inputs)) = worker.delays.try_recv() {
+                for input in inputs {
+                    each(presented.saturating_duration_since(input));
+                }
+            }
+        }
+        for delay in self.input_delays.drain(..) {
+            each(delay);
+        }
     }
 
     pub fn last_timings(&self) -> RenderTimings {
@@ -998,6 +1036,11 @@ impl Renderer {
         self.last_timings.encode = (t2 - t1).saturating_sub(self.last_timings.prepare);
         let commands = encoder.finish();
         let capture = frame.is_some() && self.capture_requested;
+        let inputs = if frame.is_some() {
+            std::mem::take(&mut self.input_stamps)
+        } else {
+            Vec::new()
+        };
         if let (Some(worker), false) = (&self.worker, capture) {
             if frame.is_some() {
                 self.presented += 1;
@@ -1009,6 +1052,7 @@ impl Renderer {
                 commands,
                 frame,
                 limit_in_flight: self.pacing.is_some(),
+                inputs,
             };
             if !worker.send(&self.gate, job) {
                 log::error!("the render thread stopped");
@@ -1034,6 +1078,12 @@ impl Renderer {
             if std::mem::take(&mut self.capture_requested) {
                 self.screenshot = self.read_frame(&frame.texture);
             }
+            let presenting = Instant::now();
+            self.input_delays.extend(
+                inputs
+                    .into_iter()
+                    .map(|input| presenting.saturating_duration_since(input)),
+            );
             self.queue.present(frame);
             self.presented += 1;
             self.last_timings.present = t3.elapsed();

@@ -40,6 +40,7 @@ use crate::chat::{self, Click, Translations};
 use crate::containers::{ContainerUi, PlayerPreview};
 use crate::demo::{SPAWN, demo_world, section_positions};
 use crate::font::BitmapFont;
+use crate::framestats::{MOUSE_COUNTS_PER_EVENT, Scene, spawn_heavy, tick_heavy};
 use crate::game_options::GameOptions;
 use crate::gear;
 use crate::hand::{self, Carried, HandState};
@@ -680,6 +681,14 @@ impl App {
         self.world = demo_world();
         self.sim.spawn(SPAWN.0, SPAWN.1, SPAWN.2, SPAWN.3, SPAWN.4);
         self.sim.sync_camera(&mut self.camera);
+        if self
+            .frame_stats
+            .as_ref()
+            .is_some_and(|s| s.scene == Scene::Heavy)
+        {
+            spawn_heavy(&mut self.world);
+            self.animator.track(&self.world.entities);
+        }
         self.mesh_queue.push(&section_positions(&self.world));
         self.enter_game();
         log::info!("entered the demo world");
@@ -2009,13 +2018,62 @@ impl App {
         }
     }
 
+    fn mark_input(&mut self, at: Instant) {
+        if self.frame_stats.is_some()
+            && let Some(gfx) = &mut self.gfx
+        {
+            gfx.renderer.mark_input(at);
+        }
+    }
+
+    fn mouse_motion(&mut self, delta: (f64, f64)) {
+        if self.physics_active() {
+            let (dx, dy) = self.game_options.mouse_delta(delta);
+            self.sim.player.sensitivity = self.game_options.sensitivity;
+            if !self
+                .mods
+                .freelook
+                .turn(dx, dy, self.game_options.sensitivity)
+            {
+                self.sim.player.turn(dx, dy);
+                self.sim.sync_angles(&mut self.camera);
+            }
+        } else {
+            self.camera.rotate(delta.0 as f32, delta.1 as f32);
+        }
+    }
+
+    fn drive_stats_scene(&mut self, now: Instant) {
+        if !self.in_game {
+            return;
+        }
+        while let Some(at) = self
+            .frame_stats
+            .as_mut()
+            .and_then(|s| s.next_mouse_event(now))
+        {
+            self.mark_input(at);
+            self.mouse_motion((MOUSE_COUNTS_PER_EVENT, 0.0));
+        }
+        while let Some(tick) = self
+            .frame_stats
+            .as_mut()
+            .and_then(|s| s.next_heavy_tick(now))
+        {
+            let mut dirty = Vec::new();
+            tick_heavy(&mut self.world, tick, &mut dirty);
+            self.mesh_queue.push(&dirty);
+            self.animator.track(&self.world.entities);
+        }
+    }
+
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
         profiling::finish_frame!();
         profiling::scope!("frame");
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
-        if self.frame_stats.as_ref().is_some_and(|s| s.auto_demo)
+        if self.frame_stats.as_ref().is_some_and(|s| s.auto_demo())
             && !self.in_game
             && self.gfx.is_some()
         {
@@ -2024,6 +2082,7 @@ impl App {
         if let Some(s) = &mut self.frame_stats {
             s.begin(now);
         }
+        self.drive_stats_scene(now);
         let mut t_phase = now;
 
         if self.in_game {
@@ -2247,6 +2306,7 @@ impl App {
             s.phase(7, t.submit);
             s.phase(8, t.present);
             s.phase(9, t.wait);
+            gfx.renderer.take_input_delays(|delay| s.input_delay(delay));
             t_phase = Instant::now();
         }
         self.frames += 1;
@@ -2310,6 +2370,12 @@ impl ApplicationHandler for App {
             WindowEvent::Focused(false) | WindowEvent::CloseRequested
         ) {
             self.mod_menu.finish_edit(&self.mods);
+        }
+        if matches!(
+            event,
+            WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. }
+        ) {
+            self.mark_input(Instant::now());
         }
         if self.global_key(&event) {
             return;
@@ -2521,20 +2587,8 @@ impl ApplicationHandler for App {
             && self.grabbed
             && self.in_game
         {
-            if self.physics_active() {
-                let (dx, dy) = self.game_options.mouse_delta(delta);
-                self.sim.player.sensitivity = self.game_options.sensitivity;
-                if !self
-                    .mods
-                    .freelook
-                    .turn(dx, dy, self.game_options.sensitivity)
-                {
-                    self.sim.player.turn(dx, dy);
-                    self.sim.sync_angles(&mut self.camera);
-                }
-            } else {
-                self.camera.rotate(delta.0 as f32, delta.1 as f32);
-            }
+            self.mark_input(Instant::now());
+            self.mouse_motion(delta);
         }
     }
 
