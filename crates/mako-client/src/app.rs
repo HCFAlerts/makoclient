@@ -186,6 +186,9 @@ const MESH_BUDGET: std::time::Duration = std::time::Duration::from_millis(2);
 const DRAW_IN_ABOUT_TO_WAIT: bool = cfg!(windows);
 const LIMITER_SPIN: Duration = Duration::from_micros(1500);
 const PLAYER_LIGHT_HEIGHT: f32 = 1.62;
+const PLAYER_EYE_HEIGHT: f32 = 1.62;
+const SNEAKING_EYE_HEIGHT: f32 = 1.54;
+const MOB_EYE_SCALE: f32 = 0.85;
 const PLAYER_CULL_BELOW: Vec3 = Vec3::new(2.0, 1.0, 2.0);
 const PLAYER_CULL_ABOVE: Vec3 = Vec3::new(2.0, 3.5, 2.0);
 const MOB_CULL_MIN: f32 = 3.0;
@@ -262,6 +265,7 @@ pub struct App {
     experience: Option<(f32, i32)>,
     gamemode: u8,
     vehicle: Option<i32>,
+    camera_entity: Option<i32>,
     shift: bool,
     ctrl: bool,
     perspective: Perspective,
@@ -840,6 +844,7 @@ impl App {
             experience: None,
             gamemode: 0,
             vehicle: None,
+            camera_entity: None,
             shift: false,
             ctrl: false,
             perspective: Perspective::First,
@@ -1237,6 +1242,7 @@ impl App {
         self.experience = None;
         self.gamemode = 0;
         self.vehicle = None;
+        self.camera_entity = None;
         self.containers.reset();
         self.container_shown = false;
         self.open_screen(Screen::Playing);
@@ -1560,6 +1566,7 @@ impl App {
             self.mods.cooldowns.reset();
             self.sim.respawn();
             self.vehicle = None;
+            self.camera_entity = None;
             self.max_health = MAX_HEALTH;
             self.health = Some(MAX_HEALTH);
             self.air = MAX_AIR;
@@ -1625,6 +1632,10 @@ impl App {
         }
         if let Some(vehicle) = changes.vehicle {
             self.vehicle = (vehicle >= 0).then_some(vehicle);
+        }
+        if let Some(id) = changes.camera {
+            let own = self.net.as_ref().map(NetSession::entity_id);
+            self.camera_entity = (Some(id) != own).then_some(id);
         }
         if let Some(position) = changes.sign_editor {
             self.open_sign_editor(position);
@@ -2883,9 +2894,34 @@ impl App {
             first.yaw = camera_yaw(yaw);
             first.pitch = camera_pitch(pitch);
         }
+        if let Some((position, yaw, pitch)) = self.spectated_view() {
+            first.position = position;
+            first.yaw = camera_yaw(yaw);
+            first.pitch = camera_pitch(pitch);
+            return first;
+        }
         render_camera(&first, self.view_perspective(), |x, y, z| {
             blocks_camera(self.world.block(x, y, z).id())
         })
+    }
+
+    fn spectated_view(&self) -> Option<(Vec3, f32, f32)> {
+        let id = self.camera_entity?;
+        let entity = self.world.entities.get(id)?;
+        let sample = self.animator.get(id)?.sample(self.animator.partial());
+        let eye = match entity.kind {
+            EntityKind::Player { .. } if entity.is_sneaking() => SNEAKING_EYE_HEIGHT,
+            EntityKind::Player { .. } => PLAYER_EYE_HEIGHT,
+            EntityKind::Mob { kind } => {
+                mob_size(kind).map_or(0.0, |size| size.height * MOB_EYE_SCALE)
+            }
+            _ => 0.0,
+        };
+        Some((
+            sample.position + Vec3::Y * eye,
+            sample.body_yaw + sample.head_yaw,
+            sample.pitch,
+        ))
     }
 
     fn open_mod_menu(&mut self) {
@@ -3292,6 +3328,9 @@ impl App {
             let Some((kind, look)) = MobLook::from_entity(entity) else {
                 continue;
             };
+            if Some(*id) == self.camera_entity {
+                continue;
+            }
             let Some(motion) = self.animator.get(*id) else {
                 continue;
             };
@@ -3623,6 +3662,9 @@ impl App {
             let EntityKind::Player { uuid } = entity.kind else {
                 continue;
             };
+            if Some(*id) == self.camera_entity {
+                continue;
+            }
             let info = self.world.players.get(uuid);
             let hidden_model = match info {
                 Some(info) => invisible_to_viewer(board, local, &info.name, entity.is_invisible()),
@@ -3752,7 +3794,7 @@ impl App {
                 sneaking,
             );
         }
-        if self.view_perspective().is_third()
+        if (self.view_perspective().is_third() || self.camera_entity.is_some())
             && self.sim.is_active()
             && let Some(sample) = self.self_model.sample()
         {
@@ -3893,7 +3935,11 @@ impl App {
         self.hand
             .set_look(self.sim.player.yaw, self.sim.player.pitch);
         self.hand.advance(dt, carried);
-        if self.view_perspective().is_third() || self.hud.hidden || self.free_fly {
+        if self.view_perspective().is_third()
+            || self.hud.hidden
+            || self.free_fly
+            || self.camera_entity.is_some()
+        {
             return;
         }
         let Some(sample) = self.self_model.sample() else {
@@ -5291,6 +5337,31 @@ mod tests {
         app.open_screen(Screen::Playing);
         assert!(app.playing_bind(c, true, true, false));
         assert_eq!(app.render_camera(0.5).fov_y, before.fov_y);
+    }
+
+    #[test]
+    fn the_camera_packet_moves_the_render_camera_to_the_entity_eyes() {
+        let mut app = zoom_app();
+        let own = app.render_camera(0.0).position;
+        let at = mako_world::FixedPos {
+            x: 32 * 10,
+            y: 32 * 70,
+            z: 0,
+        };
+        app.world
+            .entities
+            .spawn(7, Entity::new(EntityKind::Player { uuid: 7 }, at, 0, 0));
+        app.animator.track(&app.world.entities);
+        app.camera_entity = Some(7);
+        let view = app.render_camera(0.0);
+        assert!(
+            (view.position - Vec3::new(10.0, 71.62, 0.0)).length() < 0.01,
+            "{:?}",
+            view.position
+        );
+        assert!((view.yaw - camera_yaw(0.0)).abs() < 0.01);
+        app.camera_entity = None;
+        assert_eq!(app.render_camera(0.0).position, own);
     }
 
     #[test]
