@@ -556,7 +556,7 @@ pub const BUILTIN: &[ModInfo] = &[
     ModInfo {
         id: crate::BLOCK_OUTLINE,
         name: "Block outline",
-        description: "Changes the colour and thickness of the block selection outline.",
+        description: "Changes the colour, thickness and fill of the block selection outline.",
         category: Category::Visual,
         new: true,
         hud: None,
@@ -567,11 +567,13 @@ pub const BUILTIN: &[ModInfo] = &[
                 label: "Line thickness",
                 kind: SettingKind::Range {
                     min: 1.0,
-                    max: 4.0,
+                    max: 5.0,
                     step: 0.5,
                     default: 2.0,
                 },
             },
+            toggle("fill", "Fill selected faces", false),
+            color("fill_color", "Fill color", 0xffffff33, true),
         ],
     },
     ModInfo {
