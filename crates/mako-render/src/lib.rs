@@ -11,6 +11,9 @@ pub mod frustum;
 pub mod gpu;
 pub mod mesh_queue;
 pub mod mesher;
+pub mod mob_model;
+pub mod mob_parts;
+pub mod objects;
 pub mod occlusion;
 pub mod outline;
 pub mod pacing;
@@ -29,7 +32,7 @@ pub use atlas::checker_atlas;
 pub use boxes::Boxes;
 pub use camera::{Camera, MoveInput};
 pub use clouds::{CloudSettings, Weather};
-pub use daylight::{DayClock, Dimension, SkyState, WeatherView};
+pub use daylight::{DayClock, Dimension, Lighting, SkyState, WeatherView};
 pub use entities::{
     Armour, Cape, EntityMesh, HandArm, HeldItem, LEATHER_DEFAULT, PlayerInstance, SKIN_SLOTS,
 };
@@ -37,6 +40,11 @@ pub use frustum::Frustum;
 pub use gpu::{RenderError, Renderer, Screenshot, backend_candidates};
 pub use mesh_queue::MeshQueue;
 pub use mesher::{Mesher, SectionMesh, mesh_sections, sections_affected_by};
+pub use mob_model::{MobInstance, MobKind, MobLook, mob_kind};
+pub use objects::{
+    CartTilt, PAINTING_ART, StandInstance, arrow_direction, facing, painting_center,
+    wobble_degrees, xp_icon,
+};
 pub use occlusion::Connectivity;
 pub use particles::{BlockTiles, MAX_PARTICLES, ParticleBatch, ParticleInstance};
 pub use player_model::{

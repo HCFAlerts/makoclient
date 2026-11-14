@@ -3,6 +3,7 @@
 mod animation;
 mod atlas;
 mod items;
+mod mobs;
 mod skin;
 mod store;
 mod tile_items;
@@ -17,6 +18,10 @@ pub use animation::{Animator, TileAnimation, TileUpdate};
 pub use atlas::{MAX_ATLAS_SIZE, pack_atlas};
 pub use items::{
     GuiQuad, HeldModel, HeldQuad, ICON, ItemDisplay, ItemModel, ItemModels, Layer, TINT_NONE,
+};
+pub use mobs::{
+    GLINT_SIZE, MOB_AREA_HEIGHT, MOB_AREA_WIDTH, MOB_ORIGINS, MOB_TEXTURE_COUNT, MOB_TEXTURES,
+    MobTexture, MobTextureSpec,
 };
 pub use skin::{
     CAPE_HEIGHT, CAPE_WIDTH, LEGACY_SKIN_HEIGHT, MAX_TEXTURE_BYTES, convert_skin, player_cape,

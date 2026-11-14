@@ -14,17 +14,20 @@ use mako_physics::{
 };
 use mako_render::crack::Crack;
 use mako_render::first_person::HandUse;
+use mako_render::objects::{arrow_direction, tnt_flash, tnt_swell, wobble_degrees};
 use mako_render::player_model::display_matrix;
 use mako_render::sections_affected_by;
 use mako_render::{
-    Boxes, Camera, Cape, CapeSwing, CloudSettings, DayClock, Dimension, EntityMesh, Frustum,
-    HandArm, INVENTORY_MODEL_SCALE, MeshQueue, PlayerInstance, PlayerPose, Renderer, SkyState,
-    WeatherState, backend_candidates, checker_atlas, mesh_sections, name_tag_anchor, rgba,
+    Boxes, Camera, Cape, CapeSwing, CartTilt, CloudSettings, DayClock, Dimension, EntityMesh,
+    Frustum, HandArm, INVENTORY_MODEL_SCALE, Lighting, MeshQueue, MobInstance, MobKind, MobLook,
+    PlayerInstance, PlayerPose, Renderer, SkyState, StandInstance, WeatherState, backend_candidates,
+    checker_atlas, mesh_sections, name_tag_anchor, rgba,
 };
 use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START};
 use mako_world::{
-    EQUIPMENT_SLOTS, Entities, Entity, EntityKind, Medium, SKIN_PART_CAPE, SKIN_PARTS_ALL,
-    SLOT_HELD, SectionPos, World, Worn, item_data::ITEM_BOW, mob_size,
+    EQUIPMENT_SLOTS, Entities, Entity, EntityKind, Medium, OBJECT_ARMOR_STAND, OBJECT_ITEM,
+    OBJECT_ITEM_FRAME, SKIN_PART_CAPE, SKIN_PARTS_ALL, SLOT_HELD, SectionPos, World, Worn,
+    item_data::ITEM_BOW, mob_size, object_size,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -177,6 +180,8 @@ pub struct App {
     entity_view: HashMap<i32, Vec3>,
     animator: Animator,
     skins_loaded: bool,
+    mobs_loaded: bool,
+    glint_clock: f32,
     skins: Skins,
     health: Option<f32>,
     saturation: f32,
@@ -396,6 +401,105 @@ pub fn load_armour(renderer: &Renderer) {
     }
 }
 
+const OBJECT_ARROW: u8 = 60;
+const OBJECT_SNOWBALL: u8 = 61;
+const OBJECT_EGG: u8 = 62;
+const OBJECT_FIREBALL: u8 = 63;
+const OBJECT_SMALL_FIREBALL: u8 = 64;
+const OBJECT_PEARL: u8 = 65;
+const OBJECT_WITHER_SKULL: u8 = 66;
+const OBJECT_EYE: u8 = 72;
+const OBJECT_POTION: u8 = 73;
+const OBJECT_XP_BOTTLE: u8 = 75;
+const OBJECT_FIREWORK: u8 = 76;
+const OBJECT_LEASH_KNOT: u8 = 77;
+const OBJECT_BOBBER: u8 = 90;
+const ITEM_SNOWBALL: u16 = 332;
+const ITEM_EGG: u16 = 344;
+const ITEM_PEARL: u16 = 368;
+const ITEM_POTION: u16 = 373;
+const ITEM_EYE: u16 = 381;
+const ITEM_XP_BOTTLE: u16 = 384;
+const ITEM_FIRE_CHARGE: u16 = 385;
+const ITEM_FIREWORK: u16 = 401;
+const META_CART_DIRECTION: usize = 18;
+const META_CART_DAMAGE: usize = 19;
+const META_WITHER_SKULL_BLUE: usize = 10;
+const OBJECT_BOAT: u8 = 1;
+const OBJECT_MINECART: u8 = 10;
+const OBJECT_TNT: u8 = 50;
+const OBJECT_FALLING_BLOCK: u8 = 70;
+const BLOCK_TNT: u16 = 46;
+const TNT_FUSE: f32 = 80.0;
+const META_CART_BLOCK: usize = 20;
+
+fn hit_wobble(entity: &Entity, hit: f32, partial: f32) -> f32 {
+    let damage = entity.meta_float(META_CART_DAMAGE) - partial;
+    wobble_degrees(hit, damage, entity.meta_int(META_CART_DIRECTION))
+}
+
+fn cart_block(kind: i32) -> Option<i32> {
+    match kind {
+        1 => Some(54),
+        2 => Some(61),
+        3 => Some(46),
+        4 => Some(52),
+        5 => Some(154),
+        6 => Some(137),
+        _ => None,
+    }
+}
+
+fn object_drawn(kind: EntityKind) -> bool {
+    match kind {
+        EntityKind::XpOrb { .. } | EntityKind::Painting { .. } => true,
+        EntityKind::Object { kind, .. } => matches!(
+            kind,
+            OBJECT_BOAT
+                | OBJECT_ITEM
+                | OBJECT_MINECART
+                | OBJECT_TNT
+                | OBJECT_FALLING_BLOCK
+                | OBJECT_ITEM_FRAME
+                | OBJECT_ARMOR_STAND
+                | OBJECT_ARROW
+                | OBJECT_SNOWBALL
+                | OBJECT_EGG
+                | OBJECT_FIREBALL
+                | OBJECT_SMALL_FIREBALL
+                | OBJECT_PEARL
+                | OBJECT_WITHER_SKULL
+                | OBJECT_EYE
+                | OBJECT_POTION
+                | OBJECT_XP_BOTTLE
+                | OBJECT_FIREWORK
+                | OBJECT_LEASH_KNOT
+                | OBJECT_BOBBER
+        ),
+        _ => false,
+    }
+}
+
+pub fn load_mobs(renderer: &Renderer) -> bool {
+    let load = || -> Result<_> { Ok(MinecraftDir::locate()?.version("1.8.9")?.mob_textures()) };
+    match load() {
+        Ok(textures) => {
+            if let Ok(dir) = MinecraftDir::locate()
+                && let Ok(mut jar) = dir.version("1.8.9")
+                && let Some(glint) = jar.glint_texture()
+            {
+                renderer.set_glint_texture(&glint);
+            }
+            renderer.set_mob_textures(&textures);
+            textures.iter().any(Option::is_some)
+        }
+        Err(error) => {
+            log::warn!("cannot load 1.8.9 mob textures, mobs are drawn as boxes: {error}");
+            false
+        }
+    }
+}
+
 pub fn load_atlas(checker: bool) -> BlockAtlas {
     if checker {
         return checker_atlas();
@@ -470,6 +574,8 @@ impl App {
             entity_view: HashMap::new(),
             animator: Animator::default(),
             skins_loaded: false,
+            mobs_loaded: false,
+            glint_clock: 0.0,
             skins: Skins::new(cache_dir()),
             health: None,
             saturation: 5.0,
@@ -608,6 +714,7 @@ impl App {
         self.particles
             .set_tiles(mako_render::BlockTiles::new(&atlas));
         self.tile_view = TileView::load(&atlas, &renderer);
+        self.mobs_loaded = load_mobs(&renderer);
         if let Some(target) = self.options.connect.clone() {
             self.menu.page = Page::Connecting {
                 target: format!("{}:{}", target.host, target.port),
@@ -1182,7 +1289,9 @@ impl App {
             let (object, mob) = match entity.kind {
                 mako_world::EntityKind::Object { kind, .. } => (Some(kind), None),
                 mako_world::EntityKind::Mob { kind } => (None, Some(kind)),
-                mako_world::EntityKind::Player { .. } => (None, None),
+                mako_world::EntityKind::Player { .. }
+                | mako_world::EntityKind::XpOrb { .. }
+                | mako_world::EntityKind::Painting { .. } => (None, None),
             };
             Some(([x, y, z], mako_physics::mounted_offset(object, mob)))
         });
@@ -1801,7 +1910,10 @@ impl App {
         let entities = &self.world.entities;
         self.entity_view.retain(|id, _| entities.get(*id).is_some());
         for (id, entity) in entities.iter() {
-            if matches!(entity.kind, EntityKind::Player { .. }) {
+            if matches!(entity.kind, EntityKind::Player { .. })
+                || (self.mobs_loaded
+                    && (MobLook::from_entity(entity).is_some() || object_drawn(entity.kind)))
+            {
                 continue;
             }
             let (x, y, z) = entity.pos.to_blocks();
@@ -1816,7 +1928,9 @@ impl App {
                 EntityKind::Player { .. } | EntityKind::Mob { .. } => {
                     (0.6, 1.8, rgba(0xe5484d, 1.0))
                 }
-                EntityKind::Object { .. } => (0.5, 0.5, rgba(0x8a97a8, 1.0)),
+                EntityKind::Object { .. }
+                | EntityKind::Painting { .. }
+                | EntityKind::XpOrb { .. } => (0.5, 0.5, rgba(0x8a97a8, 1.0)),
             };
             let half = width / 2.0;
             boxes.push(
@@ -1827,7 +1941,327 @@ impl App {
         }
     }
 
-    fn push_players(&self, mesh: &mut EntityMesh, camera: &Camera) {
+    fn push_mobs(&self, mesh: &mut EntityMesh, lighting: Lighting) {
+        if !self.mobs_loaded {
+            return;
+        }
+        let t = self.animator.partial();
+        for (id, entity) in self.world.entities.iter() {
+            let Some((kind, look)) = MobLook::from_entity(entity) else {
+                continue;
+            };
+            let Some(motion) = self.animator.get(*id) else {
+                continue;
+            };
+            let sample = motion.sample(t);
+            let height = mob_size(match entity.kind {
+                EntityKind::Mob { kind } => kind,
+                _ => 0,
+            })
+            .map_or(1.0, |size| size.height);
+            let at = sample.position + Vec3::Y * (height * 0.66);
+            let (bx, by, bz) = (
+                at.x.floor() as i32,
+                at.y.floor() as i32,
+                at.z.floor() as i32,
+            );
+            let light = lighting.light(
+                self.world.sky_light_at(bx, by, bz),
+                self.world.block_light_at(bx, by, bz),
+            );
+            let mut instance = MobInstance::new(kind, look, sample.position);
+            instance.body_yaw = sample.body_yaw;
+            instance.head_yaw = sample.head_yaw;
+            instance.head_pitch = sample.pitch;
+            instance.limb_swing = sample.limb_swing;
+            instance.limb_amount = sample.limb_amount;
+            instance.age = sample.age;
+            instance.swing = sample.swing;
+            instance.on_ground = entity.on_ground;
+            instance.hurt = sample.hurt;
+            instance.death = sample.death;
+            instance.swell = sample.swell;
+            instance.shake = sample.shake;
+            instance.light = light;
+            mesh.mob(&instance);
+            if kind == MobKind::Enderman && instance.look.carried != 0 {
+                let mut worn = Worn::plain(instance.look.carried);
+                worn.damage = i16::from(instance.look.carried_meta);
+                if let Some(block) = self.item_icons.held(&worn) {
+                    mesh.mob_carried(&instance, &block);
+                }
+            }
+        }
+    }
+
+    fn push_objects(&self, mesh: &mut EntityMesh, lighting: Lighting, camera: &Camera) {
+        if !self.mobs_loaded {
+            return;
+        }
+        let t = self.animator.partial();
+        let forward = camera.forward();
+        let right = forward.cross(Vec3::Y).normalize_or_zero();
+        let up = right.cross(forward).normalize_or_zero();
+        for (id, entity) in self.world.entities.iter() {
+            let Some(motion) = self.animator.get(*id) else {
+                continue;
+            };
+            let sample = motion.sample(t);
+            let lamp_at = |at: Vec3| {
+                let (x, y, z) = (
+                    at.x.floor() as i32,
+                    at.y.floor() as i32,
+                    at.z.floor() as i32,
+                );
+                lighting.light(
+                    self.world.sky_light_at(x, y, z),
+                    self.world.block_light_at(x, y, z),
+                )
+            };
+            let (bx, by, bz) = entity.pos.to_blocks();
+            let block = Vec3::new(bx.floor() as f32, by.floor() as f32, bz.floor() as f32);
+            let held = entity.equipment[SLOT_HELD].and_then(|worn| self.item_icons.held(&worn));
+            let pos = sample.position;
+            let age = sample.age;
+            let yaw = entity.yaw_degrees();
+            let hurt = sample.hurt;
+            match entity.kind {
+                EntityKind::XpOrb { count } => {
+                    mesh.xp_orb(pos, count, age, right, up, lamp_at(pos + Vec3::Y * 0.2));
+                }
+                EntityKind::Painting { motive, direction } => {
+                    mesh.painting(block, motive, direction, lamp_at(block + Vec3::splat(0.5)));
+                }
+                EntityKind::Object { kind, data } => match kind {
+                    OBJECT_ITEM => {
+                        let Some(held) = &held else { continue };
+                        let phase = (*id as f32) * 1.7;
+                        let spin = age / 20.0 + phase;
+                        let bob = (age / 10.0 + phase).sin() * 0.1 + 0.1;
+                        let lamp = lamp_at(pos + Vec3::Y * 0.3);
+                        mesh.item_entity(pos, spin, bob, entity.count, held, lamp);
+                    }
+                    OBJECT_FALLING_BLOCK => {
+                        let mut worn = Worn::plain((data & 0xfff) as u16);
+                        worn.damage = ((data >> 16) & 15) as i16;
+                        let Some(held) = self.item_icons.held(&worn) else {
+                            continue;
+                        };
+                        mesh.block_cube(pos, &held, 0.98, lamp_at(pos + Vec3::Y * 0.5), 0.0);
+                    }
+                    OBJECT_TNT => {
+                        let Some(held) = self.item_icons.held(&Worn::plain(BLOCK_TNT)) else {
+                            continue;
+                        };
+                        let fuse = TNT_FUSE - age;
+                        let lamp = lamp_at(pos + Vec3::Y * 0.5);
+                        let size = 0.98 * tnt_swell(fuse);
+                        mesh.block_cube(pos, &held, size, lamp, tnt_flash(fuse));
+                    }
+                    OBJECT_BOAT => {
+                        let wobble = hit_wobble(entity, sample.hit, t);
+                        mesh.boat(pos, yaw, wobble, lamp_at(pos + Vec3::Y * 0.3), hurt);
+                    }
+                    OBJECT_ARROW => {
+                        let direction = arrow_direction(yaw, entity.pitch_degrees());
+                        mesh.arrow(pos + Vec3::Y * 0.1, direction, lamp_at(pos));
+                    }
+                    OBJECT_SNOWBALL
+                    | OBJECT_EGG
+                    | OBJECT_PEARL
+                    | OBJECT_EYE
+                    | OBJECT_XP_BOTTLE
+                    | OBJECT_POTION
+                    | OBJECT_FIREWORK
+                    | OBJECT_FIREBALL
+                    | OBJECT_SMALL_FIREBALL => {
+                        let (item, damage, size) = match kind {
+                            OBJECT_SNOWBALL => (ITEM_SNOWBALL, 0, 0.5),
+                            OBJECT_EGG => (ITEM_EGG, 0, 0.5),
+                            OBJECT_PEARL => (ITEM_PEARL, 0, 0.5),
+                            OBJECT_EYE => (ITEM_EYE, 0, 0.5),
+                            OBJECT_XP_BOTTLE => (ITEM_XP_BOTTLE, 0, 0.5),
+                            OBJECT_POTION => (ITEM_POTION, (data & 0x7fff) as i16, 0.5),
+                            OBJECT_FIREWORK => (ITEM_FIREWORK, 0, 0.5),
+                            OBJECT_FIREBALL => (ITEM_FIRE_CHARGE, 0, 1.5),
+                            _ => (ITEM_FIRE_CHARGE, 0, 0.5),
+                        };
+                        let mut worn = Worn::plain(item);
+                        worn.damage = damage;
+                        let Some(sprite) = self.item_icons.held(&worn) else {
+                            continue;
+                        };
+                        let basis = (right, up, -forward);
+                        let center = pos + Vec3::Y * 0.1;
+                        mesh.sprite(center, &sprite, size, basis, lamp_at(center));
+                    }
+                    OBJECT_WITHER_SKULL => {
+                        let blue = entity.meta_int(META_WITHER_SKULL_BLUE) != 0;
+                        let center = pos + Vec3::Y * 0.15;
+                        mesh.wither_skull(
+                            center,
+                            yaw,
+                            entity.pitch_degrees(),
+                            blue,
+                            lamp_at(center),
+                        );
+                    }
+                    OBJECT_LEASH_KNOT => {
+                        mesh.leash_knot(block + Vec3::new(0.5, 0.25, 0.5), lamp_at(block));
+                    }
+                    OBJECT_BOBBER => {
+                        mesh.bobber(pos + Vec3::Y * 0.1, right, up, lamp_at(pos));
+                        if let Some(hand) = self.owner_hand(data) {
+                            mesh.fishing_line(hand, pos + Vec3::Y * 0.1, -forward);
+                        }
+                    }
+                    OBJECT_MINECART => {
+                        let shown = match entity.meta_int(META_CART_BLOCK) {
+                            0 => cart_block(data),
+                            packed => Some(packed),
+                        };
+                        let content = shown.and_then(|packed| {
+                            let mut worn = Worn::plain((packed & 0xfff) as u16);
+                            worn.damage = ((packed >> 16) & 15) as i16;
+                            self.item_icons.held(&worn)
+                        });
+                        let lamp = lamp_at(pos + Vec3::Y * 0.4);
+                        let tilt = CartTilt {
+                            yaw,
+                            pitch: entity.pitch_degrees(),
+                            wobble: hit_wobble(entity, sample.hit, t),
+                        };
+                        mesh.minecart(pos, tilt, content.as_ref(), lamp, hurt);
+                    }
+                    OBJECT_ITEM_FRAME => {
+                        let rotation = (entity.meta_int(9) & 7) as u8;
+                        let lamp = lamp_at(block + Vec3::splat(0.5));
+                        mesh.item_frame(block, (data & 3) as u8, held.as_ref(), rotation, lamp);
+                    }
+                    OBJECT_ARMOR_STAND => {
+                        let flags = entity.meta_int(10);
+                        let stand = StandInstance {
+                            position: pos,
+                            yaw,
+                            pose: entity.pose,
+                            small: flags & 1 != 0,
+                            arms: flags & 4 != 0,
+                            base: flags & 8 == 0,
+                            armour: gear::armour_from(&entity.equipment),
+                            hurt,
+                        };
+                        mesh.armor_stand(&stand, held.as_ref(), lamp_at(pos + Vec3::Y));
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+    }
+
+    fn owner_hand(&self, owner: i32) -> Option<Vec3> {
+        if let Some(entity) = self.world.entities.get(owner) {
+            let (x, y, z) = entity.pos.to_blocks();
+            let (sin, cos) = entity.yaw_degrees().to_radians().sin_cos();
+            return Some(Vec3::new(
+                x as f32 - sin * 0.5,
+                y as f32 + 1.0,
+                z as f32 + cos * 0.5,
+            ));
+        }
+        let own = self.net.as_ref().and_then(NetSession::own_entity_id)?;
+        if own != owner || !self.sim.is_active() {
+            return None;
+        }
+        let (sin, cos) = self.sim.player.yaw.to_radians().sin_cos();
+        Some(self.sim.eye_position() - Vec3::Y * 0.3 + Vec3::new(-sin, 0.0, cos) * 0.5)
+    }
+
+    fn leash_anchor(&self, id: i32, partial: f32) -> Option<Vec3> {
+        let Some(entity) = self.world.entities.get(id) else {
+            let own = self.net.as_ref().and_then(NetSession::own_entity_id)?;
+            return (own == id && self.sim.is_active())
+                .then(|| self.sim.eye_position() - Vec3::Y * 0.5);
+        };
+        let (x, y, z) = entity.pos.to_blocks();
+        let at = Vec3::new(x as f32, y as f32, z as f32);
+        Some(match entity.kind {
+            EntityKind::Object {
+                kind: OBJECT_LEASH_KNOT,
+                ..
+            } => at.floor() + Vec3::new(0.5, 0.5, 0.5),
+            EntityKind::Mob { kind } => {
+                let motion = self.animator.get(id)?;
+                let height = mob_size(kind).map_or(1.0, |s| s.height);
+                motion.sample(partial).position + Vec3::Y * height * 0.5
+            }
+            _ => {
+                self.animator
+                    .get(id)
+                    .map_or(at, |m| m.sample(partial).position)
+                    + Vec3::Y
+            }
+        })
+    }
+
+    fn push_leashes(&self, mesh: &mut EntityMesh, lighting: Lighting, camera: &Camera) {
+        if !self.mobs_loaded {
+            return;
+        }
+        let t = self.animator.partial();
+        let toward = -camera.forward();
+        for (id, entity) in self.world.entities.iter() {
+            let Some(holder) = entity.leash else {
+                continue;
+            };
+            let (Some(from), Some(to)) = (self.leash_anchor(*id, t), self.leash_anchor(holder, t))
+            else {
+                continue;
+            };
+            let mid = (from + to) * 0.5;
+            let (x, y, z) = (
+                mid.x.floor() as i32,
+                mid.y.floor() as i32,
+                mid.z.floor() as i32,
+            );
+            let lamp = lighting.light(
+                self.world.sky_light_at(x, y, z),
+                self.world.block_light_at(x, y, z),
+            );
+            mesh.leash(from, to, toward, lamp);
+        }
+    }
+
+    fn push_fire(&self, mesh: &mut EntityMesh, camera: &Camera) {
+        if !self.mobs_loaded {
+            return;
+        }
+        let t = self.animator.partial();
+        let forward = camera.forward();
+        let right = forward.cross(Vec3::Y).normalize_or_zero();
+        for (id, entity) in self.world.entities.iter() {
+            if !entity.is_burning() {
+                continue;
+            }
+            let Some(motion) = self.animator.get(*id) else {
+                continue;
+            };
+            let (width, height) = match entity.kind {
+                EntityKind::Player { .. } => (0.6, 1.8),
+                EntityKind::Mob { kind } => {
+                    mob_size(kind).map_or((0.6, 1.8), |s| (s.width, s.height))
+                }
+                EntityKind::Object { kind, .. } => {
+                    object_size(kind).map_or((0.5, 0.5), |s| (s.width, s.height))
+                }
+                _ => continue,
+            };
+            let sample = motion.sample(t);
+            mesh.fire(sample.position, width, height, right, -forward, sample.age);
+        }
+    }
+
+    fn push_players(&self, mesh: &mut EntityMesh, camera: &Camera, lighting: Lighting) {
         mesh.clear();
         let t = self.animator.partial();
         let viewer = if self.sim.is_active() {
@@ -1875,6 +2309,19 @@ impl App {
                     });
                 let held_item = entity.equipment[SLOT_HELD];
                 let held = held_item.and_then(|worn| self.item_icons.held(&worn));
+                let player_lamp = {
+                    let at = sample.position + Vec3::Y;
+                    let (x, y, z) = (
+                        at.x.floor() as i32,
+                        at.y.floor() as i32,
+                        at.z.floor() as i32,
+                    );
+                    lighting.light(
+                        self.world.sky_light_at(x, y, z),
+                        self.world.block_light_at(x, y, z),
+                    )
+                };
+                mesh.set_lamp(player_lamp);
                 mesh.player_held(
                     &PlayerInstance {
                         position: sample.position,
@@ -1900,6 +2347,7 @@ impl App {
                     },
                     held.as_ref(),
                 );
+                mesh.set_lamp([1.0; 3]);
             }
             let Some(info) = info else {
                 continue;
@@ -2306,8 +2754,19 @@ impl App {
                 .server_ui
                 .sync(&self.world, &self.font, &self.lang, dt, gui_width, visible);
         }
+        self.glint_clock = (self.glint_clock + dt) % 3600.0;
+        figures.set_glint_time(self.glint_clock);
+        hand.set_glint_time(self.glint_clock);
         self.push_entities(&mut boxes, dt);
-        self.push_players(&mut figures, &render_camera);
+        let lighting = self
+            .gfx
+            .as_ref()
+            .map_or(Lighting::FULL, |gfx| gfx.renderer.world().lighting());
+        self.push_players(&mut figures, &render_camera, lighting);
+        self.push_mobs(&mut figures, lighting);
+        self.push_objects(&mut figures, lighting, &render_camera);
+        self.push_leashes(&mut figures, lighting, &render_camera);
+        self.push_fire(&mut figures, &render_camera);
         self.push_hand(&mut hand, dt);
         let outline = self.outline_target();
         let own_crack = if self.in_game {

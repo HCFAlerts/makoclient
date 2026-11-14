@@ -566,3 +566,79 @@ mod tests {
         assert!(overworld.fog[0] < clear.fog[0]);
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Lighting {
+    pub sun: f32,
+    pub gamma: f32,
+    pub ambient: f32,
+}
+
+impl Lighting {
+    pub const FULL: Self = Self {
+        sun: 1.0,
+        gamma: 0.0,
+        ambient: 0.0,
+    };
+
+    fn level(&self, level: f32) -> f32 {
+        let b = level.clamp(0.0, 15.0) / 15.0;
+        (b / (4.0 - 3.0 * b)) * (1.0 - self.ambient) + self.ambient
+    }
+
+    pub fn light(&self, sky: u8, block: u8) -> [f32; 3] {
+        let s = self.level(f32::from(sky)) * (self.sun * 0.95 + 0.05);
+        let b = self.level(f32::from(block)) * 1.6;
+        let s_rg = s * (self.sun * 0.65 + 0.35);
+        let warm = [
+            b,
+            b * ((b * 0.6 + 0.4) * 0.6 + 0.4),
+            b * (b * b * 0.6 + 0.4),
+        ];
+        let base = [s_rg + warm[0], s_rg + warm[1], s + warm[2]];
+        base.map(|v| {
+            let c = (v * 0.96 + 0.03).clamp(0.0, 1.0);
+            let inv = 1.0 - c;
+            let boosted = 1.0 - inv * inv * inv * inv;
+            let c = c + (boosted - c) * self.gamma;
+            (c * 0.96 + 0.03).clamp(0.0, 1.0)
+        })
+    }
+}
+
+#[cfg(test)]
+mod lighting_tests {
+    use super::*;
+
+    #[test]
+    fn full_sky_light_by_day_is_nearly_white_and_darkness_is_dim() {
+        let day = Lighting::FULL.light(15, 0);
+        assert!(day.iter().all(|c| *c > 0.95), "{day:?}");
+        let dark = Lighting::FULL.light(0, 0);
+        assert!(dark.iter().all(|c| (*c - 0.0588).abs() < 0.01), "{dark:?}");
+    }
+
+    #[test]
+    fn night_dims_sky_light_but_torches_stay_warm() {
+        let night = Lighting {
+            sun: 0.2,
+            ..Lighting::FULL
+        };
+        let sky = night.light(15, 0);
+        assert!(sky[2] < 0.5);
+        let torch = night.light(0, 14);
+        assert!(torch[0] >= torch[2]);
+        assert!(torch[0] > sky[0]);
+    }
+
+    #[test]
+    fn brighter_gamma_lifts_dark_places() {
+        let moody = Lighting::FULL.light(4, 0);
+        let bright = Lighting {
+            gamma: 1.0,
+            ..Lighting::FULL
+        }
+        .light(4, 0);
+        assert!(bright[0] > moody[0]);
+    }
+}

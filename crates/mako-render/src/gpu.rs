@@ -452,6 +452,14 @@ impl Renderer {
         self.entity_renderer.set_armour(&self.queue, textures);
     }
 
+    pub fn set_mob_textures(&self, textures: &[Option<Image>]) {
+        self.entity_renderer.set_mob_textures(&self.queue, textures);
+    }
+
+    pub fn set_glint_texture(&self, image: &Image) -> bool {
+        self.entity_renderer.set_glint(&self.queue, image)
+    }
+
     pub fn set_player_skins(&self, steve: &Image, alex: &Image) -> bool {
         self.entity_renderer.set_skins(&self.queue, steve, alex)
     }

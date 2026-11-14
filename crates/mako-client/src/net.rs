@@ -123,6 +123,7 @@ pub fn parse_uuid(text: &str) -> Option<u128> {
 }
 
 const STATUS_DEATH: i8 = 3;
+const STATUS_WOLF_SHAKE: i8 = 8;
 const EFFECT_BLOCK_BREAK: i32 = 2001;
 
 #[derive(Debug, Clone, Copy)]
@@ -147,6 +148,8 @@ pub enum PlayerUpdate {
 pub enum EntityEvent {
     Swing,
     Hurt,
+    Death,
+    Shake,
 }
 
 #[derive(Debug, Clone)]
@@ -299,6 +302,10 @@ impl NetSession {
 
     pub fn stats(&self) -> NetStats {
         self.stats
+    }
+
+    pub fn own_entity_id(&self) -> Option<i32> {
+        self.joined.then_some(self.entity_id)
     }
 
     pub fn uuid(&self) -> Option<u128> {
@@ -566,6 +573,14 @@ impl NetSession {
             } => world.entities.teleport(id, pos, yaw, pitch, on_ground),
             ServerEvent::EntityHeadLook { id, head_yaw } => world.entities.head_look(id, head_yaw),
             ServerEvent::EntityFlags { id, flags } => world.entities.set_flags(id, flags),
+            ServerEvent::EntityAttached { id, vehicle: holder, leash } => {
+                world.entities.attach(id, holder, leash);
+            }
+            ServerEvent::EntityMeta { id, entries } => {
+                for (index, value) in entries {
+                    world.entities.apply_meta(id, index, value);
+                }
+            }
             ServerEvent::EntitySkinParts { id, parts } => world.entities.set_skin_parts(id, parts),
             ServerEvent::EntityEquipment { id, slot, item } => {
                 world
@@ -597,6 +612,12 @@ impl NetSession {
             ServerEvent::EntityStatus { id, status } => {
                 if status == STATUS_HURT {
                     changes.entity_events.push((id, EntityEvent::Hurt));
+                }
+                if status == STATUS_DEATH {
+                    changes.entity_events.push((id, EntityEvent::Death));
+                }
+                if status == STATUS_WOLF_SHAKE {
+                    changes.entity_events.push((id, EntityEvent::Shake));
                 }
                 let event = match status {
                     STATUS_HURT => Some("game.player.hurt"),

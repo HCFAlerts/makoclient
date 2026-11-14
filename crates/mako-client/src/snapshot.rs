@@ -5,16 +5,17 @@ use std::time::Instant;
 use anyhow::{Context, Result};
 use glam::Vec3;
 use mako_render::first_person::HandPose;
+use mako_render::objects::{arrow_direction, tnt_flash, tnt_swell};
 use mako_render::player_model::display_matrix;
 use mako_render::{
-    ARMOUR_SLOTS, Camera, Cape, CapeSwing, CloudSettings, Dimension, HandArm,
-    INVENTORY_MODEL_SCALE, PlayerInstance, PlayerPose, Renderer, SkyState, WeatherState,
-    mesh_sections,
+    ARMOUR_SLOTS, Camera, Cape, CapeSwing, CartTilt, CloudSettings, Dimension, HandArm,
+    INVENTORY_MODEL_SCALE, Lighting, MobInstance, MobKind, MobLook, PlayerInstance, PlayerPose,
+    Renderer, SkyState, StandInstance, WeatherState, mesh_sections,
 };
 
 use crate::app::{
     block_outline, collect_cracks, load_armour, load_atlas, load_cloud_texture, load_gui_atlas,
-    load_skins, load_sky_textures, load_translations, load_weather_textures,
+    load_mobs, load_skins, load_sky_textures, load_translations, load_weather_textures,
 };
 use crate::chat::Translations;
 use crate::containers::ContainerUi;
@@ -814,6 +815,441 @@ fn particle_scene(
     particles.system.fill(renderer.particle_batch_mut(), 0.5);
 }
 
+const OBJECT_SCENES: [&str; 8] = [
+    "objects-projectiles",
+    "objects-glint",
+    "objects-items",
+    "objects-hanging",
+    "objects-vehicles",
+    "objects-stands",
+    "objects-fire",
+    "objects-light",
+];
+const MOB_SCENES: [&str; 9] = [
+    "mobs-horses",
+    "mobs-layers",
+    "mobs-hostile",
+    "mobs-small",
+    "mobs-slimes",
+    "mobs-farm",
+    "mobs-pets",
+    "mobs-misc",
+    "mobs-big",
+];
+const MOB_SCENE_LIFT: f32 = 14.0;
+
+fn mob_row(name: &str) -> (f32, f32, Vec<(MobKind, MobLook)>) {
+    let plain = |kind| (kind, MobLook::default());
+    let with = |kind, f: fn(&mut MobLook)| {
+        let mut look = MobLook::default();
+        f(&mut look);
+        (kind, look)
+    };
+    use MobKind::*;
+    match name {
+        "mobs-hostile" => (
+            5.5,
+            2.0,
+            vec![
+                plain(Zombie),
+                plain(Skeleton),
+                plain(Creeper),
+                plain(Spider),
+                plain(Enderman),
+            ],
+        ),
+        "mobs-small" => (
+            5.0,
+            1.8,
+            vec![
+                plain(Witch),
+                plain(Blaze),
+                plain(CaveSpider),
+                plain(PigZombie),
+                plain(Silverfish),
+                plain(Endermite),
+            ],
+        ),
+        "mobs-slimes" => (
+            7.0,
+            2.6,
+            vec![
+                with(Slime, |l| l.size = 2),
+                with(MagmaCube, |l| l.size = 2),
+                plain(Guardian),
+                with(Skeleton, |l| l.variant = 1),
+                plain(Bat),
+            ],
+        ),
+        "mobs-farm" => (
+            5.5,
+            2.0,
+            vec![
+                plain(Pig),
+                plain(Cow),
+                plain(Sheep),
+                plain(Chicken),
+                plain(Villager),
+            ],
+        ),
+        "mobs-horses" => (
+            6.5,
+            2.2,
+            vec![
+                with(Horse, |l| {
+                    l.color = 0;
+                    l.marking = 3;
+                }),
+                with(Horse, |l| {
+                    l.color = 2;
+                    l.marking = 1;
+                    l.armour = 3;
+                }),
+                with(Horse, |l| l.variant = 1),
+                with(Horse, |l| l.variant = 2),
+                with(Horse, |l| l.variant = 3),
+                with(Horse, |l| l.variant = 4),
+            ],
+        ),
+        "mobs-layers" => (
+            6.0,
+            2.4,
+            vec![
+                with(Creeper, |l| l.bits = 1),
+                with(Enderman, |l| {
+                    l.carried = 2;
+                    l.bits = 0;
+                }),
+                with(Wolf, |l| l.bits = 4),
+                with(Guardian, |l| l.attacking = true),
+                with(Wither, |l| l.armoured = true),
+            ],
+        ),
+        "mobs-pets" => (
+            5.5,
+            2.0,
+            vec![
+                plain(Wolf),
+                plain(Horse),
+                plain(Rabbit),
+                plain(Ocelot),
+                plain(Squid),
+            ],
+        ),
+        "mobs-misc" => (
+            6.0,
+            1.9,
+            vec![
+                plain(Snowman),
+                plain(IronGolem),
+                plain(Mooshroom),
+                with(Sheep, |l| l.color = 11),
+                with(Pig, |l| l.baby = true),
+                with(Zombie, |l| l.baby = true),
+            ],
+        ),
+        _ => (
+            16.0,
+            8.0,
+            vec![plain(Ghast), plain(Wither), plain(Giant), plain(Dragon)],
+        ),
+    }
+}
+
+fn objects_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: bool) {
+    let lift = SPAWN.1 as f32 + MOB_SCENE_LIFT;
+    let (x, z) = (SPAWN.0 as f32, SPAWN.2 as f32);
+    let day = Lighting::FULL.light(15, 0);
+    let held = |id: u16| icons.held(&Worn::plain(id));
+    let right = Vec3::NEG_X;
+    let up = Vec3::Y;
+    let mesh = renderer.entities_mut();
+    mesh.clear();
+    match name {
+        "objects-items" => {
+            let row = |dz: f32| z + 5.0 + dz;
+            for (i, (id, count)) in [
+                (276u16, 1u8),
+                (1, 1),
+                (260, 5),
+                (264, 30),
+                (50, 64),
+                (297, 1),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if let Some(item) = held(id) {
+                    let at = Vec3::new(x - 4.0 + i as f32 * 1.6, lift + 1.9, row(0.0));
+                    mesh.item_entity(at, 0.6 + i as f32 * 0.5, 0.1, count, &item, day);
+                }
+            }
+            for (i, count) in [1i16, 5, 20, 80, 200, 700, 1500, 3000]
+                .into_iter()
+                .enumerate()
+            {
+                let at = Vec3::new(x - 4.5 + i as f32 * 1.3, lift + 0.8, row(0.0));
+                mesh.xp_orb(at, count, 3.0 + i as f32, right, up, day);
+            }
+            for (i, (id, meta)) in [(12u16, 0i16), (13, 0), (145, 0), (46, 0)]
+                .into_iter()
+                .enumerate()
+            {
+                let mut worn = Worn::plain(id);
+                worn.damage = meta;
+                if let Some(block) = icons.held(&worn) {
+                    let at = Vec3::new(x - 4.5 + i as f32 * 1.4, lift - 0.8, row(0.5));
+                    mesh.block_cube(at, &block, 0.98, day, 0.0);
+                }
+            }
+            if let Some(tnt) = held(46) {
+                for (i, fuse) in [75.0f32, 34.0, 4.0].into_iter().enumerate() {
+                    let at = Vec3::new(x + 1.0 + i as f32 * 1.6, lift - 0.8, row(0.5));
+                    mesh.block_cube(at, &tnt, 0.98 * tnt_swell(fuse), day, tnt_flash(fuse));
+                }
+            }
+        }
+        "objects-hanging" => {
+            for (i, motive) in [0u8, 7, 12, 14, 20, 24].into_iter().enumerate() {
+                let at = Vec3::new(x - 7.0 + i as f32 * 2.9, lift + 0.8, z + 6.0);
+                mesh.painting(at, motive, 2, day);
+            }
+            let sword = held(276);
+            let apple = held(260);
+            for i in 0..4u8 {
+                let at = Vec3::new(x - 2.5 + f32::from(i) * 1.5, lift - 0.8, z + 6.0);
+                let item = if i % 2 == 0 {
+                    sword.as_ref()
+                } else {
+                    apple.as_ref()
+                };
+                mesh.item_frame(at, 2, item, i * 2, day);
+            }
+        }
+        "objects-vehicles" => {
+            mesh.boat(Vec3::new(x - 3.0, lift, z + 5.0), 150.0, 8.0, day, false);
+            mesh.minecart(
+                Vec3::new(x - 1.0, lift, z + 5.0),
+                CartTilt {
+                    yaw: 160.0,
+                    pitch: 25.0,
+                    wobble: 0.0,
+                },
+                None,
+                day,
+                false,
+            );
+            let contents = [54u16, 61, 46];
+            for (i, id) in contents.into_iter().enumerate() {
+                let block = held(id);
+                let at = Vec3::new(x + 1.0 + i as f32 * 2.0, lift, z + 5.0);
+                let tilt = CartTilt {
+                    yaw: 200.0 - i as f32 * 15.0,
+                    ..CartTilt::default()
+                };
+                mesh.minecart(at, tilt, block.as_ref(), day, false);
+            }
+        }
+        "objects-stands" => {
+            let equip = |first: u16, dye: Option<u32>| {
+                let mut armour = [None; ARMOUR_SLOTS];
+                for (slot, place) in armour.iter_mut().enumerate() {
+                    *place = Some(mako_render::Armour {
+                        material: first as u8,
+                        dye: if first == 0 { dye } else { None },
+                        enchanted: first == 3,
+                    });
+                    let _ = slot;
+                }
+                armour
+            };
+            let stands = [
+                (false, true, [None; ARMOUR_SLOTS]),
+                (true, true, [None; ARMOUR_SLOTS]),
+                (true, false, equip(3, None)),
+                (true, true, equip(2, None)),
+                (false, true, equip(0, Some(0xb02e26))),
+            ];
+            let sword = held(276);
+            for (i, (arms, base, armour)) in stands.into_iter().enumerate() {
+                let mut pose = mako_world::STAND_DEFAULT_POSE;
+                if i == 3 {
+                    pose[3] = [-80.0, 20.0, 0.0];
+                    pose[0] = [10.0, 30.0, 0.0];
+                }
+                let stand = StandInstance {
+                    position: Vec3::new(x - 4.0 + i as f32 * 2.0, lift, z + 5.0),
+                    yaw: 165.0 + i as f32 * 8.0,
+                    pose,
+                    small: i == 4,
+                    arms,
+                    base,
+                    armour,
+                    hurt: false,
+                };
+                mesh.armor_stand(&stand, if i == 3 { sword.as_ref() } else { None }, day);
+            }
+        }
+        "objects-projectiles" => {
+            let toward = Vec3::NEG_Z;
+            let basis = (right, up, toward);
+            let y = lift + 1.2;
+            for (i, (yaw, pitch)) in [(0.0f32, 0.0f32), (90.0, 20.0), (45.0, -30.0)]
+                .into_iter()
+                .enumerate()
+            {
+                let at = Vec3::new(x - 5.0 + i as f32 * 1.4, y, z + 5.0);
+                mesh.arrow(at, arrow_direction(yaw, pitch), day);
+            }
+            for (i, (id, size)) in [
+                (332u16, 0.5f32),
+                (344, 0.5),
+                (368, 0.5),
+                (373, 0.5),
+                (384, 0.5),
+                (385, 1.5),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mut worn = Worn::plain(id);
+                if id == 373 {
+                    worn.damage = 16421;
+                }
+                if let Some(sprite) = icons.held(&worn) {
+                    let at = Vec3::new(x - 0.5 + i as f32 * 1.2, y, z + 5.0);
+                    mesh.sprite(at, &sprite, size, basis, day);
+                }
+            }
+            mesh.wither_skull(
+                Vec3::new(x - 5.0, y - 1.6, z + 5.0),
+                160.0,
+                10.0,
+                false,
+                day,
+            );
+            mesh.wither_skull(Vec3::new(x - 3.8, y - 1.6, z + 5.0), 200.0, 10.0, true, day);
+            let bobber = Vec3::new(x - 1.0, y - 1.7, z + 5.0);
+            mesh.bobber(bobber, right, up, day);
+            mesh.fishing_line(Vec3::new(x + 1.5, y - 0.2, z + 4.0), bobber, toward);
+            let knot = Vec3::new(x + 3.0, y - 1.7, z + 5.0);
+            mesh.leash_knot(knot, day);
+            let mut pig = MobInstance::new(
+                MobKind::Pig,
+                MobLook::default(),
+                Vec3::new(x + 5.0, y - 1.9, z + 5.0),
+            );
+            pig.body_yaw = 150.0;
+            pig.light = day;
+            mesh.mob(&pig);
+            mesh.leash(
+                knot + Vec3::Y * 0.4,
+                pig.position + Vec3::Y * 0.5,
+                toward,
+                day,
+            );
+        }
+        "objects-glint" => {
+            let mut sword = Worn::plain(276);
+            sword.enchanted = true;
+            let mut apple = Worn::plain(322);
+            apple.enchanted = true;
+            for (i, worn) in [sword, apple].into_iter().enumerate() {
+                if let Some(item) = icons.held(&worn) {
+                    let at = Vec3::new(x - 4.0 + i as f32 * 1.4, lift + 1.2, z + 5.0);
+                    mesh.item_entity(at, 0.6 + i as f32, 0.1, 1, &item, day);
+                }
+            }
+            let armour = [Some(mako_render::Armour {
+                material: 3,
+                dye: None,
+                enchanted: true,
+            }); ARMOUR_SLOTS];
+            let stand = StandInstance {
+                position: Vec3::new(x - 0.5, lift, z + 5.0),
+                yaw: 165.0,
+                pose: mako_world::STAND_DEFAULT_POSE,
+                small: false,
+                arms: true,
+                base: true,
+                armour,
+                hurt: false,
+            };
+            mesh.armor_stand(&stand, icons.held(&sword).as_ref(), day);
+            let mut player = snapshot_player(
+                Vec3::new(x + 2.0, lift, z + 4.0),
+                170.0,
+                SkinModel::Classic,
+                (None, None),
+                textured,
+            );
+            player.pose.arm = gear::arm_pose(Some(&sword), false);
+            mesh.player_held(&player, icons.held(&sword).as_ref());
+        }
+        "objects-fire" => {
+            let light = day;
+            for (i, kind) in [MobKind::Zombie, MobKind::Pig, MobKind::Creeper]
+                .into_iter()
+                .enumerate()
+            {
+                let at = Vec3::new(x - 2.5 + i as f32 * 2.5, lift, z + 5.0);
+                let mut mob = MobInstance::new(kind, MobLook::default(), at);
+                mob.body_yaw = 170.0;
+                mob.light = light;
+                mesh.mob(&mob);
+                let (w, h) = if kind == MobKind::Pig {
+                    (0.9, 0.9)
+                } else {
+                    (0.6, 1.95)
+                };
+                mesh.fire(at, w, h, right, Vec3::NEG_Z, 0.0);
+            }
+        }
+        _ => {
+            let sword = held(276);
+            for (i, level) in [15u8, 8, 3].into_iter().enumerate() {
+                let lamp = Lighting::FULL.light(level, 0);
+                let at = Vec3::new(x - 2.0 + i as f32 * 2.0, lift, z + 4.0);
+                mesh.set_lamp(lamp);
+                let mut player =
+                    snapshot_player(at, 170.0, SkinModel::Classic, (None, None), textured);
+                player.pose.arm = gear::arm_pose(Some(&Worn::plain(276)), false);
+                mesh.player_held(&player, sword.as_ref());
+                mesh.set_lamp([1.0; 3]);
+            }
+        }
+    }
+}
+
+fn mobs_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str) {
+    let (x, y, z) = (
+        SPAWN.0 as f32,
+        SPAWN.1 as f32 + MOB_SCENE_LIFT,
+        SPAWN.2 as f32,
+    );
+    let light = Lighting::FULL.light(15, 0);
+    let mesh = renderer.entities_mut();
+    mesh.clear();
+    let (distance, spacing, mobs) = mob_row(name);
+    let count = mobs.len() as f32;
+    for (i, (kind, look)) in mobs.into_iter().enumerate() {
+        let dx = (i as f32 - (count - 1.0) / 2.0) * spacing;
+        let mut instance = MobInstance::new(kind, look, Vec3::new(x + dx, y, z + distance));
+        instance.body_yaw = 160.0 + (i % 3) as f32 * 20.0;
+        instance.light = light;
+        instance.age = 10.0;
+        if kind == MobKind::Wolf {
+            instance.shake = 0.3;
+        }
+        mesh.mob(&instance);
+        if kind == MobKind::Enderman
+            && let Some(block) = icons.held(&Worn::plain(look.carried))
+        {
+            mesh.mob_carried(&instance, &block);
+        }
+    }
+}
+
 pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     let atlas = load_atlas(false);
     let instance =
@@ -886,6 +1322,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             dimension: Dimension::Overworld,
         });
     }
+    let mob_scene = scene
+        .name
+        .filter(|name| MOB_SCENES.contains(name) || OBJECT_SCENES.contains(name));
     let mut camera = Camera::new(Vec3::ZERO, 0.0, 0.0);
     if scene.name == Some("outline") {
         sim.player.yaw = OUTLINE_LOOK.0;
@@ -922,6 +1361,13 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     if scene.name == Some("particles") {
         crate::app::load_particle_assets(&mut renderer, &atlas);
         particle_scene(&mut renderer, &atlas, &world, &camera);
+    }
+    if mob_scene.is_some() {
+        camera.position = Vec3::new(
+            SPAWN.0 as f32,
+            SPAWN.1 as f32 + MOB_SCENE_LIFT + 1.2,
+            SPAWN.2 as f32,
+        );
     }
     let sky = sky_scene(scene.name);
     if let Some((time, yaw, pitch)) = sky {
@@ -1011,6 +1457,14 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     load_weather_textures(&mut renderer);
     let textured = load_skins(&renderer);
     load_armour(&renderer);
+    load_mobs(&renderer);
+    if let Some(name) = mob_scene {
+        if OBJECT_SCENES.contains(&name) {
+            objects_scene(&mut renderer, &icons, name, textured);
+        } else {
+            mobs_scene(&mut renderer, &icons, name);
+        }
+    }
     if matches!(scene.name, Some("players" | "players-slim")) {
         push_players(&mut renderer, scene, textured)?;
     }

@@ -1,8 +1,8 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Mat4, Vec3};
 use mako_assets::{
-    ARMOUR_HEIGHT, ARMOUR_TEXTURES, ARMOUR_WIDTH, GUI_ATLAS_SIZE, GUI_FONT, HeldModel, Image,
-    TINT_NONE,
+    ARMOUR_HEIGHT, ARMOUR_TEXTURES, ARMOUR_WIDTH, GLINT_SIZE, GUI_ATLAS_SIZE, GUI_FONT, HeldModel,
+    Image, MOB_AREA_HEIGHT, MOB_ORIGINS, MOB_TEXTURE_COUNT, MOB_TEXTURES, TINT_NONE,
 };
 use mako_world::SkinModel;
 use wgpu::util::DeviceExt;
@@ -10,9 +10,9 @@ use wgpu::util::DeviceExt;
 use crate::daylight::FogUniform;
 use crate::player_model::{
     ARMOUR_OVERLAY_GROW, ARMOUR_SLOTS, CAPE_BOX, CapeSwing, InventoryLook, PIXEL, PartKind,
-    PlayerPose, SkinBox, armour_boxes, armour_layer, box_faces, cape_matrix, display_matrix,
-    entity_shade, hand_matrix, inventory_light, inventory_matrix, render_feet, root_matrix,
-    skin_boxes,
+    PlayerPose, Skeleton, SkinBox, armour_boxes, armour_layer, box_faces, cape_matrix,
+    display_matrix, entity_shade, hand_matrix, inventory_light, inventory_matrix, render_feet,
+    root_matrix, skin_boxes,
 };
 use crate::ui::Color;
 
@@ -20,8 +20,10 @@ pub const SHEET_WIDTH: u32 = 1024;
 const SKIN_AREA_HEIGHT: u32 = 1024;
 const ARMOUR_TOP: u32 = SKIN_AREA_HEIGHT;
 const ARMOUR_AREA_HEIGHT: u32 = 64;
-const GUI_TOP: u32 = ARMOUR_TOP + ARMOUR_AREA_HEIGHT;
-pub const SHEET_HEIGHT: u32 = GUI_TOP + GUI_ATLAS_SIZE;
+pub(crate) const GUI_TOP: u32 = ARMOUR_TOP + ARMOUR_AREA_HEIGHT;
+pub(crate) const MOB_TOP: u32 = GUI_TOP + GUI_ATLAS_SIZE;
+const GLINT_TOP: u32 = MOB_TOP + MOB_AREA_HEIGHT;
+pub const SHEET_HEIGHT: u32 = GLINT_TOP + GLINT_SIZE;
 pub const SKIN_SIZE: u32 = 64;
 const STEVE_ORIGIN: (u32, u32) = (0, 0);
 const ALEX_ORIGIN: (u32, u32) = (64, 0);
@@ -85,14 +87,17 @@ struct EntityVertex {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Layer {
+pub(crate) enum Layer {
     Model = 0,
     SeeThrough = 1,
     DepthOnly = 2,
     Label = 3,
+    Glint = 4,
 }
 
-const LAYERS: usize = 4;
+const LAYERS: usize = 5;
+const GLINT_SCALE: f32 = 3.0;
+const GLINT_SCROLL: [f32; 2] = [0.07, 0.025];
 
 #[derive(Debug, Default)]
 struct Batch {
@@ -114,6 +119,7 @@ const OVERLAY_LAYERS: usize = 2;
 pub struct Armour {
     pub material: u8,
     pub dye: Option<u32>,
+    pub enchanted: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -127,6 +133,7 @@ pub struct HandArm {
 #[derive(Debug, Clone, Copy)]
 pub struct HeldItem<'a> {
     pub model: &'a HeldModel,
+    pub enchanted: bool,
     pub tints: [Color; 5],
 }
 
@@ -154,12 +161,26 @@ pub struct PlayerInstance {
     pub armour: [Option<Armour>; ARMOUR_SLOTS],
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct EntityMesh {
     batches: [Batch; LAYERS],
+    lamp: [f32; 3],
+    glint_on: bool,
+    glint_time: f32,
 }
 
-fn sheet_uv(origin: (u32, u32), u: f32, v: f32) -> [f32; 2] {
+impl Default for EntityMesh {
+    fn default() -> Self {
+        Self {
+            batches: Default::default(),
+            lamp: [1.0; 3],
+            glint_on: false,
+            glint_time: 0.0,
+        }
+    }
+}
+
+pub(crate) fn sheet_uv(origin: (u32, u32), u: f32, v: f32) -> [f32; 2] {
     [
         (origin.0 as f32 + u) / SHEET_WIDTH as f32,
         (origin.1 as f32 + v) / SHEET_HEIGHT as f32,
@@ -167,7 +188,47 @@ fn sheet_uv(origin: (u32, u32), u: f32, v: f32) -> [f32; 2] {
 }
 
 impl EntityMesh {
+    pub(crate) fn lamp_rgb(&self) -> [f32; 3] {
+        self.lamp
+    }
+
+    pub fn set_glint_time(&mut self, seconds: f32) {
+        self.glint_time = seconds;
+    }
+
+    pub(crate) fn glint_quad(&mut self, corners: [Vec3; 4], local: [Vec3; 4], base: [[f32; 2]; 4]) {
+        if !corners.iter().all(|c| c.is_finite()) {
+            return;
+        }
+        let t = self.glint_time;
+        let batch = &mut self.batches[Layer::Glint as usize];
+        let first = batch.vertices.len() as u32;
+        for ((pos, l), base) in corners.iter().zip(local).zip(base) {
+            let u = (l.x + l.z * 0.5) * GLINT_SCALE + t * GLINT_SCROLL[0];
+            let v = (l.y - l.x * 0.3 + l.z * 0.7) * GLINT_SCALE + t * GLINT_SCROLL[1];
+            batch.vertices.push(EntityVertex {
+                pos: pos.to_array(),
+                uv: [u, v],
+                color: [1.0; 4],
+                extra: base,
+            });
+        }
+        batch.indices.extend_from_slice(&[
+            first,
+            first + 3,
+            first + 2,
+            first,
+            first + 2,
+            first + 1,
+        ]);
+    }
+
+    pub fn set_lamp(&mut self, lamp: [f32; 3]) {
+        self.lamp = lamp;
+    }
+
     pub fn clear(&mut self) {
+        self.lamp = [1.0; 3];
         for batch in &mut self.batches {
             batch.vertices.clear();
             batch.indices.clear();
@@ -178,11 +239,18 @@ impl EntityMesh {
         self.batches.iter().all(|b| b.indices.is_empty())
     }
 
+    #[cfg(test)]
+    pub(crate) fn positions(&self) -> impl Iterator<Item = Vec3> + '_ {
+        self.batches
+            .iter()
+            .flat_map(|b| b.vertices.iter().map(|v| Vec3::from(v.pos)))
+    }
+
     pub fn quad_count(&self) -> usize {
         self.batches.iter().map(|b| b.indices.len() / 6).sum()
     }
 
-    fn quad(
+    pub(crate) fn quad(
         &mut self,
         layer: Layer,
         corners: [Vec3; 4],
@@ -295,12 +363,30 @@ impl EntityMesh {
                 [1.0, 0.0],
             );
         }
+        self.armour_set(&player.armour, &skeleton, root, light, hurt);
+        if let Some(held) = held {
+            let hand = hand_matrix(root, &skeleton);
+            let matrix = hand * display_matrix(&held.model.third_person);
+            self.held_item(matrix, held, light, hurt);
+        }
+    }
+
+    pub(crate) fn armour_set(
+        &mut self,
+        armour: &[Option<Armour>; ARMOUR_SLOTS],
+        skeleton: &Skeleton,
+        root: Mat4,
+        light: Mat3,
+        hurt: f32,
+    ) {
         let worn = [1.0, hurt];
-        for (slot, piece) in player.armour.iter().enumerate() {
+        for (slot, piece) in armour.iter().enumerate() {
             let Some(piece) = piece else { continue };
+            self.glint_on = piece.enchanted;
             let layer = armour_layer(slot) as usize;
             let leather = piece.material == LEATHER_MATERIAL;
             if usize::from(piece.material) * 2 + layer >= ARMOUR_TEXTURES - OVERLAY_LAYERS {
+                self.glint_on = false;
                 continue;
             }
             let main = armour_origin(usize::from(piece.material) * 2 + layer);
@@ -322,11 +408,7 @@ impl EntityMesh {
                 }
             }
         }
-        if let Some(held) = held {
-            let hand = hand_matrix(root, &skeleton);
-            let matrix = hand * display_matrix(&held.model.third_person);
-            self.held_item(matrix, held, light, hurt);
-        }
+        self.glint_on = false;
     }
 
     pub fn hand_arm(&mut self, matrix: Mat4, arm: &HandArm) {
@@ -352,6 +434,12 @@ impl EntityMesh {
         self.held_quads(m, held, Some(light), hurt);
     }
 
+    pub fn held_lit(&mut self, m: Mat4, held: &HeldItem<'_>, lamp: [f32; 3], hurt: f32) {
+        let before = std::mem::replace(&mut self.lamp, lamp);
+        self.held_quads(m, held, Some(Mat3::IDENTITY), hurt);
+        self.lamp = before;
+    }
+
     pub fn hand_item(&mut self, m: Mat4, held: &HeldItem<'_>) {
         self.held_quads(m, held, None, 0.0);
     }
@@ -369,14 +457,23 @@ impl EntityMesh {
             } else {
                 held.tints[usize::from(q.tint).min(held.tints.len() - 1)]
             };
-            let color = [tint[0] * shade, tint[1] * shade, tint[2] * shade, tint[3]];
+            let lamp = self.lamp;
+            let color = [
+                tint[0] * shade * lamp[0],
+                tint[1] * shade * lamp[1],
+                tint[2] * shade * lamp[2],
+                tint[3],
+            ];
             let corners = q.corners.map(|c| m.transform_point3(Vec3::from(c)));
             let uv = q.uv.map(|[u, v]| sheet_uv((0, GUI_TOP), u, v));
             self.quad(Layer::Model, corners, uv, color, [1.0, hurt]);
+            if held.enchanted {
+                self.glint_quad(corners, q.corners.map(Vec3::from), uv);
+            }
         }
     }
 
-    fn skin_box(
+    pub(crate) fn skin_box(
         &mut self,
         b: &SkinBox,
         m: Mat4,
@@ -388,7 +485,12 @@ impl EntityMesh {
         for face in box_faces(b) {
             let normal = m.transform_vector3(face.normal).normalize_or_zero();
             let shade = entity_shade(light * normal);
-            let color = [base[0] * shade, base[1] * shade, base[2] * shade, base[3]];
+            let color = [
+                base[0] * shade * self.lamp[0],
+                base[1] * shade * self.lamp[1],
+                base[2] * shade * self.lamp[2],
+                base[3],
+            ];
             let corners = face.corners.map(|c| m.transform_point3(c * PIXEL));
             let [u0, v0, u1, v1] = face.uv;
             let uv = [
@@ -398,6 +500,10 @@ impl EntityMesh {
                 sheet_uv(origin, u0, v1),
             ];
             self.quad(Layer::Model, corners, uv, color, extra);
+            if self.glint_on {
+                let local = face.corners.map(|c| c * PIXEL);
+                self.glint_quad(corners, local, uv);
+            }
         }
     }
 
@@ -756,47 +862,70 @@ impl EntityRenderer {
             immediate_size: 0,
         });
         let shader = device.create_shader_module(wgpu::include_wgsl!("entities.wgsl"));
+        let make_full =
+            |label, cull, compare, depth_write, entry: &str, blend: wgpu::BlendState| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some("vs_main"),
+                        compilation_options: Default::default(),
+                        buffers: &[Some(wgpu::VertexBufferLayout {
+                            array_stride: VERTEX_SIZE as u64,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &wgpu::vertex_attr_array![
+                                0 => Float32x3, 1 => Float32x2, 2 => Float32x4, 3 => Float32x2
+                            ],
+                        })],
+                    },
+                    primitive: wgpu::PrimitiveState {
+                        cull_mode: cull,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: depth_format,
+                        depth_write_enabled: Some(depth_write),
+                        depth_compare: Some(compare),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: Default::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some(entry),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: color_format,
+                            blend: Some(blend),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
         let make = |label, cull, compare, depth_write| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: VERTEX_SIZE as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![
-                            0 => Float32x3, 1 => Float32x2, 2 => Float32x4, 3 => Float32x2
-                        ],
-                    })],
-                },
-                primitive: wgpu::PrimitiveState {
-                    cull_mode: cull,
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: depth_format,
-                    depth_write_enabled: Some(depth_write),
-                    depth_compare: Some(compare),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_main"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: color_format,
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+            make_full(
+                label,
+                cull,
+                compare,
+                depth_write,
+                "fs_main",
+                wgpu::BlendState::ALPHA_BLENDING,
+            )
+        };
+        let additive = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
         };
         let pipelines = [
             make(
@@ -818,6 +947,14 @@ impl EntityRenderer {
                 false,
             ),
             make("labels", None, wgpu::CompareFunction::LessEqual, true),
+            make_full(
+                "glint",
+                Some(wgpu::Face::Back),
+                wgpu::CompareFunction::LessEqual,
+                false,
+                "fs_glint",
+                additive,
+            ),
         ];
         Self {
             pipelines,
@@ -904,6 +1041,33 @@ impl EntityRenderer {
 
     pub fn set_fog(&self, queue: &wgpu::Queue, fog: &FogUniform) {
         queue.write_buffer(&self.world.fog, 0, bytemuck::bytes_of(fog));
+    }
+
+    pub fn set_mob_textures(&self, queue: &wgpu::Queue, textures: &[Option<Image>]) {
+        for (index, image) in textures.iter().take(MOB_TEXTURE_COUNT).enumerate() {
+            let Some(image) = image else { continue };
+            let spec = MOB_TEXTURES[index];
+            let fits = image.width == spec.width
+                && image.height == spec.height
+                && image.rgba.len() == (spec.width * spec.height * 4) as usize;
+            if fits {
+                let (x, y) = MOB_ORIGINS[index];
+                let layout = Region::image(spec.width, spec.height);
+                self.write_region(queue, &image.rgba, (x, MOB_TOP + y), layout);
+            }
+        }
+    }
+
+    pub fn set_glint(&self, queue: &wgpu::Queue, image: &Image) -> bool {
+        let fits = image.width == GLINT_SIZE
+            && image.height == GLINT_SIZE
+            && image.rgba.len() == (GLINT_SIZE * GLINT_SIZE * 4) as usize;
+        if !fits {
+            return false;
+        }
+        let layout = Region::image(GLINT_SIZE, GLINT_SIZE);
+        self.write_region(queue, &image.rgba, (0, GLINT_TOP), layout);
+        true
     }
 
     pub fn set_armour(&self, queue: &wgpu::Queue, textures: &[Option<Image>]) {
@@ -1011,7 +1175,11 @@ mod tests {
     }
 
     fn suit(material: u8, dye: Option<u32>) -> [Option<Armour>; ARMOUR_SLOTS] {
-        [Some(Armour { material, dye }); ARMOUR_SLOTS]
+        [Some(Armour {
+            material,
+            dye,
+            enchanted: false,
+        }); ARMOUR_SLOTS]
     }
 
     fn sword() -> HeldModel {
@@ -1053,6 +1221,7 @@ mod tests {
             armour[slot] = Some(Armour {
                 material: 3,
                 dye: None,
+                enchanted: false,
             });
             mesh.player(&PlayerInstance {
                 armour,
@@ -1074,6 +1243,7 @@ mod tests {
         armour[1] = Some(Armour {
             material: 2,
             dye: None,
+            enchanted: false,
         });
         mesh.player(&PlayerInstance {
             armour,
@@ -1142,6 +1312,7 @@ mod tests {
         let model = sword();
         let held = HeldItem {
             model: &model,
+            enchanted: false,
             tints: [[1.0, 0.0, 0.0, 1.0]; 5],
         };
         let mut plain = EntityMesh::default();
@@ -1170,6 +1341,7 @@ mod tests {
         let model = sword();
         let held = HeldItem {
             model: &model,
+            enchanted: false,
             tints: [[1.0; 4]; 5],
         };
         let centre = |p: &PlayerInstance| {
@@ -1223,9 +1395,19 @@ mod tests {
     }
 
     #[test]
+    fn the_shader_knows_the_sheet_layout() {
+        let wgsl = include_str!("entities.wgsl");
+        assert!(wgsl.contains(&format!("vec2<f32>(1024.0, {}.0)", SHEET_HEIGHT)));
+        assert!(wgsl.contains(&format!("vec2<f32>(0.0, {}.0)", GLINT_TOP)));
+        assert_eq!(SHEET_WIDTH, 1024);
+    }
+
+    #[test]
     fn the_sheet_leaves_room_for_armour_and_the_gui_copy() {
         const { assert!(ARMOUR_TOP + 32 <= GUI_TOP) };
-        assert_eq!(SHEET_HEIGHT, GUI_TOP + GUI_ATLAS_SIZE);
+        assert_eq!(MOB_TOP, GUI_TOP + GUI_ATLAS_SIZE);
+        assert_eq!(GLINT_TOP, MOB_TOP + MOB_AREA_HEIGHT);
+        assert_eq!(SHEET_HEIGHT, GLINT_TOP + GLINT_SIZE);
         assert!(armour_origin(ARMOUR_TEXTURES - 1).0 + ARMOUR_WIDTH <= SHEET_WIDTH);
         assert_eq!(SKIN_SLOTS, 248);
     }

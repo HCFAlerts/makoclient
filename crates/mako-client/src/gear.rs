@@ -12,6 +12,7 @@ pub fn armour_from(equipment: &[Option<Worn>; EQUIPMENT_SLOTS]) -> [Option<Armou
         Some(Armour {
             material,
             dye: worn.dye,
+            enchanted: worn.enchanted,
         })
     })
 }
