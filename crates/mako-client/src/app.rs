@@ -1295,7 +1295,7 @@ impl App {
         };
         let resume = meta.player.filter(|_| !player_data.dead);
         let (session, world, spawn) = sandbox::open(
-            Terrain::new(meta.seed),
+            Terrain::with_generator(meta.seed, meta.generator),
             store,
             resume.map(|player| [player.x, player.y, player.z]),
         );
@@ -1334,7 +1334,7 @@ impl App {
         for chunk in loaded {
             self.mobs.populate(&self.world, chunk, time);
         }
-        self.block_ticks = Some(BlockTicks::new(&mut self.world));
+        self.block_ticks = Some(BlockTicks::new(&mut self.world, meta.generator));
         self.set_local_gamemode(mode);
         log::info!("entered the world {folder}");
     }

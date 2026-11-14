@@ -39,24 +39,26 @@ pub struct BlockTicks {
     due: FxHashMap<Pos, u64>,
     moving: FxHashSet<Pos>,
     rng: Rng,
+    generator: u32,
     changes: Vec<Pos>,
     picks: Vec<Pos>,
     out: Output,
 }
 
 impl BlockTicks {
-    pub fn new(world: &mut World) -> Self {
+    pub fn new(world: &mut World, generator: u32) -> Self {
         world.track_changes();
-        Self::with_rng(Rng::from_clock())
+        Self::with_rng(Rng::from_clock(), generator)
     }
 
-    fn with_rng(rng: Rng) -> Self {
+    fn with_rng(rng: Rng, generator: u32) -> Self {
         Self {
             now: 0,
             queue: BTreeMap::new(),
             due: FxHashMap::default(),
             moving: FxHashSet::default(),
             rng,
+            generator,
             changes: Vec::new(),
             picks: Vec::new(),
             out: Output::default(),
@@ -269,7 +271,7 @@ mod tests {
     }
 
     pub(super) fn ticks(world: &mut World) -> BlockTicks {
-        let mut ticks = BlockTicks::with_rng(Rng::new(7));
+        let mut ticks = BlockTicks::with_rng(Rng::new(7), 1);
         world.track_changes();
         ticks.out = Output::default();
         ticks

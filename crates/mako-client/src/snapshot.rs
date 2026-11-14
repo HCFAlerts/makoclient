@@ -1185,6 +1185,140 @@ fn particle_scene(
     particles.system.fill(renderer.particle_batch_mut(), 0.5);
 }
 
+const TERRAIN_SCENES: [(&str, &[u8], f32, f32, f64); 11] = [
+    ("terrain-forest", &[4, 27], 0.0, 12.0, 4.0),
+    ("terrain-hills", &[3, 34], 30.0, 8.0, 16.0),
+    ("terrain-river", &[7], 0.0, 20.0, 6.0),
+    ("terrain-desert", &[2], 0.0, 14.0, 8.0),
+    ("terrain-taiga", &[5, 30], 0.0, 18.0, 12.0),
+    ("terrain-jungle", &[21], 0.0, 22.0, 30.0),
+    ("terrain-plains", &[1], 0.0, 14.0, 8.0),
+    ("terrain-swamp", &[6], 0.0, 16.0, 8.0),
+    ("terrain-roofed", &[29], 0.0, 18.0, 12.0),
+    ("terrain-savanna", &[35], 0.0, 14.0, 8.0),
+    ("terrain-snow", &[12], 0.0, 14.0, 8.0),
+];
+
+type SceneStart = (World, (f64, f64, f64, f32, f32));
+
+fn terrain_scene(name: &str) -> Option<SceneStart> {
+    let &(_, targets, yaw, pitch, lift) = TERRAIN_SCENES.iter().find(|scene| scene.0 == name)?;
+    for seed in 1..80 {
+        let terrain = mako_integrated_server::Terrain::new(seed);
+        let spawn = terrain.spawn_pos();
+        let (sx, sz) = (spawn[0].floor() as i32 >> 4, spawn[2].floor() as i32 >> 4);
+        let inside = |x: i32, z: i32| {
+            [(0, 0), (24, 0), (-24, 0), (0, 24), (0, -24)]
+                .iter()
+                .all(|(dx, dz)| {
+                    terrain
+                        .biome_at(x + dx, z + dz)
+                        .is_some_and(|id| targets.contains(&id))
+                })
+        };
+        let found = (0..28)
+            .flat_map(|r: i32| (-r..=r).flat_map(move |a| [(a, -r), (a, r), (-r, a), (r, a)]))
+            .map(|(dx, dz)| ((sx + dx) * 16 + 8, (sz + dz) * 16 + 8))
+            .find(|&(x, z)| inside(x, z));
+        let Some((x, z)) = found else {
+            continue;
+        };
+        let (_, world, _) = crate::sandbox::open(
+            terrain,
+            mako_integrated_server::ChunkStore::default(),
+            Some([f64::from(x) + 0.5, 100.0, f64::from(z) + 0.5]),
+        );
+        let ground = |x: i32, z: i32| {
+            (1..200)
+                .rev()
+                .find(|&y| matches!(world.block(x, y, z).id(), 2 | 3 | 12 | 13 | 78 | 82 | 110))
+        };
+        for r in 0..10 {
+            for (dx, dz) in (-r..=r).flat_map(|a| [(a, -r), (a, r), (-r, a), (r, a)]) {
+                let (gx, gz) = (x + dx, z + dz);
+                let Some(y) = ground(gx, gz) else {
+                    continue;
+                };
+                let open = (y + 1..y + 6).all(|h| world.block(gx, h, gz).is_air());
+                if open {
+                    return Some((
+                        world,
+                        (
+                            f64::from(gx) + 0.5,
+                            f64::from(y) + 1.0 + lift,
+                            f64::from(gz) + 0.5,
+                            yaw,
+                            pitch,
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn trees_world(second: bool) -> SceneStart {
+    use mako_integrated_server::{TreeShape, grow_tree, state_id, state_meta};
+    let mut world = World::new();
+    for cx in -3..=3 {
+        for cz in -2..=4 {
+            world.insert_column(
+                mako_world::ColumnPos { x: cx, z: cz },
+                mako_world::Column::empty(),
+            );
+        }
+    }
+    for x in -48..48 {
+        for z in -32..64 {
+            world.set_block(x, 58, z, BlockState::new(3, 0));
+            world.set_block(x, 59, z, BlockState::new(2, 0));
+        }
+    }
+    let rows = [
+        [
+            TreeShape::SmallOak,
+            TreeShape::FancyOak,
+            TreeShape::SwampOak,
+            TreeShape::Birch,
+            TreeShape::Spruce,
+        ],
+        [
+            TreeShape::Pine,
+            TreeShape::SmallJungle,
+            TreeShape::BigJungle,
+            TreeShape::Acacia,
+            TreeShape::DarkOak,
+        ],
+    ];
+    for (row, shapes) in rows
+        .iter()
+        .enumerate()
+        .filter(|(row, _)| (*row == 1) == second)
+    {
+        for (i, &shape) in shapes.iter().enumerate() {
+            let x = -20 + i as i32 * 10;
+            let z = 14;
+            grow_tree(shape, 11 + i as u64 * 7 + row as u64, |off, part| {
+                let state = shape.state(part);
+                let cell = (x + off[0], 59 + off[1], z + off[2]);
+                if world.block(cell.0, cell.1, cell.2).is_air()
+                    || matches!(part, mako_integrated_server::TreePart::Log(_))
+                {
+                    world.set_block(
+                        cell.0,
+                        cell.1,
+                        cell.2,
+                        BlockState::new(state_id(state), state_meta(state)),
+                    );
+                }
+            });
+        }
+    }
+    world.compute_light();
+    (world, (0.5, 62.0, -10.0, 0.0, 5.0))
+}
+
 const OBJECT_SCENES: [&str; 8] = [
     "objects-projectiles",
     "objects-glint",
@@ -1640,7 +1774,7 @@ fn liquid_flow_world() -> World {
             }
         }
     }
-    let mut ticks = crate::block_ticks::BlockTicks::new(&mut world);
+    let mut ticks = crate::block_ticks::BlockTicks::new(&mut world, 1);
     world.set_block(-41, 68, -4, BlockState::new(9, 0));
     world.set_block(-41, 68, 4, BlockState::new(11, 0));
     world.set_block(-41, 68, 0, BlockState::new(9, 0));
@@ -1759,6 +1893,11 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         _ if breaking => (demo_world(), CRACK_SPAWN),
         _ if interaction => (interaction_world()?, INTERACTION_SPAWN),
         Some("liquid-flow") => (liquid_flow_world(), LIQUID_FLOW_SPAWN),
+        Some("terrain-trees") => trees_world(false),
+        Some("terrain-trees-more") => trees_world(true),
+        Some(name) if name.starts_with("terrain-") => {
+            terrain_scene(name).ok_or_else(|| anyhow::anyhow!("no {name} area found"))?
+        }
         Some(name @ ("singleplayer" | "singleplayer-mobs" | "singleplayer-mobs-night")) => {
             let (_, mut world, spawn) = crate::sandbox::open(
                 mako_integrated_server::Terrain::new(0),
