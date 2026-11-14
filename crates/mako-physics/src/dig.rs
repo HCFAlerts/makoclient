@@ -142,6 +142,51 @@ const fn build_props() -> [Props; 256] {
     fill(&mut t, &[86, 103], gourd);
     fill(&mut t, &[87], pickaxe(0.4, 0));
     fill(&mut t, &[159, 172], pickaxe(1.25, 0));
+    fill(&mut t, &[51, 55, 75, 93, 94, 131, 132, 140, 149, 150, 165], block(0.0));
+    let vegetation = Props {
+        sword: SWORD_SOFT,
+        ..block(0.0)
+    };
+    fill(&mut t, &[59, 83, 104, 105, 111, 115, 141, 142, 175], vegetation);
+    let climbing = Props {
+        sword: SWORD_SOFT,
+        ..tool_class(0.2, AXE)
+    };
+    fill(&mut t, &[106, 127], climbing);
+    fill(&mut t, &[99, 100, 151, 178], tool_class(0.2, AXE));
+    fill(&mut t, &[65], tool_class(0.4, AXE));
+    fill(&mut t, &[72], tool_class(0.5, AXE));
+    fill(&mut t, &[63, 68, 176, 177], tool_class(1.0, AXE));
+    fill(
+        &mut t,
+        &[
+            53, 84, 125, 134, 135, 136, 162, 163, 164, 183, 184, 185, 186, 187, 188, 189, 190, 191,
+            192,
+        ],
+        tool_class(2.0, AXE),
+    );
+    fill(&mut t, &[54, 146], tool_class(2.5, AXE));
+    fill(&mut t, &[64, 96, 193, 194, 195, 196, 197], tool_class(3.0, AXE));
+    fill(&mut t, &[60, 110], tool_class(0.6, SHOVEL));
+    fill(&mut t, &[27, 28, 66, 157], tool_class(0.7, PICKAXE));
+    fill(&mut t, &[26], block(0.2));
+    fill(&mut t, &[29, 33, 34, 69, 77, 92, 143], block(0.5));
+    fill(&mut t, &[95, 102, 123, 124, 160, 169], block(0.3));
+    fill(&mut t, &[81], block(0.4));
+    fill(&mut t, &[97], block(0.75));
+    fill(&mut t, &[144], block(1.0));
+    fill(&mut t, &[171], block(0.1));
+    fill(&mut t, &[122, 138], block(3.0));
+    fill(&mut t, &[36, 90, 119, 120, 137, 166], block(-1.0));
+    fill(&mut t, &[70, 117, 147, 148], pickaxe(0.5, 0));
+    fill(&mut t, &[128, 155, 156, 179, 180], pickaxe(0.8, 0));
+    fill(&mut t, &[109, 168], pickaxe(1.5, 0));
+    fill(&mut t, &[67, 108, 113, 114, 118, 181, 182], pickaxe(2.0, 0));
+    fill(&mut t, &[153, 154], pickaxe(3.0, 0));
+    fill(&mut t, &[62, 158], pickaxe(3.5, 0));
+    fill(&mut t, &[52, 71, 101, 116, 145, 152, 167, 173], pickaxe(5.0, 0));
+    fill(&mut t, &[130], pickaxe(22.5, 0));
+    fill(&mut t, &[74, 129], pickaxe(3.0, 2));
     t
 }
 
@@ -340,5 +385,42 @@ mod tests {
         assert_eq!(crack_stage(1.1), None);
         assert_eq!(crack_stage(-0.5), None);
         assert_eq!(crack_stage(f32::NAN), None);
+    }
+
+    const LIQUIDS: [u16; 4] = [8, 9, 10, 11];
+
+    #[test]
+    fn every_solid_survival_block_has_a_hardness_entry() {
+        for id in 1u16..=197 {
+            if LIQUIDS.contains(&id) {
+                continue;
+            }
+            assert!(is_diggable(id), "block {id} is missing from the table");
+        }
+    }
+
+    #[test]
+    fn instant_break_blocks_finish_in_one_click() {
+        let world = World::new();
+        let eye = [0.0, 70.0, 0.0];
+        for id in [
+            6u16, 31, 32, 37, 38, 39, 40, 46, 50, 51, 55, 59, 75, 76, 83, 93, 94, 104, 105, 111,
+            115, 131, 132, 140, 141, 142, 149, 150, 165, 175,
+        ] {
+            let damage = damage_per_tick(&world, id, true, eye);
+            assert!(damage.is_some_and(|d| d >= 1.0), "block {id}");
+        }
+    }
+
+    #[test]
+    fn slow_blocks_do_not_finish_in_one_click() {
+        let world = World::new();
+        let eye = [0.0, 70.0, 0.0];
+        for id in [1u16, 17, 54, 64, 106, 171] {
+            let damage = damage_per_tick(&world, id, true, eye);
+            assert!(damage.is_some_and(|d| d < 1.0), "block {id}");
+        }
+        assert_eq!(damage_per_tick(&world, 7, true, eye), Some(0.0));
+        assert_eq!(damage_per_tick(&world, 166, true, eye), Some(0.0));
     }
 }
