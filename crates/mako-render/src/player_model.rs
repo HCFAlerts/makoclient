@@ -551,6 +551,16 @@ pub fn first_person_display_matrix(display: &ItemDisplay, block: bool) -> Mat4 {
         * Mat4::from_translation(Vec3::splat(-0.5))
 }
 
+const OLD_HELD_SCALE: f32 = 1.18;
+const OLD_HELD_SHIFT: Vec3 = Vec3::new(0.0, -2.0 * PIXEL, 3.0 * PIXEL);
+const OLD_HELD_TILT_DEGREES: f32 = -10.0;
+
+pub fn old_held_matrix() -> Mat4 {
+    Mat4::from_translation(OLD_HELD_SHIFT)
+        * Mat4::from_rotation_x(OLD_HELD_TILT_DEGREES.to_radians())
+        * Mat4::from_scale(Vec3::splat(OLD_HELD_SCALE))
+}
+
 pub fn hand_matrix(root: Mat4, skeleton: &Skeleton) -> Mat4 {
     root * skeleton.joint(PartKind::RightArm).matrix() * Mat4::from_translation(HAND_SHIFT)
 }
@@ -790,6 +800,15 @@ mod tests {
         let root = root_matrix(Vec3::ZERO, 0.0, false);
         let nose = (root * head).transform_point3(Vec3::new(0.0, -4.0, -4.0) * PIXEL);
         assert!(nose.x < -0.2, "{nose}");
+    }
+
+    #[test]
+    fn the_old_held_item_sits_lower_and_further_forward_and_a_little_bigger() {
+        let m = old_held_matrix();
+        let origin = m.transform_point3(Vec3::ZERO);
+        assert!(origin.y < 0.0 && origin.z > 0.0, "{origin}");
+        let tip = m.transform_vector3(Vec3::Y).length();
+        assert!((tip - OLD_HELD_SCALE).abs() < 1e-5, "{tip}");
     }
 
     #[test]

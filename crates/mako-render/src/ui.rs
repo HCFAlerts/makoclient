@@ -23,7 +23,7 @@ const BRAND_TTF: &[u8] = include_bytes!("../assets/fonts/Tektur-SemiBold.ttf");
 
 pub type Color = [f32; 4];
 
-const GLINT_TINT: Color = [0.5, 0.25, 0.8, 1.0];
+const VANILLA_GLINT_TINT: Color = [0.5, 0.25, 0.8, 1.0];
 
 pub const fn rgb(hex: u32) -> Color {
     rgba(hex, 1.0)
@@ -96,6 +96,7 @@ pub struct Ui {
     width: f32,
     height: f32,
     glint_time: f32,
+    glint_tint: Color,
 }
 
 impl Ui {
@@ -122,7 +123,16 @@ impl Ui {
             width: 1.0,
             height: 1.0,
             glint_time: 0.0,
+            glint_tint: VANILLA_GLINT_TINT,
         }
+    }
+
+    pub fn set_glint_tint(&mut self, tint: [f32; 3]) {
+        self.glint_tint = if tint.iter().all(|c| c.is_finite()) {
+            [tint[0], tint[1], tint[2], 1.0]
+        } else {
+            VANILLA_GLINT_TINT
+        };
     }
 
     pub fn set_glint_time(&mut self, seconds: f32) {
@@ -448,7 +458,7 @@ impl Ui {
             self.vertices.push(UiVertex {
                 pos: [(x + lx) * s, (y + ly) * s],
                 uv: [u, v],
-                color: GLINT_TINT,
+                color: self.glint_tint,
                 local: [lx, ly],
                 half: [0.0, 0.0],
                 shape: [0.0, 6.0],
@@ -466,7 +476,7 @@ impl Ui {
             self.vertices.push(UiVertex {
                 pos: [(x + p[0]) * s, (y + p[1]) * s],
                 uv: [t[0] / gw, t[1] / gh],
-                color: GLINT_TINT,
+                color: self.glint_tint,
                 local: *p,
                 half: [0.0, 0.0],
                 shape: [0.0, 6.0],
@@ -1340,6 +1350,20 @@ mod tests {
         assert!(ui.vertices.iter().all(|v| v.shape == [0.0, 6.0]));
         assert_eq!(ui.vertices[2].local, [16.0, 16.0]);
         assert_eq!(ui.vertices[2].pos, [38.0, 40.0]);
+    }
+
+    #[test]
+    fn glint_tint_colours_glint_quads_and_rejects_bad_values() {
+        let mut ui = Ui::new();
+        ui.begin(100, 100, 1.0);
+        ui.glint_sprite(0.0, 0.0, 4.0, 4.0, [0.0; 4]);
+        assert!(ui.vertices.iter().all(|v| v.color == [0.5, 0.25, 0.8, 1.0]));
+        ui.begin(100, 100, 1.0);
+        ui.set_glint_tint([0.1, 0.9, 0.3]);
+        ui.glint_sprite(0.0, 0.0, 4.0, 4.0, [0.0; 4]);
+        assert!(ui.vertices.iter().all(|v| v.color == [0.1, 0.9, 0.3, 1.0]));
+        ui.set_glint_tint([f32::INFINITY, 0.0, 0.0]);
+        assert_eq!(ui.glint_tint, [0.5, 0.25, 0.8, 1.0]);
     }
 
     #[test]

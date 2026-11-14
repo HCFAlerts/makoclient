@@ -37,7 +37,8 @@ use mako_world::tiles::STANDING_SIGN;
 use mako_world::{
     EQUIPMENT_SLOTS, Entities, Entity, EntityKind, Medium, OBJECT_ARMOR_STAND, OBJECT_ITEM,
     OBJECT_ITEM_FRAME, SKIN_PART_CAPE, SLOT_HELD, SectionPos, TileData, TileKind, World, Worn,
-    item_data::ITEM_BOW, mob_size, object_size,
+    item_data::{ITEM_BOW, is_sword},
+    mob_size, object_size,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -2149,6 +2150,18 @@ impl App {
                         use_clicks: pending_use,
                         use_held,
                     };
+                    let blocks_with_sword = world
+                        .inventory
+                        .held()
+                        .is_some_and(|stack| is_sword(stack.item));
+                    if mako_mods::block_hit_swing(
+                        visual.old.block_hit,
+                        clicker.is_using(),
+                        blocks_with_sword,
+                        pending,
+                    ) {
+                        self_model.swing();
+                    }
                     clicker.tick(world, &picked, click_input, &env, actions);
                     world.entities.tick_smoothing();
                     tick_input.using_item = clicker.is_using();
@@ -4087,7 +4100,14 @@ impl App {
         mesh.set_lamp(lighting.at(&self.world, self.sim.eye_position()));
         let ticks = self.clicker.use_ticks();
         let (walked, bob) = self.view_bob_sample();
-        let pose = hand::pose(&self.hand, sample.swing, walked, bob, ticks);
+        let pose = hand::pose(
+            &self.hand,
+            sample.swing,
+            walked,
+            bob,
+            ticks,
+            self.mods.visual.old,
+        );
         let Some(worn) = self.hand.shown().copied() else {
             let look = self.own_look();
             mesh.hand_arm(
@@ -4746,7 +4766,13 @@ impl App {
         self.item_icons
             .set_needles(self.needles.compass_turn(), self.needles.clock_turn());
         figures.set_glint_time(self.glint_clock);
+        figures.set_glint_tint(self.mods.visual.glint.tint);
+        let old = self.mods.visual.old;
+        figures.set_old_look(old.third_person_item, old.armour_tint);
         hand.set_glint_time(self.glint_clock);
+        hand.set_glint_tint(self.mods.visual.glint.tint);
+        self.item_icons
+            .set_shiny_potions(self.mods.visual.glint.shiny_potions);
         self.push_entities(&mut boxes, dt);
         self.push_debug_boxes(&mut boxes);
         let lighting = self
@@ -4782,6 +4808,13 @@ impl App {
         gfx.renderer.set_outline_style(self.mods.visual.outline);
         gfx.renderer
             .set_hit_colour(self.mods.visual.hit_colour, self.mods.visual.hit_strength);
+        gfx.renderer.set_motion_blur(
+            self.mods
+                .visual
+                .motion_blur
+                .filter(|_| self.in_game)
+                .map(|strength| mako_mods::blend_weight(strength, dt)),
+        );
         self.particles.set_option(self.game_options.particles as u8);
         self.particles
             .system
@@ -4816,6 +4849,7 @@ impl App {
         let ui = gfx.renderer.ui_mut();
         ui.begin(width, height, scale);
         ui.set_glint_time(self.glint_clock);
+        ui.set_glint_tint(self.mods.visual.glint.tint);
         #[cfg(feature = "frame-log")]
         let draw_hud = self.frame_log.is_none();
         #[cfg(not(feature = "frame-log"))]

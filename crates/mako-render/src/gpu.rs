@@ -19,6 +19,7 @@ use crate::entities::{EntityMesh, EntityRenderer};
 use crate::first_person::{camera_bob, hand_bob_correction, hand_projection, view_roll};
 use crate::frame_arena::FrameArena;
 use crate::frame_uniforms::FrameUniforms;
+use crate::motion_blur::MotionBlur;
 use crate::outline::{OutlineRenderer, OutlineStyle};
 use crate::pacing::{InFlight, MAX_FRAMES_IN_FLIGHT, PresentPacer};
 use crate::panorama::{self, PanoramaRenderer};
@@ -76,6 +77,8 @@ pub struct Renderer {
     blur_background: bool,
     blur_regions: bool,
     background_blur: Option<BackgroundBlur>,
+    motion_weight: Option<f32>,
+    motion_blur: Option<MotionBlur>,
     boxes: Boxes,
     box_renderer: BoxRenderer,
     entities: EntityMesh,
@@ -535,6 +538,8 @@ impl Renderer {
             blur_background: false,
             blur_regions: false,
             background_blur: None,
+            motion_weight: None,
+            motion_blur: None,
             boxes: Boxes::default(),
             box_renderer,
             entities: EntityMesh::default(),
@@ -715,6 +720,10 @@ impl Renderer {
 
     pub fn set_gui_region(&self, x: u32, y: u32, image: &Image) -> bool {
         self.ui_renderer.set_gui_region(&self.queue, x, y, image)
+    }
+
+    pub fn set_motion_blur(&mut self, weight: Option<f32>) {
+        self.motion_weight = weight;
     }
 
     pub fn set_background_blur(&mut self, enabled: bool) {
@@ -1041,7 +1050,28 @@ impl Renderer {
         } else {
             None
         };
-        let world_view = blur.map_or(view, |blur| &blur.scene);
+        let motion = self
+            .motion_weight
+            .filter(|_| blur.is_none() && !self.panorama_active);
+        match motion {
+            Some(_) => {
+                let size = self.size();
+                if self
+                    .motion_blur
+                    .as_ref()
+                    .is_none_or(|motion| motion.size() != size)
+                {
+                    self.motion_blur =
+                        Some(MotionBlur::new(&self.device, self.config.format, size));
+                }
+            }
+            None => self.motion_blur = None,
+        }
+        let world_view = match (&self.motion_blur, blur) {
+            (Some(motion), _) => &motion.scene,
+            (None, Some(blur)) => &blur.scene,
+            (None, None) => view,
+        };
         let aspect = self.config.width as f32 / self.config.height as f32;
         let bob = view_roll(self.view_roll)
             * camera_bob(self.view_bobbing, self.view_walked, self.view_bob);
@@ -1156,7 +1186,7 @@ impl Renderer {
                 * hand_bob_correction(self.view_bobbing, self.view_walked, self.view_bob)),
             &self.hand_entities,
         );
-        let merge_overlay = blur.is_none() && !self.entity_renderer.has_gui();
+        let merge_overlay = blur.is_none() && motion.is_none() && !self.entity_renderer.has_gui();
         self.ui_renderer
             .prepare(&self.queue, &mut self.frame_arena, &mut self.ui);
         self.frame_uniforms.flush(&self.queue);
@@ -1242,6 +1272,9 @@ impl Renderer {
                 ..Default::default()
             });
             self.entity_renderer.draw_hand(&mut pass);
+        }
+        if let (Some(motion), Some(weight)) = (&mut self.motion_blur, motion) {
+            motion.draw(&mut encoder, &self.queue, view, weight);
         }
         if self.panorama_active {
             self.panorama.draw(

@@ -15,7 +15,7 @@ use crate::player_model::{
     ARMOUR_OVERLAY_GROW, ARMOUR_SLOTS, CAPE_BOX, CapeSwing, InventoryLook, PIXEL, PartKind,
     PlayerPose, Skeleton, SkinBox, armour_boxes, armour_layer, box_faces, cape_matrix,
     corpse_root_matrix, display_matrix, entity_shade, hand_matrix, inventory_light,
-    inventory_matrix, render_feet, root_matrix, skin_boxes, sleep_root_matrix,
+    inventory_matrix, old_held_matrix, render_feet, root_matrix, skin_boxes, sleep_root_matrix,
 };
 use crate::queue_gate::GatedQueue;
 use crate::ui::Color;
@@ -112,6 +112,7 @@ pub(crate) enum Layer {
 
 const LAYERS: usize = 7;
 const GLINT_SCALE: f32 = 3.0;
+const GLINT_VANILLA_TINT: [f32; 3] = [0.5, 0.25, 0.8];
 const GLINT_SCROLL: [f32; 2] = [0.07, 0.025];
 
 #[derive(Debug, Default)]
@@ -217,6 +218,9 @@ pub struct EntityMesh {
     lamp: [f32; 3],
     glint_on: bool,
     glint_time: f32,
+    glint_tint: [f32; 3],
+    old_held: bool,
+    armour_hurt: bool,
 }
 
 impl Default for EntityMesh {
@@ -226,6 +230,9 @@ impl Default for EntityMesh {
             lamp: [1.0; 3],
             glint_on: false,
             glint_time: 0.0,
+            glint_tint: GLINT_VANILLA_TINT,
+            old_held: false,
+            armour_hurt: false,
         }
     }
 }
@@ -246,11 +253,25 @@ impl EntityMesh {
         self.glint_time = seconds;
     }
 
+    pub fn set_old_look(&mut self, old_held: bool, armour_hurt: bool) {
+        self.old_held = old_held;
+        self.armour_hurt = armour_hurt;
+    }
+
+    pub fn set_glint_tint(&mut self, tint: [f32; 3]) {
+        self.glint_tint = if tint.iter().all(|c| c.is_finite()) {
+            tint
+        } else {
+            GLINT_VANILLA_TINT
+        };
+    }
+
     pub(crate) fn glint_quad(&mut self, corners: [Vec3; 4], local: [Vec3; 4], base: [[f32; 2]; 4]) {
         if !corners.iter().all(|c| c.is_finite()) {
             return;
         }
         let t = self.glint_time;
+        let [tr, tg, tb] = self.glint_tint;
         let batch = &mut self.batches[Layer::Glint as usize];
         let first = batch.vertices.len() as u32;
         for ((pos, l), base) in corners.iter().zip(local).zip(base) {
@@ -259,7 +280,7 @@ impl EntityMesh {
             batch.vertices.push(EntityVertex {
                 pos: pos.to_array(),
                 uv: [u, v],
-                color: [1.0; 4],
+                color: [tr, tg, tb, 1.0],
                 extra: base,
             });
         }
@@ -505,10 +526,16 @@ impl EntityMesh {
                 [1.0, 0.0],
             );
         }
-        self.armour_set(&player.armour, &skeleton, root, light, hurt);
+        let armour_hurt = if self.armour_hurt { hurt } else { 0.0 };
+        self.armour_set(&player.armour, &skeleton, root, light, armour_hurt);
         if let Some(held) = held {
             let hand = hand_matrix(root, &skeleton);
-            let matrix = hand * display_matrix(&held.model.third_person);
+            let adjust = if self.old_held {
+                old_held_matrix()
+            } else {
+                Mat4::IDENTITY
+            };
+            let matrix = hand * adjust * display_matrix(&held.model.third_person);
             self.held_item(matrix, held, light, hurt);
         }
     }
@@ -1570,6 +1597,32 @@ mod tests {
     }
 
     #[test]
+    fn armour_follows_the_hurt_tint_only_while_the_old_look_asks_for_it() {
+        let hurt_armour = |armour_hurt: bool| {
+            let mut mesh = EntityMesh::default();
+            mesh.set_old_look(false, armour_hurt);
+            mesh.player(&PlayerInstance {
+                armour: suit(2, None),
+                hurt: true,
+                ..player(SkinModel::Classic, true)
+            });
+            let vertices = &mesh.batches[Layer::Model as usize].vertices;
+            let armour = |v: &&EntityVertex| v.uv[1] * SHEET_HEIGHT as f32 >= ARMOUR_TOP as f32;
+            let body = |v: &&EntityVertex| !armour(v);
+            let tinted = |vertices: Vec<&EntityVertex>| {
+                !vertices.is_empty() && vertices.iter().all(|v| v.extra[1] > 0.0)
+            };
+            (
+                tinted(vertices.iter().filter(armour).collect()),
+                tinted(vertices.iter().filter(body).collect()),
+            )
+        };
+        assert_eq!(hurt_armour(true), (true, true));
+        assert_eq!(hurt_armour(false), (false, true));
+        assert!(!EntityMesh::default().armour_hurt);
+    }
+
+    #[test]
     fn unknown_materials_draw_nothing() {
         let mut plain = EntityMesh::default();
         plain.player(&player(SkinModel::Classic, true));
@@ -1609,6 +1662,32 @@ mod tests {
                 .all(|v| v.uv[1] * SHEET_HEIGHT as f32 > GUI_TOP as f32)
         );
         assert!(added.iter().all(|v| v.extra == [1.0, 0.0]));
+    }
+
+    #[test]
+    fn the_old_held_look_moves_only_the_held_item() {
+        let model = sword();
+        let held = HeldItem {
+            model: &model,
+            enchanted: false,
+            uv_shift: [0.0; 2],
+            tints: [[1.0; 4]; 5],
+        };
+        let draw = |old: bool| {
+            let mut mesh = EntityMesh::default();
+            mesh.set_old_look(old, true);
+            mesh.player_held(&player(SkinModel::Classic, true), Some(&held));
+            mesh.batches[Layer::Model as usize]
+                .vertices
+                .iter()
+                .map(|v| v.pos)
+                .collect::<Vec<_>>()
+        };
+        let (new, old) = (draw(false), draw(true));
+        assert_eq!(new.len(), old.len());
+        let split = new.len() - 8;
+        assert_eq!(new[..split], old[..split]);
+        assert_ne!(new[split..], old[split..]);
     }
 
     #[test]
@@ -1828,6 +1907,22 @@ mod tests {
         let glow = &mesh.batches[Layer::Emissive as usize].vertices;
         assert!(!glow.is_empty());
         assert!(glow.iter().all(|v| v.color == [1.0, 1.0, 1.0, 1.0]));
+    }
+
+    #[test]
+    fn glint_quads_carry_the_tint_and_fall_back_to_vanilla() {
+        let corners = [Vec3::ZERO, Vec3::X, Vec3::X + Vec3::Y, Vec3::Y];
+        let mut mesh = EntityMesh::default();
+        mesh.glint_quad(corners, corners, [[0.0; 2]; 4]);
+        let vertices = &mesh.batches[Layer::Glint as usize].vertices;
+        assert!(vertices.iter().all(|v| v.color == [0.5, 0.25, 0.8, 1.0]));
+        mesh.clear();
+        mesh.set_glint_tint([0.1, 0.9, 0.3]);
+        mesh.glint_quad(corners, corners, [[0.0; 2]; 4]);
+        let vertices = &mesh.batches[Layer::Glint as usize].vertices;
+        assert!(vertices.iter().all(|v| v.color == [0.1, 0.9, 0.3, 1.0]));
+        mesh.set_glint_tint([f32::NAN, 0.0, 0.0]);
+        assert_eq!(mesh.glint_tint, GLINT_VANILLA_TINT);
     }
 
     fn in_cell(vertices: &[EntityVertex], origin: (u32, u32), width: f32, height: f32) -> bool {

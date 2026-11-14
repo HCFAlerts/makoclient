@@ -671,6 +671,65 @@ pub const BUILTIN: &[ModInfo] = &[
         hud: None,
         settings: &[toggle("skin", "Hide skin (show Steve or Alex)", false)],
     },
+    ModInfo {
+        id: crate::GLINT_COLOR,
+        name: "Glint color",
+        description: "Changes the color of the enchantment glint.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[
+            color("color", "Color", crate::glint::DEFAULT_COLOR, false),
+            SettingDef {
+                key: "strength",
+                label: "Strength",
+                kind: SettingKind::Range {
+                    min: 20.0,
+                    max: 200.0,
+                    step: 10.0,
+                    default: crate::glint::DEFAULT_STRENGTH,
+                },
+            },
+            toggle("shiny_potions", "Shiny potions", false),
+        ],
+    },
+    ModInfo {
+        id: crate::MOTION_BLUR,
+        name: "Motion blur",
+        description: "Blends each frame of the world with the one before it.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[SettingDef {
+            key: "strength",
+            label: "Strength",
+            kind: SettingKind::Range {
+                min: crate::motion_blur::MIN_STRENGTH,
+                max: crate::motion_blur::MAX_STRENGTH,
+                step: 1.0,
+                default: crate::motion_blur::DEFAULT_STRENGTH,
+            },
+        }],
+    },
+    ModInfo {
+        id: crate::OLD_ANIMATIONS,
+        name: "1.7 animations",
+        description: "Brings back the 1.7 look of blocking, held items and eating. Drawing only.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[
+            toggle("block_hit", "Swing while blocking", true),
+            toggle(
+                "first_person_items",
+                "1.7 item positions (first person)",
+                true,
+            ),
+            toggle("third_person_item", "1.7 held item (third person)", true),
+            toggle("armour_tint", "Red armor when hurt", false),
+            toggle("eating", "1.7 eating and drinking", true),
+        ],
+    },
 ];
 
 pub fn find(id: &str) -> Option<&'static ModInfo> {
