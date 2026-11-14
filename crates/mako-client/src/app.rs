@@ -118,6 +118,7 @@ const POP_VOLUME: f32 = 0.2;
 const POP_PITCH: f32 = 1.4;
 const EFFECT_WATER_BREATHING: u8 = 13;
 const EFFECT_BLINDNESS: u8 = 15;
+const EFFECT_NIGHT_VISION: u8 = 16;
 const ENCHANTMENT_RESPIRATION: i16 = 5;
 const EFFECT_REGENERATION: u8 = 10;
 const EFFECT_HUNGER: u8 = 17;
@@ -2418,6 +2419,13 @@ impl App {
             .effects
             .get(EFFECT_BLINDNESS)
             .map_or(0, |effect| effect.duration);
+        state.night_vision = self
+            .world
+            .effects
+            .get(EFFECT_NIGHT_VISION)
+            .map_or(0.0, |effect| {
+                mako_render::daylight::night_vision_strength(effect.duration, 0.0)
+            });
         state
     }
 

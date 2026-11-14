@@ -42,6 +42,7 @@ pub struct SkyState {
     pub respiration: u8,
     pub water_breathing: bool,
     pub blindness: i32,
+    pub night_vision: f32,
 }
 
 impl Default for SkyState {
@@ -54,6 +55,7 @@ impl Default for SkyState {
             respiration: 0,
             water_breathing: false,
             blindness: 0,
+            night_vision: 0.0,
         }
     }
 }
@@ -362,6 +364,12 @@ impl Environment {
             };
             far = far.min(end);
             hidden = scale < 1.0;
+        }
+        if state.night_vision > 0.0 {
+            fog = night_vision_scale(fog, state.night_vision);
+            if density.is_some() {
+                sky = fog;
+            }
         }
         Self {
             dimension: state.dimension,
@@ -865,6 +873,7 @@ pub struct Lighting {
     pub ambient: f32,
     pub flicker: f32,
     pub end: bool,
+    pub night_vision: f32,
 }
 
 const END_LIGHT: [f32; 3] = [0.22, 0.28, 0.25];
@@ -912,6 +921,28 @@ impl TorchFlicker {
     }
 }
 
+pub fn night_vision_scale(color: [f32; 3], strength: f32) -> [f32; 3] {
+    if strength <= 0.0 {
+        return color;
+    }
+    let peak = color[0].max(color[1]).max(color[2]);
+    if peak <= 0.0 {
+        return color;
+    }
+    let scale = 1.0 / peak;
+    color.map(|c| c * (1.0 - strength) + c * scale * strength)
+}
+
+pub fn night_vision_strength(ticks: i32, partial: f32) -> f32 {
+    if ticks <= 0 {
+        0.0
+    } else if ticks > 200 {
+        1.0
+    } else {
+        0.7 + ((ticks as f32 - partial) * PI * 0.2).sin() * 0.3
+    }
+}
+
 impl Lighting {
     pub const FULL: Self = Self {
         sun: 1.0,
@@ -919,6 +950,7 @@ impl Lighting {
         ambient: 0.0,
         flicker: 0.0,
         end: false,
+        night_vision: 0.0,
     };
 
     fn level(&self, level: f32) -> f32 {
@@ -945,12 +977,18 @@ impl Lighting {
             b * (b * b * 0.6 + 0.4),
         ];
         let base = [s_rg + warm[0], s_rg + warm[1], s + warm[2]];
-        let mut out = [0.0; 3];
-        for ((out, v), end) in out.iter_mut().zip(base).zip(END_LIGHT) {
+        let mut mixed = [0.0; 3];
+        for ((out, v), end) in mixed.iter_mut().zip(base).zip(END_LIGHT) {
             let mut c = (v * 0.96 + 0.03).clamp(0.0, 1.0);
             if self.end {
                 c = (end + c * 0.75).clamp(0.0, 1.0);
             }
+            *out = c;
+        }
+        let mixed = night_vision_scale(mixed, self.night_vision);
+        let mut out = [0.0; 3];
+        for (out, c) in out.iter_mut().zip(mixed) {
+            let c = c.clamp(0.0, 1.0);
             let inv = 1.0 - c;
             let boosted = 1.0 - inv * inv * inv * inv;
             let c = c + (boosted - c) * self.gamma;
@@ -999,6 +1037,25 @@ mod lighting_tests {
         };
         assert_eq!(night.at(&world, point), night.light(15, 0));
         assert!(night.at(&world, point)[2] < Lighting::FULL.at(&world, point)[2]);
+    }
+
+    #[test]
+    fn night_vision_lifts_the_brightest_channel_to_full() {
+        let seeing = Lighting {
+            sun: 0.2,
+            night_vision: 1.0,
+            ..Lighting::FULL
+        };
+        let dark = Lighting {
+            sun: 0.2,
+            ..Lighting::FULL
+        };
+        let lit = seeing.light(4, 0);
+        assert!(lit[2] > dark.light(4, 0)[2]);
+        assert!(lit.iter().any(|c| *c > 0.98), "{lit:?}");
+        assert_eq!(night_vision_strength(0, 0.0), 0.0);
+        assert_eq!(night_vision_strength(400, 0.0), 1.0);
+        assert!(night_vision_strength(100, 0.5) <= 1.0);
     }
 
     #[test]

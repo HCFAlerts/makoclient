@@ -751,6 +751,7 @@ impl Renderer {
     pub fn set_sky_state(&mut self, state: SkyState) {
         self.sky_state = state;
         self.world.set_end_light(state.dimension == Dimension::End);
+        self.world.set_night_vision(state.night_vision);
         self.world.set_sun_brightness(weathered_sun_brightness(
             celestial_angle(state.time),
             self.weather,
@@ -1098,6 +1099,7 @@ impl Renderer {
             &self.queue,
             &view_proj,
             [lit, gamma, ambient, self.started.elapsed().as_secs_f32()],
+            self.world.light_extra(),
         );
         self.sky.prepare(
             &mut self.frame_uniforms,
@@ -1145,7 +1147,7 @@ impl Renderer {
             &self.queue,
             camera,
             &view_proj,
-            self.world.light_params(),
+            [self.world.light_params(), self.world.light_extra()],
             &fog,
             &self.particle_batch,
         );
