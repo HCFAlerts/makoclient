@@ -352,7 +352,7 @@ const BAY_WIDTH: i32 = 12;
 pub fn model_spawn(name: &str) -> (f64, f64, f64, f32, f32) {
     let bay = MODEL_SCENES.iter().position(|n| *n == name).unwrap_or(0) as i32;
     let (z, pitch) = if matches!(name, "models-flat" | "models-misc") {
-        (0.0, 38.0)
+        (0.0, 44.0)
     } else {
         (2.0, 24.0)
     };
@@ -482,7 +482,7 @@ pub fn models_world() -> World {
     }
 
     for layer in 0..8u8 {
-        put(5, i32::from(layer), 1, -2, 78, layer);
+        put(5, i32::from(layer), 1, -9, 78, layer);
     }
     put(5, 0, 1, -4, 171, 14);
     put(5, 1, 1, -4, 171, 11);

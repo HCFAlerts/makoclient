@@ -170,8 +170,9 @@ fn tile_table(atlas: &BlockAtlas, fancy: bool) -> [[f32; 4]; MAX_TILES] {
         .unwrap_or([0.0, 0.0, 1.0, 1.0]);
     let mut out = [fallback; MAX_TILES];
     let mut missing = Vec::new();
-    let extras = crate::block_models::installed().map_or(&[][..], |set| set.extra_textures());
-    let first_extra = tables.texture_names().len();
+    let (first_extra, extras) = crate::block_models::installed().map_or((0, &[][..]), |set| {
+        (set.first_extra_tile(), set.extra_textures())
+    });
     let named = tables
         .texture_names()
         .iter()

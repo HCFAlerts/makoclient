@@ -569,11 +569,8 @@ impl Mesher {
                         }
                         let lights = cells.face_lights(n, face, settings.smooth_lighting);
                         let rotation = if face == 0 { top_rotation } else { 0 };
-                        let tilted = face == 0 && tops.iter().flatten().any(|h| *h != tops[0][0]);
-                        let slot = if tilted { FACE_CROSS as usize } else { face };
                         emit_face(
-                            &mut lists[slot],
-                            slot as u32,
+                            &mut lists[face_slot(face, &tops)],
                             info,
                             face,
                             origin,
@@ -617,9 +614,16 @@ impl Mesher {
     }
 }
 
+fn face_slot(face: usize, tops: &[[u32; 2]; 2]) -> usize {
+    if face == 0 && tops.iter().flatten().any(|h| *h != tops[0][0]) {
+        FACE_CROSS as usize
+    } else {
+        face
+    }
+}
+
 fn emit_face(
     list: &mut Vec<PackedVertex>,
-    vertex_face: u32,
     info: &StateRender,
     face: usize,
     origin: [u32; 3],
@@ -637,7 +641,7 @@ fn emit_face(
             y: origin[1] * FULL + c[1] * tops[c[0] as usize][c[2] as usize],
             z: (origin[2] + c[2]) * FULL,
             corner: corner as u32,
-            face: vertex_face,
+            face: face_slot(face, tops) as u32,
             tile,
             overlay,
             tint,

@@ -366,6 +366,38 @@ mod tests {
     }
 
     #[test]
+    #[ignore]
+    fn real_jar_bakes_every_mapped_state_with_known_textures() {
+        let mut jar = mako_assets::MinecraftDir::locate()
+            .unwrap()
+            .version("1.8.9")
+            .unwrap();
+        let set = ModelSet::build(&mut |path| jar.read(path).ok());
+        let mut missing = Vec::new();
+        for id in 0..256u16 {
+            let Some(kind) = model_state::dynamic(id) else {
+                continue;
+            };
+            for meta in 0..16u8 {
+                let state = BlockState::new(id, meta);
+                for code in 0..model_state::code_count(kind) {
+                    if model_state::model_state(state, code as u8).is_some()
+                        && set.model(state, code as u8).is_none()
+                    {
+                        missing.push((id, meta, code));
+                    }
+                }
+            }
+        }
+        assert!(missing.is_empty(), "{missing:?}");
+        let atlas = jar.block_atlas().unwrap();
+        for name in set.extra_textures() {
+            assert!(atlas.tiles.contains_key(name), "{name}");
+        }
+        assert!(set.first_extra_tile() + set.extra_textures().len() < MAX_TILES);
+    }
+
+    #[test]
     fn positions_are_quantised_with_the_bias() {
         assert_eq!(quantise_position(0.0), MODEL_BIAS as u16);
         assert_eq!(quantise_position(16.0), MODEL_BIAS as u16 + 128);
