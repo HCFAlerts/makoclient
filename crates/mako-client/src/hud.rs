@@ -7,6 +7,7 @@ use mako_world::Inventory;
 use mako_world::inventory::{HOTBAR_START, POP_TICKS};
 
 use crate::achievements::Map;
+use crate::border_view;
 use crate::chat::{Click, Span, Styled, Translations};
 use crate::chat_view::{ChatSettings, ChatView};
 use crate::crosshair::Crosshair;
@@ -14,6 +15,7 @@ use crate::debug_screen::{self, DebugInfo};
 use crate::font::{BitmapFont, LINE};
 use crate::items::ItemIcons;
 use crate::server_ui::ServerUi;
+use crate::sign_editor::SignEdit;
 use crate::statistics::{self, Stats};
 use crate::vitals::{Tick as VitalsTick, Vitals};
 use crate::widgets::{self, BUTTON_H, Rect};
@@ -36,6 +38,7 @@ pub enum Screen {
     ConfirmLink(String),
     Dead { buttons_at: Instant },
     ConfirmDeathQuit,
+    Sign(SignEdit),
 }
 
 impl Screen {
@@ -61,6 +64,7 @@ pub enum MenuAction {
     Respawn,
     ConfirmDeathQuit,
     QuitToTitle,
+    SignDone,
 }
 
 const DEATH_BUTTON_DELAY: Duration = Duration::from_secs(1);
@@ -196,6 +200,7 @@ pub struct Hud {
     pub covered: bool,
     pub editing_layout: bool,
     pub hardcore: bool,
+    pub border_warning: f32,
     pub local: bool,
     pub stats: Stats,
     pub achievements: Map,
@@ -269,6 +274,7 @@ impl Hud {
             covered: false,
             editing_layout: false,
             hardcore: false,
+            border_warning: 0.0,
             local: false,
             stats: Stats::default(),
             achievements: Map::default(),
@@ -356,18 +362,38 @@ impl Hud {
     }
 
     pub fn type_text(&mut self, text: &str) {
-        if let Screen::Chat(line) = &mut self.screen {
-            for c in text.chars().filter(|c| !c.is_control()) {
-                if line.chars().count() < MAX_CHAT_CHARS {
-                    line.push(c);
+        match &mut self.screen {
+            Screen::Chat(line) => {
+                for c in text.chars().filter(|c| !c.is_control()) {
+                    if line.chars().count() < MAX_CHAT_CHARS {
+                        line.push(c);
+                    }
                 }
             }
+            Screen::Sign(edit) => edit.type_text(&self.font, text),
+            _ => {}
         }
     }
 
     pub fn backspace(&mut self) {
-        if let Screen::Chat(line) = &mut self.screen {
-            line.pop();
+        match &mut self.screen {
+            Screen::Chat(line) => {
+                line.pop();
+            }
+            Screen::Sign(edit) => edit.backspace(),
+            _ => {}
+        }
+    }
+
+    pub fn sign_line_up(&mut self) {
+        if let Screen::Sign(edit) = &mut self.screen {
+            edit.up();
+        }
+    }
+
+    pub fn sign_line_down(&mut self) {
+        if let Screen::Sign(edit) = &mut self.screen {
+            edit.down();
         }
     }
 
@@ -439,6 +465,9 @@ impl Hud {
                 .into_iter()
                 .find(|(rect, _)| rect.contains(self.cursor))
                 .map(|(_, button)| button.action),
+            Screen::Sign(_) => SignEdit::done_button(size)
+                .contains(self.cursor)
+                .then_some(MenuAction::SignDone),
             _ => None,
         }
     }
@@ -499,6 +528,32 @@ impl Hud {
         }
     }
 
+    fn border_vignette(&self, ui: &mut Ui, size: (f32, f32)) {
+        if self.border_warning <= 0.0 || !matches!(self.screen, Screen::Playing | Screen::Chat(_)) {
+            return;
+        }
+        for (x, y, w, h, color, alpha) in border_view::vignette_rects(size, self.border_warning) {
+            ui.rect(x, y, w, h, rgba(color, alpha), 0.0);
+        }
+    }
+
+    fn sign_screen(&self, ui: &mut Ui, size: (f32, f32), edit: &SignEdit, now: Instant) {
+        widgets::dim(ui);
+        let title = self.text("sign.edit", "Edit sign message:");
+        self.font
+            .draw_centered(ui, (size.0 / 2.0).floor(), 40.0, &title, rgb(WHITE));
+        edit.draw(ui, &self.font, size, now);
+        let done = self.text("gui.done", "Done");
+        widgets::button(
+            ui,
+            &self.font,
+            SignEdit::done_button(size),
+            &done,
+            true,
+            self.cursor,
+        );
+    }
+
     fn death_quit(&self, ui: &mut Ui, size: (f32, f32)) {
         widgets::dim(ui);
         let message = self.text("deathScreen.quit.confirm", "Are you sure you want to quit?");
@@ -532,6 +587,7 @@ impl Hud {
                 Self::crosshair(ui, size);
             }
         }
+        self.border_vignette(ui, size);
         self.hotbar(ui, size, inventory);
         if info.survival {
             self.vitals(ui, size, info);
@@ -566,6 +622,7 @@ impl Hud {
                 self.death_screen(ui, size, info.score, now >= *buttons_at);
             }
             Screen::ConfirmDeathQuit => self.death_quit(ui, size),
+            Screen::Sign(edit) => self.sign_screen(ui, size, edit, now),
             _ => {}
         }
         self.stats

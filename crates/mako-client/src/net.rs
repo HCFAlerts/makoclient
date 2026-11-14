@@ -1,4 +1,5 @@
 use std::sync::mpsc::TryRecvError;
+use std::time::Instant;
 
 use crate::chat::{self, Translations};
 use crate::particles::ParticleEvent;
@@ -20,9 +21,10 @@ use mako_protocol::play::clientbound::{
     ABILITY_ALLOW_FLYING, ABILITY_CREATIVE_MODE, ABILITY_FLYING, ABILITY_INVULNERABLE,
     EntityProperty,
 };
+use mako_protocol::play::misc::{Map, WorldBorder};
 use mako_protocol::play::players::{
-    ANIMATION_CRITICAL_EFFECT, ANIMATION_MAGIC_CRITICAL_EFFECT, ANIMATION_SWING_ARM,
-    ANIMATION_TAKE_DAMAGE, STATUS_HURT, STATUS_ITEM_USE_FINISHED,
+    ANIMATION_CRITICAL_EFFECT, ANIMATION_LEAVE_BED, ANIMATION_MAGIC_CRITICAL_EFFECT,
+    ANIMATION_SWING_ARM, ANIMATION_TAKE_DAMAGE, STATUS_HURT, STATUS_ITEM_USE_FINISHED,
 };
 use mako_protocol::play::server_ui::TitleAction;
 use mako_protocol::play::serverbound::{
@@ -37,7 +39,7 @@ use mako_world::inventory::HOTBAR_SIZE;
 use mako_world::{
     BlockState, Column, ColumnPos, Effect, Inventory, SECTIONS_PER_COLUMN, SectionPos, World,
 };
-use mako_world::{EntityKind, ItemStack, TileData, Worn};
+use mako_world::{Border, EntityKind, ItemStack, MapIcon, MapPatch, TileData, Worn};
 
 const MAX_EVENTS_PER_POLL: usize = 4096;
 const MAX_CHAT_CHARS: usize = mako_protocol::play::serverbound::MAX_CHAT_CHARS;
@@ -237,6 +239,9 @@ pub struct Changes {
     pub credits: bool,
     pub lightning: Vec<[f32; 3]>,
     pub particles: Vec<ParticleEvent>,
+    pub sign_editor: Option<[i32; 3]>,
+    pub camera: Option<i32>,
+    pub bed: Option<Option<[i32; 3]>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -419,6 +424,19 @@ impl NetSession {
                 );
             }
             ServerEvent::Difficulty(difficulty) => changes.difficulty = Some(difficulty),
+            ServerEvent::SignEditor { position } => changes.sign_editor = Some(position),
+            ServerEvent::Camera(id) => changes.camera = Some(id),
+            ServerEvent::Bed {
+                entity_id,
+                position,
+            } => {
+                world.entities.set_bed(entity_id, Some(position));
+                if self.joined && entity_id == self.entity_id {
+                    changes.bed = Some(Some(position));
+                }
+            }
+            ServerEvent::Map(map) => apply_map(world, map),
+            ServerEvent::WorldBorder(action) => apply_border(&mut world.border, action),
             ServerEvent::ItemCollected { collected, .. } => {
                 if let Some(entity) = world.entities.get(collected) {
                     let (x, y, z) = entity.pos.to_blocks();
@@ -635,6 +653,12 @@ impl NetSession {
             }
             ServerEvent::EntityAir { .. } | ServerEvent::EntityAbsorption { .. } => {}
             ServerEvent::EntityAnimation { id, animation } => match animation {
+                ANIMATION_LEAVE_BED => {
+                    world.entities.set_bed(id, None);
+                    if self.joined && id == self.entity_id {
+                        changes.bed = Some(None);
+                    }
+                }
                 ANIMATION_SWING_ARM => changes.entity_events.push((id, EntityEvent::Swing)),
                 ANIMATION_TAKE_DAMAGE => changes.entity_events.push((id, EntityEvent::Hurt)),
                 ANIMATION_CRITICAL_EFFECT | ANIMATION_MAGIC_CRITICAL_EFFECT => {
@@ -1111,6 +1135,51 @@ fn apply_tile_entity(world: &mut World, position: [i32; 3], data: &Nbt) {
     }
 }
 
+fn apply_map(world: &mut World, map: Map) {
+    let icons = map
+        .icons
+        .iter()
+        .map(|icon| MapIcon::from_packed(icon.direction_and_type, icon.x, icon.z));
+    let patch = map.patch.as_ref().map(|patch| MapPatch {
+        columns: usize::from(patch.columns),
+        rows: usize::from(patch.rows),
+        x: usize::from(patch.x),
+        z: usize::from(patch.z),
+        data: &patch.data,
+    });
+    world.maps.update(map.item_damage, map.scale, icons, patch);
+}
+
+fn apply_border(border: &mut Border, action: WorldBorder) {
+    let now = Instant::now();
+    match action {
+        WorldBorder::SetSize { diameter } => border.set_size(diameter),
+        WorldBorder::LerpSize {
+            old_diameter,
+            new_diameter,
+            speed,
+        } => border.lerp_size(old_diameter, new_diameter, speed, now),
+        WorldBorder::SetCenter { x, z } => border.set_center(x, z),
+        WorldBorder::Initialize {
+            x,
+            z,
+            old_diameter,
+            new_diameter,
+            speed,
+            warning_time,
+            warning_blocks,
+            ..
+        } => {
+            border.set_center(x, z);
+            border.lerp_size(old_diameter, new_diameter, speed, now);
+            border.warning_time = warning_time;
+            border.warning_blocks = warning_blocks;
+        }
+        WorldBorder::SetWarningTime(time) => border.warning_time = time,
+        WorldBorder::SetWarningBlocks(blocks) => border.warning_blocks = blocks,
+    }
+}
+
 fn apply_sign(world: &mut World, position: [i32; 3], lines: [String; 4]) {
     let lines = lines.map(|json| sign_line(&json));
     world.tiles.set_data(position, TileData::Sign { lines });
@@ -1124,6 +1193,7 @@ fn sign_line(json: &str) -> String {
 fn apply_respawn(world: &mut World, changes: &mut Changes, from: i32, to: i32) {
     if to != from {
         unload_world(world, &mut changes.dirty);
+        world.border = Border::default();
         changes.dimension = Some(to);
     }
     world.set_has_sky_light(has_sky_light(to));
@@ -1263,6 +1333,62 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn map_packets_fill_the_map_and_replace_its_icons() {
+        use mako_protocol::play::misc::{MapIcon as WireIcon, MapPatch as WirePatch};
+        let mut world = World::new();
+        apply_map(
+            &mut world,
+            Map {
+                item_damage: 4,
+                scale: 2,
+                icons: vec![WireIcon {
+                    direction_and_type: 0x35,
+                    x: 6,
+                    z: -7,
+                }],
+                patch: Some(WirePatch {
+                    columns: 2,
+                    rows: 2,
+                    x: 3,
+                    z: 1,
+                    data: vec![9, 10, 11, 12],
+                }),
+            },
+        );
+        let map = world.maps.get(4).unwrap();
+        assert_eq!(map.scale, 2);
+        assert_eq!((map.icons[0].kind, map.icons[0].rotation), (3, 5));
+        assert_eq!(map.colors()[128 + 3..128 + 5], [9, 10]);
+        assert_eq!(map.colors()[256 + 3..256 + 5], [11, 12]);
+    }
+
+    #[test]
+    fn border_packets_move_the_wall() {
+        let mut border = Border::default();
+        apply_border(
+            &mut border,
+            WorldBorder::Initialize {
+                x: 10.0,
+                z: -4.0,
+                old_diameter: 100.0,
+                new_diameter: 100.0,
+                speed: 0,
+                portal_teleport_boundary: 29_999_984,
+                warning_time: 20,
+                warning_blocks: 9,
+            },
+        );
+        let now = Instant::now();
+        assert_eq!(border.bounds(now), [-40.0, -54.0, 60.0, 46.0]);
+        assert_eq!((border.warning_time, border.warning_blocks), (20, 9));
+        apply_border(&mut border, WorldBorder::SetSize { diameter: 20.0 });
+        apply_border(&mut border, WorldBorder::SetCenter { x: 0.0, z: 0.0 });
+        apply_border(&mut border, WorldBorder::SetWarningBlocks(3));
+        assert_eq!(border.bounds(now), [-10.0, -10.0, 10.0, 10.0]);
+        assert_eq!(border.warning_blocks, 3);
     }
 
     #[test]

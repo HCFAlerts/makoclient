@@ -976,6 +976,57 @@ fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: 
         "hand-torch" => lighting.light(0, 13),
         _ => Lighting::FULL.light(15, 0),
     };
+    if name == "hand-map" {
+        use mako_world::{MapIcon, MapPatch, Maps};
+        let data: Vec<u8> = (0..128 * 128usize)
+            .map(|i| (((i % 128) / 8 + (i / 128) / 8) % 35 * 4 + 5) as u8)
+            .collect();
+        let mut maps = Maps::default();
+        let icons = [
+            MapIcon::from_packed(0x00, 0, 0),
+            MapIcon::from_packed(0x34, 40, -30),
+        ];
+        let patch = MapPatch {
+            columns: 128,
+            rows: 128,
+            x: 0,
+            z: 0,
+            data: &data,
+        };
+        maps.update(1, 0, icons.into_iter(), Some(patch));
+        if let Some(map) = maps.get(1) {
+            let mut rgba = vec![0u8; 128 * 128 * 4];
+            map.write_rgba(&mut rgba);
+            renderer.set_map_texture(0, &rgba);
+            let card_icons: Vec<mako_render::MapCardIcon> = map
+                .icons
+                .iter()
+                .map(|icon| mako_render::MapCardIcon {
+                    kind: icon.kind,
+                    rotation: icon.rotation,
+                    x: icon.x,
+                    z: icon.z,
+                })
+                .collect();
+            let mesh = renderer.hand_entities_mut();
+            mesh.clear();
+            mesh.hand_arm(
+                pose.arm(),
+                &HandArm {
+                    model: SkinModel::Classic,
+                    skin: None,
+                    textured,
+                    sleeve: true,
+                },
+            );
+            let card = mako_render::MapCard {
+                slot: 0,
+                icons: &card_icons,
+            };
+            mesh.map_card(pose.map(), &card, lamp);
+        }
+        return;
+    }
     let mesh = renderer.hand_entities_mut();
     mesh.clear();
     mesh.set_lamp(lamp);
@@ -1103,6 +1154,18 @@ fn push_players(renderer: &mut Renderer, scene: &Scene, textured: bool) -> Resul
     let mesh = renderer.entities_mut();
     mesh.clear();
     let at = |dx: f32| Vec3::new(x + dx, y, z + 4.0);
+    if scene.name == Some("players-sleeping") {
+        for (dx, head) in [
+            (2.0, [0.0, 1.0]),
+            (0.7, [0.0, -1.0]),
+            (-0.7, [1.0, 0.0]),
+            (-2.0, [-1.0, 0.0]),
+        ] {
+            let lying = snapshot_player(at(dx), 0.0, custom_model, (None, None), textured);
+            mesh.player_sleeping(&lying, None, head);
+        }
+        return Ok(());
+    }
     mesh.player(&snapshot_player(
         at(2.0),
         180.0,
@@ -2082,15 +2145,33 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         );
         hand_scene(&mut renderer, &icons, "hand-sword", textured);
     }
-    if matches!(scene.name, Some("players" | "players-slim")) {
+    if matches!(
+        scene.name,
+        Some("players" | "players-slim" | "players-sleeping")
+    ) {
         push_players(&mut renderer, scene, textured)?;
+    }
+    if scene.name == Some("world-border") {
+        let mut border = mako_world::Border::default();
+        border.set_center(SPAWN.0, SPAWN.2 + 3.0 - 50.0);
+        border.set_size(100.0);
+        let now = Instant::now();
+        let eye = [SPAWN.0, SPAWN.2];
+        let mesh = renderer.entities_mut();
+        mesh.clear();
+        let walls = crate::border_view::walls(&border, eye, 16.0, now, 0.0);
+        for wall in walls.into_iter().flatten() {
+            mesh.border_wall(wall.corners.map(Vec3::from), wall.tile, wall.color);
+        }
+        hud.border_warning = 0.8;
     }
     if scene.name == Some("players-armour") {
         armour_scene(&mut renderer, &icons, textured);
     }
     if let Some(
         name @ ("hand-empty" | "hand-sword" | "hand-block" | "hand-chest" | "hand-skull"
-        | "hand-banner" | "hand-night" | "hand-cave" | "hand-torch" | "hand-glint"),
+        | "hand-banner" | "hand-night" | "hand-cave" | "hand-torch" | "hand-glint"
+        | "hand-map"),
     ) = scene.name
     {
         hand_scene(&mut renderer, &icons, name, textured);
@@ -2251,6 +2332,20 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             1.0 + font.width("Harbor found [Harbor Blade]"),
             ui.size().1 - 32.0,
         );
+    }
+    if scene.name == Some("sign-editor") {
+        let lines = [
+            "Mako".to_string(),
+            "Client".to_string(),
+            String::new(),
+            String::new(),
+        ];
+        hud.screen = crate::hud::Screen::Sign(crate::sign_editor::SignEdit::new(
+            [0, 64, 0],
+            lines,
+            true,
+            Instant::now(),
+        ));
     }
     if sky.is_none()
         && weather.is_none()
