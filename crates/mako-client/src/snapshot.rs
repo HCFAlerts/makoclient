@@ -415,6 +415,38 @@ fn servers_scene(
     }
 }
 
+fn worlds_scene(
+    menu: &mut crate::menu::Menu,
+    name: &str,
+    size: (f32, f32),
+    lang: &Arc<Translations>,
+) -> Result<tempfile::TempDir> {
+    use mako_integrated_server::{GameMode, Saves};
+    let guard = tempfile::tempdir().context("cannot create a scene folder")?;
+    let root = guard.path().join("singleplayer");
+    let saves = Saves::new(Some(root.clone()));
+    let day = 86_400_000;
+    let now = mako_integrated_server::now_ms();
+    saves.create("Hills of Home", 1, GameMode::Survival, now - 2 * day)?;
+    saves.create("Creative Build", 2, GameMode::Creative, now - 20 * day)?;
+    let (broken, _) = saves.create("Old Save", 3, GameMode::Survival, now - 40 * day)?;
+    std::fs::write(saves.dir(&broken)?.join("world.json"), "{ cut")?;
+    menu.set_worlds_root(Some(root));
+    menu.open_worlds();
+    let click = |menu: &mut crate::menu::Menu, x: f32, y: f32| {
+        menu.set_cursor(x, y);
+        menu.click(size, lang);
+    };
+    let (w, h) = size;
+    click(menu, w / 2.0, 60.0);
+    match name {
+        "worlds-create" => click(menu, w / 2.0 + 6.0, h - 50.0),
+        "worlds-delete" => click(menu, w / 2.0 - 74.0, h - 26.0),
+        _ => {}
+    }
+    Ok(guard)
+}
+
 const PANORAMA_SCENE_SECONDS: f64 = 12.5;
 
 fn sky_scene(name: Option<&str>) -> Option<(f64, f32, f32)> {
@@ -2003,7 +2035,8 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     if let Some(
         name @ ("title" | "title-sakura" | "servers" | "servers-drag" | "servers-hover"
-        | "title-panorama" | "servers-panorama"),
+        | "title-panorama" | "servers-panorama" | "worlds" | "worlds-create"
+        | "worlds-delete"),
     ) = scene.name
     {
         let mut title = crate::menu::Menu::new("MakoDev");
@@ -2017,6 +2050,17 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
                 &lang,
             );
         }
+        let _worlds_guard = name
+            .starts_with("worlds")
+            .then(|| {
+                worlds_scene(
+                    &mut title,
+                    name,
+                    (width as f32 / scale, height as f32 / scale),
+                    &lang,
+                )
+            })
+            .transpose()?;
         if let Some((x, y)) = scene.cursor {
             title.set_cursor(x, y);
         }

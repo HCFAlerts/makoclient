@@ -533,7 +533,7 @@ impl WorldScreen {
                 list.draw_front(ui, self.scroll);
                 font.draw_centered(ui, w / 2.0, 12.0, "Select World", rgb(WHITE));
                 if let Some(message) = &self.message {
-                    let shown = fit(ui, font, message, w - 20.0);
+                    let shown = fit(ui, font, &capital(message), w - 20.0);
                     font.draw_centered(ui, w / 2.0, 22.0, &shown, rgb(RED));
                 }
             }
@@ -568,7 +568,7 @@ impl WorldScreen {
                 );
                 font.draw_centered(ui, w / 2.0, 188.0, mode_note(*game_mode), rgb(GRAY));
                 if let Some(message) = &self.message {
-                    let shown = fit(ui, font, message, w - 20.0);
+                    let shown = fit(ui, font, &capital(message), w - 20.0);
                     font.draw_centered(ui, w / 2.0, h - 42.0, &shown, rgb(RED));
                 }
             }
@@ -620,10 +620,18 @@ fn draw_entry(ui: &mut Ui, font: &BitmapFont, entry: &WorldEntry, rect: Rect) {
             let title = fit(ui, font, &entry.folder, max);
             font.draw(ui, x, rect.y + 1.0, &title, rgb(WHITE));
             font.draw(ui, x, rect.y + 12.0, "Cannot be opened", rgb(RED));
-            let line = fit(ui, font, message, max);
+            let line = fit(ui, font, &capital(message), max);
             font.draw(ui, x, rect.y + 23.0, &line, rgb(GRAY));
         }
     }
+}
+
+fn capital(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().collect::<String>() + chars.as_str())
+        .unwrap_or_default()
 }
 
 fn mode_label(mode: GameMode) -> &'static str {

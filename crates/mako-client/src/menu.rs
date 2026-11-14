@@ -411,6 +411,10 @@ impl Menu {
         }
     }
 
+    pub fn set_worlds_root(&mut self, root: Option<PathBuf>) {
+        self.worlds_root = root;
+    }
+
     pub fn open_worlds(&mut self) {
         let mut screen = WorldScreen::new(Saves::new(self.worlds_root.clone()));
         screen.set_cursor(self.cursor.0, self.cursor.1);
