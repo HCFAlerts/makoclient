@@ -1272,12 +1272,11 @@ mod tests {
         }
 
         fn expect_silence(&mut self) {
-            self.stream
-                .get_ref()
-                .set_read_timeout(Some(Duration::from_millis(200)))
-                .unwrap();
-            assert!(self.codec.read_frame(&mut self.reader).is_err());
-            self.stream.get_ref().set_read_timeout(Some(WAIT)).unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+            self.stream.get_ref().set_nonblocking(true).unwrap();
+            let read = self.codec.read_frame(&mut self.reader);
+            self.stream.get_ref().set_nonblocking(false).unwrap();
+            assert!(read.is_err());
         }
 
         fn send<P: Packet>(&mut self, packet: &P) {
