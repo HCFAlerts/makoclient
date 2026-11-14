@@ -20,7 +20,7 @@ pub use messages::{
     BlockActionKind, BotCombatStats, BotMode, ClientMessage, EnvironmentControl, KitPreset,
     LocalMessage, PlayerInput, ProtocolVersion, SandboxConfig, WeatherState,
 };
-pub use overworld::Terrain;
+pub use overworld::{Terrain, TreePart, tree_shape};
 pub use physics::{MoveQuery, body_box, move_body, reach_to_box, sprint_horizontal_scale};
 pub use save::{
     ChunkStore, FORMAT_VERSION, GameMode, MAX_NAME_CHARS, PlayerData, PlayerState, SECTION_BLOCKS,

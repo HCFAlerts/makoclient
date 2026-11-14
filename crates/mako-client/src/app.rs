@@ -48,6 +48,7 @@ use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use crate::ambient::{Ambient, AmbientSound};
 use crate::animation::{Animator, Sample};
+use crate::block_ticks::{self, BlockTicks};
 use crate::chat::{self, Click, Translations};
 use crate::chat_view::ChatSettings;
 use crate::containers::{ContainerUi, PlayerPreview};
@@ -194,6 +195,7 @@ pub struct App {
     net: Option<NetSession>,
     sandbox: Option<Practice>,
     survival: Option<Survival>,
+    block_ticks: Option<BlockTicks>,
     world_save: Option<WorldSave>,
     world_pause_saved: bool,
     camera: Camera,
@@ -770,6 +772,7 @@ impl App {
             net: None,
             sandbox: None,
             survival: None,
+            block_ticks: None,
             world_save: None,
             world_pause_saved: false,
             camera,
@@ -1316,6 +1319,7 @@ impl App {
         let mut survival = Survival::new(mode, world_spawn, start);
         survival.restore(&mut self.world, &player_data);
         self.survival = Some(survival);
+        self.block_ticks = Some(BlockTicks::new(&mut self.world));
         self.set_local_gamemode(mode);
         log::info!("entered the world {folder}");
     }
@@ -1394,6 +1398,7 @@ impl App {
         self.net = None;
         self.sandbox = None;
         self.survival = None;
+        self.block_ticks = None;
         self.pack_prompt = None;
         self.pack_download = None;
         self.pack_requests.clear();
@@ -1884,6 +1889,7 @@ impl App {
             .map(|survival| survival.spawn_cell())
             .or(self.spawn_point);
         let survival = &mut self.survival;
+        let block_ticks = &mut self.block_ticks;
         let local = self.sandbox.is_some();
         let projectiles = &self.projectiles;
         let held = self.attack_held;
@@ -1977,6 +1983,20 @@ impl App {
                                 POP_VOLUME,
                                 POP_PITCH,
                             );
+                        }
+                    }
+                    if let Some(ticks) = block_ticks {
+                        ticks.tick(
+                            world,
+                            [player.x, player.z],
+                            block_ticks::sky_dimming(day_time as f64),
+                        );
+                        let out = ticks.output();
+                        broken.append(&mut out.dirty);
+                        for (at, state) in out.broken.drain(..) {
+                            if let Some(survival) = survival {
+                                survival.world_broke(world, at, state);
+                            }
                         }
                     }
                     if spectator {

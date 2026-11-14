@@ -3,7 +3,7 @@ mod drops;
 mod field;
 mod food;
 mod persist;
-mod rng;
+pub(crate) mod rng;
 mod vitals;
 
 use mako_integrated_server::PlayerData;
@@ -263,6 +263,13 @@ impl Survival {
                 }
                 queue.push((neighbour, gone));
             }
+        }
+    }
+
+    pub fn world_broke(&mut self, world: &mut World, at: [i32; 3], state: BlockState) {
+        if self.is_survival() {
+            let loot = block_drops(state, None, &mut self.rng);
+            self.drop_loot(world, at, loot);
         }
     }
 
