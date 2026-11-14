@@ -19,7 +19,7 @@ use mako_protocol::play::{clientbound::ResourcePackSend, serverbound::ResourcePa
 use mako_render::crack::Crack;
 use mako_render::first_person::HandUse;
 use mako_render::objects::{arrow_direction, tnt_flash, tnt_swell, wobble_degrees};
-use mako_render::player_model::display_matrix;
+use mako_render::player_model::first_person_display_matrix;
 use mako_render::sections_affected_by;
 use mako_render::{
     Boxes, Camera, Cape, CapeSwing, CartTilt, CloudSettings, DayClock, Dimension, EntityMesh,
@@ -50,6 +50,7 @@ use crate::chat_view::ChatSettings;
 use crate::containers::{ContainerUi, PlayerPreview};
 use crate::demo::{SPAWN, demo_world, section_positions};
 use crate::font::BitmapFont;
+use crate::fov::{self, FovEase};
 use crate::framestats::{MOUSE_COUNTS_PER_EVENT, Scene, spawn_heavy, tick_heavy};
 use crate::game_options::{Clouds, GameOptions};
 use crate::gear;
@@ -174,6 +175,7 @@ pub struct App {
     grabbed: bool,
     clicker: Clicker,
     hand: HandState,
+    fov_ease: FovEase,
     clicks: u32,
     attack_held: bool,
     use_clicks: u32,
@@ -732,6 +734,7 @@ impl App {
             grabbed: false,
             clicker: Clicker::default(),
             hand: HandState::default(),
+            fov_ease: FovEase::default(),
             clicks: 0,
             attack_held: false,
             use_clicks: 0,
@@ -1771,6 +1774,7 @@ impl App {
         let sounds = &mut self.sounds;
         let particles = &mut self.particles;
         let dig_face = &mut self.dig_face;
+        let fov_ease = &mut self.fov_ease;
         let eye_cell =
             |p: &mako_physics::Player| [p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32];
         let online = net.is_some();
@@ -1935,6 +1939,11 @@ impl App {
                         );
                     }
                     sounds.end_tick(player, world);
+                    let bow_ticks = clicker
+                        .use_ticks()
+                        .filter(|_| world.inventory.held().is_some_and(|s| s.item == ITEM_BOW))
+                        .map(|ticks| ticks.max - ticks.remaining);
+                    fov_ease.tick(fov::player_target(player, bow_ticks));
                     match net {
                         Some(net) => net.send_tick(output),
                         None => Ok(()),
@@ -2533,6 +2542,9 @@ impl App {
 
     fn render_camera(&mut self, dt: f32) -> Camera {
         let mut first = self.camera;
+        if self.physics_active() {
+            first.fov_y *= self.fov_ease.factor(self.sim.alpha() as f32);
+        }
         first.fov_y = self.mods.zoom.apply_fov(first.fov_y, dt);
         if let Some((yaw, pitch)) = self.mods.freelook.angles() {
             first.yaw = camera_yaw(yaw);
@@ -3466,7 +3478,8 @@ impl App {
             _ => self.item_icons.held(&worn),
         };
         if let Some(held) = held {
-            let matrix = pose.item() * display_matrix(&held.model.first_person);
+            let matrix = pose.item()
+                * first_person_display_matrix(&held.model.first_person, held.model.block);
             mesh.hand_item(matrix, &held);
         }
     }
