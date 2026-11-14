@@ -586,6 +586,15 @@ impl Lighting {
         (b / (4.0 - 3.0 * b)) * (1.0 - self.ambient) + self.ambient
     }
 
+    pub fn at(&self, world: &mako_world::World, point: glam::Vec3) -> [f32; 3] {
+        let (sky, block) = world.entity_light(
+            point.x.floor() as i32,
+            point.y.floor() as i32,
+            point.z.floor() as i32,
+        );
+        self.light(sky, block)
+    }
+
     pub fn light(&self, sky: u8, block: u8) -> [f32; 3] {
         let s = self.level(f32::from(sky)) * (self.sun * 0.95 + 0.05);
         let b = self.level(f32::from(block)) * 1.6;
@@ -629,6 +638,22 @@ mod lighting_tests {
         let torch = night.light(0, 14);
         assert!(torch[0] >= torch[2]);
         assert!(torch[0] > sky[0]);
+    }
+
+    #[test]
+    fn an_unloaded_position_is_lit_by_full_sky_light() {
+        let world = mako_world::World::new();
+        let point = glam::Vec3::new(-5.5, 70.2, 900.9);
+        assert_eq!(
+            Lighting::FULL.at(&world, point),
+            Lighting::FULL.light(15, 0)
+        );
+        let night = Lighting {
+            sun: 0.2,
+            ..Lighting::FULL
+        };
+        assert_eq!(night.at(&world, point), night.light(15, 0));
+        assert!(night.at(&world, point)[2] < Lighting::FULL.at(&world, point)[2]);
     }
 
     #[test]
