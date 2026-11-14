@@ -1,5 +1,15 @@
 use std::time::{Duration, Instant};
 
+const MENU_FPS: u32 = 30;
+
+pub fn effective_limit(option: Option<u32>, menu_without_world: bool) -> Option<u32> {
+    if menu_without_world {
+        Some(MENU_FPS)
+    } else {
+        option
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct FrameLimiter {
     next: Option<Instant>,
@@ -29,6 +39,15 @@ impl FrameLimiter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menus_without_a_world_are_capped_to_thirty_like_vanilla() {
+        assert_eq!(effective_limit(None, true), Some(30));
+        assert_eq!(effective_limit(Some(10), true), Some(30));
+        assert_eq!(effective_limit(Some(240), true), Some(30));
+        assert_eq!(effective_limit(None, false), None);
+        assert_eq!(effective_limit(Some(60), false), Some(60));
+    }
 
     #[test]
     fn unlimited_never_waits() {

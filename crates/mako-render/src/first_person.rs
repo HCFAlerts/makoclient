@@ -65,6 +65,14 @@ pub fn bob_matrix(walked: f32, bob: f32) -> Mat4 {
         * rot_x(((phase - 0.2).cos() * bob).abs() * 5.0)
 }
 
+pub fn view_roll(degrees: f32) -> Mat4 {
+    if degrees == 0.0 {
+        Mat4::IDENTITY
+    } else {
+        rot_z(degrees)
+    }
+}
+
 pub fn camera_bob(enabled: bool, walked: f32, bob: f32) -> Mat4 {
     if enabled {
         bob_matrix(walked, bob)
@@ -262,6 +270,14 @@ mod tests {
         );
         assert!((still - walking).length() > 0.01);
         assert_eq!(bob_matrix(1.0, 0.0), Mat4::IDENTITY);
+    }
+
+    #[test]
+    fn view_roll_is_identity_at_zero_and_rolls_around_the_view_axis() {
+        assert_eq!(view_roll(0.0), Mat4::IDENTITY);
+        let turned = view_roll(90.0).transform_point3(Vec3::X);
+        assert!((turned - Vec3::Y).length() < 1e-5, "{turned}");
+        assert!((view_roll(30.0).transform_point3(Vec3::Z) - Vec3::Z).length() < 1e-6);
     }
 
     #[test]
