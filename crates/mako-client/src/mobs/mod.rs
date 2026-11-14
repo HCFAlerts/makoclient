@@ -20,7 +20,8 @@ use spawn::{
     PASSIVE_CYCLE, SPAWN_RING, cap, chunk_pack, hostile_pack, is_day, light_at, passive_pack,
     settle_y, sky_darkness,
 };
-use species::{ITEM_BOW, Species, cooked, wool_colour};
+pub use species::Species;
+use species::{ITEM_BOW, cooked, wool_colour};
 use walk::{Body, Drive, Shape, column_loaded, line_of_sight, steer, step, touches_block};
 
 use crate::net::EntityEvent;
@@ -236,7 +237,7 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 
 impl Mobs {
-    fn seeded(rng: Rng) -> Self {
+    pub fn seeded(rng: Rng) -> Self {
         Self {
             list: Vec::new(),
             arrows: Vec::new(),
@@ -273,7 +274,7 @@ impl Mobs {
             .count()
     }
 
-    fn add(&mut self, species: Species, pos: [f64; 3]) -> Option<i32> {
+    pub fn add(&mut self, species: Species, pos: [f64; 3]) -> Option<i32> {
         if self.list.len() >= MAX_MOBS {
             return None;
         }
