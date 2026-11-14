@@ -66,6 +66,11 @@ pub struct ItemModels {
 }
 
 impl ItemModels {
+    pub(crate) fn insert(&mut self, name: &str, model: ItemModel, held: HeldModel) {
+        self.models.insert(name.to_string(), model);
+        self.held.insert(name.to_string(), held);
+    }
+
     pub fn get(&self, name: &str) -> Option<&ItemModel> {
         self.models.get(name)
     }
@@ -260,8 +265,15 @@ impl VersionJar {
         let mut quads = Vec::new();
         let mut held_quads = Vec::new();
         for element in elements {
-            bake_element(element, &textures, icons, &transform, &mut quads);
-            bake_held_element(element, &textures, icons, &mut held_quads);
+            bake_element(
+                element,
+                &textures,
+                icons,
+                &transform,
+                ICON as f32,
+                &mut quads,
+            );
+            bake_held_element(element, &textures, icons, ICON as f32, &mut held_quads);
         }
         quads.sort_by(|a, b| a.1.total_cmp(&b.1));
         let held = HeldModel {
@@ -484,11 +496,12 @@ fn element_rotation(element: &Value, p: Vec3) -> Vec3 {
     [r[0] + origin[0], r[1] + origin[1], r[2] + origin[2]]
 }
 
-fn bake_element(
+pub(crate) fn bake_element(
     element: &Value,
     textures: &HashMap<String, String>,
     icons: &HashMap<String, [f32; 2]>,
     transform: &ItemDisplay,
+    span: f32,
     out: &mut Vec<(GuiQuad, f32)>,
 ) {
     let (Some(from), Some(to)) = (vec3(element.get("from")), vec3(element.get("to"))) else {
@@ -546,8 +559,8 @@ fn bake_element(
                 3 => (1.0 - t, s),
                 _ => (s, t),
             };
-            let u = lerp(uv[0], uv[2], su).clamp(0.0, 16.0) / 16.0 * ICON as f32;
-            let v = lerp(uv[1], uv[3], tv).clamp(0.0, 16.0) / 16.0 * ICON as f32;
+            let u = lerp(uv[0], uv[2], su).clamp(0.0, 16.0) / 16.0 * span;
+            let v = lerp(uv[1], uv[3], tv).clamp(0.0, 16.0) / 16.0 * span;
             tex[i] = [icon[0] + u, icon[1] + v];
         }
         out.push((
@@ -562,10 +575,11 @@ fn bake_element(
     }
 }
 
-fn bake_held_element(
+pub(crate) fn bake_held_element(
     element: &Value,
     textures: &HashMap<String, String>,
     icons: &HashMap<String, [f32; 2]>,
+    span: f32,
     out: &mut Vec<HeldQuad>,
 ) {
     let (Some(from), Some(to)) = (vec3(element.get("from")), vec3(element.get("to"))) else {
@@ -615,8 +629,8 @@ fn bake_held_element(
                 3 => (1.0 - t, s),
                 _ => (s, t),
             };
-            let u = lerp(uv[0], uv[2], su).clamp(0.0, 16.0) / 16.0 * ICON as f32;
-            let v = lerp(uv[1], uv[3], tv).clamp(0.0, 16.0) / 16.0 * ICON as f32;
+            let u = lerp(uv[0], uv[2], su).clamp(0.0, 16.0) / 16.0 * span;
+            let v = lerp(uv[1], uv[3], tv).clamp(0.0, 16.0) / 16.0 * span;
             tex[i] = [icon[0] + u, icon[1] + v];
         }
         out.push(HeldQuad {
@@ -821,7 +835,7 @@ mod tests {
     fn held_cubes_keep_all_six_faces_inside_the_unit_block() {
         let (textures, icons) = cube_textures();
         let mut quads = Vec::new();
-        bake_held_element(&cube(), &textures, &icons, &mut quads);
+        bake_held_element(&cube(), &textures, &icons, ICON as f32, &mut quads);
         assert_eq!(quads.len(), 6);
         for q in &quads {
             assert_eq!(q.tint, TINT_NONE);
@@ -884,6 +898,7 @@ mod tests {
             &textures,
             &icons,
             &ItemDisplay::from_json(None),
+            ICON as f32,
             &mut quads,
         );
         assert_eq!(quads.len(), 3);
@@ -926,6 +941,7 @@ mod tests {
             &textures,
             &icons,
             &ItemDisplay::from_json(None),
+            ICON as f32,
             &mut plain,
         );
         let turned = serde_json::json!({ "rotation": [0, 90, 0] });
@@ -935,6 +951,7 @@ mod tests {
             &textures,
             &icons,
             &ItemDisplay::from_json(Some(&turned)),
+            ICON as f32,
             &mut quads,
         );
         assert_eq!(quads.len(), 3);

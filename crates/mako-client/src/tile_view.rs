@@ -62,9 +62,11 @@ impl TileView {
             renderer.set_tiles_static(&self.mesh.opaque, &self.mesh.beams);
             self.version = Some(version);
         }
-        let animated = world.tiles.animating_count() > 0 || !self.mesh.books.is_empty();
+        let animated = world.tiles.animating_count() > 0
+            || !self.mesh.books.is_empty()
+            || !self.mesh.spawners.is_empty();
         if animated {
-            builder.build_dynamic(world, &self.mesh.books, partial, ticks, &mut self.dynamic);
+            builder.build_dynamic(world, &self.mesh, partial, ticks, &mut self.dynamic);
             renderer.set_tiles_dynamic(&self.dynamic);
         } else if self.drew_dynamic {
             self.dynamic.clear();

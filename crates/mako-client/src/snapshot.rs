@@ -108,7 +108,28 @@ fn snapshot_effects(scene: &Scene) -> Effects {
 
 fn windows(scene: &Scene, inv: &mut Inventory, lang: &Translations) -> ContainerUi {
     let mut ui = ContainerUi::new();
-    let player = kit();
+    let mut player = kit();
+    if scene.name == Some("tile-items") {
+        for (slot, (item, damage)) in [
+            (54, 0),
+            (146, 0),
+            (130, 0),
+            (397, 0),
+            (397, 1),
+            (397, 2),
+            (397, 3),
+            (397, 4),
+            (425, 1),
+            (425, 4),
+            (425, 11),
+            (425, 15),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            player[9 + slot] = stack(item, 1, damage, &[]);
+        }
+    }
     let mut updates = vec![WindowUpdate::Items {
         window_id: 0,
         items: player.clone(),
@@ -126,7 +147,7 @@ fn windows(scene: &Scene, inv: &mut Inventory, lang: &Translations) -> Container
                 items: chest(&player),
             });
         }
-        Some("inventory" | "inventory-effects") => {
+        Some("inventory" | "inventory-effects" | "tile-items") => {
             ui.open_inventory();
         }
         _ => {}
@@ -278,6 +299,8 @@ fn tile_blocks(world: &mut World) {
     place(world, 9, 60, 133, 0);
     place(world, 11, 61, 116, 0);
     place(world, 13, 61, 52, 0);
+    place(world, 15, 61, 119, 0);
+    place(world, 16, 61, 119, 0);
     place(world, 14, 61, 63, 8);
     for z in 7..9 {
         world.set_block(2, 61, z, BlockState::new(68, 2));
@@ -307,6 +330,12 @@ fn tile_blocks(world: &mut World) {
         [0, 62, row],
         TileData::Sign {
             lines: lines("Wall", "sign"),
+        },
+    );
+    world.tiles.set_data(
+        [13, 61, row],
+        TileData::Spawner {
+            mob: "Zombie".into(),
         },
     );
     world.tiles.set_data(
@@ -397,6 +426,15 @@ fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: 
     let worn = match name {
         "hand-sword" => Some(Worn::plain(276)),
         "hand-block" => Some(Worn::plain(1)),
+        "hand-chest" => Some(Worn::plain(54)),
+        "hand-skull" => Some(Worn {
+            damage: 4,
+            ..Worn::plain(397)
+        }),
+        "hand-banner" => Some(Worn {
+            damage: 1,
+            ..Worn::plain(425)
+        }),
         _ => None,
     };
     let Some(worn) = worn else {
@@ -556,7 +594,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         demo_world()
     };
     let breaking = scene.name == Some("break-crack");
-    let tiles_scene = scene.name == Some("tiles");
+    let tiles_scene = matches!(scene.name, Some("tiles" | "tiles-spawner"));
     if tiles_scene {
         tile_blocks(&mut world);
     }
@@ -572,7 +610,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         renderer.world_mut().update_section(pos, mesh);
     }
     let mut sim = Sim::new();
-    let spawn = if tiles_scene {
+    let spawn = if scene.name == Some("tiles-spawner") {
+        (14.5, 61.0, 1.5, 0.0, 14.0)
+    } else if tiles_scene {
         (4.5, 61.0, 1.5, 0.0, 10.0)
     } else if lit_scene {
         LIGHTING_SPAWN
@@ -666,7 +706,11 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     if scene.name == Some("players-armour") {
         armour_scene(&mut renderer, &icons, textured);
     }
-    if let Some(name @ ("hand-empty" | "hand-sword" | "hand-block")) = scene.name {
+    if let Some(
+        name @ ("hand-empty" | "hand-sword" | "hand-block" | "hand-chest" | "hand-skull"
+        | "hand-banner"),
+    ) = scene.name
+    {
         hand_scene(&mut renderer, &icons, name, textured);
     }
     if tiles_scene {
