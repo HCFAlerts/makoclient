@@ -178,6 +178,7 @@ pub struct HudInfo {
     pub food: Option<i32>,
     pub mount: Option<(f32, f32)>,
     pub experience: Option<(f32, i32)>,
+    pub horse_jump: Option<f32>,
     pub survival: bool,
     pub server: Option<String>,
     pub flying: bool,
@@ -226,6 +227,10 @@ const DEFAULT_MAX_HEALTH: f32 = 20.0;
 const HEARTS_PER_ROW: u32 = 10;
 const MAX_HEARTS: u32 = 40;
 const MOUNT_MAX_HEARTS: u32 = 30;
+
+fn horse_jump_fill(power: f32) -> i32 {
+    (power * 183.0) as i32
+}
 
 fn health_points(health: f32) -> i32 {
     health.max(0.0).ceil() as i32
@@ -589,6 +594,9 @@ impl Hud {
         }
         self.border_vignette(ui, size);
         self.hotbar(ui, size, inventory);
+        if let Some(power) = info.horse_jump {
+            Self::horse_jump_bar(ui, size, power);
+        }
         if info.survival {
             self.vitals(ui, size, info);
         }
@@ -758,6 +766,24 @@ impl Hud {
         }
     }
 
+    fn horse_jump_bar(ui: &mut Ui, (w, h): (f32, f32), power: f32) {
+        let left = (w / 2.0 - 91.0).floor();
+        let y = h - 29.0;
+        ui.sprite(left, y, 182.0, 5.0, icon(0.0, 84.0, 182.0, 5.0), rgb(WHITE));
+        let filled = horse_jump_fill(power);
+        if filled > 0 {
+            let filled = filled as f32;
+            ui.sprite(
+                left,
+                y,
+                filled,
+                5.0,
+                icon(0.0, 89.0, filled, 5.0),
+                rgb(WHITE),
+            );
+        }
+    }
+
     fn vitals(&self, ui: &mut Ui, (w, h): (f32, f32), info: &HudInfo) {
         let left = (w / 2.0 - 91.0).floor();
         let right = (w / 2.0 + 91.0).floor();
@@ -829,6 +855,9 @@ impl Hud {
                 let u = if i < full { 16.0 } else { 25.0 };
                 ui.sprite(x, top - 10.0, 9.0, 9.0, icon(u, 18.0, 9.0, 9.0), rgb(WHITE));
             }
+        }
+        if info.horse_jump.is_some() {
+            return;
         }
         if let Some((bar, level)) = info.experience {
             let y = h - 29.0;
@@ -1014,6 +1043,14 @@ mod tests {
         assert_eq!(layout(Some(6.0), 3.0), (5, 3));
         assert_eq!(layout(Some(1024.0), 0.0), (MAX_HEARTS, MAX_HEARTS));
         assert_eq!(layout(Some(f32::NAN), 0.0), (0, 0));
+    }
+
+    #[test]
+    fn the_horse_jump_bar_fills_one_eighty_three_pixels_per_full_charge() {
+        assert_eq!(horse_jump_fill(0.0), 0);
+        assert_eq!(horse_jump_fill(0.4), 73);
+        assert_eq!(horse_jump_fill(1.0), 183);
+        assert_eq!(horse_jump_fill(-0.1), -18);
     }
 
     #[test]

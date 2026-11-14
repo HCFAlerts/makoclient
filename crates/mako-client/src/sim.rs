@@ -17,7 +17,7 @@ pub enum Phase<'a> {
 
 pub struct Sim {
     pub player: Player,
-    pub ride: Option<(i32, f64)>,
+    pub ride: Option<(i32, f64, bool)>,
     accumulator: f64,
     active: bool,
 }
@@ -130,12 +130,14 @@ impl Sim {
             if self.ready(world) {
                 let mut tick_input = *input;
                 each(Phase::Before(&mut self.player, world, &mut tick_input))?;
-                let anchor = self.ride.and_then(|(id, offset)| {
+                let anchor = self.ride.and_then(|(id, offset, horse)| {
                     let (x, y, z) = world.entities.get(id)?.smoothed_position();
-                    Some(([x, y, z], offset))
+                    Some(([x, y, z], offset, horse))
                 });
                 let output = match anchor {
-                    Some((anchor, offset)) => self.player.ride(&tick_input, anchor, offset),
+                    Some((anchor, offset, horse)) => {
+                        self.player.ride(&tick_input, anchor, offset, horse)
+                    }
                     None => self.player.tick(world, &tick_input),
                 };
                 each(Phase::After(&output, &self.player, world))?;
@@ -240,7 +242,7 @@ mod tests {
         sim.player.food_level = 4;
         sim.player.movement_speed.base = 0.3;
         sim.player.set_sprinting(true);
-        sim.ride = Some((7, 1.0));
+        sim.ride = Some((7, 1.0, false));
         sim.respawn();
         assert!(!sim.is_active());
         assert!(sim.ride.is_none());

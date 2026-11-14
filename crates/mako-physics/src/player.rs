@@ -134,6 +134,7 @@ pub struct SentState {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TickOutput {
     pub steer: Option<crate::ride::Steer>,
+    pub horse_jump: Option<i32>,
     pub sprint_action: Option<EntityAction>,
     pub sneak_action: Option<EntityAction>,
     pub abilities: Option<Abilities>,
@@ -168,8 +169,9 @@ pub struct Player<R: Ruleset = V189> {
     pub spectator: bool,
     pub sensitivity: f32,
     pub movement_speed: Attribute,
+    pub horse_jump: crate::ride::HorseJump,
     in_web: bool,
-    jump_input: bool,
+    pub(crate) jump_input: bool,
     fly_toggle_timer: i32,
     send_abilities: bool,
     move_strafe: f32,
@@ -257,6 +259,7 @@ impl<R: Ruleset> Player<R> {
             movement_speed: Attribute::movement_speed(),
             in_web: false,
             jump_input: false,
+            horse_jump: crate::ride::HorseJump::default(),
             fly_toggle_timer: 0,
             send_abilities: false,
             move_strafe: 0.0,
@@ -380,6 +383,7 @@ impl<R: Ruleset> Player<R> {
     }
 
     pub fn tick(&mut self, world: &World, input: &Input) -> TickOutput {
+        self.horse_jump.dismount();
         self.update_effects(Effects::of(&world.effects));
         if self.spectator {
             self.on_ground = false;
@@ -1037,6 +1041,7 @@ impl<R: Ruleset> Player<R> {
         }
         TickOutput {
             steer: None,
+            horse_jump: None,
             sprint_action,
             sneak_action,
             abilities,

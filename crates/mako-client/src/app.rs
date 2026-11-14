@@ -108,6 +108,9 @@ const JOIN_STAGE_TIMEOUT: Duration = Duration::from_secs(25);
 const SMOKE_FRAMES: u32 = 120;
 const MAX_HEALTH: f32 = 20.0;
 const MAX_AIR: i16 = 300;
+const MOB_HORSE: u8 = 100;
+const HORSE_FLAGS_META: usize = 16;
+const HORSE_SADDLED: i32 = 4;
 const BURP_VOLUME: f32 = 0.5;
 const BURP_PITCH: f32 = 1.0;
 const POP_VOLUME: f32 = 0.2;
@@ -1974,7 +1977,9 @@ impl App {
                 | mako_world::EntityKind::XpOrb { .. }
                 | mako_world::EntityKind::Painting { .. } => (None, None),
             };
-            Some((id, mako_physics::mounted_offset(object, mob)))
+            let horse =
+                mob == Some(MOB_HORSE) && entity.meta_int(HORSE_FLAGS_META) & HORSE_SADDLED != 0;
+            Some((id, mako_physics::mounted_offset(object, mob), horse))
         });
         let creative = self.gamemode == 1;
         let spectator = self.gamemode == 3;
@@ -4258,6 +4263,11 @@ impl App {
             survival: self.has_vitals() && (self.gamemode == 0 || self.gamemode == 2),
             food: self.has_vitals().then_some(player.food_level),
             mount: self.mount_vitals(),
+            horse_jump: self
+                .sim
+                .ride
+                .filter(|&(_, _, horse)| horse)
+                .map(|_| player.horse_jump.power()),
             server: self.net.as_ref().and(self.server.clone()),
             flying: player.abilities.flying,
             score: self.score,
