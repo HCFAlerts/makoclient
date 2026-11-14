@@ -1472,7 +1472,7 @@ fn objects_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, texture
                 } else {
                     apple.as_ref()
                 };
-                mesh.item_frame(at, 2, item, i * 2, day);
+                mesh.item_frame(at, 2, item, None, i * 2, day);
             }
         }
         "objects-vehicles" => {
