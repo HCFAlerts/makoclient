@@ -274,7 +274,7 @@ For testing while Mojang has not approved the app. Cargo feature `dev` on `mako-
 
 - `mako-protocol`: server hash with the public examples (`Notch`, `jeb_`, `simon`), CFB8 against the NIST SP 800-38A vector and across split reads and writes, RSA with a generated 1024-bit key, malformed and oversized Encryption Requests, a full encrypted online login against a fake server, a failed session join, a bad key and a repeated request.
 - `mako-auth`: device code (pending, slow down, declined, expired, cancelled, broken replies), refresh and `invalid_grant`, Xbox and XSTS bodies, every XErr code, `login_with_xbox` 403 and 429, no licence, no profile, invalid profiles, skin URL checks, session join and its errors, the stdin handoff (round trip, size limit, invalid input), offline.
-- `mako-launcher`: client ID default and overrides, the keychain splitting with the 2560-byte limit, sign-in → only the refresh token stored → session for launch, restore on start, sign out, cancel, no licence, no client ID, the Dev versus normal gate decision, the skin head, and the stdin handoff to a real child process with the token absent from the arguments.
+- `mako-launcher`: client ID default and overrides, the keychain splitting with the 2560-byte limit, sign-in → only the refresh token stored under the profile UUID → session for launch, restore on start, add, switch and remove accounts, the account list file, migration of the old single token, cancel, no licence, no client ID, the Dev versus normal gate decision, the skin head, and the stdin handoff to a real child process with the token absent from the arguments.
 - Not tested yet: the real Windows Credential Manager and Secret Service, the UI in the native window, a real Microsoft account, a real online-mode server.
 
 ### Can only be tested after Mojang approves the app
@@ -305,7 +305,7 @@ Validation: browser preview in headless Chrome at 1180x780, 1920x1040 and 2560x1
 
 ## Account panel: 2026-11-12
 
-The account control moved into a panel. The top bar shows one button: the skin head and Minecraft name when signed in, or a blank head and "Sign in" when not (Dev builds without sign-in show the player name and open Settings). The button opens the Account panel, a small dialog: signed in, it lists the account with its head and "Sign out"; signed out, it shows "Sign in with Microsoft" with the Microsoft logo and "Use a code instead" (device code). While a device code is pending, the code and "Cancel" appear in the panel. One account at a time; a list of several accounts is a later step and needs the launcher to keep more than one refresh token.
+The account control moved into a panel. The top bar shows one button: the skin head and Minecraft name when signed in, or a blank head and "Sign in" when not (Dev builds without sign-in show the player name and open Settings). The button opens the Account panel, a small dialog: signed in, it lists the account with its head and "Sign out"; signed out, it shows "Sign in with Microsoft" with the Microsoft logo and "Use a code instead" (device code). While a device code is pending, the code and "Cancel" appear in the panel. Several accounts are described in the section below.
 
 The "What's new" cards on Play became a short strip: "Server browser and saved servers" and a Peakstone entry that opens the Mods page.
 
@@ -318,3 +318,10 @@ The "What's new" cards on Play became a short strip: "Server browser and saved s
 - **Window lifecycle.** After a successful launch, `process::hide_until_exit` hides the main window and polls the child every 500 ms; when it exits (any exit code) the window is shown, restored and focused. Starting the launcher again while it is hidden also shows it. The minimum window size is 1024x640.
 
 Validation: headless Edge screenshots of the browser preview at 1024x640 and 1920x1080 (signed out, signed in, running, Dev). `tools/test-launcher.py` was updated for the new exit notice but not run.
+
+## Several accounts and a plain top bar
+
+- The top bar has no pills: the tabs, the Dev badge and the account control are plain text on the background; hover only changes the text colour.
+- Signed out, the account control shows the Microsoft logo and "Sign in". Signed in, it shows the player's own head (cut from their skin, fetched at runtime and cached by texture hash) and the name; without a skin it shows only the name.
+- With at least one account the control opens a menu: every account (click to make it active, the cross removes it) and "Add account". Adding opens the usual sign-in panel; cancelling it returns to the active account.
+- Each account has its own keychain item keyed by the Minecraft profile UUID. `accounts.json` next to `preferences.json` keeps only UUID, name and the active account. Launch uses the active account. Up to 8 accounts. The old single stored token is migrated on the next start, so an existing sign-in stays.
