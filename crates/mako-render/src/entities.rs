@@ -14,8 +14,8 @@ use crate::frame_uniforms::{FrameUniforms, Slot};
 use crate::player_model::{
     ARMOUR_OVERLAY_GROW, ARMOUR_SLOTS, CAPE_BOX, CapeSwing, InventoryLook, PIXEL, PartKind,
     PlayerPose, Skeleton, SkinBox, armour_boxes, armour_layer, box_faces, cape_matrix,
-    display_matrix, entity_shade, hand_matrix, inventory_light, inventory_matrix, render_feet,
-    root_matrix, skin_boxes,
+    corpse_root_matrix, display_matrix, entity_shade, hand_matrix, inventory_light,
+    inventory_matrix, render_feet, root_matrix, skin_boxes,
 };
 use crate::queue_gate::GatedQueue;
 use crate::ui::Color;
@@ -158,6 +158,7 @@ pub struct PlayerInstance {
     pub model: SkinModel,
     pub textured: bool,
     pub hurt: bool,
+    pub death: f32,
     pub skin: Option<u16>,
     pub cape: Option<Cape>,
     pub layers: u8,
@@ -291,8 +292,8 @@ impl EntityMesh {
         } else {
             render_feet(player.position, sneaking)
         };
-        let root = root_matrix(feet, player.body_yaw, sneaking);
-        let cape_root = root_matrix(feet, player.body_yaw, false);
+        let root = corpse_root_matrix(feet, player.body_yaw, sneaking, player.death);
+        let cape_root = corpse_root_matrix(feet, player.body_yaw, false, player.death);
         self.model(player, root, cape_root, Mat3::IDENTITY, held);
     }
 
@@ -1207,6 +1208,7 @@ mod tests {
             model,
             textured,
             hurt: false,
+            death: 0.0,
             skin: None,
             cape: None,
             layers: SKIN_PARTS_ALL,

@@ -119,6 +119,23 @@ pub fn critical_wave(
     }
 }
 
+pub fn death_puff(system: &mut ParticleSystem, feet: [f64; 3], width: f32, height: f32) {
+    for _ in 0..20 {
+        let rng = &mut system.rng;
+        let vel = [
+            rng.gaussian() * 0.02,
+            rng.gaussian() * 0.02,
+            rng.gaussian() * 0.02,
+        ];
+        let pos = [
+            feet[0] + rng.unit() * f64::from(width) * 2.0 - f64::from(width),
+            feet[1] + rng.unit() * f64::from(height),
+            feet[2] + rng.unit() * f64::from(width) * 2.0 - f64::from(width),
+        ];
+        add(system, spawn::EXPLOSION_NORMAL, pos, vel, None);
+    }
+}
+
 pub fn explosion(
     system: &mut ParticleSystem,
     centre: [f32; 3],
@@ -367,6 +384,18 @@ mod tests {
         let mut system = ParticleSystem::new(1);
         break_block(&mut system, [0, 5, 0], TEX);
         assert_eq!(system.len(), 64);
+    }
+
+    #[test]
+    fn a_death_puff_throws_twenty_clouds_inside_the_hitbox() {
+        let mut system = ParticleSystem::new(1);
+        death_puff(&mut system, [10.0, 5.0, 10.0], 0.6, 1.8);
+        assert_eq!(system.len(), 20);
+        for p in system.particles() {
+            assert!((9.4..=10.6).contains(&p.pos[0]));
+            assert!((5.0..=6.8).contains(&p.pos[1]));
+            assert!((9.4..=10.6).contains(&p.pos[2]));
+        }
     }
 
     #[test]

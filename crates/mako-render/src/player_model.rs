@@ -490,8 +490,22 @@ impl PlayerPose {
 }
 
 pub fn root_matrix(feet: Vec3, body_yaw: f32, sneaking: bool) -> Mat4 {
+    corpse_root_matrix(feet, body_yaw, sneaking, 0.0)
+}
+
+pub fn death_tilt(death: f32) -> Mat4 {
+    if death > 0.0 {
+        let f = (death * 1.6).sqrt().min(1.0);
+        Mat4::from_rotation_z((f * 90.0).to_radians())
+    } else {
+        Mat4::IDENTITY
+    }
+}
+
+pub fn corpse_root_matrix(feet: Vec3, body_yaw: f32, sneaking: bool, death: f32) -> Mat4 {
     let mut m = Mat4::from_translation(feet)
         * Mat4::from_rotation_y((180.0 - body_yaw).to_radians())
+        * death_tilt(death)
         * Mat4::from_scale(Vec3::new(-MODEL_SCALE, -MODEL_SCALE, MODEL_SCALE))
         * Mat4::from_translation(Vec3::new(0.0, -MODEL_LIFT, 0.0));
     if sneaking {
@@ -780,6 +794,22 @@ mod tests {
         assert_eq!(still.joint(PartKind::RightLeg).angles.x, 0.0);
         assert!((still.joint(PartKind::RightArm).angles.z - 0.1).abs() < 1e-6);
         assert!((still.joint(PartKind::LeftArm).angles.z + 0.1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_dying_player_tips_over_to_the_side() {
+        let top = Vec3::new(0.0, 1.8, 0.0);
+        let head = |death| corpse_root_matrix(Vec3::ZERO, 0.0, false, death);
+        let standing = head(0.0).transform_point3(Vec3::ZERO);
+        assert!(close(
+            standing,
+            root_matrix(Vec3::ZERO, 0.0, false).transform_point3(Vec3::ZERO)
+        ));
+        let early = death_tilt(0.1).transform_point3(top);
+        let lying = death_tilt(1.0).transform_point3(top);
+        assert!(early.y > 1.0 && early.x.abs() > 0.1);
+        assert!(lying.y.abs() < 1e-4 && (lying.x.abs() - 1.8).abs() < 1e-4);
+        assert!(close(death_tilt(0.625).transform_point3(top), lying));
     }
 
     #[test]

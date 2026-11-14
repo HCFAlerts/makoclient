@@ -879,6 +879,7 @@ fn snapshot_player(
         model,
         textured,
         hurt: false,
+        death: 0.0,
         skin,
         cape: cape.map(|slot| Cape {
             slot,
