@@ -6,6 +6,7 @@ use mako_world::{Entities, Entity, EntityKind, OBJECT_ITEM, World};
 use crate::sim::TICK_SECONDS;
 
 const MAX_CATCH_UP_TICKS: u32 = 10;
+const PLAYER_HALF_EYE: f64 = 0.81;
 
 fn simulated_kind(entity: &Entity) -> Option<u8> {
     match entity.kind {
@@ -17,6 +18,21 @@ fn simulated_kind(entity: &Entity) -> Option<u8> {
 fn blocks(entity: &Entity) -> [f64; 3] {
     let (x, y, z) = entity.pos.to_blocks();
     [x, y, z]
+}
+
+fn nearest_player(world: &World, own: Option<[f64; 3]>, from: [f64; 3]) -> Option<[f64; 3]> {
+    let distance = |at: [f64; 3]| (0..3).map(|i| (at[i] - from[i]).powi(2)).sum::<f64>();
+    let others = world
+        .entities
+        .iter()
+        .filter(|(_, entity)| matches!(entity.kind, EntityKind::Player { .. }))
+        .map(|(_, entity)| {
+            let [x, y, z] = blocks(entity);
+            [x, y + PLAYER_HALF_EYE, z]
+        });
+    own.into_iter()
+        .chain(others)
+        .min_by(|a, b| distance(*a).total_cmp(&distance(*b)))
 }
 
 pub fn shaken_pitch(sample: &ProjectileSample) -> f32 {
@@ -90,7 +106,7 @@ fn is_dropped_item(entity: &Entity) -> bool {
         EntityKind::Object {
             kind: OBJECT_ITEM,
             ..
-        }
+        } | EntityKind::XpOrb { .. }
     )
 }
 
@@ -107,8 +123,13 @@ impl TrackedDrop {
             _ => 0,
         };
         let velocity = (data != 0 || entity.velocity_updates != 0).then_some(entity.velocity);
+        let item = if matches!(entity.kind, EntityKind::XpOrb { .. }) {
+            DroppedItem::spawn_orb(blocks(entity))
+        } else {
+            DroppedItem::spawn(blocks(entity), velocity)
+        };
         Self {
-            item: DroppedItem::spawn(blocks(entity), velocity),
+            item,
             seen: Seen::of(entity),
         }
     }
@@ -173,7 +194,7 @@ impl Projectiles {
         }
     }
 
-    pub fn advance(&mut self, dt: f32, world: &World) {
+    pub fn advance(&mut self, dt: f32, world: &World, own: Option<[f64; 3]>) {
         self.accumulator += f64::from(dt.max(0.0));
         let mut ticks = 0;
         while self.accumulator >= TICK_SECONDS {
@@ -187,7 +208,12 @@ impl Projectiles {
                 tracked.projectile.tick(world, &mut self.scratch);
             }
             for tracked in self.drops.values_mut() {
-                tracked.item.tick(world, &mut self.scratch);
+                let pull = tracked
+                    .item
+                    .is_orb()
+                    .then(|| nearest_player(world, own, tracked.item.position()))
+                    .flatten();
+                tracked.item.tick_pulled(world, &mut self.scratch, pull);
             }
         }
     }
@@ -261,7 +287,7 @@ mod tests {
         projectiles.sync(&entities);
         entities.set_velocity(1, [8000, 0, 0]);
         projectiles.sync(&entities);
-        projectiles.advance(TICK_SECONDS as f32, &world);
+        projectiles.advance(TICK_SECONDS as f32, &world, None);
         assert_eq!(projectiles.get(1).unwrap().position()[0], 1.5);
         assert!((projectiles.sample(1).unwrap().position[0] - 0.5).abs() < 1e-3);
         entities.move_relative(1, [0, 0, 0], false);
@@ -292,13 +318,32 @@ mod tests {
         let start = projectiles.sample(1).unwrap().position;
         let mut peak = start[1];
         for _ in 0..10 {
-            projectiles.advance(TICK_SECONDS as f32, &world);
+            projectiles.advance(TICK_SECONDS as f32, &world, None);
             peak = peak.max(projectiles.sample(1).unwrap().position[1]);
         }
         let later = projectiles.sample(1).unwrap().position;
         assert!(later[0] > start[0] + 0.5);
         assert!(peak > start[1] + 0.3);
         assert!(later[1] < peak);
+    }
+
+    #[test]
+    fn xp_orbs_fly_toward_a_nearby_player() {
+        let world = World::default();
+        let mut entities = Entities::default();
+        let fixed = FixedPos {
+            x: 16,
+            y: 2560,
+            z: 16,
+        };
+        entities.spawn(1, Entity::new(EntityKind::XpOrb { count: 3 }, fixed, 0, 0));
+        let mut projectiles = Projectiles::default();
+        projectiles.sync(&entities);
+        let start = projectiles.sample(1).unwrap().position;
+        for _ in 0..5 {
+            projectiles.advance(TICK_SECONDS as f32, &world, Some([4.5, 80.8, 0.5]));
+        }
+        assert!(projectiles.sample(1).unwrap().position[0] > start[0] + 0.1);
     }
 
     #[test]
@@ -310,7 +355,7 @@ mod tests {
         projectiles.sync(&entities);
         entities.set_velocity(1, [8000, 0, 0]);
         projectiles.sync(&entities);
-        projectiles.advance(TICK_SECONDS as f32, &world);
+        projectiles.advance(TICK_SECONDS as f32, &world, None);
         assert_eq!(projectiles.drops[&1].item.position()[0], 1.5);
         entities.teleport(
             1,
