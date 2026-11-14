@@ -23,7 +23,6 @@ pub mod pacing;
 pub mod panorama;
 pub mod particles;
 pub mod player_model;
-pub mod projectiles;
 pub mod queue_gate;
 pub mod shadows;
 pub mod sky;

@@ -70,7 +70,7 @@ use crate::options_menu::OptionsMenu;
 use crate::pack_menu::{PACK_ICON_X, PACK_ICON_Y, PackAction, PackEntry, PackMenu, PackPrompt};
 use crate::packs;
 use crate::particles::Particles;
-use crate::projectiles::{self, ProjectileView, Projectiles};
+use crate::projectiles::{Projectiles, shaken_pitch};
 use crate::screenshot;
 use crate::server_ui::{invisible_to_viewer, name_tag_visible};
 use crate::settings::Settings;
@@ -583,13 +583,6 @@ pub fn load_skins(renderer: &Renderer) -> bool {
     }
 }
 
-pub fn load_projectiles(renderer: &Renderer) {
-    match MinecraftDir::locate().and_then(|dir| dir.version("1.8.9")) {
-        Ok(mut jar) => renderer.set_projectile_textures(&jar.projectile_textures()),
-        Err(error) => log::warn!("cannot load 1.8.9 projectile textures: {error}"),
-    }
-}
-
 pub fn load_armour(renderer: &Renderer) {
     let load = || -> Result<_> { Ok(MinecraftDir::locate()?.version("1.8.9")?.armour_textures()) };
     match load() {
@@ -975,7 +968,6 @@ impl App {
             }
         }
         self.mobs_loaded = load_mobs(&renderer);
-        load_projectiles(&renderer);
         load_shadow_texture(&mut renderer);
         self.options_menu.set_languages(
             crate::language::available_languages()
@@ -2807,7 +2799,6 @@ impl App {
         self.entity_view.retain(|id, _| entities.get(*id).is_some());
         for (id, entity) in entities.iter() {
             if matches!(entity.kind, EntityKind::Player { .. })
-                || projectiles::look_of(entity).is_some()
                 || (self.mobs_loaded
                     && (MobLook::from_entity(entity).is_some() || object_drawn(entity.kind)))
             {
@@ -2918,7 +2909,11 @@ impl App {
             let (bx, by, bz) = entity.pos.to_blocks();
             let block = Vec3::new(bx.floor() as f32, by.floor() as f32, bz.floor() as f32);
             let held = entity.equipment[SLOT_HELD].and_then(|worn| self.item_icons.held(&worn));
-            let pos = sample.position;
+            let simulated = self.projectiles.sample(*id);
+            let pos = simulated.map_or(sample.position, |s| {
+                let [x, y, z] = s.position;
+                Vec3::new(x as f32, y as f32, z as f32)
+            });
             let age = sample.age;
             let yaw = entity.yaw_degrees();
             let hurt = sample.hurt;
@@ -2960,7 +2955,9 @@ impl App {
                         mesh.boat(pos, yaw, wobble, lamp_at(pos + Vec3::Y * 0.3), hurt);
                     }
                     OBJECT_ARROW => {
-                        let direction = arrow_direction(yaw, entity.pitch_degrees());
+                        let (yaw, pitch) = simulated
+                            .map_or((yaw, entity.pitch_degrees()), |s| (s.yaw, shaken_pitch(&s)));
+                        let direction = arrow_direction(yaw, pitch);
                         mesh.arrow(pos + Vec3::Y * 0.1, direction, lamp_at(pos));
                     }
                     OBJECT_SNOWBALL
@@ -3308,36 +3305,6 @@ impl App {
             let held = equipment[SLOT_HELD].and_then(|worn| self.item_icons.held(&worn));
             mesh.player_held(&self.own_instance(&sample, &equipment), held.as_ref());
         }
-        self.push_projectiles(mesh, camera, right, up);
-    }
-
-    fn push_projectiles(&self, mesh: &mut EntityMesh, camera: &Camera, right: Vec3, up: Vec3) {
-        self.projectiles.draw(
-            mesh,
-            &ProjectileView {
-                eye: camera.position,
-                right,
-                up,
-            },
-            &self.item_icons,
-            |angler| self.angler_hand(angler, camera),
-        );
-    }
-
-    fn angler_hand(&self, angler: i32, camera: &Camera) -> Option<Vec3> {
-        let local = self.net.as_ref().and_then(NetSession::own_entity_id) == Some(angler);
-        if local && !self.view_perspective().is_third() {
-            return Some(projectiles::first_person_rod_hand(camera));
-        }
-        let (feet, body_yaw, sneaking) = if local {
-            let sample = self.self_model.sample()?;
-            (sample.position, sample.body_yaw, self.sim.player.sneaking)
-        } else {
-            let entity = self.world.entities.get(angler)?;
-            let sample = self.animator.get(angler)?.sample(self.animator.partial());
-            (sample.position, sample.body_yaw, entity.is_sneaking())
-        };
-        Some(projectiles::rod_hand(feet, body_yaw, sneaking))
     }
 
     fn push_shadows(&self, shadows: &mut Shadows) {

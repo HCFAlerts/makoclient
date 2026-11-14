@@ -21,7 +21,6 @@ pub use aabb::Aabb;
 pub use combat::{
     ClickAction, ClickEnv, ClickInput, ClickSound, Clicker, DigStatus, Pick, Point, Target,
     UseTicks, distance, entity_box, eye_medium, intercept, look_vector, outline_box, pick,
-    trace_block_hit,
 };
 pub use dig::is_diggable;
 pub use fall::{fall_damage, landing_multiplier};
@@ -32,5 +31,5 @@ pub use player::{
 pub use projectile::{Projectile, ProjectileKind, ProjectileSample};
 pub use ride::{Steer, mounted_offset};
 pub use rules::{BlockEffect, Ruleset, V189, Version};
-pub use shapes::{Kind, blocks_movement, collision_boxes, is_water, kind, slipperiness};
+pub use shapes::{Kind, blocks_movement, collision_boxes, kind, slipperiness};
 pub use sounds::{Cue, TickEnd, TickStart, Walker, break_cue, hit_cue, place_cue};
