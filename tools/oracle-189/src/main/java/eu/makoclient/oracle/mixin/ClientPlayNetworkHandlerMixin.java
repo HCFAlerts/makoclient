@@ -8,6 +8,7 @@ import net.minecraft.network.packet.s2c.play.ChunkDeltaUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.CloseScreenS2CPacket;
 import net.minecraft.network.packet.s2c.play.ConfirmGuiActionS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityStatusS2CPacket;
+import net.minecraft.network.packet.s2c.play.EntityVelocityUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.HealthUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.InventoryS2CPacket;
 import net.minecraft.network.packet.s2c.play.OpenScreenS2CPacket;
@@ -34,6 +35,11 @@ public abstract class ClientPlayNetworkHandlerMixin {
 	@Inject(method = "onEntityStatus", at = @At("HEAD"))
 	private void makoOracleStatus(EntityStatusS2CPacket packet, CallbackInfo ci) {
 		Oracle.get().receivedStatus(packet);
+	}
+
+	@Inject(method = "onVelocityUpdate", at = @At("HEAD"))
+	private void makoOracleVelocity(EntityVelocityUpdateS2CPacket packet, CallbackInfo ci) {
+		Oracle.get().receivedVelocity(packet);
 	}
 
 	@Inject(method = "onPlaySound", at = @At("HEAD"))

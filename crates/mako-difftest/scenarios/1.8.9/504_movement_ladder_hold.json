@@ -1,0 +1,15 @@
+{
+  "name": "movement_ladder_hold",
+  "start": {"x": 0.5, "y": 4, "z": 0.5, "yaw": 0, "pitch": 0},
+  "blocks": [
+    {"from": [-4, 3, -4], "to": [4, 3, 12], "id": 1, "meta": 0},
+    {"from": [-1, 4, 2], "to": [1, 9, 2], "id": 1, "meta": 0},
+    {"from": [0, 4, 1], "to": [0, 9, 1], "id": 65, "meta": 2}
+  ],
+  "steps": [
+    {"ticks": 23, "keys": "W"},
+    {"ticks": 8, "keys": "N"},
+    {"ticks": 13, "keys": ""},
+    {"ticks": 12, "keys": "W"}
+  ]
+}

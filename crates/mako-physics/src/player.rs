@@ -854,6 +854,10 @@ impl<R: Ruleset> Player<R> {
         self.collided_vertically = d7 != vy;
         self.on_ground = self.collided_vertically && d7 < 0.0;
 
+        if !self.in_water {
+            self.handle_water_movement(world);
+        }
+
         let bx = floor_double(self.x);
         let by = floor_double(self.y - 0.20000000298023224);
         let bz = floor_double(self.z);
@@ -870,7 +874,7 @@ impl<R: Ruleset> Player<R> {
         if self.on_ground {
             self.fall_distance = 0.0;
         } else if vy < 0.0 {
-            self.fall_distance -= vy as f32;
+            self.fall_distance = (f64::from(self.fall_distance) - vy) as f32;
         }
         if d6 != vx {
             self.motion_x = 0.0;

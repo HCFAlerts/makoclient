@@ -11,6 +11,7 @@ final class Scenario {
 	boolean creative;
 	boolean adventure;
 	boolean sounds;
+	boolean fall;
 	int selected;
 	int food = 20;
 	int[][] probe = new int[0][];

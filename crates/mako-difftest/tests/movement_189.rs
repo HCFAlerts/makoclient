@@ -6,7 +6,7 @@ use mako_mods::{FreeLook, SprintToggle};
 use mako_physics::{
     Aabb, ClickAction, ClickEnv, ClickInput, ClickSound, Clicker, Cue, DigStatus, EntityAction,
     Input, MovePacket, Pick, Player, SentState, Target, TickEnd, TickOutput, TickStart, Walker,
-    break_cue, entity_box, hit_cue, pick,
+    break_cue, entity_box, fall_damage, hit_cue, landing_multiplier, pick,
 };
 use mako_protocol::Packet;
 use mako_protocol::play::serverbound::PlayerBlockPlacement;
@@ -266,6 +266,78 @@ fn mismatches(player: &Player, expected: &Value, tick: i64) -> Result<Vec<String
         }
     }
     Ok(out)
+}
+
+struct FallReplay {
+    initial_health: f64,
+    health: f64,
+    damage: i32,
+    landings: usize,
+}
+
+impl FallReplay {
+    fn new(player: &mut Player, initial: &Value) -> Result<Self> {
+        player.fall_distance = f32::from_bits(hex32(&initial["fall_distance"])?);
+        let health = num(&initial["health"])?;
+        Ok(Self {
+            initial_health: health,
+            health,
+            damage: 0,
+            landings: 0,
+        })
+    }
+
+    fn tick(
+        &mut self,
+        start: &TickStart,
+        end: &TickEnd,
+        player: &Player,
+        expected: &Value,
+        tick: i64,
+        diff: &mut Vec<String>,
+    ) -> Result {
+        let distance = hex32(&expected["fall_distance"])?;
+        if player.fall_distance.to_bits() != distance {
+            diff.push(format!(
+                "tick {tick}: fall distance = {:?}, java {:?}",
+                player.fall_distance,
+                f32::from_bits(distance)
+            ));
+        }
+        if end.on_ground && start.fall_distance > 0.0 {
+            self.landings += 1;
+            if !end.can_fly {
+                self.damage += fall_damage(
+                    start.fall_distance,
+                    end.jump_boost,
+                    landing_multiplier(end.floor, end.sneaking),
+                )
+                .max(0);
+            }
+        }
+        let health = num(&expected["health"])?;
+        if health < self.health && !end.on_ground && self.landings == 0 {
+            diff.push(format!(
+                "tick {tick}: health dropped before the first landing"
+            ));
+        }
+        self.health = health;
+        Ok(())
+    }
+
+    fn verify(self, name: &str) -> Vec<String> {
+        if self.landings == 0 {
+            return vec![format!("{name}: fall scenario never landed")];
+        }
+        let server_damage = self.initial_health - self.health;
+        if f64::from(self.damage) != server_damage {
+            return vec![format!(
+                "{name}: predicted fall damage {}, java server applied {server_damage}",
+                self.damage
+            )];
+        }
+        Vec::new()
+    }
 }
 
 fn rust_packets(out: &TickOutput) -> Vec<String> {
@@ -605,6 +677,18 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
     let yaw = f32::from_bits(hex32(&initial["yaw"])?);
     let pitch = f32::from_bits(hex32(&initial["pitch"])?);
     let mut player: Player = Player::new(x, y, z, yaw, pitch);
+    if let Some(bounds) = initial.get("bounds") {
+        let [min_x, min_y, min_z, max_x, max_y, max_z]: [Value; 6] =
+            serde_json::from_value(bounds.clone())?;
+        player.bb = Aabb::new(
+            f64::from_bits(hex64(&min_x)?),
+            f64::from_bits(hex64(&min_y)?),
+            f64::from_bits(hex64(&min_z)?),
+            f64::from_bits(hex64(&max_x)?),
+            f64::from_bits(hex64(&max_y)?),
+            f64::from_bits(hex64(&max_z)?),
+        );
+    }
     player.motion_x = f64::from_bits(hex64(&initial["motion_x"])?);
     player.motion_y = f64::from_bits(hex64(&initial["motion_y"])?);
     player.motion_z = f64::from_bits(hex64(&initial["motion_z"])?);
@@ -684,9 +768,24 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
         player.fall_distance = f32::from_bits(hex32(&state["fall_distance"])?);
         player.in_water = flag(&state["in_water"])?;
     }
+    let mut fall = if scenario["fall"].as_bool() == Some(true) {
+        Some(FallReplay::new(&mut player, initial)?)
+    } else {
+        None
+    };
     for (expected, (mut input, yaw, pitch, velocity, click_input, slot)) in
         recorded.iter().zip(inputs)
     {
+        for update in expected["velocity_updates"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let [x, y, z] = serde_json::from_value::<[i16; 3]>(update.clone())?;
+            player.motion_x = f64::from(x) / 8000.0;
+            player.motion_y = f64::from(y) / 8000.0;
+            player.motion_z = f64::from(z) / 8000.0;
+        }
         if let Some([x, y, z]) = velocity {
             player.motion_x = x;
             player.motion_y = y;
@@ -878,6 +977,16 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
         let click_sounds: Vec<ClickSound> = clicker.drain_sounds().collect();
         let sound_start = TickStart::of(&player);
         let output = player.tick(&world, &input);
+        if let Some(fall) = &mut fall {
+            fall.tick(
+                &sound_start,
+                &TickEnd::of(&player, &world),
+                &player,
+                expected,
+                tick,
+                &mut diff,
+            )?;
+        }
         if expected.get("sounds").is_some() {
             let mut cues = Vec::new();
             let mut roll = || 0.5;
@@ -906,7 +1015,7 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
             return Ok(diff.into_iter().map(|d| format!("{name}: {d}")).collect());
         }
     }
-    Ok(Vec::new())
+    Ok(fall.map_or_else(Vec::new, |fall| fall.verify(name)))
 }
 
 #[test]
