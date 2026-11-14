@@ -775,6 +775,18 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         renderer.set_cracks(&cracks);
     }
     sim.sync_camera(&mut camera);
+    if let Some(ticks) = scene
+        .name
+        .and_then(|n| n.strip_prefix("animated-"))
+        .and_then(|n| n.parse::<u32>().ok())
+    {
+        crate::app::load_particle_assets(&mut renderer, &atlas);
+        camera.yaw -= 0.9;
+        camera.pitch = -0.45;
+        for _ in 0..ticks {
+            renderer.tick_block_animations();
+        }
+    }
     if scene.name == Some("particles") {
         crate::app::load_particle_assets(&mut renderer, &atlas);
         particle_scene(&mut renderer, &atlas, &world, &camera);
