@@ -2740,9 +2740,7 @@ impl App {
         if outcome.click {
             self.sounds.ui_click();
         }
-        if outcome.options {
-            self.options_menu.open(true, self.difficulty);
-        } else if outcome.closed && self.in_game && self.game_focused() {
+        if outcome.closed && self.in_game && self.game_focused() {
             self.set_grab(true);
         }
         true
@@ -4012,12 +4010,17 @@ impl App {
                 self.hud.editing_layout = self.mod_menu.is_open();
                 self.hud
                     .draw(ui, &info, &self.world.inventory, now, self.mods.crosshair);
-                if !self.hud.hidden && !self.hud.debug && !self.mod_menu.is_open() {
+                let editor = self.mod_menu.is_open() && !self.mod_menu.shows_hud();
+                if !self.hud.hidden && !self.hud.debug && !editor {
+                    let shown = HudFrame {
+                        sample: self.mod_menu.shows_hud(),
+                        ..frame
+                    };
                     hud_mods::draw_all(
                         ui,
                         &self.mods.config,
                         |id| self.mods.active(id),
-                        &frame,
+                        &shown,
                         &mut self.hud_layout,
                     );
                 }
