@@ -2825,7 +2825,11 @@ impl App {
             Action::TogglePerspective if first => self.perspective = self.perspective.next(),
             Action::SmoothCamera if first && self.physics_active() => self.cinematic.queue_toggle(),
             Action::Hotbar(slot) if first => self.select_slot(slot),
-            Action::Drop if pressed => self.drops += 1,
+            Action::Drop if first => self.drops += 1,
+            Action::StreamStartStop
+            | Action::StreamPauseUnpause
+            | Action::StreamCommercials
+            | Action::StreamToggleMic => {}
             other => {
                 self.input.set(other, pressed);
             }
