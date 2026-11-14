@@ -347,6 +347,14 @@ fn create_pacing(
     })
 }
 
+fn choose_surface_format(available: &[wgpu::TextureFormat]) -> Option<wgpu::TextureFormat> {
+    use wgpu::TextureFormat::{Bgra8Unorm, Rgba8Unorm};
+    [Bgra8Unorm, Rgba8Unorm]
+        .into_iter()
+        .find(|format| available.contains(format))
+        .or_else(|| available.iter().copied().find(|f| !f.is_srgb()))
+}
+
 fn multi_draw_supported(adapter: &wgpu::Adapter) -> bool {
     adapter
         .get_downlevel_capabilities()
@@ -410,8 +418,8 @@ impl Renderer {
             .get_default_config(&adapter, size.0.max(1), size.1.max(1))
             .ok_or(RenderError::UnsupportedSurface)?;
         let capabilities = surface.get_capabilities(&adapter);
-        if let Some(format) = capabilities.formats.iter().find(|f| !f.is_srgb()) {
-            config.format = *format;
+        if let Some(format) = choose_surface_format(&capabilities.formats) {
+            config.format = format;
         }
         config.present_mode = choose_present_mode(&capabilities.present_modes, vsync);
         log::info!(
@@ -1713,6 +1721,26 @@ mod tests {
         );
         assert_eq!(choose_present_mode(&[Mailbox, Fifo], false), Mailbox);
         assert_eq!(choose_present_mode(&[Fifo], false), Fifo);
+    }
+
+    #[test]
+    fn surface_format_prefers_eight_bit_over_wide_formats() {
+        use wgpu::TextureFormat::{
+            Bgra8Unorm, Bgra8UnormSrgb, Rgb10a2Unorm, Rgba8Unorm, Rgba16Float,
+        };
+        assert_eq!(
+            choose_surface_format(&[Rgba16Float, Rgb10a2Unorm, Rgba8Unorm, Bgra8Unorm]),
+            Some(Bgra8Unorm)
+        );
+        assert_eq!(
+            choose_surface_format(&[Bgra8UnormSrgb, Rgba16Float, Rgba8Unorm]),
+            Some(Rgba8Unorm)
+        );
+        assert_eq!(
+            choose_surface_format(&[Bgra8UnormSrgb, Rgba16Float]),
+            Some(Rgba16Float)
+        );
+        assert_eq!(choose_surface_format(&[Bgra8UnormSrgb]), None);
     }
 
     #[test]
