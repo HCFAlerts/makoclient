@@ -25,7 +25,7 @@ pub use players::{
 };
 pub use scoreboard::Scoreboard;
 pub use sizes::{EntitySize, mob_size, object_size};
-pub use tiles::{Lid, Tile, TileData, TileKind, Tiles};
+pub use tiles::{ChestSound, Lid, Tile, TileData, TileKind, Tiles};
 
 pub const SECTION_SIZE: usize = 16;
 pub const SECTION_VOLUME: usize = SECTION_SIZE * SECTION_SIZE * SECTION_SIZE;

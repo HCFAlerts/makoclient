@@ -208,6 +208,7 @@ pub struct Changes {
     pub plugin: Vec<(String, Vec<u8>)>,
     pub effects: Vec<(u8, i8, i32)>,
     pub weather: Vec<(u8, f32)>,
+    pub credits: bool,
     pub lightning: Vec<[f32; 3]>,
 }
 
@@ -244,10 +245,6 @@ pub enum NetSound {
         at: [i32; 3],
         block: i32,
         action: u8,
-    },
-    Chest {
-        at: [i32; 3],
-        opened: bool,
     },
 }
 
@@ -363,6 +360,7 @@ impl NetSession {
                 changes.health = Some(health);
                 changes.saturation = Some(saturation);
             }
+            ServerEvent::GameState { reason: 4, .. } => changes.credits = true,
             ServerEvent::GameState { reason: 3, value } => {
                 changes.gamemode = Some(value as u8);
             }
@@ -897,13 +895,7 @@ fn block_action(
 ) {
     match block {
         54 | 130 | 146 if byte1 == 1 => {
-            let was_open = world.tiles.lid(at).is_some_and(|lid| lid.users > 0);
-            if world.tiles.open_lid(at, byte2) && was_open != (byte2 > 0) {
-                changes.sounds.push(NetSound::Chest {
-                    at,
-                    opened: byte2 > 0,
-                });
-            }
+            world.tiles.open_lid(at, byte2);
         }
         25 => changes.sounds.push(NetSound::Note {
             at,
@@ -979,6 +971,7 @@ mod tests {
         block_action(&mut world, &mut changes, chest, 1, 1, 54);
         block_action(&mut world, &mut changes, chest, 1, 2, 54);
         block_action(&mut world, &mut changes, chest, 1, 0, 54);
+        assert_eq!(world.tiles.lid(chest).map(|lid| lid.users), Some(0));
         block_action(&mut world, &mut changes, [0, 0, 0], 1, 1, 54);
         block_action(&mut world, &mut changes, [1, 1, 1], 3, 12, 25);
         block_action(&mut world, &mut changes, [2, 1, 1], 1, 0, 33);
@@ -986,14 +979,6 @@ mod tests {
         assert_eq!(
             changes.sounds,
             vec![
-                NetSound::Chest {
-                    at: chest,
-                    opened: true
-                },
-                NetSound::Chest {
-                    at: chest,
-                    opened: false
-                },
                 NetSound::Note {
                     at: [1, 1, 1],
                     instrument: 3,

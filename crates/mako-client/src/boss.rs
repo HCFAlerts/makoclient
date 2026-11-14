@@ -78,8 +78,7 @@ impl BossBar {
         }
     }
 
-    #[cfg(test)]
-    fn is_showing(&self) -> bool {
+    pub fn is_showing(&self) -> bool {
         self.shown.is_some() && self.frames > 0
     }
 
