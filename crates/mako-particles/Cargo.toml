@@ -1,0 +1,17 @@
+[package]
+name = "mako-particles"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+mako-physics.workspace = true
+mako-protocol.workspace = true
+mako-render.workspace = true
+mako-world.workspace = true
+profiling.workspace = true
+
+[lints]
+workspace = true
