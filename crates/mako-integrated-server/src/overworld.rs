@@ -252,4 +252,35 @@ mod tests {
         assert_ne!(heights(&a), heights(&c));
         assert_eq!(a.spawn_pos(), b.spawn_pos());
     }
+
+    fn chunk_hash(column: &ChunkColumn) -> u64 {
+        let mut hash = 0xCBF2_9CE4_8422_2325u64;
+        for y in 0..256 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    let state = column.get(column.cx() * 16 + x, y, column.cz() * 16 + z);
+                    hash = (hash ^ u64::from(state)).wrapping_mul(0x100_0000_01B3);
+                }
+            }
+        }
+        hash
+    }
+
+    #[test]
+    fn version_one_chunks_are_pinned() {
+        let terrain = Terrain::new(12345);
+        let hashes: Vec<u64> = [(0, 0), (3, -2), (-7, 5), (11, 11)]
+            .iter()
+            .map(|&(cx, cz)| chunk_hash(&terrain.chunk(cx, cz)))
+            .collect();
+        assert_eq!(
+            hashes,
+            vec![
+                16_160_291_417_697_696_229,
+                11_997_549_237_628_558_329,
+                8_531_814_124_535_647_912,
+                6_521_313_317_797_696_421,
+            ]
+        );
+    }
 }
