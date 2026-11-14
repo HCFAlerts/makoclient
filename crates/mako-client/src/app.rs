@@ -1998,17 +1998,13 @@ impl App {
         let cinematic = &mut self.cinematic;
         let cinematic_sample_pending = &mut self.cinematic_sample_pending;
         let sensitivity = self.game_options.sensitivity;
-        let paused = self
-            .local_server
-            .as_ref()
-            .is_some_and(mako_local::LocalServer::is_paused);
         let eye_cell =
             |p: &mako_physics::Player| [p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32];
         let online = net.is_some();
         self.sim
             .advance(&mut self.world, dt, &input, |phase| match phase {
                 Phase::Tick => {
-                    if !paused && cinematic.buffers_motion() {
+                    if cinematic.buffers_motion() {
                         cinematic.tick(sensitivity);
                         *cinematic_sample_pending = true;
                     }
