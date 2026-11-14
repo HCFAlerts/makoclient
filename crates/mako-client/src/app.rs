@@ -2722,7 +2722,7 @@ impl App {
         if self.tab_completion.complete(text, matches) {
             let list = self.tab_completion.matches().join(", ");
             self.hud
-                .push_chat(chat::legacy(&list, mako_render::rgb(0xffffff)), now);
+                .push_chat(chat::legacy(&list, mako_render::rgb(0xffffff)), 1, now);
         }
     }
 
