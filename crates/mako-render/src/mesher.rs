@@ -5,7 +5,7 @@ use mako_world::model_state;
 use mako_world::{BlockState, ColumnPos, SECTION_SIZE, Section, SectionPos, World};
 use rayon::prelude::*;
 
-use crate::biome_colors::{self, BiomeColors, Kind};
+use crate::biome_colors::{self, BiomeColors, ColumnNoise, Kind};
 use crate::block_models::{self, Model, ModelSet};
 use crate::occlusion::Connectivity;
 use crate::vertex::{FACE_CROSS, MODEL_BIAS, ModelVertexFields, PackedVertex, VertexFields};
@@ -247,10 +247,16 @@ fn rgb_distance(a: u32, b: u32) -> u32 {
         .sum()
 }
 
+const FLAT_LAYER: usize = SECTION_SIZE;
+const COOLING_START: i32 = 64;
+
 struct Tinter {
     biomes: Box<[u8; BIOME_PAD * BIOME_PAD]>,
-    columns: Box<[[u32; COLUMNS]; 3]>,
-    ready: bool,
+    noise: Box<[ColumnNoise; BIOME_PAD * BIOME_PAD]>,
+    layers: Box<[[[u32; COLUMNS]; 3]; SECTION_SIZE + 1]>,
+    ready: u32,
+    noise_ready: bool,
+    origin: [i32; 3],
     colors: Option<&'static BiomeColors>,
     palette: [u32; PALETTE_SIZE],
     len: usize,
@@ -260,22 +266,60 @@ impl Tinter {
     fn new() -> Self {
         Self {
             biomes: Box::new([mako_world::biome::PLAINS; BIOME_PAD * BIOME_PAD]),
-            columns: Box::new([[WHITE_TINT; COLUMNS]; 3]),
-            ready: false,
+            noise: Box::new(
+                [ColumnNoise {
+                    swamp: 0.0,
+                    temperature: 0.0,
+                }; BIOME_PAD * BIOME_PAD],
+            ),
+            layers: Box::new([[[WHITE_TINT; COLUMNS]; 3]; SECTION_SIZE + 1]),
+            ready: 0,
+            noise_ready: false,
+            origin: [0; 3],
             colors: None,
             palette: [WHITE_TINT; PALETTE_SIZE],
             len: 1,
         }
     }
 
-    fn begin(&mut self, biomes: &[u8; BIOME_PAD * BIOME_PAD]) {
+    fn begin(&mut self, biomes: &[u8; BIOME_PAD * BIOME_PAD], pos: SectionPos) {
         self.biomes.copy_from_slice(biomes);
-        self.ready = false;
+        self.origin = [
+            pos.x * SECTION_SIZE as i32,
+            pos.y * SECTION_SIZE as i32,
+            pos.z * SECTION_SIZE as i32,
+        ];
+        self.ready = 0;
+        self.noise_ready = false;
         self.palette = [WHITE_TINT; PALETTE_SIZE];
         self.len = 1;
     }
 
-    fn average(&mut self, colors: &BiomeColors) {
+    fn layer(&self, y: u32) -> usize {
+        if self.origin[1] + y as i32 <= COOLING_START {
+            FLAT_LAYER
+        } else {
+            (y as usize).min(SECTION_SIZE - 1)
+        }
+    }
+
+    fn average(&mut self, colors: &BiomeColors, layer: usize) {
+        if !self.noise_ready {
+            for pz in 0..BIOME_PAD {
+                for px in 0..BIOME_PAD {
+                    self.noise[pz * BIOME_PAD + px] = colors.column_noise(
+                        self.origin[0] + px as i32 - 1,
+                        self.origin[2] + pz as i32 - 1,
+                    );
+                }
+            }
+            self.noise_ready = true;
+        }
+        let y = if layer == FLAT_LAYER {
+            COOLING_START
+        } else {
+            self.origin[1] + layer as i32
+        };
         for (index, kind) in [Kind::Grass, Kind::Foliage, Kind::Water]
             .into_iter()
             .enumerate()
@@ -285,21 +329,20 @@ impl Tinter {
                     let mut sum = [0u32; 3];
                     for dz in 0..3 {
                         for dx in 0..3 {
-                            let biome = self.biomes[(z + dz) * BIOME_PAD + x + dx];
-                            let c = colors.color(kind, biome);
+                            let cell = (z + dz) * BIOME_PAD + x + dx;
+                            let c = colors.color_at(kind, self.biomes[cell], y, self.noise[cell]);
                             for (s, c) in sum.iter_mut().zip(c) {
                                 *s += u32::from(c);
                             }
                         }
                     }
-                    self.columns[index][z * SECTION_SIZE + x] =
+                    self.layers[layer][index][z * SECTION_SIZE + x] =
                         pack_rgb(sum.map(|s| (s / 9) as u8));
                 }
             }
         }
-        self.ready = true;
+        self.ready |= 1 << layer;
     }
-
     fn intern(&mut self, color: u32) -> u32 {
         let used = &self.palette[..self.len];
         if let Some(slot) = used.iter().position(|c| *c == color) {
@@ -315,7 +358,7 @@ impl Tinter {
             .map_or(0, |slot| slot as u32)
     }
 
-    fn slot(&mut self, kind: u8, x: u32, z: u32) -> u32 {
+    fn slot(&mut self, kind: u8, [x, y, z]: [u32; 3]) -> u32 {
         let biome_kind = match kind {
             tint::NONE => return 0,
             tint::GRASS => Kind::Grass,
@@ -326,10 +369,11 @@ impl Tinter {
         let Some(colors) = self.colors.or_else(biome_colors::installed) else {
             return self.intern(pack_rgb(tint::color(kind)));
         };
-        if !self.ready {
-            self.average(colors);
+        let layer = self.layer(y);
+        if self.ready & (1 << layer) == 0 {
+            self.average(colors, layer);
         }
-        let color = self.columns[biome_kind as usize][z as usize * SECTION_SIZE + x as usize];
+        let color = self.layers[layer][biome_kind as usize][z as usize * SECTION_SIZE + x as usize];
         self.intern(color)
     }
 }
@@ -594,7 +638,7 @@ impl Mesher {
     pub fn mesh_snapshot(&mut self, snap: &SectionSnapshot) -> SectionMesh {
         self.padded.copy_from_slice(&*snap.padded);
         self.light.copy_from_slice(&*snap.light);
-        self.tinter.begin(&snap.biomes);
+        self.tinter.begin(&snap.biomes, snap.pos);
         self.pots.clear();
         self.pots.extend_from_slice(&snap.pots);
         for list in self.lists.iter_mut().flatten() {
@@ -710,7 +754,7 @@ impl Mesher {
                     let lists = &mut lists[pass];
                     if info.kind == RenderKind::Cross {
                         let (tile, kind) = cross_look(tables, padded, i, info);
-                        let tint = tinter.slot(kind, origin[0], origin[2]);
+                        let tint = tinter.slot(kind, origin);
                         emit_cross(
                             (tile, tint),
                             origin,
@@ -753,7 +797,7 @@ impl Mesher {
                         }
                         let lights = cells.face_lights(n, face, settings.smooth_lighting);
                         let rotation = if face == 0 { top_rotation } else { 0 };
-                        let tint = tinter.slot(info.tint[face], origin[0], origin[2]);
+                        let tint = tinter.slot(info.tint[face], origin);
                         if face == 0 && flow != (0, 0) {
                             emit_flowing_top(
                                 &mut lists[FACE_CROSS as usize],
@@ -993,7 +1037,7 @@ fn emit_model(
         let kind = usize::from(quad.tint) & (tint::COUNT - 1);
         let slot = *tints[kind].get_or_insert_with(|| match dynamic {
             Some(color) if kind == usize::from(tint::DYNAMIC) => tinter.intern(pack_rgb(color)),
-            _ => tinter.slot(kind as u8, origin[0], origin[2]),
+            _ => tinter.slot(kind as u8, origin),
         });
         for (corner, uv) in quad.corners.iter().zip(&quad.uvs) {
             let light = match smooth {
