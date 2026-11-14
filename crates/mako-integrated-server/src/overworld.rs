@@ -13,6 +13,15 @@ const WATER: u16 = 9;
 const COAL: u16 = 16;
 const IRON: u16 = 15;
 const LOG: u16 = 17;
+const TREE_HEIGHT: i32 = 5;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Surface {
+    pub height: i32,
+    pub block: u16,
+    pub data: u8,
+    pub water_level: Option<i32>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Terrain {
@@ -35,6 +44,25 @@ impl Terrain {
             + self.noise(x, z, 24, 2) * 0.3
             + self.noise(x, z, 8, 3) * 0.15;
         (BASE + (n - 0.5) * 2.0 * AMPLITUDE) as i32
+    }
+
+    pub fn surface(&self, x: i32, z: i32) -> Surface {
+        let top = self.height(x, z).clamp(1, 128);
+        if self.tree_here(x, z, top) {
+            return Surface {
+                height: top + TREE_HEIGHT,
+                block: LEAVES,
+                data: 0,
+                water_level: None,
+            };
+        }
+        let shore = top < SEA;
+        Surface {
+            height: top,
+            block: if shore { SAND } else { GRASS },
+            data: 0,
+            water_level: shore.then_some(SEA),
+        }
     }
 
     pub fn spawn_pos(&self) -> [f64; 3] {
@@ -240,6 +268,26 @@ mod tests {
         );
         let spawn = terrain.spawn_pos();
         assert!(spawn[1] > 2.0);
+    }
+
+    #[test]
+    fn surface_matches_the_generated_column() {
+        let terrain = Terrain::new(77);
+        for (cx, cz) in [(0, 0), (5, -3), (-9, 12)] {
+            let column = terrain.chunk(cx, cz);
+            for lx in 0..16 {
+                for lz in 0..16 {
+                    let (x, z) = (cx * 16 + lx, cz * 16 + lz);
+                    let surface = terrain.surface(x, z);
+                    let state = column.get(x, surface.height, z);
+                    assert_eq!(state >> 4, surface.block, "block at {x},{z}");
+                    if let Some(level) = surface.water_level {
+                        assert_eq!(column.get(x, level, z) >> 4, WATER);
+                        assert_eq!(column.get(x, level + 1, z), 0);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
