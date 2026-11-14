@@ -2100,8 +2100,16 @@ impl App {
                         pick_boxes,
                     );
                     blockers.clear();
-                    blockers
-                        .extend(attack_targets(&world.entities, vehicle).map(|target| target.bb));
+                    blockers.extend(
+                        attack_targets(&world.entities, vehicle)
+                            .filter(|target| {
+                                world
+                                    .entities
+                                    .get(target.id)
+                                    .is_some_and(|e| e.hanging_box().is_none())
+                            })
+                            .map(|target| target.bb),
+                    );
                     let env = ClickEnv {
                         creative,
                         on_ground: player.on_ground,
@@ -5399,11 +5407,20 @@ fn attack_targets(
                 (size.width, size.height, size.border, false)
             }
         };
-        let (x, y, z) = entity.smoothed_position();
+        let (origin, bb) = match entity.hanging_box() {
+            Some(hanging) => {
+                let [a, b, c, d, e, f] = hanging.bounds;
+                (hanging.center, Aabb::new(a, b, c, d, e, f))
+            }
+            None => {
+                let (x, y, z) = entity.smoothed_position();
+                ([x, y, z], entity_box(x, y, z, width, height))
+            }
+        };
         Some(AttackTarget {
             id: *id,
-            origin: [x, y, z],
-            bb: entity_box(x, y, z, width, height),
+            origin,
+            bb,
             border,
             player,
             vehicle: vehicle == Some(*id),

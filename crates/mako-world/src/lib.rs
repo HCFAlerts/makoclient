@@ -6,6 +6,7 @@ pub mod border;
 pub mod breaks;
 pub mod entities;
 pub mod flow;
+pub mod hanging;
 pub mod inventory;
 pub mod item_data;
 pub mod light;
@@ -26,6 +27,7 @@ pub use entities::{
     SKIN_PARTS_ALL, SLOT_BOOTS, SLOT_CHESTPLATE, SLOT_HELD, SLOT_HELMET, SLOT_LEGGINGS,
     STAND_DEFAULT_POSE, STAND_PARTS, Worn, angle_degrees, painting_motive,
 };
+pub use hanging::{HangingBox, OBJECT_LEASH_KNOT};
 pub use inventory::{Effect, Effects, Enchantment, Inventory, ItemStack};
 pub use light::LightData;
 pub use maps::{MAP_PIXELS, MAP_SIZE, MapData, MapIcon, MapPatch, Maps};
