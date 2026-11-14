@@ -33,6 +33,8 @@ pub const SHEET_HEIGHT: u32 = MAP_TOP + MAP_AREA_HEIGHT;
 pub const MAP_SLOTS: u16 = 8;
 pub const MAP_PIXELS: u32 = 128;
 const SNEAK_HELD_DROP: f32 = 0.203_125;
+const BLOCK_ON_HEAD: f32 = 0.625;
+const SKULL_ON_HEAD: f32 = 0.593_75;
 const MAP_ART_TOP: u32 = MAP_TOP + MAP_PIXELS;
 const BORDER_ORIGIN: (u32, u32) = (0, MAP_ART_TOP);
 pub const BORDER_TEXTURE_SIZE: u32 = 256;
@@ -167,6 +169,24 @@ pub struct HeldItem<'a> {
     pub enchanted: bool,
     pub uv_shift: [f32; 2],
     pub tints: [Color; 5],
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct HeadItem<'a> {
+    pub held: HeldItem<'a>,
+    pub skull: bool,
+}
+
+fn head_item_matrix(skull: bool) -> Mat4 {
+    let (scale, centre) = if skull {
+        (SKULL_ON_HEAD, Vec3::new(0.5, 1.0, 0.5))
+    } else {
+        (BLOCK_ON_HEAD, Vec3::splat(0.5))
+    };
+    Mat4::from_translation(Vec3::new(0.0, -0.25, 0.0))
+        * Mat4::from_rotation_y(std::f32::consts::PI)
+        * Mat4::from_scale(Vec3::new(scale, -scale, -scale))
+        * Mat4::from_translation(-centre)
 }
 
 fn fit_square(image: &Image, size: u32) -> Option<Vec<u8>> {
@@ -422,6 +442,15 @@ impl EntityMesh {
     }
 
     pub fn player_held(&mut self, player: &PlayerInstance, held: Option<&HeldItem<'_>>) {
+        self.player_dressed(player, held, None);
+    }
+
+    pub fn player_dressed(
+        &mut self,
+        player: &PlayerInstance,
+        held: Option<&HeldItem<'_>>,
+        head: Option<&HeadItem<'_>>,
+    ) {
         let sneaking = player.pose.sneaking;
         let feet = if player.local {
             player.position
@@ -430,13 +459,23 @@ impl EntityMesh {
         };
         let root = corpse_root_matrix(feet, player.body_yaw, sneaking, player.death);
         let cape_root = corpse_root_matrix(feet, player.body_yaw, false, player.death);
-        self.model(player, root, cape_root, Mat3::IDENTITY, held);
+        self.model(player, root, cape_root, Mat3::IDENTITY, held, head);
     }
 
     pub fn player_sleeping(
         &mut self,
         player: &PlayerInstance,
         held: Option<&HeldItem<'_>>,
+        bed_head: [f32; 2],
+    ) {
+        self.player_sleeping_dressed(player, held, None, bed_head);
+    }
+
+    pub fn player_sleeping_dressed(
+        &mut self,
+        player: &PlayerInstance,
+        held: Option<&HeldItem<'_>>,
+        crown: Option<&HeadItem<'_>>,
         head: [f32; 2],
     ) {
         let root = sleep_root_matrix(player.position, head);
@@ -451,7 +490,7 @@ impl EntityMesh {
             },
             ..*player
         };
-        self.model(&player, root, root, Mat3::IDENTITY, held);
+        self.model(&player, root, root, Mat3::IDENTITY, held, crown);
     }
 
     pub fn inventory_player(
@@ -487,7 +526,7 @@ impl EntityMesh {
         let root = gui * root_matrix(Vec3::ZERO, look.body_yaw, sneaking);
         let cape_root = gui * root_matrix(Vec3::ZERO, look.body_yaw, false);
         let lamp = std::mem::replace(&mut self.lamp, [1.0; 3]);
-        self.model(&player, root, cape_root, inventory_light(), held);
+        self.model(&player, root, cape_root, inventory_light(), held, None);
         self.lamp = lamp;
     }
 
@@ -498,6 +537,7 @@ impl EntityMesh {
         cape_root: Mat4,
         light: Mat3,
         held: Option<&HeldItem<'_>>,
+        crown: Option<&HeadItem<'_>>,
     ) {
         let skeleton = player.pose.skeleton(player.model);
         let origin = match (player.skin, player.model) {
@@ -546,6 +586,15 @@ impl EntityMesh {
                 * adjust
                 * display_matrix(&held.model.third_person);
             self.held_item(matrix, held, light, hurt);
+        }
+        if let Some(crown) = crown {
+            let head = root * skeleton.joint(PartKind::Head).matrix();
+            self.held_item(
+                head * head_item_matrix(crown.skull),
+                &crown.held,
+                light,
+                hurt,
+            );
         }
     }
 

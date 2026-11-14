@@ -26,7 +26,7 @@ use mako_render::player_model::first_person_display_matrix;
 use mako_render::sections_affected_by;
 use mako_render::{
     Boxes, Camera, Cape, CapeSwing, CartTilt, CloudSettings, DayClock, Dimension, EntityMesh,
-    Frustum, HandArm, INVENTORY_MODEL_SCALE, Lighting, MapCard, MapCardIcon, MeshQueue,
+    Frustum, HandArm, HeadItem, INVENTORY_MODEL_SCALE, Lighting, MapCard, MapCardIcon, MeshQueue,
     MobInstance, MobKind, MobLook, PlayerInstance, PlayerPose, Renderer, Shadows, SkyState,
     StandInstance, TerrainSettings, WeatherState, backend_candidates, checker_atlas, mesh_sections,
     name_tag_anchor, rgb, rgba,
@@ -3870,6 +3870,7 @@ impl App {
                     }
                     _ => self.item_icons.held(&worn),
                 });
+                let crown = self.head_item(&entity.equipment);
                 mesh.set_lamp(
                     lighting.at(&self.world, sample.position + Vec3::Y * PLAYER_LIGHT_HEIGHT),
                 );
@@ -3897,8 +3898,13 @@ impl App {
                     armour: gear::armour_from(&entity.equipment),
                 };
                 match entity.bed {
-                    Some(bed) => mesh.player_sleeping(&instance, held.as_ref(), self.bed_head(bed)),
-                    None => mesh.player_held(&instance, held.as_ref()),
+                    Some(bed) => mesh.player_sleeping_dressed(
+                        &instance,
+                        held.as_ref(),
+                        crown.as_ref(),
+                        self.bed_head(bed),
+                    ),
+                    None => mesh.player_dressed(&instance, held.as_ref(), crown.as_ref()),
                 }
                 mesh.set_lamp([1.0; 3]);
             }
@@ -3972,9 +3978,15 @@ impl App {
             let held = equipment[SLOT_HELD].and_then(|worn| self.item_icons.held(&worn));
             mesh.set_lamp(lighting.at(&self.world, self.sim.eye_position()));
             let instance = self.own_instance(&sample, &equipment);
+            let crown = self.head_item(&equipment);
             match self.sleeping {
-                Some(bed) => mesh.player_sleeping(&instance, held.as_ref(), self.bed_head(bed)),
-                None => mesh.player_held(&instance, held.as_ref()),
+                Some(bed) => mesh.player_sleeping_dressed(
+                    &instance,
+                    held.as_ref(),
+                    crown.as_ref(),
+                    self.bed_head(bed),
+                ),
+                None => mesh.player_dressed(&instance, held.as_ref(), crown.as_ref()),
             }
             mesh.set_lamp([1.0; 3]);
         }
@@ -4077,6 +4089,15 @@ impl App {
             .filter(|s| parse_uuid(&s.uuid) == Some(uuid))
             .and_then(|s| self.skins.own_profile(&s.uuid));
         self.skins.look(uuid, profile.as_ref())
+    }
+
+    fn head_item(&self, equipment: &[Option<Worn>; EQUIPMENT_SLOTS]) -> Option<HeadItem<'_>> {
+        let (worn, skull) = gear::head_item(equipment)?;
+        let held = self
+            .item_icons
+            .held(&worn)
+            .filter(|held| held.model.block)?;
+        Some(HeadItem { held, skull })
     }
 
     fn own_instance(
