@@ -3,7 +3,7 @@ use std::f32::consts::PI;
 use glam::{Mat3, Mat4, Vec3};
 use mako_assets::MobTexture;
 
-use crate::entities::{Armour, EntityMesh, HeldItem, Layer, sheet_uv};
+use crate::entities::{Armour, EntityMesh, HeldItem, Layer, MAP_PIXELS, MapCard, sheet_uv};
 use crate::mob_model::{cube_box, texture_origin};
 use crate::mob_parts::{ARMOR_STAND, BOAT, MINECART, Part};
 use crate::player_model::{
@@ -67,6 +67,7 @@ const PAINTING_HALF_DEPTH: f32 = 1.0 / 32.0;
 const HANGING_OFFSET: f32 = 0.46875;
 const FRAME_BAR: f32 = 1.0 / 16.0;
 const FRAME_SIZE: f32 = 0.75;
+const MAP_IN_FRAME: f32 = 0.625;
 
 pub fn facing(direction: u8) -> Vec3 {
     match direction & 3 {
@@ -338,6 +339,7 @@ impl EntityMesh {
         block: Vec3,
         direction: u8,
         held: Option<&HeldItem<'_>>,
+        map: Option<&MapCard<'_>>,
         rotation: u8,
         lamp: [f32; 3],
     ) {
@@ -386,7 +388,21 @@ impl EntityMesh {
             );
         }
         self.set_lamp(before);
-        if let Some(held) = held {
+        if let Some(map) = map {
+            let turn = Mat4::from_rotation_z(-f32::from(rotation & 3) * PI / 2.0);
+            let basis = Mat4::from_cols(
+                r.extend(0.0),
+                Vec3::Y.extend(0.0),
+                f.extend(0.0),
+                (center + f * 0.05).extend(1.0),
+            );
+            let size = MAP_PIXELS as f32;
+            let m = basis
+                * turn
+                * Mat4::from_scale(Vec3::splat(MAP_IN_FRAME / size))
+                * Mat4::from_translation(Vec3::new(-size / 2.0, -size / 2.0, 0.0));
+            self.map_card(m, map, lamp);
+        } else if let Some(held) = held {
             let spin = Mat4::from_rotation_z(-(f32::from(rotation & 7)) * PI / 4.0);
             let basis = Mat4::from_cols(
                 r.extend(0.0),
@@ -919,7 +935,7 @@ mod tests {
         mesh.painting(Vec3::ZERO, 99, 0, lamp);
         assert_eq!(mesh.quad_count(), 7);
         let mut mesh = EntityMesh::default();
-        mesh.item_frame(Vec3::ZERO, 2, None, 3, lamp);
+        mesh.item_frame(Vec3::ZERO, 2, None, None, 3, lamp);
         assert!(mesh.quad_count() > 10);
         let mut mesh = EntityMesh::default();
         mesh.xp_orb(Vec3::ZERO, 5, 3.0, Vec3::X, Vec3::Y, lamp);

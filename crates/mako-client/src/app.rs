@@ -26,9 +26,9 @@ use mako_render::player_model::first_person_display_matrix;
 use mako_render::sections_affected_by;
 use mako_render::{
     Boxes, Camera, Cape, CapeSwing, CartTilt, CloudSettings, DayClock, Dimension, EntityMesh,
-    Frustum, HandArm, INVENTORY_MODEL_SCALE, Lighting, MapCard, MeshQueue, MobInstance, MobKind,
-    MobLook, PlayerInstance, PlayerPose, Renderer, Shadows, SkyState, StandInstance,
-    TerrainSettings, WeatherState, backend_candidates, checker_atlas, mesh_sections,
+    Frustum, HandArm, INVENTORY_MODEL_SCALE, Lighting, MapCard, MapCardIcon, MeshQueue,
+    MobInstance, MobKind, MobLook, PlayerInstance, PlayerPose, Renderer, Shadows, SkyState,
+    StandInstance, TerrainSettings, WeatherState, backend_candidates, checker_atlas, mesh_sections,
     name_tag_anchor, rgb, rgba,
 };
 use mako_world::blocks::{RenderKind, block_def};
@@ -171,6 +171,12 @@ pub struct Options {
 struct Gfx {
     window: Arc<Window>,
     renderer: Renderer,
+}
+
+struct FrameMap {
+    entity: i32,
+    slot: u16,
+    icons: Vec<MapCardIcon>,
 }
 
 struct PackDownload {
@@ -3427,7 +3433,13 @@ impl App {
         }
     }
 
-    fn push_objects(&self, mesh: &mut EntityMesh, lighting: Lighting, camera: &Camera) {
+    fn push_objects(
+        &self,
+        mesh: &mut EntityMesh,
+        lighting: Lighting,
+        camera: &Camera,
+        frame_maps: &[FrameMap],
+    ) {
         if !self.mobs_loaded {
             return;
         }
@@ -3571,7 +3583,22 @@ impl App {
                     OBJECT_ITEM_FRAME => {
                         let rotation = (entity.meta_int(9) & 7) as u8;
                         let lamp = lamp_at(block + Vec3::splat(0.5));
-                        mesh.item_frame(block, (data & 3) as u8, held.as_ref(), rotation, lamp);
+                        let card =
+                            frame_maps
+                                .iter()
+                                .find(|map| map.entity == *id)
+                                .map(|map| MapCard {
+                                    slot: map.slot,
+                                    icons: &map.icons,
+                                });
+                        mesh.item_frame(
+                            block,
+                            (data & 3) as u8,
+                            held.as_ref(),
+                            card.as_ref(),
+                            rotation,
+                            lamp,
+                        );
                     }
                     OBJECT_ARMOR_STAND => {
                         let flags = entity.meta_int(10);
@@ -4093,6 +4120,40 @@ impl App {
         }
         let player = &self.sim.player;
         self.world.border.warning_strength(player.x, player.z, now)
+    }
+
+    fn frame_maps(&mut self) -> Vec<FrameMap> {
+        if !self.mobs_loaded {
+            return Vec::new();
+        }
+        let mut maps = Vec::new();
+        for (id, entity) in self.world.entities.iter() {
+            let EntityKind::Object { kind, .. } = entity.kind else {
+                continue;
+            };
+            if kind != OBJECT_ITEM_FRAME {
+                continue;
+            }
+            let Some(worn) = entity.equipment[SLOT_HELD] else {
+                continue;
+            };
+            if worn.item != ITEM_FILLED_MAP {
+                continue;
+            }
+            let Some(map) = self.world.maps.get(i32::from(worn.damage)) else {
+                continue;
+            };
+            let (slot, upload) = self.map_slots.acquire(i32::from(worn.damage), map.revision);
+            if upload && let Some(gfx) = &self.gfx {
+                gfx.renderer.set_map_texture(slot, self.map_slots.rgba(map));
+            }
+            maps.push(FrameMap {
+                entity: *id,
+                slot,
+                icons: self.map_slots.take_icons(map),
+            });
+        }
+        maps
     }
 
     fn push_map_card(&mut self, mesh: &mut EntityMesh, id: i32, matrix: Mat4) {
@@ -4661,7 +4722,8 @@ impl App {
             .map_or(Lighting::FULL, |gfx| gfx.renderer.world().lighting());
         self.push_players(&mut figures, &render_camera, lighting);
         self.push_mobs(&mut figures, lighting, &render_camera);
-        self.push_objects(&mut figures, lighting, &render_camera);
+        let frame_maps = self.frame_maps();
+        self.push_objects(&mut figures, lighting, &render_camera, &frame_maps);
         self.push_leashes(&mut figures, lighting, &render_camera);
         self.push_fire(&mut figures, &render_camera);
         self.push_border(&mut figures, &render_camera);
