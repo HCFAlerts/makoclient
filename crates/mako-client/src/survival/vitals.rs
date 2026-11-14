@@ -1,7 +1,7 @@
-pub const MAX_HEALTH: f32 = 20.0;
-pub const MAX_FOOD: i32 = 20;
-pub const MAX_AIR: i32 = 300;
-pub const VOID_Y: f64 = -64.0;
+const MAX_HEALTH: f32 = 20.0;
+const MAX_FOOD: i32 = 20;
+const MAX_AIR: i32 = 300;
+const VOID_Y: f64 = -64.0;
 
 const START_SATURATION: f32 = 5.0;
 const AIR_DAMAGE_AT: i32 = -20;
@@ -123,10 +123,6 @@ impl Vitals {
 
     pub fn is_dead(&self) -> bool {
         self.health <= 0.0
-    }
-
-    pub fn is_burning(&self) -> bool {
-        self.burning > 0
     }
 
     pub fn exert(&mut self, effort: Exertion) {
@@ -400,7 +396,7 @@ mod tests {
         };
         run(&mut vitals, 1, lava);
         assert_eq!(vitals.health(), 16.0);
-        assert!(vitals.is_burning());
+        assert!(vitals.burning > 0);
         run(&mut vitals, 9, lava);
         assert_eq!(vitals.health(), 16.0);
         run(&mut vitals, 1, lava);
@@ -418,13 +414,13 @@ mod tests {
         assert_eq!(vitals.health(), 19.0);
         run(&mut vitals, 40, Surroundings::default());
         assert!(vitals.health() < 19.0);
-        assert!(vitals.is_burning());
+        assert!(vitals.burning > 0);
         let wet = Surroundings {
             in_water: true,
             ..Surroundings::default()
         };
         run(&mut vitals, 1, wet);
-        assert!(!vitals.is_burning());
+        assert_eq!(vitals.burning, 0);
     }
 
     #[test]

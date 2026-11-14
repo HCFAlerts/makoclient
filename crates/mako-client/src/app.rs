@@ -93,6 +93,8 @@ const JOIN_STAGE_TIMEOUT: Duration = Duration::from_secs(25);
 const SMOKE_FRAMES: u32 = 120;
 const MAX_HEALTH: f32 = 20.0;
 const MAX_AIR: i16 = 300;
+const POP_VOLUME: f32 = 0.2;
+const POP_PITCH: f32 = 1.4;
 const EFFECT_REGENERATION: u8 = 10;
 const EFFECT_HUNGER: u8 = 17;
 const EFFECT_POISON: u8 = 19;
@@ -1217,7 +1219,8 @@ impl App {
         self.server = None;
         self.world = world;
         self.sandbox = Some(session);
-        self.survival = Some(Survival::new(survival::Mode::Survival));
+        self.survival = Some(Survival::new(survival::Mode::Survival, spawn));
+        self.health = Some(MAX_HEALTH);
         self.sim.spawn(spawn[0], spawn[1], spawn[2], 0.0, 0.0);
         self.sim.sync_camera(&mut self.camera);
         self.mesh_queue.push(&section_positions(&self.world));
@@ -1490,7 +1493,41 @@ impl App {
     }
 
     fn is_dead(&self) -> bool {
-        self.net.is_some() && self.health.is_some_and(|health| health <= 0.0)
+        self.has_vitals() && self.health.is_some_and(|health| health <= 0.0)
+    }
+
+    fn has_vitals(&self) -> bool {
+        self.net.is_some() || self.survival.as_ref().is_some_and(Survival::is_survival)
+    }
+
+    fn sync_local_vitals(&mut self) {
+        let Some(survival) = self.survival.as_ref().filter(|s| s.is_survival()) else {
+            return;
+        };
+        let vitals = survival.vitals();
+        self.health = Some(vitals.health());
+        self.saturation = vitals.saturation();
+        self.air = vitals.air() as i16;
+        if self.hud.screen == Screen::Playing && !self.containers.is_open() && self.is_dead() {
+            self.containers.reset();
+            self.open_screen(Screen::dead(Instant::now()));
+        }
+    }
+
+    fn respawn_local(&mut self) {
+        let Some(survival) = self.survival.as_mut() else {
+            return;
+        };
+        let spawn = survival.respawn(&mut self.world);
+        self.sim.respawn();
+        self.sim.spawn(spawn[0], spawn[1], spawn[2], 0.0, 0.0);
+        self.sim.sync_camera(&mut self.camera);
+        self.clicker = Clicker::default();
+        self.containers.reset();
+        self.health = Some(MAX_HEALTH);
+        self.saturation = 5.0;
+        self.air = MAX_AIR;
+        self.open_screen(Screen::Playing);
     }
 
     fn sync_container_grab(&mut self) {
@@ -1730,9 +1767,17 @@ impl App {
                         net.send_packets(drop_packets(pending_drops, ctrl, spectator))?;
                     }
                     if let Some(survival) = survival {
-                        survival.tick(world, &player.bb, |id| {
+                        let picked = survival.tick(world, player, |id| {
                             projectiles.sample(id).map(|sample| sample.position)
                         });
+                        if picked > 0 {
+                            sounds.named(
+                                "random.pop",
+                                [player.x, player.y, player.z],
+                                POP_VOLUME,
+                                POP_PITCH,
+                            );
+                        }
                     }
                     if spectator {
                         return Ok(());
@@ -1804,6 +1849,9 @@ impl App {
                                 }
                                 particles.attack(world, player, id);
                                 player.attack(other);
+                                if let Some(survival) = survival {
+                                    survival.attacked();
+                                }
                             }
                             ClickAction::Dig {
                                 status,
@@ -1881,6 +1929,7 @@ impl App {
         if self.survival.is_some() {
             self.animator.track(&self.world.entities);
             self.projectiles.sync(&self.world.entities);
+            self.sync_local_vitals();
         }
         if !self.broken.is_empty() {
             self.broken.sort_unstable_by_key(|p| (p.x, p.z, p.y));
@@ -2431,6 +2480,7 @@ impl App {
                 let _ = event_loop;
                 self.leave_game(Page::Servers { selected: None });
             }
+            MenuAction::Respawn if self.survival.is_some() => self.respawn_local(),
             MenuAction::Respawn => {
                 if let Some(net) = &mut self.net
                     && let Err(error) = net.send_respawn()
@@ -3504,11 +3554,11 @@ impl App {
             pitch: player.pitch,
             chunks: self.world.columns().count(),
             entities: self.world.entities.len(),
-            health: self.net.as_ref().and(self.health),
+            health: self.has_vitals().then_some(self.health).flatten(),
             max_health: Some(self.max_health),
             experience: self.net.as_ref().and(self.experience),
-            survival: self.net.is_some() && (self.gamemode == 0 || self.gamemode == 2),
-            food: self.net.as_ref().map(|_| player.food_level),
+            survival: self.has_vitals() && (self.gamemode == 0 || self.gamemode == 2),
+            food: self.has_vitals().then_some(player.food_level),
             server: self.net.as_ref().and(self.server.clone()),
             flying: player.abilities.flying,
             score: self.score,
@@ -3518,7 +3568,7 @@ impl App {
                 .filter_map(|slot| self.world.inventory.slot(slot))
                 .map(|stack| armor_points(stack.item))
                 .sum(),
-            air: (self.net.is_some()
+            air: (self.has_vitals()
                 && active
                 && eye_medium(&self.world, player.eye_position()) == Medium::Water)
                 .then_some(self.air),

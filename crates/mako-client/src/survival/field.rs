@@ -9,6 +9,7 @@ use mako_world::{
 };
 
 pub const PICKUP_DELAY: u32 = 10;
+pub const DEATH_PICKUP_DELAY: u32 = 40;
 const DESPAWN_TICKS: u32 = 6000;
 const FIRST_ID: i32 = 0x4000_0000;
 const HELD_META: u8 = 10;

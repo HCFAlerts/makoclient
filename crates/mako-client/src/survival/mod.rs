@@ -1,18 +1,32 @@
 mod drops;
 mod field;
 mod rng;
+mod vitals;
 
-use mako_physics::{Aabb, Clicker, hardness, tool_wear};
+use mako_inventory::items::armor_points;
+use mako_physics::{
+    Aabb, Clicker, Player, eye_medium, fall_damage, floor_double, hardness, landing_multiplier,
+    tool_wear,
+};
+use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START, PLAYER_WINDOW_SLOTS};
 use mako_world::item_data::max_damage;
-use mako_world::{BlockState, ItemStack, World};
+use mako_world::{BlockState, ItemStack, Medium, World};
 
 use drops::{Loot, block_drops};
-use field::{DropField, PICKUP_DELAY};
+use field::{DEATH_PICKUP_DELAY, DropField, PICKUP_DELAY};
 use rng::Rng;
+pub use vitals::Vitals;
+use vitals::{Damage, Exertion, Surroundings};
 
 const SPREAD: f64 = 0.5;
 const POP: f64 = 0.2;
 const MAX_CASCADE: usize = 64;
+const DEATH_SPREAD: f64 = 0.3;
+const DEATH_HEIGHT: f64 = 1.3;
+const FEET_PROBE: f64 = 0.2;
+const JUMP_SPEED: f64 = 0.3;
+const LAVA: [u16; 2] = [10, 11];
+const FIRE: [u16; 1] = [51];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -21,18 +35,31 @@ pub enum Mode {
     Creative,
 }
 
+#[derive(Debug, Default)]
+struct Track {
+    fall_seen: f32,
+    was_on_ground: bool,
+    last: Option<[f64; 3]>,
+}
+
 pub struct Survival {
     mode: Mode,
     rng: Rng,
     drops: DropField,
+    vitals: Vitals,
+    track: Track,
+    spawn: [f64; 3],
 }
 
 impl Survival {
-    pub fn new(mode: Mode) -> Self {
+    pub fn new(mode: Mode, spawn: [f64; 3]) -> Self {
         Self {
             mode,
             rng: Rng::from_clock(),
             drops: DropField::default(),
+            vitals: Vitals::default(),
+            track: Track::default(),
+            spawn,
         }
     }
 
@@ -40,21 +67,86 @@ impl Survival {
         self.mode == Mode::Survival
     }
 
+    pub fn vitals(&self) -> &Vitals {
+        &self.vitals
+    }
+
     pub fn tick(
         &mut self,
         world: &mut World,
-        player: &Aabb,
+        player: &mut Player,
         position_of: impl Fn(i32) -> Option<[f64; 3]>,
     ) -> usize {
-        if !self.is_survival() {
+        if !self.is_survival() || self.vitals.is_dead() {
+            return 0;
+        }
+        let armor = worn_armor(world);
+        self.land(world, player, armor);
+        self.exert(player);
+        self.vitals.tick(surroundings(world, player), armor);
+        player.food_level = self.vitals.food();
+        if self.vitals.is_dead() {
+            self.die(world, player);
             return 0;
         }
         self.drops.tick(
             &mut world.entities,
             &mut world.inventory,
-            player,
+            &player.bb,
             position_of,
         )
+    }
+
+    pub fn attacked(&mut self) {
+        if self.is_survival() {
+            self.vitals.exert(Exertion::Attack);
+        }
+    }
+
+    pub fn respawn(&mut self, world: &mut World) -> [f64; 3] {
+        self.vitals.respawn();
+        self.track = Track::default();
+        world.effects.clear();
+        self.spawn
+    }
+
+    fn land(&mut self, world: &World, player: &Player, armor: i32) {
+        let distance = std::mem::replace(&mut self.track.fall_seen, player.fall_distance);
+        if !player.on_ground || distance <= 0.0 || player.in_water || player.abilities.flying {
+            return;
+        }
+        let below = world
+            .block(
+                floor_double(player.x),
+                floor_double(player.y - FEET_PROBE),
+                floor_double(player.z),
+            )
+            .id();
+        let damage = fall_damage(
+            distance,
+            i32::from(player.effects.jump_boost),
+            landing_multiplier(below, player.sneaking),
+        );
+        if damage > 0 {
+            self.vitals.hurt(Damage::Fall, damage as f32, armor);
+        }
+    }
+
+    fn die(&mut self, world: &mut World, player: &Player) {
+        let at = [player.x, player.y + DEATH_HEIGHT, player.z];
+        for slot in 0..PLAYER_WINDOW_SLOTS {
+            let Some(stack) = world.inventory.slot(slot).cloned() else {
+                continue;
+            };
+            let motion = [
+                (self.rng.unit() - 0.5) * 2.0 * DEATH_SPREAD,
+                POP,
+                (self.rng.unit() - 0.5) * 2.0 * DEATH_SPREAD,
+            ];
+            self.drops
+                .spawn(&mut world.entities, stack, at, motion, DEATH_PICKUP_DELAY);
+        }
+        world.inventory.clear();
     }
 
     pub fn after_clicks(
@@ -81,6 +173,7 @@ impl Survival {
             let loot = block_drops(state, tool, &mut self.rng);
             self.drop_loot(world, at, loot);
             wear_tool(world, state.id());
+            self.vitals.exert(Exertion::BreakBlock);
         }
         let mut queue = vec![(at, state)];
         let mut removed = 0;
@@ -125,6 +218,55 @@ impl Survival {
                 PICKUP_DELAY,
             );
         }
+    }
+
+    fn exert(&mut self, player: &Player) {
+        let here = [player.x, player.y, player.z];
+        let moved = self.track.last.map_or([0.0; 3], |last| {
+            [here[0] - last[0], here[1] - last[1], here[2] - last[2]]
+        });
+        let flat = moved[0].hypot(moved[2]) as f32;
+        if player.in_water {
+            self.vitals.exert(Exertion::Swim(
+                (flat * flat + (moved[1] * moved[1]) as f32).sqrt(),
+            ));
+        } else if player.on_ground && player.sprinting {
+            self.vitals.exert(Exertion::Sprint(flat));
+        }
+        if self.track.was_on_ground && !player.on_ground && player.motion_y > JUMP_SPEED {
+            self.vitals.exert(if player.sprinting {
+                Exertion::SprintJump
+            } else {
+                Exertion::Jump
+            });
+        }
+        self.track.was_on_ground = player.on_ground;
+        self.track.last = Some(here);
+    }
+}
+
+fn worn_armor(world: &World) -> i32 {
+    (ARMOR_START..ARMOR_START + ARMOR_SLOTS)
+        .filter_map(|slot| world.inventory.slot(slot))
+        .map(|stack| i32::from(armor_points(stack.item)))
+        .sum()
+}
+
+fn touches(world: &World, bb: &Aabb, ids: &[u16]) -> bool {
+    let (x0, x1) = (floor_double(bb.min_x), floor_double(bb.max_x));
+    let (y0, y1) = (floor_double(bb.min_y), floor_double(bb.max_y));
+    let (z0, z1) = (floor_double(bb.min_z), floor_double(bb.max_z));
+    (x0..=x1)
+        .any(|x| (y0..=y1).any(|y| (z0..=z1).any(|z| ids.contains(&world.block(x, y, z).id()))))
+}
+
+fn surroundings(world: &World, player: &Player) -> Surroundings {
+    Surroundings {
+        head_in_water: eye_medium(world, player.eye_position()) == Medium::Water,
+        in_water: player.in_water,
+        in_lava: touches(world, &player.bb.expand(-0.1, -0.4, -0.1), &LAVA),
+        in_fire: touches(world, &player.bb.contract(0.001, 0.001, 0.001), &FIRE),
+        y: i64::from(floor_double(player.y)),
     }
 }
 
@@ -198,6 +340,8 @@ mod tests {
     use mako_world::inventory::HOTBAR_START;
     use mako_world::{Column, ColumnPos, Section};
 
+    const SPAWN: [f64; 3] = [0.5, 80.0, 0.5];
+
     fn world() -> World {
         let mut world = World::new();
         let mut column = Column::empty();
@@ -237,7 +381,7 @@ mod tests {
     fn breaking_stone_with_a_pickaxe_leaves_a_cobblestone_item() {
         let mut world = world();
         hold(&mut world, 270, 1);
-        let mut survival = Survival::new(Mode::Survival);
+        let mut survival = Survival::new(Mode::Survival, SPAWN);
         broken(&mut survival, &mut world, [3, 70, 3], BlockState::new(1, 0));
         assert_eq!(dropped_items(&world), vec![(4, 1)]);
     }
@@ -245,7 +389,7 @@ mod tests {
     #[test]
     fn breaking_stone_by_hand_drops_nothing() {
         let mut world = world();
-        let mut survival = Survival::new(Mode::Survival);
+        let mut survival = Survival::new(Mode::Survival, SPAWN);
         broken(&mut survival, &mut world, [3, 70, 3], BlockState::new(1, 0));
         assert!(dropped_items(&world).is_empty());
     }
@@ -254,7 +398,7 @@ mod tests {
     fn creative_breaking_drops_nothing() {
         let mut world = world();
         hold(&mut world, 270, 1);
-        let mut survival = Survival::new(Mode::Creative);
+        let mut survival = Survival::new(Mode::Creative, SPAWN);
         broken(&mut survival, &mut world, [3, 70, 3], BlockState::new(1, 0));
         assert!(dropped_items(&world).is_empty());
     }
@@ -263,7 +407,7 @@ mod tests {
     fn a_pickaxe_wears_down_and_breaks_after_sixty_stones() {
         let mut world = world();
         hold(&mut world, 270, 1);
-        let mut survival = Survival::new(Mode::Survival);
+        let mut survival = Survival::new(Mode::Survival, SPAWN);
         for _ in 0..59 {
             broken(&mut survival, &mut world, [3, 70, 3], BlockState::new(1, 0));
         }
@@ -276,7 +420,7 @@ mod tests {
     fn instant_blocks_do_not_wear_the_tool() {
         let mut world = world();
         hold(&mut world, 270, 1);
-        let mut survival = Survival::new(Mode::Survival);
+        let mut survival = Survival::new(Mode::Survival, SPAWN);
         broken(
             &mut survival,
             &mut world,
@@ -291,7 +435,7 @@ mod tests {
         let mut world = world();
         world.set_block(3, 71, 3, BlockState::new(37, 0));
         world.set_block(3, 72, 3, BlockState::new(37, 0));
-        let mut survival = Survival::new(Mode::Survival);
+        let mut survival = Survival::new(Mode::Survival, SPAWN);
         let changed = broken(&mut survival, &mut world, [3, 70, 3], BlockState::new(2, 0));
         assert_eq!(changed, vec![[3, 71, 3], [3, 72, 3]]);
         assert!(world.block(3, 71, 3).is_air());
@@ -303,7 +447,7 @@ mod tests {
         let mut world = world();
         world.set_block(3, 70, 3, BlockState::new(64, 0));
         world.set_block(3, 71, 3, BlockState::new(64, 8));
-        let mut survival = Survival::new(Mode::Survival);
+        let mut survival = Survival::new(Mode::Survival, SPAWN);
         let top = world.block(3, 71, 3);
         world.set_block(3, 71, 3, BlockState::AIR);
         let changed = broken(&mut survival, &mut world, [3, 71, 3], top);
@@ -315,11 +459,130 @@ mod tests {
     fn side_mounted_torches_stay_when_the_block_below_goes() {
         let mut world = world();
         world.set_block(3, 71, 3, BlockState::new(50, 1));
-        let mut survival = Survival::new(Mode::Survival);
+        let mut survival = Survival::new(Mode::Survival, SPAWN);
         let changed = broken(&mut survival, &mut world, [3, 70, 3], BlockState::new(1, 0));
         assert!(changed.is_empty());
         world.set_block(3, 71, 3, BlockState::new(50, 5));
         let changed = broken(&mut survival, &mut world, [3, 70, 3], BlockState::new(1, 0));
         assert_eq!(changed, vec![[3, 71, 3]]);
+    }
+
+    fn standing(y: f64) -> Player {
+        let mut player = Player::new(0.5, y, 0.5, 0.0, 0.0);
+        player.on_ground = true;
+        player
+    }
+
+    fn fall_onto(survival: &mut Survival, world: &mut World, player: &mut Player, distance: f32) {
+        player.on_ground = false;
+        player.fall_distance = distance;
+        survival.tick(world, player, |_| None);
+        player.on_ground = true;
+        player.fall_distance = 0.0;
+        survival.tick(world, player, |_| None);
+    }
+
+    #[test]
+    fn landing_costs_a_heart_half_for_every_part_of_a_block_over_three() {
+        let mut world = world();
+        let mut survival = Survival::new(Mode::Survival, SPAWN);
+        let mut player = standing(70.0);
+        fall_onto(&mut survival, &mut world, &mut player, 3.0);
+        assert_eq!(survival.vitals().health(), 20.0);
+        fall_onto(&mut survival, &mut world, &mut player, 8.0);
+        assert_eq!(survival.vitals().health(), 15.0);
+    }
+
+    #[test]
+    fn landing_in_water_or_on_slime_is_safe() {
+        let mut world = world();
+        world.set_block(0, 69, 0, BlockState::new(165, 0));
+        let mut survival = Survival::new(Mode::Survival, SPAWN);
+        let mut player = standing(70.0);
+        fall_onto(&mut survival, &mut world, &mut player, 30.0);
+        assert_eq!(survival.vitals().health(), 20.0);
+        let mut wet = standing(70.0);
+        wet.in_water = true;
+        world.set_block(0, 69, 0, BlockState::AIR);
+        fall_onto(&mut survival, &mut world, &mut wet, 30.0);
+        assert_eq!(survival.vitals().health(), 20.0);
+    }
+
+    #[test]
+    fn a_fatal_fall_kills_and_creative_players_ignore_it() {
+        let mut world = world();
+        let mut survival = Survival::new(Mode::Survival, SPAWN);
+        let mut player = standing(70.0);
+        fall_onto(&mut survival, &mut world, &mut player, 40.0);
+        assert!(survival.vitals().is_dead());
+        let mut creative = Survival::new(Mode::Creative, SPAWN);
+        fall_onto(&mut creative, &mut world, &mut player, 40.0);
+        assert_eq!(creative.vitals().health(), 20.0);
+    }
+
+    #[test]
+    fn dying_drops_every_stack_where_the_player_stood_and_empties_the_inventory() {
+        let mut world = world();
+        hold(&mut world, 276, 1);
+        world.inventory.set_slot(12, Some(ItemStack::new(4, 32, 0)));
+        world
+            .inventory
+            .set_slot(ARMOR_START, Some(ItemStack::new(306, 1, 0)));
+        let mut survival = Survival::new(Mode::Survival, SPAWN);
+        let mut player = standing(70.0);
+        fall_onto(&mut survival, &mut world, &mut player, 40.0);
+        assert!(survival.vitals().is_dead());
+        assert!((0..PLAYER_WINDOW_SLOTS).all(|slot| world.inventory.slot(slot).is_none()));
+        assert_eq!(dropped_items(&world), vec![(4, 32), (276, 1), (306, 1)]);
+        assert!(world.entities.iter().all(|(_, e)| {
+            let (x, y, z) = e.pos.to_blocks();
+            (x - 0.5).abs() < 0.1 && (y - 71.3).abs() < 0.1 && (z - 0.5).abs() < 0.1
+        }));
+    }
+
+    #[test]
+    fn respawning_restores_the_player_at_the_spawn_with_nothing_in_hand() {
+        let mut world = world();
+        hold(&mut world, 276, 1);
+        let mut survival = Survival::new(Mode::Survival, SPAWN);
+        let mut player = standing(70.0);
+        fall_onto(&mut survival, &mut world, &mut player, 40.0);
+        let at = survival.respawn(&mut world);
+        assert_eq!(at, SPAWN);
+        assert_eq!(survival.vitals().health(), 20.0);
+        assert_eq!(survival.vitals().food(), 20);
+        assert!(world.inventory.held().is_none());
+        let mut fresh = standing(70.0);
+        fall_onto(&mut survival, &mut world, &mut fresh, 5.0);
+        assert_eq!(survival.vitals().health(), 18.0);
+    }
+
+    #[test]
+    fn the_void_kills_a_player_below_the_world() {
+        let mut world = world();
+        let mut survival = Survival::new(Mode::Survival, SPAWN);
+        let mut player = Player::new(0.5, -80.0, 0.5, 0.0, 0.0);
+        for _ in 0..60 {
+            survival.tick(&mut world, &mut player, |_| None);
+        }
+        assert!(survival.vitals().is_dead());
+    }
+
+    #[test]
+    fn jumping_and_sprinting_tire_the_player_out() {
+        let mut world = world();
+        let mut survival = Survival::new(Mode::Survival, SPAWN);
+        let mut player = standing(70.0);
+        player.sprinting = true;
+        survival.tick(&mut world, &mut player, |_| None);
+        player.on_ground = false;
+        player.motion_y = 0.33;
+        survival.tick(&mut world, &mut player, |_| None);
+        player.on_ground = true;
+        for _ in 0..200 {
+            player.x += 0.28;
+            survival.tick(&mut world, &mut player, |_| None);
+        }
+        assert!(survival.vitals().saturation() < 5.0);
     }
 }
