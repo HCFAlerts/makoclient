@@ -120,7 +120,7 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Item | Status | Parity | Who |
 | --- | --- | --- | --- |
 | Pause menu (Esc): Back to Game, Options..., Disconnect; gaps: Achievements, Statistics, Open to LAN | 🟡 | | |
-| Title screen (Multiplayer, Demo World, Options..., Quit Game) | ✅ | | |
+| Title screen (Singleplayer, Multiplayer, Options..., Quit Game) | ✅ | | |
 | Title screen panorama background | ⬜ | visual | |
 | Multiplayer server list: ping, MOTD colours, players, latency bars, version warning, add/edit/delete, refresh, double-click join, saved to `servers.json` | ✅ | server | |
 | Server icons (favicon), drag to reorder, LAN discovery | ⬜ | visual | |

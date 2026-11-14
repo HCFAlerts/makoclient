@@ -126,7 +126,7 @@ pub enum Page {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MenuEvent {
     Connect(Target),
-    Demo,
+    Singleplayer,
     Quit,
     CancelConnect,
     Options,
@@ -159,7 +159,7 @@ struct Item {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Action {
     Multiplayer,
-    Demo,
+    Singleplayer,
     Options,
     Themes,
     Quit,
@@ -286,9 +286,9 @@ impl Menu {
                         cx - 100.0,
                         top + 24.0,
                         200.0,
-                        "Demo World",
+                        "Singleplayer",
                         true,
-                        Action::Demo,
+                        Action::Singleplayer,
                     ),
                     item(
                         cx - 100.0,
@@ -427,7 +427,7 @@ impl Menu {
     fn act(&mut self, action: Action, lang: &std::sync::Arc<Translations>) -> Option<MenuEvent> {
         match (action, self.page.clone()) {
             (Action::Multiplayer, _) => self.open_servers(lang),
-            (Action::Demo, _) => return Some(MenuEvent::Demo),
+            (Action::Singleplayer, _) => return Some(MenuEvent::Singleplayer),
             (Action::Quit, _) => return Some(MenuEvent::Quit),
             (Action::Options, _) => return Some(MenuEvent::Options),
             (Action::Themes, _) => return Some(MenuEvent::Themes),
@@ -1009,7 +1009,7 @@ mod tests {
             labels,
             [
                 "Multiplayer",
-                "Demo World",
+                "Singleplayer",
                 "Themes",
                 "Options...",
                 "Quit Game"

@@ -742,7 +742,7 @@ impl App {
     fn menu_event(&mut self, event: MenuEvent, event_loop: &ActiveEventLoop) {
         match event {
             MenuEvent::Connect(target) => self.start_connect(target),
-            MenuEvent::Demo => self.enter_practice(),
+            MenuEvent::Singleplayer => self.enter_practice(),
             MenuEvent::Quit => event_loop.exit(),
             MenuEvent::CancelConnect => {
                 self.connecting = None;

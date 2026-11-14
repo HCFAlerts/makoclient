@@ -2309,7 +2309,7 @@ impl ModMenu {
         let top = y + 108.0 * unit;
         for (dx, dy, width, label) in [
             (-100.0, 0.0, 200.0, "Multiplayer"),
-            (-100.0, 24.0, 200.0, "Demo World"),
+            (-100.0, 24.0, 200.0, "Singleplayer"),
             (-100.0, 48.0, 200.0, "Themes"),
             (-100.0, 84.0, 98.0, "Options..."),
             (2.0, 84.0, 98.0, "Quit Game"),
