@@ -104,7 +104,7 @@ Built: the Right Shift mod menu, built-in mods, the HUD editor and the server co
   - Swing while blocking: a left click while you block with a sword plays the swing in first person (the sword swings while it stays in the block pose) and in third person. Vanilla 1.8.9 ignores that click while you use an item; with this toggle the click only starts the local animation, and nothing is sent to the server and no attack happens.
   - 1.7 item positions (first person): a lower, more to the right sword block pose, a bow held more to the right and flatter, and a fishing rod held a little further out. Snapshots: `--scene hand-block-new`, `hand-block-old`, `hand-bow-new`, `hand-bow-old`.
   - 1.7 held item (third person): the item in a player's hand is a bit bigger, lower and further forward.
-  - Red armor when hurt: armor takes the red hurt tint together with the body. This client already tints armor on hurt, so this toggle keeps the tint (default on) and switching it off removes the tint; it is not known if vanilla 1.8.9 tints armor, so the default stays as it was.
+  - Red armor when hurt: off by default. Vanilla 1.8.9 tints only the body red when a player is hurt, not the armor; with this toggle on, the armor takes the red tint together with the body like in 1.7.
   - 1.7 eating and drinking: a smaller pull toward the mouth with less turn than 1.8. Snapshots: `--scene hand-eat-new`, `hand-eat-old`.
 
 The built-in catalog, per-player settings, HUD drawing and server controls cover these native Rust mods. Third-party mods require a separate sandbox and API.

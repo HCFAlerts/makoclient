@@ -1,24 +1,12 @@
 use crate::{ModConfig, OLD_ANIMATIONS};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct OldAnimations {
     pub block_hit: bool,
     pub first_person_items: bool,
     pub third_person_item: bool,
     pub armour_tint: bool,
     pub eating: bool,
-}
-
-impl Default for OldAnimations {
-    fn default() -> Self {
-        Self {
-            block_hit: false,
-            first_person_items: false,
-            third_person_item: false,
-            armour_tint: true,
-            eating: false,
-        }
-    }
 }
 
 impl OldAnimations {
@@ -57,14 +45,14 @@ mod tests {
         ] {
             config.set_value(OLD_ANIMATIONS, key, SettingValue::Bool(true));
         }
-        config.set_value(OLD_ANIMATIONS, "armour_tint", SettingValue::Bool(false));
+        config.set_value(OLD_ANIMATIONS, "armour_tint", SettingValue::Bool(true));
         assert_eq!(
             OldAnimations::resolve(&config, false),
             OldAnimations::default()
         );
         let on = OldAnimations::resolve(&config, true);
         assert!(on.block_hit && on.first_person_items && on.third_person_item && on.eating);
-        assert!(!on.armour_tint);
+        assert!(on.armour_tint && !OldAnimations::default().armour_tint);
     }
 
     #[test]

@@ -726,7 +726,7 @@ pub const BUILTIN: &[ModInfo] = &[
                 true,
             ),
             toggle("third_person_item", "1.7 held item (third person)", true),
-            toggle("armour_tint", "Red armor when hurt", true),
+            toggle("armour_tint", "Red armor when hurt", false),
             toggle("eating", "1.7 eating and drinking", true),
         ],
     },

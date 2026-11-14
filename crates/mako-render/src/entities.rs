@@ -232,7 +232,7 @@ impl Default for EntityMesh {
             glint_time: 0.0,
             glint_tint: GLINT_VANILLA_TINT,
             old_held: false,
-            armour_hurt: true,
+            armour_hurt: false,
         }
     }
 }
@@ -1619,6 +1619,7 @@ mod tests {
         };
         assert_eq!(hurt_armour(true), (true, true));
         assert_eq!(hurt_armour(false), (false, true));
+        assert!(!EntityMesh::default().armour_hurt);
     }
 
     #[test]
