@@ -35,6 +35,7 @@ mod limiter;
 mod links;
 mod menu;
 mod menu_theme;
+mod mobs;
 mod mod_menu;
 mod mods;
 mod needles;
