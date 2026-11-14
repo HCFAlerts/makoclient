@@ -24,5 +24,9 @@ mako-world.workspace = true
 name = "reset"
 harness = false
 
+[[bench]]
+name = "terrain"
+harness = false
+
 [lints]
 workspace = true
