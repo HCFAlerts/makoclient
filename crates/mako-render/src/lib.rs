@@ -14,6 +14,7 @@ pub mod mesher;
 pub mod occlusion;
 pub mod outline;
 pub mod pacing;
+pub mod panorama;
 pub mod player_model;
 pub mod sky;
 pub mod ui;

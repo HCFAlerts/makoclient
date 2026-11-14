@@ -123,6 +123,20 @@ fn halve(rgba: &[u8], width: u32, height: u32) -> (Vec<u8>, u32, u32) {
     (out, w, h)
 }
 
+pub fn panorama_faces() -> Option<[mako_assets::Image; 6]> {
+    let mut jar = mako_assets::MinecraftDir::locate()
+        .ok()?
+        .version("1.8.9")
+        .ok()?;
+    let mut faces = Vec::with_capacity(6);
+    for index in 0..6 {
+        let path = format!("assets/minecraft/textures/gui/title/background/panorama_{index}.png");
+        let bytes = jar.read(&path).ok()?;
+        faces.push(mako_assets::decode_png(&bytes).ok()?);
+    }
+    faces.try_into().ok()
+}
+
 pub enum Change {
     Clear,
     Show(Picture),

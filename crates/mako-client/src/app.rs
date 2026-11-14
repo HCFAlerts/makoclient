@@ -183,6 +183,7 @@ pub struct App {
     game_frames: u32,
     capture_requested: bool,
     wallpaper: crate::wallpaper::Loader,
+    panorama_loaded: bool,
     fps: u32,
     last_frame: Instant,
     fps_since: Instant,
@@ -271,6 +272,16 @@ pub fn load_sky_textures(renderer: &mut Renderer) -> bool {
         Ok((sun, moon)) => renderer.set_sky_textures(&sun, &moon),
         Err(error) => {
             log::warn!("cannot load 1.8.9 sun and moon textures, they are not drawn: {error}");
+            false
+        }
+    }
+}
+
+pub fn load_panorama_textures(renderer: &mut Renderer) -> bool {
+    match crate::wallpaper::panorama_faces() {
+        Some(faces) => renderer.set_panorama_textures(&faces),
+        None => {
+            log::warn!("cannot load 1.8.9 panorama textures, the theme wallpaper is used");
             false
         }
     }
@@ -417,6 +428,7 @@ impl App {
             game_frames: 0,
             capture_requested: false,
             wallpaper: crate::wallpaper::Loader::default(),
+            panorama_loaded: false,
             fps: 0,
             last_frame: now,
             fps_since: now,
@@ -522,6 +534,7 @@ impl App {
         }
         self.skins_loaded = load_skins(&renderer);
         load_sky_textures(&mut renderer);
+        self.panorama_loaded = load_panorama_textures(&mut renderer);
         load_armour(&renderer);
         if let Some(target) = self.options.connect.clone() {
             self.menu.page = Page::Connecting {
@@ -2086,6 +2099,15 @@ impl App {
             let view = self.wallpaper.view(now);
             self.mod_menu.set_wallpaper(view);
             self.menu.set_wallpaper(view);
+            let panorama = self.panorama_loaded
+                && !self.in_game
+                && self.mods.config.wallpaper == mako_mods::Wallpaper::Panorama;
+            gfx.renderer.set_panorama(
+                panorama,
+                now.saturating_duration_since(self.session_started_at)
+                    .as_secs_f64(),
+            );
+            self.menu.set_panorama(panorama);
         }
         self.update_audio();
         let info = self.hud_info();

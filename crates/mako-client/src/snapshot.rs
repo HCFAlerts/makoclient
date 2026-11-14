@@ -12,8 +12,8 @@ use mako_render::{
 };
 
 use crate::app::{
-    block_outline, collect_cracks, load_armour, load_atlas, load_gui_atlas, load_skins,
-    load_sky_textures, load_translations,
+    block_outline, collect_cracks, load_armour, load_atlas, load_gui_atlas, load_panorama_textures,
+    load_skins, load_sky_textures, load_translations,
 };
 use crate::chat::Translations;
 use crate::containers::ContainerUi;
@@ -159,6 +159,7 @@ fn options_scene(scene: &Scene) -> Option<OptionsMenu> {
 }
 
 const SKY_RENDER_DISTANCE: u32 = 6;
+const PANORAMA_SCENE_SECONDS: f64 = 12.5;
 
 fn sky_scene(name: Option<&str>) -> Option<(f64, f32, f32)> {
     match name? {
@@ -697,7 +698,14 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     } else {
         mako_mods::MenuTheme::default()
     };
-    let title_wallpaper = if matches!(scene.name, Some("title" | "title-sakura")) {
+    let panorama_scene = matches!(scene.name, Some("title-panorama" | "servers-panorama"));
+    let panorama_ready = panorama_scene && load_panorama_textures(&mut renderer);
+    if panorama_ready {
+        renderer.set_panorama(true, PANORAMA_SCENE_SECONDS);
+    }
+    let title_wallpaper = if matches!(scene.name, Some("title" | "title-sakura"))
+        || (scene.name == Some("title-panorama") && !panorama_ready)
+    {
         load_wallpaper(&mut renderer, title_theme, mako_mods::Wallpaper::Theme)
     } else {
         None
@@ -740,7 +748,12 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         }
     }
     ui.begin(width, height, scale);
-    if sky.is_none() && scene.name != Some("themes-title") {
+    if sky.is_none()
+        && !matches!(
+            scene.name,
+            Some("themes-title" | "title-panorama" | "servers-panorama")
+        )
+    {
         hud.editing_layout = mod_scene.as_ref().is_some_and(|(_, menu)| menu.is_some());
         let crosshair = mod_scene.as_ref().and_then(|(mods, _)| mods.crosshair);
         hud.draw(ui, &info, &inventory, Instant::now(), crosshair);
@@ -759,10 +772,14 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         let volumes = mako_audio::Volumes::default();
         menu.draw(ui, &font, &GameOptions::default(), &volumes);
     }
-    if let Some(name @ ("title" | "title-sakura" | "servers")) = scene.name {
+    if let Some(
+        name @ ("title" | "title-sakura" | "servers" | "title-panorama" | "servers-panorama"),
+    ) = scene.name
+    {
         let mut title = crate::menu::Menu::new("MakoDev");
         title.set_wallpaper(title_wallpaper);
-        if name == "servers" {
+        title.set_panorama(panorama_ready);
+        if matches!(name, "servers" | "servers-panorama") {
             title.servers = vec![
                 crate::menu::ServerEntry {
                     name: "Local test server".into(),

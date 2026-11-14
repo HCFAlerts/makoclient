@@ -76,6 +76,7 @@ Add every new decision here, with the date.
 | 2026-11-13 | Right Shift opens the HUD editor. The Mods button opens the list from there. The item counter shows the Minecraft icon and a number. | The founder wanted to move HUD widgets immediately after pressing Right Shift and identify the counted item by its icon. |
 | 2026-11-13 | The HUD editor offers Blur, Grid and Snap as separate preferences. Snap uses the screen center and edges. | The founder wanted alignment guides and a blurred background with controls to turn them off. |
 | 2026-11-13 | Use drag-only center and edge guides and save one of six client menu themes per player. | Alignment marks appear when needed and menu appearance is selectable. |
+| 2026-11-14 | Panorama is an opt-in wallpaper (key `panorama`) behind the title screen and the server list; the Mako themes stay the default. The six faces load from the player's 1.8.9 jar, with a silent fallback to the theme wallpaper. | The vanilla look as a choice without changing the Mako default. |
 
 ## Proposals (not decided yet)
 

@@ -37,6 +37,12 @@ fn vertical(input: VertexOutput) -> @location(0) vec4<f32> {
 }
 
 @fragment
+fn vertical_plain(input: VertexOutput) -> @location(0) vec4<f32> {
+    let step = 1.2 / f32(textureDimensions(background).y);
+    return vec4<f32>(blur(input.uv, vec2<f32>(0.0, step)), 1.0);
+}
+
+@fragment
 fn copy(input: VertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(textureSample(background, linear_sampler, input.uv).rgb, 1.0);
 }

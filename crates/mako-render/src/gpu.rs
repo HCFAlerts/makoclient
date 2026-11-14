@@ -12,6 +12,7 @@ use crate::entities::{EntityMesh, EntityRenderer};
 use crate::first_person::hand_projection;
 use crate::outline::OutlineRenderer;
 use crate::pacing::{InFlight, MAX_FRAMES_IN_FLIGHT, PresentPacer};
+use crate::panorama::{self, PanoramaRenderer};
 use crate::sky::SkyRenderer;
 use crate::ui::{Ui, UiRenderer};
 use crate::world_renderer::WorldRenderer;
@@ -70,6 +71,9 @@ pub struct Renderer {
     outline_target: Option<(Vec3, Vec3)>,
     sky: SkyRenderer,
     sky_state: SkyState,
+    panorama: PanoramaRenderer,
+    panorama_active: bool,
+    panorama_time: f64,
     cracks: Option<CrackRenderer>,
     crack_list: Vec<Crack>,
     depth_view: wgpu::TextureView,
@@ -285,6 +289,7 @@ impl Renderer {
         let entity_renderer = EntityRenderer::new(&device, config.format, DEPTH_FORMAT);
         let outline = OutlineRenderer::new(&device, config.format, DEPTH_FORMAT);
         let sky = SkyRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
+        let panorama = PanoramaRenderer::new(&device, &queue, config.format);
         let cracks = CrackRenderer::new(&device, &queue, atlas, config.format, DEPTH_FORMAT);
         let depth_view = create_depth_view(&device, config.width, config.height);
         log::info!("renderer ready, format {:?}", config.format);
@@ -309,6 +314,9 @@ impl Renderer {
             outline_target: None,
             sky,
             sky_state: SkyState::default(),
+            panorama,
+            panorama_active: false,
+            panorama_time: 0.0,
             cracks,
             crack_list: Vec::new(),
             depth_view,
@@ -400,6 +408,15 @@ impl Renderer {
 
     pub fn set_sky_textures(&mut self, sun: &Image, moon_phases: &Image) -> bool {
         self.sky.set_textures(sun, moon_phases)
+    }
+
+    pub fn set_panorama_textures(&mut self, faces: &[Image; 6]) -> bool {
+        self.panorama.set_textures(faces)
+    }
+
+    pub fn set_panorama(&mut self, active: bool, seconds: f64) {
+        self.panorama_active = active;
+        self.panorama_time = seconds;
     }
 
     pub fn set_armour_textures(&self, textures: &[Option<Image>]) {
@@ -553,7 +570,7 @@ impl Renderer {
                 .as_ref()
                 .is_none_or(|blur| blur.size() != size)
             {
-                let blur = BackgroundBlur::new(&self.device, self.config.format, size);
+                let blur = BackgroundBlur::new(&self.device, self.config.format, size, false);
                 self.ui_renderer.set_backdrop(&self.device, blur.blurred());
                 self.background_blur = Some(blur);
             }
@@ -673,6 +690,14 @@ impl Renderer {
                 ..Default::default()
             });
             self.entity_renderer.draw_hand(&mut pass);
+        }
+        if self.panorama_active {
+            self.panorama.draw(
+                &mut encoder,
+                view,
+                self.size(),
+                &panorama::view_proj(self.panorama_time, aspect),
+            );
         }
         if let Some(blur) = blur {
             blur.draw(&mut encoder, view, full_blur);

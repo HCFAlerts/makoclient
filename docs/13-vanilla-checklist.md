@@ -121,7 +121,7 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | --- | --- | --- | --- |
 | Pause menu (Esc): Back to Game, Options..., Disconnect; gaps: Achievements, Statistics, Open to LAN | 🟡 | | |
 | Title screen (Multiplayer, Demo World, Options..., Quit Game) | ✅ | | |
-| Title screen panorama background | ⬜ | visual | |
+| Title screen panorama background: optional Panorama wallpaper (config key `panorama`, Themes tab chip) spins the six `panorama_0..5` faces read at runtime from the player's 1.8.9 jar behind the title screen and the server list, viewed from inside the cube at 120° vertical FOV, yaw 0.1° per tick so one turn takes 3 minutes and the scene drifts left, pitch swinging 0 to 40° down on a 60 s sine, smooth per frame, softly blurred with a white-to-transparent overlay on top ([screenshot](images/title-panorama.png)); without the jar it falls back to the theme wallpaper; gaps: not compared with the real client side by side yet, blur strength and overlay tuned by eye, the Themes preview shows no panorama | 🟡 | visual | |
 | Multiplayer server list: ping, MOTD colours, players, latency bars, version warning, add/edit/delete, refresh, double-click join, saved to `servers.json` | ✅ | server | |
 | Server icons (favicon), drag to reorder, LAN discovery | ⬜ | visual | |
 | Direct connect | ✅ | | |

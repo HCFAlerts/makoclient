@@ -147,6 +147,7 @@ pub struct Menu {
     direct_address: String,
     started_at: Instant,
     wallpaper: Option<(f32, f32)>,
+    panorama: bool,
 }
 
 struct Item {
@@ -214,11 +215,16 @@ impl Menu {
             direct_address: String::new(),
             started_at: Instant::now(),
             wallpaper: None,
+            panorama: false,
         }
     }
 
     pub fn set_wallpaper(&mut self, view: Option<(f32, f32)>) {
         self.wallpaper = view;
+    }
+
+    pub fn set_panorama(&mut self, active: bool) {
+        self.panorama = active;
     }
 
     pub fn set_cursor(&mut self, x: f32, y: f32) {
@@ -631,14 +637,18 @@ impl Menu {
         let (w, h) = size;
         let palette = Palette::new(theme);
         let title = self.page == Page::Title;
-        if title {
-            palette.backdrop(ui);
-            if let Some((aspect, alpha)) = self.wallpaper {
-                ui.image(0.0, 0.0, w, h, aspect, mako_render::rgba(WHITE, alpha));
-                ui.rect(0.0, 0.0, w, h, mako_render::rgba(0, 0.22 * alpha), 0.0);
+        // The renderer draws the panorama behind the UI on these pages.
+        let panorama = self.panorama && matches!(self.page, Page::Title | Page::Servers { .. });
+        if !panorama {
+            if title {
+                palette.backdrop(ui);
+                if let Some((aspect, alpha)) = self.wallpaper {
+                    ui.image(0.0, 0.0, w, h, aspect, mako_render::rgba(WHITE, alpha));
+                    ui.rect(0.0, 0.0, w, h, mako_render::rgba(0, 0.22 * alpha), 0.0);
+                }
+            } else {
+                widgets::background(ui);
             }
-        } else {
-            widgets::background(ui);
         }
         let elapsed = now.saturating_duration_since(self.started_at).as_millis();
         let blink = (elapsed / 300).is_multiple_of(2);
