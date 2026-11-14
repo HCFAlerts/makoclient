@@ -117,9 +117,28 @@ fn open_listener() -> std::io::Result<UdpSocket> {
     )))?;
     socket.join_multicast_v4(&GROUP, &Ipv4Addr::UNSPECIFIED)?;
     let _ = socket.join_multicast_v4(&GROUP, &Ipv4Addr::LOCALHOST);
+    for interface in interface_addresses() {
+        let _ = socket.join_multicast_v4(&GROUP, &interface);
+    }
     socket.set_multicast_loop_v4(true)?;
     socket.set_read_timeout(Some(READ_TIMEOUT))?;
     Ok(socket.into())
+}
+
+fn interface_addresses() -> Vec<Ipv4Addr> {
+    let Ok(interfaces) = if_addrs::get_if_addrs() else {
+        return Vec::new();
+    };
+    let mut addresses: Vec<Ipv4Addr> = interfaces
+        .into_iter()
+        .filter_map(|interface| match interface.ip() {
+            std::net::IpAddr::V4(ip) if !ip.is_unspecified() => Some(ip),
+            _ => None,
+        })
+        .collect();
+    addresses.sort();
+    addresses.dedup();
+    addresses
 }
 
 fn listen(socket: UdpSocket, sender: Sender<Game>, stop: Arc<AtomicBool>) {

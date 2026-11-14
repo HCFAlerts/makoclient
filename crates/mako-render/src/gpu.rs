@@ -22,6 +22,7 @@ use crate::frame_uniforms::FrameUniforms;
 use crate::lod::{LodRenderer, LodStats};
 use crate::lod_layout::{LodConfig, lod_cull_projection, lod_projection};
 use crate::lod_mesh::SurfaceSource;
+use crate::motion_blur::MotionBlur;
 use crate::outline::{OutlineRenderer, OutlineStyle};
 use crate::pacing::{InFlight, MAX_FRAMES_IN_FLIGHT, PresentPacer};
 use crate::panorama::{self, PanoramaRenderer};
@@ -32,6 +33,7 @@ use crate::sky::SkyRenderer;
 use crate::tile_mesh::TileVertex;
 use crate::tiles::TileRenderer;
 use crate::ui::{ICON_SIZE, Ui, UiRenderer};
+use crate::water_overlay::{WaterOverlay, WaterView};
 use crate::weather::{Bolt, RainColumn, WeatherRenderer};
 use crate::world_renderer::WorldRenderer;
 
@@ -79,6 +81,8 @@ pub struct Renderer {
     blur_background: bool,
     blur_regions: bool,
     background_blur: Option<BackgroundBlur>,
+    motion_weight: Option<f32>,
+    motion_blur: Option<MotionBlur>,
     boxes: Boxes,
     box_renderer: BoxRenderer,
     entities: EntityMesh,
@@ -88,6 +92,7 @@ pub struct Renderer {
     outline: OutlineRenderer,
     outline_target: Option<(Vec3, Vec3)>,
     sky: SkyRenderer,
+    water_overlay: WaterOverlay,
     sky_state: SkyState,
     weather: WeatherView,
     weather_renderer: WeatherRenderer,
@@ -511,6 +516,7 @@ impl Renderer {
             config.format,
             DEPTH_FORMAT,
         );
+        let water_overlay = WaterOverlay::new(&device, config.format, DEPTH_FORMAT);
         let cracks = CrackRenderer::new(
             &device,
             &frame_uniforms,
@@ -540,6 +546,8 @@ impl Renderer {
             blur_background: false,
             blur_regions: false,
             background_blur: None,
+            motion_weight: None,
+            motion_blur: None,
             boxes: Boxes::default(),
             box_renderer,
             entities: EntityMesh::default(),
@@ -549,6 +557,7 @@ impl Renderer {
             outline,
             outline_target: None,
             sky,
+            water_overlay,
             sky_state: SkyState::default(),
             weather: WeatherView::default(),
             weather_renderer,
@@ -742,6 +751,10 @@ impl Renderer {
         self.ui_renderer.set_gui_region(&self.queue, x, y, image)
     }
 
+    pub fn set_motion_blur(&mut self, weight: Option<f32>) {
+        self.motion_weight = weight;
+    }
+
     pub fn set_background_blur(&mut self, enabled: bool) {
         self.blur_background = enabled;
     }
@@ -767,6 +780,7 @@ impl Renderer {
     pub fn set_sky_state(&mut self, state: SkyState) {
         self.sky_state = state;
         self.world.set_end_light(state.dimension == Dimension::End);
+        self.world.set_night_vision(state.night_vision);
         self.world.set_sun_brightness(weathered_sun_brightness(
             celestial_angle(state.time),
             self.weather,
@@ -791,6 +805,15 @@ impl Renderer {
 
     pub fn set_sky_textures(&mut self, sun: &Image, moon_phases: &Image) -> bool {
         self.sky.set_textures(sun, moon_phases)
+    }
+
+    pub fn set_water_overlay_texture(&mut self, image: &Image) -> bool {
+        self.water_overlay
+            .set_texture(&self.device, &self.queue, image)
+    }
+
+    pub fn set_water_view(&mut self, view: Option<WaterView>) {
+        self.water_overlay.set_view(view);
     }
 
     pub fn set_cloud_texture(&mut self, image: &Image) -> bool {
@@ -854,6 +877,15 @@ impl Renderer {
     pub fn set_glint_texture(&self, image: &Image) -> bool {
         let ui = self.ui_renderer.set_glint(&self.queue, &image.rgba);
         self.entity_renderer.set_glint(&self.queue, image) && ui
+    }
+
+    pub fn set_map_art(&self, art: &[Image; 3]) -> bool {
+        self.entity_renderer
+            .set_map_art(&self.queue, &art[0], &art[1], &art[2])
+    }
+
+    pub fn set_map_texture(&self, slot: u16, rgba: &[u8]) -> bool {
+        self.entity_renderer.set_map(&self.queue, slot, rgba)
     }
 
     pub fn set_player_skins(&self, steve: &Image, alex: &Image) -> bool {
@@ -1057,7 +1089,28 @@ impl Renderer {
         } else {
             None
         };
-        let world_view = blur.map_or(view, |blur| &blur.scene);
+        let motion = self
+            .motion_weight
+            .filter(|_| blur.is_none() && !self.panorama_active);
+        match motion {
+            Some(_) => {
+                let size = self.size();
+                if self
+                    .motion_blur
+                    .as_ref()
+                    .is_none_or(|motion| motion.size() != size)
+                {
+                    self.motion_blur =
+                        Some(MotionBlur::new(&self.device, self.config.format, size));
+                }
+            }
+            None => self.motion_blur = None,
+        }
+        let world_view = match (&self.motion_blur, blur) {
+            (Some(motion), _) => &motion.scene,
+            (None, Some(blur)) => &blur.scene,
+            (None, None) => view,
+        };
         let aspect = self.config.width as f32 / self.config.height as f32;
         let bob = view_roll(self.view_roll)
             * camera_bob(self.view_bobbing, self.view_walked, self.view_bob);
@@ -1065,8 +1118,12 @@ impl Renderer {
         let far_chunks = (self.sky_state.dimension == Dimension::Overworld)
             .then(|| self.lod.active_chunks())
             .flatten();
+        let sky_state = SkyState {
+            look: camera.forward().to_array(),
+            ..self.sky_state
+        };
         let environment = Environment::with_weather(
-            self.sky_state,
+            sky_state,
             match far_chunks {
                 Some(_) => Some(self.world.render_distance().unwrap_or(0).max(32)),
                 None => self.world.render_distance(),
@@ -1092,10 +1149,12 @@ impl Renderer {
             self.lod.set_fog(&self.queue, &fog);
         }
         let [lit, gamma, ambient, _] = self.world.light_params();
+        self.water_overlay.prepare(&self.queue);
         self.tiles.prepare(
             &self.queue,
             &view_proj,
             [lit, gamma, ambient, self.started.elapsed().as_secs_f32()],
+            self.world.light_extra(),
         );
         self.sky.prepare(
             &mut self.frame_uniforms,
@@ -1159,7 +1218,7 @@ impl Renderer {
             &self.queue,
             camera,
             &view_proj,
-            self.world.light_params(),
+            [self.world.light_params(), self.world.light_extra()],
             &fog,
             &self.particle_batch,
         );
@@ -1200,7 +1259,7 @@ impl Renderer {
                 * hand_bob_correction(self.view_bobbing, self.view_walked, self.view_bob)),
             &self.hand_entities,
         );
-        let merge_overlay = blur.is_none() && !self.entity_renderer.has_gui();
+        let merge_overlay = blur.is_none() && motion.is_none() && !self.entity_renderer.has_gui();
         self.ui_renderer
             .prepare(&self.queue, &mut self.frame_arena, &mut self.ui);
         self.frame_uniforms.flush(&self.queue);
@@ -1262,13 +1321,14 @@ impl Renderer {
                     self.entity_renderer.reset_depth(&mut pass);
                     self.entity_renderer.draw_hand(&mut pass);
                 }
+                self.water_overlay.draw(&mut pass);
                 self.ui_renderer.draw_in_depth_pass(&mut pass);
             }
         }
         if merge_overlay {
             return encoder;
         }
-        if self.entity_renderer.has_hand() {
+        if self.entity_renderer.has_hand() || self.water_overlay.is_active() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("hand"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1290,7 +1350,13 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
-            self.entity_renderer.draw_hand(&mut pass);
+            if self.entity_renderer.has_hand() {
+                self.entity_renderer.draw_hand(&mut pass);
+            }
+            self.water_overlay.draw(&mut pass);
+        }
+        if let (Some(motion), Some(weight)) = (&mut self.motion_blur, motion) {
+            motion.draw(&mut encoder, &self.queue, view, weight);
         }
         if self.panorama_active {
             self.panorama.draw(

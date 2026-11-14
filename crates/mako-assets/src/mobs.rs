@@ -3,6 +3,9 @@ use crate::{Image, VersionJar, decode_png};
 pub const MOB_AREA_WIDTH: u32 = 1024;
 pub const MOB_AREA_HEIGHT: u32 = 2048;
 pub const GLINT_SIZE: u32 = 64;
+const MAP_BACKGROUND_TEXTURE: &str = "assets/minecraft/textures/map/map_background.png";
+const MAP_ICONS_TEXTURE: &str = "assets/minecraft/textures/map/map_icons.png";
+const FORCEFIELD_TEXTURE: &str = "assets/minecraft/textures/misc/forcefield.png";
 pub const GLINT_TEXTURE: &str = "assets/minecraft/textures/misc/enchanted_item_glint.png";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +52,7 @@ mob_textures! {
     Bat => "entity/bat.png", 64, 64;
     Guardian => "entity/guardian.png", 64, 64;
     GuardianElder => "entity/guardian_elder.png", 64, 64;
+    GuardianBeam => "entity/guardian_beam.png", 64, 32;
     Snowman => "entity/snowman.png", 64, 64;
     ArmorStand => "entity/armorstand/wood.png", 64, 64;
     ExperienceOrb => "entity/experience_orb.png", 64, 64;
@@ -173,6 +177,20 @@ impl VersionJar {
             && image.height == GLINT_SIZE
             && image.rgba.len() == (GLINT_SIZE * GLINT_SIZE * 4) as usize;
         fits.then_some(image)
+    }
+
+    pub fn map_art(&mut self) -> Option<[Image; 3]> {
+        let mut load = |path: &str| {
+            self.read(path)
+                .and_then(|bytes| decode_png(&bytes))
+                .ok()
+                .filter(|image| image.width > 0 && image.height >= image.width)
+        };
+        Some([
+            load(MAP_BACKGROUND_TEXTURE)?,
+            load(MAP_ICONS_TEXTURE)?,
+            load(FORCEFIELD_TEXTURE)?,
+        ])
     }
 
     pub fn mob_textures(&mut self) -> Vec<Option<Image>> {

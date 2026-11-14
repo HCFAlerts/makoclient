@@ -7,6 +7,8 @@ use mako_world::Inventory;
 use mako_world::inventory::{HOTBAR_START, POP_TICKS};
 
 use crate::achievements::Map;
+use crate::book::{Book, BookAction};
+use crate::border_view;
 use crate::chat::{Click, Span, Styled, Translations};
 use crate::chat_view::{ChatSettings, ChatView};
 use crate::crosshair::Crosshair;
@@ -14,9 +16,11 @@ use crate::debug_screen::{self, DebugInfo};
 use crate::font::{BitmapFont, LINE};
 use crate::items::ItemIcons;
 use crate::server_ui::ServerUi;
+use crate::sign_editor::SignEdit;
 use crate::statistics::{self, Stats};
 use crate::vitals::{Tick as VitalsTick, Vitals};
 use crate::widgets::{self, BUTTON_H, Rect};
+use mako_protocol::play::ClientPacket;
 
 const WHITE: u32 = 0xffffff;
 const XP_GREEN: u32 = 0x80ff20;
@@ -36,6 +40,8 @@ pub enum Screen {
     ConfirmLink(String),
     Dead { buttons_at: Instant },
     ConfirmDeathQuit,
+    Sign(SignEdit),
+    Book(Book),
 }
 
 impl Screen {
@@ -61,6 +67,8 @@ pub enum MenuAction {
     Respawn,
     ConfirmDeathQuit,
     QuitToTitle,
+    SignDone,
+    Book(BookAction),
 }
 
 const DEATH_BUTTON_DELAY: Duration = Duration::from_secs(1);
@@ -174,6 +182,7 @@ pub struct HudInfo {
     pub food: Option<i32>,
     pub mount: Option<(f32, f32)>,
     pub experience: Option<(f32, i32)>,
+    pub horse_jump: Option<f32>,
     pub survival: bool,
     pub server: Option<String>,
     pub flying: bool,
@@ -196,6 +205,7 @@ pub struct Hud {
     pub covered: bool,
     pub editing_layout: bool,
     pub hardcore: bool,
+    pub border_warning: f32,
     pub local: bool,
     pub stats: Stats,
     pub achievements: Map,
@@ -221,6 +231,10 @@ const DEFAULT_MAX_HEALTH: f32 = 20.0;
 const HEARTS_PER_ROW: u32 = 10;
 const MAX_HEARTS: u32 = 40;
 const MOUNT_MAX_HEARTS: u32 = 30;
+
+fn horse_jump_fill(power: f32) -> i32 {
+    (power * 183.0) as i32
+}
 
 fn health_points(health: f32) -> i32 {
     health.max(0.0).ceil() as i32
@@ -269,6 +283,7 @@ impl Hud {
             covered: false,
             editing_layout: false,
             hardcore: false,
+            border_warning: 0.0,
             local: false,
             stats: Stats::default(),
             achievements: Map::default(),
@@ -356,18 +371,54 @@ impl Hud {
     }
 
     pub fn type_text(&mut self, text: &str) {
-        if let Screen::Chat(line) = &mut self.screen {
-            for c in text.chars().filter(|c| !c.is_control()) {
-                if line.chars().count() < MAX_CHAT_CHARS {
-                    line.push(c);
+        match &mut self.screen {
+            Screen::Chat(line) => {
+                for c in text.chars().filter(|c| !c.is_control()) {
+                    if line.chars().count() < MAX_CHAT_CHARS {
+                        line.push(c);
+                    }
                 }
             }
+            Screen::Sign(edit) => edit.type_text(&self.font, text),
+            Screen::Book(book) => book.type_text(&self.font, text),
+            _ => {}
         }
     }
 
     pub fn backspace(&mut self) {
-        if let Screen::Chat(line) = &mut self.screen {
-            line.pop();
+        match &mut self.screen {
+            Screen::Chat(line) => {
+                line.pop();
+            }
+            Screen::Sign(edit) => edit.backspace(),
+            Screen::Book(book) => book.backspace(),
+            _ => {}
+        }
+    }
+
+    pub fn book_act(&mut self, action: BookAction) -> Option<Option<ClientPacket>> {
+        match &mut self.screen {
+            Screen::Book(book) => book.act(action),
+            _ => None,
+        }
+    }
+
+    pub fn book_enter(&mut self) -> Option<Option<ClientPacket>> {
+        match &mut self.screen {
+            Screen::Book(book) => book.enter(&self.font),
+            _ => None,
+        }
+    }
+
+    pub fn sign_line_up(&mut self) {
+        if let Screen::Sign(edit) = &mut self.screen {
+            edit.up();
+        }
+    }
+
+    pub fn sign_line_down(&mut self) {
+        if let Screen::Sign(edit) = &mut self.screen {
+            edit.down();
         }
     }
 
@@ -439,6 +490,10 @@ impl Hud {
                 .into_iter()
                 .find(|(rect, _)| rect.contains(self.cursor))
                 .map(|(_, button)| button.action),
+            Screen::Book(book) => book.click(size, self.cursor).map(MenuAction::Book),
+            Screen::Sign(_) => SignEdit::done_button(size)
+                .contains(self.cursor)
+                .then_some(MenuAction::SignDone),
             _ => None,
         }
     }
@@ -499,6 +554,32 @@ impl Hud {
         }
     }
 
+    fn border_vignette(&self, ui: &mut Ui, size: (f32, f32)) {
+        if self.border_warning <= 0.0 || !matches!(self.screen, Screen::Playing | Screen::Chat(_)) {
+            return;
+        }
+        for (x, y, w, h, color, alpha) in border_view::vignette_rects(size, self.border_warning) {
+            ui.rect(x, y, w, h, rgba(color, alpha), 0.0);
+        }
+    }
+
+    fn sign_screen(&self, ui: &mut Ui, size: (f32, f32), edit: &SignEdit, now: Instant) {
+        widgets::dim(ui);
+        let title = self.text("sign.edit", "Edit sign message:");
+        self.font
+            .draw_centered(ui, (size.0 / 2.0).floor(), 40.0, &title, rgb(WHITE));
+        edit.draw(ui, &self.font, size, now);
+        let done = self.text("gui.done", "Done");
+        widgets::button(
+            ui,
+            &self.font,
+            SignEdit::done_button(size),
+            &done,
+            true,
+            self.cursor,
+        );
+    }
+
     fn death_quit(&self, ui: &mut Ui, size: (f32, f32)) {
         widgets::dim(ui);
         let message = self.text("deathScreen.quit.confirm", "Are you sure you want to quit?");
@@ -532,7 +613,11 @@ impl Hud {
                 Self::crosshair(ui, size);
             }
         }
+        self.border_vignette(ui, size);
         self.hotbar(ui, size, inventory);
+        if let Some(power) = info.horse_jump {
+            Self::horse_jump_bar(ui, size, power);
+        }
         if info.survival {
             self.vitals(ui, size, info);
         }
@@ -566,6 +651,8 @@ impl Hud {
                 self.death_screen(ui, size, info.score, now >= *buttons_at);
             }
             Screen::ConfirmDeathQuit => self.death_quit(ui, size),
+            Screen::Sign(edit) => self.sign_screen(ui, size, edit, now),
+            Screen::Book(book) => book.draw(ui, &self.font, &self.lang, size, self.cursor, now),
             _ => {}
         }
         self.stats
@@ -701,6 +788,24 @@ impl Hud {
         }
     }
 
+    fn horse_jump_bar(ui: &mut Ui, (w, h): (f32, f32), power: f32) {
+        let left = (w / 2.0 - 91.0).floor();
+        let y = h - 29.0;
+        ui.sprite(left, y, 182.0, 5.0, icon(0.0, 84.0, 182.0, 5.0), rgb(WHITE));
+        let filled = horse_jump_fill(power);
+        if filled > 0 {
+            let filled = filled as f32;
+            ui.sprite(
+                left,
+                y,
+                filled,
+                5.0,
+                icon(0.0, 89.0, filled, 5.0),
+                rgb(WHITE),
+            );
+        }
+    }
+
     fn vitals(&self, ui: &mut Ui, (w, h): (f32, f32), info: &HudInfo) {
         let left = (w / 2.0 - 91.0).floor();
         let right = (w / 2.0 + 91.0).floor();
@@ -773,6 +878,9 @@ impl Hud {
                 ui.sprite(x, top - 10.0, 9.0, 9.0, icon(u, 18.0, 9.0, 9.0), rgb(WHITE));
             }
         }
+        if info.horse_jump.is_some() {
+            return;
+        }
         if let Some((bar, level)) = info.experience {
             let y = h - 29.0;
             ui.sprite(left, y, 182.0, 5.0, icon(0.0, 64.0, 182.0, 5.0), rgb(WHITE));
@@ -825,11 +933,15 @@ impl Hud {
                 continue;
             }
             let y = 2.0 + i as f32 * LINE;
-            let text = self.fit_debug_line(line, room);
-            let lw = self.font.width(&text);
+            let base = rgb(0xe0e0e0);
+            let mut spans = crate::chat::legacy(line, base);
+            let plain = crate::chat::plain(&spans);
+            if self.font.width(&plain) > room {
+                spans = crate::chat::legacy(&self.fit_debug_line(&plain, room), base);
+            }
+            let lw = crate::text::spans_width(&self.font, &spans);
             ui.rect(w - lw - 3.0, y - 1.0, lw + 1.0, LINE, background, 0.0);
-            self.font
-                .draw_flat(ui, w - lw - 2.0, y, &text, rgb(0xe0e0e0));
+            crate::text::draw_spans(&self.font, ui, (w - lw - 2.0, y), &spans, 1.0, false);
         }
     }
 
@@ -957,6 +1069,14 @@ mod tests {
         assert_eq!(layout(Some(6.0), 3.0), (5, 3));
         assert_eq!(layout(Some(1024.0), 0.0), (MAX_HEARTS, MAX_HEARTS));
         assert_eq!(layout(Some(f32::NAN), 0.0), (0, 0));
+    }
+
+    #[test]
+    fn the_horse_jump_bar_fills_one_eighty_three_pixels_per_full_charge() {
+        assert_eq!(horse_jump_fill(0.0), 0);
+        assert_eq!(horse_jump_fill(0.4), 73);
+        assert_eq!(horse_jump_fill(1.0), 183);
+        assert_eq!(horse_jump_fill(-0.1), -18);
     }
 
     #[test]
@@ -1089,6 +1209,7 @@ mod tests {
                 vec![Span {
                     text: i.to_string(),
                     color: rgb(WHITE),
+                    italic: false,
                 }],
                 0,
                 now,
@@ -1139,6 +1260,7 @@ mod tests {
             vec![Span {
                 text: "hello".into(),
                 color: rgb(WHITE),
+                italic: false,
             }],
             0,
             now,

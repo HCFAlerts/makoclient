@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "mako-cinematic-oracle",
+  "version": "0.1.0",
+  "name": "Mako cinematic camera oracle",
+  "license": "LicenseRef-Proprietary",
+  "environment": "client",
+  "mixins": ["mako-cinematic.mixins.json"],
+  "depends": { "fabricloader": ">=0.18.0", "minecraft": "1.8.9" }
+}

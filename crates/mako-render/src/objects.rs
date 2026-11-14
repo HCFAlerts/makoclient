@@ -3,7 +3,7 @@ use std::f32::consts::PI;
 use glam::{Mat3, Mat4, Vec3};
 use mako_assets::MobTexture;
 
-use crate::entities::{Armour, EntityMesh, HeldItem, Layer, sheet_uv};
+use crate::entities::{Armour, EntityMesh, HeldItem, Layer, MAP_PIXELS, MapCard, sheet_uv};
 use crate::mob_model::{cube_box, texture_origin};
 use crate::mob_parts::{ARMOR_STAND, BOAT, MINECART, Part};
 use crate::player_model::{
@@ -15,6 +15,9 @@ const HURT_TINT: f32 = 0.3;
 const LEASH_SEGMENTS: usize = 24;
 const LINE_SEGMENTS: usize = 16;
 const ARROW_SCALE: f32 = 0.05625;
+const GUARDIAN_BEAM_RADIUS: f32 = 0.282;
+const GUARDIAN_BEAM_TILES: f32 = 2.5;
+const GUARDIAN_BEAM_SEGMENTS: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PaintingArt {
@@ -67,6 +70,7 @@ const PAINTING_HALF_DEPTH: f32 = 1.0 / 32.0;
 const HANGING_OFFSET: f32 = 0.46875;
 const FRAME_BAR: f32 = 1.0 / 16.0;
 const FRAME_SIZE: f32 = 0.75;
+const MAP_IN_FRAME: f32 = 0.625;
 
 pub fn facing(direction: u8) -> Vec3 {
     match direction & 3 {
@@ -338,6 +342,7 @@ impl EntityMesh {
         block: Vec3,
         direction: u8,
         held: Option<&HeldItem<'_>>,
+        map: Option<&MapCard<'_>>,
         rotation: u8,
         lamp: [f32; 3],
     ) {
@@ -386,7 +391,21 @@ impl EntityMesh {
             );
         }
         self.set_lamp(before);
-        if let Some(held) = held {
+        if let Some(map) = map {
+            let turn = Mat4::from_rotation_z(-f32::from(rotation & 3) * PI / 2.0);
+            let basis = Mat4::from_cols(
+                r.extend(0.0),
+                Vec3::Y.extend(0.0),
+                f.extend(0.0),
+                (center + f * 0.05).extend(1.0),
+            );
+            let size = MAP_PIXELS as f32;
+            let m = basis
+                * turn
+                * Mat4::from_scale(Vec3::splat(MAP_IN_FRAME / size))
+                * Mat4::from_translation(Vec3::new(-size / 2.0, -size / 2.0, 0.0));
+            self.map_card(m, map, lamp);
+        } else if let Some(held) = held {
             let spin = Mat4::from_rotation_z(-(f32::from(rotation & 7)) * PI / 4.0);
             let basis = Mat4::from_cols(
                 r.extend(0.0),
@@ -519,6 +538,65 @@ impl EntityMesh {
         let points: Vec<Vec3> = leash_points(from, to, LINE_SEGMENTS).collect();
         for pair in points.windows(2) {
             self.ribbon(pair[0], pair[1], 0.006, toward, [0.0, 0.0, 0.0, 1.0]);
+        }
+    }
+
+    pub fn guardian_beam(&mut self, from: Vec3, to: Vec3, progress: f32, time: f32) {
+        let axis = to - from;
+        let length = axis.length();
+        if length < 1e-3 || !length.is_finite() {
+            return;
+        }
+        let f = axis / length;
+        let seed = if f.y.abs() > 0.99 { Vec3::X } else { Vec3::Y };
+        let side = f.cross(seed).normalize_or_zero();
+        let up = side.cross(f).normalize_or_zero();
+        let strength = progress.clamp(0.0, 1.0);
+        let heat = strength * strength;
+        let color = [
+            (64.0 + heat * 191.0) / 255.0,
+            (32.0 + heat * 191.0) / 255.0,
+            (128.0 - heat * 64.0) / 255.0,
+            1.0,
+        ];
+        let origin = texture_origin(MobTexture::GuardianBeam);
+        let spin = time * 0.05 * -1.5;
+        let corner = |step: usize| {
+            let angle =
+                spin + std::f32::consts::FRAC_PI_4 + step as f32 * std::f32::consts::FRAC_PI_2;
+            (side * angle.cos() + up * angle.sin()) * GUARDIAN_BEAM_RADIUS
+        };
+        let scroll = (time * 0.5).fract();
+        let tiles = length * GUARDIAN_BEAM_TILES;
+        let segments = tiles.ceil() as usize + 1;
+        for index in 0..segments.min(GUARDIAN_BEAM_SEGMENTS) {
+            let start = (index as f32 - scroll).max(0.0);
+            let end = (index as f32 + 1.0 - scroll).min(tiles);
+            if end <= start {
+                continue;
+            }
+            let v0 = (start - (index as f32 - scroll)) * 32.0;
+            let v1 = v0 + (end - start) * 32.0;
+            let a = from + f * (start / GUARDIAN_BEAM_TILES);
+            let b = from + f * (end / GUARDIAN_BEAM_TILES);
+            for step in 0..4 {
+                let (c0, c1) = (corner(step), corner(step + 1));
+                let uv = [
+                    sheet_uv(origin, 0.0, v0),
+                    sheet_uv(origin, 32.0, v0),
+                    sheet_uv(origin, 32.0, v1),
+                    sheet_uv(origin, 0.0, v1),
+                ];
+                let corners = [a + c0, a + c1, b + c1, b + c0];
+                self.quad(Layer::Model, corners, uv, color, [1.0, 0.0]);
+                self.quad(
+                    Layer::Model,
+                    [corners[3], corners[2], corners[1], corners[0]],
+                    [uv[3], uv[2], uv[1], uv[0]],
+                    color,
+                    [1.0, 0.0],
+                );
+            }
         }
     }
 
@@ -919,8 +997,14 @@ mod tests {
         mesh.painting(Vec3::ZERO, 99, 0, lamp);
         assert_eq!(mesh.quad_count(), 7);
         let mut mesh = EntityMesh::default();
-        mesh.item_frame(Vec3::ZERO, 2, None, 3, lamp);
+        mesh.item_frame(Vec3::ZERO, 2, None, None, 3, lamp);
         assert!(mesh.quad_count() > 10);
+        let mut mesh = EntityMesh::default();
+        mesh.guardian_beam(Vec3::ZERO, Vec3::new(0.0, 0.0, 3.0), 0.5, 7.0);
+        assert!(mesh.quad_count() >= 8);
+        let mut empty = EntityMesh::default();
+        empty.guardian_beam(Vec3::ONE, Vec3::ONE, 0.5, 7.0);
+        assert_eq!(empty.quad_count(), 0);
         let mut mesh = EntityMesh::default();
         mesh.xp_orb(Vec3::ZERO, 5, 3.0, Vec3::X, Vec3::Y, lamp);
         assert_eq!(mesh.quad_count(), 1);

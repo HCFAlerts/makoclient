@@ -1,6 +1,6 @@
 use std::f32::consts::{PI, TAU};
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec3, Vec4};
 use mako_assets::ItemDisplay;
 use mako_world::SkinModel;
 
@@ -502,6 +502,22 @@ pub fn death_tilt(death: f32) -> Mat4 {
     }
 }
 
+pub const SLEEP_BODY_LENGTH: f32 = 1.8;
+
+pub fn sleep_root_matrix(position: Vec3, head: [f32; 2]) -> Mat4 {
+    let head = Vec3::new(head[0], 0.0, head[1]);
+    let side = head.cross(Vec3::Y) * MODEL_SCALE;
+    let feet = position - head * SLEEP_BODY_LENGTH;
+    Mat4::from_translation(feet)
+        * Mat4::from_cols(
+            side.extend(0.0),
+            (-head * MODEL_SCALE).extend(0.0),
+            (Vec3::NEG_Y * MODEL_SCALE).extend(0.0),
+            Vec4::W,
+        )
+        * Mat4::from_translation(Vec3::new(0.0, -MODEL_LIFT, 0.0))
+}
+
 pub fn corpse_root_matrix(feet: Vec3, body_yaw: f32, sneaking: bool, death: f32) -> Mat4 {
     let mut m = Mat4::from_translation(feet)
         * Mat4::from_rotation_y((180.0 - body_yaw).to_radians())
@@ -533,6 +549,16 @@ pub fn first_person_display_matrix(display: &ItemDisplay, block: bool) -> Mat4 {
         * display_transform(display)
         * Mat4::from_scale(Vec3::splat(0.5))
         * Mat4::from_translation(Vec3::splat(-0.5))
+}
+
+const OLD_HELD_SCALE: f32 = 1.18;
+const OLD_HELD_SHIFT: Vec3 = Vec3::new(0.0, -2.0 * PIXEL, 3.0 * PIXEL);
+const OLD_HELD_TILT_DEGREES: f32 = -10.0;
+
+pub fn old_held_matrix() -> Mat4 {
+    Mat4::from_translation(OLD_HELD_SHIFT)
+        * Mat4::from_rotation_x(OLD_HELD_TILT_DEGREES.to_radians())
+        * Mat4::from_scale(Vec3::splat(OLD_HELD_SCALE))
 }
 
 pub fn hand_matrix(root: Mat4, skeleton: &Skeleton) -> Mat4 {
@@ -774,6 +800,15 @@ mod tests {
         let root = root_matrix(Vec3::ZERO, 0.0, false);
         let nose = (root * head).transform_point3(Vec3::new(0.0, -4.0, -4.0) * PIXEL);
         assert!(nose.x < -0.2, "{nose}");
+    }
+
+    #[test]
+    fn the_old_held_item_sits_lower_and_further_forward_and_a_little_bigger() {
+        let m = old_held_matrix();
+        let origin = m.transform_point3(Vec3::ZERO);
+        assert!(origin.y < 0.0 && origin.z > 0.0, "{origin}");
+        let tip = m.transform_vector3(Vec3::Y).length();
+        assert!((tip - OLD_HELD_SCALE).abs() < 1e-5, "{tip}");
     }
 
     #[test]

@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 use mako_integrated_server::{BlockPos, BlockSink, ChunkColumn, ChunkStore, Terrain};
 use mako_physics::floor_double;
@@ -13,6 +14,8 @@ const BAKED: i32 = 3;
 const WORLD_LIMIT: i32 = 32;
 const CHUNK_BUDGET: usize = 2;
 const LOD_NEAR_CHUNKS: u32 = 3;
+const MAX_IN_FLIGHT: usize = 8;
+const MAX_DELIVERED: usize = 4;
 
 pub struct Practice {
     terrain: Terrain,
@@ -22,6 +25,9 @@ pub struct Practice {
     view: i32,
     loaded: FxHashSet<(i32, i32)>,
     queue: VecDeque<(i32, i32)>,
+    requests: Sender<(i32, i32)>,
+    results: Receiver<Delivery>,
+    in_flight: usize,
 }
 
 impl Practice {
@@ -46,6 +52,7 @@ pub fn open(
     let start = start.filter(|at| within_limit(origin, at)).unwrap_or(spawn);
     let near = (chunk_of(start[0]), chunk_of(start[2]));
     let mut world = World::new();
+    let (requests, results) = spawn_generator(terrain);
     let mut loaded = FxHashSet::default();
     for z in (near.1 - BAKED)..=(near.1 + BAKED) {
         for x in (near.0 - BAKED)..=(near.0 + BAKED) {
@@ -65,6 +72,9 @@ pub fn open(
         view: VIEW,
         loaded,
         queue: VecDeque::new(),
+        requests,
+        results,
+        in_flight: 0,
     };
     (session, world, start)
 }
@@ -75,10 +85,40 @@ fn within_limit(origin: (i32, i32), at: &[f64; 3]) -> bool {
 }
 
 fn column_at(terrain: &Terrain, saved: &ChunkStore, cx: i32, cz: i32) -> Column {
-    match saved.get(cx, cz) {
+    let mut column = match saved.get(cx, cz) {
         Some(chunk) => column_from_saved(chunk),
         None => column_from_chunk(&terrain.chunk(cx, cz)),
+    };
+    column.biomes = terrain.biomes(cx, cz);
+    column
+}
+
+fn lit_column(terrain: &Terrain, saved: &ChunkStore, cx: i32, cz: i32) -> Column {
+    let mut column = column_at(terrain, saved, cx, cz);
+    paint_sky(&mut column);
+    column
+}
+
+type Delivery = (i32, i32, Column);
+
+fn spawn_generator(terrain: Terrain) -> (Sender<(i32, i32)>, Receiver<Delivery>) {
+    let (requests, wanted) = channel::<(i32, i32)>();
+    let (sender, results) = channel();
+    let spawned = std::thread::Builder::new()
+        .name("mako-terrain".into())
+        .spawn(move || {
+            let none = ChunkStore::default();
+            while let Ok((cx, cz)) = wanted.recv() {
+                let column = lit_column(&terrain, &none, cx, cz);
+                if sender.send((cx, cz, column)).is_err() {
+                    break;
+                }
+            }
+        });
+    if let Err(error) = spawned {
+        log::warn!("cannot start the terrain thread: {error}");
     }
+    (requests, results)
 }
 
 impl Practice {
@@ -89,8 +129,11 @@ impl Practice {
             self.center = (cx, cz);
             self.refill();
         }
-        let mut added = Vec::new();
-        while added.len() < CHUNK_BUDGET {
+        let mut added: Vec<(i32, i32, Column)> =
+            self.results.try_iter().take(MAX_DELIVERED).collect();
+        self.in_flight -= added.len();
+        let mut from_save = 0;
+        while from_save < CHUNK_BUDGET && self.in_flight < MAX_IN_FLIGHT {
             let Some((qx, qz)) = self.queue.pop_front() else {
                 break;
             };
@@ -101,15 +144,14 @@ impl Practice {
                 continue;
             }
             self.loaded.insert((qx, qz));
-            added.push((qx, qz, self.lit_column(qx, qz)));
+            if self.saved.get(qx, qz).is_some() {
+                added.push((qx, qz, lit_column(&self.terrain, &self.saved, qx, qz)));
+                from_save += 1;
+            } else if self.requests.send((qx, qz)).is_ok() {
+                self.in_flight += 1;
+            }
         }
         added
-    }
-
-    fn lit_column(&self, cx: i32, cz: i32) -> Column {
-        let mut column = column_at(&self.terrain, &self.saved, cx, cz);
-        paint_sky(&mut column);
-        column
     }
 
     fn refill(&mut self) {
@@ -267,7 +309,14 @@ mod tests {
         assert!(!world.block(x, y, z).is_air());
         assert_eq!(world.sky_light_at(x, y + 2, z), 15);
         assert!(session.grow(spawn[0], spawn[2]).len() <= CHUNK_BUDGET);
-        let moved = session.grow(spawn[0] + 80.0, spawn[2]);
-        assert_eq!(moved.len(), CHUNK_BUDGET);
+        let mut moved = Vec::new();
+        for _ in 0..600 {
+            moved.extend(session.grow(spawn[0] + 80.0, spawn[2]));
+            if moved.len() >= CHUNK_BUDGET {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(moved.len() >= CHUNK_BUDGET);
     }
 }

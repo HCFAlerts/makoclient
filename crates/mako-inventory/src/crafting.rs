@@ -1,5 +1,6 @@
 use mako_world::ItemStack;
 
+use crate::crafting_special as specials;
 use crate::items::max_damage;
 use crate::recipe_table::RECIPES;
 
@@ -46,8 +47,10 @@ pub enum Recipe {
     Special(Special),
 }
 
-// The dump gives a recipe whose result is computed at craft time (map extending) an output
-// count of 0, so only fixed outputs can be predicted.
+pub fn kept_cell(grid: &[Option<ItemStack>]) -> Option<usize> {
+    specials::kept_cell(grid)
+}
+
 pub fn find(grid: &[Option<ItemStack>], columns: usize) -> Option<ItemStack> {
     RECIPES.iter().find_map(|recipe| match recipe {
         Recipe::Shaped {
@@ -55,19 +58,27 @@ pub fn find(grid: &[Option<ItemStack>], columns: usize) -> Option<ItemStack> {
             height,
             inputs,
             output,
-        } => (output.count > 0 && shaped(grid, columns, *width, *height, inputs))
-            .then(|| produced(output)),
+        } => {
+            if !shaped(grid, columns, *width, *height, inputs) {
+                return None;
+            }
+            if output.count > 0 {
+                Some(produced(output))
+            } else {
+                specials::map_extending(grid)
+            }
+        }
         Recipe::Shapeless { inputs, output } => {
             (output.count > 0 && shapeless(grid, inputs)).then(|| produced(output))
         }
         Recipe::Special(special) => match special {
             Special::Repair => repair(grid),
             Special::MapCloning => map_cloning(grid),
-            Special::ArmorDye
-            | Special::Firework
-            | Special::BannerCopy
-            | Special::BannerPattern
-            | Special::BookCloning => None,
+            Special::ArmorDye => specials::armor_dye(grid),
+            Special::Firework => specials::firework(grid),
+            Special::BannerCopy => specials::banner_copy(grid),
+            Special::BannerPattern => specials::banner_pattern(grid, columns),
+            Special::BookCloning => specials::book_cloning(grid),
         },
     })
 }
@@ -654,11 +665,11 @@ mod tests {
     }
 
     #[test]
-    fn tag_bearing_specials_are_not_predicted() {
+    fn tag_bearing_specials_are_predicted_with_their_tags() {
         let dyed = [(0, stack(298, 1)), (1, meta(351, 1))];
-        assert_eq!(find(&grid(2, &dyed), 2), None);
+        assert!(find(&grid(2, &dyed), 2).is_some_and(|out| out.dye.is_some()));
         let cloned_book = [(0, stack(387, 1)), (1, stack(386, 1))];
-        assert_eq!(find(&grid(2, &cloned_book), 2), None);
+        assert!(find(&grid(2, &cloned_book), 2).is_some_and(|out| out.item == 387));
         let banners = [(0, meta(425, 4)), (1, meta(425, 15))];
         assert_eq!(find(&grid(2, &banners), 2), None);
         let rocket = [(0, stack(289, 1)), (1, stack(339, 1)), (2, meta(351, 1))];
@@ -666,12 +677,14 @@ mod tests {
     }
 
     #[test]
-    fn map_extending_has_a_dynamic_result_and_is_not_predicted() {
+    fn map_extending_copies_the_map_with_the_scaling_flag() {
         let mut cells: Vec<(usize, ItemStack)> = (0..9)
             .filter(|&at| at != 4)
             .map(|at| (at, stack(339, 1)))
             .collect();
         cells.push((4, meta(358, 3)));
-        assert_eq!(find(&table(&cells), 3), None);
+        let found = find(&table(&cells), 3).unwrap();
+        assert_eq!((found.item, found.damage, found.count), (358, 3, 1));
+        assert!(found.raw_tag.is_some());
     }
 }

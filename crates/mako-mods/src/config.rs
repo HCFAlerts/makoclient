@@ -4,7 +4,17 @@ use std::path::Path;
 use serde_json::{Map, Value};
 
 use crate::catalog::{BUILTIN, ModInfo, SettingKind};
-use crate::{CROSSHAIR_GRID, CUSTOM_CROSSHAIR, CrosshairPixels, KeyBind};
+use crate::nick::{DEFAULT_NICK, MAX_NICK_CHARS, ampersand_to_codes, clean_nick_text};
+use crate::{CROSSHAIR_GRID, CUSTOM_CROSSHAIR, CrosshairPixels, KeyBind, NICK_HIDER};
+
+fn clean_nick(text: &str) -> String {
+    let cleaned = clean_nick_text(text, MAX_NICK_CHARS);
+    if cleaned.is_empty() {
+        DEFAULT_NICK.to_string()
+    } else {
+        cleaned
+    }
+}
 
 pub const MAX_CONFIG_BYTES: u64 = 256 * 1024;
 pub const DEFAULT_ACCENT: u32 = 0x27a9e1;
@@ -107,6 +117,7 @@ impl State {
 pub struct ModConfig {
     states: Vec<State>,
     crosshair_pixels: Option<CrosshairPixels>,
+    nick_text: String,
     pub hud_editor: HudEditorSettings,
     pub menu_theme: MenuTheme,
     pub wallpaper: Wallpaper,
@@ -233,6 +244,7 @@ impl Default for ModConfig {
         Self {
             states: BUILTIN.iter().map(State::new).collect(),
             crosshair_pixels: None,
+            nick_text: DEFAULT_NICK.to_string(),
             hud_editor: HudEditorSettings::default(),
             menu_theme: MenuTheme::default(),
             wallpaper: Wallpaper::default(),
@@ -386,6 +398,11 @@ impl ModConfig {
                     }
                 }
             }
+            if info.id == NICK_HIDER
+                && let Some(text) = entry.get("text").and_then(Value::as_str)
+            {
+                config.nick_text = clean_nick(text);
+            }
             if info.id == CUSTOM_CROSSHAIR {
                 config.crosshair_pixels = entry
                     .get("pixels")
@@ -424,6 +441,9 @@ impl ModConfig {
                 && let Some(pixels) = self.crosshair_pixels
             {
                 entry.insert("pixels".into(), Value::from(pixels.rows().as_slice()));
+            }
+            if info.id == NICK_HIDER {
+                entry.insert("text".into(), Value::from(self.nick_text.as_str()));
             }
             if let Some(p) = state.placement {
                 let mut hud = Map::new();
@@ -574,6 +594,9 @@ impl ModConfig {
         if id == CUSTOM_CROSSHAIR {
             self.crosshair_pixels = None;
         }
+        if id == NICK_HIDER {
+            self.nick_text = DEFAULT_NICK.to_string();
+        }
         if let Some(i) = Self::index(id) {
             let State {
                 enabled, favorite, ..
@@ -590,6 +613,14 @@ impl ModConfig {
 
     pub fn set_crosshair_pixels(&mut self, pixels: Option<CrosshairPixels>) {
         self.crosshair_pixels = pixels;
+    }
+
+    pub fn nick_text(&self) -> &str {
+        &self.nick_text
+    }
+
+    pub fn set_nick_text(&mut self, text: &str) {
+        self.nick_text = clean_nick(&ampersand_to_codes(text));
     }
 }
 
@@ -612,6 +643,27 @@ mod tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn nick_text_takes_ampersand_codes_and_keeps_the_limit() {
+        let mut config = ModConfig::default();
+        assert_eq!(config.nick_text(), DEFAULT_NICK);
+        config.set_nick_text("&cRed &lname");
+        assert_eq!(config.nick_text(), "§cRed §lname");
+        let loaded = ModConfig::from_json(&config.to_json()).unwrap();
+        assert_eq!(loaded.nick_text(), "§cRed §lname");
+        config.set_nick_text(&"x".repeat(40));
+        assert_eq!(config.nick_text().chars().count(), MAX_NICK_CHARS);
+        config.set_nick_text("   ");
+        assert_eq!(config.nick_text(), DEFAULT_NICK);
+    }
+
+    #[test]
+    fn nick_text_from_the_settings_file_is_cleaned() {
+        let json = r#"{"mods":{"nick_hider":{"text":"§zA§cB§r"}}}"#;
+        let config = ModConfig::from_json(json).unwrap();
+        assert_eq!(config.nick_text(), "A§cB§r");
     }
 
     #[test]

@@ -7,6 +7,7 @@ use mako_world::blocks::block_def;
 use mako_world::{BlockState, Entity, EntityKind, OBJECT_ITEM, World, mob_size, object_size};
 
 use crate::app::block_outline;
+use crate::block_properties::{Property, properties};
 use crate::hud::HudInfo;
 
 pub const VERSION: &str = "Minecraft 1.8.9 (Mako Client)";
@@ -29,7 +30,7 @@ pub struct SectionCounts {
     pub occluded: u32,
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct WorldInfo {
     pub entities_rendered: usize,
     pub block_entities: usize,
@@ -37,6 +38,8 @@ pub struct WorldInfo {
     pub light: Option<(u8, u8)>,
     pub biome: u8,
     pub target: Option<Target>,
+    pub properties: Vec<Property>,
+    pub local_difficulty: Option<(f32, u64)>,
 }
 
 #[derive(Debug)]
@@ -71,6 +74,7 @@ pub struct DebugSample<'a> {
     pub target_fps: Option<u32>,
     pub display: (u32, u32),
     pub gpu: Option<(String, String)>,
+    pub local_difficulty: Option<(f32, u64)>,
 }
 
 impl DebugInfo {
@@ -100,20 +104,37 @@ fn world_info(sample: &DebugSample) -> WorldInfo {
     let world = sample.world;
     let [x, y, z] = sample.feet.map(|v| v.floor() as i32);
     let (yaw, pitch) = sample.look;
-    let target =
-        block_outline(world, sample.eye, (yaw, pitch), false, &mut Vec::new()).map(|(min, max)| {
-            let center = (min + max) * 0.5;
-            let block = [center.x, center.y, center.z].map(|v| v.floor() as i32);
-            Target {
-                block,
-                state: world.block(block[0], block[1], block[2]),
-            }
-        });
+    let target = block_outline(
+        world,
+        sample.eye,
+        (yaw, pitch),
+        false,
+        None,
+        &mut Vec::new(),
+    )
+    .map(|(min, max)| {
+        let center = (min + max) * 0.5;
+        let block = [center.x, center.y, center.z].map(|v| v.floor() as i32);
+        Target {
+            block,
+            state: world.block(block[0], block[1], block[2]),
+        }
+    });
+    let block_properties = target
+        .map(|target| {
+            let [bx, by, bz] = target.block;
+            properties(target.state, target.block, |dx, dy, dz| {
+                world.block(bx + dx, by + dy, bz + dz)
+            })
+        })
+        .unwrap_or_default();
     let mut counts = WorldInfo {
         block_entities: world.tiles.len(),
         biome: world.biome_at(x, z),
         light: Some((world.sky_light_at(x, y, z), world.block_light_at(x, y, z))),
         target,
+        properties: block_properties,
+        local_difficulty: sample.local_difficulty,
         ..WorldInfo::default()
     };
     for (_, entity) in world.entities.iter() {
@@ -170,7 +191,9 @@ fn cpu_name() -> String {
 }
 
 fn total_ram() -> Option<u64> {
-    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let Ok(text) = std::fs::read_to_string("/proc/meminfo") else {
+        return mako_sysmem::total_memory();
+    };
     let kilobytes: u64 = text
         .lines()
         .find_map(|line| line.strip_prefix("MemTotal:"))?
@@ -183,7 +206,9 @@ fn total_ram() -> Option<u64> {
 }
 
 pub fn process_memory() -> Option<u64> {
-    let text = std::fs::read_to_string("/proc/self/statm").ok()?;
+    let Ok(text) = std::fs::read_to_string("/proc/self/statm") else {
+        return mako_sysmem::process_memory();
+    };
     let resident: u64 = text.split_whitespace().nth(1)?.parse().ok()?;
     Some(resident * PAGE_BYTES)
 }
@@ -223,6 +248,40 @@ pub fn chunk_line(block: [i32; 3]) -> String {
 
 pub fn light_line(sky: u8, block: u8) -> String {
     format!("Light: {} ({sky} sky, {block} block)", sky.max(block))
+}
+
+pub fn local_difficulty(difficulty: u8, world_time: u64, inhabited: u64, moon_phase: u32) -> f32 {
+    if difficulty == 0 {
+        return 0.0;
+    }
+    const MOON_FACTORS: [f32; 8] = [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75];
+    let clamp = |value: f32, max: f32| value.clamp(0.0, max);
+    let age = clamp((world_time as f32 + -72000.0) / 1440000.0, 1.0) * 0.25;
+    let moon = MOON_FACTORS[moon_phase as usize % 8];
+    let mut extra =
+        clamp(inhabited as f32 / 3600000.0, 1.0) * if difficulty == 3 { 1.0 } else { 0.75 };
+    extra += clamp(moon * 0.25, age);
+    if difficulty == 1 {
+        extra *= 0.5;
+    }
+    f32::from(difficulty) * (0.75 + age + extra)
+}
+
+pub fn property_line(key: &str, value: &str) -> String {
+    match value {
+        "true" => format!("{key}: \u{a7}a{value}"),
+        "false" => format!("{key}: \u{a7}c{value}"),
+        _ => format!("{key}: {value}"),
+    }
+}
+
+pub fn local_difficulty_line(difficulty: f32, day: u64) -> String {
+    let hundredths = (f64::from(difficulty) * 100.0).round() as u64;
+    format!(
+        "Local Difficulty: {}.{:02} (Day {day})",
+        hundredths / 100,
+        hundredths % 100
+    )
 }
 
 pub fn memory_line(process: Option<u64>, ram: Option<u64>) -> String {
@@ -347,6 +406,9 @@ pub fn left(info: &HudInfo) -> Vec<String> {
         if let Some((sky, light)) = world.light {
             lines.push(light_line(sky, light));
         }
+        if let Some((difficulty, day)) = world.local_difficulty {
+            lines.push(local_difficulty_line(difficulty, day));
+        }
         if let Some(target) = world.target {
             let [x, y, z] = target.block;
             lines.push(format!("Looking at: {x} {y} {z}"));
@@ -380,7 +442,9 @@ pub fn right(info: &HudInfo) -> Vec<String> {
     if let Some(target) = debug.world.target {
         let block = block_def(target.state.id());
         lines.push(format!("minecraft:{}", block.name));
-        lines.push(format!("meta: {}", target.state.meta()));
+        for (key, value) in &debug.world.properties {
+            lines.push(property_line(key, value));
+        }
         lines.push(String::new());
     }
     if let Some(server) = &info.server {
@@ -491,6 +555,39 @@ mod tests {
         assert_eq!(lines[10], "Facing: south (Towards positive Z) (0.0 / 0.0)");
         assert_eq!(lines[11], "Biome: Plains");
         assert_eq!(lines[12], "Light: 15 (15 sky, 0 block)");
+    }
+
+    #[test]
+    fn local_difficulty_follows_the_vanilla_formula() {
+        assert_eq!(local_difficulty(2, 0, 0, 0), 1.5);
+        assert_eq!(local_difficulty(0, 9_999_999, 9_999_999, 0), 0.0);
+        assert_eq!(local_difficulty(3, 0, 0, 0), 2.25);
+        assert_eq!(local_difficulty(1, 0, 0, 0), 0.75);
+        let fresh = local_difficulty(2, 24_000, 0, 0);
+        assert_eq!(fresh, 1.5);
+        let full = local_difficulty(3, 1_512_000, 3_600_000, 0);
+        assert_eq!(full, 6.75);
+        let normal_full = local_difficulty(2, 1_512_000, 3_600_000, 0);
+        assert_eq!(normal_full, 4.0);
+    }
+
+    #[test]
+    fn local_difficulty_line_rounds_to_hundredths() {
+        assert_eq!(
+            local_difficulty_line(1.5, 0),
+            "Local Difficulty: 1.50 (Day 0)"
+        );
+        assert_eq!(
+            local_difficulty_line(3.126, 12),
+            "Local Difficulty: 3.13 (Day 12)"
+        );
+    }
+
+    #[test]
+    fn boolean_properties_are_green_or_red() {
+        assert_eq!(property_line("open", "true"), "open: \u{a7}atrue");
+        assert_eq!(property_line("open", "false"), "open: \u{a7}cfalse");
+        assert_eq!(property_line("facing", "north"), "facing: north");
     }
 
     #[test]

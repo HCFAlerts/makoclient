@@ -1,4 +1,6 @@
-use mako_integrated_server::{TreePart, tree_shape};
+use mako_integrated_server::{
+    AXIS_Y, TreePart, TreeShape, grow_tree, state_id, state_meta, tree_shape,
+};
 use mako_world::light::light_tables;
 use mako_world::{BlockState, World};
 
@@ -153,10 +155,14 @@ impl BlockTicks {
     }
 
     fn grow_tree(&mut self, world: &mut World, at: Pos, species: u8) {
+        if self.generator >= 2 {
+            self.grow_modern_tree(world, at, species);
+            return;
+        }
         let ground = at[1] - 1;
         let mut clear = true;
         tree_shape(|[dx, dy, dz], part| {
-            if part == TreePart::Log {
+            if part == TreePart::Log(AXIS_Y) {
                 let cell = [at[0] + dx, ground + dy, at[2] + dz];
                 clear &= state_at(world, cell)
                     .is_some_and(|s| s.is_air() || s.id() == SAPLING || is_leaves(s.id()));
@@ -173,14 +179,69 @@ impl BlockTicks {
         tree_shape(|[dx, dy, dz], part| {
             let cell = [at[0] + dx, ground + dy, at[2] + dz];
             match part {
-                TreePart::Log => {
+                TreePart::Log(_) => {
                     self.put(world, cell, BlockState::new(log, variant));
                 }
-                TreePart::Leaves => {
+                _ => {
                     if state_at(world, cell).is_some_and(|s| s.is_air()) {
                         self.put(world, cell, BlockState::new(leaves, variant));
                     }
                 }
+            }
+        });
+    }
+
+    fn grow_modern_tree(&mut self, world: &mut World, at: Pos, species: u8) {
+        let same = |cell: Pos| {
+            state_at(world, cell).is_some_and(|s| s.id() == SAPLING && s.meta() & 7 == species)
+        };
+        let grove = [[0, 0], [-1, 0], [0, -1], [-1, -1]]
+            .into_iter()
+            .find(|[ox, oz]| {
+                [[0, 0], [1, 0], [0, 1], [1, 1]]
+                    .iter()
+                    .all(|[dx, dz]| same([at[0] + ox + dx, at[1], at[2] + oz + dz]))
+            });
+        let roll = self.rng.below(10);
+        let shape = match (species, grove) {
+            (0, _) if roll == 0 => TreeShape::FancyOak,
+            (0, _) => TreeShape::SmallOak,
+            (1, _) => TreeShape::Spruce,
+            (2, _) => TreeShape::Birch,
+            (3, Some(_)) => TreeShape::BigJungle,
+            (3, None) => TreeShape::SmallJungle,
+            (4, _) => TreeShape::Acacia,
+            (5, Some(_)) => TreeShape::DarkOak,
+            _ => return,
+        };
+        let anchor = match (shape.trunk_width(), grove) {
+            (2, Some([ox, oz])) => [at[0] + ox, at[1] - 1, at[2] + oz],
+            (2, None) => return,
+            _ => [at[0], at[1] - 1, at[2]],
+        };
+        let mut clear = true;
+        let seed = u64::from(self.rng.next_u32()) << 32 | u64::from(self.rng.next_u32());
+        grow_tree(shape, seed, |[dx, dy, dz], part| {
+            if matches!(part, TreePart::Log(_)) {
+                let cell = [anchor[0] + dx, anchor[1] + dy, anchor[2] + dz];
+                clear &= state_at(world, cell)
+                    .is_some_and(|s| s.is_air() || s.id() == SAPLING || is_leaves(s.id()));
+            }
+        });
+        if !clear {
+            return;
+        }
+        grow_tree(shape, seed, |[dx, dy, dz], part| {
+            let cell = [anchor[0] + dx, anchor[1] + dy, anchor[2] + dz];
+            let state = shape.state(part);
+            let block = BlockState::new(state_id(state), state_meta(state));
+            let free = state_at(world, cell).is_some_and(|s| {
+                s.is_air()
+                    || (matches!(part, TreePart::Log(_))
+                        && (s.id() == SAPLING || is_leaves(s.id())))
+            });
+            if free {
+                self.put(world, cell, block);
             }
         });
     }
@@ -220,7 +281,7 @@ fn growth_rate(world: &World, at: Pos, crop: u16) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{flat_world, ticks};
+    use super::super::tests::{flat_world, ticks, ticks_for};
     use super::*;
 
     const WET_FARMLAND: BlockState = BlockState::new(FARMLAND, 7);
@@ -327,6 +388,54 @@ mod tests {
         assert_eq!(world.block(1, 64, 1), BlockState::new(LEAVES, 2));
         assert_eq!(world.block(0, 65, 0), BlockState::new(LEAVES, 2));
         assert!(world.block(0, 66, 0).is_air());
+    }
+
+    #[test]
+    fn a_version_two_sapling_grows_the_species_shape() {
+        let mut world = flat_world(60, 2);
+        let mut ticks = ticks_for(&mut world, 2);
+        world.set_block(0, 60, 0, BlockState::new(DIRT, 0));
+        world.set_block(0, 61, 0, BlockState::new(SAPLING, 2));
+        hammer(&mut ticks, &mut world, [0, 61, 0], DAY, 6000);
+        let mut logs = 0;
+        let mut leaves = 0;
+        for y in 61..70 {
+            for x in -3..=3 {
+                for z in -3..=3 {
+                    let block = world.block(x, y, z);
+                    logs += i32::from(block == BlockState::new(LOG, 2));
+                    leaves += i32::from(block == BlockState::new(LEAVES, 2));
+                }
+            }
+        }
+        assert!((5..=7).contains(&logs), "{logs} birch logs");
+        assert!(leaves >= 25, "{leaves} birch leaves");
+    }
+
+    #[test]
+    fn four_dark_oak_saplings_grow_one_two_by_two_tree() {
+        let mut world = flat_world(60, 2);
+        let mut ticks = ticks_for(&mut world, 2);
+        for (x, z) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            world.set_block(x, 60, z, BlockState::new(DIRT, 0));
+            world.set_block(x, 61, z, BlockState::new(SAPLING, 5));
+        }
+        for (x, z) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            hammer(&mut ticks, &mut world, [x, 61, z], DAY, 4000);
+        }
+        for (x, z) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            assert_eq!(world.block(x, 61, z), BlockState::new(LOG_2, 1));
+        }
+        assert_eq!(world.block(0, 70, 0).id(), 0);
+    }
+
+    #[test]
+    fn a_lone_dark_oak_sapling_does_not_grow() {
+        let mut world = flat_world(60, 2);
+        let mut ticks = ticks_for(&mut world, 2);
+        world.set_block(0, 61, 0, BlockState::new(SAPLING, 5));
+        hammer(&mut ticks, &mut world, [0, 61, 0], DAY, 6000);
+        assert_eq!(world.block(0, 61, 0).id(), SAPLING);
     }
 
     #[test]

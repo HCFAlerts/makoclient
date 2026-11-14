@@ -1,5 +1,6 @@
+use mako_mods::OldAnimations;
 use mako_physics::UseTicks;
-use mako_render::first_person::{HandPose, HandUse};
+use mako_render::first_person::{HandPose, HandStyle, HandUse};
 use mako_world::Worn;
 use mako_world::item_data::{ITEM_BOW, is_sword, max_damage};
 
@@ -10,6 +11,7 @@ const CONTINUOUS_USE_LIMIT: i32 = 1000;
 const BOW_PULL_SMALL: f32 = 13.0;
 const BOW_PULL_LARGE: f32 = 18.0;
 const SWAY_CHASE: f32 = 0.5;
+const ITEM_FISHING_ROD: u16 = 346;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Carried {
@@ -81,6 +83,10 @@ impl HandState {
         self.pending / TICK
     }
 
+    pub fn pitch(&self) -> f32 {
+        self.look[1]
+    }
+
     pub fn sway(&self) -> [f32; 2] {
         let partial = self.partial();
         let yaw = self.arm[0][0] + wrap_degrees(self.arm[1][0] - self.arm[0][0]) * partial;
@@ -129,20 +135,33 @@ pub fn hand_use(worn: Option<&Worn>, ticks: Option<UseTicks>, partial: f32) -> H
     }
 }
 
+pub fn hand_style(old: OldAnimations, held: Option<&Worn>) -> HandStyle {
+    HandStyle {
+        block_swing: old.block_hit,
+        old_block: old.first_person_items,
+        old_bow: old.first_person_items,
+        old_rod: old.first_person_items && held.is_some_and(|worn| worn.item == ITEM_FISHING_ROD),
+        old_eat: old.eating,
+    }
+}
+
 pub fn pose(
     state: &HandState,
     swing: f32,
     walked: f32,
     bob: f32,
     ticks: Option<UseTicks>,
+    old: OldAnimations,
 ) -> HandPose {
     HandPose {
+        style: hand_style(old, state.shown()),
         lowered: state.lowered(),
         swing,
         walked,
         bob,
         using: hand_use(state.shown(), ticks, state.partial()),
         sway: state.sway(),
+        pitch: state.pitch(),
     }
 }
 
@@ -161,6 +180,36 @@ mod tests {
         for _ in 0..ticks {
             state.advance(TICK, carried);
         }
+    }
+
+    #[test]
+    fn options_map_to_the_hand_style_and_the_rod_needs_a_rod() {
+        let rod = Worn::plain(ITEM_FISHING_ROD);
+        let sword = Worn::plain(276);
+        assert_eq!(
+            hand_style(OldAnimations::default(), Some(&rod)),
+            HandStyle::default()
+        );
+        let all = OldAnimations {
+            block_hit: true,
+            first_person_items: true,
+            third_person_item: true,
+            armour_tint: true,
+            eating: true,
+        };
+        let style = hand_style(all, Some(&rod));
+        assert!(style.block_swing && style.old_block && style.old_bow && style.old_eat);
+        assert!(style.old_rod);
+        assert!(!hand_style(all, Some(&sword)).old_rod);
+        assert!(!hand_style(all, None).old_rod);
+        let eating_only = hand_style(
+            OldAnimations {
+                eating: true,
+                ..OldAnimations::default()
+            },
+            Some(&rod),
+        );
+        assert!(eating_only.old_eat && !eating_only.old_block && !eating_only.old_rod);
     }
 
     #[test]

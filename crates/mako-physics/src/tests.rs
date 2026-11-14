@@ -1001,6 +1001,7 @@ fn riding_follows_the_vehicle_and_sends_look_and_steer_input() {
         &input,
         [10.0, 64.0, 5.0],
         crate::mounted_offset(Some(1), None),
+        false,
     );
     assert_eq!((p.x, p.z), (10.0, 5.0));
     assert!((p.y - (64.0 - 0.30000001192092896 - 0.35)).abs() < 1e-12);
@@ -1017,11 +1018,79 @@ fn riding_clears_motion_and_fall_distance() {
     let mut p = settled(&world);
     p.motion_y = -2.0;
     p.fall_distance = 9.0;
-    p.ride(&Input::default(), [0.0, 70.0, 0.0], 0.0);
+    p.ride(&Input::default(), [0.0, 70.0, 0.0], 0.0, false);
     assert_eq!(
         (p.motion_x, p.motion_y, p.motion_z, p.fall_distance),
         (0.0, 0.0, 0.0, 0.0)
     );
+}
+
+fn ride_horse(p: &mut Player, jump: bool) -> Option<i32> {
+    let input = Input {
+        jump,
+        ..Input::default()
+    };
+    p.ride(&input, [0.0, 70.0, 0.0], 0.95, true).horse_jump
+}
+
+#[test]
+fn holding_jump_on_a_horse_charges_the_bar_and_release_sends_the_boost() {
+    let world = flat_world();
+    let mut p = settled(&world);
+    assert_eq!(ride_horse(&mut p, true), None);
+    assert_eq!(p.horse_jump.power(), 0.0);
+    for _ in 0..4 {
+        assert_eq!(ride_horse(&mut p, true), None);
+    }
+    assert_eq!(p.horse_jump.power(), 4.0 * 0.1);
+    assert_eq!(ride_horse(&mut p, false), Some(40));
+    for _ in 0..9 {
+        ride_horse(&mut p, false);
+        assert_eq!(p.horse_jump.power(), 4.0 * 0.1);
+    }
+    ride_horse(&mut p, false);
+    assert_eq!(p.horse_jump.power(), 0.0);
+}
+
+#[test]
+fn the_horse_jump_bar_peaks_at_ten_ticks_then_fades() {
+    let world = flat_world();
+    let mut p = settled(&world);
+    ride_horse(&mut p, true);
+    for _ in 0..10 {
+        ride_horse(&mut p, true);
+    }
+    assert_eq!(p.horse_jump.power(), 0.8 + 2.0 / 1.0 * 0.1);
+    ride_horse(&mut p, true);
+    assert_eq!(p.horse_jump.power(), 0.8 + 2.0 / 2.0 * 0.1);
+    for _ in 0..18 {
+        ride_horse(&mut p, true);
+    }
+    assert_eq!(p.horse_jump.power(), 0.8 + 2.0 / 20.0 * 0.1);
+    assert_eq!(ride_horse(&mut p, false), Some(81));
+}
+
+#[test]
+fn only_a_saddled_horse_charges_a_jump() {
+    let world = flat_world();
+    let mut p = settled(&world);
+    let jump = Input {
+        jump: true,
+        ..Input::default()
+    };
+    for _ in 0..5 {
+        assert!(
+            p.ride(&jump, [0.0, 70.0, 0.0], 0.0, false)
+                .horse_jump
+                .is_none()
+        );
+    }
+    assert!(
+        p.ride(&Input::default(), [0.0, 70.0, 0.0], 0.0, false)
+            .horse_jump
+            .is_none()
+    );
+    assert_eq!(p.horse_jump.power(), 0.0);
 }
 
 #[test]

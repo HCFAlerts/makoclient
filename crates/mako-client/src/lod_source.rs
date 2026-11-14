@@ -39,7 +39,7 @@ impl SurfaceSource for WorldSurface {
             height: surface.height,
             block: surface.block,
             data: surface.data,
-            biome: PLAINS,
+            biome: surface.biome,
             water_level: surface.water_level,
         }
     }

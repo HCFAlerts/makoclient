@@ -243,6 +243,7 @@ impl Packet for PlayerListItem {
 
 pub const ANIMATION_SWING_ARM: u8 = 0;
 pub const ANIMATION_TAKE_DAMAGE: u8 = 1;
+pub const ANIMATION_LEAVE_BED: u8 = 2;
 pub const ANIMATION_CRITICAL_EFFECT: u8 = 4;
 pub const ANIMATION_MAGIC_CRITICAL_EFFECT: u8 = 5;
 pub const STATUS_HURT: i8 = 2;

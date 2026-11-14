@@ -42,6 +42,10 @@ pub struct SkyState {
     pub respiration: u8,
     pub water_breathing: bool,
     pub blindness: i32,
+    pub night_vision: f32,
+    pub look: [f32; 3],
+    pub fog_brightness: f32,
+    pub eye_y: f32,
 }
 
 impl Default for SkyState {
@@ -54,6 +58,10 @@ impl Default for SkyState {
             respiration: 0,
             water_breathing: false,
             blindness: 0,
+            night_vision: 0.0,
+            look: [0.0, 0.0, -1.0],
+            fog_brightness: 1.0,
+            eye_y: 64.0,
         }
     }
 }
@@ -69,6 +77,81 @@ const BLINDNESS_FOG_END: f32 = 5.0;
 const BLINDNESS_FOG_START: f32 = 0.25;
 const BLINDNESS_FADE_TICKS: f32 = 20.0;
 const FLUID_SKY_RANGE: f32 = 16.0;
+const WATER_BREATHING_FOG_SCALE: f32 = 0.3;
+const WATER_BREATHING_FOG_LIFT: f32 = 0.6;
+const VOID_FOG_FACTOR: f32 = 0.031_25;
+const SUNRISE_FOG_MIN_CHUNKS: u32 = 4;
+const SKYLIGHT_SUBTRACT_MAX: f32 = 11.0;
+const EYE_FOG_CHASE: f32 = 0.1;
+
+pub fn skylight_subtracted(angle: f32, weather: WeatherView) -> u8 {
+    let dark = (1.0 - ((angle * 2.0 * PI).cos() * 2.0 + 0.5)).clamp(0.0, 1.0);
+    let day =
+        (1.0 - dark) * (1.0 - weather.rain * 5.0 / 16.0) * (1.0 - weather.thunder * 5.0 / 16.0);
+    ((1.0 - day) * SKYLIGHT_SUBTRACT_MAX) as u8
+}
+
+pub fn light_brightness(level: u8, ambient: f32) -> f32 {
+    let dark = 1.0 - f32::from(level.min(15)) / 15.0;
+    (1.0 - dark) / (dark * 3.0 + 1.0) * (1.0 - ambient) + ambient
+}
+
+pub fn eye_fog_target(brightness: f32, render_chunks: u32) -> f32 {
+    let far = render_chunks.min(UNLIMITED_FOG_CHUNKS) as f32 / 32.0;
+    brightness * (1.0 - far) + far
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EyeFog {
+    value: f32,
+    previous: f32,
+    pending: f64,
+}
+
+impl Default for EyeFog {
+    fn default() -> Self {
+        Self {
+            value: 1.0,
+            previous: 1.0,
+            pending: 0.0,
+        }
+    }
+}
+
+impl EyeFog {
+    pub fn advance(&mut self, seconds: f32, target: f32) {
+        self.pending = (self.pending + f64::from(seconds) * TICKS_PER_SECOND).min(4.0);
+        while self.pending >= 1.0 {
+            self.pending -= 1.0;
+            self.previous = self.value;
+            self.value += (target - self.value) * EYE_FOG_CHASE;
+        }
+    }
+
+    pub fn value(&self) -> f32 {
+        self.previous + (self.value - self.previous) * self.pending as f32
+    }
+}
+
+fn sunrise_fog(fog: [f32; 3], angle: f32, look: [f32; 3]) -> [f32; 3] {
+    let Some(glow) = horizon_glow(angle) else {
+        return fog;
+    };
+    let toward = if (angle * 2.0 * PI).sin() > 0.0 {
+        -1.0
+    } else {
+        1.0
+    };
+    let facing = (look[0] * toward).max(0.0) * glow.alpha;
+    if facing <= 0.0 {
+        return fog;
+    }
+    [
+        fog[0] * (1.0 - facing) + glow.color[0] * facing,
+        fog[1] * (1.0 - facing) + glow.color[1] * facing,
+        fog[2] * (1.0 - facing) + glow.color[2] * facing,
+    ]
+}
 
 pub fn fluid_fog_density(medium: Medium, respiration: u8, water_breathing: bool) -> Option<f32> {
     match medium {
@@ -330,10 +413,11 @@ impl Environment {
         let (mut sky, mut fog) = match state.dimension {
             Dimension::Overworld => {
                 let sky = weathered_sky_color(sky_color(angle, state.temperature), weather);
-                (
-                    sky,
-                    weathered_fog_color(fog_color(angle, sky, chunks), weather),
-                )
+                let mut fog = fog_color(angle, sky, chunks);
+                if chunks >= SUNRISE_FOG_MIN_CHUNKS {
+                    fog = sunrise_fog(fog, angle, state.look);
+                }
+                (sky, weathered_fog_color(fog, weather))
             }
             Dimension::Nether => (NETHER_FOG, NETHER_FOG),
             Dimension::End => (END_FOG, END_FOG),
@@ -345,24 +429,43 @@ impl Environment {
             fog = if state.medium == Medium::Lava {
                 LAVA_FOG
             } else {
-                let boost = f32::from(state.respiration) * WATER_FOG_RESPIRATION;
+                let mut boost = f32::from(state.respiration) * WATER_FOG_RESPIRATION;
+                if state.water_breathing {
+                    boost = boost * WATER_BREATHING_FOG_SCALE + WATER_BREATHING_FOG_LIFT;
+                }
                 WATER_FOG_BASE.map(|c| c + boost)
             };
-            sky = fog;
             shape = FogShape::Exponential(density);
             far = far.min(FLUID_SKY_RANGE);
             hidden = true;
-        } else if state.blindness > 0 {
-            let end = blindness_fog_end(state.blindness, far);
-            let scale = blindness_fog_scale(state.blindness);
-            fog = fog.map(|c| c * scale);
-            sky = sky.map(|c| c * scale);
-            shape = FogShape::Linear {
-                start: end * BLINDNESS_FOG_START,
-                end,
-            };
-            far = far.min(end);
-            hidden = scale < 1.0;
+        }
+        let dim = state.fog_brightness.clamp(0.0, 1.0);
+        fog = fog.map(|c| c * dim);
+        let mut void = state.eye_y * VOID_FOG_FACTOR;
+        if state.blindness > 0 {
+            void *= blindness_fog_scale(state.blindness);
+            if density.is_none() {
+                let end = blindness_fog_end(state.blindness, far);
+                shape = FogShape::Linear {
+                    start: end * BLINDNESS_FOG_START,
+                    end,
+                };
+                far = far.min(end);
+                hidden = blindness_fog_scale(state.blindness) < 1.0;
+            }
+        }
+        if void < 1.0 {
+            let k = void.max(0.0) * void.max(0.0);
+            fog = fog.map(|c| c * k);
+            if state.blindness > 0 {
+                sky = sky.map(|c| c * k);
+            }
+        }
+        if state.night_vision > 0.0 {
+            fog = night_vision_scale(fog, state.night_vision);
+        }
+        if density.is_some() {
+            sky = fog;
         }
         Self {
             dimension: state.dimension,
@@ -681,6 +784,70 @@ mod tests {
     }
 
     #[test]
+    fn eye_light_dims_the_water_fog_at_night() {
+        let night = Environment::new(
+            SkyState {
+                fog_brightness: eye_fog_target(light_brightness(4, 0.0), 8),
+                ..medium(Medium::Water)
+            },
+            Some(8),
+        );
+        assert!(night.fog[2] < 0.2 * 0.5, "{:?}", night.fog);
+        assert_eq!(night.sky, night.fog);
+        assert_eq!(
+            skylight_subtracted(celestial_angle(6000.0), WeatherView::default()),
+            0
+        );
+        assert_eq!(
+            skylight_subtracted(celestial_angle(18000.0), WeatherView::default()),
+            11
+        );
+        let mut eye = EyeFog::default();
+        for _ in 0..40 {
+            eye.advance(0.05, 0.0);
+        }
+        assert!(eye.value() < 0.2);
+    }
+
+    #[test]
+    fn water_breathing_lifts_the_water_fog_colour() {
+        let env = Environment::new(
+            SkyState {
+                water_breathing: true,
+                ..medium(Medium::Water)
+            },
+            Some(12),
+        );
+        assert!(close(env.fog[0], 0.62) && close(env.fog[2], 0.8));
+    }
+
+    #[test]
+    fn fog_darkens_near_the_void_and_glows_toward_the_sunset() {
+        let deep = Environment::new(
+            SkyState {
+                eye_y: 8.0,
+                ..SkyState::default()
+            },
+            Some(12),
+        );
+        let high = Environment::new(SkyState::default(), Some(12));
+        assert!(deep.fog[2] < high.fog[2] * 0.1);
+        let sunset = |look| {
+            Environment::new(
+                SkyState {
+                    time: 12000.0,
+                    look,
+                    ..SkyState::default()
+                },
+                Some(12),
+            )
+        };
+        let west = sunset([-1.0, 0.0, 0.0]);
+        let east = sunset([1.0, 0.0, 0.0]);
+        assert!(west.fog[0] > east.fog[0]);
+    }
+
+    #[test]
     fn open_air_keeps_the_distance_fog() {
         let env = Environment::new(SkyState::default(), Some(12));
         assert_eq!(env.shape, FogShape::Distance);
@@ -868,6 +1035,7 @@ pub struct Lighting {
     pub ambient: f32,
     pub flicker: f32,
     pub end: bool,
+    pub night_vision: f32,
 }
 
 const END_LIGHT: [f32; 3] = [0.22, 0.28, 0.25];
@@ -915,6 +1083,28 @@ impl TorchFlicker {
     }
 }
 
+pub fn night_vision_scale(color: [f32; 3], strength: f32) -> [f32; 3] {
+    if strength <= 0.0 {
+        return color;
+    }
+    let peak = color[0].max(color[1]).max(color[2]);
+    if peak <= 0.0 {
+        return color;
+    }
+    let scale = 1.0 / peak;
+    color.map(|c| c * (1.0 - strength) + c * scale * strength)
+}
+
+pub fn night_vision_strength(ticks: i32, partial: f32) -> f32 {
+    if ticks <= 0 {
+        0.0
+    } else if ticks > 200 {
+        1.0
+    } else {
+        0.7 + ((ticks as f32 - partial) * PI * 0.2).sin() * 0.3
+    }
+}
+
 impl Lighting {
     pub const FULL: Self = Self {
         sun: 1.0,
@@ -922,6 +1112,7 @@ impl Lighting {
         ambient: 0.0,
         flicker: 0.0,
         end: false,
+        night_vision: 0.0,
     };
 
     fn level(&self, level: f32) -> f32 {
@@ -948,12 +1139,18 @@ impl Lighting {
             b * (b * b * 0.6 + 0.4),
         ];
         let base = [s_rg + warm[0], s_rg + warm[1], s + warm[2]];
-        let mut out = [0.0; 3];
-        for ((out, v), end) in out.iter_mut().zip(base).zip(END_LIGHT) {
+        let mut mixed = [0.0; 3];
+        for ((out, v), end) in mixed.iter_mut().zip(base).zip(END_LIGHT) {
             let mut c = (v * 0.96 + 0.03).clamp(0.0, 1.0);
             if self.end {
                 c = (end + c * 0.75).clamp(0.0, 1.0);
             }
+            *out = c;
+        }
+        let mixed = night_vision_scale(mixed, self.night_vision);
+        let mut out = [0.0; 3];
+        for (out, c) in out.iter_mut().zip(mixed) {
+            let c = c.clamp(0.0, 1.0);
             let inv = 1.0 - c;
             let boosted = 1.0 - inv * inv * inv * inv;
             let c = c + (boosted - c) * self.gamma;
@@ -1002,6 +1199,25 @@ mod lighting_tests {
         };
         assert_eq!(night.at(&world, point), night.light(15, 0));
         assert!(night.at(&world, point)[2] < Lighting::FULL.at(&world, point)[2]);
+    }
+
+    #[test]
+    fn night_vision_lifts_the_brightest_channel_to_full() {
+        let seeing = Lighting {
+            sun: 0.2,
+            night_vision: 1.0,
+            ..Lighting::FULL
+        };
+        let dark = Lighting {
+            sun: 0.2,
+            ..Lighting::FULL
+        };
+        let lit = seeing.light(4, 0);
+        assert!(lit[2] > dark.light(4, 0)[2]);
+        assert!(lit.iter().any(|c| *c > 0.98), "{lit:?}");
+        assert_eq!(night_vision_strength(0, 0.0), 0.0);
+        assert_eq!(night_vision_strength(400, 0.0), 1.0);
+        assert!(night_vision_strength(100, 0.5) <= 1.0);
     }
 
     #[test]

@@ -16,6 +16,9 @@ const META_HIT_TIME: usize = 17;
 const FUSE_TICKS: i32 = 30;
 const FUSE_SCALE: f32 = 28.0;
 const CREEPER: u8 = 50;
+const HORSE: u8 = 100;
+const HORSE_FLAGS_INDEX: usize = 16;
+const HORSE_REARING: i32 = 64;
 const CREEPER_FUSE_INDEX: usize = 16;
 const MAX_CATCH_UP_TICKS: u32 = 10;
 const BODY_TURN: f32 = 0.3;
@@ -56,6 +59,7 @@ pub struct Sample {
     pub hurt: bool,
     pub death: f32,
     pub swell: f32,
+    pub rear: f32,
     pub shake: f32,
     pub hit: f32,
     pub chase: [f64; 3],
@@ -92,6 +96,8 @@ pub struct Motion {
     dead: bool,
     fuse: i32,
     prev_fuse: i32,
+    rear: f32,
+    prev_rear: f32,
     shake_time: i32,
     hit_time: i32,
     seen_hit: i32,
@@ -144,6 +150,8 @@ impl Motion {
             dead: false,
             fuse: 0,
             prev_fuse: 0,
+            rear: 0.0,
+            prev_rear: 0.0,
             shake_time: 0,
             hit_time: 0,
             seen_hit: 0,
@@ -261,6 +269,14 @@ impl Motion {
         } else {
             self.fuse = (self.fuse - 1).max(0);
         }
+        self.prev_rear = self.rear;
+        if matches!(entity.kind, EntityKind::Mob { kind: HORSE })
+            && entity.meta_int(HORSE_FLAGS_INDEX) & HORSE_REARING != 0
+        {
+            self.rear = (self.rear + (1.0 - self.rear) * 0.4 + 0.05).min(1.0);
+        } else {
+            self.rear = (self.rear - self.rear * 0.4 - 0.05).max(0.0);
+        }
         self.age = self.age.wrapping_add(1);
     }
 
@@ -337,6 +353,7 @@ impl Motion {
             },
             hit: (self.hit_time as f32 - t).max(0.0),
             swell: (self.prev_fuse as f32 + (self.fuse - self.prev_fuse) as f32 * t) / FUSE_SCALE,
+            rear: self.prev_rear + (self.rear - self.prev_rear) * t,
             chase: std::array::from_fn(|i| {
                 lerp(self.prev_chase[i], self.chase[i]) - lerp(self.prev_pos[i], self.pos[i])
             }),

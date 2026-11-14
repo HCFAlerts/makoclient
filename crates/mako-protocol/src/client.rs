@@ -156,6 +156,16 @@ pub enum ServerEvent {
         collector: i32,
     },
     Difficulty(u8),
+    SignEditor {
+        position: [i32; 3],
+    },
+    Map(crate::play::misc::Map),
+    Bed {
+        entity_id: i32,
+        position: [i32; 3],
+    },
+    Camera(i32),
+    WorldBorder(crate::play::misc::WorldBorder),
     EntityAttached {
         id: i32,
         vehicle: i32,
@@ -949,13 +959,16 @@ impl ReadLoop {
             ClientboundPacket::EntityIdle(_)
             | ClientboundPacket::CombatEvent(_)
             | ClientboundPacket::UpdateEntityNbt(_) => {}
-            ClientboundPacket::UseBed(_)
-            | ClientboundPacket::Map(_)
-            | ClientboundPacket::SignEditorOpen(_)
-            | ClientboundPacket::Camera(_)
-            | ClientboundPacket::WorldBorder(_) => {
-                self.shared.skipped.fetch_add(1, Ordering::Relaxed);
-            }
+            ClientboundPacket::UseBed(p) => self.emit(ServerEvent::Bed {
+                entity_id: p.entity_id,
+                position: [p.position.x, p.position.y, p.position.z],
+            })?,
+            ClientboundPacket::Map(p) => self.emit(ServerEvent::Map(p))?,
+            ClientboundPacket::SignEditorOpen(p) => self.emit(ServerEvent::SignEditor {
+                position: [p.position.x, p.position.y, p.position.z],
+            })?,
+            ClientboundPacket::Camera(p) => self.emit(ServerEvent::Camera(p.entity_id))?,
+            ClientboundPacket::WorldBorder(p) => self.emit(ServerEvent::WorldBorder(p))?,
             ClientboundPacket::AttachEntity(p) => self.emit(ServerEvent::EntityAttached {
                 id: p.entity_id,
                 vehicle: p.vehicle_id,
@@ -997,6 +1010,14 @@ impl ReadLoop {
                     id: p.entity_id,
                     entity,
                 })?;
+                if let Ok(entries) = metadata_entries(&p.metadata)
+                    && !entries.is_empty()
+                {
+                    self.emit(ServerEvent::EntityMeta {
+                        id: p.entity_id,
+                        entries,
+                    })?;
+                }
             }
             ClientboundPacket::SpawnObject(p) => {
                 let mut entity = Entity::new(
@@ -2035,6 +2056,10 @@ mod tests {
         assert!(entity.is_sneaking());
         assert!(matches!(
             expect_event(&conn),
+            ServerEvent::EntityMeta { id: 2, .. }
+        ));
+        assert!(matches!(
+            expect_event(&conn),
             ServerEvent::EntityFlags { id: 2, flags: 0 }
         ));
         assert!(matches!(
@@ -2719,6 +2744,80 @@ mod tests {
         assert!(matches!(
             conn.try_recv(),
             Err(TryRecvError::Disconnected | TryRecvError::Empty)
+        ));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn bed_map_sign_editor_camera_and_border_packets_become_events() {
+        use crate::play::misc::{
+            Camera, Map, MapIcon, MapPatch, SignEditorOpen, UseBed, WorldBorder,
+        };
+
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login_with_compression();
+            s.send(&cb::JoinGame {
+                entity_id: 1,
+                gamemode: 0,
+                dimension: 0,
+                difficulty: 0,
+                max_players: 10,
+                level_type: "default".into(),
+                reduced_debug_info: false,
+            });
+            s.send(&UseBed {
+                entity_id: 7,
+                position: Position { x: 1, y: 64, z: -2 },
+            });
+            s.send(&Map {
+                item_damage: 3,
+                scale: 1,
+                icons: vec![MapIcon {
+                    direction_and_type: 0x31,
+                    x: -4,
+                    z: 5,
+                }],
+                patch: Some(MapPatch {
+                    columns: 2,
+                    rows: 1,
+                    x: 10,
+                    z: 20,
+                    data: vec![4, 5],
+                }),
+            });
+            s.send(&SignEditorOpen {
+                position: Position { x: 3, y: 65, z: 4 },
+            });
+            s.send(&Camera { entity_id: 9 });
+            s.send(&WorldBorder::SetSize { diameter: 40.0 });
+            s.finish();
+        });
+        let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        assert!(matches!(expect_event(&conn), ServerEvent::Joined { .. }));
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::Bed {
+                entity_id: 7,
+                position: [1, 64, -2]
+            }
+        ));
+        let ServerEvent::Map(map) = expect_event(&conn) else {
+            panic!("expected Map");
+        };
+        assert_eq!((map.item_damage, map.scale, map.icons.len()), (3, 1, 1));
+        assert_eq!(map.patch.unwrap().data, vec![4, 5]);
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::SignEditor {
+                position: [3, 65, 4]
+            }
+        ));
+        assert!(matches!(expect_event(&conn), ServerEvent::Camera(9)));
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::WorldBorder(WorldBorder::SetSize { diameter }) if diameter == 40.0
         ));
         server.join().unwrap();
     }

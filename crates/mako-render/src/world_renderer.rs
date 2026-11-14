@@ -136,6 +136,7 @@ pub struct WorldRenderer {
     gamma: f32,
     ambient_light: f32,
     torch_flicker: f32,
+    night_vision: f32,
     end_light: bool,
     atlas_texture: wgpu::Texture,
     atlas_view: wgpu::TextureView,
@@ -571,6 +572,7 @@ impl WorldRenderer {
             gamma: 0.0,
             ambient_light: 0.0,
             torch_flicker: 0.0,
+            night_vision: 0.0,
             end_light: false,
             atlas_texture,
             atlas_view,
@@ -590,7 +592,21 @@ impl WorldRenderer {
     }
 
     pub fn light_params(&self) -> [f32; 4] {
-        [self.sun_brightness, self.gamma, self.ambient_light, 0.0]
+        [
+            self.sun_brightness,
+            self.gamma,
+            self.ambient_light,
+            self.torch_flicker,
+        ]
+    }
+
+    pub fn light_extra(&self) -> [f32; 4] {
+        [
+            f32::from(u8::from(self.end_light)),
+            self.night_vision,
+            self.torch_flicker,
+            0.0,
+        ]
     }
 
     pub fn set_animations(&mut self, animator: Animator) {
@@ -729,7 +745,12 @@ impl WorldRenderer {
             ambient: self.ambient_light,
             flicker: self.torch_flicker,
             end: self.end_light,
+            night_vision: self.night_vision,
         }
+    }
+
+    pub fn set_night_vision(&mut self, strength: f32) {
+        self.night_vision = strength.clamp(0.0, 1.0);
     }
 
     pub fn set_torch_flicker(&mut self, flicker: f32) {
@@ -880,7 +901,7 @@ impl WorldRenderer {
                 self.ambient_light,
                 self.torch_flicker,
             ],
-            extra: [f32::from(u8::from(self.end_light)), 0.0, 0.0, 0.0],
+            extra: self.light_extra(),
         };
         uniforms.set(Slot::World, bytemuck::bytes_of(&uniform));
         let frustum = Frustum::from_view_proj(view_proj);

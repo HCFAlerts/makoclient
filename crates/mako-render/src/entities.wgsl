@@ -65,7 +65,7 @@ fn fs_main(v: VertexOut) -> @location(0) vec4<f32> {
     return vec4<f32>(mix(tinted * v.color.rgb, fog.color_end.rgb, f), base.a * v.color.a);
 }
 
-const SHEET_SIZE: vec2<f32> = vec2<f32>(1024.0, 4224.0);
+const SHEET_SIZE: vec2<f32> = vec2<f32>(1024.0, 4608.0);
 const GLINT_ORIGIN: vec2<f32> = vec2<f32>(0.0, 4160.0);
 
 @fragment
@@ -78,7 +78,7 @@ fn fs_glint(v: VertexOut) -> @location(0) vec4<f32> {
     let pixel = GLINT_ORIGIN + t * 64.0;
     let g = textureSample(sheet, sheet_sampler, pixel / SHEET_SIZE);
     let f = fog_factor(length(v.rel));
-    return vec4<f32>(g.rgb * vec3<f32>(0.5, 0.25, 0.8) * 0.8 * (1.0 - f), 1.0);
+    return vec4<f32>(g.rgb * v.color.rgb * 0.8 * (1.0 - f), 1.0);
 }
 
 const EMISSIVE_CELL: vec2<f32> = vec2<f32>(64.0, 32.0);
@@ -96,4 +96,16 @@ fn fs_emissive(v: VertexOut) -> @location(0) vec4<f32> {
         1.0,
     );
     return vec4<f32>(texel.rgb * v.color.rgb * (1.0 - f), 1.0);
+}
+
+const BORDER_ORIGIN: vec2<f32> = vec2<f32>(0.0, 4352.0);
+
+@fragment
+fn fs_border(v: VertexOut) -> @location(0) vec4<f32> {
+    let pixel = BORDER_ORIGIN + fract(v.uv) * 256.0;
+    let texel = textureSample(sheet, sheet_sampler, pixel / SHEET_SIZE);
+    if (texel.a * v.color.a < 0.01) {
+        discard;
+    }
+    return vec4<f32>(texel.rgb * v.color.rgb, texel.a * v.color.a);
 }

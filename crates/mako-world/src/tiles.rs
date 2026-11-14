@@ -14,6 +14,7 @@ pub const BEACON: u16 = 138;
 pub const MOB_SPAWNER: u16 = 52;
 pub const ENCHANTING_TABLE: u16 = 116;
 pub const END_PORTAL: u16 = 119;
+pub const FLOWER_POT: u16 = 140;
 
 pub const LID_STEP: f32 = 0.1;
 pub const MAX_PATTERNS: usize = 16;
@@ -30,6 +31,7 @@ pub enum TileKind {
     Spawner,
     EnchantingTable,
     EndPortal,
+    FlowerPot,
 }
 
 pub const fn kind_of(id: u16) -> Option<TileKind> {
@@ -44,6 +46,7 @@ pub const fn kind_of(id: u16) -> Option<TileKind> {
         MOB_SPAWNER => TileKind::Spawner,
         ENCHANTING_TABLE => TileKind::EnchantingTable,
         END_PORTAL => TileKind::EndPortal,
+        FLOWER_POT => TileKind::FlowerPot,
         _ => return None,
     })
 }
@@ -76,6 +79,9 @@ pub enum TileData {
     },
     Spawner {
         mob: String,
+    },
+    FlowerPot {
+        contents: u8,
     },
 }
 
@@ -180,6 +186,15 @@ impl Tiles {
 
     pub fn iter(&self) -> impl Iterator<Item = (&[i32; 3], &Tile)> {
         self.tiles.iter()
+    }
+
+    pub fn flower_pots(&self) -> impl Iterator<Item = ([i32; 3], u8)> + '_ {
+        self.tiles.iter().filter_map(|(at, tile)| match tile.data {
+            TileData::FlowerPot { contents } if tile.kind == TileKind::FlowerPot => {
+                Some((*at, contents))
+            }
+            _ => None,
+        })
     }
 
     pub fn lid(&self, at: [i32; 3]) -> Option<&Lid> {
