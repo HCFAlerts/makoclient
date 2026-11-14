@@ -180,6 +180,7 @@ pub struct MobInstance {
     pub flash: f32,
     pub swell: f32,
     pub shake: f32,
+    pub rear: f32,
     pub light: [f32; 3],
 }
 
@@ -202,6 +203,7 @@ impl MobInstance {
             flash: 0.0,
             swell: 0.0,
             shake: 0.0,
+            rear: 0.0,
             light: [1.0; 3],
         }
     }
@@ -643,12 +645,45 @@ fn animate(rig: &mut Rig, p: &MobInstance) {
             rig.look_added(HORSE_HEAD, p);
             rig.look_added(HORSE_NECK, p);
             rig.angles(HORSE_TAIL).x += (p.age * 0.1).sin() * 0.05;
-            rig.angles(HORSE_LEGS).x = s.cos() * a;
-            rig.angles(HORSE_LEGS + 1).x = (s + PI).cos() * a;
-            rig.angles(HORSE_LEGS + 2).x = (s + PI).cos() * a;
-            rig.angles(HORSE_LEGS + 3).x = s.cos() * a;
+            let walk = a * (1.0 - p.rear);
+            rig.angles(HORSE_LEGS).x = s.cos() * walk;
+            rig.angles(HORSE_LEGS + 1).x = (s + PI).cos() * walk;
+            rig.angles(HORSE_LEGS + 2).x = (s + PI).cos() * walk;
+            rig.angles(HORSE_LEGS + 3).x = s.cos() * walk;
+            if p.rear > 0.0 {
+                rear_horse(rig, p.rear);
+            }
         }
         MobKind::Slime | MobKind::MagmaCube => {}
+    }
+}
+
+const HORSE_REAR_TILT: f32 = -PI / 4.0;
+const HORSE_REAR_HOOVES: f32 = -0.9;
+const HORSE_BODY_PIVOT: Vec3 = Vec3::new(0.0, 11.0, 9.0);
+
+fn rear_horse(rig: &mut Rig, rear: f32) {
+    let tilt = HORSE_REAR_TILT * rear;
+    let (sin, cos) = tilt.sin_cos();
+    rig.angles(HORSE_BODY).x = tilt;
+    let front = [
+        HORSE_HEAD,
+        HORSE_NECK,
+        HORSE_MANE,
+        HORSE_TAIL,
+        HORSE_LEGS + 2,
+        HORSE_LEGS + 3,
+        HORSE_EARS,
+        DONKEY_EARS,
+    ];
+    for i in front {
+        let d = Vec3::from(HORSE[i].pivot) - HORSE_BODY_PIVOT;
+        *rig.pivot(i) =
+            HORSE_BODY_PIVOT + Vec3::new(d.x, d.y * cos - d.z * sin, d.y * sin + d.z * cos);
+        rig.angles(i).x += tilt;
+    }
+    for i in [HORSE_LEGS + 2, HORSE_LEGS + 3] {
+        rig.angles(i).x = tilt + HORSE_REAR_HOOVES * rear;
     }
 }
 

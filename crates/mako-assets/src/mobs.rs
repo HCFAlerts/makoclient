@@ -52,6 +52,7 @@ mob_textures! {
     Bat => "entity/bat.png", 64, 64;
     Guardian => "entity/guardian.png", 64, 64;
     GuardianElder => "entity/guardian_elder.png", 64, 64;
+    GuardianBeam => "entity/guardian_beam.png", 64, 32;
     Snowman => "entity/snowman.png", 64, 64;
     ArmorStand => "entity/armorstand/wood.png", 64, 64;
     ExperienceOrb => "entity/experience_orb.png", 64, 64;

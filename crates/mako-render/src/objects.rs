@@ -15,6 +15,9 @@ const HURT_TINT: f32 = 0.3;
 const LEASH_SEGMENTS: usize = 24;
 const LINE_SEGMENTS: usize = 16;
 const ARROW_SCALE: f32 = 0.05625;
+const GUARDIAN_BEAM_RADIUS: f32 = 0.282;
+const GUARDIAN_BEAM_TILES: f32 = 2.5;
+const GUARDIAN_BEAM_SEGMENTS: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PaintingArt {
@@ -538,6 +541,65 @@ impl EntityMesh {
         }
     }
 
+    pub fn guardian_beam(&mut self, from: Vec3, to: Vec3, progress: f32, time: f32) {
+        let axis = to - from;
+        let length = axis.length();
+        if length < 1e-3 || !length.is_finite() {
+            return;
+        }
+        let f = axis / length;
+        let seed = if f.y.abs() > 0.99 { Vec3::X } else { Vec3::Y };
+        let side = f.cross(seed).normalize_or_zero();
+        let up = side.cross(f).normalize_or_zero();
+        let strength = progress.clamp(0.0, 1.0);
+        let heat = strength * strength;
+        let color = [
+            (64.0 + heat * 191.0) / 255.0,
+            (32.0 + heat * 191.0) / 255.0,
+            (128.0 - heat * 64.0) / 255.0,
+            1.0,
+        ];
+        let origin = texture_origin(MobTexture::GuardianBeam);
+        let spin = time * 0.05 * -1.5;
+        let corner = |step: usize| {
+            let angle =
+                spin + std::f32::consts::FRAC_PI_4 + step as f32 * std::f32::consts::FRAC_PI_2;
+            (side * angle.cos() + up * angle.sin()) * GUARDIAN_BEAM_RADIUS
+        };
+        let scroll = (time * 0.5).fract();
+        let tiles = length * GUARDIAN_BEAM_TILES;
+        let segments = tiles.ceil() as usize + 1;
+        for index in 0..segments.min(GUARDIAN_BEAM_SEGMENTS) {
+            let start = (index as f32 - scroll).max(0.0);
+            let end = (index as f32 + 1.0 - scroll).min(tiles);
+            if end <= start {
+                continue;
+            }
+            let v0 = (start - (index as f32 - scroll)) * 32.0;
+            let v1 = v0 + (end - start) * 32.0;
+            let a = from + f * (start / GUARDIAN_BEAM_TILES);
+            let b = from + f * (end / GUARDIAN_BEAM_TILES);
+            for step in 0..4 {
+                let (c0, c1) = (corner(step), corner(step + 1));
+                let uv = [
+                    sheet_uv(origin, 0.0, v0),
+                    sheet_uv(origin, 32.0, v0),
+                    sheet_uv(origin, 32.0, v1),
+                    sheet_uv(origin, 0.0, v1),
+                ];
+                let corners = [a + c0, a + c1, b + c1, b + c0];
+                self.quad(Layer::Model, corners, uv, color, [1.0, 0.0]);
+                self.quad(
+                    Layer::Model,
+                    [corners[3], corners[2], corners[1], corners[0]],
+                    [uv[3], uv[2], uv[1], uv[0]],
+                    color,
+                    [1.0, 0.0],
+                );
+            }
+        }
+    }
+
     pub fn leash_knot(&mut self, center: Vec3, lamp: [f32; 3]) {
         let origin = texture_origin(MobTexture::LeashKnot);
         let m = Mat4::from_translation(center + Vec3::Y * 0.25)
@@ -937,6 +999,12 @@ mod tests {
         let mut mesh = EntityMesh::default();
         mesh.item_frame(Vec3::ZERO, 2, None, None, 3, lamp);
         assert!(mesh.quad_count() > 10);
+        let mut mesh = EntityMesh::default();
+        mesh.guardian_beam(Vec3::ZERO, Vec3::new(0.0, 0.0, 3.0), 0.5, 7.0);
+        assert!(mesh.quad_count() >= 8);
+        let mut empty = EntityMesh::default();
+        empty.guardian_beam(Vec3::ONE, Vec3::ONE, 0.5, 7.0);
+        assert_eq!(empty.quad_count(), 0);
         let mut mesh = EntityMesh::default();
         mesh.xp_orb(Vec3::ZERO, 5, 3.0, Vec3::X, Vec3::Y, lamp);
         assert_eq!(mesh.quad_count(), 1);

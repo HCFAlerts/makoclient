@@ -740,6 +740,20 @@ fn cart_block(kind: i32) -> Option<i32> {
     }
 }
 
+const GUARDIAN_KIND: u8 = 68;
+const GUARDIAN_TARGET_INDEX: usize = 17;
+const GUARDIAN_BEAM_TICKS: f32 = 80.0;
+
+fn charging(entity: &Entity) -> bool {
+    match entity.kind {
+        EntityKind::Player { .. } => entity.is_using_item(),
+        EntityKind::Mob {
+            kind: GUARDIAN_KIND,
+        } => entity.meta_int(GUARDIAN_TARGET_INDEX) != 0,
+        _ => false,
+    }
+}
+
 fn object_drawn(kind: EntityKind) -> bool {
     match kind {
         EntityKind::XpOrb { .. } | EntityKind::Painting { .. } => true,
@@ -3417,9 +3431,9 @@ impl App {
         let entities = &self.world.entities;
         self.entity_view.retain(|id, _| entities.get(*id).is_some());
         self.use_draw
-            .retain(|id, _| entities.get(*id).is_some_and(Entity::is_using_item));
+            .retain(|id, _| entities.get(*id).is_some_and(charging));
         for (id, entity) in entities.iter() {
-            if entity.is_using_item() && matches!(entity.kind, EntityKind::Player { .. }) {
+            if charging(entity) {
                 *self.use_draw.entry(*id).or_insert(0.0) += dt * 20.0;
             }
         }
@@ -3522,9 +3536,22 @@ impl App {
             instance.hurt = sample.hurt;
             instance.death = sample.death;
             instance.swell = sample.swell;
+            instance.rear = sample.rear;
             instance.shake = sample.shake;
             instance.light = light;
             mesh.mob(&instance);
+            if kind == MobKind::Guardian
+                && let Some(&ticks) = self.use_draw.get(id)
+                && let Some((target, target_height)) = self.beam_target(entity, t)
+            {
+                let eye = sample.position + Vec3::Y * (height * 0.5);
+                mesh.guardian_beam(
+                    eye,
+                    target + Vec3::Y * target_height,
+                    ticks / GUARDIAN_BEAM_TICKS,
+                    sample.age,
+                );
+            }
             if kind == MobKind::Enderman && instance.look.carried != 0 {
                 let mut worn = Worn::plain(instance.look.carried);
                 worn.damage = i16::from(instance.look.carried_meta);
@@ -3533,6 +3560,17 @@ impl App {
                 }
             }
         }
+    }
+
+    fn beam_target(&self, guardian: &Entity, t: f32) -> Option<(Vec3, f32)> {
+        let id = guardian.meta_int(GUARDIAN_TARGET_INDEX);
+        let target = self.world.entities.get(id)?;
+        let at = self.animator.get(id)?.sample(t).position;
+        let height = match target.kind {
+            EntityKind::Mob { kind } => mob_size(kind).map_or(1.0, |size| size.height),
+            _ => PLAYER_HEIGHT,
+        };
+        Some((at, height * 0.5))
     }
 
     fn push_objects(
