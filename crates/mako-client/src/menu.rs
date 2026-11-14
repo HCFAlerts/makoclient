@@ -446,7 +446,10 @@ impl Menu {
     }
 
     pub fn fail(&mut self, reason: String) {
-        self.page = Page::Disconnected { reason };
+        self.page = Page::Disconnected {
+            kind: DisconnectKind::Failed,
+            reason,
+        };
     }
 
     pub fn open_worlds(&mut self) {
@@ -2273,7 +2276,13 @@ mod tests {
         for page in pages {
             m.page = page;
             ui.begin(854, 480, 2.0);
-            m.draw(&mut ui, &font, Instant::now(), MenuTheme::default());
+            m.draw(
+                &mut ui,
+                &font,
+                Instant::now(),
+                MenuTheme::default(),
+                &Arc::new(Translations::default()),
+            );
         }
         let _ = std::fs::remove_dir_all(dir);
     }

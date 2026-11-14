@@ -3664,6 +3664,7 @@ impl App {
             {
                 log::info!("server did not send a spawn position");
                 self.leave_game(Page::Disconnected {
+                    kind: DisconnectKind::Lost,
                     reason: "The server logged you in but did not send a spawn position.".into(),
                 });
             }

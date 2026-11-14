@@ -1570,7 +1570,13 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         let scale = gui_scale(width, height);
         let ui = renderer.ui_mut();
         ui.begin(width, height, scale);
-        menu.draw(ui, &font, Instant::now(), mako_mods::MenuTheme::default());
+        menu.draw(
+            ui,
+            &font,
+            Instant::now(),
+            mako_mods::MenuTheme::default(),
+            &Arc::new(Translations::default()),
+        );
         let image = renderer.capture(&Camera::new(Vec3::ZERO, 0.0, 0.0))?;
         let png = mako_assets::encode_png(&image)?;
         std::fs::write(path, png).with_context(|| format!("cannot write {}", path.display()))?;
@@ -2035,7 +2041,13 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         if let Some((x, y)) = scene.cursor {
             title.set_cursor(x, y);
         }
-        title.draw(ui, &font, std::time::Instant::now(), title_theme);
+        title.draw(
+            ui,
+            &font,
+            std::time::Instant::now(),
+            title_theme,
+            &Arc::new(Translations::default()),
+        );
         title.pump_icons(&renderer);
     }
     if let Some(preview) = preview {
