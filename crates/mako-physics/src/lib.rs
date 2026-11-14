@@ -2,6 +2,7 @@ mod aabb;
 mod activate;
 mod combat;
 mod dig;
+mod fall;
 mod liquid;
 mod math;
 mod placing;
@@ -20,6 +21,7 @@ pub use combat::{
     UseTicks, distance, entity_box, eye_medium, intercept, look_vector, outline_box, pick,
 };
 pub use dig::is_diggable;
+pub use fall::{fall_damage, landing_multiplier};
 pub use math::{cos, floor_double, sin, sqrt_float};
 pub use player::{
     Abilities, Effects, EntityAction, Input, MovePacket, Player, SentState, TickOutput,

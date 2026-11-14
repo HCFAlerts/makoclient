@@ -140,6 +140,16 @@ pub enum ServerEvent {
         reason: u8,
         value: f32,
     },
+    Abilities {
+        flags: u8,
+        fly_speed: f32,
+        walk_speed: f32,
+    },
+    EntityAttached {
+        id: i32,
+        vehicle: i32,
+        leash: bool,
+    },
     PluginMessage {
         channel: String,
         data: Vec<u8>,
@@ -797,6 +807,16 @@ impl ReadLoop {
             ClientboundPacket::ChangeGameState(p) => self.emit(ServerEvent::GameState {
                 reason: p.reason,
                 value: p.value,
+            })?,
+            ClientboundPacket::PlayerAbilities(p) => self.emit(ServerEvent::Abilities {
+                flags: p.flags,
+                fly_speed: p.fly_speed,
+                walk_speed: p.walk_speed,
+            })?,
+            ClientboundPacket::AttachEntity(p) => self.emit(ServerEvent::EntityAttached {
+                id: p.entity_id,
+                vehicle: p.vehicle_id,
+                leash: p.leash,
             })?,
             ClientboundPacket::PluginMessage(p) => self.emit(ServerEvent::PluginMessage {
                 channel: p.channel,

@@ -219,7 +219,7 @@ pub fn collision_boxes(
             }
         }
         Kind::Wall => wall(world, x, y, z, &mut put),
-        Kind::Pane => pane(world, x, y, z, &mut put),
+        Kind::Pane => pane(world, x, y, z, id, &mut put),
         Kind::SnowLayer => {
             let height = f64::from(f32::from(meta & 7) * 0.125f32);
             put([0.0, 0.0, 0.0, 1.0, height, 1.0]);
@@ -488,16 +488,16 @@ fn wall(world: &World, x: i32, y: i32, z: i32, put: &mut impl FnMut([f64; 6])) {
     put([f, 0.0, f2, f1, 1.5, f3]);
 }
 
-fn pane_connects(world: &World, x: i32, y: i32, z: i32) -> bool {
+fn pane_connects(world: &World, x: i32, y: i32, z: i32, own: u16) -> bool {
     let id = world.block(x, y, z).id();
-    is_opaque_cube(id) || matches!(id, 101 | 102 | 160 | 20 | 95)
+    is_opaque_cube(id) || id == own || matches!(id, 20 | 95 | 160)
 }
 
-fn pane(world: &World, x: i32, y: i32, z: i32, put: &mut impl FnMut([f64; 6])) {
-    let n = pane_connects(world, x, y, z - 1);
-    let s = pane_connects(world, x, y, z + 1);
-    let w = pane_connects(world, x - 1, y, z);
-    let e = pane_connects(world, x + 1, y, z);
+fn pane(world: &World, x: i32, y: i32, z: i32, own: u16, put: &mut impl FnMut([f64; 6])) {
+    let n = pane_connects(world, x, y, z - 1, own);
+    let s = pane_connects(world, x, y, z + 1, own);
+    let w = pane_connects(world, x - 1, y, z, own);
+    let e = pane_connects(world, x + 1, y, z, own);
     let any = w || e || n || s;
     if (!w || !e) && any {
         if w {
@@ -821,10 +821,10 @@ pub fn selection_boxes(
             put([a, 0.0, c, b, top, d]);
         }
         Kind::Pane => {
-            let n = pane_connects(world, x, y, z - 1);
-            let s = pane_connects(world, x, y, z + 1);
-            let w = pane_connects(world, x - 1, y, z);
-            let e = pane_connects(world, x + 1, y, z);
+            let n = pane_connects(world, x, y, z - 1, id);
+            let s = pane_connects(world, x, y, z + 1, id);
+            let w = pane_connects(world, x - 1, y, z, id);
+            let e = pane_connects(world, x + 1, y, z, id);
             let any = w || e || n || s;
             let (mut a, mut b, mut c, mut d) = (0.4375, 0.5625, 0.4375, 0.5625);
             if (!w || !e) && any {

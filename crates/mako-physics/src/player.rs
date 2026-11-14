@@ -30,18 +30,44 @@ pub struct Input {
     pub using_item: bool,
 }
 
+const EFFECT_SPEED: u8 = 1;
+const EFFECT_SLOWNESS: u8 = 2;
+const EFFECT_JUMP_BOOST: u8 = 8;
+const EFFECT_BLINDNESS: u8 = 15;
+const FLY_TOGGLE_WINDOW: i32 = 7;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Effects {
-    pub speed: u8,
-    pub slowness: u8,
-    pub jump_boost: u8,
+    pub speed: i16,
+    pub slowness: i16,
+    pub jump_boost: i16,
+    pub blindness: bool,
+}
+
+impl Effects {
+    pub fn of(active: &mako_world::Effects) -> Self {
+        let level = |id: u8| {
+            active
+                .get(id)
+                .map_or(0, |effect| i16::from(effect.amplifier) + 1)
+        };
+        Self {
+            speed: level(EFFECT_SPEED),
+            slowness: level(EFFECT_SLOWNESS),
+            jump_boost: level(EFFECT_JUMP_BOOST),
+            blindness: active.get(EFFECT_BLINDNESS).is_some(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Abilities {
     pub allow_flying: bool,
     pub flying: bool,
+    pub invulnerable: bool,
+    pub creative: bool,
     pub fly_speed: f32,
+    pub walk_speed: f32,
 }
 
 impl Default for Abilities {
@@ -49,8 +75,35 @@ impl Default for Abilities {
         Self {
             allow_flying: false,
             flying: false,
+            invulnerable: false,
+            creative: false,
             fly_speed: 0.05,
+            walk_speed: 0.1,
         }
+    }
+}
+
+impl Abilities {
+    pub fn flags(&self) -> u8 {
+        u8::from(self.invulnerable)
+            | u8::from(self.flying) << 1
+            | u8::from(self.allow_flying) << 2
+            | u8::from(self.creative) << 3
+    }
+
+    pub fn apply_flags(&mut self, flags: u8) {
+        self.invulnerable = flags & 0x01 != 0;
+        self.flying = flags & 0x02 != 0;
+        self.allow_flying = flags & 0x04 != 0;
+        self.creative = flags & 0x08 != 0;
+    }
+
+    pub fn configure(&mut self, gamemode: u8) {
+        let mode = gamemode & 7;
+        self.creative = mode == 1;
+        self.allow_flying = mode == 1 || mode == 3;
+        self.invulnerable = mode == 1 || mode == 3;
+        self.flying = mode == 3 || (self.flying && self.allow_flying);
     }
 }
 
@@ -102,6 +155,7 @@ pub struct SentState {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TickOutput {
+    pub send_abilities: bool,
     pub sprint_action: Option<EntityAction>,
     pub sneak_action: Option<EntityAction>,
     pub packet: MovePacket,
@@ -133,8 +187,11 @@ pub struct Player<R: Ruleset = V189> {
     pub effects: Effects,
     pub abilities: Abilities,
     pub sensitivity: f32,
+    pub spectator: bool,
     in_web: bool,
     jump_input: bool,
+    fly_toggle_timer: i32,
+    send_abilities: bool,
     move_strafe: f32,
     move_forward: f32,
     jump_ticks: i32,
@@ -216,8 +273,11 @@ impl<R: Ruleset> Player<R> {
             effects: Effects::default(),
             abilities: Abilities::default(),
             sensitivity: 0.5,
+            spectator: false,
             in_web: false,
             jump_input: false,
+            fly_toggle_timer: 0,
+            send_abilities: false,
             move_strafe: 0.0,
             move_forward: 0.0,
             jump_ticks: 0,
@@ -338,6 +398,10 @@ impl<R: Ruleset> Player<R> {
     }
 
     pub fn tick(&mut self, world: &World, input: &Input) -> TickOutput {
+        self.effects = Effects::of(&world.effects);
+        if self.spectator {
+            self.on_ground = false;
+        }
         self.head_yaw = self.yaw;
         self.prev_x = self.x;
         self.prev_y = self.y;
@@ -400,6 +464,7 @@ impl<R: Ruleset> Player<R> {
         if input.right {
             self.move_strafe -= 1.0;
         }
+        let was_jumping = self.jump_input;
         self.jump_input = input.jump;
         self.sneaking = input.sneak;
         if self.sneaking {
@@ -421,6 +486,7 @@ impl<R: Ruleset> Player<R> {
             && !self.sprinting
             && can_sprint
             && !input.using_item
+            && !self.effects.blindness
         {
             if self.sprint_toggle_timer <= 0 && !input.sprint {
                 self.sprint_toggle_timer = 7;
@@ -432,6 +498,7 @@ impl<R: Ruleset> Player<R> {
             && self.move_forward >= threshold
             && can_sprint
             && !input.using_item
+            && !self.effects.blindness
             && input.sprint
         {
             self.sprinting = true;
@@ -442,6 +509,19 @@ impl<R: Ruleset> Player<R> {
             self.sprinting = false;
         }
 
+        if self.abilities.allow_flying {
+            if self.spectator {
+                self.abilities.flying = true;
+            } else if !was_jumping && self.jump_input {
+                if self.fly_toggle_timer == 0 {
+                    self.fly_toggle_timer = FLY_TOGGLE_WINDOW;
+                } else {
+                    self.abilities.flying = !self.abilities.flying;
+                    self.send_abilities = true;
+                    self.fly_toggle_timer = 0;
+                }
+            }
+        }
         if self.abilities.flying {
             let lift = f64::from(self.abilities.fly_speed * 3.0f32);
             if self.sneaking {
@@ -452,6 +532,9 @@ impl<R: Ruleset> Player<R> {
             }
         }
 
+        if self.fly_toggle_timer > 0 {
+            self.fly_toggle_timer -= 1;
+        }
         if self.jump_ticks > 0 {
             self.jump_ticks -= 1;
         }
@@ -486,8 +569,9 @@ impl<R: Ruleset> Player<R> {
             self.jump_movement_factor =
                 (f64::from(self.jump_movement_factor) + f64::from(SPEED_IN_AIR) * 0.3) as f32;
         }
-        if self.abilities.flying && self.on_ground {
+        if self.abilities.flying && self.on_ground && !self.spectator {
             self.abilities.flying = false;
+            self.send_abilities = true;
         }
     }
 
@@ -496,10 +580,10 @@ impl<R: Ruleset> Player<R> {
         if self.sprinting {
             value *= 1.0 + SPRINT_MODIFIER;
         }
-        if self.effects.speed > 0 {
+        if self.effects.speed != 0 {
             value *= 1.0 + SPEED_MODIFIER * f64::from(self.effects.speed);
         }
-        if self.effects.slowness > 0 {
+        if self.effects.slowness != 0 {
             value *= 1.0 + SLOWNESS_MODIFIER * f64::from(self.effects.slowness);
         }
         value.max(0.0)
@@ -507,7 +591,7 @@ impl<R: Ruleset> Player<R> {
 
     fn jump(&mut self) {
         self.motion_y = f64::from(0.42f32);
-        if self.effects.jump_boost > 0 {
+        if self.effects.jump_boost != 0 {
             self.motion_y += f64::from(f32::from(self.effects.jump_boost) * 0.1f32);
         }
         if self.sprinting {
@@ -543,6 +627,9 @@ impl<R: Ruleset> Player<R> {
     }
 
     fn is_on_ladder(&self, world: &World) -> bool {
+        if self.spectator {
+            return false;
+        }
         let id = world
             .block(
                 floor_double(self.x),
@@ -657,6 +744,13 @@ impl<R: Ruleset> Player<R> {
     }
 
     fn move_entity(&mut self, world: &World, mut vx: f64, mut vy: f64, mut vz: f64) {
+        if self.spectator {
+            self.bb = self.bb.offset(vx, vy, vz);
+            self.x = (self.bb.min_x + self.bb.max_x) / 2.0;
+            self.y = self.bb.min_y;
+            self.z = (self.bb.min_z + self.bb.max_z) / 2.0;
+            return;
+        }
         let mut list = std::mem::take(&mut self.boxes);
         let mut other = std::mem::take(&mut self.scratch);
 
@@ -923,6 +1017,7 @@ impl<R: Ruleset> Player<R> {
             self.last_pitch = pitch;
         }
         TickOutput {
+            send_abilities: std::mem::take(&mut self.send_abilities),
             sprint_action,
             sneak_action,
             packet,

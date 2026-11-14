@@ -30,6 +30,8 @@ pub enum ClientboundPacket {
     BlockBreakAnimation(clientbound::BlockBreakAnimation),
     MapChunkBulk(clientbound::MapChunkBulk),
     ChangeGameState(clientbound::ChangeGameState),
+    PlayerAbilities(clientbound::PlayerAbilities),
+    AttachEntity(clientbound::AttachEntity),
     PluginMessage(clientbound::PluginMessage),
     Disconnect(clientbound::Disconnect),
     SetCompression(clientbound::SetCompression),
@@ -99,6 +101,8 @@ impl ClientboundPacket {
             }
             c::MapChunkBulk::ID => Self::MapChunkBulk(c::MapChunkBulk::decode(payload)?),
             c::ChangeGameState::ID => Self::ChangeGameState(c::ChangeGameState::decode(payload)?),
+            c::PlayerAbilities::ID => Self::PlayerAbilities(c::PlayerAbilities::decode(payload)?),
+            c::AttachEntity::ID => Self::AttachEntity(c::AttachEntity::decode(payload)?),
             c::PluginMessage::ID => Self::PluginMessage(c::PluginMessage::decode(payload)?),
             c::Disconnect::ID => Self::Disconnect(c::Disconnect::decode(payload)?),
             c::SetCompression::ID => Self::SetCompression(c::SetCompression::decode(payload)?),
@@ -175,6 +179,10 @@ pub enum ClientPacket {
     PluginMessage(serverbound::PluginMessage),
     ClickWindow(window::ClickWindow),
     CloseWindow(window::CloseWindowRequest),
+    Abilities(serverbound::PlayerAbilities),
+    SteerVehicle(serverbound::SteerVehicle),
+    CreativeInventory(serverbound::CreativeInventoryAction),
+    EnchantItem(serverbound::EnchantItem),
 }
 
 impl ClientPacket {
@@ -198,6 +206,10 @@ impl ClientPacket {
             Self::PluginMessage(p) => p.encode(),
             Self::ClickWindow(p) => p.encode(),
             Self::CloseWindow(p) => p.encode(),
+            Self::Abilities(p) => p.encode(),
+            Self::SteerVehicle(p) => p.encode(),
+            Self::CreativeInventory(p) => p.encode(),
+            Self::EnchantItem(p) => p.encode(),
         }
     }
 }
@@ -370,6 +382,38 @@ mod tests {
         round_trip(c::ChangeGameState {
             reason: 3,
             value: 1.0,
+        });
+        round_trip(c::PlayerAbilities {
+            flags: 0x0d,
+            fly_speed: 0.05,
+            walk_speed: 0.1,
+        });
+        round_trip(c::AttachEntity {
+            entity_id: 7,
+            vehicle_id: -1,
+            leash: false,
+        });
+        round_trip(s::PlayerAbilities {
+            flags: 0x0f,
+            fly_speed: 0.05,
+            walk_speed: 0.1,
+        });
+        round_trip(s::SteerVehicle {
+            sideways: -0.98,
+            forward: 0.98,
+            flags: s::STEER_JUMP | s::STEER_UNMOUNT,
+        });
+        round_trip(s::CreativeInventoryAction {
+            slot: 36,
+            item: Some(ItemStack::new(1, 64, 0)),
+        });
+        round_trip(s::CreativeInventoryAction {
+            slot: -1,
+            item: None,
+        });
+        round_trip(s::EnchantItem {
+            window_id: 3,
+            enchantment: 1,
         });
         round_trip(c::PluginMessage {
             channel: "MC|Brand".into(),
@@ -994,6 +1038,58 @@ mod tests {
                 yaw: 94.0,
                 pitch: 5.0
             }
+        );
+    }
+
+    #[test]
+    fn movement_and_inventory_packets_use_the_1_8_ids() {
+        assert_eq!(
+            s::SteerVehicle {
+                sideways: 0.0,
+                forward: 1.0,
+                flags: 2
+            }
+            .encode()
+            .unwrap(),
+            vec![0x0c, 0, 0, 0, 0, 0x3f, 0x80, 0, 0, 2]
+        );
+        assert_eq!(
+            s::PlayerAbilities {
+                flags: 2,
+                fly_speed: 0.0,
+                walk_speed: 0.0
+            }
+            .encode()
+            .unwrap()[..2],
+            [0x13, 2]
+        );
+        assert_eq!(
+            s::EnchantItem {
+                window_id: 5,
+                enchantment: 2
+            }
+            .encode()
+            .unwrap(),
+            vec![0x11, 5, 2]
+        );
+        assert_eq!(
+            s::CreativeInventoryAction {
+                slot: 36,
+                item: None
+            }
+            .encode()
+            .unwrap(),
+            vec![0x10, 0, 36, 0xff, 0xff]
+        );
+        assert_eq!(
+            c::AttachEntity {
+                entity_id: 1,
+                vehicle_id: 2,
+                leash: false
+            }
+            .encode()
+            .unwrap(),
+            vec![0x1b, 0, 0, 0, 1, 0, 0, 0, 2, 0]
         );
     }
 }
