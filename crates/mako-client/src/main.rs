@@ -9,6 +9,7 @@ mod chat;
 mod chat_view;
 mod containers;
 mod crosshair;
+mod debug_screen;
 mod demo;
 mod favicon;
 mod font;

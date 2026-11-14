@@ -110,7 +110,7 @@ The [movement dev scene](images/movement-blocks-189.png) shows collision boxes a
 | XP bar and level | ✅ | visual | |
 | Chat (vanilla font, colours, fade, input line) | ✅ | visual | |
 | Chat: wrapping at 320 px, scroll (wheel 7 lines, shift 1, Page Up and Down), click events (open URL only after a confirmation screen, run and suggest command) and hover text ([screenshot](images/server-ui-chat.png)); gap: unicode font, show_item hover | 🟡 | visual | |
-| Debug screen F3 (basic left/right text) | 🟡 | visual | |
+| Debug screen F3: 1.8.9 layout (version, fps and chunk updates, C, E, P, chunk cache, XYZ, block, chunk, facing, biome, light, looked-at block; right side memory, CPU, display, GPU and the targeted block's name and meta), F3+B hitboxes, F3+G chunk borders. Missing: Local Difficulty (no inhabited time is tracked), block state property names (only meta is shown), process memory on Windows (shows unknown), entities culled by distance; F3+H advanced tooltips not done. Scene `--scene debug-screen` | 🟡 | visual | |
 | Titles and action bar (measured): title, subtitle, times, clear, reset, fade in, stay, fade out, 4x and 2x scale, action bar above the hotbar with fade ([screenshot](images/server-ui-hud.png)) | ✅ | visual | |
 | Boss bar from a nearby wither or ender dragon (custom name, health, 100-frame linger after leaving view); max health from the Entity Properties packet | 🟡 | visual | |
 | Scoreboard sidebar (measured): objectives, scores, display slots, teams; sorted score descending then name, 15 lines, red scores, team prefix and suffix, team colour slots ([screenshot](images/server-ui-hud.png)) | ✅ | visual | |

@@ -10,6 +10,7 @@ use crate::achievements::Map;
 use crate::chat::{Click, Span, Styled, Translations};
 use crate::chat_view::{ChatSettings, ChatView};
 use crate::crosshair::Crosshair;
+use crate::debug_screen::{self, DebugInfo};
 use crate::font::{BitmapFont, LINE};
 use crate::items::ItemIcons;
 use crate::lan_ui::{self, LanScreen};
@@ -169,10 +170,6 @@ const DEATH_QUIT_BUTTONS: [DeathButton; 2] = [
     },
 ];
 
-pub fn fps_line(drawn: u32, shown: u32) -> String {
-    format!("Mako Client 1.8.9 ({drawn} fps, {shown} presented)")
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct HudInfo {
     pub fps: u32,
@@ -199,6 +196,7 @@ pub struct HudInfo {
     pub wither: bool,
     pub regeneration: bool,
     pub hunger: bool,
+    pub debug: DebugInfo,
 }
 
 pub struct Hud {
@@ -783,40 +781,13 @@ impl Hud {
     }
 
     fn debug_screen(&self, ui: &mut Ui, (w, _): (f32, f32), info: &HudInfo) {
-        let mut left = vec![
-            fps_line(info.fps, info.fps_shown),
-            format!("C: {} chunks, E: {} entities", info.chunks, info.entities),
-        ];
-        if let Some((x, y, z)) = info.position.filter(|_| !info.reduced_debug) {
-            left.push(String::new());
-            left.push(format!("XYZ: {x:.3} / {y:.5} / {z:.3}"));
-            left.push(format!(
-                "Block: {} {} {}",
-                x.floor() as i64,
-                y.floor() as i64,
-                z.floor() as i64
-            ));
-            let yaw = info.yaw.rem_euclid(360.0);
-            let facing = match ((yaw + 45.0) / 90.0) as i32 % 4 {
-                0 => "south (Towards positive Z)",
-                1 => "west (Towards negative X)",
-                2 => "north (Towards negative Z)",
-                _ => "east (Towards positive X)",
-            };
-            left.push(format!(
-                "Facing: {facing} ({:.1} / {:.1})",
-                wrap_degrees(info.yaw),
-                info.pitch
-            ));
-        }
-        if info.flying {
-            left.push("Flying".to_string());
-        }
-        let mut right = Vec::new();
-        if let Some(server) = &info.server {
-            right.push(format!("Server: {server}"));
-        }
         let background = rgba(0x505050, 0.56);
+        let left = debug_screen::left(info);
+        let left_width = left
+            .iter()
+            .map(|line| self.font.width(line))
+            .fold(0.0, f32::max);
+        let room = (w - left_width - 16.0).max(0.0);
         for (i, line) in left.iter().enumerate() {
             if line.is_empty() {
                 continue;
@@ -832,13 +803,26 @@ impl Hud {
             );
             self.font.draw_flat(ui, 2.0, y, line, rgb(0xe0e0e0));
         }
-        for (i, line) in right.iter().enumerate() {
+        for (i, line) in debug_screen::right(info).iter().enumerate() {
+            if line.is_empty() {
+                continue;
+            }
             let y = 2.0 + i as f32 * LINE;
-            let lw = self.font.width(line);
+            let text = self.fit_debug_line(line, room);
+            let lw = self.font.width(&text);
             ui.rect(w - lw - 3.0, y - 1.0, lw + 1.0, LINE, background, 0.0);
             self.font
-                .draw_flat(ui, w - lw - 2.0, y, line, rgb(0xe0e0e0));
+                .draw_flat(ui, w - lw - 2.0, y, &text, rgb(0xe0e0e0));
         }
+    }
+
+    fn fit_debug_line(&self, line: &str, room: f32) -> String {
+        if self.font.width(line) <= room {
+            return line.to_string();
+        }
+        let dots = "...";
+        let head = self.fit_head(line, room - self.font.width(dots));
+        format!("{head}{dots}")
     }
 
     fn draw_chat(&self, ui: &mut Ui, (w, h): (f32, f32), now: Instant) {
@@ -930,11 +914,6 @@ impl Hud {
             );
         }
     }
-}
-
-fn wrap_degrees(value: f32) -> f32 {
-    let v = value.rem_euclid(360.0);
-    if v >= 180.0 { v - 360.0 } else { v }
 }
 
 #[cfg(test)]
@@ -1111,21 +1090,6 @@ mod tests {
         assert!(!hud.chat_links_prompt());
         assert!(!hud.can_send_chat("hello"));
         assert!(!hud.can_send_chat("/help"));
-    }
-
-    #[test]
-    fn degrees_wrap_like_the_debug_screen() {
-        assert_eq!(wrap_degrees(190.0), -170.0);
-        assert_eq!(wrap_degrees(-190.0), 170.0);
-        assert_eq!(wrap_degrees(45.0), 45.0);
-    }
-
-    #[test]
-    fn f3_shows_drawn_frames_first_and_presented_frames_second() {
-        assert_eq!(
-            fps_line(9715, 939),
-            "Mako Client 1.8.9 (9715 fps, 939 presented)"
-        );
     }
 
     #[test]
