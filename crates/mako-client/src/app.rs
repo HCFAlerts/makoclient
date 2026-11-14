@@ -65,7 +65,7 @@ use crate::links;
 use crate::menu::{DisconnectKind, Menu, MenuEvent, Page, config_dir};
 use crate::mod_menu::{ModMenu, Viewport};
 use crate::mods::{Mods, Potions, mods_path};
-use crate::net::{NetSession, PlayerUpdate, Target, parse_uuid};
+use crate::net::{NetSession, PlayerUpdate, Target, drop_packets, parse_uuid};
 use crate::options_menu::OptionsMenu;
 use crate::pack_menu::{PACK_ICON_X, PACK_ICON_Y, PackAction, PackEntry, PackMenu, PackPrompt};
 use crate::packs;
@@ -177,6 +177,7 @@ pub struct App {
     attack_held: bool,
     use_clicks: u32,
     use_held: bool,
+    drops: u32,
     blockers: Vec<Aabb>,
     click_actions: Vec<ClickAction>,
     pick_boxes: Vec<Aabb>,
@@ -221,6 +222,7 @@ pub struct App {
     gamemode: u8,
     vehicle: Option<i32>,
     shift: bool,
+    ctrl: bool,
     perspective: Perspective,
     self_model: SelfModel,
     player_name: String,
@@ -731,6 +733,7 @@ impl App {
             attack_held: false,
             use_clicks: 0,
             use_held: false,
+            drops: 0,
             blockers: Vec::new(),
             click_actions: Vec::new(),
             pick_boxes: Vec::new(),
@@ -775,6 +778,7 @@ impl App {
             gamemode: 0,
             vehicle: None,
             shift: false,
+            ctrl: false,
             perspective: Perspective::First,
             self_model: SelfModel::default(),
             player_name: options.name.clone(),
@@ -1682,6 +1686,8 @@ impl App {
         let use_clicks = &mut self.use_clicks;
         let blockers = &mut self.blockers;
         let use_held = self.use_held;
+        let drops = &mut self.drops;
+        let ctrl = self.ctrl;
         let actions = &mut self.click_actions;
         let pick_boxes = &mut self.pick_boxes;
         let self_model = &mut self.self_model;
@@ -1739,10 +1745,14 @@ impl App {
                     sounds.begin_tick(player);
                     let pending = std::mem::take(clicks);
                     let pending_use = std::mem::take(use_clicks);
+                    let pending_drops = std::mem::take(drops);
                     if let Some(slot) = clicker.sync_slot(world.inventory.selected())
                         && let Some(net) = net
                     {
                         net.send_held_slot(slot)?;
+                    }
+                    if let Some(net) = net {
+                        net.send_packets(drop_packets(pending_drops, ctrl, spectator))?;
                     }
                     if spectator {
                         return Ok(());
@@ -2307,6 +2317,7 @@ impl App {
             Action::Inventory if first => self.open_container(),
             Action::TogglePerspective if first => self.perspective = self.perspective.next(),
             Action::Hotbar(slot) if first => self.select_slot(slot),
+            Action::Drop if pressed => self.drops += 1,
             other => {
                 self.input.set(other, pressed);
             }
@@ -3511,6 +3522,7 @@ impl App {
             self.attack_held = false;
             self.use_clicks = 0;
             self.use_held = false;
+            self.drops = 0;
             self.input.clear();
         }
     }
@@ -4053,7 +4065,11 @@ impl ApplicationHandler for App {
                     gfx.renderer.resize(size.width, size.height);
                 }
             }
-            WindowEvent::ModifiersChanged(modifiers) => self.shift = modifiers.state().shift_key(),
+            WindowEvent::ModifiersChanged(modifiers) => {
+                let state = modifiers.state();
+                self.shift = state.shift_key();
+                self.ctrl = state.control_key();
+            }
             WindowEvent::Focused(false) => self.focus_lost(),
             WindowEvent::CursorMoved { position, .. } => {
                 if let Some(gfx) = &self.gfx {

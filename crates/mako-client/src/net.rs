@@ -1105,6 +1105,26 @@ fn sign_line(json: &str) -> String {
     chat::plain(&chat::parse(json, &translations))
 }
 
+pub fn drop_packets(presses: u32, ctrl: bool, spectator: bool) -> Vec<ClientPacket> {
+    if spectator {
+        return Vec::new();
+    }
+    let status = if ctrl {
+        DigStatusPacket::DropStack
+    } else {
+        DigStatusPacket::DropItem
+    };
+    (0..presses)
+        .map(|_| {
+            ClientPacket::PlayerDigging(PlayerDigging {
+                status,
+                position: Position { x: 0, y: 0, z: 0 },
+                face: 0,
+            })
+        })
+        .collect()
+}
+
 fn merge(existing: Option<Column>, update: Column) -> Column {
     let Some(mut column) = existing else {
         return update;
@@ -1264,5 +1284,60 @@ mod tests {
         abilities.invulnerable = true;
         abilities.creative_mode = true;
         assert_eq!(ability_flags(&abilities), 0x0f);
+    }
+
+    fn digging(status: DigStatusPacket) -> ClientPacket {
+        ClientPacket::PlayerDigging(PlayerDigging {
+            status,
+            position: Position { x: 0, y: 0, z: 0 },
+            face: 0,
+        })
+    }
+
+    #[test]
+    fn drop_press_sends_one_drop_item_packet() {
+        assert_eq!(
+            drop_packets(1, false, false),
+            vec![digging(DigStatusPacket::DropItem)]
+        );
+    }
+
+    #[test]
+    fn control_drop_sends_the_whole_stack() {
+        assert_eq!(
+            drop_packets(1, true, false),
+            vec![digging(DigStatusPacket::DropStack)]
+        );
+    }
+
+    #[test]
+    fn key_repeat_drops_once_per_press() {
+        assert_eq!(drop_packets(3, false, false).len(), 3);
+        assert_eq!(drop_packets(3, true, false).len(), 3);
+        assert!(
+            drop_packets(3, false, false)
+                .iter()
+                .all(|p| *p == digging(DigStatusPacket::DropItem))
+        );
+    }
+
+    #[test]
+    fn spectators_and_idle_hands_send_nothing() {
+        assert!(drop_packets(1, false, true).is_empty());
+        assert!(drop_packets(1, true, true).is_empty());
+        assert!(drop_packets(0, false, false).is_empty());
+        assert!(drop_packets(0, true, false).is_empty());
+    }
+
+    #[test]
+    fn drop_packets_match_the_vanilla_wire_bytes() {
+        assert_eq!(
+            drop_packets(1, false, false)[0].encode().unwrap(),
+            vec![0x07, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
+        assert_eq!(
+            drop_packets(1, true, false)[0].encode().unwrap(),
+            vec![0x07, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
     }
 }

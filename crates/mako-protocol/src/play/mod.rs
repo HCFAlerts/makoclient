@@ -592,6 +592,36 @@ mod tests {
             vec![0x07, 0, 0, 0, 0, 0, 0x10, 0, 0, 2, 3]
         );
         assert!(s::PlayerDigging::decode(&[0x07, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0]).is_err());
+        round_trip(s::PlayerDigging {
+            status: s::DigStatus::DropItem,
+            position: Position { x: 0, y: 0, z: 0 },
+            face: 0,
+        });
+        round_trip(s::PlayerDigging {
+            status: s::DigStatus::DropStack,
+            position: Position { x: 0, y: 0, z: 0 },
+            face: 0,
+        });
+        assert_eq!(
+            s::PlayerDigging {
+                status: s::DigStatus::DropItem,
+                position: Position { x: 0, y: 0, z: 0 },
+                face: 0,
+            }
+            .encode()
+            .unwrap(),
+            vec![0x07, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
+        assert_eq!(
+            s::PlayerDigging {
+                status: s::DigStatus::DropStack,
+                position: Position { x: 0, y: 0, z: 0 },
+                face: 0,
+            }
+            .encode()
+            .unwrap(),
+            vec![0x07, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
         round_trip(s::ConfirmTransaction {
             window_id: 0,
             action: -42,
