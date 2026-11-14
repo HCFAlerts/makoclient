@@ -31,12 +31,15 @@ use crate::gear;
 use crate::hud::{Hud, HudInfo, gui_scale};
 use crate::hud_mods::{self, HudFrame, Keys, PotionLine, SprintState};
 use crate::items::ItemIcons;
+use crate::mobs::Mobs;
+use crate::mobs::Species;
 use crate::mod_menu::{ModMenu, Page as ModPage, Viewport};
 use crate::mods::Mods;
 use crate::net::WindowUpdate;
 use crate::options_menu::{OptionsMenu, Page};
 use crate::particles::{ParticleEvent, Particles};
 use crate::sim::Sim;
+use crate::survival::{Mode as SurvivalMode, Rng, Survival};
 use crate::weather::{FANCY_RADIUS, collect_columns};
 use mako_world::{
     BlockState, Column, ColumnPos, EQUIPMENT_SLOTS, Effect, Effects, Entity, EntityKind, FixedPos,
@@ -1647,6 +1650,87 @@ fn liquid_flow_world() -> World {
     world
 }
 
+const LOCAL_PASSIVES: [(Species, f64, f64); 6] = [
+    (Species::Pig, -3.0, 6.0),
+    (Species::Cow, 0.0, 8.0),
+    (Species::Sheep, 3.0, 6.0),
+    (Species::Sheep, 5.0, 9.0),
+    (Species::Chicken, -1.0, 4.0),
+    (Species::Pig, -6.0, 9.0),
+];
+const LOCAL_HOSTILES: [(Species, f64, f64); 5] = [
+    (Species::Zombie, -4.0, 10.0),
+    (Species::Skeleton, -2.0, 12.0),
+    (Species::Creeper, 1.0, 5.0),
+    (Species::Spider, 6.0, 5.0),
+    (Species::Zombie, 2.0, 11.0),
+];
+
+fn mob_stage(world: &mut World, spawn: [f64; 3], night: bool) {
+    let ground = spawn[1] as i32 - 1;
+    let (cx, cz) = (spawn[0].floor() as i32, spawn[2].floor() as i32);
+    for x in (cx - 16)..=(cx + 16) {
+        for z in (cz - 2)..=(cz + 18) {
+            for y in (ground - 8)..=(ground + 12) {
+                let state = match y.cmp(&ground) {
+                    std::cmp::Ordering::Less => BlockState::new(3, 0),
+                    std::cmp::Ordering::Equal => BlockState::new(2, 0),
+                    std::cmp::Ordering::Greater => BlockState::AIR,
+                };
+                world.set_block(x, y, z, state);
+            }
+        }
+    }
+    if night {
+        for (dx, dz) in [(-2, 3), (2, 5), (-5, 8), (4, 10), (0, 7)] {
+            world.set_block(cx + dx, ground + 1, cz + dz, BlockState::new(50, 5));
+        }
+    }
+    world.compute_light();
+}
+
+fn local_mobs_scene(
+    renderer: &mut Renderer,
+    world: &mut World,
+    spawn: (f64, f64, f64, f32, f32),
+    night: bool,
+) {
+    let time = if night { 18_000 } else { 6_000 };
+    let mut mobs = Mobs::seeded(Rng::new(7));
+    let wanted = LOCAL_PASSIVES
+        .iter()
+        .chain(LOCAL_HOSTILES.iter().filter(|_| night));
+    for &(species, dx, dz) in wanted {
+        let x = (spawn.0 + dx).floor();
+        let z = (spawn.2 + dz).floor();
+        mobs.add(species, [x + 0.5, spawn.1, z + 0.5]);
+    }
+    let mut player = Player::new(spawn.0, spawn.1, spawn.2, 0.0, 0.0);
+    let mut survival = Survival::new(
+        SurvivalMode::Creative,
+        [spawn.0, spawn.1, spawn.2],
+        Some(time),
+    );
+    for _ in 0..30 {
+        mobs.tick(world, &mut player, &mut survival, &mut Vec::new());
+    }
+    let lighting = renderer.world().lighting();
+    let mesh = renderer.entities_mut();
+    mesh.clear();
+    for (_, entity) in world.entities.iter() {
+        let Some((kind, look)) = MobLook::from_entity(entity) else {
+            continue;
+        };
+        let (x, y, z) = entity.pos.to_blocks();
+        let at = Vec3::new(x as f32, y as f32, z as f32);
+        let mut instance = MobInstance::new(kind, look, at);
+        instance.body_yaw = entity.yaw_degrees();
+        instance.age = 10.0;
+        instance.light = lighting.at(world, at + Vec3::Y);
+        mesh.mob(&instance);
+    }
+}
+
 pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     let atlas = load_atlas(false);
     let instance =
@@ -1675,12 +1759,15 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         _ if breaking => (demo_world(), CRACK_SPAWN),
         _ if interaction => (interaction_world()?, INTERACTION_SPAWN),
         Some("liquid-flow") => (liquid_flow_world(), LIQUID_FLOW_SPAWN),
-        Some("singleplayer") => {
-            let (_, world, spawn) = crate::sandbox::open(
+        Some(name @ ("singleplayer" | "singleplayer-mobs" | "singleplayer-mobs-night")) => {
+            let (_, mut world, spawn) = crate::sandbox::open(
                 mako_integrated_server::Terrain::new(0),
                 mako_integrated_server::ChunkStore::default(),
                 None,
             );
+            if name != "singleplayer" {
+                mob_stage(&mut world, spawn, name.ends_with("night"));
+            }
             (world, (spawn[0], spawn[1], spawn[2], 0.0, 12.0))
         }
         _ => (demo_world(), SPAWN),
@@ -1718,7 +1805,10 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         spawn = (4.5, 61.0, 1.5, 0.0, 10.0);
     }
     sim.spawn(spawn.0, spawn.1, spawn.2, spawn.3, spawn.4);
-    if matches!(scene.name, Some("lighting-night" | "hand-night")) {
+    if matches!(
+        scene.name,
+        Some("lighting-night" | "hand-night" | "singleplayer-mobs-night")
+    ) {
         renderer.set_sky_state(SkyState {
             time: 18000.0,
             dimension: Dimension::Overworld,
@@ -1967,6 +2057,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     let textured = load_skins(&renderer);
     load_armour(&renderer);
     load_mobs(&renderer);
+    if let Some(name @ ("singleplayer-mobs" | "singleplayer-mobs-night")) = scene.name {
+        local_mobs_scene(&mut renderer, &mut world, spawn, name.ends_with("night"));
+    }
     if let Some(name) = mob_scene {
         if OBJECT_SCENES.contains(&name) {
             objects_scene(&mut renderer, &icons, name, textured);

@@ -20,9 +20,9 @@ use clock::TickClock;
 use drops::{Loot, block_drops};
 use field::{DEATH_PICKUP_DELAY, DropField, PICKUP_DELAY};
 use food::meal_of;
-use rng::Rng;
-pub use vitals::Vitals;
-use vitals::{Damage, Exertion, Surroundings};
+pub(crate) use rng::Rng;
+pub use vitals::{Damage, Vitals};
+use vitals::{Exertion, Surroundings};
 
 const SPREAD: f64 = 0.5;
 const POP: f64 = 0.2;
@@ -33,6 +33,7 @@ const FEET_PROBE: f64 = 0.2;
 const JUMP_SPEED: f64 = 0.3;
 const LAVA: [u16; 2] = [10, 11];
 const FIRE: [u16; 1] = [51];
+const BLAST_TOOL: u16 = 278;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -99,6 +100,7 @@ impl Survival {
             },
             spawn: Some(self.spawn),
             drops: self.drops.saved(&world.entities, near),
+            mobs: None,
         }
     }
 
@@ -245,6 +247,16 @@ impl Survival {
             wear_tool(world, state.id());
             self.vitals.exert(Exertion::BreakBlock);
         }
+        self.cascade(world, at, state, changed);
+    }
+
+    fn cascade(
+        &mut self,
+        world: &mut World,
+        at: [i32; 3],
+        state: BlockState,
+        changed: &mut Vec<[i32; 3]>,
+    ) {
         let mut queue = vec![(at, state)];
         let mut removed = 0;
         while let Some((pos, state)) = queue.pop() {
@@ -263,6 +275,55 @@ impl Survival {
                 }
                 queue.push((neighbour, gone));
             }
+        }
+    }
+
+    pub fn hurt_player(&mut self, world: &World, source: Damage, amount: f32) -> bool {
+        if !self.is_survival() {
+            return false;
+        }
+        self.vitals.hurt(source, amount, worn_armor(world))
+    }
+
+    pub fn drop_stack(&mut self, world: &mut World, stack: ItemStack, at: [f64; 3]) {
+        let motion = [
+            self.rng.unit() * POP - POP / 2.0,
+            POP,
+            self.rng.unit() * POP - POP / 2.0,
+        ];
+        self.drops
+            .spawn(&mut world.entities, stack, at, motion, PICKUP_DELAY);
+    }
+
+    pub fn wear_held(&mut self, world: &mut World, wear: i16) {
+        if self.is_survival() {
+            wear_held(world, wear);
+        }
+    }
+
+    pub fn blast_blocks(
+        &mut self,
+        world: &mut World,
+        cells: &[[i32; 3]],
+        yield_odds: u32,
+        changed: &mut Vec<[i32; 3]>,
+    ) {
+        let mut cleared = Vec::with_capacity(cells.len());
+        for &[x, y, z] in cells {
+            let state = world.block(x, y, z);
+            if state.is_air() {
+                continue;
+            }
+            world.set_block(x, y, z, BlockState::AIR);
+            changed.push([x, y, z]);
+            cleared.push(([x, y, z], state));
+        }
+        for (at, state) in cleared {
+            if self.is_survival() && self.rng.one_in(yield_odds.max(1)) {
+                let loot = block_drops(state, Some(BLAST_TOOL), &mut self.rng);
+                self.drop_loot(world, at, loot);
+            }
+            self.cascade(world, at, state, changed);
         }
     }
 
@@ -351,14 +412,21 @@ fn wear_tool(world: &mut World, block: u16) {
     if !hardness(block).is_some_and(|hardness| hardness > 0.0) {
         return;
     }
-    let Some(stack) = world.inventory.held_mut() else {
+    let Some(stack) = world.inventory.held() else {
         return;
     };
     let wear = tool_wear(stack.item);
-    if wear == 0 {
+    wear_held(world, wear as i16);
+}
+
+fn wear_held(world: &mut World, wear: i16) {
+    if wear <= 0 {
         return;
     }
-    stack.damage = stack.damage.saturating_add(wear as i16);
+    let Some(stack) = world.inventory.held_mut() else {
+        return;
+    };
+    stack.damage = stack.damage.saturating_add(wear);
     if i32::from(stack.damage) > i32::from(max_damage(stack.item)) {
         world.inventory.clear_held();
     }

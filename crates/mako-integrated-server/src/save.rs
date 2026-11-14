@@ -168,6 +168,28 @@ pub struct SavedVitals {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SavedMob {
+    pub kind: i64,
+    pub position: [f64; 3],
+    pub yaw: f64,
+    pub health: f64,
+    #[serde(default)]
+    pub colour: i64,
+    #[serde(default)]
+    pub burning: i64,
+    #[serde(default)]
+    pub age: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SavedMobs {
+    #[serde(default)]
+    pub mobs: Vec<SavedMob>,
+    #[serde(default)]
+    pub populated: Vec<[i32; 2]>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PlayerData {
     #[serde(default)]
     pub dead: bool,
@@ -181,6 +203,8 @@ pub struct PlayerData {
     pub spawn: Option<[f64; 3]>,
     #[serde(default)]
     pub drops: Vec<SavedDrop>,
+    #[serde(default)]
+    pub mobs: Option<SavedMobs>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -980,6 +1004,18 @@ mod tests {
                     ..SavedStack::default()
                 },
             }],
+            mobs: Some(SavedMobs {
+                mobs: vec![SavedMob {
+                    kind: 90,
+                    position: [4.5, 64.0, -2.5],
+                    yaw: 90.0,
+                    health: 7.0,
+                    colour: 0,
+                    burning: 0,
+                    age: 33,
+                }],
+                populated: vec![[0, 0], [-1, 2]],
+            }),
         };
         write_player(&dir, &data).expect("write");
         assert_eq!(read_player(&dir).expect("read"), data);
@@ -998,6 +1034,27 @@ mod tests {
         let (meta, _) = saves.open(&folder).expect("open");
         assert_eq!(meta.time_of_day, 42);
         assert_eq!(read_player(&dir).expect("player"), PlayerData::default());
+    }
+
+    #[test]
+    fn a_player_file_from_before_mobs_loads_without_them() {
+        let (_guard, saves) = saves();
+        let (folder, _) = saves
+            .create("Quiet", 1, GameMode::Survival, 5)
+            .expect("create");
+        let dir = saves.dir(&folder).expect("dir");
+        let old = r#"{"dead":false,"selected":2,"inventory":[],"drops":[]}"#;
+        fs::write(dir.join("player.json"), old).expect("write");
+        let data = read_player(&dir).expect("read");
+        assert_eq!(data.selected, 2);
+        assert_eq!(data.mobs, None);
+        let sparse =
+            r#"{"mobs":{"mobs":[{"kind":92,"position":[1.0,64.0,2.0],"yaw":0.0,"health":10.0}]}}"#;
+        fs::write(dir.join("player.json"), sparse).expect("write");
+        let mobs = read_player(&dir).expect("read").mobs.expect("mobs");
+        assert_eq!(mobs.mobs.len(), 1);
+        assert_eq!(mobs.mobs[0].colour, 0);
+        assert!(mobs.populated.is_empty());
     }
 
     #[test]

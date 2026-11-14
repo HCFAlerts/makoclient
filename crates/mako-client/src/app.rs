@@ -69,6 +69,7 @@ use crate::keybinds::{Action, Bind};
 use crate::limiter::{FrameLimiter, effective_limit};
 use crate::links;
 use crate::menu::{DisconnectKind, Menu, MenuEvent, Page, config_dir, singleplayer_dir};
+use crate::mobs::{self, Mobs};
 use crate::mod_menu::{ModMenu, Viewport};
 use crate::mods::{Mods, Potions, mods_path};
 use crate::needles::{NeedleView, Needles};
@@ -195,6 +196,7 @@ pub struct App {
     net: Option<NetSession>,
     sandbox: Option<Practice>,
     survival: Option<Survival>,
+    mobs: Mobs,
     block_ticks: Option<BlockTicks>,
     world_save: Option<WorldSave>,
     world_pause_saved: bool,
@@ -772,6 +774,7 @@ impl App {
             net: None,
             sandbox: None,
             survival: None,
+            mobs: Mobs::default(),
             block_ticks: None,
             world_save: None,
             world_pause_saved: false,
@@ -1318,7 +1321,19 @@ impl App {
             .then(|| u64::try_from(meta.time_of_day).unwrap_or_default());
         let mut survival = Survival::new(mode, world_spawn, start);
         survival.restore(&mut self.world, &player_data);
+        let time = survival.time_of_day();
         self.survival = Some(survival);
+        if let Some(saved) = &player_data.mobs {
+            self.mobs.restore(saved);
+        }
+        let loaded: Vec<(i32, i32)> = self
+            .world
+            .columns()
+            .map(|(pos, _)| (pos.x, pos.z))
+            .collect();
+        for chunk in loaded {
+            self.mobs.populate(&self.world, chunk, time);
+        }
         self.block_ticks = Some(BlockTicks::new(&mut self.world));
         self.set_local_gamemode(mode);
         log::info!("entered the world {folder}");
@@ -1356,12 +1371,13 @@ impl App {
             pitch: player.pitch,
             time_of_day: self.day.time() as i64,
         };
-        let data = self
+        let mut data = self
             .survival
             .as_ref()
             .map_or_else(PlayerData::default, |survival| {
                 survival.snapshot(&self.world, sample.position)
             });
+        data.mobs = Some(self.mobs.saved(sample.position));
         save.capture(
             &mut self.world,
             sample,
@@ -1398,6 +1414,7 @@ impl App {
         self.net = None;
         self.sandbox = None;
         self.survival = None;
+        self.mobs.clear();
         self.block_ticks = None;
         self.pack_prompt = None;
         self.pack_download = None;
@@ -1889,6 +1906,7 @@ impl App {
             .map(|survival| survival.spawn_cell())
             .or(self.spawn_point);
         let survival = &mut self.survival;
+        let mobs = &mut self.mobs;
         let block_ticks = &mut self.block_ticks;
         let local = self.sandbox.is_some();
         let projectiles = &self.projectiles;
@@ -1983,6 +2001,11 @@ impl App {
                                 POP_VOLUME,
                                 POP_PITCH,
                             );
+                        }
+                        let mut blasted = Vec::new();
+                        mobs.tick(world, player, survival, &mut blasted);
+                        for [x, y, z] in blasted {
+                            sections_affected_by(x, y, z, broken);
                         }
                     }
                     if let Some(ticks) = block_ticks {
@@ -2079,6 +2102,20 @@ impl App {
                                     combo.attack(id, Instant::now());
                                 }
                                 particles.attack(world, player, id);
+                                if local
+                                    && !other
+                                    && let Some(survival) = survival
+                                {
+                                    let held = world.inventory.held().cloned();
+                                    let damage = mobs::player_damage(
+                                        held.as_ref(),
+                                        mobs::is_critical(player),
+                                    );
+                                    let from = [player.x, player.y, player.z];
+                                    if mobs.attack(id, damage, from, player.yaw, player.sprinting) {
+                                        survival.wear_held(world, mobs::attack_wear(held.as_ref()));
+                                    }
+                                }
                                 player.attack(other);
                                 if let Some(survival) = survival {
                                     survival.attacked();
@@ -2159,6 +2196,9 @@ impl App {
                 }
             })?;
         if self.survival.is_some() {
+            for (id, event) in self.mobs.drain_events() {
+                self.animator.event(id, event);
+            }
             self.animator.track(&self.world.entities);
             self.projectiles.sync(&self.world.entities);
             self.sync_local_vitals();
@@ -2185,10 +2225,12 @@ impl App {
             .as_mut()
             .map(|session| session.grow(x, z))
             .unwrap_or_default();
+        let time = self.survival.as_ref().map_or(0, Survival::time_of_day);
         for (cx, cz, column) in added {
             self.world
                 .insert_column(mako_world::ColumnPos { x: cx, z: cz }, column);
             self.queue_column(cx, cz);
+            self.mobs.populate(&self.world, (cx, cz), time);
         }
     }
 

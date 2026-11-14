@@ -29,6 +29,9 @@ pub enum Damage {
     OnFire,
     Void,
     Starve,
+    Mob,
+    Arrow,
+    Explosion,
 }
 
 impl Damage {
@@ -40,6 +43,7 @@ impl Damage {
         match self {
             Self::Fall => 0.3,
             Self::Lava | Self::InFire | Self::OnFire => 0.1,
+            Self::Mob | Self::Arrow | Self::Explosion => 0.3,
             Self::Drown | Self::Void | Self::Starve => 0.0,
         }
     }
