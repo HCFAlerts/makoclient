@@ -49,6 +49,7 @@ use crate::animation::{Animator, Sample};
 use crate::chat::{self, Click, Translations};
 use crate::chat_view::ChatSettings;
 use crate::containers::{ContainerUi, PlayerPreview};
+use crate::debug_screen::{self, DebugInfo, DebugSample};
 use crate::demo::{SPAWN, demo_world, section_positions};
 use crate::font::BitmapFont;
 use crate::fov::{self, FovEase};
@@ -108,6 +109,7 @@ const PLAYER_BORDER: f32 = 0.1;
 const NAME_TAG_RANGE: f32 = 64.0;
 const SNEAKING_NAME_TAG_RANGE: f32 = 32.0;
 const BELOW_NAME_RANGE: f32 = 10.0;
+const CHUNK_BORDER_RADIUS: i32 = 4;
 const BELOW_NAME_LIFT: f32 = 9.0 * 1.15 * mako_render::entities::NAME_TAG_SCALE;
 const DEFAULT_CAPTURE_FRAMES: u32 = 300;
 
@@ -248,6 +250,10 @@ pub struct App {
     fps_shown: u32,
     fps_frames: u32,
     fps_presented: u64,
+    chunk_updates: usize,
+    hitboxes: bool,
+    chunk_borders: bool,
+    f3_held: bool,
     last_frame: Instant,
     fps_since: Instant,
     frames: u32,
@@ -483,6 +489,7 @@ impl ClientAssets {
         let atlas = if checker {
             checker_atlas()
         } else {
+            mako_render::block_models::install_from_jar(&mut jar);
             jar.block_atlas()?
         };
         let (mut gui, icons) = gui_assets(&mut jar)?;
@@ -706,7 +713,11 @@ pub fn load_atlas(checker: bool) -> BlockAtlas {
     if checker {
         return checker_atlas();
     }
-    match version(Vec::new()).and_then(|mut jar| jar.block_atlas()) {
+    let loaded = version(Vec::new()).and_then(|mut jar| {
+        mako_render::block_models::install_from_jar(&mut jar);
+        jar.block_atlas()
+    });
+    match loaded {
         Ok(atlas) => atlas,
         Err(error) => {
             log::warn!("cannot load Minecraft 1.8.9 textures, using checker atlas: {error}");
@@ -806,6 +817,10 @@ impl App {
             panorama_loaded: false,
             fps: 0,
             fps_shown: 0,
+            chunk_updates: 0,
+            hitboxes: false,
+            chunk_borders: false,
+            f3_held: false,
             fps_frames: 0,
             fps_presented: 0,
             last_frame: now,
@@ -3554,6 +3569,50 @@ impl App {
         self.game_options.reduced_debug_info || self.server_reduced_debug
     }
 
+    fn debug_info(&self) -> DebugInfo {
+        let Some(gfx) = &self.gfx else {
+            return DebugInfo::default();
+        };
+        let player = &self.sim.player;
+        let frustum = self.view_frustum(&self.camera);
+        let adapter = gfx.renderer.adapter_info();
+        DebugInfo::sample(DebugSample {
+            world: &self.world,
+            feet: [player.x, player.y, player.z],
+            eye: player.eye_position(),
+            look: (player.yaw, player.pitch),
+            frustum: &frustum,
+            stats: gfx.renderer.world().stats(),
+            particles: self.particles.system.len(),
+            chunk_updates: self.chunk_updates,
+            target_fps: self.game_options.fps_limit(),
+            display: gfx.renderer.size(),
+            gpu: Some((adapter.name.clone(), format!("{:?}", adapter.backend))),
+        })
+    }
+
+    fn push_debug_boxes(&self, boxes: &mut Boxes) {
+        if self.chunk_borders {
+            let player = &self.sim.player;
+            let (cx, cz) = (
+                (player.x.floor() as i32).div_euclid(16),
+                (player.z.floor() as i32).div_euclid(16),
+            );
+            for (pos, _) in self.world.columns() {
+                if (pos.x - cx).abs().max((pos.z - cz).abs()) <= CHUNK_BORDER_RADIUS {
+                    let min = Vec3::new((pos.x * 16) as f32, 0.0, (pos.z * 16) as f32);
+                    boxes.wire(min, min + Vec3::new(16.0, 256.0, 16.0), rgba(0x55ff55, 1.0));
+                }
+            }
+        }
+        if self.hitboxes {
+            for (_, entity) in self.world.entities.iter() {
+                let (min, max) = debug_screen::hitbox_bounds(entity);
+                boxes.wire(min, max, rgba(0xffffff, 1.0));
+            }
+        }
+    }
+
     fn hud_info(&self) -> HudInfo {
         let player = &self.sim.player;
         let active = self.sim.is_active();
@@ -3588,6 +3647,11 @@ impl App {
             wither: self.world.effects.get(EFFECT_WITHER).is_some(),
             regeneration: self.world.effects.get(EFFECT_REGENERATION).is_some(),
             hunger: self.world.effects.get(EFFECT_HUNGER).is_some(),
+            debug: if self.hud.debug {
+                self.debug_info()
+            } else {
+                DebugInfo::default()
+            },
         }
     }
 
@@ -3830,6 +3894,7 @@ impl App {
             self.cloud_ticks += f64::from(dt) * mako_render::daylight::TICKS_PER_SECOND;
         }
         if let Some(gfx) = &mut self.gfx {
+            gfx.renderer.advance_block_animations(f64::from(dt));
             gfx.renderer.set_sky_state(SkyState {
                 time: self.day.time(),
                 dimension: self.dimension,
@@ -3917,6 +3982,7 @@ impl App {
         figures.set_glint_time(self.glint_clock);
         hand.set_glint_time(self.glint_clock);
         self.push_entities(&mut boxes, dt);
+        self.push_debug_boxes(&mut boxes);
         let lighting = self
             .gfx
             .as_ref()
@@ -4074,7 +4140,7 @@ impl App {
             .resolve_tab_faces(|url| skins.texture(Kind::Skin, url));
         self.skins.pump(&gfx.renderer);
         self.menu.pump_icons(&gfx.renderer);
-        self.mesh_queue.pump(
+        self.chunk_updates = self.mesh_queue.pump(
             &self.world,
             gfx.renderer.world_mut(),
             self.camera.position,
@@ -4306,6 +4372,9 @@ impl ApplicationHandler for App {
                     return;
                 };
                 let pressed = event.state == ElementState::Pressed;
+                if code == KeyCode::F3 {
+                    self.f3_held = pressed;
+                }
                 match self.hud.screen.clone() {
                     Screen::Chat(text) => {
                         if !pressed {
@@ -4355,6 +4424,14 @@ impl ApplicationHandler for App {
                             }
                             KeyCode::F3 if first => {
                                 self.hud.debug = !self.hud.debug;
+                                return;
+                            }
+                            KeyCode::KeyB if first && self.f3_held => {
+                                self.hitboxes = !self.hitboxes;
+                                return;
+                            }
+                            KeyCode::KeyG if first && self.f3_held => {
+                                self.chunk_borders = !self.chunk_borders;
                                 return;
                             }
                             KeyCode::ShiftRight if first => {

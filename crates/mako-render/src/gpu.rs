@@ -855,8 +855,8 @@ impl Renderer {
         self.world.set_animations(animator);
     }
 
-    pub fn tick_block_animations(&mut self) {
-        self.world.tick_animations();
+    pub fn advance_block_animations(&mut self, seconds: f64) {
+        self.world.advance_animations(seconds);
     }
 
     pub fn set_outline(&mut self, target: Option<(Vec3, Vec3)>) {

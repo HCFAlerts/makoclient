@@ -152,9 +152,13 @@ struct Playing {
     ticks: u32,
 }
 
+const TICKS_PER_SECOND: f64 = 20.0;
+const MAX_BACKLOG_TICKS: f64 = 4.0;
+
 pub struct Animator {
     playing: Vec<Playing>,
     scratch: Vec<u8>,
+    clock: f64,
 }
 
 impl Animator {
@@ -174,6 +178,7 @@ impl Animator {
                 })
                 .collect(),
             scratch: vec![0; largest],
+            clock: 0.0,
         }
     }
 
@@ -185,7 +190,15 @@ impl Animator {
         self.playing.len()
     }
 
-    pub fn tick(&mut self, mut update: impl FnMut(TileUpdate<'_>)) {
+    pub fn advance(&mut self, seconds: f64, mut update: impl FnMut(TileUpdate<'_>)) {
+        self.clock = (self.clock + seconds.max(0.0) * TICKS_PER_SECOND).min(MAX_BACKLOG_TICKS);
+        while self.clock >= 1.0 {
+            self.clock -= 1.0;
+            self.tick(&mut update);
+        }
+    }
+
+    fn tick(&mut self, mut update: impl FnMut(TileUpdate<'_>)) {
         for playing in &mut self.playing {
             let animation = &playing.animation;
             let (frame, time) = animation.sequence[playing.position];
@@ -347,5 +360,38 @@ mod tests {
         assert_eq!(frame.len(), 16);
         assert_eq!(frame[0], 4);
         assert_eq!(frame[(2 + 1) * 4], 6);
+    }
+
+    #[test]
+    fn frametime_defaults_to_one_tick() {
+        let json = br#"{"animation":{"frametime":"fast"}}"#;
+        let animation = build(&atlas(), "t", &strip(3), json).unwrap();
+        assert_eq!(animation.sequence, [(0, 1), (1, 1), (2, 1)]);
+    }
+
+    #[test]
+    fn clock_runs_whole_ticks_at_twenty_per_second() {
+        let json = br#"{"animation":{}}"#;
+        let animation = build(&atlas(), "t", &strip(3), json).unwrap();
+        let mut animator = Animator::new(vec![animation]);
+        let advance = |animator: &mut Animator, seconds: f64| {
+            let mut n = 0;
+            animator.advance(seconds, |_| n += 1);
+            n
+        };
+        assert_eq!(advance(&mut animator, 0.03), 0);
+        assert_eq!(advance(&mut animator, 0.03), 1);
+        assert_eq!(advance(&mut animator, 0.1), 2);
+        assert_eq!(advance(&mut animator, 0.0), 0);
+    }
+
+    #[test]
+    fn clock_caps_the_backlog() {
+        let json = br#"{"animation":{}}"#;
+        let animation = build(&atlas(), "t", &strip(3), json).unwrap();
+        let mut animator = Animator::new(vec![animation]);
+        let mut n = 0;
+        animator.advance(10.0, |_| n += 1);
+        assert_eq!(n, MAX_BACKLOG_TICKS as usize);
     }
 }

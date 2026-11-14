@@ -1,0 +1,681 @@
+use serde_json::Value;
+
+const MAX_PARENTS: usize = 16;
+const MODEL_ROOT: &str = "assets/minecraft/models/";
+const STATE_ROOT: &str = "assets/minecraft/blockstates/";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Dir {
+    Up,
+    Down,
+    North,
+    South,
+    East,
+    West,
+}
+
+impl Dir {
+    pub const ALL: [Dir; 6] = [
+        Dir::Up,
+        Dir::Down,
+        Dir::North,
+        Dir::South,
+        Dir::East,
+        Dir::West,
+    ];
+
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    fn parse(name: &str) -> Option<Dir> {
+        Some(match name {
+            "up" => Dir::Up,
+            "down" => Dir::Down,
+            "north" => Dir::North,
+            "south" => Dir::South,
+            "east" => Dir::East,
+            "west" => Dir::West,
+            _ => return None,
+        })
+    }
+
+    const fn normal(self) -> [f32; 3] {
+        match self {
+            Dir::Up => [0.0, 1.0, 0.0],
+            Dir::Down => [0.0, -1.0, 0.0],
+            Dir::North => [0.0, 0.0, -1.0],
+            Dir::South => [0.0, 0.0, 1.0],
+            Dir::East => [1.0, 0.0, 0.0],
+            Dir::West => [-1.0, 0.0, 0.0],
+        }
+    }
+
+    fn nearest(v: [f32; 3]) -> Dir {
+        let mut best = (Dir::Up, f32::MIN);
+        for dir in Dir::ALL {
+            let n = dir.normal();
+            let dot = n[0] * v[0] + n[1] * v[1] + n[2] * v[2];
+            if dot > best.1 {
+                best = (dir, dot);
+            }
+        }
+        best.0
+    }
+
+    fn frame(self) -> Frame {
+        match self {
+            Dir::Up => Frame::new(1, true, (0, 1.0), (2, 1.0)),
+            Dir::Down => Frame::new(1, false, (0, 1.0), (2, -1.0)),
+            Dir::North => Frame::new(2, false, (0, -1.0), (1, -1.0)),
+            Dir::South => Frame::new(2, true, (0, 1.0), (1, -1.0)),
+            Dir::East => Frame::new(0, true, (2, -1.0), (1, -1.0)),
+            Dir::West => Frame::new(0, false, (2, 1.0), (1, -1.0)),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Frame {
+    fixed: usize,
+    at_max: bool,
+    u: (usize, f32),
+    v: (usize, f32),
+}
+
+impl Frame {
+    const fn new(fixed: usize, at_max: bool, u: (usize, f32), v: (usize, f32)) -> Self {
+        Self {
+            fixed,
+            at_max,
+            u,
+            v,
+        }
+    }
+
+    fn default_uv(&self, from: [f32; 3], to: [f32; 3]) -> [f32; 4] {
+        let range = |(axis, sign): (usize, f32)| {
+            if sign > 0.0 {
+                (from[axis], to[axis])
+            } else {
+                (16.0 - to[axis], 16.0 - from[axis])
+            }
+        };
+        let (u0, u1) = range(self.u);
+        let (v0, v1) = range(self.v);
+        [u0, v0, u1, v1]
+    }
+
+    fn locked_uv(&self, p: [f32; 3]) -> [f32; 2] {
+        let coord = |(axis, sign): (usize, f32)| {
+            if sign > 0.0 { p[axis] } else { 16.0 - p[axis] }
+        };
+        [coord(self.u), coord(self.v)]
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BakedQuad {
+    pub positions: [[f32; 3]; 4],
+    pub uvs: [[f32; 2]; 4],
+    pub texture: String,
+    pub tint_index: i32,
+    pub cull: Option<Dir>,
+    pub shade: bool,
+    pub normal: Dir,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BakedModel {
+    pub quads: Vec<BakedQuad>,
+    pub ambient_occlusion: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Variant {
+    pub model: String,
+    pub x: u32,
+    pub y: u32,
+    pub uvlock: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Blockstate {
+    variants: Vec<(String, Variant)>,
+}
+
+impl Blockstate {
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        let root: Value = serde_json::from_slice(bytes).ok()?;
+        let variants = root.get("variants")?.as_object()?;
+        let mut out = Vec::with_capacity(variants.len());
+        for (key, value) in variants {
+            let first = match value {
+                Value::Array(list) => list.first()?,
+                other => other,
+            };
+            out.push((key.clone(), parse_variant(first)?));
+        }
+        Some(Self { variants: out })
+    }
+
+    pub fn variant(&self, key: &str) -> Option<&Variant> {
+        let find = |wanted: &str| {
+            self.variants
+                .iter()
+                .find(|(k, _)| k == wanted)
+                .map(|(_, v)| v)
+        };
+        find(key).or_else(|| find("normal")).or_else(|| find(""))
+    }
+}
+
+fn parse_variant(value: &Value) -> Option<Variant> {
+    let model = value.get("model")?.as_str()?.to_string();
+    let degrees = |key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_u64)
+            .map_or(0, |d| (d % 360) as u32)
+    };
+    Some(Variant {
+        model,
+        x: degrees("x"),
+        y: degrees("y"),
+        uvlock: value
+            .get("uvlock")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+
+pub fn blockstate_path(file: &str) -> String {
+    format!("{STATE_ROOT}{file}.json")
+}
+
+fn model_path(path: &str) -> String {
+    format!("{MODEL_ROOT}{path}.json")
+}
+
+pub fn bake(
+    read: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+    variant: &Variant,
+) -> Option<BakedModel> {
+    let mut chain: Vec<Value> = Vec::new();
+    let mut path = format!("block/{}", variant.model);
+    while chain.len() < MAX_PARENTS {
+        let bytes = read(&model_path(&path))?;
+        let json: Value = serde_json::from_slice(&bytes).ok()?;
+        let parent = json
+            .get("parent")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        chain.push(json);
+        match parent {
+            Some(next) if !next.starts_with("builtin/") => path = next,
+            _ => break,
+        }
+    }
+    let elements = chain
+        .iter()
+        .find_map(|m| m.get("elements").and_then(Value::as_array))?;
+    let ambient_occlusion = chain
+        .iter()
+        .find_map(|m| m.get("ambientocclusion").and_then(Value::as_bool))
+        .unwrap_or(true);
+    let lookup = |name: &str| -> Option<String> {
+        let mut current = name.to_string();
+        for _ in 0..MAX_PARENTS {
+            let Some(var) = current.strip_prefix('#') else {
+                return Some(current);
+            };
+            current = chain
+                .iter()
+                .find_map(|m| m.get("textures")?.get(var)?.as_str())?
+                .to_string();
+        }
+        None
+    };
+    let mut quads = Vec::new();
+    for element in elements {
+        bake_element(element, &lookup, variant, &mut quads);
+    }
+    Some(BakedModel {
+        quads,
+        ambient_occlusion,
+    })
+}
+
+fn texture_name(path: &str) -> String {
+    path.rsplit_once('/')
+        .map_or(path, |(_, name)| name)
+        .to_string()
+}
+
+fn vec3(value: Option<&Value>) -> Option<[f32; 3]> {
+    let list = value?.as_array()?;
+    if list.len() != 3 {
+        return None;
+    }
+    let mut out = [0.0; 3];
+    for (slot, item) in out.iter_mut().zip(list) {
+        *slot = item.as_f64()? as f32;
+    }
+    Some(out)
+}
+
+struct ElementRotation {
+    origin: [f32; 3],
+    axis: usize,
+    angle: f32,
+    rescale: bool,
+}
+
+fn element_rotation(value: &Value) -> Option<ElementRotation> {
+    let rotation = value.get("rotation")?;
+    let axis = match rotation.get("axis")?.as_str()? {
+        "x" => 0,
+        "y" => 1,
+        "z" => 2,
+        _ => return None,
+    };
+    Some(ElementRotation {
+        origin: vec3(rotation.get("origin"))?,
+        axis,
+        angle: rotation.get("angle")?.as_f64()? as f32,
+        rescale: rotation
+            .get("rescale")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+
+fn rotate_about(axis: usize, angle: f32, p: [f32; 3]) -> [f32; 3] {
+    let (s, c) = angle.to_radians().sin_cos();
+    let (a, b) = match axis {
+        0 => (1, 2),
+        1 => (2, 0),
+        _ => (0, 1),
+    };
+    let mut out = p;
+    out[a] = p[a] * c - p[b] * s;
+    out[b] = p[a] * s + p[b] * c;
+    out
+}
+
+fn quarter_turns(degrees: u32) -> usize {
+    ((degrees / 90) % 4) as usize
+}
+
+fn turn_x(p: [f32; 3], turns: usize) -> [f32; 3] {
+    let (s, c) = [(0.0, 1.0), (1.0, 0.0), (0.0, -1.0), (-1.0, 0.0)][turns];
+    [p[0], p[1] * c + p[2] * s, -p[1] * s + p[2] * c]
+}
+
+fn turn_y(p: [f32; 3], turns: usize) -> [f32; 3] {
+    let (s, c) = [(0.0, 1.0), (1.0, 0.0), (0.0, -1.0), (-1.0, 0.0)][turns];
+    [p[0] * c - p[2] * s, p[1], p[0] * s + p[2] * c]
+}
+
+fn turn_model(p: [f32; 3], x: usize, y: usize, about: f32) -> [f32; 3] {
+    let centred = [p[0] - about, p[1] - about, p[2] - about];
+    let r = turn_y(turn_x(centred, x), y);
+    [r[0] + about, r[1] + about, r[2] + about]
+}
+
+fn bake_element(
+    element: &Value,
+    lookup: &dyn Fn(&str) -> Option<String>,
+    variant: &Variant,
+    out: &mut Vec<BakedQuad>,
+) {
+    let (Some(from), Some(to)) = (vec3(element.get("from")), vec3(element.get("to"))) else {
+        return;
+    };
+    let Some(faces) = element.get("faces").and_then(Value::as_object) else {
+        return;
+    };
+    let rotation = element_rotation(element);
+    let shade = element
+        .get("shade")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let (turns_x, turns_y) = (quarter_turns(variant.x), quarter_turns(variant.y));
+    for (name, face) in faces {
+        let Some(dir) = Dir::parse(name) else {
+            continue;
+        };
+        let Some(texture) = face.get("texture").and_then(Value::as_str).and_then(lookup) else {
+            continue;
+        };
+        let frame = dir.frame();
+        let uv = match face.get("uv").and_then(Value::as_array) {
+            Some(list) if list.len() == 4 => {
+                let mut uv = [0.0f32; 4];
+                for (slot, item) in uv.iter_mut().zip(list) {
+                    *slot = item.as_f64().unwrap_or(0.0) as f32;
+                }
+                uv
+            }
+            _ => frame.default_uv(from, to),
+        };
+        let mut corners = [[0.0f32; 3]; 4];
+        let ends = [(0, 0), (0, 1), (1, 1), (1, 0)];
+        for (corner, (cu, cv)) in corners.iter_mut().zip(ends) {
+            let pick = |sign: f32, high: usize| {
+                if (sign > 0.0) == (high == 1) { 1 } else { 0 }
+            };
+            let (iu, iv) = (pick(frame.u.1, cu), pick(frame.v.1, cv));
+            corner[frame.fixed] = if frame.at_max {
+                to[frame.fixed]
+            } else {
+                from[frame.fixed]
+            };
+            corner[frame.u.0] = if iu == 1 {
+                to[frame.u.0]
+            } else {
+                from[frame.u.0]
+            };
+            corner[frame.v.0] = if iv == 1 {
+                to[frame.v.0]
+            } else {
+                from[frame.v.0]
+            };
+        }
+        let mut normal = dir.normal();
+        if let Some(rot) = &rotation {
+            let scale = if rot.rescale {
+                1.0 / rot.angle.to_radians().cos().abs().max(0.01)
+            } else {
+                1.0
+            };
+            for corner in &mut corners {
+                let rel = [
+                    corner[0] - rot.origin[0],
+                    corner[1] - rot.origin[1],
+                    corner[2] - rot.origin[2],
+                ];
+                let mut r = rotate_about(rot.axis, rot.angle, rel);
+                if rot.rescale {
+                    for (i, value) in r.iter_mut().enumerate() {
+                        if i != rot.axis {
+                            *value *= scale;
+                        }
+                    }
+                }
+                *corner = [
+                    r[0] + rot.origin[0],
+                    r[1] + rot.origin[1],
+                    r[2] + rot.origin[2],
+                ];
+            }
+            normal = rotate_about(rot.axis, rot.angle, normal);
+        }
+        let mut final_dir = dir;
+        if turns_x != 0 || turns_y != 0 {
+            for corner in &mut corners {
+                *corner = turn_model(*corner, turns_x, turns_y, 8.0);
+            }
+            normal = turn_y(turn_x(normal, turns_x), turns_y);
+            final_dir = Dir::nearest(normal);
+        }
+        let mut uvs = [
+            [uv[0], uv[1]],
+            [uv[0], uv[3]],
+            [uv[2], uv[3]],
+            [uv[2], uv[1]],
+        ];
+        if variant.uvlock && rotation.is_none() {
+            let locked = final_dir.frame();
+            for (uv, corner) in uvs.iter_mut().zip(&corners) {
+                *uv = locked.locked_uv(*corner);
+            }
+        } else {
+            let spin = face
+                .get("rotation")
+                .and_then(Value::as_u64)
+                .map_or(0, |d| quarter_turns((d % 360) as u32));
+            uvs.rotate_left(spin);
+        }
+        let cull = face
+            .get("cullface")
+            .and_then(Value::as_str)
+            .and_then(Dir::parse)
+            .map(|d| {
+                if turns_x == 0 && turns_y == 0 {
+                    d
+                } else {
+                    Dir::nearest(turn_y(turn_x(d.normal(), turns_x), turns_y))
+                }
+            });
+        out.push(BakedQuad {
+            positions: corners,
+            uvs,
+            texture: texture_name(&texture),
+            tint_index: face
+                .get("tintindex")
+                .and_then(Value::as_i64)
+                .map_or(-1, |i| i as i32),
+            cull,
+            shade,
+            normal: Dir::nearest(normal),
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BASE: &str = r##"{
+        "textures": {"particle": "#all"},
+        "elements": [{
+            "from": [0, 0, 0], "to": [16, 8, 16],
+            "faces": {
+                "down": {"texture": "#all", "cullface": "down"},
+                "up": {"texture": "#all"},
+                "north": {"texture": "#all", "cullface": "north"}
+            }
+        }]
+    }"##;
+
+    fn reader<'a>(files: &'a [(&'a str, &'a str)]) -> impl FnMut(&str) -> Option<Vec<u8>> + 'a {
+        move |path| {
+            files
+                .iter()
+                .find(|(name, _)| path == format!("{MODEL_ROOT}{name}.json"))
+                .map(|(_, json)| json.as_bytes().to_vec())
+        }
+    }
+
+    fn variant(model: &str, x: u32, y: u32, uvlock: bool) -> Variant {
+        Variant {
+            model: model.to_string(),
+            x,
+            y,
+            uvlock,
+        }
+    }
+
+    fn close(a: [f32; 3], b: [f32; 3]) -> bool {
+        a.iter().zip(b).all(|(p, q)| (p - q).abs() < 1e-4)
+    }
+
+    #[test]
+    fn parses_variants_weighted_lists_and_fallback_keys() {
+        let state = Blockstate::parse(
+            br##"{"variants": {
+                "facing=east": {"model": "a", "y": 90, "uvlock": true},
+                "facing=west": [{"model": "b"}, {"model": "c"}],
+                "normal": {"model": "d"}
+            }}"##,
+        )
+        .unwrap();
+        assert_eq!(
+            state.variant("facing=east"),
+            Some(&variant("a", 0, 90, true))
+        );
+        assert_eq!(state.variant("facing=west").unwrap().model, "b");
+        assert_eq!(state.variant("facing=up").unwrap().model, "d");
+        assert!(Blockstate::parse(b"{}").is_none());
+    }
+
+    #[test]
+    fn parent_chain_resolves_texture_variables() {
+        let files = [
+            ("block/slab", BASE),
+            (
+                "block/stone_slab",
+                r##"{"parent": "block/slab", "textures": {"all": "blocks/stone"}}"##,
+            ),
+        ];
+        let model = bake(&mut reader(&files), &variant("stone_slab", 0, 0, false)).unwrap();
+        assert_eq!(model.quads.len(), 3);
+        assert!(model.ambient_occlusion);
+        assert!(model.quads.iter().all(|q| q.texture == "stone"));
+        let up = model.quads.iter().find(|q| q.normal == Dir::Up).unwrap();
+        assert!(up.positions.iter().all(|p| p[1] == 8.0));
+        assert_eq!(up.cull, None);
+        let down = model.quads.iter().find(|q| q.normal == Dir::Down).unwrap();
+        assert_eq!(down.cull, Some(Dir::Down));
+    }
+
+    #[test]
+    fn unresolved_texture_variable_drops_the_face() {
+        let files = [("block/slab", BASE)];
+        let model = bake(&mut reader(&files), &variant("slab", 0, 0, false)).unwrap();
+        assert!(model.quads.is_empty());
+    }
+
+    #[test]
+    fn default_uv_follows_the_element_extent() {
+        let json = r##"{"textures": {"t": "blocks/x"}, "elements": [{
+            "from": [4, 2, 6], "to": [12, 10, 14],
+            "faces": {"north": {"texture": "#t"}, "up": {"texture": "#t"}, "east": {"texture": "#t"}}
+        }]}"##;
+        let files = [("block/m", json)];
+        let model = bake(&mut reader(&files), &variant("m", 0, 0, false)).unwrap();
+        let find = |d: Dir| model.quads.iter().find(|q| q.normal == d).unwrap();
+        assert_eq!(find(Dir::North).uvs[0], [4.0, 6.0]);
+        assert_eq!(find(Dir::North).uvs[2], [12.0, 14.0]);
+        assert_eq!(find(Dir::Up).uvs[0], [4.0, 6.0]);
+        assert_eq!(find(Dir::Up).uvs[2], [12.0, 14.0]);
+        assert_eq!(find(Dir::East).uvs[0], [2.0, 6.0]);
+        assert_eq!(find(Dir::East).uvs[2], [10.0, 14.0]);
+    }
+
+    #[test]
+    fn quads_wind_counter_clockwise_seen_from_outside() {
+        let files = [(
+            "block/m",
+            r##"{"textures": {"t": "x"}, "elements": [{
+            "from": [0, 0, 0], "to": [16, 16, 16],
+            "faces": {"up": {"texture": "#t"}, "down": {"texture": "#t"}, "north": {"texture": "#t"},
+                      "south": {"texture": "#t"}, "east": {"texture": "#t"}, "west": {"texture": "#t"}}
+        }]}"##,
+        )];
+        let model = bake(&mut reader(&files), &variant("m", 0, 0, false)).unwrap();
+        assert_eq!(model.quads.len(), 6);
+        for quad in &model.quads {
+            let [a, b, c, _] = quad.positions;
+            let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let e2 = [c[0] - b[0], c[1] - b[1], c[2] - b[2]];
+            let cross = [
+                e1[1] * e2[2] - e1[2] * e2[1],
+                e1[2] * e2[0] - e1[0] * e2[2],
+                e1[0] * e2[1] - e1[1] * e2[0],
+            ];
+            assert!(
+                close(cross.map(|v| v / 256.0), quad.normal.normal()),
+                "{:?}",
+                quad.normal
+            );
+        }
+    }
+
+    #[test]
+    fn model_rotation_turns_positions_and_cull_faces() {
+        let files = [
+            ("block/slab", BASE),
+            (
+                "block/s",
+                r##"{"parent": "block/slab", "textures": {"all": "s"}}"##,
+            ),
+        ];
+        let turned = bake(&mut reader(&files), &variant("s", 0, 90, false)).unwrap();
+        let north = turned
+            .quads
+            .iter()
+            .find(|q| q.cull == Some(Dir::East))
+            .unwrap();
+        assert_eq!(north.normal, Dir::East);
+        assert!(north.positions.iter().all(|p| p[0] == 16.0));
+        let flipped = bake(&mut reader(&files), &variant("s", 180, 0, false)).unwrap();
+        let down = flipped
+            .quads
+            .iter()
+            .find(|q| q.cull == Some(Dir::Up))
+            .unwrap();
+        assert!(down.positions.iter().all(|p| (p[1] - 16.0).abs() < 1e-4));
+        let x90 = bake(&mut reader(&files), &variant("s", 90, 0, false)).unwrap();
+        assert!(x90.quads.iter().any(|q| q.cull == Some(Dir::South)));
+    }
+
+    #[test]
+    fn uvlock_keeps_the_texture_aligned_with_the_world() {
+        let files = [
+            ("block/slab", BASE),
+            (
+                "block/s",
+                r##"{"parent": "block/slab", "textures": {"all": "s"}}"##,
+            ),
+        ];
+        let locked = bake(&mut reader(&files), &variant("s", 0, 90, true)).unwrap();
+        let up = locked.quads.iter().find(|q| q.normal == Dir::Up).unwrap();
+        for (uv, p) in up.uvs.iter().zip(up.positions) {
+            assert!((uv[0] - p[0]).abs() < 1e-4 && (uv[1] - p[2]).abs() < 1e-4);
+        }
+        let free = bake(&mut reader(&files), &variant("s", 0, 90, false)).unwrap();
+        let up = free.quads.iter().find(|q| q.normal == Dir::Up).unwrap();
+        assert_eq!(up.uvs[0], [0.0, 0.0]);
+        assert_eq!(up.uvs[2], [16.0, 16.0]);
+    }
+
+    #[test]
+    fn element_rotation_tilts_the_top_towards_positive_x() {
+        let json = r##"{"textures": {"t": "x"}, "elements": [{
+            "from": [-1, 0, 7], "to": [1, 16, 9],
+            "rotation": {"origin": [0, 0, 8], "axis": "z", "angle": -22.5},
+            "shade": false,
+            "faces": {"up": {"texture": "#t"}, "east": {"texture": "#t", "tintindex": 0}}
+        }]}"##;
+        let files = [("block/m", json)];
+        let model = bake(&mut reader(&files), &variant("m", 0, 0, false)).unwrap();
+        let up = model.quads.iter().find(|q| q.normal == Dir::Up).unwrap();
+        assert!(up.positions.iter().all(|p| p[0] > 4.0 && p[0] < 7.5));
+        assert!(!up.shade);
+        let east = model.quads.iter().find(|q| q.tint_index == 0).unwrap();
+        assert_eq!(east.normal, Dir::East);
+    }
+
+    #[test]
+    fn rescale_stretches_the_rotated_element() {
+        let json = r##"{"textures": {"t": "x"}, "elements": [{
+            "from": [0, 0, 0], "to": [16, 16, 0],
+            "rotation": {"origin": [8, 8, 8], "axis": "y", "angle": 45, "rescale": true},
+            "faces": {"north": {"texture": "#t"}}
+        }]}"##;
+        let files = [("block/m", json)];
+        let model = bake(&mut reader(&files), &variant("m", 0, 0, false)).unwrap();
+        let xs: Vec<f32> = model.quads[0].positions.iter().map(|p| p[0]).collect();
+        let span = xs.iter().cloned().fold(f32::MIN, f32::max)
+            - xs.iter().cloned().fold(f32::MAX, f32::min);
+        assert!((span - 16.0).abs() < 1e-3, "{span}");
+    }
+
+    #[test]
+    fn missing_model_files_give_none() {
+        assert!(bake(&mut reader(&[]), &variant("nope", 0, 0, false)).is_none());
+    }
+}

@@ -68,6 +68,13 @@ Built: the Right Shift mod menu, built-in mods, the HUD editor and the server co
 - **Toggle sprint.** Pressing the sprint key flips a latch; while it is on, the physics gets "sprint key down", exactly as if the key were held, and nothing while a screen is open (vanilla releases keys then). Checked against the real client: [16-server-mod-control.md](16-server-mod-control.md#tests).
 - **Freelook.** Hold (or toggle) any key, mouse button or two-key combo (Left Alt by default). Mouse movement then turns only the camera; the player keeps its yaw and pitch, so movement, attacks and rotation packets do not change. First person switches to the back view while it is held (setting). It ends when a server turns it off, when a screen opens and when the key is released.
 
+## F3 debug screen (2026-11-14)
+
+- **Layout.** Follows the 1.8.9 debug screen: left side with the version line, fps and chunk updates, chunk render counts, entities, particles, chunk cache, position, block, chunk, facing, biome, light and the looked-at block; right side with memory, CPU, display, GPU and the targeted block. Lines are drawn with the vanilla font on translucent grey, and the right side is cut with "..." when it would reach the left column.
+- **Honest sources.** Memory is the process resident size on Linux (Windows shows unknown). CPU and RAM come from `/proc`, or the `PROCESSOR_IDENTIFIER` variable on Windows. GPU name and backend come from wgpu.
+- **Keys.** F3 toggles the screen. F3 held with B toggles hitboxes (white boxes around entities) and with G toggles chunk borders (green boxes around the loaded chunks within 4 chunks). Both are client-only and change nothing in the game.
+- **Code.** `crates/mako-client/src/debug_screen.rs` (line text, sampling of the world, system readings) and `hud.rs` (drawing). The renderer adds `Boxes::wire` for the outlines.
+
 ## 1.8.9 mod additions (2026-11-13)
 
 - **Zoom.** Hold C to zoom, then scroll up to zoom in or down to zoom out. The settings show the selected key and flag conflicts with enabled Freelook bindings. Gameplay bindings and Freelook take priority when keys are shared. Set the starting field of view from 10% to 75% (35% by default), turn off scroll adjustment to keep the wheel on the hotbar, or turn off smoothing for instant zoom. Wheel adjustments carry over between holds and reset to the starting value on disconnect, server lock, or a settings reset. Opening a screen, losing focus or a server lock ends the zoom immediately.

@@ -7,6 +7,7 @@ pub mod entities;
 pub mod inventory;
 pub mod item_data;
 pub mod light;
+pub mod model_state;
 pub mod players;
 pub mod scoreboard;
 pub mod sizes;
