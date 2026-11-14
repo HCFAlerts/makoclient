@@ -1,5 +1,6 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
+mod animation;
 mod atlas;
 mod items;
 mod skin;
@@ -10,6 +11,7 @@ use std::ffi::OsString;
 use std::io::{BufReader, Cursor, Read};
 use std::path::{Path, PathBuf};
 
+pub use animation::{Animator, TileAnimation, TileUpdate};
 pub use atlas::{MAX_ATLAS_SIZE, pack_atlas};
 pub use items::{
     GuiQuad, HeldModel, HeldQuad, ICON, ItemDisplay, ItemModel, ItemModels, Layer, TINT_NONE,
@@ -20,6 +22,7 @@ pub use skin::{
 };
 pub use store::AssetStore;
 
+const PARTICLE_TEXTURE: &str = "assets/minecraft/textures/particle/particles.png";
 pub const MAX_IMAGE_SIZE: u32 = 4096;
 const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
 const BLOCK_TEXTURE_DIRS: [&str; 2] = [
@@ -179,6 +182,40 @@ impl VersionJar {
             }
         }
         pack_atlas(tiles)
+    }
+
+    pub fn block_animations(&mut self, atlas: &BlockAtlas) -> Vec<TileAnimation> {
+        let names: Vec<String> = self
+            .archive
+            .file_names()
+            .filter_map(|n| n.ok().map(|n| n.into_owned()))
+            .collect();
+        let mut animations = Vec::new();
+        for dir in BLOCK_TEXTURE_DIRS {
+            for name in &names {
+                let Some(stem) = name
+                    .strip_prefix(dir)
+                    .and_then(|n| n.strip_suffix(".png.mcmeta"))
+                    .filter(|stem| !stem.is_empty() && !stem.contains('/'))
+                else {
+                    continue;
+                };
+                let Ok(meta) = self.read(name) else {
+                    continue;
+                };
+                let Ok(bytes) = self.read(&format!("{dir}{stem}.png")) else {
+                    continue;
+                };
+                let Ok(strip) = decode_png(&bytes) else {
+                    continue;
+                };
+                if let Some(animation) = animation::build(atlas, stem, &strip, &meta) {
+                    animations.push(animation);
+                }
+            }
+        }
+        animations.sort_by(|a, b| a.name.cmp(&b.name));
+        animations
     }
 }
 
@@ -376,6 +413,10 @@ impl VersionJar {
         let sun = decode_png(&self.read(SUN_TEXTURE)?)?;
         let moon = decode_png(&self.read(MOON_PHASES_TEXTURE)?)?;
         Ok((sun, moon))
+    }
+
+    pub fn particle_sheet(&mut self) -> Result<Image> {
+        decode_png(&self.read(PARTICLE_TEXTURE)?)
     }
 }
 

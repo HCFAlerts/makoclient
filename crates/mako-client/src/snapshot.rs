@@ -478,6 +478,57 @@ fn push_players(renderer: &mut Renderer, scene: &Scene, textured: bool) -> Resul
     Ok(())
 }
 
+fn particle_scene(
+    renderer: &mut Renderer,
+    atlas: &mako_assets::BlockAtlas,
+    world: &World,
+    camera: &Camera,
+) {
+    use mako_particles::spawn as ids;
+    let mut particles = crate::particles::Particles::new();
+    particles.set_tiles(mako_render::BlockTiles::new(atlas));
+    let forward = camera.forward();
+    let right = forward.cross(Vec3::Y).normalize_or_zero();
+    let origin = camera.position + forward * 3.5;
+    let at = |x: f32, y: f32| {
+        let p = origin + right * x + Vec3::Y * y;
+        [f64::from(p.x), f64::from(p.y), f64::from(p.z)]
+    };
+    let system = &mut particles.system;
+    let kinds = [
+        ids::FLAME,
+        ids::SMOKE,
+        ids::HEART,
+        ids::SPELL,
+        ids::CRIT,
+        ids::PORTAL,
+        ids::REDSTONE,
+        ids::CLOUD,
+    ];
+    for (i, id) in kinds.into_iter().enumerate() {
+        for _ in 0..24 {
+            let x = -2.1 + i as f32 * 0.6;
+            if let Some(p) = mako_particles::make(id, at(x, -0.2), [0.0; 3], None, &mut system.rng)
+            {
+                system.push(p);
+            }
+        }
+    }
+    let [bx, by, bz] = at(0.0, -1.0).map(|v| v.floor() as i32);
+    let stone = particles.texture(mako_world::BlockState::new(1, 0));
+    mako_particles::break_block(&mut particles.system, [bx, by, bz], stone);
+    mako_particles::explosion(
+        &mut particles.system,
+        at(-1.5, 0.8).map(|v| v as f32),
+        4.0,
+        &[],
+    );
+    for _ in 0..4 {
+        particles.system.tick(world);
+    }
+    particles.system.fill(renderer.particle_batch_mut(), 0.5);
+}
+
 pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     let atlas = load_atlas(false);
     let instance =
@@ -545,6 +596,10 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         renderer.set_cracks(&cracks);
     }
     sim.sync_camera(&mut camera);
+    if scene.name == Some("particles") {
+        crate::app::load_particle_assets(&mut renderer, &atlas);
+        particle_scene(&mut renderer, &atlas, &world, &camera);
+    }
     let sky = sky_scene(scene.name);
     if let Some((time, yaw, pitch)) = sky {
         renderer.set_sky_state(SkyState {

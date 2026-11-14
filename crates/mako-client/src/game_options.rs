@@ -56,6 +56,7 @@ pub struct GameOptions {
     pub max_fps: u32,
     pub vsync: bool,
     pub gui_scale: u8,
+    pub particles: u8,
     pub fullscreen: bool,
     pub fancy_graphics: bool,
     pub clouds: bool,
@@ -74,6 +75,7 @@ impl Default for GameOptions {
             max_fps: 120,
             vsync: true,
             gui_scale: 0,
+            particles: 0,
             fullscreen: false,
             fancy_graphics: true,
             clouds: true,
@@ -154,6 +156,19 @@ impl GameOptions {
             _ => "Auto",
         };
         format!("GUI Scale: {name}")
+    }
+
+    pub fn particles_label(&self) -> String {
+        let name = match self.particles {
+            1 => "Decreased",
+            2 => "Minimal",
+            _ => "All",
+        };
+        format!("Particles: {name}")
+    }
+
+    pub fn cycle_particles(&mut self) {
+        self.particles = (self.particles + 1) % 3;
     }
 
     pub fn vsync_label(&self) -> String {
@@ -240,6 +255,11 @@ impl GameOptions {
                     self.gui_scale = v;
                 }
             }
+            "particles" => {
+                if let Some(v) = value.trim().parse::<u8>().ok().filter(|v| *v < 3) {
+                    self.particles = v;
+                }
+            }
             "enableVsync" => {
                 if let Some(v) = parse_bool(value) {
                     self.vsync = v;
@@ -293,6 +313,7 @@ impl GameOptions {
         line("maxFps", self.max_fps.to_string());
         line("enableVsync", self.vsync.to_string());
         line("guiScale", self.gui_scale.to_string());
+        line("particles", self.particles.to_string());
         line("fullscreen", self.fullscreen.to_string());
         line("fancyGraphics", self.fancy_graphics.to_string());
         line("clouds", self.clouds.to_string());
