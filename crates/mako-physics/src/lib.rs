@@ -1,9 +1,11 @@
 mod aabb;
 mod activate;
 mod attribute;
+mod boat;
 mod cinematic;
 mod combat;
 mod dig;
+mod dragon;
 mod dropped;
 mod fall;
 mod liquid;
@@ -25,12 +27,14 @@ pub use attribute::{
     Attribute, MAX_HEALTH_KEY, MOVEMENT_SPEED_KEY, Modifier, OP_MULTIPLY, SLOWNESS_POTION_UUID,
     SPEED_POTION_UUID, SPRINT_UUID,
 };
+pub use boat::Boat;
 pub use cinematic::CinematicCamera;
 pub use combat::{
     ClickAction, ClickEnv, ClickInput, ClickSound, Clicker, DigStatus, Pick, Point, Target,
     UseTicks, distance, entity_box, eye_medium, intercept, look_vector, outline_box, pick,
 };
 pub use dig::{can_harvest_with, hardness, is_diggable, tool_wear};
+pub use dragon::{DragonPart, dragon_parts};
 pub use dropped::DroppedItem;
 pub use fall::{fall_damage, landing_multiplier};
 pub use math::{cos, floor_double, sin, sqrt_float};
@@ -38,7 +42,7 @@ pub use player::{
     Abilities, Effects, EntityAction, Input, MovePacket, Player, SentState, TickOutput,
 };
 pub use projectile::{Projectile, ProjectileKind, ProjectileSample};
-pub use ride::{Steer, mounted_offset};
+pub use ride::{HorseJump, Steer, mounted_offset};
 pub use rules::{BlockEffect, Ruleset, V189, Version};
 pub use shapes::{Kind, blocks_movement, collision_boxes, kind, slipperiness};
 pub use sounds::{Cue, TickEnd, TickStart, Walker, break_cue, hit_cue, place_cue};

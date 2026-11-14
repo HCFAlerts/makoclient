@@ -1030,6 +1030,15 @@ impl NetSession {
                 }))
                 .context("cannot send entity action")?;
         }
+        if let Some(jump_boost) = output.horse_jump {
+            self.connection
+                .send(ClientPacket::EntityAction(EntityActionPacket {
+                    entity_id: self.entity_id,
+                    action: EntityActionKind::HorseJump,
+                    jump_boost,
+                }))
+                .context("cannot send horse jump")?;
+        }
         let steer = output.steer;
         let packet = match output.packet {
             MovePacket::Ground { on_ground } => ClientPacket::Player(Player { on_ground }),

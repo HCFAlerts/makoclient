@@ -4,8 +4,10 @@ pub mod biome;
 pub mod blocks;
 pub mod border;
 pub mod breaks;
+pub mod dragon;
 pub mod entities;
 pub mod flow;
+pub mod hanging;
 pub mod inventory;
 pub mod item_data;
 pub mod light;
@@ -14,17 +16,20 @@ pub mod model_state;
 pub mod players;
 pub mod scoreboard;
 pub mod sizes;
+pub mod smoothing;
 pub mod sound_type;
 pub mod tiles;
 
 pub use border::{Border, BorderMotion};
 pub use breaks::BlockBreaks;
+pub use dragon::{DragonTrail, MOB_ENDER_DRAGON};
 pub use entities::{
     EQUIPMENT_SLOTS, Entities, Entity, EntityKind, FLAG_BURNING, FixedPos, META_SLOTS, MetaValue,
     OBJECT_ARMOR_STAND, OBJECT_ITEM, OBJECT_ITEM_FRAME, PAINTING_TITLES, SKIN_PART_CAPE,
     SKIN_PARTS_ALL, SLOT_BOOTS, SLOT_CHESTPLATE, SLOT_HELD, SLOT_HELMET, SLOT_LEGGINGS,
     STAND_DEFAULT_POSE, STAND_PARTS, Worn, angle_degrees, painting_motive,
 };
+pub use hanging::{HangingBox, OBJECT_LEASH_KNOT};
 pub use inventory::{Effect, Effects, Enchantment, Inventory, ItemStack};
 pub use light::LightData;
 pub use maps::{MAP_PIXELS, MAP_SIZE, MapData, MapIcon, MapPatch, Maps};
@@ -33,6 +38,7 @@ pub use players::{
 };
 pub use scoreboard::Scoreboard;
 pub use sizes::{EntitySize, mob_size, object_size};
+pub use smoothing::Smoothed;
 pub use tiles::{ChestSound, Lid, Tile, TileData, TileKind, Tiles};
 
 pub const SECTION_SIZE: usize = 16;

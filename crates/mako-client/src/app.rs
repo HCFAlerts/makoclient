@@ -13,8 +13,8 @@ use mako_integrated_server::{
 };
 use mako_inventory::{Key, creative::KeyPress, items::armor_points};
 use mako_physics::{
-    Aabb, ClickAction, ClickEnv, ClickInput, Clicker, Pick, Target as AttackTarget, entity_box,
-    eye_medium, outline_box, pick,
+    Aabb, ClickAction, ClickEnv, ClickInput, Clicker, Pick, Target as AttackTarget, dragon_parts,
+    entity_box, eye_medium, outline_box, pick,
 };
 use mako_protocol::client::ClientSettingsConfig;
 use mako_protocol::codec::Position;
@@ -90,7 +90,7 @@ use crate::screenshot;
 use crate::server_ui::{invisible_to_viewer, name_tag_visible};
 use crate::settings::Settings;
 use crate::sign_editor::SignEdit;
-use crate::sim::{Phase, Sim, TICK_SECONDS, camera_pitch, camera_yaw};
+use crate::sim::{Mount, Phase, Sim, TICK_SECONDS, camera_pitch, camera_yaw};
 use crate::skins::{Kind, Look, Skins, cache_dir};
 use crate::sound::Sounds;
 use crate::survival::{self, Survival};
@@ -108,6 +108,9 @@ const JOIN_STAGE_TIMEOUT: Duration = Duration::from_secs(25);
 const SMOKE_FRAMES: u32 = 120;
 const MAX_HEALTH: f32 = 20.0;
 const MAX_AIR: i16 = 300;
+const MOB_HORSE: u8 = 100;
+const HORSE_FLAGS_META: usize = 16;
+const HORSE_SADDLED: i32 = 4;
 const BURP_VOLUME: f32 = 0.5;
 const BURP_PITCH: f32 = 1.0;
 const POP_VOLUME: f32 = 0.2;
@@ -1894,7 +1897,7 @@ impl App {
             yaw,
             pitch,
             creative,
-            attack_targets(&self.world.entities),
+            attack_targets(&self.world.entities, self.vehicle),
             &mut scratch,
         );
         let Pick::Block { block, .. } = picked else {
@@ -1970,9 +1973,9 @@ impl App {
         let local = self.sandbox.is_some();
         let projectiles = &self.projectiles;
         let held = self.attack_held;
+        let vehicle = self.vehicle;
         self.sim.ride = self.vehicle.and_then(|id| {
             let entity = self.world.entities.get(id)?;
-            let (x, y, z) = entity.pos.to_blocks();
             let (object, mob) = match entity.kind {
                 mako_world::EntityKind::Object { kind, .. } => (Some(kind), None),
                 mako_world::EntityKind::Mob { kind } => (None, Some(kind)),
@@ -1980,8 +1983,18 @@ impl App {
                 | mako_world::EntityKind::XpOrb { .. }
                 | mako_world::EntityKind::Painting { .. } => (None, None),
             };
-            Some(([x, y, z], mako_physics::mounted_offset(object, mob)))
+            let horse =
+                mob == Some(MOB_HORSE) && entity.meta_int(HORSE_FLAGS_META) & HORSE_SADDLED != 0;
+            Some(Mount {
+                vehicle: id,
+                offset: mako_physics::mounted_offset(object, mob),
+                horse,
+                boat: object == Some(OBJECT_BOAT),
+            })
         });
+        self.world
+            .entities
+            .set_driven(self.sim.ride.filter(|m| m.boat).map(|m| m.vehicle));
         let creative = self.gamemode == 1;
         let spectator = self.gamemode == 3;
         let rain = self.weather.view().rain;
@@ -2093,6 +2106,7 @@ impl App {
                         }
                     }
                     if spectator {
+                        world.entities.tick_smoothing();
                         return Ok(());
                     }
                     let picked = pick(
@@ -2101,11 +2115,20 @@ impl App {
                         player.head_yaw,
                         player.pitch,
                         creative,
-                        attack_targets(&world.entities),
+                        attack_targets(&world.entities, vehicle),
                         pick_boxes,
                     );
                     blockers.clear();
-                    blockers.extend(attack_targets(&world.entities).map(|target| target.bb));
+                    blockers.extend(
+                        attack_targets(&world.entities, vehicle)
+                            .filter(|target| {
+                                world
+                                    .entities
+                                    .get(target.id)
+                                    .is_some_and(|e| e.hanging_box().is_none())
+                            })
+                            .map(|target| target.bb),
+                    );
                     let env = ClickEnv {
                         creative,
                         on_ground: player.on_ground,
@@ -2127,6 +2150,7 @@ impl App {
                         use_held,
                     };
                     clicker.tick(world, &picked, click_input, &env, actions);
+                    world.entities.tick_smoothing();
                     tick_input.using_item = clicker.is_using();
                     if let Some(survival) = survival {
                         let mut changed = Vec::new();
@@ -2271,6 +2295,9 @@ impl App {
                     }
                 }
             })?;
+        for [x, y, z] in self.sim.cleared.drain(..) {
+            sections_affected_by(x, y, z, &mut self.broken);
+        }
         if self.survival.is_some() {
             for (id, event) in self.mobs.drain_events() {
                 self.animator.event(id, event);
@@ -2339,6 +2366,7 @@ impl App {
             eye,
             (player.yaw, player.pitch),
             self.gamemode == 1,
+            self.vehicle,
             &mut self.outline_boxes,
         )
     }
@@ -4307,6 +4335,11 @@ impl App {
             survival: self.has_vitals() && (self.gamemode == 0 || self.gamemode == 2),
             food: self.has_vitals().then_some(player.food_level),
             mount: self.mount_vitals(),
+            horse_jump: self
+                .sim
+                .ride
+                .filter(|mount| mount.horse)
+                .map(|_| player.horse_jump.power()),
             server: self.net.as_ref().and(self.server.clone()),
             flying: player.abilities.flying,
             score: self.score,
@@ -5406,6 +5439,7 @@ pub fn block_outline(
     eye: [f64; 3],
     (yaw, pitch): (f32, f32),
     creative: bool,
+    vehicle: Option<i32>,
     scratch: &mut Vec<Aabb>,
 ) -> Option<(Vec3, Vec3)> {
     if eye_medium(world, eye) == Medium::Water {
@@ -5417,7 +5451,7 @@ pub fn block_outline(
         yaw,
         pitch,
         creative,
-        attack_targets(&world.entities),
+        attack_targets(&world.entities, vehicle),
         scratch,
     );
     let Pick::Block { block, .. } = picked else {
@@ -5444,8 +5478,11 @@ fn shadow_ground(world: &World, position: Vec3) -> Option<f32> {
     None
 }
 
-fn attack_targets(entities: &Entities) -> impl Iterator<Item = AttackTarget> + '_ {
-    entities.iter().filter_map(|(id, entity)| {
+fn attack_targets(
+    entities: &Entities,
+    vehicle: Option<i32>,
+) -> impl Iterator<Item = AttackTarget> + '_ {
+    let plain = entities.iter().filter_map(move |(id, entity)| {
         let (width, height, border, player) = match entity.kind {
             EntityKind::Player { .. } => (PLAYER_WIDTH, PLAYER_HEIGHT, PLAYER_BORDER, true),
             _ => {
@@ -5453,15 +5490,41 @@ fn attack_targets(entities: &Entities) -> impl Iterator<Item = AttackTarget> + '
                 (size.width, size.height, size.border, false)
             }
         };
-        let (x, y, z) = entity.pos.to_blocks();
+        let (origin, bb) = match entity.hanging_box() {
+            Some(hanging) => {
+                let [a, b, c, d, e, f] = hanging.bounds;
+                (hanging.center, Aabb::new(a, b, c, d, e, f))
+            }
+            None => {
+                let (x, y, z) = entity.smoothed_position();
+                ([x, y, z], entity_box(x, y, z, width, height))
+            }
+        };
         Some(AttackTarget {
             id: *id,
-            origin: [x, y, z],
-            bb: entity_box(x, y, z, width, height),
+            origin,
+            bb,
             border,
             player,
+            vehicle: vehicle == Some(*id),
         })
-    })
+    });
+    let parts = entities.iter().flat_map(|(id, entity)| {
+        entities
+            .dragon_trail(*id)
+            .map(|trail| dragon_parts(*id, entity, trail))
+            .into_iter()
+            .flatten()
+            .map(|part| AttackTarget {
+                id: part.id,
+                origin: part.origin,
+                bb: part.bb,
+                border: part.border,
+                player: false,
+                vehicle: false,
+            })
+    });
+    plain.chain(parts)
 }
 
 #[cfg(test)]
