@@ -535,6 +535,78 @@ pub const BUILTIN: &[ModInfo] = &[
             MATCH_THEME,
         ],
     },
+    ModInfo {
+        id: crate::HURT_CAM,
+        name: "Hurt cam",
+        description: "Scales the camera tilt when you take damage.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[SettingDef {
+            key: "strength",
+            label: "Tilt strength",
+            kind: SettingKind::Range {
+                min: 0.0,
+                max: 100.0,
+                step: 5.0,
+                default: 100.0,
+            },
+        }],
+    },
+    ModInfo {
+        id: crate::BLOCK_OUTLINE,
+        name: "Block outline",
+        description: "Changes the colour and thickness of the block selection outline.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[
+            color("color", "Outline color", 0x00000066, true),
+            SettingDef {
+                key: "thickness",
+                label: "Line thickness",
+                kind: SettingKind::Range {
+                    min: 1.0,
+                    max: 4.0,
+                    step: 0.5,
+                    default: 2.0,
+                },
+            },
+        ],
+    },
+    ModInfo {
+        id: crate::FOV_CHANGER,
+        name: "FOV changer",
+        description: "Stops sprinting and speed effects from changing your field of view.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[
+            toggle("no_sprint", "Hide sprint FOV change", true),
+            toggle("no_effects", "Hide speed and slowness FOV change", true),
+        ],
+    },
+    ModInfo {
+        id: crate::HIT_COLOUR,
+        name: "Hit colour",
+        description: "Changes the colour and strength of the red flash on hurt entities.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[
+            color("color", "Flash color", 0xff0000ff, false),
+            SettingDef {
+                key: "strength",
+                label: "Flash strength",
+                kind: SettingKind::Range {
+                    min: 0.0,
+                    max: 100.0,
+                    step: 5.0,
+                    default: 30.0,
+                },
+            },
+        ],
+    },
 ];
 
 pub fn find(id: &str) -> Option<&'static ModInfo> {

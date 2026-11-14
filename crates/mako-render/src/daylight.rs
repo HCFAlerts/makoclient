@@ -403,14 +403,23 @@ impl Environment {
 pub struct FogUniform {
     color_end: [f32; 4],
     eye_start: [f32; 4],
+    hit: [f32; 4],
 }
+
+pub const VANILLA_HURT_FLASH: f32 = 0.3;
 
 impl FogUniform {
     pub fn new(color: [f32; 3], eye: Vec3, start: f32, end: f32) -> Self {
         Self {
             color_end: [color[0], color[1], color[2], end],
             eye_start: [eye.x, eye.y, eye.z, start],
+            hit: [1.0, 0.0, 0.0, 1.0],
         }
+    }
+
+    pub fn with_hit(mut self, rgb: [f32; 3], strength: f32) -> Self {
+        self.hit = [rgb[0], rgb[1], rgb[2], strength / VANILLA_HURT_FLASH];
+        self
     }
 
     pub fn exponential(color: [f32; 3], eye: Vec3, density: f32) -> Self {
@@ -579,6 +588,15 @@ mod tests {
     }
 
     #[test]
+    fn hit_colour_is_scaled_from_the_vanilla_flash_strength() {
+        let base = FogUniform::new([0.0; 3], Vec3::ZERO, 1.0, 2.0);
+        assert_eq!(base.hit, [1.0, 0.0, 0.0, 1.0]);
+        let tinted = base.with_hit([0.0, 0.5, 1.0], VANILLA_HURT_FLASH / 2.0);
+        assert_eq!(tinted.hit, [0.0, 0.5, 1.0, 0.5]);
+        assert_eq!(tinted.color_end, base.color_end);
+    }
+
+    #[test]
     fn water_fog_is_dark_blue_and_short() {
         let env = Environment::new(medium(Medium::Water), Some(12));
         assert_eq!(env.fog, [0.02, 0.02, 0.2]);
@@ -586,7 +604,7 @@ mod tests {
         assert!(env.far <= FLUID_SKY_RANGE);
         assert_eq!(env.body_alpha(), 0.0);
         let uniform = env.fog_uniform(Vec3::ZERO);
-        assert_eq!(bytemuck::bytes_of(&uniform).len(), 32);
+        assert_eq!(bytemuck::bytes_of(&uniform).len(), 48);
         assert_eq!(uniform.eye_start[3], -1.0);
         assert_eq!(uniform.color_end[3], 0.1);
     }

@@ -1,5 +1,7 @@
 use mako_physics::Player;
 
+use crate::visual::Visual;
+
 const EASE: f32 = 0.5;
 const MIN_FACTOR: f32 = 0.1;
 const MAX_FACTOR: f32 = 1.5;
@@ -28,10 +30,12 @@ pub fn target(flying: bool, speed: f64, walk_speed: f32, bow_ticks: Option<i32>)
     factor
 }
 
-pub fn player_target(player: &Player, bow_ticks: Option<i32>) -> f32 {
+pub fn player_target(player: &Player, bow_ticks: Option<i32>, visual: &Visual) -> f32 {
     target(
         player.abilities.flying,
-        player.movement_speed.value(),
+        player
+            .movement_speed
+            .value_where(|uuid| !visual.suppresses_fov(uuid)),
         player.abilities.walk_speed,
         bow_ticks,
     )
@@ -113,5 +117,42 @@ mod tests {
             ease.tick(0.0);
         }
         assert_eq!(ease.factor(1.0), MIN_FACTOR);
+    }
+
+    #[test]
+    fn hiding_sprint_and_speed_effects_only_changes_the_fov() {
+        use mako_physics::{Modifier, OP_MULTIPLY, Player, SPEED_POTION_UUID, SPRINT_UUID};
+
+        let mut player = Player::new(0.5, 64.0, 0.5, 0.0, 0.0);
+        player.movement_speed.apply(Modifier {
+            uuid: SPRINT_UUID,
+            amount: 0.3,
+            operation: OP_MULTIPLY,
+        });
+        player.movement_speed.apply(Modifier {
+            uuid: SPEED_POTION_UUID,
+            amount: 0.4,
+            operation: OP_MULTIPLY,
+        });
+        let speed = player.movement_speed.value();
+        let vanilla = player_target(&player, None, &Visual::default());
+        assert!(vanilla > 1.0);
+        let sprint_off = Visual {
+            no_sprint_fov: true,
+            ..Visual::default()
+        };
+        let effects_off = Visual {
+            no_effects_fov: true,
+            ..Visual::default()
+        };
+        let both_off = Visual {
+            no_sprint_fov: true,
+            no_effects_fov: true,
+            ..Visual::default()
+        };
+        assert!(player_target(&player, None, &sprint_off) < vanilla);
+        assert!(player_target(&player, None, &effects_off) < vanilla);
+        assert!((player_target(&player, None, &both_off) - 1.0).abs() < 1e-6);
+        assert_eq!(player.movement_speed.value(), speed);
     }
 }

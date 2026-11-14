@@ -96,11 +96,11 @@ impl Attribute {
         }
     }
 
-    fn by_operation(&self, operation: u8) -> Vec<Modifier> {
+    fn by_operation(&self, operation: u8, keep: &impl Fn(u128) -> bool) -> Vec<Modifier> {
         let mut picked: Vec<Modifier> = self
             .modifiers
             .iter()
-            .filter(|m| m.operation == operation)
+            .filter(|m| m.operation == operation && keep(m.uuid))
             .copied()
             .collect();
         let len = picked.len();
@@ -112,15 +112,19 @@ impl Attribute {
     }
 
     pub fn value(&self) -> f64 {
+        self.value_where(|_| true)
+    }
+
+    pub fn value_where(&self, keep: impl Fn(u128) -> bool) -> f64 {
         let mut base = self.base;
-        for m in self.by_operation(OP_ADD) {
+        for m in self.by_operation(OP_ADD, &keep) {
             base += m.amount;
         }
         let mut value = base;
-        for m in self.by_operation(OP_ADD_BASE) {
+        for m in self.by_operation(OP_ADD_BASE, &keep) {
             value += base * m.amount;
         }
-        for m in self.by_operation(OP_MULTIPLY) {
+        for m in self.by_operation(OP_MULTIPLY, &keep) {
             value *= 1.0 + m.amount;
         }
         value.clamp(self.min, self.max)
@@ -184,7 +188,7 @@ mod tests {
         attribute.apply(multiply(SPRINT_UUID, 0.30000001192092896));
         attribute.apply(multiply(SLOWNESS_POTION_UUID, -0.15000000596046448 * 3.0));
         let order: Vec<u128> = attribute
-            .by_operation(OP_MULTIPLY)
+            .by_operation(OP_MULTIPLY, &|_| true)
             .iter()
             .map(|m| m.uuid)
             .collect();
@@ -206,7 +210,7 @@ mod tests {
         attribute.apply(multiply(1, 0.2));
         attribute.apply(multiply(2, 0.3));
         let order: Vec<u128> = attribute
-            .by_operation(OP_MULTIPLY)
+            .by_operation(OP_MULTIPLY, &|_| true)
             .iter()
             .map(|m| m.uuid)
             .collect();
@@ -227,7 +231,7 @@ mod tests {
             attribute.apply(multiply(uuid, 0.0));
         }
         let order: Vec<u128> = attribute
-            .by_operation(OP_MULTIPLY)
+            .by_operation(OP_MULTIPLY, &|_| true)
             .iter()
             .map(|m| m.uuid)
             .collect();
