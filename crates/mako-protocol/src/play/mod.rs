@@ -37,6 +37,7 @@ pub enum ClientboundPacket {
     SpawnObject(clientbound::SpawnObject),
     SpawnMob(clientbound::SpawnMob),
     SpawnPainting(clientbound::SpawnPainting),
+    AttachEntity(clientbound::AttachEntity),
     SpawnExperienceOrb(clientbound::SpawnExperienceOrb),
     EntityVelocity(clientbound::EntityVelocity),
     EntityEquipment(clientbound::EntityEquipment),
@@ -107,6 +108,7 @@ impl ClientboundPacket {
             c::SpawnPlayer::ID => Self::SpawnPlayer(c::SpawnPlayer::decode(payload)?),
             c::SpawnObject::ID => Self::SpawnObject(c::SpawnObject::decode(payload)?),
             c::SpawnMob::ID => Self::SpawnMob(c::SpawnMob::decode(payload)?),
+            c::AttachEntity::ID => Self::AttachEntity(c::AttachEntity::decode(payload)?),
             c::SpawnPainting::ID => Self::SpawnPainting(c::SpawnPainting::decode(payload)?),
             c::SpawnExperienceOrb::ID => {
                 Self::SpawnExperienceOrb(c::SpawnExperienceOrb::decode(payload)?)
@@ -719,6 +721,11 @@ mod tests {
             head_yaw: 4,
             velocity: [0, 0, 0],
             metadata: vec![0x7f],
+        });
+        round_trip(c::AttachEntity {
+            entity_id: 4,
+            vehicle_id: 9,
+            leash: true,
         });
         round_trip(c::SpawnPainting {
             entity_id: 6,

@@ -179,6 +179,11 @@ pub enum ServerEvent {
         id: i32,
         flags: u8,
     },
+    EntityAttached {
+        id: i32,
+        holder: i32,
+        leash: bool,
+    },
     EntityMeta {
         id: i32,
         entries: Vec<(u8, MetaValue)>,
@@ -842,6 +847,11 @@ impl ReadLoop {
                     p.yaw,
                     p.pitch,
                 ),
+            })?,
+            ClientboundPacket::AttachEntity(p) => self.emit(ServerEvent::EntityAttached {
+                id: p.entity_id,
+                holder: p.vehicle_id,
+                leash: p.leash,
             })?,
             ClientboundPacket::SpawnPainting(p) => {
                 if let Some(motive) = painting_motive(&p.title) {

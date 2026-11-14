@@ -950,6 +950,32 @@ impl Packet for SpawnObject {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AttachEntity {
+    pub entity_id: i32,
+    pub vehicle_id: i32,
+    pub leash: bool,
+}
+
+impl Packet for AttachEntity {
+    const ID: i32 = 0x1b;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_i32(out, self.entity_id);
+        write_i32(out, self.vehicle_id);
+        write_bool(out, self.leash);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            entity_id: read_i32(r)?,
+            vehicle_id: read_i32(r)?,
+            leash: read_bool(r)?,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpawnPainting {
     pub entity_id: i32,

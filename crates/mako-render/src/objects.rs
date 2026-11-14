@@ -12,6 +12,9 @@ use crate::player_model::{
 use mako_world::SkinModel;
 
 const HURT_TINT: f32 = 0.3;
+const LEASH_SEGMENTS: usize = 24;
+const LINE_SEGMENTS: usize = 16;
+const ARROW_SCALE: f32 = 0.05625;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PaintingArt {
@@ -138,6 +141,35 @@ pub struct StandInstance {
     pub base: bool,
     pub armour: [Option<Armour>; ARMOUR_SLOTS],
     pub hurt: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CartTilt {
+    pub yaw: f32,
+    pub pitch: f32,
+    pub wobble: f32,
+}
+
+pub fn wobble_degrees(hit: f32, damage: f32, direction: i32) -> f32 {
+    if hit <= 0.0 {
+        return 0.0;
+    }
+    hit.sin() * hit * damage.max(0.0) / 10.0 * direction.signum() as f32
+}
+
+pub fn arrow_direction(yaw: f32, pitch: f32) -> Vec3 {
+    let (sy, cy) = yaw.to_radians().sin_cos();
+    let (sp, cp) = pitch.to_radians().sin_cos();
+    Vec3::new(sy * cp, sp, cy * cp)
+}
+
+pub fn leash_points(from: Vec3, to: Vec3, segments: usize) -> impl Iterator<Item = Vec3> {
+    let sag = 0.15 + from.distance(to) * 0.04;
+    (0..=segments).map(move |i| {
+        let t = i as f32 / segments as f32;
+        let hang = 1.0 - (2.0 * t - 1.0) * (2.0 * t - 1.0);
+        from.lerp(to, t) - Vec3::Y * (hang * sag)
+    })
 }
 
 fn radians(angles: [f32; 3]) -> Vec3 {
@@ -455,9 +487,162 @@ impl EntityMesh {
         }
     }
 
-    pub fn boat(&mut self, position: Vec3, yaw: f32, lamp: [f32; 3], hurt: bool) {
+    pub fn ribbon(&mut self, a: Vec3, b: Vec3, half: f32, toward: Vec3, color: [f32; 4]) {
+        let side = (b - a).cross(toward).normalize_or_zero() * half;
+        let corners = [a - side, a + side, b + side, b - side];
+        let uv = [[0.0; 2]; 4];
+        self.quad(Layer::Model, corners, uv, color, [0.0, 0.0]);
+        self.quad(
+            Layer::Model,
+            [corners[3], corners[2], corners[1], corners[0]],
+            uv,
+            color,
+            [0.0, 0.0],
+        );
+    }
+
+    pub fn leash(&mut self, from: Vec3, to: Vec3, toward: Vec3, lamp: [f32; 3]) {
+        let points: Vec<Vec3> = leash_points(from, to, LEASH_SEGMENTS).collect();
+        for (i, pair) in points.windows(2).enumerate() {
+            let shade = if i % 2 == 0 { 1.0 } else { 0.7 };
+            let color = [
+                0.5 * shade * lamp[0],
+                0.4 * shade * lamp[1],
+                0.3 * shade * lamp[2],
+                1.0,
+            ];
+            self.ribbon(pair[0], pair[1], 0.012, toward, color);
+        }
+    }
+
+    pub fn fishing_line(&mut self, from: Vec3, to: Vec3, toward: Vec3) {
+        let points: Vec<Vec3> = leash_points(from, to, LINE_SEGMENTS).collect();
+        for pair in points.windows(2) {
+            self.ribbon(pair[0], pair[1], 0.006, toward, [0.0, 0.0, 0.0, 1.0]);
+        }
+    }
+
+    pub fn leash_knot(&mut self, center: Vec3, lamp: [f32; 3]) {
+        let origin = texture_origin(MobTexture::LeashKnot);
+        let m = Mat4::from_translation(center + Vec3::Y * 0.25)
+            * Mat4::from_scale(Vec3::new(-1.0, -1.0, 1.0));
+        let cube = crate::mob_parts::c([0.0, 0.0], [-3.0, -8.0, -3.0], [6.0, 8.0, 6.0]);
+        let color = [lamp[0], lamp[1], lamp[2], 1.0];
+        self.skin_box(
+            &cube_box(&cube),
+            m,
+            Mat3::IDENTITY,
+            origin,
+            color,
+            [1.0, 0.0],
+        );
+    }
+
+    pub fn arrow(&mut self, center: Vec3, direction: Vec3, lamp: [f32; 3]) {
+        let f = direction.normalize_or_zero();
+        if f == Vec3::ZERO {
+            return;
+        }
+        let seed = if f.y.abs() > 0.99 { Vec3::X } else { Vec3::Y };
+        let side = f.cross(seed).normalize_or_zero();
+        let up = side.cross(f).normalize_or_zero();
+        let origin = texture_origin(MobTexture::Arrow);
+        let color = [lamp[0], lamp[1], lamp[2], 1.0];
+        let half = ARROW_SCALE * 8.0;
+        let thick = ARROW_SCALE * 2.0;
+        for (r, u) in [(f, up), (f, side)] {
+            for flip in [1.0, -1.0] {
+                self.front_quad(
+                    center,
+                    r * flip,
+                    u,
+                    (half, thick),
+                    origin,
+                    [0.0, 0.0, 16.0, 5.0],
+                    color,
+                    [1.0, 0.0],
+                );
+            }
+        }
+        let cap = ARROW_SCALE * 2.5;
+        for dir in [f, -f] {
+            for (r, u) in [(up, side), (side, up)] {
+                self.front_quad(
+                    center + dir * half,
+                    r * dir.dot(f),
+                    u,
+                    (cap, cap),
+                    origin,
+                    [0.0, 5.0, 5.0, 10.0],
+                    color,
+                    [1.0, 0.0],
+                );
+            }
+        }
+    }
+
+    pub fn sprite(
+        &mut self,
+        center: Vec3,
+        held: &HeldItem<'_>,
+        size: f32,
+        basis: (Vec3, Vec3, Vec3),
+        lamp: [f32; 3],
+    ) {
+        let (right, up, toward) = basis;
+        let m = Mat4::from_cols(
+            right.extend(0.0),
+            up.extend(0.0),
+            toward.extend(0.0),
+            center.extend(1.0),
+        ) * Mat4::from_scale(Vec3::splat(size))
+            * Mat4::from_translation(Vec3::splat(-0.5));
+        self.held_lit(m, held, lamp, 0.0);
+    }
+
+    pub fn wither_skull(&mut self, center: Vec3, yaw: f32, pitch: f32, blue: bool, lamp: [f32; 3]) {
+        let texture = if blue {
+            MobTexture::WitherInvulnerable
+        } else {
+            MobTexture::WitherSkeleton
+        };
+        let origin = texture_origin(texture);
+        let m = Mat4::from_translation(center)
+            * Mat4::from_rotation_y((180.0 - yaw).to_radians())
+            * Mat4::from_rotation_x(pitch.to_radians())
+            * Mat4::from_scale(Vec3::new(-1.0, -1.0, 1.0));
+        let cube = crate::mob_parts::c([0.0, 0.0], [-4.0, -4.0, -4.0], [8.0, 8.0, 8.0]);
+        let color = [lamp[0], lamp[1], lamp[2], 1.0];
+        self.skin_box(
+            &cube_box(&cube),
+            m,
+            Mat3::IDENTITY,
+            origin,
+            color,
+            [1.0, 0.0],
+        );
+    }
+
+    pub fn bobber(&mut self, center: Vec3, right: Vec3, up: Vec3, lamp: [f32; 3]) {
+        let size = 0.1;
+        let red = [0.85 * lamp[0], 0.1 * lamp[1], 0.1 * lamp[2], 1.0];
+        let white = [lamp[0], lamp[1], lamp[2], 1.0];
+        for (offset, color) in [(up * size * 0.5, red), (-up * size * 0.5, white)] {
+            let c = center + offset;
+            let corners = [
+                c + right * size - up * size * 0.5,
+                c - right * size - up * size * 0.5,
+                c - right * size + up * size * 0.5,
+                c + right * size + up * size * 0.5,
+            ];
+            self.quad(Layer::Model, corners, [[0.0; 2]; 4], color, [0.0, 0.0]);
+        }
+    }
+
+    pub fn boat(&mut self, position: Vec3, yaw: f32, wobble: f32, lamp: [f32; 3], hurt: bool) {
         let root = Mat4::from_translation(position + Vec3::Y * 0.25)
             * Mat4::from_rotation_y((180.0 - yaw).to_radians())
+            * Mat4::from_rotation_x(wobble.to_radians())
             * Mat4::from_scale(Vec3::new(-0.75, -0.75, 0.75));
         self.cart_parts(&BOAT, root, MobTexture::Boat, lamp, hurt);
     }
@@ -465,18 +650,24 @@ impl EntityMesh {
     pub fn minecart(
         &mut self,
         position: Vec3,
-        yaw: f32,
+        tilt: CartTilt,
         content: Option<&HeldItem<'_>>,
         lamp: [f32; 3],
         hurt: bool,
     ) {
+        let CartTilt { yaw, pitch, wobble } = tilt;
+        let lean =
+            Mat4::from_rotation_z(-pitch.to_radians()) * Mat4::from_rotation_x(wobble.to_radians());
         let root = Mat4::from_translation(position + Vec3::Y * 0.375)
             * Mat4::from_rotation_y((180.0 - yaw).to_radians())
+            * lean
             * Mat4::from_scale(Vec3::new(-1.0, -1.0, 1.0));
         self.cart_parts(&MINECART, root, MobTexture::Minecart, lamp, hurt);
         if let Some(held) = content {
-            let m = Mat4::from_translation(position + Vec3::Y * 0.5)
+            let m = Mat4::from_translation(position + Vec3::Y * 0.375)
                 * Mat4::from_rotation_y((180.0 - yaw).to_radians())
+                * lean
+                * Mat4::from_translation(Vec3::Y * 0.125)
                 * Mat4::from_scale(Vec3::splat(0.75))
                 * Mat4::from_translation(Vec3::splat(-0.5));
             self.held_lit(m, held, lamp, 0.0);
@@ -661,6 +852,56 @@ mod tests {
     }
 
     #[test]
+    fn wobble_decays_with_the_hit_timer_and_follows_the_direction() {
+        assert_eq!(wobble_degrees(0.0, 40.0, 1), 0.0);
+        let swing = wobble_degrees(5.0, 20.0, 1);
+        assert!((swing - 5.0f32.sin() * 5.0 * 2.0).abs() < 1e-5);
+        assert_eq!(wobble_degrees(5.0, 20.0, -1), -swing);
+        assert_eq!(wobble_degrees(5.0, -3.0, 1), 0.0);
+    }
+
+    #[test]
+    fn arrows_point_where_yaw_and_pitch_say() {
+        let ahead = arrow_direction(0.0, 0.0);
+        assert!((ahead - Vec3::Z).length() < 1e-6);
+        let east = arrow_direction(90.0, 0.0);
+        assert!((east - Vec3::X).length() < 1e-6);
+        let up = arrow_direction(0.0, 90.0);
+        assert!((up - Vec3::Y).length() < 1e-6);
+    }
+
+    #[test]
+    fn leashes_sag_between_their_ends() {
+        let a = Vec3::new(0.0, 2.0, 0.0);
+        let b = Vec3::new(6.0, 2.0, 0.0);
+        let points: Vec<_> = leash_points(a, b, 24).collect();
+        assert_eq!(points.len(), 25);
+        assert_eq!(points[0], a);
+        assert_eq!(points[24], b);
+        assert!(points[12].y < 2.0 - 0.2);
+        let mut mesh = EntityMesh::default();
+        mesh.leash(a, b, Vec3::Z, [1.0; 3]);
+        assert_eq!(mesh.quad_count(), 48);
+        let mut line = EntityMesh::default();
+        line.fishing_line(a, b, Vec3::Z);
+        assert_eq!(line.quad_count(), 32);
+    }
+
+    #[test]
+    fn projectiles_and_knots_draw_quads() {
+        let lamp = [1.0; 3];
+        let mut mesh = EntityMesh::default();
+        mesh.arrow(Vec3::ZERO, Vec3::X, lamp);
+        assert_eq!(mesh.quad_count(), 8);
+        mesh.arrow(Vec3::ZERO, Vec3::ZERO, lamp);
+        assert_eq!(mesh.quad_count(), 8);
+        mesh.leash_knot(Vec3::ZERO, lamp);
+        mesh.wither_skull(Vec3::ZERO, 0.0, 0.0, true, lamp);
+        mesh.bobber(Vec3::ZERO, Vec3::X, Vec3::Y, lamp);
+        assert_eq!(mesh.quad_count(), 8 + 6 + 6 + 2);
+    }
+
+    #[test]
     fn facings_are_unit_horizontal_vectors() {
         for d in 0..4 {
             assert!((facing(d).length() - 1.0).abs() < 1e-6);
@@ -684,8 +925,8 @@ mod tests {
         mesh.xp_orb(Vec3::ZERO, 5, 3.0, Vec3::X, Vec3::Y, lamp);
         assert_eq!(mesh.quad_count(), 1);
         let mut mesh = EntityMesh::default();
-        mesh.boat(Vec3::ZERO, 30.0, lamp, false);
-        mesh.minecart(Vec3::ZERO, 0.0, None, lamp, true);
+        mesh.boat(Vec3::ZERO, 30.0, 4.0, lamp, false);
+        mesh.minecart(Vec3::ZERO, CartTilt::default(), None, lamp, true);
         assert!(mesh.quad_count() >= 60);
     }
 

@@ -1,7 +1,9 @@
 use crate::{Image, VersionJar, decode_png};
 
 pub const MOB_AREA_WIDTH: u32 = 1024;
-pub const MOB_AREA_HEIGHT: u32 = 1536;
+pub const MOB_AREA_HEIGHT: u32 = 2048;
+pub const GLINT_SIZE: u32 = 64;
+pub const GLINT_TEXTURE: &str = "assets/minecraft/textures/misc/enchanted_item_glint.png";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MobTextureSpec {
@@ -103,6 +105,17 @@ mob_textures! {
     Fire => "blocks/fire_layer_0.png", 16, 16;
     ItemFrameBack => "blocks/itemframe_background.png", 16, 16;
     Planks => "blocks/planks_oak.png", 16, 16;
+    HorseMarkWhite => "entity/horse/horse_markings_white.png", 128, 128;
+    HorseMarkWhitefield => "entity/horse/horse_markings_whitefield.png", 128, 128;
+    HorseMarkWhiteDots => "entity/horse/horse_markings_whitedots.png", 128, 128;
+    HorseMarkBlackDots => "entity/horse/horse_markings_blackdots.png", 128, 128;
+    HorseArmorIron => "entity/horse/armor/horse_armor_iron.png", 128, 128;
+    HorseArmorGold => "entity/horse/armor/horse_armor_gold.png", 128, 128;
+    HorseArmorDiamond => "entity/horse/armor/horse_armor_diamond.png", 128, 128;
+    WitherArmor => "entity/wither/wither_armor.png", 64, 32;
+    WitherInvulnerable => "entity/wither/wither_invulnerable.png", 64, 32;
+    LeashKnot => "entity/lead_knot.png", 32, 32;
+    Arrow => "entity/arrow.png", 32, 32;
 }
 
 impl MobTexture {
@@ -149,6 +162,17 @@ const fn pack() -> [(u32, u32); MOB_TEXTURE_COUNT] {
 pub const MOB_ORIGINS: [(u32, u32); MOB_TEXTURE_COUNT] = pack();
 
 impl VersionJar {
+    pub fn glint_texture(&mut self) -> Option<Image> {
+        let image = self
+            .read(GLINT_TEXTURE)
+            .and_then(|bytes| decode_png(&bytes))
+            .ok()?;
+        let fits = image.width == GLINT_SIZE
+            && image.height == GLINT_SIZE
+            && image.rgba.len() == (GLINT_SIZE * GLINT_SIZE * 4) as usize;
+        fits.then_some(image)
+    }
+
     pub fn mob_textures(&mut self) -> Vec<Option<Image>> {
         MOB_TEXTURES
             .iter()
@@ -166,7 +190,31 @@ impl VersionJar {
     }
 }
 
+fn double(image: &Image) -> Image {
+    let (w, h) = (image.width as usize, image.height as usize);
+    let mut rgba = Vec::with_capacity(w * h * 16);
+    for y in 0..h * 2 {
+        for x in 0..w * 2 {
+            let at = ((y / 2) * w + x / 2) * 4;
+            rgba.extend_from_slice(&image.rgba[at..at + 4]);
+        }
+    }
+    Image {
+        width: image.width * 2,
+        height: image.height * 2,
+        rgba,
+    }
+}
+
 fn crop_frame(image: Image, spec: &MobTextureSpec) -> Option<Image> {
+    let image = if image.width * 2 == spec.width
+        && image.height * 2 == spec.height
+        && image.rgba.len() == (image.width * image.height * 4) as usize
+    {
+        double(&image)
+    } else {
+        image
+    };
     let fits = image.width == spec.width
         && image.height >= spec.height
         && image.height.is_multiple_of(spec.height)
@@ -231,7 +279,27 @@ mod tests {
                 .path
                 .ends_with("zombie/zombie.png")
         );
-        assert_eq!(MobTexture::Planks.index(), MOB_TEXTURE_COUNT - 1);
+        assert_eq!(MobTexture::Arrow.index(), MOB_TEXTURE_COUNT - 1);
+    }
+
+    #[test]
+    fn half_size_layers_are_doubled_to_the_model_size() {
+        let spec = MobTextureSpec {
+            path: "x.png",
+            width: 4,
+            height: 4,
+        };
+        let small = Image {
+            width: 2,
+            height: 2,
+            rgba: (0..16).collect(),
+        };
+        let big = crop_frame(small, &spec).unwrap();
+        assert_eq!((big.width, big.height), (4, 4));
+        assert_eq!(&big.rgba[0..4], &[0, 1, 2, 3]);
+        assert_eq!(&big.rgba[4..8], &[0, 1, 2, 3]);
+        assert_eq!(&big.rgba[32..36], &[8, 9, 10, 11]);
+        assert_eq!(&big.rgba[60..64], &[12, 13, 14, 15]);
     }
 
     #[test]

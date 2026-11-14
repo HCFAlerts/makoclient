@@ -54,3 +54,23 @@ fn fs_main(v: VertexOut) -> @location(0) vec4<f32> {
     );
     return vec4<f32>(mix(tinted * v.color.rgb, fog.color_end.rgb, f), base.a * v.color.a);
 }
+
+const SHEET_SIZE: vec2<f32> = vec2<f32>(1024.0, 4224.0);
+const GLINT_ORIGIN: vec2<f32> = vec2<f32>(0.0, 4160.0);
+
+@fragment
+fn fs_glint(v: VertexOut) -> @location(0) vec4<f32> {
+    let base = textureSample(sheet, sheet_sampler, v.extra);
+    if (base.a < 0.1) {
+        discard;
+    }
+    let t = fract(v.uv);
+    let pixel = GLINT_ORIGIN + t * 64.0;
+    let g = textureSample(sheet, sheet_sampler, pixel / SHEET_SIZE);
+    let f = clamp(
+        (length(v.rel) - fog.eye_start.w) / (fog.color_end.w - fog.eye_start.w),
+        0.0,
+        1.0,
+    );
+    return vec4<f32>(g.rgb * vec3<f32>(0.5, 0.25, 0.8) * 0.8 * (1.0 - f), 1.0);
+}

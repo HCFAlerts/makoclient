@@ -66,7 +66,11 @@ impl ItemIcons {
             let color = self.tint_for(worn.item, worn.damage, worn.dye, layer as u8);
             *tint = shaded(color, 1.0);
         }
-        Some(HeldItem { model, tints })
+        Some(HeldItem {
+            model,
+            enchanted: worn.enchanted,
+            tints,
+        })
     }
 
     fn tint(&self, stack: &ItemStack, layer: u8) -> u32 {

@@ -106,6 +106,7 @@ pub struct Entity {
     pub skin_parts: u8,
     pub equipment: [Option<Worn>; EQUIPMENT_SLOTS],
     pub count: u8,
+    pub leash: Option<i32>,
     pub meta: [i32; META_SLOTS],
     pub pose: [[f32; 3]; STAND_PARTS],
 }
@@ -123,6 +124,7 @@ impl Entity {
             skin_parts: 0,
             equipment: [None; EQUIPMENT_SLOTS],
             count: 1,
+            leash: None,
             meta: default_meta(),
             pose: STAND_DEFAULT_POSE,
         }
@@ -347,6 +349,12 @@ impl Entities {
         }
     }
 
+    pub fn attach(&mut self, id: i32, holder: i32, leash: bool) {
+        if let Some(e) = self.by_id.get_mut(&id) {
+            e.leash = (leash && holder >= 0).then_some(holder);
+        }
+    }
+
     pub fn set_skin_parts(&mut self, id: i32, parts: u8) {
         if let Some(e) = self.by_id.get_mut(&id) {
             e.skin_parts = parts;
@@ -566,6 +574,18 @@ mod meta_tests {
         assert!(entities.get(1).unwrap().is_burning());
         entities.apply_meta(1, 10, MetaValue::Slot(Some(ItemStack::new(1, 17, 0))));
         assert_eq!(entities.get(1).unwrap().count, 17);
+    }
+
+    #[test]
+    fn leashes_attach_and_detach() {
+        let mut entities = Entities::default();
+        entities.spawn(1, at(EntityKind::Mob { kind: 90 }));
+        entities.attach(1, 7, true);
+        assert_eq!(entities.get(1).unwrap().leash, Some(7));
+        entities.attach(1, -1, false);
+        assert_eq!(entities.get(1).unwrap().leash, None);
+        entities.attach(1, 7, false);
+        assert_eq!(entities.get(1).unwrap().leash, None);
     }
 
     #[test]

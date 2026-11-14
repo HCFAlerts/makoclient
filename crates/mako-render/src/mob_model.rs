@@ -11,6 +11,7 @@ use crate::player_model::{Joint, PIXEL, PartKind, SkinBox};
 const LIFT: f32 = 1.507_812_5;
 const LIMB_FREQUENCY: f32 = 0.6662;
 const HURT_TINT: f32 = 0.3;
+const WITHER_ARMOUR_HEALTH: f32 = 150.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MobKind {
@@ -94,6 +95,12 @@ pub struct MobLook {
     pub color: u8,
     pub bits: u8,
     pub health: f32,
+    pub marking: u8,
+    pub armour: u8,
+    pub attacking: bool,
+    pub armoured: bool,
+    pub carried: u16,
+    pub carried_meta: u8,
 }
 
 impl MobLook {
@@ -121,8 +128,20 @@ impl MobLook {
                 look.color = 15 - (byte(20) & 15);
             }
             MobKind::Villager => look.variant = (entity.meta_int(16).clamp(0, 4)) as u8,
-            MobKind::Enderman | MobKind::Ghast | MobKind::Guardian | MobKind::Pig => {
-                look.bits = byte(if kind == MobKind::Enderman { 18 } else { 16 });
+            MobKind::Enderman => {
+                look.bits = byte(18);
+                look.carried = (entity.meta_int(16) & 0xfff) as u16;
+                look.carried_meta = byte(17) & 15;
+            }
+            MobKind::Guardian => {
+                look.bits = byte(16);
+                look.attacking = entity.meta_int(17) != 0;
+            }
+            MobKind::Wither => {
+                look.armoured = entity.health() <= WITHER_ARMOUR_HEALTH || entity.meta_int(20) > 0;
+            }
+            MobKind::Ghast | MobKind::Pig => {
+                look.bits = byte(16);
             }
             MobKind::Bat => look.bits = byte(16) & 1,
             MobKind::Ocelot | MobKind::Rabbit => look.variant = byte(18),
@@ -130,6 +149,8 @@ impl MobLook {
                 look.bits = (entity.meta_int(16) & 0xff) as u8;
                 look.variant = byte(19);
                 look.color = (entity.meta_int(20) & 0xff) as u8;
+                look.marking = ((entity.meta_int(20) >> 8) & 0xff) as u8;
+                look.armour = (entity.meta_int(22) & 0xff) as u8;
             }
             _ => {}
         }
@@ -154,6 +175,7 @@ pub struct MobInstance {
     pub death: f32,
     pub flash: f32,
     pub swell: f32,
+    pub shake: f32,
     pub light: [f32; 3],
 }
 
@@ -175,6 +197,7 @@ impl MobInstance {
             death: 0.0,
             flash: 0.0,
             swell: 0.0,
+            shake: 0.0,
             light: [1.0; 3],
         }
     }
@@ -475,6 +498,15 @@ fn animate(rig: &mut Rig, p: &MobInstance) {
                 let v = &mut rig.angles(i).x;
                 *v = (*v * 0.5).clamp(-0.4, 0.4);
             }
+            if p.look.carried != 0 {
+                rig.angles(BIPED_RIGHT_ARM).x = -0.5;
+                rig.angles(BIPED_LEFT_ARM).x = -0.5;
+                rig.angles(BIPED_RIGHT_ARM).z = 0.05;
+                rig.angles(BIPED_LEFT_ARM).z = -0.05;
+            }
+            if p.look.bits != 0 {
+                rig.pivot(BIPED_HEAD).y -= 5.0;
+            }
         }
         MobKind::Pig | MobKind::Cow | MobKind::Mooshroom => {
             rig.look(QUAD_HEAD, p);
@@ -562,6 +594,13 @@ fn animate(rig: &mut Rig, p: &MobInstance) {
             for i in 2..5 {
                 rig.angles(i).y = (p.age * 0.1 + i as f32).sin() * 0.15;
             }
+            let out = if p.look.attacking { 1.0 } else { 0.0 };
+            let factor = 0.55 + 0.45 * out + (p.age * 0.3).sin() * 0.02;
+            let center = Vec3::new(0.0, 16.0, 0.0);
+            for (i, part) in GUARDIAN.iter().enumerate().skip(5) {
+                let base = Vec3::from(part.pivot);
+                *rig.pivot(i) = center + (base - center) * factor;
+            }
         }
         MobKind::Snowman => {
             rig.look(SNOWMAN_HEAD, p);
@@ -590,6 +629,10 @@ fn animate(rig: &mut Rig, p: &MobInstance) {
             let beat = (p.age * 0.15).sin();
             rig.angles(DRAGON_WINGS).z = beat * 0.5;
             rig.angles(DRAGON_WINGS + 1).z = -beat * 0.5;
+            let bend = ((p.age * 0.15 + 0.6).sin() + 0.5) * 0.75;
+            rig.angles(DRAGON_TIPS).z = bend;
+            rig.angles(DRAGON_TIPS + 1).z = -bend;
+            rig.angles(DRAGON_JAW).x = ((p.age * 0.1).sin() + 1.0) * 0.2;
             rig.look_added(DRAGON_HEAD, p);
         }
         MobKind::Horse => {
@@ -656,6 +699,12 @@ fn animate_wolf(rig: &mut Rig, p: &MobInstance) {
         rig.angles(WOLF_LEGS + 2).x = 5.811_946;
         *rig.pivot(WOLF_LEGS + 3) = Vec3::new(0.5, 21.0, -4.0);
         rig.angles(WOLF_LEGS + 3).x = 5.811_946;
+    }
+    if p.shake > 0.0 {
+        let w = (p.shake * 60.0).sin() * 0.25 * (1.0 - p.shake);
+        for i in [WOLF_BODY, WOLF_MANE, WOLF_HEAD, WOLF_TAIL] {
+            rig.angles(i).z = w;
+        }
     }
     let _ = (s, a);
 }
@@ -804,7 +853,102 @@ pub fn creeper_flash(swell: f32) -> f32 {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct LayerPass {
+    texture: MobTexture,
+    alpha: f32,
+    grow: f32,
+    bright: bool,
+}
+
+fn part_visible(p: &MobInstance, index: usize) -> bool {
+    if p.kind != MobKind::Horse {
+        return true;
+    }
+    let donkey = matches!(p.look.variant, 1 | 2);
+    match index {
+        HORSE_EARS => !donkey,
+        DONKEY_EARS => donkey,
+        _ => true,
+    }
+}
+
+fn extra_layers(p: &MobInstance) -> [Option<LayerPass>; 3] {
+    let mut out = [None; 3];
+    match p.kind {
+        MobKind::Creeper if p.look.bits != 0 => {
+            out[0] = Some(LayerPass {
+                texture: MobTexture::CreeperArmor,
+                alpha: 0.55,
+                grow: 2.0,
+                bright: true,
+            });
+        }
+        MobKind::Enderman => {
+            out[0] = Some(LayerPass {
+                texture: MobTexture::EndermanEyes,
+                alpha: 1.0,
+                grow: 0.0,
+                bright: true,
+            });
+        }
+        MobKind::Wither if p.look.armoured => {
+            out[0] = Some(LayerPass {
+                texture: MobTexture::WitherArmor,
+                alpha: 0.7,
+                grow: 0.5,
+                bright: true,
+            });
+        }
+        MobKind::Horse if p.look.variant == 0 => {
+            let marking = match p.look.marking {
+                1 => Some(MobTexture::HorseMarkWhite),
+                2 => Some(MobTexture::HorseMarkWhitefield),
+                3 => Some(MobTexture::HorseMarkWhiteDots),
+                4 => Some(MobTexture::HorseMarkBlackDots),
+                _ => None,
+            };
+            let armour = match p.look.armour {
+                1 => Some(MobTexture::HorseArmorIron),
+                2 => Some(MobTexture::HorseArmorGold),
+                3 => Some(MobTexture::HorseArmorDiamond),
+                _ => None,
+            };
+            out[0] = marking.map(|texture| LayerPass {
+                texture,
+                alpha: 1.0,
+                grow: 0.01,
+                bright: false,
+            });
+            out[1] = armour.map(|texture| LayerPass {
+                texture,
+                alpha: 1.0,
+                grow: 0.02,
+                bright: false,
+            });
+        }
+        _ => {}
+    }
+    out
+}
+
 impl EntityMesh {
+    pub fn mob_carried(&mut self, p: &MobInstance, held: &crate::entities::HeldItem<'_>) {
+        let spec = spec_for(p.kind, &p.look);
+        let mut rig = Rig::new(spec.parts);
+        animate(&mut rig, p);
+        let root = root_matrix(p, spec.scale);
+        let body = root * rig.joints[BIPED_BODY].matrix();
+        let m = body
+            * Mat4::from_translation(Vec3::new(0.0, 0.6875, -0.75))
+            * Mat4::from_rotation_x(20f32.to_radians())
+            * Mat4::from_rotation_y(45f32.to_radians())
+            * Mat4::from_translation(Vec3::new(0.25, 0.1875, -0.25))
+            * Mat4::from_scale(Vec3::new(-0.5, -0.5, 0.5))
+            * Mat4::from_translation(Vec3::splat(-0.5));
+        self.held_lit(m, held, p.light, 0.0);
+    }
+
     pub fn mob(&mut self, p: &MobInstance) {
         let mut spec = spec_for(p.kind, &p.look);
         let whole_baby = p.look.baby && spec.baby == Baby::Whole;
@@ -853,7 +997,7 @@ impl EntityMesh {
             };
             let m = group * rig.joints[i].matrix();
             mats[i] = m;
-            if part.overlay && hide_overlay {
+            if (part.overlay && hide_overlay) || !part_visible(p, i) {
                 continue;
             }
             let (origin, tint) = if part.overlay {
@@ -869,10 +1013,34 @@ impl EntityMesh {
                 1.0,
             ];
             for cube in part.cubes {
-                if cube.size.contains(&0.0) {
+                if cube.size == [0.0; 3] {
                     continue;
                 }
                 self.skin_box(&cube_box(cube), m, Mat3::IDENTITY, origin, base, extra);
+            }
+        }
+        for pass in extra_layers(p).into_iter().flatten() {
+            let origin = texture_origin(pass.texture);
+            let tint = if pass.bright { [1.0; 3] } else { light };
+            let base = [tint[0], tint[1], tint[2], pass.alpha];
+            for (i, part) in spec.parts.iter().enumerate() {
+                if part.overlay || !part_visible(p, i) {
+                    continue;
+                }
+                for cube in part.cubes {
+                    if cube.size == [0.0; 3] {
+                        continue;
+                    }
+                    let grown = cube.grow(cube.inflate + pass.grow);
+                    self.skin_box(
+                        &cube_box(&grown),
+                        mats[i],
+                        Mat3::IDENTITY,
+                        origin,
+                        base,
+                        [1.0, 0.0],
+                    );
+                }
             }
         }
         if p.kind == MobKind::Wolf
@@ -1135,6 +1303,59 @@ mod tests {
         assert_eq!(creeper_flash(0.05), 0.0);
         assert!((creeper_flash(0.15) - 0.03).abs() < 1e-6);
         assert_eq!(creeper_flash(0.0), 0.0);
+    }
+
+    #[test]
+    fn charged_creepers_enderman_eyes_and_horse_layers_add_quads() {
+        let count = |kind, f: fn(&mut MobLook)| {
+            let mut p = instance(kind);
+            f(&mut p.look);
+            let mut mesh = EntityMesh::default();
+            mesh.mob(&p);
+            mesh.quad_count()
+        };
+        assert!(count(MobKind::Creeper, |l| l.bits = 1) > count(MobKind::Creeper, |_| {}));
+        assert!(count(MobKind::Horse, |l| l.armour = 3) > count(MobKind::Horse, |_| {}));
+        assert!(count(MobKind::Horse, |l| l.marking = 2) > count(MobKind::Horse, |_| {}));
+        assert!(count(MobKind::Wither, |l| l.armoured = true) > count(MobKind::Wither, |_| {}));
+        assert!(count(MobKind::Enderman, |_| {}) > count(MobKind::Zombie, |_| {}) / 2);
+    }
+
+    #[test]
+    fn donkeys_swap_their_ears_and_guardian_spikes_move_out_when_attacking() {
+        let mut horse = instance(MobKind::Horse);
+        let mut donkey = instance(MobKind::Horse);
+        donkey.look.variant = 1;
+        assert!(part_visible(&horse, HORSE_EARS) && !part_visible(&horse, DONKEY_EARS));
+        assert!(!part_visible(&donkey, HORSE_EARS) && part_visible(&donkey, DONKEY_EARS));
+        horse.kind = MobKind::Guardian;
+        let mut calm = Rig::new(&GUARDIAN);
+        animate(&mut calm, &horse);
+        horse.look.attacking = true;
+        let mut angry = Rig::new(&GUARDIAN);
+        animate(&mut angry, &horse);
+        let spike = 5;
+        assert!(
+            angry.joints[spike]
+                .pivot
+                .distance(Vec3::new(0.0, 16.0, 0.0))
+                > calm.joints[spike].pivot.distance(Vec3::new(0.0, 16.0, 0.0))
+        );
+    }
+
+    #[test]
+    fn shaking_wolves_roll_and_dragon_jaws_open() {
+        let mut wolf = instance(MobKind::Wolf);
+        wolf.shake = 0.3;
+        let mut rig = Rig::new(&WOLF);
+        animate(&mut rig, &wolf);
+        assert!(rig.joints[WOLF_BODY].angles.z.abs() > 0.01);
+        let mut dragon = instance(MobKind::Dragon);
+        dragon.age = 5.0;
+        let mut rig = Rig::new(&DRAGON);
+        animate(&mut rig, &dragon);
+        assert!(rig.joints[DRAGON_JAW].angles.x > 0.0);
+        assert!(rig.joints[DRAGON_TIPS].angles.z != 0.0);
     }
 
     #[test]

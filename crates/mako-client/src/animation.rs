@@ -10,6 +10,9 @@ const LERP_STEPS: u32 = 3;
 const SWING_TICKS: i32 = 6;
 const HURT_TICKS: i32 = 10;
 const DEATH_TICKS: i32 = 20;
+const SHAKE_TICKS: i32 = 40;
+const HIT_TICKS: i32 = 10;
+const META_HIT_TIME: usize = 17;
 const FUSE_TICKS: i32 = 30;
 const FUSE_SCALE: f32 = 28.0;
 const CREEPER: u8 = 50;
@@ -53,6 +56,8 @@ pub struct Sample {
     pub hurt: bool,
     pub death: f32,
     pub swell: f32,
+    pub shake: f32,
+    pub hit: f32,
     pub chase: [f64; 3],
     pub walked: f32,
     pub bob: f32,
@@ -86,6 +91,9 @@ pub struct Motion {
     death_time: i32,
     fuse: i32,
     prev_fuse: i32,
+    shake_time: i32,
+    hit_time: i32,
+    seen_hit: i32,
     age: u32,
     local: bool,
     chase: [f64; 3],
@@ -134,6 +142,9 @@ impl Motion {
             death_time: 0,
             fuse: 0,
             prev_fuse: 0,
+            shake_time: 0,
+            hit_time: 0,
+            seen_hit: 0,
             age: 0,
             local: false,
             chase: pos,
@@ -155,6 +166,7 @@ impl Motion {
             }
             EntityEvent::Hurt => self.hurt_time = HURT_TICKS,
             EntityEvent::Death => self.death_time = self.death_time.max(1),
+            EntityEvent::Shake => self.shake_time = SHAKE_TICKS,
         }
     }
 
@@ -222,6 +234,21 @@ impl Motion {
         }
         if self.death_time > 0 {
             self.death_time = (self.death_time + 1).min(DEATH_TICKS);
+        }
+        if self.shake_time > 0 {
+            self.shake_time -= 1;
+        }
+        if matches!(entity.kind, EntityKind::Object { kind: 1 | 10, .. }) {
+            let hit = entity.meta_int(META_HIT_TIME);
+            if hit != self.seen_hit {
+                self.seen_hit = hit;
+                if hit > 0 {
+                    self.hit_time = HIT_TICKS;
+                }
+            }
+        }
+        if self.hit_time > 0 {
+            self.hit_time -= 1;
         }
         self.prev_fuse = self.fuse;
         if matches!(entity.kind, EntityKind::Mob { kind: CREEPER })
@@ -300,6 +327,12 @@ impl Motion {
             } else {
                 0.0
             },
+            shake: if self.shake_time > 0 {
+                1.0 - (self.shake_time as f32 - t) / SHAKE_TICKS as f32
+            } else {
+                0.0
+            },
+            hit: (self.hit_time as f32 - t).max(0.0),
             swell: (self.prev_fuse as f32 + (self.fuse - self.prev_fuse) as f32 * t) / FUSE_SCALE,
             chase: std::array::from_fn(|i| {
                 lerp(self.prev_chase[i], self.chase[i]) - lerp(self.prev_pos[i], self.pos[i])
@@ -499,6 +532,29 @@ mod tests {
         let s = motion.sample(1.0);
         assert_eq!(s.death, 1.0);
         assert!(s.hurt);
+    }
+
+    #[test]
+    fn shake_runs_forty_ticks_and_hits_wobble_for_ten() {
+        let mut entity = player_at(0, 0, 0, 0);
+        let mut motion = Motion::new(&entity);
+        assert_eq!(motion.sample(0.0).shake, 0.0);
+        motion.event(EntityEvent::Shake);
+        motion.tick(&entity);
+        assert!(motion.sample(0.0).shake > 0.0);
+        for _ in 0..40 {
+            motion.tick(&entity);
+        }
+        assert_eq!(motion.sample(0.0).shake, 0.0);
+        entity.kind = EntityKind::Object { kind: 1, data: 0 };
+        entity.meta[17] = 10;
+        motion.tick(&entity);
+        let first = motion.sample(0.0).hit;
+        assert!(first > 8.0, "{first}");
+        for _ in 0..12 {
+            motion.tick(&entity);
+        }
+        assert_eq!(motion.sample(0.0).hit, 0.0);
     }
 
     #[test]
