@@ -271,8 +271,10 @@ mod tests {
         vitals.tick(Surroundings::default(), 0);
         assert_eq!(vitals.saturation(), 4.0);
         assert_eq!(vitals.food(), 20);
-        let mut empty = Vitals::default();
-        empty.saturation = 0.0;
+        let mut empty = Vitals {
+            saturation: 0.0,
+            ..Vitals::default()
+        };
         empty.exhaust(4.5);
         empty.tick(Surroundings::default(), 0);
         assert_eq!(empty.food(), 19);
@@ -291,8 +293,10 @@ mod tests {
 
     #[test]
     fn health_returns_one_point_every_four_seconds_while_food_is_high() {
-        let mut vitals = Vitals::default();
-        vitals.health = 10.0;
+        let mut vitals = Vitals {
+            health: 10.0,
+            ..Vitals::default()
+        };
         run(&mut vitals, 79, Surroundings::default());
         assert_eq!(vitals.health(), 10.0);
         run(&mut vitals, 1, Surroundings::default());
@@ -302,17 +306,21 @@ mod tests {
 
     #[test]
     fn no_regeneration_below_eighteen_food() {
-        let mut vitals = Vitals::default();
-        vitals.health = 10.0;
-        vitals.food = 17;
+        let mut vitals = Vitals {
+            health: 10.0,
+            food: 17,
+            ..Vitals::default()
+        };
         run(&mut vitals, 400, Surroundings::default());
         assert_eq!(vitals.health(), 10.0);
     }
 
     #[test]
     fn regeneration_stops_at_full_health() {
-        let mut vitals = Vitals::default();
-        vitals.health = 19.0;
+        let mut vitals = Vitals {
+            health: 19.0,
+            ..Vitals::default()
+        };
         run(&mut vitals, 80, Surroundings::default());
         assert_eq!(vitals.health(), 20.0);
         vitals.saturation = 20.0;
@@ -323,9 +331,11 @@ mod tests {
 
     #[test]
     fn starvation_hurts_every_four_seconds_but_leaves_half_a_heart() {
-        let mut vitals = Vitals::default();
-        vitals.food = 0;
-        vitals.saturation = 0.0;
+        let mut vitals = Vitals {
+            food: 0,
+            saturation: 0.0,
+            ..Vitals::default()
+        };
         run(&mut vitals, 79, Surroundings::default());
         assert_eq!(vitals.health(), 20.0);
         run(&mut vitals, 1, Surroundings::default());
@@ -337,9 +347,11 @@ mod tests {
 
     #[test]
     fn eating_fills_food_and_caps_saturation_at_food() {
-        let mut vitals = Vitals::default();
-        vitals.food = 10;
-        vitals.saturation = 0.0;
+        let mut vitals = Vitals {
+            food: 10,
+            saturation: 0.0,
+            ..Vitals::default()
+        };
         vitals.eat(8, 12.8);
         assert_eq!(vitals.food(), 18);
         assert_eq!(vitals.saturation(), 12.8_f32.min(18.0));
