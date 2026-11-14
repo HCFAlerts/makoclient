@@ -291,6 +291,7 @@ pub struct NetSession {
     entity_id: i32,
     dimension: i32,
     stats: NetStats,
+    channels: crate::plugin_channels::PluginChannels,
 }
 
 impl NetSession {
@@ -313,6 +314,7 @@ impl NetSession {
             entity_id: 0,
             dimension: 0,
             stats: NetStats::default(),
+            channels: Default::default(),
         })
     }
 
@@ -587,11 +589,16 @@ impl NetSession {
                     changes.effects.push((effect, amplifier, duration));
                 }
             }
-            ServerEvent::PluginMessage { channel, data }
-                if channel == mako_mods::control::REGISTER
-                    || channel == mako_mods::control::CHANNEL =>
-            {
-                changes.plugin.push((channel, data));
+            ServerEvent::PluginMessage { channel, data } => {
+                self.channels.handle(&channel, &data);
+                if channel == mako_mods::control::REGISTER || channel == mako_mods::control::CHANNEL
+                {
+                    changes.plugin.push((channel, data));
+                } else if channel != crate::plugin_channels::UNREGISTER
+                    && !self.channels.contains(&channel)
+                {
+                    log::debug!("ignoring message on unregistered channel {channel}");
+                }
             }
             ServerEvent::EffectRemoved { id, effect } => {
                 if self.joined && id == self.entity_id {
