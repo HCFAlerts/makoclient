@@ -98,6 +98,10 @@ fn block_def(id: u16) -> Option<&'static (u16, &'static str, Naming)> {
         .map(|i| &BLOCK_ITEMS[i])
 }
 
+pub fn is_known(id: u16) -> bool {
+    item_def(id).is_some() || block_def(id).is_some()
+}
+
 pub fn is_block_item(id: u16) -> bool {
     id < 256
 }

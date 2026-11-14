@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use mako_integrated_server::SavedDrop;
 use mako_inventory::items::max_stack;
 use mako_physics::Aabb;
 use mako_world::inventory::{HOTBAR_SIZE, HOTBAR_START, MAIN_START};
@@ -8,8 +9,12 @@ use mako_world::{
     SLOT_HELD, Worn,
 };
 
+use super::persist::{finite_in_range, restored_stack, saved_stack};
+
 pub const PICKUP_DELAY: u32 = 10;
 pub const DEATH_PICKUP_DELAY: u32 = 40;
+const MAX_SAVED_DROPS: usize = 256;
+const MAX_MOTION: f64 = 3.9;
 const DESPAWN_TICKS: u32 = 6000;
 const FIRST_ID: i32 = 0x4000_0000;
 const HELD_META: u8 = 10;
@@ -119,6 +124,56 @@ impl DropField {
         true
     }
 
+    pub fn saved(&self, entities: &Entities, near: [f64; 3]) -> Vec<SavedDrop> {
+        let mut found: Vec<_> = self
+            .by_id
+            .iter()
+            .filter_map(|(id, item)| {
+                let entity = entities.get(*id)?;
+                let (x, y, z) = entity.pos.to_blocks();
+                let distance =
+                    (x - near[0]).powi(2) + (y - near[1]).powi(2) + (z - near[2]).powi(2);
+                let drop = SavedDrop {
+                    position: [x, y, z],
+                    motion: entity.velocity.map(|v| f64::from(v) / VELOCITY_SCALE),
+                    age: i64::from(item.age),
+                    delay: i64::from(item.delay),
+                    stack: saved_stack(&item.stack),
+                };
+                Some((distance, *id, drop))
+            })
+            .collect();
+        found.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        found
+            .into_iter()
+            .take(MAX_SAVED_DROPS)
+            .map(|(_, _, drop)| drop)
+            .collect()
+    }
+
+    pub fn restore(&mut self, entities: &mut Entities, saved: &[SavedDrop]) {
+        for drop in saved.iter().take(MAX_SAVED_DROPS) {
+            let Some(stack) = restored_stack(&drop.stack) else {
+                continue;
+            };
+            let spot = drop.position;
+            if !finite_in_range(&spot)
+                || !drop.motion.iter().all(|v| v.is_finite())
+                || !(0..i64::from(DESPAWN_TICKS)).contains(&drop.age)
+            {
+                continue;
+            }
+            let motion = drop.motion.map(|v| v.clamp(-MAX_MOTION, MAX_MOTION));
+            let delay = drop.delay.clamp(0, i64::from(DEATH_PICKUP_DELAY)) as u32;
+            let id = FIRST_ID + self.next;
+            if self.spawn(entities, stack, spot, motion, delay)
+                && let Some(item) = self.by_id.get_mut(&id)
+            {
+                item.age = drop.age as u32;
+            }
+        }
+    }
+
     pub fn tick(
         &mut self,
         entities: &mut Entities,
@@ -178,6 +233,8 @@ fn entity_position(entities: &Entities, id: i32) -> Option<[f64; 3]> {
 
 #[cfg(test)]
 mod tests {
+    use mako_integrated_server::SavedStack;
+
     use super::*;
 
     fn stack(item: u16, count: u8) -> ItemStack {
@@ -296,5 +353,70 @@ mod tests {
         assert_eq!(entities.len(), 1);
         field.tick(&mut entities, &mut inventory, &far, |_| Some(at));
         assert_eq!(entities.len(), 0);
+    }
+
+    #[test]
+    fn dropped_items_survive_a_save() {
+        let mut field = DropField::default();
+        let mut entities = Entities::default();
+        let at = [3.5, 70.25, -2.5];
+        field.spawn(
+            &mut entities,
+            ItemStack::new(276, 1, 9),
+            at,
+            [0.1, 0.2, -0.1],
+            7,
+        );
+        field.spawn(&mut entities, stack(4, 12), [100.0, 70.0, 0.0], [0.0; 3], 0);
+        let mut inventory = Inventory::default();
+        let far = near([50.0, 70.0, 50.0]);
+        for _ in 0..30 {
+            field.tick(&mut entities, &mut inventory, &far, |_| None);
+        }
+        let saved = field.saved(&entities, [0.0, 70.0, 0.0]);
+        assert_eq!(saved.len(), 2);
+        assert_eq!(saved[0].stack.item, 276);
+        let text = serde_json::to_string(&saved).expect("json");
+        let parsed: Vec<SavedDrop> = serde_json::from_str(&text).expect("parse");
+
+        let mut again = DropField::default();
+        let mut fresh = Entities::default();
+        again.restore(&mut fresh, &parsed);
+        assert_eq!(fresh.len(), 2);
+        let back = again.saved(&fresh, [0.0, 70.0, 0.0]);
+        assert_eq!(back, saved);
+        assert_eq!(back[0].age, 30);
+        assert_eq!(back[0].delay, 0);
+    }
+
+    #[test]
+    fn broken_drops_are_skipped() {
+        let drop = |item: i64, count: i64, x: f64, age: i64| SavedDrop {
+            position: [x, 70.0, 0.0],
+            motion: [0.0; 3],
+            age,
+            delay: 0,
+            stack: SavedStack {
+                item,
+                count,
+                ..SavedStack::default()
+            },
+        };
+        let mut field = DropField::default();
+        let mut entities = Entities::default();
+        field.restore(
+            &mut entities,
+            &[
+                drop(4, 1, f64::NAN, 0),
+                drop(4, 1, 1.0e12, 0),
+                drop(4, 0, 1.0, 0),
+                drop(60_000, 1, 1.0, 0),
+                drop(4, 1, 1.0, -1),
+                drop(4, 1, 1.0, i64::from(DESPAWN_TICKS)),
+                drop(4, 500, 1.0, 5),
+            ],
+        );
+        assert_eq!(entities.len(), 1);
+        assert_eq!(entities.iter().next().expect("drop").1.count, 64);
     }
 }
