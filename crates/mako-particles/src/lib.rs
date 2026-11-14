@@ -8,8 +8,8 @@ use mako_render::{ParticleBatch, ParticleInstance};
 use mako_world::World;
 
 pub use effects::{
-    ambient, break_block, critical_wave, death_puff, explosion, hit_block, rain_splashes,
-    sprint_dust, world_effect,
+    ambient, break_block, critical_wave, death_puff, explosion, hit_block, potion_swirl,
+    rain_splashes, sprint_dust, water_entry, world_effect,
 };
 pub use rng::Rng;
 pub use spawn::{from_packet, make};
@@ -98,12 +98,24 @@ impl Setting {
     }
 }
 
+const HUGE_EXPLOSION_TICKS: i32 = 8;
+const HUGE_EXPLOSION_CHILDREN: usize = 6;
+const HUGE_EXPLOSION_SPREAD: f64 = 4.0;
+const MAX_EMITTERS: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Emitter {
+    pos: [f64; 3],
+    age: i32,
+}
+
 pub struct ParticleSystem {
     items: Vec<Particle>,
     cursor: usize,
     pub rng: Rng,
     pub setting: Setting,
     boxes: Vec<Aabb>,
+    emitters: Vec<Emitter>,
 }
 
 impl ParticleSystem {
@@ -114,7 +126,47 @@ impl ParticleSystem {
             rng: Rng::new(seed),
             setting: Setting::All,
             boxes: Vec::with_capacity(16),
+            emitters: Vec::new(),
         }
+    }
+
+    pub fn huge_explosion(&mut self, pos: [f64; 3]) {
+        if self.emitters.len() < MAX_EMITTERS {
+            self.emitters.push(Emitter { pos, age: 0 });
+        }
+    }
+
+    pub fn emitter_count(&self) -> usize {
+        self.emitters.len()
+    }
+
+    fn tick_emitters(&mut self) {
+        let mut emitters = std::mem::take(&mut self.emitters);
+        for emitter in &mut emitters {
+            let scale = f64::from(emitter.age as f32 / HUGE_EXPLOSION_TICKS as f32);
+            for _ in 0..HUGE_EXPLOSION_CHILDREN {
+                let rng = &mut self.rng;
+                let pos = [
+                    emitter.pos[0] + (rng.unit() - rng.unit()) * HUGE_EXPLOSION_SPREAD,
+                    emitter.pos[1] + (rng.unit() - rng.unit()) * HUGE_EXPLOSION_SPREAD,
+                    emitter.pos[2] + (rng.unit() - rng.unit()) * HUGE_EXPLOSION_SPREAD,
+                ];
+                if self.allowed()
+                    && let Some(p) = make(
+                        spawn::EXPLOSION_LARGE,
+                        pos,
+                        [scale, 0.0, 0.0],
+                        None,
+                        &mut self.rng,
+                    )
+                {
+                    self.push(p);
+                }
+            }
+            emitter.age += 1;
+        }
+        emitters.retain(|e| e.age < HUGE_EXPLOSION_TICKS);
+        self.emitters = emitters;
     }
 
     pub fn len(&self) -> usize {
@@ -127,6 +179,7 @@ impl ParticleSystem {
 
     pub fn clear(&mut self) {
         self.items.clear();
+        self.emitters.clear();
         self.cursor = 0;
     }
 
@@ -168,6 +221,7 @@ impl ParticleSystem {
 
     pub fn tick(&mut self, world: &World) {
         profiling::scope!("particles tick");
+        self.tick_emitters();
         let mut i = 0;
         while i < self.items.len() {
             let mut p = self.items[i];

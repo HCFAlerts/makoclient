@@ -317,7 +317,6 @@ pub struct App {
     settings: Settings,
     sounds: Sounds,
     particles: Particles,
-    dig_face: u8,
     options_menu: OptionsMenu,
     pack_menu: Option<PackMenu>,
     pack_inventory: Vec<ResourcePack>,
@@ -982,7 +981,6 @@ impl App {
             settings,
             sounds,
             particles: Particles::new(),
-            dig_face: 1,
             options_menu: OptionsMenu::new(),
             pack_menu: None,
             pack_inventory: Vec::new(),
@@ -2162,7 +2160,6 @@ impl App {
         let combo = &mut self.mods.combo;
         let cooldowns = &mut self.mods.cooldowns;
         let particles = &mut self.particles;
-        let dig_face = &mut self.dig_face;
         let visual = self.mods.visual;
         let fov_ease = &mut self.fov_ease;
         let view_bob = &mut self.view_bob;
@@ -2199,6 +2196,7 @@ impl App {
                     });
                     world.breaks.tick();
                     particles.tick(world);
+                    particles.entity_effects(world, player);
                     mako_particles::ambient(&mut particles.system, world, eye_cell(player));
                     if in_game && overworld {
                         mako_particles::rain_splashes(
@@ -2346,16 +2344,18 @@ impl App {
                         }
                     }
                     let own = [player.x, player.y, player.z];
-                    for sound in clicker.drain_sounds() {
-                        match sound {
-                            mako_physics::ClickSound::DigHit { block, id } => {
-                                particles.hit(block, id, *dig_face)
+                    for effect in clicker.drain_particles() {
+                        match effect {
+                            mako_physics::ClickParticle::Hit { block, face } => {
+                                let state = world.block(block[0], block[1], block[2]);
+                                particles.hit(block, state, face);
                             }
-                            mako_physics::ClickSound::Broke { block, id } => {
-                                particles.broke(block, id)
+                            mako_physics::ClickParticle::Broke { block, state } => {
+                                particles.broke(block, state)
                             }
-                            _ => {}
                         }
+                    }
+                    for sound in clicker.drain_sounds() {
                         sounds.clicker(sound, own, online);
                     }
                     for action in actions.drain(..) {
@@ -2398,7 +2398,6 @@ impl App {
                                 block,
                                 face,
                             } => {
-                                *dig_face = face;
                                 if let Some(net) = net {
                                     net.send_dig(status, block, face)?;
                                 }

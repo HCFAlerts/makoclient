@@ -27,6 +27,7 @@ pub enum Behaviour {
         drag: f64,
     },
     Splash,
+    Wake,
     Lava,
     Shovel,
     Spark,
@@ -178,6 +179,13 @@ pub(crate) fn tick(p: &mut Particle, world: &World, boxes: &mut Vec<Aabb>, rng: 
                 p.vel[2] *= f64::from(0.7f32);
             }
             alive && !water_at(world, p.pos)
+        }
+        Behaviour::Wake => {
+            move_by(p, world, boxes);
+            scale_velocity(p, f64::from(0.98f32));
+            let i = 60 - p.max_age;
+            p.set_index(19 + i.rem_euclid(4));
+            !counted_out(p)
         }
         Behaviour::Lava => {
             let dead = aged_out(p);
