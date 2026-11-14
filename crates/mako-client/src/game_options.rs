@@ -297,6 +297,7 @@ pub struct GameOptions {
     pub chat_height_focused: f32,
     pub chat_height_unfocused: f32,
     pub reduced_debug_info: bool,
+    pub advanced_item_tooltips: bool,
     pub skin_parts: u8,
     pub keys: KeyBinds,
     extra: Vec<(String, String)>,
@@ -335,6 +336,7 @@ impl Default for GameOptions {
             chat_height_focused: 1.0,
             chat_height_unfocused: 0.44366196,
             reduced_debug_info: false,
+            advanced_item_tooltips: false,
             skin_parts: 0x7f,
             keys: KeyBinds::default(),
             extra: Vec::new(),
@@ -797,6 +799,11 @@ impl GameOptions {
                     self.reduced_debug_info = v;
                 }
             }
+            "advancedItemTooltips" => {
+                if let Some(v) = parse_bool(value) {
+                    self.advanced_item_tooltips = v;
+                }
+            }
             _ => {
                 if let Some(part) = SkinPart::ALL.iter().copied().find(|p| p.key() == key) {
                     if let Some(on) = parse_bool(value) {
@@ -861,6 +868,10 @@ impl GameOptions {
             format!("{}", self.chat_height_unfocused),
         );
         line("reducedDebugInfo", self.reduced_debug_info.to_string());
+        line(
+            "advancedItemTooltips",
+            self.advanced_item_tooltips.to_string(),
+        );
         for part in SkinPart::ALL {
             line(part.key(), self.skin_part_enabled(part).to_string());
         }
@@ -1154,6 +1165,7 @@ mod tests {
             chat_width: 0.25,
             chat_height_focused: 0.5,
             reduced_debug_info: true,
+            advanced_item_tooltips: true,
             skin_parts: 0x00,
             ..GameOptions::default()
         };
@@ -1177,6 +1189,7 @@ mod tests {
         assert!(text.contains("chatWidth:0.25\n"));
         assert!(text.contains("chatHeightFocused:0.5\n"));
         assert!(text.contains("reducedDebugInfo:true\n"));
+        assert!(text.contains("advancedItemTooltips:true\n"));
         assert!(text.contains("modelPart_cape:false\n"));
         assert!(text.contains("modelPart_hat:false\n"));
         assert_eq!(GameOptions::parse(&text), options);

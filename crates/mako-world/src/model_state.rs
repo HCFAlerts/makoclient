@@ -801,6 +801,11 @@ pub fn fire_variant(x: i32, y: i32, z: i32) -> u8 {
     (u8::from(alt) * FIRE_ALT) | (u8::from(flip) * FIRE_FLIP)
 }
 
+pub fn fire_exposed<F: Fn(i32, i32, i32) -> BlockState>(at: &F) -> bool {
+    let below = at(0, -1, 0);
+    !(full_block(below) || flammable(below.id()))
+}
+
 fn flammable(id: u16) -> bool {
     matches!(
         id,

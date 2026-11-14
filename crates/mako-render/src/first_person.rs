@@ -43,6 +43,7 @@ pub struct HandPose {
     pub bob: f32,
     pub using: HandUse,
     pub sway: [f32; 2],
+    pub pitch: f32,
 }
 
 pub fn hand_projection(aspect: f32) -> Mat4 {
@@ -184,6 +185,11 @@ fn bow_pose(drawn: f32, old: bool) -> Mat4 {
         * rot_z(335.0)
 }
 
+fn map_tilt(pitch: f32) -> f32 {
+    let t = (1.0 - pitch / 45.0 + 0.1).clamp(0.0, 1.0);
+    -(t * PI).cos() * 0.5 + 0.5
+}
+
 impl HandPose {
     fn bob(&self) -> Mat4 {
         bob_matrix(self.walked, self.bob)
@@ -209,10 +215,13 @@ impl HandPose {
 
     pub fn map(&self) -> Mat4 {
         let (_, arc, wave) = swing_terms(self.swing);
+        let tilt = map_tilt(self.pitch);
         self.bob()
             * shift(-arc * 0.4, wave * 0.2, -(self.swing * PI).sin() * 0.2)
             * shift(0.0, 0.04, -0.72)
             * shift(0.0, self.lowered * -1.2, 0.0)
+            * shift(0.0, tilt * -0.5, 0.0)
+            * rot_x(tilt * -85.0)
             * Mat4::from_scale(Vec3::splat(MAP_SCALE / 64.0))
             * shift(-64.0, -64.0, 0.0)
     }
@@ -277,6 +286,26 @@ mod tests {
         );
         let arm = at(HandPose::default().arm(), Vec3::ZERO);
         assert!(arm.x > 0.2 && arm.y < 0.0 && arm.z < 0.0, "{arm}");
+    }
+
+    #[test]
+    fn the_held_map_lies_flat_when_looking_ahead_and_faces_you_when_looking_down() {
+        let ahead = HandPose::default().map();
+        let down = HandPose {
+            pitch: 60.0,
+            ..HandPose::default()
+        }
+        .map();
+        let up = Vec3::new(0.0, 1.0, 0.0);
+        assert!((map_tilt(0.0) - 1.0).abs() < 1e-6);
+        assert!(map_tilt(60.0).abs() < 1e-6);
+        let flat = ahead.transform_vector3(up).normalize();
+        let facing = down.transform_vector3(up).normalize();
+        assert!(flat.y < 0.2 && flat.z < -0.9, "{flat}");
+        assert!(facing.y > 0.99, "{facing}");
+        let centre_ahead = at(ahead, Vec3::new(64.0, 64.0, 0.0));
+        let centre_down = at(down, Vec3::new(64.0, 64.0, 0.0));
+        assert!((centre_ahead.y - centre_down.y + 0.5).abs() < 1e-4);
     }
 
     #[test]

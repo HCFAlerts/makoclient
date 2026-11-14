@@ -20,6 +20,7 @@ mako-physics = { path = "crates/mako-physics" }
 mako-protocol = { path = "crates/mako-protocol" }
 mako-particles = { path = "crates/mako-particles" }
 mako-render = { path = "crates/mako-render" }
+mako-sysmem = { path = "crates/mako-sysmem" }
 mako-world = { path = "crates/mako-world" }
 anyhow = "1"
 arboard = { version = "3", default-features = false }

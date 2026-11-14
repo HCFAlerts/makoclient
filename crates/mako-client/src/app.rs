@@ -35,8 +35,9 @@ use mako_world::blocks::{RenderKind, block_def};
 use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START};
 use mako_world::tiles::STANDING_SIGN;
 use mako_world::{
-    EQUIPMENT_SLOTS, Entities, Entity, EntityKind, Medium, OBJECT_ARMOR_STAND, OBJECT_ITEM,
-    OBJECT_ITEM_FRAME, SKIN_PART_CAPE, SLOT_HELD, SectionPos, TileData, TileKind, World, Worn,
+    ColumnPos, EQUIPMENT_SLOTS, Entities, Entity, EntityKind, Medium, OBJECT_ARMOR_STAND,
+    OBJECT_ITEM, OBJECT_ITEM_FRAME, SKIN_PART_CAPE, SLOT_HELD, SectionPos, TileData, TileKind,
+    World, Worn,
     item_data::{ITEM_BOW, is_sword},
     mob_size, object_size,
 };
@@ -869,6 +870,7 @@ impl App {
         settings.apply_sound(&volumes);
         let sounds = Sounds::new(volumes, !options.smoke, Vec::new());
         let game_options = GameOptions::load(options_path().as_deref());
+        crate::tooltip::set_advanced(game_options.advanced_item_tooltips);
         let mut camera = Camera::new(
             Vec3::new(-6.0, 66.0, 8.0),
             -std::f32::consts::FRAC_PI_2,
@@ -1236,11 +1238,32 @@ impl App {
 
     fn apply_options(&mut self) {
         self.sync_font_mode();
+        crate::tooltip::set_advanced(self.game_options.advanced_item_tooltips);
         self.camera.fov_y = self.game_options.fov_radians();
         if let Some(mut gfx) = self.gfx.take() {
             self.apply_options_to(&mut gfx);
             self.gfx = Some(gfx);
         }
+    }
+
+    fn toggle_advanced_tooltips(&mut self) {
+        let on = !self.game_options.advanced_item_tooltips;
+        self.game_options.advanced_item_tooltips = on;
+        crate::tooltip::set_advanced(on);
+        let (key, fallback) = if on {
+            ("debug.advanced_tooltips.on", "Advanced tooltips: shown")
+        } else {
+            ("debug.advanced_tooltips.off", "Advanced tooltips: hidden")
+        };
+        let prefix = self.lang.get("debug.prefix").unwrap_or("[Debug]:");
+        let message = self.lang.get(key).unwrap_or(fallback);
+        let line = format!("\u{a7}e{prefix}\u{a7}r {message}");
+        self.hud.push_chat(
+            chat::legacy(&line, mako_render::rgb(0xffffff)),
+            1,
+            Instant::now(),
+        );
+        self.save_options();
     }
 
     fn save_options(&mut self) {
@@ -1507,7 +1530,12 @@ impl App {
             position: [player.x, player.y, player.z],
             yaw: player.yaw,
             pitch: player.pitch,
-            time_of_day: self.day.time() as i64,
+            time_of_day: self
+                .survival
+                .as_ref()
+                .map_or(self.day.time() as i64, |survival| {
+                    survival.total_ticks() as i64
+                }),
         };
         let mut data = self
             .survival
@@ -2069,7 +2097,7 @@ impl App {
     }
 
     fn run_physics(&mut self, dt: f32) -> Result<()> {
-        let mut input = if self.sleeping.is_some() {
+        let mut input = if self.sleeping.is_some() || self.camera_entity.is_some() {
             mako_physics::Input::default()
         } else {
             self.input.physics()
@@ -2126,6 +2154,7 @@ impl App {
         let creative = self.gamemode == 1;
         let spectator = self.gamemode == 3;
         let rain = self.weather.view().rain;
+        let fancy = self.game_options.fancy_graphics;
         let in_game = self.in_game;
         let ambient = &mut self.ambient;
         let ambient_sounds = &mut self.ambient_sounds;
@@ -2171,6 +2200,15 @@ impl App {
                     world.breaks.tick();
                     particles.tick(world);
                     mako_particles::ambient(&mut particles.system, world, eye_cell(player));
+                    if in_game && overworld {
+                        mako_particles::rain_splashes(
+                            &mut particles.system,
+                            world,
+                            [player.x, player.y, player.z],
+                            rain,
+                            fancy,
+                        );
+                    }
                     world.tiles.tick();
                     for chest in world.tiles.drain_sounds() {
                         sounds.chest(chest.at, chest.opened);
@@ -4628,7 +4666,30 @@ impl App {
             target_fps: self.game_options.fps_limit(),
             display: gfx.renderer.size(),
             gpu: Some((adapter.name.clone(), format!("{:?}", adapter.backend))),
+            local_difficulty: self.local_difficulty(),
         })
+    }
+
+    fn local_difficulty(&self) -> Option<(f32, u64)> {
+        self.sandbox.as_ref()?;
+        let survival = self.survival.as_ref()?;
+        let player = &self.sim.player;
+        let chunk = ColumnPos {
+            x: (player.x.floor() as i32).div_euclid(16),
+            z: (player.z.floor() as i32).div_euclid(16),
+        };
+        self.world.column(chunk)?;
+        let total = survival.total_ticks();
+        let moon = mako_render::daylight::moon_phase(total as f64);
+        Some((
+            debug_screen::local_difficulty(
+                self.difficulty.unwrap_or(2),
+                total,
+                survival.inhabited_ticks(chunk),
+                moon,
+            ),
+            total / 24_000,
+        ))
     }
 
     fn push_debug_boxes(&self, boxes: &mut Boxes) {
@@ -4816,6 +4877,9 @@ impl App {
     }
 
     fn mouse_motion(&mut self, delta: (f64, f64)) {
+        if self.camera_entity.is_some() && self.physics_active() {
+            return;
+        }
         if self.physics_active() {
             if self.cinematic.buffers_motion() && !self.mods.freelook.is_active() {
                 self.cinematic_sample_pending = true;
@@ -4981,6 +5045,7 @@ impl App {
 
         if let Some(survival) = &mut self.survival {
             survival.set_paused(world_paused);
+            survival.set_view_distance(self.game_options.render_distance);
         }
         if self.in_game && !world_paused {
             match &self.survival {
@@ -5627,6 +5692,10 @@ impl ApplicationHandler for App {
                                 self.chunk_borders = !self.chunk_borders;
                                 return;
                             }
+                            KeyCode::KeyH if first && self.f3_held => {
+                                self.toggle_advanced_tooltips();
+                                return;
+                            }
                             KeyCode::ShiftRight if first => {
                                 self.open_mod_menu();
                                 return;
@@ -6105,6 +6174,19 @@ mod tests {
         assert!((view.yaw - camera_yaw(0.0)).abs() < 0.01);
         app.camera_entity = None;
         assert_eq!(app.render_camera(0.0).position, own);
+    }
+
+    #[test]
+    fn a_camera_entity_takes_mouse_look_from_the_own_player() {
+        let mut app = zoom_app();
+        assert!(app.physics_active());
+        let yaw = app.sim.player.yaw;
+        app.mouse_motion((40.0, 0.0));
+        assert_ne!(app.sim.player.yaw, yaw);
+        let turned = app.sim.player.yaw;
+        app.camera_entity = Some(7);
+        app.mouse_motion((40.0, 0.0));
+        assert_eq!(app.sim.player.yaw, turned);
     }
 
     #[test]

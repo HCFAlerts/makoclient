@@ -368,7 +368,7 @@ impl Stats {
                 widgets::button(ui, font, rect, tab.label(), self.tab_available(tab), cursor);
             }
             if let Some(stack) = hovered_item {
-                if let Some(name) = crate::tooltip::lines(&stack, lang).first() {
+                if let Some(name) = crate::tooltip::lines_with(&stack, lang, false).first() {
                     simple_tooltip(ui, font, cursor, &name.text);
                 }
             } else if let Some(label) = hover {

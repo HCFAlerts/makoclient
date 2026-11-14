@@ -3217,6 +3217,7 @@ dependencies = [
  "mako-physics",
  "mako-protocol",
  "mako-render",
+ "mako-sysmem",
  "mako-world",
  "mimalloc",
  "png",
@@ -3353,6 +3354,13 @@ dependencies = [
  "rayon",
  "thiserror 2.0.21",
  "wgpu",
+]
+
+[[package]]
+name = "mako-sysmem"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

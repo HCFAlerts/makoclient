@@ -1006,6 +1006,7 @@ fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: 
     let pose = HandPose {
         style: old,
         using,
+        pitch: if name == "hand-map" { 60.0 } else { 0.0 },
         ..HandPose::default()
     };
     let lighting = renderer.world().lighting();
@@ -2067,6 +2068,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             target_fps: Some(260),
             display: (width, height),
             gpu: Some((adapter.name.clone(), format!("{:?}", adapter.backend))),
+            local_difficulty: None,
         });
     }
     if let Some(

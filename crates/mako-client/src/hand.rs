@@ -83,6 +83,10 @@ impl HandState {
         self.pending / TICK
     }
 
+    pub fn pitch(&self) -> f32 {
+        self.look[1]
+    }
+
     pub fn sway(&self) -> [f32; 2] {
         let partial = self.partial();
         let yaw = self.arm[0][0] + wrap_degrees(self.arm[1][0] - self.arm[0][0]) * partial;
@@ -157,6 +161,7 @@ pub fn pose(
         bob,
         using: hand_use(state.shown(), ticks, state.partial()),
         sway: state.sway(),
+        pitch: state.pitch(),
     }
 }
 
