@@ -8,6 +8,7 @@ use mako_world::item_data::max_damage;
 use mako_world::{Inventory, ItemStack};
 
 use crate::chat::Translations;
+use crate::debug_screen::MEGABYTE;
 use crate::font::BitmapFont;
 use crate::items::ItemIcons;
 use crate::widgets::Rect;
@@ -59,6 +60,9 @@ pub struct HudFrame<'a> {
     pub ping: Option<i32>,
     pub item_count: Option<u16>,
     pub playtime: u64,
+    pub combo: u32,
+    pub server: Option<&'a str>,
+    pub memory: Option<u64>,
     pub cps: (usize, usize),
     pub keys: Keys,
     pub position: Option<(f64, f64, f64)>,
@@ -304,6 +308,32 @@ fn playtime_text(buffer: &mut [u8; 24], seconds: u64) -> Option<&str> {
     std::str::from_utf8(&buffer[..len]).ok()
 }
 
+fn clock_text(
+    buffer: &mut [u8; 16],
+    time: (u8, u8, u8),
+    twelve: bool,
+    seconds: bool,
+) -> Option<&str> {
+    let (hour, minute, second) = time;
+    let (hour, width, suffix) = if twelve {
+        let hour = match hour % 12 {
+            0 => 12,
+            hour => hour,
+        };
+        (hour, 1, if time.0 < 12 { " AM" } else { " PM" })
+    } else {
+        (hour, 2, "")
+    };
+    let mut remaining = buffer.as_mut_slice();
+    write!(remaining, "{hour:0width$}:{minute:02}").ok()?;
+    if seconds {
+        write!(remaining, ":{second:02}").ok()?;
+    }
+    write!(remaining, "{suffix}").ok()?;
+    let len = 16 - remaining.len();
+    std::str::from_utf8(&buffer[..len]).ok()
+}
+
 fn facing(yaw: f32) -> &'static str {
     match ((yaw.rem_euclid(360.0) + 45.0) / 90.0) as i32 % 4 {
         0 => "South (+Z)",
@@ -449,6 +479,50 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
             let mut buffer = [0; 24];
             let time = playtime_text(&mut buffer, seconds)?;
             p.text(0.0, 0.0, time, p.ink);
+        }
+        mako_mods::COMBO => {
+            let count = if frame.sample && frame.combo == 0 {
+                7
+            } else {
+                frame.combo
+            };
+            if count == 0 && config.flag(id, "hide_zero") {
+                return None;
+            }
+            let x = p.text(0.0, 0.0, itoa::Buffer::new().format(count), p.ink);
+            p.text(x + 3.0, 0.0, "Combo", p.label);
+        }
+        mako_mods::CLOCK => {
+            let now = jiff::Zoned::now().time();
+            let mut buffer = [0; 16];
+            let time = clock_text(
+                &mut buffer,
+                (now.hour() as u8, now.minute() as u8, now.second() as u8),
+                config.choice(id, "format") == 1,
+                config.flag(id, "seconds"),
+            )?;
+            p.text(0.0, 0.0, time, p.ink);
+        }
+        mako_mods::SERVER_ADDRESS => {
+            let text = match frame.server {
+                Some(server) => server,
+                None if config.flag(id, "singleplayer") => "Singleplayer",
+                None if frame.sample => "example.com:25565",
+                None => return None,
+            };
+            p.text(0.0, 0.0, text, p.ink);
+        }
+        mako_mods::MEMORY => {
+            let mut buffer = itoa::Buffer::new();
+            match frame.memory {
+                Some(bytes) => {
+                    let x = p.text(0.0, 0.0, buffer.format(bytes / MEGABYTE), p.ink);
+                    p.text(x + 3.0, 0.0, "MB", p.label);
+                }
+                None => {
+                    p.text(0.0, 0.0, "--", p.ink);
+                }
+            }
         }
         mako_mods::CPS => {
             let (left, right) = if frame.sample { (12, 4) } else { frame.cps };
@@ -843,6 +917,9 @@ mod tests {
             ping: None,
             item_count: None,
             playtime: 0,
+            combo: 0,
+            server: None,
+            memory: None,
             cps: (3, 1),
             keys: Keys::default(),
             position: None,
@@ -922,6 +999,80 @@ mod tests {
         assert!(!padded(mako_mods::ARMOR_STATUS, &ModConfig::default()));
         assert!(!padded(mako_mods::KEYSTROKES, &ModConfig::default()));
         assert!(padded(mako_mods::PLAYTIME, &ModConfig::default()));
+    }
+
+    #[test]
+    fn clock_follows_the_24_and_12_hour_formats() {
+        let mut buffer = [0; 16];
+        let mut text = |time, twelve, seconds| {
+            clock_text(&mut buffer, time, twelve, seconds)
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(text((0, 5, 9), false, false), "00:05");
+        assert_eq!(text((9, 5, 9), false, true), "09:05:09");
+        assert_eq!(text((23, 59, 59), false, true), "23:59:59");
+        assert_eq!(text((0, 5, 9), true, false), "12:05 AM");
+        assert_eq!(text((12, 0, 0), true, false), "12:00 PM");
+        assert_eq!(text((13, 30, 1), true, true), "1:30:01 PM");
+        assert_eq!(text((23, 9, 0), true, false), "11:09 PM");
+    }
+
+    #[test]
+    fn combo_hides_at_zero_only_when_asked() {
+        let font = BitmapFont::from_atlas(&[]);
+        let items = ItemIcons::default();
+        let inventory = Inventory::default();
+        let lang = Translations::default();
+        let mut config = ModConfig::default();
+        let mut live = frame(&font, &items, &inventory, &lang, false);
+        assert!(element_size(mako_mods::COMBO, &config, &live).is_some());
+        assert!(config.set_value(
+            mako_mods::COMBO,
+            "hide_zero",
+            mako_mods::SettingValue::Bool(true)
+        ));
+        assert_eq!(element_size(mako_mods::COMBO, &config, &live), None);
+        live.combo = 4;
+        assert!(element_size(mako_mods::COMBO, &config, &live).is_some());
+    }
+
+    #[test]
+    fn server_address_hides_in_singleplayer_unless_asked() {
+        let font = BitmapFont::from_atlas(&[]);
+        let items = ItemIcons::default();
+        let inventory = Inventory::default();
+        let lang = Translations::default();
+        let mut config = ModConfig::default();
+        let mut live = frame(&font, &items, &inventory, &lang, false);
+        assert_eq!(
+            element_size(mako_mods::SERVER_ADDRESS, &config, &live),
+            None
+        );
+        live.server = Some("play.example.net:25565");
+        assert!(element_size(mako_mods::SERVER_ADDRESS, &config, &live).is_some());
+        live.server = None;
+        assert!(config.set_value(
+            mako_mods::SERVER_ADDRESS,
+            "singleplayer",
+            mako_mods::SettingValue::Bool(true),
+        ));
+        assert!(element_size(mako_mods::SERVER_ADDRESS, &config, &live).is_some());
+    }
+
+    #[test]
+    fn memory_shows_a_placeholder_when_unknown() {
+        let font = BitmapFont::from_atlas(&[]);
+        let items = ItemIcons::default();
+        let inventory = Inventory::default();
+        let lang = Translations::default();
+        let config = ModConfig::default();
+        let mut live = frame(&font, &items, &inventory, &lang, false);
+        let unknown = element_size(mako_mods::MEMORY, &config, &live).unwrap();
+        live.memory = Some(412 << 20);
+        let known = element_size(mako_mods::MEMORY, &config, &live).unwrap();
+        assert!(known.0 > unknown.0);
+        assert_eq!(unknown.1, known.1);
     }
 
     #[test]

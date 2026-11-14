@@ -73,6 +73,10 @@ Sent once, right after the client's `REGISTER`:
 | `zoom` | Zoom | No. It changes the rendered field of view and can use the wheel for magnification while held. |
 | `item_counter` | Item counter | No |
 | `playtime` | Playtime | No |
+| `combo_counter` | Combo counter | No. It reads the hurt status the server already sends for entities. |
+| `clock` | Clock | No |
+| `server_address` | Server address | No |
+| `memory` | Memory | No |
 
 `reconnect` is not a mod menu entry. It switches the Reconnect button on the disconnect screens (Connection Lost and Failed to connect) off for the player. The client lists it in `hello` like the ids above. Only the server turns it off or on; the player has no setting for it.
 

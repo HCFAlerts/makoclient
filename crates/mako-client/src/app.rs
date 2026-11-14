@@ -67,7 +67,7 @@ use crate::links;
 use crate::menu::{DisconnectKind, Menu, MenuEvent, Page, config_dir};
 use crate::mod_menu::{ModMenu, Viewport};
 use crate::mods::{Mods, Potions, mods_path};
-use crate::net::{NetSession, PlayerUpdate, Target, drop_packets, parse_uuid};
+use crate::net::{EntityEvent, NetSession, PlayerUpdate, Target, drop_packets, parse_uuid};
 use crate::options_menu::OptionsMenu;
 use crate::pack_menu::{PACK_ICON_X, PACK_ICON_Y, PackAction, PackEntry, PackMenu, PackPrompt};
 use crate::packs;
@@ -1347,8 +1347,12 @@ impl App {
         }
         self.animator.track(&self.world.entities);
         self.projectiles.sync(&self.world.entities);
+        let own = net.own_entity_id();
         for &(id, event) in &changes.entity_events {
             self.animator.event(id, event);
+            if event == EntityEvent::Hurt {
+                self.mods.combo.hurt(id, own, now);
+            }
         }
         if let Some(dimension) = changes.dimension
             && let Some(gfx) = self.gfx.as_mut()
@@ -1686,6 +1690,7 @@ impl App {
         let ambient = &mut self.ambient;
         let ambient_sounds = &mut self.ambient_sounds;
         let sounds = &mut self.sounds;
+        let combo = &mut self.mods.combo;
         let particles = &mut self.particles;
         let dig_face = &mut self.dig_face;
         let fov_ease = &mut self.fov_ease;
@@ -1790,6 +1795,9 @@ impl App {
                             ClickAction::Attack { id, player: other } => {
                                 if let Some(net) = net {
                                     net.send_attack(id)?;
+                                }
+                                if other {
+                                    combo.attack(id, Instant::now());
                                 }
                                 particles.attack(world, player, id);
                                 player.attack(other);
@@ -2573,6 +2581,9 @@ impl App {
         let ping = self.hud_ping();
         let keys = self.input.hud_keys(self.attack_held, self.use_held);
         let sprint = self.sprint_state();
+        let now = Instant::now();
+        let combo = self.mods.combo.value(now);
+        let memory = self.hud_memory(now);
         let frame = HudFrame {
             font: &self.font,
             items: &self.item_icons,
@@ -2582,6 +2593,9 @@ impl App {
             ping,
             item_count: self.hud_item_count(),
             playtime: self.session_started_at.elapsed().as_secs(),
+            combo,
+            server: self.server.as_deref(),
+            memory,
             cps: (0, 0),
             keys,
             position: info.position,
@@ -3462,6 +3476,13 @@ impl App {
             .then(|| hud_mods::item_count(&self.mods.config, &self.world.inventory))
     }
 
+    fn hud_memory(&mut self, now: Instant) -> Option<u64> {
+        if !self.mods.active(mako_mods::MEMORY) {
+            return None;
+        }
+        self.mods.memory.bytes(now)
+    }
+
     fn scroll_playing(&mut self, delta: MouseScrollDelta) {
         if self.mods.zoom.scroll(wheel_lines(delta)) {
             return;
@@ -3836,6 +3857,8 @@ impl App {
         let info = self.hud_info();
         let ping = self.hud_ping();
         let item_count = self.hud_item_count();
+        let combo = self.mods.combo.value(now);
+        let memory = self.hud_memory(now);
         self.hud.advance(dt, &info);
         let render_camera = self.render_camera(dt);
         let cps = (
@@ -3951,6 +3974,9 @@ impl App {
             playtime: now
                 .saturating_duration_since(self.session_started_at)
                 .as_secs(),
+            combo,
+            server: self.server.as_deref(),
+            memory,
             cps,
             keys,
             position: info.position,

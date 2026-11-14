@@ -82,6 +82,10 @@ Built: the Right Shift mod menu, built-in mods, the HUD editor and the server co
 - **Direction.** Choose the direction name and world axis, eight compass points, or a heading in degrees clockwise from north. Both this HUD and Ping can be moved and scaled in the HUD editor.
 - **Item counter.** Choose arrows, golden apples, ender pearls, potions or snowballs. The HUD shows the item's icon beside its count across the main inventory and hotbar. It combines variants of the chosen item and displays zero when none remain.
 - **Playtime.** Shows time since entering the current world or joining the server, including time in menus. It starts over on the next join.
+- **Combo counter.** Counts your hits on players in a row. A hit counts when the target is hurt within one second of your attack, and the count resets when you are hurt or after two seconds without a hit. It only reads the hurt animation the server already sends; no packet changes. Hide the counter at zero if you want it to appear only during a combo.
+- **Clock.** Shows the local time in 24-hour or 12-hour format, with optional seconds.
+- **Server address.** Shows the address you joined. It stays hidden in singleplayer unless "Show Singleplayer" is on, which shows the word "Singleplayer" instead.
+- **Memory.** Shows the game process's resident memory in MB, refreshed once per second. Only Linux reads it; elsewhere it shows `--`.
 
 The built-in catalog, per-player settings, HUD drawing and server controls cover these native Rust mods. Third-party mods require a separate sandbox and API.
 

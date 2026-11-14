@@ -1869,6 +1869,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             .as_ref()
             .map(|(mods, _)| hud_mods::item_count(&mods.config, &inventory)),
         playtime: 754,
+        combo: 12,
+        server: Some("play.example.net:25565"),
+        memory: Some(412 << 20),
         cps: (9, 3),
         keys: Keys {
             forward: true,
