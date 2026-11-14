@@ -1651,8 +1651,9 @@ impl App {
         }
         self.particles.apply(&changes.particles, own, &self.world);
         for (json, position) in &changes.chat {
-            self.hud
-                .push_chat_styled(&chat::parse_styled(json, &self.lang), *position, now);
+            let mut pieces = chat::parse_styled(json, &self.lang);
+            self.hud.server_ui.mask_chat(&mut pieces);
+            self.hud.push_chat_styled(&pieces, *position, now);
         }
         if let Some(matches) = changes.tab_complete {
             self.apply_tab_matches(matches, now);
@@ -3589,9 +3590,12 @@ impl App {
             }
             let sneaking = entity.is_sneaking();
             if !hidden_model {
-                let look = self
-                    .skins
-                    .look(uuid, info.and_then(|i| i.textures.as_ref()));
+                let hide_skin =
+                    self.mods.nick_hides_skin() && info.is_some_and(|i| i.name == local);
+                let textures = info
+                    .and_then(|i| i.textures.as_ref())
+                    .filter(|_| !hide_skin);
+                let look = self.skins.look(uuid, textures);
                 let cape = look
                     .cape
                     .filter(|_| info.is_some() && entity.skin_parts & SKIN_PART_CAPE != 0)
@@ -3750,6 +3754,9 @@ impl App {
     fn own_look(&self) -> Look {
         let session = self.options.session.as_ref();
         let own = self.net.as_ref().and_then(NetSession::uuid);
+        if self.mods.nick_hides_skin() {
+            return self.skins.look(own.unwrap_or(0), None);
+        }
         let Some(uuid) = own.or_else(|| session.and_then(|s| parse_uuid(&s.uuid))) else {
             return self.skins.look(0, None);
         };
@@ -4387,6 +4394,7 @@ impl App {
             &mut self.cracks,
             &mut self.outline_boxes,
         );
+        self.hud.server_ui.set_nick(self.mods.nick());
         let Some(gfx) = &mut self.gfx else { return };
         gfx.renderer.set_outline(outline);
         gfx.renderer.set_outline_style(self.mods.visual.outline);

@@ -607,6 +607,15 @@ pub const BUILTIN: &[ModInfo] = &[
             },
         ],
     },
+    ModInfo {
+        id: crate::NICK_HIDER,
+        name: "Nick hider",
+        description: "Replaces your own name with a custom text on your screen. Servers never see it.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[toggle("skin", "Hide skin (show Steve or Alex)", false)],
+    },
 ];
 
 pub fn find(id: &str) -> Option<&'static ModInfo> {

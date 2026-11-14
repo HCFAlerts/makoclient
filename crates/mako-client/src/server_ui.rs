@@ -1,10 +1,13 @@
+use std::borrow::Cow;
+
+use mako_mods::replace_name;
 use mako_render::{Ui, rgb};
 use mako_world::scoreboard::{SLOT_BELOW_NAME, Scoreboard};
 use mako_world::{Entity, World};
 use rustc_hash::FxHashMap;
 
 use crate::boss::BossBar;
-use crate::chat::{self, Span, Translations};
+use crate::chat::{self, Span, Styled, Translations};
 use crate::font::BitmapFont;
 use crate::net::UiEvent;
 use crate::scoreboard_ui::{Sidebar, TabList, formatted_name};
@@ -18,16 +21,31 @@ pub struct TagSpans {
     pub below: Option<Vec<Span>>,
 }
 
+pub fn mask_spans(spans: &mut [Span], local: &str, nick: Option<&str>) {
+    let Some(shown) = nick else {
+        return;
+    };
+    for span in spans {
+        if let Cow::Owned(text) = replace_name(&span.text, local, shown) {
+            span.text = text;
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct NameTags {
-    key: Option<(u64, u64)>,
+    key: Option<(u64, u64, Option<String>)>,
     by_uuid: FxHashMap<u128, TagSpans>,
 }
 
 impl NameTags {
-    pub fn sync(&mut self, world: &World) {
-        let key = (world.players.generation(), world.scoreboard.generation());
-        if self.key == Some(key) {
+    pub fn sync(&mut self, world: &World, local: &str, nick: Option<&str>) {
+        let key = (
+            world.players.generation(),
+            world.scoreboard.generation(),
+            nick.map(str::to_owned),
+        );
+        if self.key.as_ref() == Some(&key) {
             return;
         }
         self.key = Some(key);
@@ -35,7 +53,10 @@ impl NameTags {
         let board = &world.scoreboard;
         let below = board.objective_in_slot(SLOT_BELOW_NAME);
         for info in world.players.iter() {
-            let name = formatted_name(board, &info.name);
+            let mut name = formatted_name(board, &info.name);
+            if info.name == local {
+                mask_spans(&mut name, local, nick);
+            }
             let below = below.map(|(objective, definition)| {
                 let score = board.score(&info.name, objective).unwrap_or(0);
                 chat::legacy(&format!("{score} {}", definition.display_name), rgb(WHITE))
@@ -90,6 +111,7 @@ pub struct ServerUi {
     footer: Vec<Span>,
     header_generation: u64,
     local_name: String,
+    nick: Option<String>,
 }
 
 impl ServerUi {
@@ -102,14 +124,34 @@ impl ServerUi {
         self.local_name.push_str(name);
     }
 
+    pub fn set_nick(&mut self, text: Option<&str>) {
+        self.nick = text.map(str::to_owned);
+    }
+
+    pub fn mask_chat(&self, pieces: &mut [Styled]) {
+        for piece in pieces {
+            mask_spans(
+                std::slice::from_mut(&mut piece.span),
+                &self.local_name,
+                self.nick.as_deref(),
+            );
+        }
+    }
+
     pub fn set_tab_down(&mut self, down: bool) {
         self.tab_down = down;
     }
 
     pub fn handle(&mut self, event: UiEvent, lang: &Translations) {
         match event {
-            UiEvent::Title(action) => self.titles.apply(&action, lang),
-            UiEvent::ActionBar(json) => self.action_bar.set(&json, lang),
+            UiEvent::Title(action) => {
+                self.titles.apply(&action, lang);
+                self.titles.mask(&self.local_name, self.nick.as_deref());
+            }
+            UiEvent::ActionBar(json) => {
+                self.action_bar.set(&json, lang);
+                self.action_bar.mask(&self.local_name, self.nick.as_deref());
+            }
             UiEvent::TabHeaderFooter { header, footer } => {
                 self.header = chat::parse(&header, lang);
                 self.footer = chat::parse(&footer, lang);
@@ -132,7 +174,8 @@ impl ServerUi {
         self.action_bar.advance(dt);
         self.boss.update(&world.entities, lang, boss_visible);
         self.sidebar.sync(&world.scoreboard, &self.local_name, font);
-        self.tags.sync(world);
+        self.tags
+            .sync(world, &self.local_name, self.nick.as_deref());
         if self.tab_down {
             self.tab.sync(
                 &world.players,
@@ -225,7 +268,7 @@ mod tests {
             textures: None,
         }]));
         let mut tags = NameTags::default();
-        tags.sync(&world);
+        tags.sync(&world, "", None);
         assert!(tags.get(9).unwrap().below.is_none());
         world.scoreboard.apply_objective(
             "hp",
@@ -236,7 +279,7 @@ mod tests {
         );
         world.scoreboard.set_display(SLOT_BELOW_NAME, "hp");
         world.scoreboard.set_score("Ally", "hp", 17);
-        tags.sync(&world);
+        tags.sync(&world, "", None);
         let below = tags.get(9).unwrap().below.as_ref().unwrap();
         assert_eq!(chat::plain(below), "17 HP");
         assert!(tags.get(10).is_none());
