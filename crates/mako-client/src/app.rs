@@ -63,6 +63,7 @@ use crate::sim::{Phase, Sim, camera_pitch, camera_yaw};
 use crate::skins::{Look, Skins, cache_dir};
 use crate::sound::Sounds;
 use crate::text::{colored_glyphs, spans_width};
+use crate::tile_view::TileView;
 use crate::view::{Perspective, SelfModel, blocks_camera, render_camera};
 use crate::widgets::Rect;
 
@@ -148,6 +149,7 @@ pub struct App {
     pick_boxes: Vec<Aabb>,
     outline_boxes: Vec<Aabb>,
     cracks: Vec<Crack>,
+    tile_view: TileView,
     broken: Vec<SectionPos>,
     mesh_queue: MeshQueue,
     #[cfg(feature = "frame-log")]
@@ -375,6 +377,7 @@ impl App {
             pick_boxes: Vec::new(),
             outline_boxes: Vec::new(),
             cracks: Vec::new(),
+            tile_view: TileView::default(),
             broken: Vec::new(),
             mesh_queue: MeshQueue::default(),
             #[cfg(feature = "frame-log")]
@@ -512,6 +515,7 @@ impl App {
         self.skins_loaded = load_skins(&renderer);
         load_sky_textures(&mut renderer);
         load_armour(&renderer);
+        self.tile_view = TileView::load(&atlas, &renderer);
         if let Some(target) = self.options.connect.clone() {
             self.menu.page = Page::Connecting {
                 target: format!("{}:{}", target.host, target.port),
@@ -1985,6 +1989,8 @@ impl App {
         let Some(gfx) = &mut self.gfx else { return };
         gfx.renderer.set_outline(outline);
         gfx.renderer.set_cracks(&self.cracks);
+        self.tile_view
+            .sync(&self.world, &mut gfx.renderer, self.animator.partial());
         *gfx.renderer.boxes_mut() = boxes;
         *gfx.renderer.entities_mut() = figures;
         *gfx.renderer.hand_entities_mut() = hand;

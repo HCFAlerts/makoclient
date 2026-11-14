@@ -207,7 +207,15 @@ impl Tiles {
     pub fn open_lid(&mut self, at: [i32; 3], users: u8) -> bool {
         match self.tiles.get(&at) {
             Some(tile) if has_lid(tile.kind) => {
-                self.lids.entry(at).or_default().users = users;
+                if users == 0 && !self.lids.contains_key(&at) {
+                    return true;
+                }
+                let lid = self.lids.entry(at).or_default();
+                let was_resting = lid.at_rest();
+                lid.users = users;
+                if was_resting != lid.at_rest() {
+                    self.version += 1;
+                }
                 true
             }
             _ => false,
@@ -215,10 +223,14 @@ impl Tiles {
     }
 
     pub fn tick(&mut self) {
+        let before = self.lids.len();
         self.lids.retain(|_, lid| {
             lid.step();
             !lid.at_rest()
         });
+        if self.lids.len() != before {
+            self.version += 1;
+        }
     }
 
     pub fn add_section(
@@ -321,9 +333,18 @@ mod tests {
         let built = tiles.version();
         assert_ne!(start, built);
         tiles.set_block(AT, BlockState::new(ENDER_CHEST, 2));
-        tiles.open_lid(AT, 1);
-        tiles.tick();
         assert_eq!(tiles.version(), built);
+        tiles.open_lid(AT, 1);
+        let opened = tiles.version();
+        assert_ne!(opened, built);
+        tiles.tick();
+        tiles.tick();
+        assert_eq!(tiles.version(), opened);
+        tiles.open_lid(AT, 0);
+        for _ in 0..12 {
+            tiles.tick();
+        }
+        assert_ne!(tiles.version(), opened);
     }
 
     #[test]

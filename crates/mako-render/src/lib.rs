@@ -15,6 +15,8 @@ pub mod outline;
 pub mod pacing;
 pub mod player_model;
 pub mod sky;
+pub mod tile_mesh;
+pub mod tiles;
 pub mod ui;
 pub mod vertex;
 pub mod visibility;
@@ -35,6 +37,7 @@ pub use occlusion::Connectivity;
 pub use player_model::{
     ARMOUR_SLOTS, ArmPose, CapeSwing, INVENTORY_MODEL_SCALE, PlayerPose, name_tag_anchor,
 };
+pub use tile_mesh::{StaticMesh, TileBuilder, TileVertex};
 pub use ui::{Color, Ui, Weight, rgb, rgba};
 pub use vertex::PackedVertex;
 pub use world_renderer::{WorldRenderer, WorldStats};
