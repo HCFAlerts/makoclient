@@ -131,6 +131,13 @@ fn table(report: &Value) {
         get(s, "mesh_ms"),
         get(s, "upload_ms")
     );
+    if let Some(steps) = g["avg_step_us"].as_object() {
+        let line: Vec<String> = steps
+            .iter()
+            .map(|(name, us)| format!("{name} {:.0}", us.as_f64().unwrap_or(f64::NAN)))
+            .collect();
+        eprintln!("  CPU us per frame  : {}", line.join("  "));
+    }
     eprintln!("  peak RSS          : {:>9.0} MB", get(g, "peak_rss_mb"));
     if let (Some(lod), false) = (g["lod"].as_object(), g["setup"]["lod"].is_null()) {
         eprintln!(
