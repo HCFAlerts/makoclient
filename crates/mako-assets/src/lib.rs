@@ -2,6 +2,7 @@
 
 mod animation;
 mod atlas;
+mod block_models;
 mod items;
 mod lang;
 mod mobs;
@@ -18,6 +19,7 @@ use std::path::{Path, PathBuf};
 
 pub use animation::{Animator, TileAnimation, TileUpdate};
 pub use atlas::{MAX_ATLAS_SIZE, pack_atlas};
+pub use block_models::{BakedModel, BakedQuad, Blockstate, Dir, Variant, bake, blockstate_path};
 pub use items::{
     GuiQuad, HeldModel, HeldQuad, ICON, ItemDisplay, ItemModel, ItemModels, Layer, TINT_NONE,
 };
