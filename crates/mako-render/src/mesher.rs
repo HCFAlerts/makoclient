@@ -403,7 +403,11 @@ pub struct SectionSnapshot {
 fn load_pots(out: &mut Vec<(u16, u8)>, world: &World, pos: SectionPos) {
     let size = SECTION_SIZE as i32;
     for (at, contents) in world.tiles.flower_pots() {
-        let local = [at[0] - pos.x * size, at[1] - pos.y * size, at[2] - pos.z * size];
+        let local = [
+            at[0] - pos.x * size,
+            at[1] - pos.y * size,
+            at[2] - pos.z * size,
+        ];
         if local.iter().all(|c| (0..size).contains(c)) {
             let cell = pad_index(local[0] as usize, local[1] as usize, local[2] as usize);
             out.push((cell as u16, contents));
@@ -1337,9 +1341,7 @@ mod tests {
         south.set_block(2, 2, 2, BlockState::new(9, 0));
         south.set_block(2, 2, 3, BlockState::new(8, 3));
         let turned = top(&south);
-        let uv = |v: &[ModelVertexFields]| {
-            v.iter().map(|f| (f.u, f.v)).collect::<Vec<_>>()
-        };
+        let uv = |v: &[ModelVertexFields]| v.iter().map(|f| (f.u, f.v)).collect::<Vec<_>>();
         assert_ne!(uv(&own), uv(&turned));
     }
 

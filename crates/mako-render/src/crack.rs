@@ -531,9 +531,15 @@ mod tests {
             assert!((64.0..=64.0 + 10.0 / 16.0).contains(&y));
             assert!((-2.0 + 7.0 / 16.0..=-2.0 + 9.0 / 16.0).contains(&z));
         }
-        let top = out.iter().take(6).all(|v| v.position[1] == 64.0 + 10.0 / 16.0);
+        let top = out
+            .iter()
+            .take(6)
+            .all(|v| v.position[1] == 64.0 + 10.0 / 16.0);
         let up = if top { &out[..6] } else { &out[6..] };
-        assert!(up.iter().all(|v| (0.0..=1.0).contains(&v.uv[0]) && (0.0..=1.0).contains(&v.uv[1])));
+        assert!(
+            up.iter()
+                .all(|v| (0.0..=1.0).contains(&v.uv[0]) && (0.0..=1.0).contains(&v.uv[1]))
+        );
     }
 
     #[test]

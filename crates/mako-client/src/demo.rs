@@ -1,7 +1,7 @@
 use mako_world::inventory::HOTBAR_START;
 use mako_world::{
-    TileData,
-    BlockState, Column, ColumnPos, Inventory, ItemStack, SECTION_SIZE, Section, SectionPos, World,
+    BlockState, Column, ColumnPos, Inventory, ItemStack, SECTION_SIZE, Section, SectionPos,
+    TileData, World,
 };
 
 const RADIUS: i32 = 2;

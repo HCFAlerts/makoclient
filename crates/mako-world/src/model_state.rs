@@ -194,10 +194,10 @@ pub fn dynamic(id: u16) -> Option<Dynamic> {
         51 => Dynamic::Fire,
         93 | 94 => Dynamic::Repeater,
         140 => Dynamic::Pot,
-        26 | 27 | 28 | 29 | 33 | 34 | 44 | 50 | 59 | 60 | 65 | 66 | 69 | 70 | 72 | 75 | 76 | 77 | 90
-        | 78 | 81 | 92 | 96 | 111 | 115 | 116 | 117 | 118 | 120 | 122 | 126 | 127
-        | 131 | 141 | 142 | 143 | 145 | 147 | 148 | 149 | 150 | 151 | 154 | 157 | 167 | 171
-        | 178 | 182 => Dynamic::Static,
+        26 | 27 | 28 | 29 | 33 | 34 | 44 | 50 | 59 | 60 | 65 | 66 | 69 | 70 | 72 | 75 | 76 | 77
+        | 90 | 78 | 81 | 92 | 96 | 111 | 115 | 116 | 117 | 118 | 120 | 122 | 126 | 127 | 131
+        | 141 | 142 | 143 | 145 | 147 | 148 | 149 | 150 | 151 | 154 | 157 | 167 | 171 | 178
+        | 182 => Dynamic::Static,
         _ => return None,
     })
 }
@@ -798,7 +798,7 @@ pub fn pot_contents(item: u16, data: i32) -> u8 {
 pub fn fire_variant(x: i32, y: i32, z: i32) -> u8 {
     let alt = (x + y + z).rem_euclid(2) != 0;
     let flip = (x.div_euclid(2) + y.div_euclid(2) + z.div_euclid(2)).rem_euclid(2) != 0;
-    u8::from(alt) * FIRE_ALT | u8::from(flip) * FIRE_FLIP
+    (u8::from(alt) * FIRE_ALT) | (u8::from(flip) * FIRE_FLIP)
 }
 
 fn flammable(id: u16) -> bool {
@@ -846,9 +846,7 @@ fn wire_connections<F: Fn(i32, i32, i32) -> BlockState>(at: &F) -> u8 {
     let mut bits = 0;
     for (side, (dx, dz)) in SIDES.iter().enumerate() {
         let near = at(*dx, 0, *dz);
-        let part = if wire_joins(near, side)
-            || (!full_block(near) && at(*dx, -1, *dz).id() == 55)
-        {
+        let part = if wire_joins(near, side) || (!full_block(near) && at(*dx, -1, *dz).id() == 55) {
             WIRE_SIDE
         } else if !covered && full_block(near) && at(*dx, 1, *dz).id() == 55 {
             WIRE_UP
@@ -864,8 +862,8 @@ fn tripwire_joins<F: Fn(i32, i32, i32) -> BlockState>(at: &F) -> u8 {
     let mut bits = 0;
     for (side, (dx, dz)) in SIDES.iter().enumerate() {
         let near = at(*dx, 0, *dz);
-        let hook_towards_us = near.id() == 131
-            && HORIZONTAL_VECTORS[usize::from(near.meta() & 3)] == (-dx, -dz);
+        let hook_towards_us =
+            near.id() == 131 && HORIZONTAL_VECTORS[usize::from(near.meta() & 3)] == (-dx, -dz);
         if near.id() == 132 || hook_towards_us {
             bits |= 1 << side;
         }
