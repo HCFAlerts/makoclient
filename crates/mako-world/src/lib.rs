@@ -10,6 +10,7 @@ pub mod players;
 pub mod scoreboard;
 pub mod sizes;
 pub mod sound_type;
+pub mod tiles;
 
 pub use breaks::BlockBreaks;
 pub use entities::{
@@ -23,6 +24,7 @@ pub use players::{
 };
 pub use scoreboard::Scoreboard;
 pub use sizes::{EntitySize, mob_size, object_size};
+pub use tiles::{Lid, Tile, TileData, TileKind, Tiles};
 
 pub const SECTION_SIZE: usize = 16;
 pub const SECTION_VOLUME: usize = SECTION_SIZE * SECTION_SIZE * SECTION_SIZE;
@@ -170,6 +172,7 @@ pub struct World {
     pub scoreboard: Scoreboard,
     skyless: bool,
     pub breaks: BlockBreaks,
+    pub tiles: Tiles,
 }
 
 impl World {
@@ -178,10 +181,17 @@ impl World {
     }
 
     pub fn insert_column(&mut self, pos: ColumnPos, column: Column) {
+        self.tiles.remove_column(pos);
+        for (y, section) in column.sections.iter().enumerate() {
+            if let Some(section) = section {
+                self.tiles.add_section(pos.x, y as i32, pos.z, section);
+            }
+        }
         self.columns.insert(pos, column);
     }
 
     pub fn remove_column(&mut self, pos: ColumnPos) -> Option<Column> {
+        self.tiles.remove_column(pos);
         self.columns.remove(&pos)
     }
 
@@ -234,6 +244,7 @@ impl World {
             (z & 15) as usize,
             state,
         );
+        self.tiles.set_block([x, y, z], state);
         Some(SectionPos {
             x: x >> 4,
             y: y >> 4,
