@@ -12,6 +12,8 @@ const LIFT: f32 = 1.507_812_5;
 const LIMB_FREQUENCY: f32 = 0.6662;
 const HURT_TINT: f32 = 0.3;
 const WITHER_ARMOUR_HEALTH: f32 = 150.0;
+const SWIRL_TINT: [f32; 3] = [0.5, 0.5, 1.0];
+const SWIRL_SPEED: f32 = 0.01;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MobKind {
@@ -99,6 +101,7 @@ pub struct MobLook {
     pub armour: u8,
     pub attacking: bool,
     pub armoured: bool,
+    pub invisible: bool,
     pub carried: u16,
     pub carried_meta: u8,
 }
@@ -113,6 +116,7 @@ impl MobLook {
         let mut look = Self {
             baby: entity.is_baby(),
             health: entity.health(),
+            invisible: entity.is_invisible(),
             ..Self::default()
         };
         match kind {
@@ -851,11 +855,23 @@ pub fn creeper_flash(swell: f32) -> f32 {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct LayerPass {
-    texture: MobTexture,
-    alpha: f32,
-    grow: f32,
-    bright: bool,
+enum LayerPass {
+    Lit {
+        texture: MobTexture,
+        alpha: f32,
+        grow: f32,
+    },
+    Glow {
+        texture: MobTexture,
+        tint: [f32; 3],
+        grow: f32,
+        scroll: [f32; 2],
+    },
+}
+
+pub fn armour_scroll(age: f32) -> [f32; 2] {
+    let t = (age * SWIRL_SPEED).fract();
+    [t * 64.0, t * 32.0]
 }
 
 fn part_visible(p: &MobInstance, index: usize) -> bool {
@@ -874,27 +890,42 @@ fn extra_layers(p: &MobInstance) -> [Option<LayerPass>; 3] {
     let mut out = [None; 3];
     match p.kind {
         MobKind::Creeper if p.look.bits != 0 => {
-            out[0] = Some(LayerPass {
+            out[0] = Some(LayerPass::Glow {
                 texture: MobTexture::CreeperArmor,
-                alpha: 0.55,
+                tint: SWIRL_TINT,
                 grow: 2.0,
-                bright: true,
+                scroll: armour_scroll(p.age),
             });
         }
-        MobKind::Enderman => {
-            out[0] = Some(LayerPass {
-                texture: MobTexture::EndermanEyes,
-                alpha: 1.0,
+        MobKind::Spider | MobKind::CaveSpider if !p.look.invisible => {
+            out[0] = Some(LayerPass::Glow {
+                texture: MobTexture::SpiderEyes,
+                tint: [1.0; 3],
                 grow: 0.0,
-                bright: true,
+                scroll: [0.0; 2],
+            });
+        }
+        MobKind::Enderman if !p.look.invisible => {
+            out[0] = Some(LayerPass::Glow {
+                texture: MobTexture::EndermanEyes,
+                tint: [1.0; 3],
+                grow: 0.0,
+                scroll: [0.0; 2],
+            });
+        }
+        MobKind::Pig if p.look.bits != 0 => {
+            out[0] = Some(LayerPass::Lit {
+                texture: MobTexture::PigSaddle,
+                alpha: 1.0,
+                grow: 0.5,
             });
         }
         MobKind::Wither if p.look.armoured => {
-            out[0] = Some(LayerPass {
+            out[0] = Some(LayerPass::Glow {
                 texture: MobTexture::WitherArmor,
-                alpha: 0.7,
+                tint: SWIRL_TINT,
                 grow: 0.5,
-                bright: true,
+                scroll: armour_scroll(p.age),
             });
         }
         MobKind::Horse if p.look.variant == 0 => {
@@ -911,17 +942,15 @@ fn extra_layers(p: &MobInstance) -> [Option<LayerPass>; 3] {
                 3 => Some(MobTexture::HorseArmorDiamond),
                 _ => None,
             };
-            out[0] = marking.map(|texture| LayerPass {
+            out[0] = marking.map(|texture| LayerPass::Lit {
                 texture,
                 alpha: 1.0,
                 grow: 0.01,
-                bright: false,
             });
-            out[1] = armour.map(|texture| LayerPass {
+            out[1] = armour.map(|texture| LayerPass::Lit {
                 texture,
                 alpha: 1.0,
                 grow: 0.02,
-                bright: false,
             });
         }
         _ => {}
@@ -1017,9 +1046,6 @@ impl EntityMesh {
             }
         }
         for pass in extra_layers(p).into_iter().flatten() {
-            let origin = texture_origin(pass.texture);
-            let tint = if pass.bright { [1.0; 3] } else { light };
-            let base = [tint[0], tint[1], tint[2], pass.alpha];
             for (i, part) in spec.parts.iter().enumerate() {
                 if part.overlay || !part_visible(p, i) {
                     continue;
@@ -1028,15 +1054,40 @@ impl EntityMesh {
                     if cube.size == [0.0; 3] {
                         continue;
                     }
-                    let grown = cube.grow(cube.inflate + pass.grow);
-                    self.skin_box(
-                        &cube_box(&grown),
-                        mats[i],
-                        Mat3::IDENTITY,
-                        origin,
-                        base,
-                        [1.0, 0.0],
-                    );
+                    match pass {
+                        LayerPass::Lit {
+                            texture,
+                            alpha,
+                            grow,
+                        } => {
+                            let grown = cube.grow(cube.inflate + grow);
+                            let base = [light[0], light[1], light[2], alpha];
+                            self.skin_box(
+                                &cube_box(&grown),
+                                mats[i],
+                                Mat3::IDENTITY,
+                                texture_origin(texture),
+                                base,
+                                [1.0, 0.0],
+                            );
+                        }
+                        LayerPass::Glow {
+                            texture,
+                            tint,
+                            grow,
+                            scroll,
+                        } => {
+                            let grown = cube.grow(cube.inflate + grow);
+                            let color = [tint[0], tint[1], tint[2], 1.0];
+                            self.glow_box(
+                                &cube_box(&grown),
+                                mats[i],
+                                texture_origin(texture),
+                                color,
+                                scroll,
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -1316,6 +1367,34 @@ mod tests {
         assert!(count(MobKind::Horse, |l| l.marking = 2) > count(MobKind::Horse, |_| {}));
         assert!(count(MobKind::Wither, |l| l.armoured = true) > count(MobKind::Wither, |_| {}));
         assert!(count(MobKind::Enderman, |_| {}) > count(MobKind::Zombie, |_| {}) / 2);
+    }
+
+    #[test]
+    fn saddles_and_spider_eyes_follow_their_flags() {
+        let count = |kind, f: fn(&mut MobLook)| {
+            let mut p = instance(kind);
+            f(&mut p.look);
+            let mut mesh = EntityMesh::default();
+            mesh.mob(&p);
+            mesh.quad_count()
+        };
+        assert!(count(MobKind::Pig, |l| l.bits = 1) > count(MobKind::Pig, |_| {}));
+        assert!(count(MobKind::Spider, |_| {}) > count(MobKind::Spider, |l| l.invisible = true));
+        assert!(
+            count(MobKind::CaveSpider, |_| {}) > count(MobKind::CaveSpider, |l| l.invisible = true)
+        );
+        assert!(
+            count(MobKind::Enderman, |_| {}) > count(MobKind::Enderman, |l| l.invisible = true)
+        );
+    }
+
+    #[test]
+    fn armour_scroll_moves_and_wraps_inside_its_cell() {
+        assert_eq!(armour_scroll(0.0), [0.0, 0.0]);
+        let half = armour_scroll(50.0);
+        assert!((half[0] - 32.0).abs() < 1e-3 && (half[1] - 16.0).abs() < 1e-3);
+        let wrapped = armour_scroll(150.0);
+        assert!((wrapped[0] - 32.0).abs() < 1e-2 && (wrapped[1] - 16.0).abs() < 1e-2);
     }
 
     #[test]

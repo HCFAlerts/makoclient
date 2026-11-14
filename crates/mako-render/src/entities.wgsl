@@ -74,3 +74,20 @@ fn fs_glint(v: VertexOut) -> @location(0) vec4<f32> {
     );
     return vec4<f32>(g.rgb * vec3<f32>(0.5, 0.25, 0.8) * 0.8 * (1.0 - f), 1.0);
 }
+
+const EMISSIVE_CELL: vec2<f32> = vec2<f32>(64.0, 32.0);
+
+@fragment
+fn fs_emissive(v: VertexOut) -> @location(0) vec4<f32> {
+    let cell = fract(v.uv / EMISSIVE_CELL) * EMISSIVE_CELL;
+    let texel = textureSample(sheet, sheet_sampler, (v.extra + cell) / SHEET_SIZE);
+    if (texel.a < 0.1) {
+        discard;
+    }
+    let f = clamp(
+        (length(v.rel) - fog.eye_start.w) / (fog.color_end.w - fog.eye_start.w),
+        0.0,
+        1.0,
+    );
+    return vec4<f32>(texel.rgb * v.color.rgb * (1.0 - f), 1.0);
+}
