@@ -4,6 +4,7 @@ use std::path::Path;
 use serde_json::{Map, Value};
 
 use crate::catalog::{BUILTIN, ModInfo, SettingKind};
+use crate::{CROSSHAIR_GRID, CUSTOM_CROSSHAIR, CrosshairPixels};
 
 pub const MAX_CONFIG_BYTES: u64 = 256 * 1024;
 const VERSION: u64 = 1;
@@ -36,7 +37,7 @@ pub struct Placement {
 
 impl Placement {
     pub const MIN_SCALE: f32 = 0.5;
-    pub const MAX_SCALE: f32 = 2.0;
+    pub const MAX_SCALE: f32 = 3.0;
 
     pub fn clamped(self) -> Self {
         let unit = |v: f32| {
@@ -62,6 +63,7 @@ impl Placement {
 #[derive(Debug, Clone, PartialEq)]
 struct State {
     enabled: bool,
+    favorite: bool,
     values: Vec<SettingValue>,
     placement: Option<Placement>,
 }
@@ -70,6 +72,7 @@ impl State {
     fn new(info: &ModInfo) -> Self {
         Self {
             enabled: false,
+            favorite: false,
             values: info
                 .settings
                 .iter()
@@ -83,12 +86,68 @@ impl State {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModConfig {
     states: Vec<State>,
+    crosshair_pixels: Option<CrosshairPixels>,
+    pub hud_editor: HudEditorSettings,
+    pub menu_theme: MenuTheme,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum MenuTheme {
+    #[default]
+    Graphite,
+    Sakura,
+    Ocean,
+    Matcha,
+    Lavender,
+    Ember,
+}
+
+impl MenuTheme {
+    pub const ALL: [Self; 6] = [
+        Self::Graphite,
+        Self::Sakura,
+        Self::Ocean,
+        Self::Matcha,
+        Self::Lavender,
+        Self::Ember,
+    ];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Graphite => "Graphite",
+            Self::Sakura => "Sakura",
+            Self::Ocean => "Ocean",
+            Self::Matcha => "Matcha",
+            Self::Lavender => "Lavender",
+            Self::Ember => "Ember",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HudEditorSettings {
+    pub blur: bool,
+    pub guides: bool,
+    pub snap: bool,
+}
+
+impl Default for HudEditorSettings {
+    fn default() -> Self {
+        Self {
+            blur: true,
+            guides: true,
+            snap: true,
+        }
+    }
 }
 
 impl Default for ModConfig {
     fn default() -> Self {
         Self {
             states: BUILTIN.iter().map(State::new).collect(),
+            crosshair_pixels: None,
+            hud_editor: HudEditorSettings::default(),
+            menu_theme: MenuTheme::default(),
         }
     }
 }
@@ -161,6 +220,23 @@ impl ModConfig {
         let root: Value = serde_json::from_str(text)?;
         let root = root.as_object().ok_or(ConfigError::NotObject)?;
         let mut config = Self::default();
+        if let Some(theme) = root.get("menu_theme").and_then(Value::as_str) {
+            config.menu_theme = MenuTheme::ALL
+                .into_iter()
+                .find(|preset| preset.name() == theme)
+                .unwrap_or_default();
+        }
+        if let Some(editor) = root.get("hud_editor").and_then(Value::as_object) {
+            let enabled = |key| editor.get(key).and_then(Value::as_bool).unwrap_or(true);
+            config.hud_editor = HudEditorSettings {
+                blur: enabled("blur"),
+                guides: editor
+                    .get("guides")
+                    .and_then(Value::as_bool)
+                    .unwrap_or_else(|| enabled("grid")),
+                snap: enabled("snap"),
+            };
+        }
         let Some(mods) = root.get("mods").and_then(Value::as_object) else {
             return Ok(config);
         };
@@ -172,6 +248,10 @@ impl ModConfig {
                 .get("enabled")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            state.favorite = entry
+                .get("favorite")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             if let Some(values) = entry.get("settings").and_then(Value::as_object) {
                 for (def, slot) in info.settings.iter().zip(&mut state.values) {
                     if let Some(value) = values
@@ -181,6 +261,14 @@ impl ModConfig {
                         *slot = value;
                     }
                 }
+            }
+            if info.id == CUSTOM_CROSSHAIR {
+                config.crosshair_pixels = entry
+                    .get("pixels")
+                    .and_then(|pixels| {
+                        serde_json::from_value::<[u16; CROSSHAIR_GRID]>(pixels.clone()).ok()
+                    })
+                    .and_then(CrosshairPixels::from_rows);
             }
             if info.hud.is_some()
                 && let Some(hud) = entry.get("hud").and_then(Value::as_object)
@@ -198,6 +286,9 @@ impl ModConfig {
         for (info, state) in BUILTIN.iter().zip(&self.states) {
             let mut entry = Map::new();
             entry.insert("enabled".into(), Value::Bool(state.enabled));
+            if state.favorite {
+                entry.insert("favorite".into(), Value::Bool(true));
+            }
             let settings: Map<String, Value> = info
                 .settings
                 .iter()
@@ -205,6 +296,11 @@ impl ModConfig {
                 .map(|(def, value)| (def.key.to_string(), to_json_value(def.kind, *value)))
                 .collect();
             entry.insert("settings".into(), Value::Object(settings));
+            if info.id == CUSTOM_CROSSHAIR
+                && let Some(pixels) = self.crosshair_pixels
+            {
+                entry.insert("pixels".into(), Value::from(pixels.rows().as_slice()));
+            }
             if let Some(p) = state.placement {
                 let mut hud = Map::new();
                 for (key, value) in [("x", p.x), ("y", p.y), ("scale", p.scale)] {
@@ -218,6 +314,15 @@ impl ModConfig {
         }
         let mut root = Map::new();
         root.insert("version".into(), Value::from(VERSION));
+        root.insert("menu_theme".into(), Value::from(self.menu_theme.name()));
+        root.insert(
+            "hud_editor".into(),
+            serde_json::json!({
+                "blur": self.hud_editor.blur,
+                "guides": self.hud_editor.guides,
+                "snap": self.hud_editor.snap,
+            }),
+        );
         root.insert("mods".into(), Value::Object(mods));
         serde_json::to_string_pretty(&Value::Object(root)).unwrap_or_default()
     }
@@ -257,6 +362,16 @@ impl ModConfig {
     pub fn set_enabled(&mut self, id: &str, enabled: bool) {
         if let Some(i) = Self::index(id) {
             self.states[i].enabled = enabled;
+        }
+    }
+
+    pub fn favorite(&self, id: &str) -> bool {
+        Self::index(id).is_some_and(|i| self.states[i].favorite)
+    }
+
+    pub fn set_favorite(&mut self, id: &str, favorite: bool) {
+        if let Some(i) = Self::index(id) {
+            self.states[i].favorite = favorite;
         }
     }
 
@@ -310,11 +425,25 @@ impl ModConfig {
     }
 
     pub fn reset(&mut self, id: &str) {
+        if id == CUSTOM_CROSSHAIR {
+            self.crosshair_pixels = None;
+        }
         if let Some(i) = Self::index(id) {
-            let enabled = self.states[i].enabled;
+            let State {
+                enabled, favorite, ..
+            } = self.states[i];
             self.states[i] = State::new(&BUILTIN[i]);
             self.states[i].enabled = enabled;
+            self.states[i].favorite = favorite;
         }
+    }
+
+    pub fn crosshair_pixels(&self) -> Option<CrosshairPixels> {
+        self.crosshair_pixels
+    }
+
+    pub fn set_crosshair_pixels(&mut self, pixels: Option<CrosshairPixels>) {
+        self.crosshair_pixels = pixels;
     }
 }
 
@@ -322,6 +451,22 @@ impl ModConfig {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crosshair_drawing_round_trips_and_rejects_out_of_bounds_bits() {
+        let mut config = ModConfig::default();
+        let mut pixels = CrosshairPixels::EMPTY;
+        pixels.set(14, 14, true);
+        config.set_crosshair_pixels(Some(pixels));
+        assert_eq!(ModConfig::from_json(&config.to_json()).unwrap(), config);
+        for data in ["[65535,0,0,0,0,0,0,0,0,0,0,0,0,0,0]", "[0]", "null"] {
+            let json = format!(r#"{{"mods":{{"custom_crosshair":{{"pixels":{data}}}}}}}"#);
+            assert_eq!(
+                ModConfig::from_json(&json).unwrap().crosshair_pixels(),
+                None
+            );
+        }
+    }
 
     #[test]
     fn defaults_are_all_off_with_catalog_settings() {
@@ -332,6 +477,7 @@ mod tests {
         assert!(config.flag(crate::KEYSTROKES, "mouse"));
         assert!(!config.flag(crate::KEYSTROKES, "mouse_cps"));
         assert_eq!(config.choice(crate::FREELOOK, "key"), 0);
+        assert_eq!(config.choice(crate::ZOOM, "key"), 1);
         assert_eq!(
             config.placement(crate::FPS),
             Some(Placement {
@@ -346,8 +492,13 @@ mod tests {
     #[test]
     fn round_trips_through_json() {
         let mut config = ModConfig::default();
+        config.hud_editor.blur = false;
+        config.hud_editor.snap = false;
+        config.hud_editor.guides = false;
+        config.menu_theme = MenuTheme::Sakura;
         config.set_enabled(crate::FPS, true);
         config.set_enabled(crate::FREELOOK, true);
+        config.set_favorite(crate::ZOOM, true);
         assert!(config.set_value(crate::FREELOOK, "mode", SettingValue::Choice(1)));
         assert!(config.set_value(crate::FPS, "background", SettingValue::Bool(false)));
         config.set_placement(
@@ -361,6 +512,31 @@ mod tests {
         let text = config.to_json();
         assert!(text.contains("\"mode\": \"Toggle\""));
         assert_eq!(ModConfig::from_json(&text).unwrap(), config);
+    }
+
+    #[test]
+    fn old_zoom_settings_keep_the_binding_and_get_new_defaults() {
+        let mut config = ModConfig::from_json(
+            r#"{"version":1,"mods":{"zoom":{"enabled":true,"settings":{"key":"Mouse 4"}}}}"#,
+        )
+        .unwrap();
+        let id = crate::ZOOM;
+        assert!(config.enabled(id));
+        assert_eq!(config.choice(id, "key"), 3);
+        assert_eq!(
+            config.value(id, "fov_percent"),
+            Some(SettingValue::Number(35.0))
+        );
+        assert!(config.flag(id, "scroll"));
+        assert!(config.flag(id, "smooth"));
+        assert!(config.set_value(id, "fov_percent", SettingValue::Number(22.0)));
+        assert_eq!(
+            config.value(id, "fov_percent"),
+            Some(SettingValue::Number(20.0))
+        );
+        assert!(config.set_value(id, "scroll", SettingValue::Bool(false)));
+        assert!(config.set_value(id, "smooth", SettingValue::Bool(false)));
+        assert_eq!(ModConfig::from_json(&config.to_json()).unwrap(), config);
     }
 
     #[test]
@@ -430,7 +606,7 @@ mod tests {
     }
 
     #[test]
-    fn reset_keeps_the_enabled_state() {
+    fn reset_keeps_the_enabled_state_and_favorite() {
         let mut config = ModConfig::default();
         config.set_enabled(crate::CPS, true);
         config.set_value(crate::CPS, "right", SettingValue::Bool(false));
@@ -442,8 +618,10 @@ mod tests {
                 scale: 1.0,
             }),
         );
+        config.set_favorite(crate::CPS, true);
         config.reset(crate::CPS);
         assert!(config.enabled(crate::CPS));
+        assert!(config.favorite(crate::CPS));
         assert!(config.flag(crate::CPS, "right"));
         assert_eq!(config.placement(crate::CPS).map(|p| p.x), Some(0.0));
     }

@@ -70,6 +70,13 @@ const BACKGROUND: SettingDef = toggle("background", "Background", true);
 
 pub const FREELOOK_MODES: &[&str] = &["Hold", "Toggle"];
 pub const FREELOOK_KEYS: &[&str] = &["Left Alt", "C", "V", "Mouse 4", "Mouse 5"];
+pub const COUNTER_ITEMS: &[&str] = &[
+    "Arrows",
+    "Golden apples",
+    "Ender pearls",
+    "Potions",
+    "Snowballs",
+];
 
 pub const BUILTIN: &[ModInfo] = &[
     ModInfo {
@@ -122,7 +129,7 @@ pub const BUILTIN: &[ModInfo] = &[
         description: "Shows active potion effects and their time left.",
         category: Category::PvpHud,
         new: false,
-        hud: Some((0.0, 0.54)),
+        hud: Some((0.0, 0.7)),
         settings: &[toggle("icons", "Show icons", true)],
     },
     ModInfo {
@@ -131,7 +138,7 @@ pub const BUILTIN: &[ModInfo] = &[
         description: "Shows your position and facing direction.",
         category: Category::PvpHud,
         new: false,
-        hud: Some((0.0, 0.167)),
+        hud: Some((0.0, 0.25)),
         settings: &[BACKGROUND, toggle("facing", "Show facing", true)],
     },
     ModInfo {
@@ -140,7 +147,7 @@ pub const BUILTIN: &[ModInfo] = &[
         description: "Press sprint once to keep sprinting.",
         category: Category::PvpHud,
         new: false,
-        hud: Some((0.0, 0.35)),
+        hud: Some((0.0, 0.4825)),
         settings: &[toggle("status", "Show status text", true)],
     },
     ModInfo {
@@ -169,6 +176,154 @@ pub const BUILTIN: &[ModInfo] = &[
             },
             toggle("third_person", "Third person view", true),
         ],
+    },
+    ModInfo {
+        id: crate::PING,
+        name: "Ping",
+        description: "Shows your server-reported latency.",
+        category: Category::PvpHud,
+        new: true,
+        hud: Some((0.0, 0.1441)),
+        settings: &[
+            BACKGROUND,
+            toggle("label", "Show ping label", false),
+            toggle("latency_colors", "Color by latency", false),
+            toggle("hide_unavailable", "Hide when unavailable", false),
+        ],
+    },
+    ModInfo {
+        id: crate::DIRECTION,
+        name: "Direction",
+        description: "Shows your heading as a direction, compass point or degrees.",
+        category: Category::PvpHud,
+        new: true,
+        hud: Some((0.0, 0.4234)),
+        settings: &[
+            BACKGROUND,
+            SettingDef {
+                key: "format",
+                label: "Display",
+                kind: SettingKind::Choice {
+                    options: &["Name + axis", "Compass", "Degrees"],
+                    default: 0,
+                },
+            },
+        ],
+    },
+    ModInfo {
+        id: crate::CUSTOM_CROSSHAIR,
+        name: "Custom crosshair",
+        description: "Customize the aiming mark at the center of your screen.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[
+            SettingDef {
+                key: "shape",
+                label: "Shape",
+                kind: SettingKind::Choice {
+                    options: &["Cross", "Gapped cross", "Dot"],
+                    default: 0,
+                },
+            },
+            SettingDef {
+                key: "size",
+                label: "Size",
+                kind: SettingKind::Range {
+                    min: 2.0,
+                    max: 10.0,
+                    step: 1.0,
+                    default: 5.0,
+                },
+            },
+            SettingDef {
+                key: "color",
+                label: "Color",
+                kind: SettingKind::Choice {
+                    options: &["White", "Red", "Green", "Cyan", "Yellow"],
+                    default: 0,
+                },
+            },
+            SettingDef {
+                key: "thickness",
+                label: "Line thickness",
+                kind: SettingKind::Range {
+                    min: 1.0,
+                    max: 3.0,
+                    step: 0.5,
+                    default: 1.0,
+                },
+            },
+            SettingDef {
+                key: "gap",
+                label: "Center gap",
+                kind: SettingKind::Range {
+                    min: 1.0,
+                    max: 5.0,
+                    step: 0.5,
+                    default: 1.0,
+                },
+            },
+            toggle("outline", "Black outline", false),
+        ],
+    },
+    ModInfo {
+        id: crate::ZOOM,
+        name: "Zoom",
+        description: "Magnifies your view while you hold the zoom key.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[
+            SettingDef {
+                key: "key",
+                label: "Zoom key",
+                kind: SettingKind::Choice {
+                    options: FREELOOK_KEYS,
+                    default: 1,
+                },
+            },
+            SettingDef {
+                key: "fov_percent",
+                label: "Starting field of view",
+                kind: SettingKind::Range {
+                    min: 10.0,
+                    max: 75.0,
+                    step: 5.0,
+                    default: crate::zoom::DEFAULT_FOV_PERCENT,
+                },
+            },
+            toggle("scroll", "Scroll to adjust", true),
+            toggle("smooth", "Smooth transition", true),
+        ],
+    },
+    ModInfo {
+        id: crate::ITEM_COUNTER,
+        name: "Item counter",
+        description: "Counts one item across your inventory and hotbar.",
+        category: Category::PvpHud,
+        new: true,
+        hud: Some((1.0, 0.3364)),
+        settings: &[
+            SettingDef {
+                key: "item",
+                label: "Item",
+                kind: SettingKind::Choice {
+                    options: COUNTER_ITEMS,
+                    default: 0,
+                },
+            },
+            BACKGROUND,
+        ],
+    },
+    ModInfo {
+        id: crate::PLAYTIME,
+        name: "Playtime",
+        description: "Shows how long you have been in this session.",
+        category: Category::PvpHud,
+        new: true,
+        hud: Some((1.0, 0.4324)),
+        settings: &[BACKGROUND],
     },
 ];
 

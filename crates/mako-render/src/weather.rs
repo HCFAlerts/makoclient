@@ -2,6 +2,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use mako_assets::Image;
 
+use crate::queue_gate::GatedQueue;
 use crate::daylight::WeatherView;
 use crate::sky::{body_texture, valid_image};
 
@@ -245,7 +246,7 @@ struct WeatherUniform {
 
 pub struct WeatherRenderer {
     device: wgpu::Device,
-    queue: wgpu::Queue,
+    queue: GatedQueue,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     uniform: wgpu::Buffer,
@@ -266,7 +267,7 @@ pub struct WeatherRenderer {
 impl WeatherRenderer {
     pub fn new(
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &GatedQueue,
         color_format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,
     ) -> Self {

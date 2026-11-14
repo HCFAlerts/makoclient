@@ -1,20 +1,24 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-const PRESENTS_PER_REFRESH: u32 = 4;
-const MIN_INTERVAL: Duration = Duration::from_millis(2);
+const PRESENTS_PER_REFRESH: u32 = 32;
+const WINDOWED_MIN_INTERVAL: Duration = Duration::from_millis(1);
+const FULLSCREEN_MIN_INTERVAL: Duration = Duration::from_micros(500);
 const DEFAULT_REFRESH_MILLIHERTZ: u32 = 60_000;
 
 pub const MAX_FRAMES_IN_FLIGHT: usize = 3;
 
-fn present_interval(refresh_millihertz: Option<u32>) -> Duration {
+fn present_interval(refresh_millihertz: Option<u32>, fullscreen: bool) -> Duration {
     let millihertz = refresh_millihertz
         .filter(|&rate| rate > 0)
         .unwrap_or(DEFAULT_REFRESH_MILLIHERTZ);
     let period = Duration::from_secs_f64(1000.0 / f64::from(millihertz));
-    (period / PRESENTS_PER_REFRESH)
-        .max(MIN_INTERVAL)
-        .min(period / 2)
+    let min = if fullscreen {
+        FULLSCREEN_MIN_INTERVAL
+    } else {
+        WINDOWED_MIN_INTERVAL
+    };
+    (period / PRESENTS_PER_REFRESH).max(min).min(period / 2)
 }
 
 pub struct PresentPacer {
@@ -23,9 +27,9 @@ pub struct PresentPacer {
 }
 
 impl PresentPacer {
-    pub fn new(refresh_millihertz: Option<u32>) -> Self {
+    pub fn new(refresh_millihertz: Option<u32>, fullscreen: bool) -> Self {
         Self {
-            interval: present_interval(refresh_millihertz),
+            interval: present_interval(refresh_millihertz, fullscreen),
             last: None,
         }
     }
@@ -76,45 +80,52 @@ mod tests {
     }
 
     #[test]
-    fn interval_is_a_quarter_of_the_refresh_period() {
-        assert_eq!(micros(present_interval(Some(60_000))), 4_166);
-        assert_eq!(micros(present_interval(Some(30_000))), 8_333);
+    fn interval_is_a_thirty_second_of_the_refresh_period_on_slow_displays() {
+        assert_eq!(micros(present_interval(Some(30_000), false)), 1_041);
+        assert_eq!(micros(present_interval(Some(60_000), true)), 520);
     }
 
     #[test]
-    fn interval_never_drops_below_two_milliseconds_on_fast_displays() {
-        assert_eq!(micros(present_interval(Some(144_000))), 2_000);
-        assert_eq!(micros(present_interval(Some(240_000))), 2_000);
+    fn windowed_interval_never_drops_below_one_millisecond() {
+        assert_eq!(micros(present_interval(Some(60_000), false)), 1_000);
+        assert_eq!(micros(present_interval(Some(144_000), false)), 1_000);
+        assert_eq!(micros(present_interval(Some(240_000), false)), 1_000);
+    }
+
+    #[test]
+    fn fullscreen_interval_never_drops_below_half_a_millisecond() {
+        assert_eq!(micros(present_interval(Some(144_000), true)), 500);
+        assert_eq!(micros(present_interval(Some(240_000), true)), 500);
     }
 
     #[test]
     fn interval_stays_below_half_a_refresh_on_very_fast_displays() {
-        let interval = present_interval(Some(360_000));
-        assert!(interval < Duration::from_micros(1_400));
-        assert!(interval > Duration::from_micros(1_300));
+        let interval = present_interval(Some(2_400_000), false);
+        assert!(interval < Duration::from_micros(210));
+        assert!(interval > Duration::from_micros(200));
     }
 
     #[test]
     fn unknown_or_zero_refresh_rates_assume_sixty_hertz() {
-        let sixty = present_interval(Some(60_000));
-        assert_eq!(present_interval(None), sixty);
-        assert_eq!(present_interval(Some(0)), sixty);
+        let sixty = present_interval(Some(60_000), true);
+        assert_eq!(present_interval(None, true), sixty);
+        assert_eq!(present_interval(Some(0), true), sixty);
     }
 
     #[test]
     fn pacer_presents_first_then_waits_for_the_interval() {
-        let mut pacer = PresentPacer::new(Some(60_000));
+        let mut pacer = PresentPacer::new(Some(144_000), false);
         let start = Instant::now();
         assert!(pacer.due(start));
         pacer.presented(start);
         assert!(!pacer.due(start));
-        assert!(!pacer.due(start + Duration::from_millis(4)));
-        assert!(pacer.due(start + Duration::from_millis(5)));
+        assert!(!pacer.due(start + Duration::from_micros(999)));
+        assert!(pacer.due(start + Duration::from_micros(1_000)));
     }
 
     #[test]
     fn pacer_ignores_a_clock_that_runs_backwards() {
-        let mut pacer = PresentPacer::new(Some(60_000));
+        let mut pacer = PresentPacer::new(Some(60_000), false);
         let start = Instant::now() + Duration::from_secs(1);
         pacer.presented(start);
         assert!(!pacer.due(start - Duration::from_millis(500)));

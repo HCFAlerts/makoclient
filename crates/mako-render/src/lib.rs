@@ -1,5 +1,6 @@
 pub mod arena;
 pub mod atlas;
+mod blur;
 pub mod boxes;
 pub mod camera;
 pub mod clouds;
@@ -7,6 +8,8 @@ pub mod crack;
 pub mod daylight;
 pub mod entities;
 pub mod first_person;
+pub mod frame_arena;
+pub mod frame_uniforms;
 pub mod frustum;
 pub mod gpu;
 pub mod mesh_queue;
@@ -19,6 +22,7 @@ pub mod outline;
 pub mod pacing;
 pub mod particles;
 pub mod player_model;
+pub mod queue_gate;
 pub mod sky;
 pub mod tile_mesh;
 pub mod tiles;
@@ -37,7 +41,7 @@ pub use entities::{
     Armour, Cape, EntityMesh, HandArm, HeldItem, LEATHER_DEFAULT, PlayerInstance, SKIN_SLOTS,
 };
 pub use frustum::Frustum;
-pub use gpu::{RenderError, Renderer, Screenshot, backend_candidates};
+pub use gpu::{RenderError, RenderTimings, Renderer, Screenshot, backend_candidates};
 pub use mesh_queue::MeshQueue;
 pub use mesher::{Mesher, SectionMesh, mesh_sections, sections_affected_by};
 pub use mob_model::{MobInstance, MobKind, MobLook, mob_kind};

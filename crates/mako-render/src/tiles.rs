@@ -2,6 +2,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::Mat4;
 use mako_assets::{Image, TILE_SHEET_HEIGHT, TILE_SHEET_WIDTH};
 
+use crate::queue_gate::GatedQueue;
 use crate::daylight::FogUniform;
 use crate::tile_mesh::TileVertex;
 
@@ -32,7 +33,7 @@ impl Stream {
     fn upload(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &GatedQueue,
         label: &str,
         vertices: &[TileVertex],
     ) {
@@ -237,7 +238,7 @@ impl TileRenderer {
         }
     }
 
-    pub fn set_sheet(&self, queue: &wgpu::Queue, image: &Image) -> bool {
+    pub fn set_sheet(&self, queue: &GatedQueue, image: &Image) -> bool {
         if image.width != TILE_SHEET_WIDTH
             || image.height != TILE_SHEET_HEIGHT
             || image.rgba.len() != (image.width * image.height * 4) as usize
@@ -266,14 +267,14 @@ impl TileRenderer {
         true
     }
 
-    pub fn set_fog(&self, queue: &wgpu::Queue, fog: &FogUniform) {
+    pub fn set_fog(&self, queue: &GatedQueue, fog: &FogUniform) {
         queue.write_buffer(&self.fog, 0, bytemuck::bytes_of(fog));
     }
 
     pub fn upload_static(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &GatedQueue,
         opaque: &[TileVertex],
         beams: &[TileVertex],
     ) {
@@ -284,14 +285,14 @@ impl TileRenderer {
     pub fn upload_dynamic(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &GatedQueue,
         vertices: &[TileVertex],
     ) {
         self.dynamics
             .upload(device, queue, "animated tile entities", vertices);
     }
 
-    pub fn prepare(&self, queue: &wgpu::Queue, view_proj: &Mat4, light: [f32; 4]) {
+    pub fn prepare(&self, queue: &GatedQueue, view_proj: &Mat4, light: [f32; 4]) {
         let uniform = FrameUniform {
             view_proj: view_proj.to_cols_array_2d(),
             light,

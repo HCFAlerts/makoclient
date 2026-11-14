@@ -1,20 +1,28 @@
-use std::time::Instant;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use glam::{Mat4, Vec3};
 use mako_assets::{BlockAtlas, Image};
 
+use crate::blur::BackgroundBlur;
 use crate::boxes::{BoxRenderer, Boxes};
 use crate::camera::Camera;
 use crate::clouds::{CloudRenderer, CloudSettings, Weather};
 use crate::crack::{Crack, CrackRenderer};
 use crate::daylight::{
-    Dimension, Environment, SkyState, WeatherView, celestial_angle, weathered_sun_brightness,
+    Dimension, Environment, FogUniform, SkyState, WeatherView, celestial_angle,
+    weathered_sun_brightness,
 };
 use crate::entities::{EntityMesh, EntityRenderer};
 use crate::first_person::hand_projection;
+use crate::frame_arena::FrameArena;
+use crate::frame_uniforms::FrameUniforms;
 use crate::outline::OutlineRenderer;
 use crate::pacing::{InFlight, MAX_FRAMES_IN_FLIGHT, PresentPacer};
 use crate::particles::{ParticleBatch, ParticleRenderer};
+use crate::queue_gate::{Gate, GatedQueue, SPIN};
 use crate::sky::SkyRenderer;
 use crate::tile_mesh::TileVertex;
 use crate::tiles::TileRenderer;
@@ -58,11 +66,13 @@ pub struct Screenshot {
 pub struct Renderer {
     surface: Option<wgpu::Surface<'static>>,
     device: wgpu::Device,
-    queue: wgpu::Queue,
+    queue: GatedQueue,
     config: wgpu::SurfaceConfiguration,
     world: WorldRenderer,
     ui: Ui,
     ui_renderer: UiRenderer,
+    blur_background: bool,
+    background_blur: Option<BackgroundBlur>,
     boxes: Boxes,
     box_renderer: BoxRenderer,
     entities: EntityMesh,
@@ -94,6 +104,170 @@ pub struct Renderer {
     present_modes: Vec<wgpu::PresentMode>,
     refresh_millihertz: Option<u32>,
     vsync: bool,
+    fullscreen: bool,
+    last_fog: Option<FogUniform>,
+    frame_uniforms: FrameUniforms,
+    frame_arena: FrameArena,
+    gate: Arc<Gate>,
+    worker: Option<Worker>,
+    presented: u64,
+    last_timings: RenderTimings,
+    input_stamps: Vec<Instant>,
+    track_presents: bool,
+    presents: Vec<(Instant, Vec<Instant>)>,
+}
+
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        self.worker = None;
+    }
+}
+
+struct Job {
+    commands: wgpu::CommandBuffer,
+    frame: Option<wgpu::SurfaceTexture>,
+    limit_in_flight: bool,
+    track: bool,
+    inputs: Vec<Instant>,
+}
+
+#[derive(Default)]
+struct WorkerStats {
+    submit_ns: AtomicU64,
+    present_ns: AtomicU64,
+}
+
+impl WorkerStats {
+    fn snapshot(&self) -> (Duration, Duration) {
+        (
+            Duration::from_nanos(self.submit_ns.load(Ordering::Relaxed)),
+            Duration::from_nanos(self.present_ns.load(Ordering::Relaxed)),
+        )
+    }
+}
+
+struct Worker {
+    sender: Option<mpsc::Sender<Job>>,
+    handle: Option<thread::JoinHandle<()>>,
+    stats: Arc<WorkerStats>,
+    delays: mpsc::Receiver<(Instant, Vec<Instant>)>,
+}
+
+impl Worker {
+    fn spawn(device: wgpu::Device, queue: wgpu::Queue, gate: Arc<Gate>) -> Option<Self> {
+        let (sender, receiver) = mpsc::channel();
+        let (delay_sender, delays) = mpsc::channel();
+        let stats = Arc::new(WorkerStats::default());
+        let thread_stats = stats.clone();
+        let handle = thread::Builder::new()
+            .name("mako-render".into())
+            .spawn(move || {
+                run_worker(
+                    &device,
+                    &queue,
+                    &gate,
+                    &thread_stats,
+                    &receiver,
+                    &delay_sender,
+                );
+            })
+            .ok()?;
+        Some(Self {
+            sender: Some(sender),
+            handle: Some(handle),
+            stats,
+            delays,
+        })
+    }
+
+    fn send(&self, gate: &Gate, job: Job) -> bool {
+        let Some(sender) = &self.sender else {
+            return false;
+        };
+        gate.begin();
+        if sender.send(job).is_err() {
+            gate.finish();
+            return false;
+        }
+        true
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.sender = None;
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn run_worker(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    gate: &Gate,
+    stats: &WorkerStats,
+    receiver: &mpsc::Receiver<Job>,
+    delays: &mpsc::Sender<(Instant, Vec<Instant>)>,
+) {
+    let mut in_flight = InFlight::new(MAX_FRAMES_IN_FLIGHT);
+    let mut limited = false;
+    loop {
+        let waiting = Instant::now();
+        let job = loop {
+            match receiver.try_recv() {
+                Ok(job) => break job,
+                Err(mpsc::TryRecvError::Disconnected) => return,
+                Err(mpsc::TryRecvError::Empty) if waiting.elapsed() < SPIN => {
+                    std::hint::spin_loop();
+                }
+                Err(mpsc::TryRecvError::Empty) => match receiver.recv() {
+                    Ok(job) => break job,
+                    Err(_) => return,
+                },
+            }
+        };
+        let started = Instant::now();
+        let submission = queue.submit(Some(job.commands));
+        let submitted = Instant::now();
+        let mut present = Duration::ZERO;
+        if let Some(frame) = job.frame {
+            if job.track {
+                let _ = delays.send((submitted, job.inputs));
+            }
+            queue.present(frame);
+            present = submitted.elapsed();
+        }
+        stats
+            .submit_ns
+            .store((submitted - started).as_nanos() as u64, Ordering::Relaxed);
+        stats
+            .present_ns
+            .store(present.as_nanos() as u64, Ordering::Relaxed);
+        gate.finish();
+        if job.limit_in_flight {
+            limited = true;
+            if let Some(oldest) = in_flight.push(submission) {
+                let _ = device.poll(wgpu::PollType::Wait {
+                    submission_index: Some(oldest),
+                    timeout: None,
+                });
+            }
+        } else if limited {
+            limited = false;
+            in_flight = InFlight::new(MAX_FRAMES_IN_FLIGHT);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RenderTimings {
+    pub acquire: Duration,
+    pub prepare: Duration,
+    pub encode: Duration,
+    pub submit: Duration,
+    pub present: Duration,
+    pub wait: Duration,
 }
 
 pub fn backend_candidates() -> Vec<wgpu::Backends> {
@@ -130,9 +304,14 @@ fn create_pacing(
     config: &wgpu::SurfaceConfiguration,
     vsync: bool,
     refresh_millihertz: Option<u32>,
+    fullscreen: bool,
 ) -> Option<Pacing> {
-    (!vsync && config.present_mode == wgpu::PresentMode::Mailbox).then(|| {
-        let pacer = PresentPacer::new(refresh_millihertz);
+    let paced = matches!(
+        config.present_mode,
+        wgpu::PresentMode::Mailbox | wgpu::PresentMode::Immediate
+    );
+    (!vsync && paced).then(|| {
+        let pacer = PresentPacer::new(refresh_millihertz, fullscreen);
         log::info!(
             "no tearing mode: presenting at most every {:?}, the frames in between are drawn but not shown",
             pacer.interval()
@@ -221,7 +400,7 @@ impl Renderer {
             config.usage |= wgpu::TextureUsages::COPY_SRC;
         }
         surface.configure(&device, &config);
-        let pacing = create_pacing(&device, &config, vsync, refresh_millihertz);
+        let pacing = create_pacing(&device, &config, vsync, refresh_millihertz, false);
         let gpu = Gpu {
             device,
             queue,
@@ -229,6 +408,11 @@ impl Renderer {
             multi_draw: multi_draw_supported(&adapter),
         };
         let mut renderer = Self::build(Some(surface), gpu, config, atlas, size, pacing);
+        renderer.worker = Worker::spawn(
+            renderer.device.clone(),
+            renderer.queue.raw().clone(),
+            renderer.gate.clone(),
+        );
         renderer.present_modes = capabilities.present_modes;
         renderer.refresh_millihertz = refresh_millihertz;
         renderer.vsync = vsync;
@@ -284,25 +468,43 @@ impl Renderer {
             adapter_info,
             multi_draw,
         } = gpu;
+        let gate = Arc::new(Gate::default());
+        let queue = GatedQueue::new(queue, gate.clone());
+        let frame_uniforms = FrameUniforms::new(&device);
+        let frame_arena = FrameArena::new(&device);
         let world = WorldRenderer::new(
             &device,
+            &queue,
+            &frame_uniforms,
+            atlas,
+            config.format,
+            adapter_info.device_type,
+            multi_draw,
+        );
+        let ui_renderer = UiRenderer::new(&device, config.format, DEPTH_FORMAT);
+        let box_renderer = BoxRenderer::new(&device, &frame_uniforms, config.format, DEPTH_FORMAT);
+        let entity_renderer =
+            EntityRenderer::new(&device, &frame_uniforms, config.format, DEPTH_FORMAT);
+        let outline = OutlineRenderer::new(&device, &frame_uniforms, config.format, DEPTH_FORMAT);
+        let sky = SkyRenderer::new(
+            &device,
+            &queue,
+            &frame_uniforms,
+            config.format,
+            DEPTH_FORMAT,
+        );
+        let cracks = CrackRenderer::new(
+            &device,
+            &frame_uniforms,
             &queue,
             atlas,
             config.format,
             DEPTH_FORMAT,
-            adapter_info.device_type,
-            multi_draw,
         );
-        let ui_renderer = UiRenderer::new(&device, config.format);
-        let box_renderer = BoxRenderer::new(&device, config.format, DEPTH_FORMAT);
-        let entity_renderer = EntityRenderer::new(&device, config.format, DEPTH_FORMAT);
-        let outline = OutlineRenderer::new(&device, config.format, DEPTH_FORMAT);
-        let sky = SkyRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
         let weather_renderer = WeatherRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
         let clouds = CloudRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
         let mut particles = ParticleRenderer::new(&device, config.format, DEPTH_FORMAT);
         particles.set_atlas(&device, world.atlas_view());
-        let cracks = CrackRenderer::new(&device, &queue, atlas, config.format, DEPTH_FORMAT);
         let tiles = TileRenderer::new(&device, config.format, DEPTH_FORMAT);
         let depth_view = create_depth_view(&device, config.width, config.height);
         log::info!("renderer ready, format {:?}", config.format);
@@ -314,6 +516,8 @@ impl Renderer {
             world,
             ui: Ui::new(),
             ui_renderer,
+            blur_background: false,
+            background_blur: None,
             boxes: Boxes::default(),
             box_renderer,
             entities: EntityMesh::default(),
@@ -343,8 +547,19 @@ impl Renderer {
             capture_requested: false,
             screenshot: None,
             present_modes: Vec::new(),
+            last_timings: RenderTimings::default(),
+            last_fog: None,
+            frame_uniforms,
+            frame_arena,
+            gate,
+            worker: None,
+            presented: 0,
+            input_stamps: Vec::new(),
+            track_presents: false,
+            presents: Vec::new(),
             refresh_millihertz: None,
             vsync: true,
+            fullscreen: false,
         }
     }
 
@@ -359,8 +574,24 @@ impl Renderer {
         self.vsync = vsync;
         self.config.present_mode = choose_present_mode(&self.present_modes, vsync);
         log::info!("present mode {:?}", self.config.present_mode);
-        self.pacing = create_pacing(&self.device, &self.config, vsync, self.refresh_millihertz);
+        self.pacing = create_pacing(
+            &self.device,
+            &self.config,
+            vsync,
+            self.refresh_millihertz,
+            self.fullscreen,
+        );
         self.reconfigure();
+    }
+
+    pub fn set_fullscreen(&mut self, fullscreen: bool) {
+        if self.fullscreen == fullscreen {
+            return;
+        }
+        self.fullscreen = fullscreen;
+        if let Some(pacing) = &mut self.pacing {
+            pacing.pacer = PresentPacer::new(self.refresh_millihertz, fullscreen);
+        }
     }
 
     pub fn set_render_distance(&mut self, chunks: Option<u32>) {
@@ -373,6 +604,35 @@ impl Renderer {
 
     pub fn set_ambient_light(&mut self, ambient: f32) {
         self.world.set_ambient_light(ambient);
+    }
+
+    pub fn presented_frames(&self) -> u64 {
+        self.presented
+    }
+
+    pub fn track_presents(&mut self) {
+        self.track_presents = true;
+    }
+
+    pub fn mark_input(&mut self, at: Instant) {
+        if self.track_presents {
+            self.input_stamps.push(at);
+        }
+    }
+
+    pub fn take_presents(&mut self, mut each: impl FnMut(Instant, &[Instant])) {
+        if let Some(worker) = &self.worker {
+            while let Ok((presented, inputs)) = worker.delays.try_recv() {
+                each(presented, &inputs);
+            }
+        }
+        for (presented, inputs) in self.presents.drain(..) {
+            each(presented, &inputs);
+        }
+    }
+
+    pub fn last_timings(&self) -> RenderTimings {
+        self.last_timings
     }
 
     pub fn adapter_info(&self) -> &wgpu::AdapterInfo {
@@ -408,6 +668,7 @@ impl Renderer {
         self.world.set_atlas(atlas);
         self.cracks = CrackRenderer::new(
             &self.device,
+            &self.frame_uniforms,
             &self.queue,
             atlas,
             self.config.format,
@@ -418,6 +679,10 @@ impl Renderer {
 
     pub fn set_gui_region(&self, x: u32, y: u32, image: &Image) -> bool {
         self.ui_renderer.set_gui_region(&self.queue, x, y, image)
+    }
+
+    pub fn set_background_blur(&mut self, enabled: bool) {
+        self.blur_background = enabled;
     }
 
     pub fn set_gui_atlas(&self, rgba: &[u8]) -> bool {
@@ -640,6 +905,7 @@ impl Renderer {
     }
 
     fn reconfigure(&mut self) {
+        self.gate.wait_idle();
         if let Some(surface) = &self.surface {
             surface.configure(&self.device, &self.config);
         }
@@ -650,6 +916,22 @@ impl Renderer {
     }
 
     fn draw_frame(&mut self, camera: &Camera, view: &wgpu::TextureView) -> wgpu::CommandEncoder {
+        let t_prepare = Instant::now();
+        let blur = if self.blur_background {
+            let size = self.size();
+            if self
+                .background_blur
+                .as_ref()
+                .is_none_or(|blur| blur.size() != size)
+            {
+                self.background_blur =
+                    Some(BackgroundBlur::new(&self.device, self.config.format, size));
+            }
+            self.background_blur.as_ref()
+        } else {
+            None
+        };
+        let world_view = blur.map_or(view, |blur| &blur.scene);
         let aspect = self.config.width as f32 / self.config.height as f32;
         let view_proj = camera.view_proj(aspect);
         let environment =
@@ -657,17 +939,24 @@ impl Renderer {
         let sun = weathered_sun_brightness(environment.angle, environment.weather);
         self.world.set_sun_brightness(sun);
         let fog = environment.fog_uniform(camera.position);
-        self.world.set_fog(&fog);
-        self.box_renderer.set_fog(&self.queue, &fog);
-        self.entity_renderer.set_fog(&self.queue, &fog);
-        self.tiles.set_fog(&self.queue, &fog);
-        let [sun, gamma, ambient, _] = self.world.light_params();
+        if self
+            .last_fog
+            .is_none_or(|last| bytemuck::bytes_of(&last) != bytemuck::bytes_of(&fog))
+        {
+            self.last_fog = Some(fog);
+            self.world.set_fog(&fog);
+            self.box_renderer.set_fog(&self.queue, &fog);
+            self.entity_renderer.set_fog(&self.queue, &fog);
+            self.tiles.set_fog(&self.queue, &fog);
+        }
+        let [lit, gamma, ambient, _] = self.world.light_params();
         self.tiles.prepare(
             &self.queue,
             &view_proj,
-            [sun, gamma, ambient, self.started.elapsed().as_secs_f32()],
+            [lit, gamma, ambient, self.started.elapsed().as_secs_f32()],
         );
         self.sky.prepare(
+            &mut self.frame_uniforms,
             &camera.sky_view_proj(aspect, SKY_NEAR, SKY_FAR),
             &environment,
             self.sky_state.time,
@@ -680,7 +969,6 @@ impl Renderer {
             self.cloud_settings,
             self.cloud_weather,
         );
-        self.world.prepare(&view_proj, camera.position);
         self.weather_renderer.prepare(
             &view_proj,
             camera.position,
@@ -688,10 +976,24 @@ impl Renderer {
             sun,
             self.sky_state.dimension == Dimension::Overworld,
         );
-        self.box_renderer
-            .prepare(&self.device, &self.queue, &view_proj, &self.boxes);
-        self.entity_renderer
-            .prepare(&self.device, &self.queue, &view_proj, &self.entities);
+        self.world.prepare(
+            &mut self.frame_uniforms,
+            &mut self.frame_arena,
+            &view_proj,
+            camera.position,
+        );
+        self.box_renderer.prepare(
+            &mut self.frame_uniforms,
+            &mut self.frame_arena,
+            &view_proj,
+            &self.boxes,
+        );
+        self.entity_renderer.prepare(
+            &mut self.frame_uniforms,
+            &mut self.frame_arena,
+            &view_proj,
+            &self.entities,
+);
         self.particles.prepare(
             &self.queue,
             camera,
@@ -701,10 +1003,15 @@ impl Renderer {
             &self.particle_batch,
         );
         if let Some(cracks) = &mut self.cracks {
-            cracks.prepare(&self.queue, &view_proj, &self.crack_list);
+            cracks.prepare(
+                &mut self.frame_uniforms,
+                &mut self.frame_arena,
+                &view_proj,
+                &self.crack_list,
+            );
         }
         self.outline.prepare(
-            &self.queue,
+            &mut self.frame_uniforms,
             &view_proj,
             (self.config.width, self.config.height),
             self.outline_target,
@@ -719,26 +1026,30 @@ impl Renderer {
             GUI_DEPTH_RANGE,
         );
         self.entity_renderer.prepare_gui(
-            &self.device,
-            &self.queue,
+            &mut self.frame_uniforms,
+            &mut self.frame_arena,
             &gui_projection,
             &self.gui_entities,
         );
         self.entity_renderer.prepare_hand(
-            &self.device,
-            &self.queue,
+            &mut self.frame_uniforms,
+            &mut self.frame_arena,
             &hand_projection(aspect),
             &self.hand_entities,
         );
+        let merge_overlay = blur.is_none() && !self.entity_renderer.has_gui();
         self.ui_renderer
-            .prepare(&self.device, &self.queue, &mut self.ui);
+            .prepare(&self.queue, &mut self.frame_arena, &mut self.ui);
+        self.frame_uniforms.flush(&self.queue);
+        self.frame_arena.flush(&self.device, &self.queue);
 
+        self.last_timings.prepare = t_prepare.elapsed();
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("world"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
+                    view: world_view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -775,12 +1086,22 @@ impl Renderer {
             self.clouds.draw(&mut pass);
             self.particles.draw(&mut pass);
             self.tiles.draw_beams(&mut pass);
+            if merge_overlay {
+                if self.entity_renderer.has_hand() {
+                    self.entity_renderer.reset_depth(&mut pass);
+                    self.entity_renderer.draw_hand(&mut pass);
+                }
+                self.ui_renderer.draw_in_depth_pass(&mut pass);
+            }
+        }
+        if merge_overlay {
+            return encoder;
         }
         if self.entity_renderer.has_hand() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("hand"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
+                    view: world_view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -799,6 +1120,9 @@ impl Renderer {
                 ..Default::default()
             });
             self.entity_renderer.draw_hand(&mut pass);
+        }
+        if let Some(blur) = blur {
+            blur.draw(&mut encoder, view);
         }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -876,9 +1200,11 @@ impl Renderer {
             .pacing
             .as_ref()
             .is_some_and(|pacing| !pacing.pacer.due(now));
+        let t0 = Instant::now();
         let (frame, suboptimal) = if skip_present {
             (None, false)
         } else {
+            self.gate.wait_idle();
             match surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(frame) => (Some(frame), false),
                 wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (Some(frame), true),
@@ -894,13 +1220,62 @@ impl Renderer {
             (None, Some(pacing)) => pacing.unpresented.clone(),
             (None, None) => return false,
         };
+        let t1 = Instant::now();
+        self.last_timings.acquire = t1 - t0;
         let encoder = self.draw_frame(camera, &view);
-        let submission = self.queue.submit(Some(encoder.finish()));
+        let t2 = Instant::now();
+        self.last_timings.encode = (t2 - t1).saturating_sub(self.last_timings.prepare);
+        let commands = encoder.finish();
+        let capture = frame.is_some() && self.capture_requested;
+        let inputs = if frame.is_some() {
+            std::mem::take(&mut self.input_stamps)
+        } else {
+            Vec::new()
+        };
+        if let (Some(worker), false) = (&self.worker, capture) {
+            if frame.is_some() {
+                self.presented += 1;
+                if let Some(pacing) = &mut self.pacing {
+                    pacing.pacer.presented(now);
+                }
+            }
+            let job = Job {
+                commands,
+                frame,
+                limit_in_flight: self.pacing.is_some(),
+                track: self.track_presents,
+                inputs,
+            };
+            if !worker.send(&self.gate, job) {
+                log::error!("the render thread stopped");
+                self.worker = None;
+            }
+            let stats = self.worker.as_ref().map(|w| w.stats.snapshot());
+            let (submit, present) = stats.unwrap_or_default();
+            self.last_timings.submit = submit;
+            self.last_timings.present = present;
+            self.last_timings.wait = self.gate.take_blocked();
+            if suboptimal {
+                self.reconfigure();
+            }
+            return true;
+        }
+        self.gate.wait_idle();
+        let submission = self.queue.submit(Some(commands));
+        let t3 = Instant::now();
+        self.last_timings.submit = t3 - t2;
+        self.last_timings.present = Duration::ZERO;
+        self.last_timings.wait = Duration::ZERO;
         if let Some(frame) = frame {
             if std::mem::take(&mut self.capture_requested) {
                 self.screenshot = self.read_frame(&frame.texture);
             }
+            if self.track_presents {
+                self.presents.push((Instant::now(), inputs));
+            }
             self.queue.present(frame);
+            self.presented += 1;
+            self.last_timings.present = t3.elapsed();
             if let Some(pacing) = &mut self.pacing {
                 pacing.pacer.presented(now);
             }
@@ -908,10 +1283,12 @@ impl Renderer {
         if let Some(pacing) = &mut self.pacing
             && let Some(oldest) = pacing.in_flight.push(submission)
         {
+            let t4 = Instant::now();
             let _ = self.device.poll(wgpu::PollType::Wait {
                 submission_index: Some(oldest),
                 timeout: None,
             });
+            self.last_timings.wait = t4.elapsed();
         }
         if suboptimal {
             self.reconfigure();
@@ -920,6 +1297,7 @@ impl Renderer {
     }
 
     pub fn capture(&mut self, camera: &Camera) -> Result<Image, RenderError> {
+        self.gate.wait_idle();
         let (width, height) = (self.config.width, self.config.height);
         let extent = wgpu::Extent3d {
             width,

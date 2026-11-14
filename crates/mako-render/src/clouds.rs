@@ -2,6 +2,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use mako_assets::Image;
 
+use crate::queue_gate::GatedQueue;
 use crate::daylight::{Dimension, Environment, FOG_START_FRACTION, brightness, horizon_glow};
 
 pub const GRID: usize = 256;
@@ -221,7 +222,7 @@ struct MeshKey {
 
 pub struct CloudRenderer {
     device: wgpu::Device,
-    queue: wgpu::Queue,
+    queue: GatedQueue,
     uniform: wgpu::Buffer,
     group: wgpu::BindGroup,
     vertices: wgpu::Buffer,
@@ -239,7 +240,7 @@ pub struct CloudRenderer {
 impl CloudRenderer {
     pub fn new(
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &GatedQueue,
         color_format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,
     ) -> Self {

@@ -1,6 +1,8 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 
+use crate::frame_uniforms::{FrameUniforms, Slot};
+
 pub const OUTLINE_GROW: f32 = 0.002;
 const LINE_WIDTH: f32 = 2.0;
 const COLOR: [f32; 4] = [0.0, 0.0, 0.0, 0.4];
@@ -19,22 +21,16 @@ struct OutlineUniform {
 pub struct OutlineRenderer {
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
-    uniform: wgpu::Buffer,
     visible: bool,
 }
 
 impl OutlineRenderer {
     pub fn new(
         device: &wgpu::Device,
+        uniforms: &FrameUniforms,
         color_format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,
     ) -> Self {
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("outline"),
-            size: std::mem::size_of::<OutlineUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("outline"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -53,7 +49,8 @@ impl OutlineRenderer {
             layout: &layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
-                resource: uniform.as_entire_binding(),
+                resource: uniforms
+                    .binding(Slot::Outline, std::mem::size_of::<OutlineUniform>() as u64),
             }],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -96,14 +93,13 @@ impl OutlineRenderer {
         Self {
             pipeline,
             bind_group,
-            uniform,
             visible: false,
         }
     }
 
     pub fn prepare(
         &mut self,
-        queue: &wgpu::Queue,
+        uniforms: &mut FrameUniforms,
         view_proj: &Mat4,
         viewport: (u32, u32),
         target: Option<(Vec3, Vec3)>,
@@ -127,7 +123,7 @@ impl OutlineRenderer {
             ],
             color: COLOR,
         };
-        queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
+        uniforms.set(Slot::Outline, bytemuck::bytes_of(&uniform));
         self.visible = true;
     }
 

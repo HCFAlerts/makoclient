@@ -67,6 +67,8 @@ This builds the current workspace and installs stripped copies of both executabl
 
 Run the command again after updating the source to refresh both the launcher and game. Use `--release` for an optimized release build. Installed copies remain usable when the repository's build folder is cleaned. The launcher uses its GTK application ID so GNOME associates the window with the correct application and icon.
 
+Use `--minecraft-dir /path/to/install` to point the desktop entry to an existing 1.8.9 asset installation. The directory must contain `versions/1.8.9/1.8.9.jar`.
+
 The desktop entry and icon are stored under `${XDG_DATA_HOME:-~/.local/share}/applications/eu.makomc.launcher.desktop` and `icons/hicolor/256x256/apps/eu.makomc.launcher.png`. Removing the desktop entry hides the app; `~/.local/lib/mako-client` contains only the installed executables. Preferences remain in the separate per-user launcher config directory.
 
 Verify an installed build with `python tools/test-launcher.py --executable ~/.local/lib/mako-client/mako-launcher --backend wayland` (or `--backend x11`).

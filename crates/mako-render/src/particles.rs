@@ -4,6 +4,7 @@ use mako_assets::{BlockAtlas, Image};
 use mako_world::BlockState;
 use mako_world::blocks::render_tables;
 
+use crate::queue_gate::GatedQueue;
 use crate::daylight::FogUniform;
 use crate::world_renderer::MAX_TILES;
 
@@ -242,7 +243,7 @@ impl ParticleRenderer {
         self.atlas_group = Some(self.group(device, atlas_view));
     }
 
-    pub fn set_sheet(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, image: &Image) -> bool {
+    pub fn set_sheet(&mut self, device: &wgpu::Device, queue: &GatedQueue, image: &Image) -> bool {
         let expected = image.width as usize * image.height as usize * 4;
         if image.width == 0 || image.height == 0 || image.rgba.len() != expected {
             return false;
@@ -278,7 +279,7 @@ impl ParticleRenderer {
 
     pub fn prepare(
         &mut self,
-        queue: &wgpu::Queue,
+        queue: &GatedQueue,
         camera: &crate::Camera,
         view_proj: &Mat4,
         light: [f32; 4],

@@ -205,15 +205,15 @@ mod tests {
 
     #[test]
     fn wraps_at_the_last_space_and_consumes_it() {
-        let lines = wrap_spans(&font(), &[span("aa bb cc", 0xffffff)], 46.0);
+        let lines = wrap_spans(&font(), &[span("aa bb cc", 0xffffff)], 26.0);
         assert_eq!(texts(&lines), ["aa bb", "cc"]);
-        let lines = wrap_spans(&font(), &[span("aaaa bbbb", 0xffffff)], 45.0);
+        let lines = wrap_spans(&font(), &[span("aaaa bbbb", 0xffffff)], 25.0);
         assert_eq!(texts(&lines), ["aaaa", "bbbb"]);
     }
 
     #[test]
     fn long_words_break_hard_and_newlines_split() {
-        let lines = wrap_spans(&font(), &[span("abcdefghij", 0xffffff)], 36.0);
+        let lines = wrap_spans(&font(), &[span("abcdefghij", 0xffffff)], 20.0);
         assert_eq!(texts(&lines), ["abcd", "efgh", "ij"]);
         let lines = wrap_spans(&font(), &[span("a\nb\n\nc", 0xffffff)], 100.0);
         assert_eq!(texts(&lines), ["a", "b", "", "c"]);

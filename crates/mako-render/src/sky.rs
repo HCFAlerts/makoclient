@@ -7,6 +7,8 @@ use mako_assets::Image;
 use crate::daylight::{
     Dimension, Environment, horizon_glow, moon_phase, sky_body_alpha, star_brightness,
 };
+use crate::frame_uniforms::{FrameUniforms, Slot, slot_binding};
+use crate::queue_gate::GatedQueue;
 
 const STAR_COUNT: usize = 1500;
 const STAR_SEED: u64 = 0x4D41_4B4F_5354_4152;
@@ -192,7 +194,7 @@ fn glow_vertices(color: [f32; 3], alpha: f32, east: bool) -> [SkyVertex; GLOW_VE
 
 pub(crate) fn body_texture(
     device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    queue: &GatedQueue,
     label: &str,
     image: &Image,
 ) -> wgpu::TextureView {
@@ -237,7 +239,7 @@ pub(crate) fn valid_image(image: &Image, columns: u32, rows: u32) -> bool {
 
 pub struct SkyRenderer {
     device: wgpu::Device,
-    queue: wgpu::Queue,
+    queue: GatedQueue,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     uniform: wgpu::Buffer,
@@ -249,6 +251,7 @@ pub struct SkyRenderer {
     stars: wgpu::RenderPipeline,
     body: wgpu::RenderPipeline,
     has_bodies: bool,
+    moon_phase_uploaded: Option<u32>,
     active: bool,
     has_glow: bool,
     has_stars: bool,
@@ -257,16 +260,12 @@ pub struct SkyRenderer {
 impl SkyRenderer {
     pub fn new(
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &GatedQueue,
+        uniforms: &FrameUniforms,
         color_format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,
     ) -> Self {
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("sky uniform"),
-            size: std::mem::size_of::<SkyUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let uniform = uniforms.buffer().clone();
         let vertices = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("sky vertices"),
             size: TOTAL_VERTICES as u64 * VERTEX_SIZE,
@@ -423,6 +422,7 @@ impl SkyRenderer {
             sun_group,
             moon_group,
             has_bodies: false,
+            moon_phase_uploaded: None,
             active: false,
             has_glow: false,
             has_stars: false,
@@ -442,7 +442,11 @@ impl SkyRenderer {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: uniform.as_entire_binding(),
+                    resource: slot_binding(
+                        uniform,
+                        Slot::Sky,
+                        std::mem::size_of::<SkyUniform>() as u64,
+                    ),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -477,10 +481,17 @@ impl SkyRenderer {
             &moon_view,
         );
         self.has_bodies = true;
+        self.moon_phase_uploaded = None;
         true
     }
 
-    pub fn prepare(&mut self, sky_view_proj: &Mat4, env: &Environment, time: f64) {
+    pub fn prepare(
+        &mut self,
+        uniforms: &mut FrameUniforms,
+        sky_view_proj: &Mat4,
+        env: &Environment,
+        time: f64,
+    ) {
         self.active = env.dimension == Dimension::Overworld;
         if !self.active {
             return;
@@ -499,8 +510,7 @@ impl SkyRenderer {
             ],
             params: [stars, env.far, sky_body_alpha(env.weather), 0.0],
         };
-        self.queue
-            .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
+        uniforms.set(Slot::Sky, bytemuck::bytes_of(&uniform));
         self.has_stars = stars > 0.0;
         let glow = horizon_glow(env.angle);
         self.has_glow = glow.is_some();
@@ -511,15 +521,13 @@ impl SkyRenderer {
                 bytemuck::cast_slice(&glow_vertices(glow.color, glow.alpha, glow.east)),
             );
         }
-        if self.has_bodies {
+        let phase = moon_phase(time);
+        if self.has_bodies && self.moon_phase_uploaded != Some(phase) {
+            self.moon_phase_uploaded = Some(phase);
             self.queue.write_buffer(
                 &self.vertices,
                 MOON_START as u64 * VERTEX_SIZE,
-                bytemuck::cast_slice(&body_quad(
-                    -BODY_DISTANCE,
-                    MOON_HALF,
-                    moon_rect(moon_phase(time)),
-                )),
+                bytemuck::cast_slice(&body_quad(-BODY_DISTANCE, MOON_HALF, moon_rect(phase))),
             );
         }
     }

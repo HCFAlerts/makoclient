@@ -9,9 +9,12 @@ use wgpu::util::DeviceExt;
 
 use crate::arena::FreeList;
 use crate::daylight::FogUniform;
+use crate::frame_arena::{ArenaSlice, FrameArena};
+use crate::frame_uniforms::{FrameUniforms, Slot, slot_binding};
 use crate::frustum::Frustum;
 use crate::mesher::{FACE_SLOTS, SectionMesh};
 use crate::occlusion::Occlusion;
+use crate::queue_gate::GatedQueue;
 use crate::vertex::PackedVertex;
 use crate::visibility::{ALL_FACES, facing_mask, for_each_run};
 
@@ -21,6 +24,7 @@ pub const PAGE_VERTICES: u32 = 1 << 22;
 pub const PAGE_VERTICES_INTEGRATED: u32 = 1 << 18;
 pub const MAX_QUADS_PER_SECTION: u32 = 4096 * 6;
 const VERTEX_SIZE: u64 = std::mem::size_of::<PackedVertex>() as u64;
+const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SECTION_EXTENT: f32 = 16.0;
 const INDIRECT_STRIDE: u64 = std::mem::size_of::<DrawIndexedIndirect>() as u64;
 
@@ -107,7 +111,7 @@ struct Visible {
 
 pub struct WorldRenderer {
     device: wgpu::Device,
-    queue: wgpu::Queue,
+    queue: GatedQueue,
     pipelines: [wgpu::RenderPipeline; 3],
     bind_group: wgpu::BindGroup,
     statics_buffer: wgpu::Buffer,
@@ -133,8 +137,7 @@ pub struct WorldRenderer {
     animator: Option<Animator>,
     page_vertices: u32,
     multi_draw: bool,
-    indirect_buffer: Option<wgpu::Buffer>,
-    indirect_capacity: u64,
+    indirect_slice: Option<ArenaSlice>,
     indirect: Vec<DrawIndexedIndirect>,
     draw_groups: [Vec<DrawGroup>; 3],
     stats: WorldStats,
@@ -243,16 +246,17 @@ fn world_bind_group(
     layout: &wgpu::BindGroupLayout,
     view: &wgpu::TextureView,
     sampler: &wgpu::Sampler,
-    buffers: [&wgpu::Buffer; 4],
+    frame: wgpu::BindingResource<'_>,
+    buffers: [&wgpu::Buffer; 3],
 ) -> wgpu::BindGroup {
-    let [frame, statics, origins, fog] = buffers;
+    let [statics, origins, fog] = buffers;
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("world"),
         layout,
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
-                resource: frame.as_entire_binding(),
+                resource: frame,
             },
             wgpu::BindGroupEntry {
                 binding: 1,
@@ -281,10 +285,10 @@ fn world_bind_group(
 impl WorldRenderer {
     pub fn new(
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &GatedQueue,
+        uniforms: &FrameUniforms,
         atlas: &BlockAtlas,
         color_format: wgpu::TextureFormat,
-        depth_format: wgpu::TextureFormat,
         device_type: wgpu::DeviceType,
         multi_draw: bool,
     ) -> Self {
@@ -309,12 +313,6 @@ impl WorldRenderer {
             ..Default::default()
         });
 
-        let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("frame"),
-            size: std::mem::size_of::<FrameUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         let fog_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("fog"),
             contents: bytemuck::bytes_of(&FogUniform::disabled()),
@@ -394,12 +392,14 @@ impl WorldRenderer {
                 },
             ],
         });
+        let frame_buffer = uniforms.buffer().clone();
         let bind_group = world_bind_group(
             device,
             &layout,
             &atlas_view,
             &sampler,
-            [&frame_buffer, &statics_buffer, &origin_buffer, &fog_buffer],
+            slot_binding(&frame_buffer, Slot::World, std::mem::size_of::<FrameUniform>() as u64),
+            [&statics_buffer, &origin_buffer, &fog_buffer],
         );
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("world"),
@@ -426,7 +426,7 @@ impl WorldRenderer {
                     ..Default::default()
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
-                    format: depth_format,
+                    format: DEPTH_FORMAT,
                     depth_write_enabled: Some(depth_write),
                     depth_compare: Some(wgpu::CompareFunction::LessEqual),
                     stencil: Default::default(),
@@ -488,8 +488,7 @@ impl WorldRenderer {
             animator: None,
             page_vertices,
             multi_draw,
-            indirect_buffer: None,
-            indirect_capacity: 0,
+            indirect_slice: None,
             indirect: Vec::new(),
             draw_groups: [Vec::new(), Vec::new(), Vec::new()],
             stats: WorldStats::default(),
@@ -613,8 +612,8 @@ impl WorldRenderer {
             &self.layout,
             &view,
             &self.atlas_sampler,
+            slot_binding(&self.frame_buffer, Slot::World, std::mem::size_of::<FrameUniform>() as u64),
             [
-                &self.frame_buffer,
                 &self.statics_buffer,
                 &self.origin_buffer,
                 &self.fog_buffer,
@@ -722,14 +721,19 @@ impl WorldRenderer {
         Some((self.pages.len() - 1, offset))
     }
 
-    pub fn prepare(&mut self, view_proj: &Mat4, eye: Vec3) {
+    pub fn prepare(
+        &mut self,
+        uniforms: &mut FrameUniforms,
+        arena: &mut FrameArena,
+        view_proj: &Mat4,
+        eye: Vec3,
+    ) {
         profiling::scope!("world prepare");
         let uniform = FrameUniform {
             view_proj: view_proj.to_cols_array_2d(),
             light: [self.sun_brightness, self.gamma, self.ambient_light, 0.0],
         };
-        self.queue
-            .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&uniform));
+        uniforms.set(Slot::World, bytemuck::bytes_of(&uniform));
         let frustum = Frustum::from_view_proj(view_proj);
         self.visible.clear();
         let reached = if self.occlusion_enabled {
@@ -779,7 +783,7 @@ impl WorldRenderer {
             }
         }
         if self.multi_draw {
-            draw_calls = self.build_indirect();
+            draw_calls = self.build_indirect(arena);
         }
         self.stats = WorldStats {
             sections,
@@ -828,7 +832,7 @@ impl WorldRenderer {
         });
     }
 
-    fn build_indirect(&mut self) -> u32 {
+    fn build_indirect(&mut self, arena: &mut FrameArena) -> u32 {
         self.indirect.clear();
         for groups in &mut self.draw_groups {
             groups.clear();
@@ -846,21 +850,13 @@ impl WorldRenderer {
                 }
             }
         }
-        let bytes = bytemuck::cast_slice(&self.indirect);
-        let size = bytes.len() as u64;
-        if size > 0 {
-            if self.indirect_capacity < size {
-                let capacity = size.next_power_of_two().max(INDIRECT_STRIDE * 64);
-                self.indirect_buffer = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("chunk draws"),
-                    size: capacity,
-                    usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                }));
-                self.indirect_capacity = capacity;
-            }
-            if let Some(buffer) = &self.indirect_buffer {
-                self.queue.write_buffer(buffer, 0, bytes);
+        self.indirect_slice = None;
+        if !self.indirect.is_empty() {
+            self.indirect_slice = arena.upload(bytemuck::cast_slice(&self.indirect));
+            if self.indirect_slice.is_none() {
+                for groups in &mut self.draw_groups {
+                    groups.clear();
+                }
             }
         }
         self.draw_groups.iter().map(|g| g.len() as u32).sum()
@@ -883,7 +879,7 @@ impl WorldRenderer {
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         if self.multi_draw {
-            let Some(indirect) = &self.indirect_buffer else {
+            let Some(indirect) = &self.indirect_slice else {
                 return;
             };
             for kind in kinds {
@@ -893,7 +889,11 @@ impl WorldRenderer {
                         continue;
                     }
                     pass.set_vertex_buffer(0, self.pages[group.page as usize].buffer.slice(..));
-                    pass.multi_draw_indexed_indirect(indirect, group.offset, group.count);
+                    pass.multi_draw_indexed_indirect(
+                        indirect.buffer(),
+                        indirect.offset() + group.offset,
+                        group.count,
+                    );
                 }
             }
             return;
@@ -967,12 +967,14 @@ mod tests {
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
         let (device, queue) =
             pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let queue = GatedQueue::new(queue, Default::default());
+        let uniforms = FrameUniforms::new(&device);
         WorldRenderer::new(
             &device,
             &queue,
+            &uniforms,
             &crate::checker_atlas(),
             wgpu::TextureFormat::Bgra8UnormSrgb,
-            wgpu::TextureFormat::Depth32Float,
             adapter.get_info().device_type,
             false,
         )
@@ -1089,14 +1091,16 @@ mod tests {
         for x in 0..6 {
             r.update_section(pos(x), quad());
         }
+        let mut uniforms = FrameUniforms::new(&r.device);
+        let mut arena = FrameArena::new(&r.device);
         r.set_occlusion_culling(false);
         let view = Mat4::perspective_rh(1.2, 1.0, 0.05, 1000.0)
             * Mat4::look_to_rh(Vec3::new(-8.0, 8.0, 8.0), Vec3::X, Vec3::Y);
-        r.prepare(&view, Vec3::new(-8.0, 8.0, 8.0));
+        r.prepare(&mut uniforms, &mut arena, &view, Vec3::new(-8.0, 8.0, 8.0));
         assert_eq!(r.stats().visible_sections, 6);
         r.set_render_distance(Some(2));
         assert_eq!(r.render_distance(), Some(2));
-        r.prepare(&view, Vec3::new(-8.0, 8.0, 8.0));
+        r.prepare(&mut uniforms, &mut arena, &view, Vec3::new(-8.0, 8.0, 8.0));
         assert_eq!(r.stats().visible_sections, 2);
     }
 }

@@ -11,7 +11,6 @@ pub const FIELD_H: f32 = 20.0;
 const KNOB: f32 = 8.0;
 const TILE: f32 = 32.0;
 const SCROLLBAR_W: f32 = 6.0;
-const SHADOW: [f32; 4] = [0.875, 0.625, 0.375, 0.125];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
@@ -49,6 +48,11 @@ pub fn button(
     cursor: (f32, f32),
 ) {
     let hover = enabled && rect.contains(cursor);
+    if !font.has_atlas() {
+        crate::menu_theme::Palette::new(mako_mods::MenuTheme::default())
+            .button(ui, rect, hover, enabled, label);
+        return;
+    }
     let v = match (enabled, hover) {
         (false, _) => 46.0,
         (true, false) => 66.0,
@@ -87,65 +91,6 @@ pub fn button(
 
 pub fn slider_value(rect: Rect, x: f32) -> f32 {
     ((x - (rect.x + KNOB / 2.0)) / (rect.w - KNOB)).clamp(0.0, 1.0)
-}
-
-pub fn slider(
-    ui: &mut Ui,
-    font: &BitmapFont,
-    rect: Rect,
-    label: &str,
-    value: f32,
-    enabled: bool,
-    cursor: (f32, f32),
-) {
-    let half = (rect.w / 2.0).floor();
-    let white = rgb(0xffffff);
-    ui.sprite(
-        rect.x,
-        rect.y,
-        half,
-        rect.h,
-        widget(0.0, 46.0, half, 20.0),
-        white,
-    );
-    ui.sprite(
-        rect.x + half,
-        rect.y,
-        half,
-        rect.h,
-        widget(200.0 - half, 46.0, half, 20.0),
-        white,
-    );
-    let knob = rect.x + (value.clamp(0.0, 1.0) * (rect.w - KNOB)).floor();
-    let side = KNOB / 2.0;
-    ui.sprite(
-        knob,
-        rect.y,
-        side,
-        rect.h,
-        widget(0.0, 66.0, side, 20.0),
-        white,
-    );
-    ui.sprite(
-        knob + side,
-        rect.y,
-        side,
-        rect.h,
-        widget(200.0 - side, 66.0, side, 20.0),
-        white,
-    );
-    let color = match (enabled, rect.contains(cursor)) {
-        (false, _) => DISABLED,
-        (true, true) => HOVER,
-        (true, false) => TEXT,
-    };
-    font.draw_centered(
-        ui,
-        rect.x + (rect.w / 2.0).floor(),
-        rect.y + (rect.h - 8.0) / 2.0,
-        label,
-        rgb(color),
-    );
 }
 
 fn dirt(ui: &mut Ui, from: f32, to: f32, offset: f32, tint: u32) {
@@ -211,20 +156,13 @@ impl List {
         self.clamp(scroll - notches as f32 * (self.slot / 2.0).floor())
     }
 
-    pub fn draw_back(&self, ui: &mut Ui, scroll: f32) {
-        dirt(ui, self.top, self.bottom, scroll.trunc(), 0x202020);
-    }
-
-    pub fn draw_front(&self, ui: &mut Ui, scroll: f32) {
+    pub fn draw_front(&self, ui: &mut Ui, scroll: f32, palette: crate::menu_theme::Palette) {
         let (w, h) = ui.size();
-        dirt(ui, 0.0, self.top, 0.0, 0x404040);
-        dirt(ui, self.bottom, h, 0.0, 0x404040);
-        for (i, alpha) in SHADOW.iter().enumerate() {
-            let i = i as f32;
-            ui.rect(0.0, self.top + i, w, 1.0, rgba(0, *alpha), 0.0);
-            ui.rect(0.0, self.bottom - 1.0 - i, w, 1.0, rgba(0, *alpha), 0.0);
+        let [r, g, b, _] = palette.panel;
+        for (y, height) in [(0.0, self.top), (self.bottom, h - self.bottom)] {
+            ui.rect(0.0, y, w, height, [r, g, b, 0.92], 0.0);
         }
-        self.draw_scrollbar(ui, scroll);
+        self.draw_scrollbar_colored(ui, scroll, palette.selected);
     }
 
     pub fn scrollbar_thumb(&self) -> Option<f32> {
@@ -238,6 +176,10 @@ impl List {
     }
 
     pub fn draw_scrollbar(&self, ui: &mut Ui, scroll: f32) {
+        self.draw_scrollbar_colored(ui, scroll, rgb(0x808080));
+    }
+
+    pub fn draw_scrollbar_colored(&self, ui: &mut Ui, scroll: f32, color: mako_render::Color) {
         let Some(thumb) = self.scrollbar_thumb() else {
             return;
         };
@@ -246,15 +188,7 @@ impl List {
             .floor()
             .max(self.top);
         ui.rect(self.bar_x, self.top, SCROLLBAR_W, span, rgb(0), 0.0);
-        ui.rect(self.bar_x, y, SCROLLBAR_W, thumb, rgb(0x808080), 0.0);
-        ui.rect(
-            self.bar_x,
-            y,
-            SCROLLBAR_W - 1.0,
-            thumb - 1.0,
-            rgb(0xc0c0c0),
-            0.0,
-        );
+        ui.rect(self.bar_x, y, SCROLLBAR_W, thumb, color, 2.0);
     }
 }
 
@@ -320,7 +254,7 @@ impl Field {
         );
         ui.rect(rect.x, rect.y, rect.w, rect.h, rgb(0), 0.0);
         let mut start = 0;
-        while font.width(&self.text[start..]) > rect.w - 10.0 {
+        while font.rendered_width(ui, &self.text[start..]) > rect.w - 10.0 {
             match self.text[start..].chars().next() {
                 Some(c) => start += c.len_utf8(),
                 None => break,
@@ -362,7 +296,6 @@ mod tests {
         let mut ui = Ui::new();
         ui.begin(854, 480, 2.0);
         let font = BitmapFont::from_atlas(&[]);
-        background(&mut ui);
         dim(&mut ui);
         button(
             &mut ui,

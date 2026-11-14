@@ -8,12 +8,15 @@ use mako_world::SkinModel;
 use wgpu::util::DeviceExt;
 
 use crate::daylight::FogUniform;
+use crate::frame_arena::{ArenaSlice, FrameArena};
+use crate::frame_uniforms::{FrameUniforms, Slot};
 use crate::player_model::{
     ARMOUR_OVERLAY_GROW, ARMOUR_SLOTS, CAPE_BOX, CapeSwing, InventoryLook, PIXEL, PartKind,
     PlayerPose, Skeleton, SkinBox, armour_boxes, armour_layer, box_faces, cape_matrix,
     display_matrix, entity_shade, hand_matrix, inventory_light, inventory_matrix, render_feet,
     root_matrix, skin_boxes,
 };
+use crate::queue_gate::GatedQueue;
 use crate::ui::Color;
 
 pub const SHEET_WIDTH: u32 = 1024;
@@ -608,14 +611,11 @@ struct Range {
 }
 
 struct Stream {
-    label: &'static str,
     bind_group: wgpu::BindGroup,
-    frame: wgpu::Buffer,
+    slot: Slot,
     fog: wgpu::Buffer,
-    vertex_buffer: wgpu::Buffer,
-    index_buffer: wgpu::Buffer,
-    vertex_capacity: usize,
-    index_capacity: usize,
+    vertices: Option<ArenaSlice>,
+    indices: Option<ArenaSlice>,
     ranges: [Range; LAYERS],
 }
 
@@ -623,11 +623,12 @@ impl Stream {
     fn new(
         device: &wgpu::Device,
         label: &'static str,
+        uniforms: &FrameUniforms,
+        slot: Slot,
         layout: &wgpu::BindGroupLayout,
         view: &wgpu::TextureView,
         sampler: &wgpu::Sampler,
     ) -> Self {
-        let frame = buffer(device, label, 64, wgpu::BufferUsages::UNIFORM);
         let fog = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some(label),
             contents: bytemuck::bytes_of(&FogUniform::disabled()),
@@ -639,7 +640,7 @@ impl Stream {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: frame.as_entire_binding(),
+                    resource: uniforms.binding(slot, 64),
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
@@ -655,22 +656,12 @@ impl Stream {
                 },
             ],
         });
-        let vertex_capacity = 4096;
-        let index_capacity = 6144;
         Self {
-            label,
             bind_group,
-            frame,
+            slot,
             fog,
-            vertex_buffer: buffer(
-                device,
-                label,
-                vertex_capacity * VERTEX_SIZE,
-                wgpu::BufferUsages::VERTEX,
-            ),
-            index_buffer: buffer(device, label, index_capacity * 4, wgpu::BufferUsages::INDEX),
-            vertex_capacity,
-            index_capacity,
+            vertices: None,
+            indices: None,
             ranges: [Range::default(); LAYERS],
         }
     }
@@ -681,40 +672,25 @@ impl Stream {
 
     fn prepare(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        uniforms: &mut FrameUniforms,
+        arena: &mut FrameArena,
         view_proj: &Mat4,
         mesh: &EntityMesh,
     ) {
+        self.ranges = [Range::default(); LAYERS];
+        self.vertices = None;
+        self.indices = None;
         if mesh.is_empty() {
-            self.ranges = [Range::default(); LAYERS];
             return;
         }
-        queue.write_buffer(
-            &self.frame,
-            0,
-            bytemuck::cast_slice(&view_proj.to_cols_array()),
-        );
-        let vertices: usize = mesh.batches.iter().map(|b| b.vertices.len()).sum();
-        let indices: usize = mesh.batches.iter().map(|b| b.indices.len()).sum();
-        if vertices > self.vertex_capacity {
-            self.vertex_capacity = vertices.next_power_of_two();
-            self.vertex_buffer = buffer(
-                device,
-                self.label,
-                self.vertex_capacity * VERTEX_SIZE,
-                wgpu::BufferUsages::VERTEX,
-            );
-        }
-        if indices > self.index_capacity {
-            self.index_capacity = indices.next_power_of_two();
-            self.index_buffer = buffer(
-                device,
-                self.label,
-                self.index_capacity * 4,
-                wgpu::BufferUsages::INDEX,
-            );
-        }
+        uniforms.set(self.slot, bytemuck::cast_slice(&view_proj.to_cols_array()));
+        let vertex_count: usize = mesh.batches.iter().map(|b| b.vertices.len()).sum();
+        let index_count: usize = mesh.batches.iter().map(|b| b.indices.len()).sum();
+        let vertices = arena.reserve((vertex_count * VERTEX_SIZE) as u64);
+        let indices = arena.reserve((index_count * 4) as u64);
+        let (Some(vertices), Some(indices)) = (vertices, indices) else {
+            return;
+        };
         let (mut vertex_at, mut index_at) = (0usize, 0usize);
         for (range, batch) in self.ranges.iter_mut().zip(&mesh.batches) {
             *range = Range {
@@ -725,28 +701,33 @@ impl Stream {
             if batch.indices.is_empty() {
                 continue;
             }
-            queue.write_buffer(
-                &self.vertex_buffer,
+            arena.write(
+                &vertices,
                 (vertex_at * VERTEX_SIZE) as u64,
                 bytemuck::cast_slice(&batch.vertices),
             );
-            queue.write_buffer(
-                &self.index_buffer,
+            arena.write(
+                &indices,
                 (index_at * 4) as u64,
                 bytemuck::cast_slice(&batch.indices),
             );
             vertex_at += batch.vertices.len();
             index_at += batch.indices.len();
         }
+        self.vertices = Some(vertices);
+        self.indices = Some(indices);
     }
 
     fn draw(&self, pipelines: &[wgpu::RenderPipeline; LAYERS], pass: &mut wgpu::RenderPass<'_>) {
         if self.is_empty() {
             return;
         }
+        let (Some(vertices), Some(indices)) = (&self.vertices, &self.indices) else {
+            return;
+        };
         pass.set_bind_group(0, &self.bind_group, &[]);
-        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-        pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        pass.set_vertex_buffer(0, vertices.slice());
+        pass.set_index_buffer(indices.slice(), wgpu::IndexFormat::Uint32);
         for (pipeline, range) in pipelines.iter().zip(&self.ranges) {
             if range.count == 0 {
                 continue;
@@ -763,24 +744,11 @@ impl Stream {
 
 pub struct EntityRenderer {
     pipelines: [wgpu::RenderPipeline; LAYERS],
+    depth_reset: wgpu::RenderPipeline,
     sheet: wgpu::Texture,
     world: Stream,
     gui: Stream,
     hand: Stream,
-}
-
-fn buffer(
-    device: &wgpu::Device,
-    label: &str,
-    size: usize,
-    usage: wgpu::BufferUsages,
-) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some(label),
-        size: size as u64,
-        usage: usage | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    })
 }
 
 const VERTEX_SIZE: usize = std::mem::size_of::<EntityVertex>();
@@ -788,6 +756,7 @@ const VERTEX_SIZE: usize = std::mem::size_of::<EntityVertex>();
 impl EntityRenderer {
     pub fn new(
         device: &wgpu::Device,
+        uniforms: &FrameUniforms,
         color_format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,
     ) -> Self {
@@ -853,9 +822,33 @@ impl EntityRenderer {
                 },
             ],
         });
-        let world = Stream::new(device, "world entities", &layout, &view, &sampler);
-        let gui = Stream::new(device, "gui entities", &layout, &view, &sampler);
-        let hand = Stream::new(device, "hand entities", &layout, &view, &sampler);
+        let world = Stream::new(
+            device,
+            "world entities",
+            uniforms,
+            Slot::Entities,
+            &layout,
+            &view,
+            &sampler,
+        );
+        let gui = Stream::new(
+            device,
+            "gui entities",
+            uniforms,
+            Slot::Gui,
+            &layout,
+            &view,
+            &sampler,
+        );
+        let hand = Stream::new(
+            device,
+            "hand entities",
+            uniforms,
+            Slot::Hand,
+            &layout,
+            &view,
+            &sampler,
+        );
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("entities"),
             bind_group_layouts: &[Some(&layout)],
@@ -956,8 +949,48 @@ impl EntityRenderer {
                 additive,
             ),
         ];
+        let depth_reset = {
+            let shader = device.create_shader_module(wgpu::include_wgsl!("depth_reset.wgsl"));
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("depth reset"),
+                bind_group_layouts: &[],
+                immediate_size: 0,
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("depth reset"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: depth_format,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: color_format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::empty(),
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         Self {
             pipelines,
+            depth_reset,
             sheet,
             world,
             gui,
@@ -965,7 +998,7 @@ impl EntityRenderer {
         }
     }
 
-    fn write_region(&self, queue: &wgpu::Queue, data: &[u8], origin: (u32, u32), layout: Region) {
+    fn write_region(&self, queue: &GatedQueue, data: &[u8], origin: (u32, u32), layout: Region) {
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.sheet,
@@ -991,7 +1024,7 @@ impl EntityRenderer {
         );
     }
 
-    pub fn set_skins(&self, queue: &wgpu::Queue, steve: &Image, alex: &Image) -> bool {
+    pub fn set_skins(&self, queue: &GatedQueue, steve: &Image, alex: &Image) -> bool {
         let valid = |image: &Image| {
             image.width == SKIN_SIZE
                 && image.height == SKIN_SIZE
@@ -1006,7 +1039,7 @@ impl EntityRenderer {
         true
     }
 
-    pub fn set_slot(&self, queue: &wgpu::Queue, slot: u16, image: &Image) -> bool {
+    pub fn set_slot(&self, queue: &GatedQueue, slot: u16, image: &Image) -> bool {
         let fits = slot < SKIN_SLOTS
             && image.width == SKIN_SIZE
             && (1..=SKIN_SIZE).contains(&image.height)
@@ -1019,7 +1052,7 @@ impl EntityRenderer {
         true
     }
 
-    pub fn set_font(&self, queue: &wgpu::Queue, gui_rgba: &[u8]) -> bool {
+    pub fn set_font(&self, queue: &GatedQueue, gui_rgba: &[u8]) -> bool {
         if gui_rgba.len() != (GUI_ATLAS_SIZE * GUI_ATLAS_SIZE * 4) as usize {
             return false;
         }
@@ -1039,11 +1072,11 @@ impl EntityRenderer {
         true
     }
 
-    pub fn set_fog(&self, queue: &wgpu::Queue, fog: &FogUniform) {
+    pub fn set_fog(&self, queue: &GatedQueue, fog: &FogUniform) {
         queue.write_buffer(&self.world.fog, 0, bytemuck::bytes_of(fog));
     }
 
-    pub fn set_mob_textures(&self, queue: &wgpu::Queue, textures: &[Option<Image>]) {
+    pub fn set_mob_textures(&self, queue: &GatedQueue, textures: &[Option<Image>]) {
         for (index, image) in textures.iter().take(MOB_TEXTURE_COUNT).enumerate() {
             let Some(image) = image else { continue };
             let spec = MOB_TEXTURES[index];
@@ -1058,7 +1091,7 @@ impl EntityRenderer {
         }
     }
 
-    pub fn set_glint(&self, queue: &wgpu::Queue, image: &Image) -> bool {
+    pub fn set_glint(&self, queue: &GatedQueue, image: &Image) -> bool {
         let fits = image.width == GLINT_SIZE
             && image.height == GLINT_SIZE
             && image.rgba.len() == (GLINT_SIZE * GLINT_SIZE * 4) as usize;
@@ -1070,7 +1103,7 @@ impl EntityRenderer {
         true
     }
 
-    pub fn set_armour(&self, queue: &wgpu::Queue, textures: &[Option<Image>]) {
+    pub fn set_armour(&self, queue: &GatedQueue, textures: &[Option<Image>]) {
         for (index, image) in textures.iter().take(ARMOUR_TEXTURES).enumerate() {
             let Some(image) = image else { continue };
             let fits = image.width == ARMOUR_WIDTH
@@ -1085,36 +1118,41 @@ impl EntityRenderer {
 
     pub fn prepare(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        uniforms: &mut FrameUniforms,
+        arena: &mut FrameArena,
         view_proj: &Mat4,
         mesh: &EntityMesh,
     ) {
-        self.world.prepare(device, queue, view_proj, mesh);
+        self.world.prepare(uniforms, arena, view_proj, mesh);
     }
 
     pub fn prepare_gui(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        uniforms: &mut FrameUniforms,
+        arena: &mut FrameArena,
         projection: &Mat4,
         mesh: &EntityMesh,
     ) {
-        self.gui.prepare(device, queue, projection, mesh);
+        self.gui.prepare(uniforms, arena, projection, mesh);
     }
 
     pub fn prepare_hand(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        uniforms: &mut FrameUniforms,
+        arena: &mut FrameArena,
         projection: &Mat4,
         mesh: &EntityMesh,
     ) {
-        self.hand.prepare(device, queue, projection, mesh);
+        self.hand.prepare(uniforms, arena, projection, mesh);
     }
 
     pub fn has_hand(&self) -> bool {
         !self.hand.is_empty()
+    }
+
+    pub fn reset_depth(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_pipeline(&self.depth_reset);
+        pass.draw(0..3, 0..1);
     }
 
     pub fn draw_hand(&self, pass: &mut wgpu::RenderPass<'_>) {

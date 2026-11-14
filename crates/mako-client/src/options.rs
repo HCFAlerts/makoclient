@@ -2,6 +2,7 @@ use mako_audio::{Category, Volumes};
 use mako_render::{Ui, rgb};
 
 use crate::font::BitmapFont;
+use crate::menu_theme::Palette;
 use crate::widgets::{self, BUTTON_H, Rect};
 
 const SLIDER_W: f32 = 150.0;
@@ -109,31 +110,33 @@ impl SoundOptions {
         }
     }
 
-    pub fn draw(&self, ui: &mut Ui, font: &BitmapFont, volumes: &Volumes, in_game: bool) {
+    pub fn draw(
+        &self,
+        ui: &mut Ui,
+        font: &BitmapFont,
+        volumes: &Volumes,
+        in_game: bool,
+        palette: Palette,
+    ) {
         if !self.open {
             return;
         }
         let size = ui.size();
-        if in_game {
-            widgets::dim(ui);
-        } else {
-            widgets::background(ui);
-        }
+        palette.backdrop(ui, in_game);
         font.draw_centered(ui, size.0 / 2.0, 15.0, "Music & Sound Options", rgb(WHITE));
         let (sliders, done) = layout(size);
         for (category, rect) in sliders {
             let volume = volumes.get(category);
-            widgets::slider(
+            palette.slider(
                 ui,
-                font,
                 rect,
                 &label(category, volume),
                 volume,
                 true,
-                self.cursor,
+                rect.contains(self.cursor),
             );
         }
-        widgets::button(ui, font, done, "Done", true, self.cursor);
+        palette.button(ui, done, done.contains(self.cursor), true, "Done");
     }
 }
 
@@ -231,9 +234,27 @@ mod tests {
         ui.begin(854, 480, 2.0);
         let font = BitmapFont::from_atlas(&[]);
         let mut options = SoundOptions::default();
-        options.draw(&mut ui, &font, &Volumes::default(), false);
+        options.draw(
+            &mut ui,
+            &font,
+            &Volumes::default(),
+            false,
+            Palette::new(Default::default()),
+        );
         options.open();
-        options.draw(&mut ui, &font, &Volumes::default(), true);
-        options.draw(&mut ui, &font, &Volumes::default(), false);
+        options.draw(
+            &mut ui,
+            &font,
+            &Volumes::default(),
+            true,
+            Palette::new(Default::default()),
+        );
+        options.draw(
+            &mut ui,
+            &font,
+            &Volumes::default(),
+            false,
+            Palette::new(Default::default()),
+        );
     }
 }
