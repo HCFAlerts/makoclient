@@ -72,7 +72,7 @@ impl WorldSave {
         now: Instant,
     ) -> std::io::Result<Self> {
         let (sender, receiver) = channel::<Job>();
-        let terrain = Terrain::new(meta.seed);
+        let terrain = Terrain::with_generator(meta.seed, meta.generator);
         let worker = std::thread::Builder::new()
             .name("mako-world-save".into())
             .spawn(move || {
@@ -234,7 +234,11 @@ mod tests {
         assert_eq!(meta.time_of_day, 6000);
         assert_eq!(meta.player.map(|p| p.x), Some(8.5));
         assert_eq!(store.len(), 1);
-        let (_, loaded, _) = sandbox::open(Terrain::new(meta.seed), store, None);
+        let (_, loaded, _) = sandbox::open(
+            Terrain::with_generator(meta.seed, meta.generator),
+            store,
+            None,
+        );
         assert_eq!(
             (
                 loaded.block(x, 120, z),
