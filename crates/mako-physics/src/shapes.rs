@@ -385,7 +385,7 @@ fn door(world: &World, x: i32, y: i32, z: i32, meta: u8, put: &mut impl FnMut([f
     };
     let facing = lower & 3;
     let open = lower & 4 != 0;
-    let hinge_left = upper & 1 == 0;
+    let hinge_left = upper & 1 != 0;
     let f = 0.1875;
     let b = if open {
         match (facing, hinge_left) {
@@ -643,6 +643,10 @@ const BUSH: u8 = 1;
 const SMALL: u8 = 2;
 const TORCH: u8 = 3;
 const FULL_OUTLINE: u8 = 4;
+const BUTTON: u8 = 5;
+const BREWING_STAND: u8 = 6;
+const LEVER: u8 = 7;
+const CAKE: u8 = 8;
 
 const fn build_outline() -> [u8; 256] {
     let mut t = [0u8; 256];
@@ -655,7 +659,37 @@ const fn build_outline() -> [u8; 256] {
     t[76] = TORCH;
     t[30] = FULL_OUTLINE;
     t[175] = FULL_OUTLINE;
+    t[77] = BUTTON;
+    t[143] = BUTTON;
+    t[117] = BREWING_STAND;
+    t[69] = LEVER;
+    t[92] = CAKE;
     t
+}
+
+fn lever_box(meta: u8) -> [f64; 6] {
+    let (lo, hi) = (0.25, 0.75);
+    match meta & 7 {
+        0 | 7 => [lo, 0.4, lo, hi, 1.0, hi],
+        1 => [0.0, 0.2, 0.3125, 0.375, 0.8, 0.6875],
+        2 => [0.625, 0.2, 0.3125, 1.0, 0.8, 0.6875],
+        3 => [0.3125, 0.2, 0.0, 0.6875, 0.8, 0.375],
+        4 => [0.3125, 0.2, 0.625, 0.6875, 0.8, 1.0],
+        _ => [lo, 0.0, lo, hi, 0.6, hi],
+    }
+}
+
+fn button_box(meta: u8) -> [f64; 6] {
+    let depth = if meta & 8 != 0 { 0.0625 } else { 0.125 };
+    let (lo, hi, low, high) = (0.3125, 0.6875, 0.375, 0.625);
+    match meta & 7 {
+        0 => [lo, 1.0 - depth, low, hi, 1.0, high],
+        1 => [0.0, low, lo, depth, high, hi],
+        2 => [1.0 - depth, low, lo, 1.0, high, hi],
+        3 => [lo, low, 0.0, hi, high, depth],
+        4 => [lo, low, 1.0 - depth, hi, high, 1.0],
+        _ => [lo, 0.0, low, hi, depth, high],
+    }
 }
 
 static OUTLINE: [u8; 256] = build_outline();
@@ -702,6 +736,23 @@ pub fn selection_boxes(
         }
         FULL_OUTLINE => {
             put([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+            return true;
+        }
+        BUTTON => {
+            put(button_box(meta));
+            return true;
+        }
+        LEVER => {
+            put(lever_box(meta));
+            return true;
+        }
+        CAKE => {
+            let min = f64::from(f32::from(1 + (meta & 7) * 2) / 16.0f32);
+            put([min, 0.0, 0.0625, 0.9375, 0.5, 0.9375]);
+            return true;
+        }
+        BREWING_STAND => {
+            put([0.0, 0.0, 0.0, 1.0, 0.125, 1.0]);
             return true;
         }
         _ => {}

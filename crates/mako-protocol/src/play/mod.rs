@@ -1,4 +1,5 @@
 pub mod clientbound;
+pub mod particle;
 pub mod players;
 pub mod server_ui;
 pub mod serverbound;
@@ -30,6 +31,7 @@ pub enum ClientboundPacket {
     BlockBreakAnimation(clientbound::BlockBreakAnimation),
     MapChunkBulk(clientbound::MapChunkBulk),
     ChangeGameState(clientbound::ChangeGameState),
+    SpawnGlobalEntity(clientbound::SpawnGlobalEntity),
     PluginMessage(clientbound::PluginMessage),
     Disconnect(clientbound::Disconnect),
     SetCompression(clientbound::SetCompression),
@@ -45,6 +47,7 @@ pub enum ClientboundPacket {
     EntityTeleport(clientbound::EntityTeleport),
     EntityHeadLook(clientbound::EntityHeadLook),
     Explosion(clientbound::Explosion),
+    Particle(particle::Particle),
     SetExperience(clientbound::SetExperience),
     PlayerListItem(players::PlayerListItem),
     Animation(players::Animation),
@@ -99,6 +102,9 @@ impl ClientboundPacket {
             }
             c::MapChunkBulk::ID => Self::MapChunkBulk(c::MapChunkBulk::decode(payload)?),
             c::ChangeGameState::ID => Self::ChangeGameState(c::ChangeGameState::decode(payload)?),
+            c::SpawnGlobalEntity::ID => {
+                Self::SpawnGlobalEntity(c::SpawnGlobalEntity::decode(payload)?)
+            }
             c::PluginMessage::ID => Self::PluginMessage(c::PluginMessage::decode(payload)?),
             c::Disconnect::ID => Self::Disconnect(c::Disconnect::decode(payload)?),
             c::SetCompression::ID => Self::SetCompression(c::SetCompression::decode(payload)?),
@@ -118,6 +124,7 @@ impl ClientboundPacket {
             c::EntityTeleport::ID => Self::EntityTeleport(c::EntityTeleport::decode(payload)?),
             c::EntityHeadLook::ID => Self::EntityHeadLook(c::EntityHeadLook::decode(payload)?),
             c::Explosion::ID => Self::Explosion(c::Explosion::decode(payload)?),
+            particle::Particle::ID => Self::Particle(particle::Particle::decode(payload)?),
             c::SetExperience::ID => Self::SetExperience(c::SetExperience::decode(payload)?),
             players::PlayerListItem::ID => {
                 Self::PlayerListItem(players::PlayerListItem::decode(payload)?)
@@ -370,6 +377,15 @@ mod tests {
         round_trip(c::ChangeGameState {
             reason: 3,
             value: 1.0,
+        });
+        round_trip(c::SpawnGlobalEntity {
+            entity_id: 300,
+            kind: 1,
+            pos: mako_world::FixedPos {
+                x: -64,
+                y: 70 * 32,
+                z: 96,
+            },
         });
         round_trip(c::PluginMessage {
             channel: "MC|Brand".into(),

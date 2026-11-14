@@ -1,4 +1,5 @@
 mod aabb;
+mod activate;
 mod combat;
 mod dig;
 mod liquid;

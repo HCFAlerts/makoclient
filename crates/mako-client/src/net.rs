@@ -1,5 +1,6 @@
 use std::sync::mpsc::TryRecvError;
 
+use crate::particles::ParticleEvent;
 use anyhow::{Context, Result, anyhow};
 use mako_auth::{Auth, Endpoints, GameSession};
 use mako_physics::{DigStatus, EntityAction, MovePacket, TickOutput};
@@ -10,7 +11,8 @@ use mako_protocol::client::{
 use mako_protocol::codec::Position;
 use mako_protocol::play::ClientPacket;
 use mako_protocol::play::players::{
-    ANIMATION_SWING_ARM, ANIMATION_TAKE_DAMAGE, STATUS_HURT, STATUS_ITEM_USE_FINISHED,
+    ANIMATION_CRITICAL_EFFECT, ANIMATION_MAGIC_CRITICAL_EFFECT, ANIMATION_SWING_ARM,
+    ANIMATION_TAKE_DAMAGE, STATUS_HURT, STATUS_ITEM_USE_FINISHED,
 };
 use mako_protocol::play::server_ui::TitleAction;
 use mako_protocol::play::serverbound::{
@@ -27,6 +29,7 @@ use mako_world::{EntityKind, ItemStack, Worn};
 
 const MAX_EVENTS_PER_POLL: usize = 4096;
 const MAX_CHAT_CHARS: usize = mako_protocol::play::serverbound::MAX_CHAT_CHARS;
+const MAX_PARTICLE_EVENTS: usize = 4096;
 const HARDCORE_FLAG: u8 = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -209,6 +212,9 @@ pub struct Changes {
     pub ui: Vec<UiEvent>,
     pub plugin: Vec<(String, Vec<u8>)>,
     pub effects: Vec<(u8, i8, i32)>,
+    pub weather: Vec<(u8, f32)>,
+    pub lightning: Vec<[f32; 3]>,
+    pub particles: Vec<ParticleEvent>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -346,6 +352,14 @@ impl NetSession {
             }
             ServerEvent::GameState { reason: 3, value } => {
                 changes.gamemode = Some(value as u8);
+            }
+            ServerEvent::GameState {
+                reason: reason @ (1 | 2 | 7 | 8),
+                value,
+            } => changes.weather.push((reason, value)),
+            ServerEvent::LightningSpawned { pos, .. } => {
+                let (x, y, z) = pos.to_blocks();
+                changes.lightning.push([x as f32, y as f32, z as f32]);
             }
             ServerEvent::ChunkLoaded(pos, column) => {
                 world.insert_column(pos, column);
@@ -522,6 +536,12 @@ impl NetSession {
             ServerEvent::EntityAnimation { id, animation } => match animation {
                 ANIMATION_SWING_ARM => changes.entity_events.push((id, EntityEvent::Swing)),
                 ANIMATION_TAKE_DAMAGE => changes.entity_events.push((id, EntityEvent::Hurt)),
+                ANIMATION_CRITICAL_EFFECT | ANIMATION_MAGIC_CRITICAL_EFFECT => {
+                    changes.particles.push(ParticleEvent::Animation {
+                        entity: id,
+                        kind: animation,
+                    });
+                }
                 _ => {}
             },
             ServerEvent::EntityStatus { id, status } => {
@@ -561,7 +581,17 @@ impl NetSession {
                 volume,
                 pitch,
             }),
+            ServerEvent::Particle(packet) => {
+                if changes.particles.len() < MAX_PARTICLE_EVENTS {
+                    changes.particles.push(ParticleEvent::Packet(packet));
+                }
+            }
             ServerEvent::WorldEffect { id, position, data } => {
+                if changes.particles.len() < MAX_PARTICLE_EVENTS {
+                    changes
+                        .particles
+                        .push(ParticleEvent::World { id, position, data });
+                }
                 if id == EFFECT_BLOCK_BREAK {
                     changes.sounds.push(NetSound::BlockBroken {
                         at: position,
@@ -585,9 +615,15 @@ impl NetSession {
             }
             ServerEvent::Explosion {
                 center,
+                radius,
                 blocks,
                 player_motion,
             } => {
+                changes.particles.push(ParticleEvent::Explosion {
+                    center,
+                    radius,
+                    blocks: blocks.clone(),
+                });
                 changes.sounds.push(NetSound::Explosion {
                     at: center.map(f64::from),
                 });

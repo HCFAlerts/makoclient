@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
-use mako_assets::BlockAtlas;
+use mako_assets::{Animator, BlockAtlas};
 use mako_world::SectionPos;
 use mako_world::blocks::{render_tables, tint};
 use wgpu::util::DeviceExt;
@@ -125,6 +125,9 @@ pub struct WorldRenderer {
     sun_brightness: f32,
     gamma: f32,
     ambient_light: f32,
+    atlas_texture: wgpu::Texture,
+    atlas_view: wgpu::TextureView,
+    animator: Option<Animator>,
     page_vertices: u32,
     multi_draw: bool,
     indirect_buffer: Option<wgpu::Buffer>,
@@ -448,6 +451,9 @@ impl WorldRenderer {
             sun_brightness: 1.0,
             gamma: 0.0,
             ambient_light: 0.0,
+            atlas_texture,
+            atlas_view,
+            animator: None,
             page_vertices,
             multi_draw,
             indirect_buffer: None,
@@ -456,6 +462,52 @@ impl WorldRenderer {
             draw_groups: [Vec::new(), Vec::new(), Vec::new()],
             stats: WorldStats::default(),
         }
+    }
+
+    pub fn atlas_view(&self) -> &wgpu::TextureView {
+        &self.atlas_view
+    }
+
+    pub fn light_params(&self) -> [f32; 4] {
+        [self.sun_brightness, self.gamma, self.ambient_light, 0.0]
+    }
+
+    pub fn set_animations(&mut self, animator: Animator) {
+        self.animator = (!animator.is_empty()).then_some(animator);
+    }
+
+    pub fn tick_animations(&mut self) {
+        profiling::scope!("animated textures");
+        let Some(animator) = &mut self.animator else {
+            return;
+        };
+        let texture = &self.atlas_texture;
+        let queue = &self.queue;
+        animator.tick(|update| {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: update.x,
+                        y: update.y,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                update.rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(update.size * 4),
+                    rows_per_image: Some(update.size),
+                },
+                wgpu::Extent3d {
+                    width: update.size,
+                    height: update.size,
+                    depth_or_array_layers: 1,
+                },
+            );
+        });
     }
 
     pub fn stats(&self) -> WorldStats {
