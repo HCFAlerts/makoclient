@@ -43,6 +43,7 @@ mod packs;
 mod particles;
 mod projectiles;
 mod sandbox;
+mod saves;
 mod scoreboard_ui;
 mod screenshot;
 mod server_ui;
@@ -64,6 +65,7 @@ mod vitals;
 mod wallpaper;
 mod weather;
 mod widgets;
+mod world_screen;
 mod world_sounds;
 
 use anyhow::{Context, Result, bail};

@@ -8,6 +8,7 @@ mod kits;
 mod messages;
 mod overworld;
 mod physics;
+mod save;
 mod server;
 
 pub use arena::{PIT_CENTER, PrewarmedArena, SPAWN_POS};
@@ -19,8 +20,11 @@ pub use messages::{
     BlockActionKind, BotCombatStats, BotMode, ClientMessage, EnvironmentControl, KitPreset,
     LocalMessage, PlayerInput, ProtocolVersion, SandboxConfig, WeatherState,
 };
-pub use overworld::{
-    chunk as overworld_chunk, height as overworld_height, spawn_pos as overworld_spawn,
-};
+pub use overworld::Terrain;
 pub use physics::{MoveQuery, body_box, move_body, reach_to_box, sprint_horizontal_scale};
+pub use save::{
+    ChunkStore, FORMAT_VERSION, GameMode, MAX_NAME_CHARS, PlayerState, SECTION_BLOCKS,
+    SECTIONS_PER_CHUNK, SaveError, SavedChunk, Saves, WorldEntry, WorldMeta, now_ms, random_seed,
+    read_meta, seed_from_text, write_chunks, write_meta,
+};
 pub use server::IntegratedServerHandle;
