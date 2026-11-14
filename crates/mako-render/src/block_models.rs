@@ -234,7 +234,7 @@ fn quantise_position(units: f32) -> u16 {
     steps.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-fn quantise_uv(value: f32) -> u8 {
+pub(crate) fn quantise_uv(value: f32) -> u8 {
     (value.clamp(0.0, MAX_UV) * UV_STEPS).round() as u8
 }
 

@@ -1,4 +1,5 @@
 use mako_world::blocks::{RenderKind, RenderTables, StateRender, render_tables, tint};
+use mako_world::flow;
 use mako_world::light::{MAX_LIGHT, light_tables};
 use mako_world::model_state::{self, Dynamic};
 use mako_world::{BlockState, ColumnPos, SECTION_SIZE, Section, SectionPos, World};
@@ -32,6 +33,7 @@ const PAD: usize = SECTION_SIZE + 2;
 const PAD_LAYER: usize = PAD * PAD;
 const PAD_VOLUME: usize = PAD * PAD * PAD;
 const FULL: u32 = 16;
+const MODEL_UNITS: u32 = 128;
 
 const FACE_OFFSETS: [isize; 6] = [
     PAD_LAYER as isize,
@@ -633,10 +635,7 @@ impl Mesher {
                     if info.kind == RenderKind::Unsupported {
                         if let Some(set) = models {
                             let neighbour = |dx: i32, dy: i32, dz: i32| {
-                                let offset = dx as isize
-                                    + dz as isize * PAD as isize
-                                    + dy as isize * PAD_LAYER as isize;
-                                padded[i.wrapping_add_signed(offset)]
+                                padded[i.wrapping_add_signed(cell_offset(dx, dy, dz))]
                             };
                             let model = set.kind(state).and_then(|kind| {
                                 let code = match kind {
@@ -702,10 +701,15 @@ impl Mesher {
                         } else {
                             0
                         };
-                    let tops = if info.liquid {
-                        liquid_heights(tables, padded, i, info.group)
+                    let (tops, flow) = if info.liquid {
+                        (
+                            liquid_heights(tables, padded, i, info.group),
+                            flow::flow_vector(|dx, dy, dz| {
+                                padded[i.wrapping_add_signed(cell_offset(dx, dy, dz))]
+                            }),
+                        )
                     } else {
-                        [[FULL; 2]; 2]
+                        ([[FULL; 2]; 2], (0, 0))
                     };
                     for (face, offset) in FACE_OFFSETS.iter().enumerate() {
                         let n = i.wrapping_add_signed(*offset);
@@ -723,6 +727,17 @@ impl Mesher {
                         let lights = cells.face_lights(n, face, settings.smooth_lighting);
                         let rotation = if face == 0 { top_rotation } else { 0 };
                         let tint = tinter.slot(info.tint[face], origin[0], origin[2]);
+                        if face == 0 && flow != (0, 0) {
+                            emit_flowing_top(
+                                &mut lists[FACE_CROSS as usize],
+                                info,
+                                origin,
+                                &tops,
+                                &lights,
+                                (tint, flow::flow_angle(flow)),
+                            );
+                            continue;
+                        }
                         emit_face(
                             &mut lists[face_slot(face, &tops)],
                             info,
@@ -800,6 +815,41 @@ fn emit_face(
             overlay,
             tint,
             rotation,
+            sky: light.sky,
+            block: light.block,
+            ao: light.ao,
+        }));
+    }
+}
+
+fn cell_offset(dx: i32, dy: i32, dz: i32) -> isize {
+    dx as isize + dz as isize * PAD as isize + dy as isize * PAD_LAYER as isize
+}
+
+fn emit_flowing_top(
+    list: &mut Vec<PackedVertex>,
+    info: &StateRender,
+    origin: [u32; 3],
+    tops: &[[u32; 2]; 2],
+    lights: &[VertexLight; 4],
+    (tint, angle): (u32, f32),
+) {
+    let (sin, cos) = angle.sin_cos();
+    for (corner, c) in FACE_CORNERS[0].iter().enumerate() {
+        let ox = if c[0] == 0 { -1.0 } else { 1.0 };
+        let oz = if c[2] == 0 { -1.0 } else { 1.0 };
+        let light = lights[corner];
+        list.push(PackedVertex::pack_model(ModelVertexFields {
+            x: (origin[0] + c[0]) * MODEL_UNITS + MODEL_BIAS,
+            y: origin[1] * MODEL_UNITS
+                + tops[c[0] as usize][c[2] as usize] * (MODEL_UNITS / FULL)
+                + MODEL_BIAS,
+            z: (origin[2] + c[2]) * MODEL_UNITS + MODEL_BIAS,
+            u: u32::from(block_models::quantise_uv(8.0 + 4.0 * (ox * cos + oz * sin))),
+            v: u32::from(block_models::quantise_uv(8.0 + 4.0 * (oz * cos - ox * sin))),
+            tile: u32::from(info.tex[2]),
+            tint,
+            shade: 0,
             sky: light.sky,
             block: light.block,
             ao: light.ao,
@@ -893,7 +943,7 @@ fn emit_model(
     let mut tints = [None; tint::COUNT];
     let mut cached: [Option<[VertexLight; 4]>; 6] = [None; 6];
     let half = MODEL_BIAS + 64;
-    let base = origin.map(|o| o * 128);
+    let base = origin.map(|o| o * MODEL_UNITS);
     for quad in set.quads(model) {
         let cull = usize::from(quad.cull);
         let neighbour = (cull < 6).then(|| i.wrapping_add_signed(FACE_OFFSETS[cull]));

@@ -686,8 +686,10 @@ fn look(b: &mut Interner, id: u16, meta: u8) -> Look {
             Look::all(t(pick(&names, m & 7)))
         }
         7 => Look::all(t("bedrock")),
-        8 | 9 => Look::all(t("water_still")).tinted(tint::WATER),
-        10 | 11 => Look::all(t("lava_still")),
+        8 | 9 => {
+            Look::column(t("water_still"), t("water_flow"), t("water_still")).tinted(tint::WATER)
+        }
+        10 | 11 => Look::column(t("lava_still"), t("lava_flow"), t("lava_still")),
         12 => Look::all(t(if meta == 1 { "red_sand" } else { "sand" })),
         13 => Look::all(t("gravel")),
         14 => Look::all(t("gold_ore")),
