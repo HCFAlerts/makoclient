@@ -73,9 +73,9 @@ pub struct HudFrame<'a> {
     pub sample: bool,
 }
 
-struct PotionKind {
-    id: u8,
-    key: &'static str,
+pub(crate) struct PotionKind {
+    pub(crate) id: u8,
+    pub(crate) key: &'static str,
     name: &'static str,
     icon: Option<u8>,
 }
@@ -89,7 +89,7 @@ const fn potion(id: u8, key: &'static str, name: &'static str, icon: Option<u8>)
     }
 }
 
-const POTIONS: [PotionKind; 23] = [
+pub(crate) const POTIONS: [PotionKind; 23] = [
     potion(1, "potion.moveSpeed", "Speed", Some(0)),
     potion(2, "potion.moveSlowdown", "Slowness", Some(1)),
     potion(3, "potion.digSpeed", "Haste", Some(2)),

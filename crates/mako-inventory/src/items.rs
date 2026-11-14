@@ -22,7 +22,7 @@ const COLORS: [&str; 16] = [
     "red",
     "black",
 ];
-const DYES: [&str; 16] = [
+pub const DYES: [&str; 16] = [
     "black",
     "red",
     "green",
