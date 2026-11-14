@@ -10,6 +10,7 @@ mod chat_view;
 mod containers;
 mod crosshair;
 mod demo;
+mod favicon;
 mod font;
 #[cfg(feature = "frame-log")]
 mod framelog;
@@ -24,8 +25,9 @@ mod hud_mods;
 mod input;
 mod items;
 mod keybinds;
-mod language;
+mod lan;
 mod lan_ui;
+mod language;
 mod limiter;
 mod links;
 mod menu;

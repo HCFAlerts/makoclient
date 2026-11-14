@@ -9,6 +9,11 @@ use crate::queue_gate::GatedQueue;
 const ATLAS_SIZE: u32 = 1024;
 const GUI_WIDTH: u32 = mako_assets::GUI_ATLAS_SIZE;
 const GUI_HEIGHT: u32 = mako_assets::GUI_ATLAS_HEIGHT;
+pub const ICON_SIZE: u32 = 64;
+const ICON_COLS: u32 = 8;
+const ICON_ROWS: u32 = 9;
+pub const ICON_SLOTS: u16 = (ICON_COLS * ICON_ROWS) as u16;
+const ICON_SHEET: (u32, u32) = (ICON_COLS * ICON_SIZE, ICON_ROWS * ICON_SIZE);
 const GLYPH_PADDING: u32 = 1;
 const MAX_TEXT_PX: f32 = 256.0;
 const REGULAR_TTF: &[u8] = include_bytes!("../assets/fonts/Poppins-Regular.ttf");
@@ -332,6 +337,38 @@ impl Ui {
         self.push_quad(base);
     }
 
+    pub fn icon(&mut self, x: f32, y: f32, w: f32, h: f32, slot: u16, tint: Color) {
+        if w <= 0.0 || h <= 0.0 || tint[3] <= 0.0 || slot >= ICON_SLOTS {
+            return;
+        }
+        let s = self.scale;
+        let (x, y, w, h) = (x * s, y * s, w * s, h * s);
+        let slot = u32::from(slot);
+        let (sw, sh) = (ICON_SHEET.0 as f32, ICON_SHEET.1 as f32);
+        let (u0, v0) = (
+            (slot % ICON_COLS * ICON_SIZE) as f32 / sw,
+            (slot / ICON_COLS * ICON_SIZE) as f32 / sh,
+        );
+        let (u1, v1) = (u0 + ICON_SIZE as f32 / sw, v0 + ICON_SIZE as f32 / sh);
+        let base = self.vertices.len() as u32;
+        for (px, py, u, v) in [
+            (x, y, u0, v0),
+            (x + w, y, u1, v0),
+            (x + w, y + h, u1, v1),
+            (x, y + h, u0, v1),
+        ] {
+            self.vertices.push(UiVertex {
+                pos: [px, py],
+                uv: [u, v],
+                color: tint,
+                local: [0.0, 0.0],
+                half: [0.0, 0.0],
+                shape: [0.0, 5.0],
+            });
+        }
+        self.push_quad(base);
+    }
+
     pub fn quad(&mut self, x: f32, y: f32, pos: &[[f32; 2]; 4], uv: &[[f32; 2]; 4], tint: Color) {
         if tint[3] <= 0.0 {
             return;
@@ -552,6 +589,8 @@ pub struct UiRenderer {
     linear: wgpu::Sampler,
     backdrop: wgpu::TextureView,
     theme: wgpu::TextureView,
+    icons: wgpu::Texture,
+    icons_view: wgpu::TextureView,
     index_count: u32,
     split: u32,
     screen_size: [f32; 2],
@@ -634,6 +673,26 @@ impl UiRenderer {
         });
         let backdrop = Self::pixel_texture(device, queue, [0, 0, 0, 255]);
         let theme = Self::pixel_texture(device, queue, [0, 0, 0, 0]);
+        let icons = device.create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some("ui server icons"),
+                size: wgpu::Extent3d {
+                    width: ICON_SHEET.0,
+                    height: ICON_SHEET.1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &vec![0; (ICON_SHEET.0 * ICON_SHEET.1 * 4) as usize],
+        );
+        let icons_view = icons.create_view(&Default::default());
         let screen = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("ui screen"),
             contents: bytemuck::bytes_of(&ScreenUniform {
@@ -680,10 +739,20 @@ impl UiRenderer {
                     count: None,
                 },
                 texture_entry(6),
+                texture_entry(7),
             ],
         });
         let bind_group = Self::make_bind_group(
-            device, &layout, &screen, &view, &sampler, &gui_view, &backdrop, &linear, &theme,
+            device,
+            &layout,
+            &screen,
+            &view,
+            &sampler,
+            &gui_view,
+            &backdrop,
+            &linear,
+            &theme,
+            &icons_view,
         );
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("ui"),
@@ -750,6 +819,8 @@ impl UiRenderer {
             linear,
             backdrop,
             theme,
+            icons,
+            icons_view,
             index_count: 0,
             split: 0,
         }
@@ -805,6 +876,7 @@ impl UiRenderer {
         backdrop: &wgpu::TextureView,
         linear: &wgpu::Sampler,
         theme: &wgpu::TextureView,
+        icons: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ui"),
@@ -838,6 +910,10 @@ impl UiRenderer {
                     binding: 6,
                     resource: wgpu::BindingResource::TextureView(theme),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(icons),
+                },
             ],
         })
     }
@@ -853,6 +929,7 @@ impl UiRenderer {
             &self.backdrop,
             &self.linear,
             &self.theme,
+            &self.icons_view,
         );
     }
 
@@ -944,6 +1021,37 @@ impl UiRenderer {
             wgpu::Extent3d {
                 width: GUI_WIDTH,
                 height: GUI_HEIGHT,
+                depth_or_array_layers: 1,
+            },
+        );
+        true
+    }
+
+    pub fn set_icon(&self, queue: &GatedQueue, slot: u16, rgba: &[u8]) -> bool {
+        if slot >= ICON_SLOTS || rgba.len() != (ICON_SIZE * ICON_SIZE * 4) as usize {
+            return false;
+        }
+        let slot = u32::from(slot);
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.icons,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: slot % ICON_COLS * ICON_SIZE,
+                    y: slot / ICON_COLS * ICON_SIZE,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(ICON_SIZE * 4),
+                rows_per_image: Some(ICON_SIZE),
+            },
+            wgpu::Extent3d {
+                width: ICON_SIZE,
+                height: ICON_SIZE,
                 depth_or_array_layers: 1,
             },
         );

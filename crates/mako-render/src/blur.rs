@@ -12,7 +12,12 @@ pub(crate) struct BackgroundBlur {
 }
 
 impl BackgroundBlur {
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, size: (u32, u32)) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        size: (u32, u32),
+        plain: bool,
+    ) -> Self {
         let texture = |label, (width, height)| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
@@ -118,7 +123,7 @@ impl BackgroundBlur {
             horizontal_view,
             blurred,
             horizontal: pipeline("horizontal"),
-            vertical: pipeline("vertical"),
+            vertical: pipeline(if plain { "vertical_plain" } else { "vertical" }),
             copy: pipeline("copy"),
         }
     }

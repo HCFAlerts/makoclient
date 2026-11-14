@@ -224,6 +224,7 @@ pub struct App {
     game_frames: u32,
     capture_requested: bool,
     wallpaper: crate::wallpaper::Loader,
+    panorama_loaded: bool,
     fps: u32,
     fps_presented: u64,
     last_frame: Instant,
@@ -340,6 +341,16 @@ pub fn load_shadow_texture(renderer: &mut Renderer) -> bool {
         Ok(image) => renderer.set_shadow_texture(&image),
         Err(error) => {
             log::warn!("cannot load the 1.8.9 shadow texture, shadows are not drawn: {error}");
+            false
+        }
+    }
+}
+
+pub fn load_panorama_textures(renderer: &mut Renderer) -> bool {
+    match crate::wallpaper::panorama_faces() {
+        Some(faces) => renderer.set_panorama_textures(&faces),
+        None => {
+            log::warn!("cannot load 1.8.9 panorama textures, the theme wallpaper is used");
             false
         }
     }
@@ -766,6 +777,7 @@ impl App {
             game_frames: 0,
             capture_requested: false,
             wallpaper: crate::wallpaper::Loader::default(),
+            panorama_loaded: false,
             fps: 0,
             fps_presented: 0,
             last_frame: now,
@@ -954,6 +966,7 @@ impl App {
                 })
                 .collect(),
         );
+        self.panorama_loaded = load_panorama_textures(&mut renderer);
         if let Some(target) = self.options.connect.clone() {
             self.menu.page = Page::Connecting {
                 target: format!("{}:{}", target.host, target.port),
@@ -3587,7 +3600,7 @@ impl App {
                 });
             }
         } else {
-            self.menu.poll();
+            self.menu.poll(now);
             self.poll_connect();
             self.poll_launch();
         }
@@ -3643,6 +3656,15 @@ impl App {
             let view = self.wallpaper.view(now);
             self.mod_menu.set_wallpaper(view);
             self.menu.set_wallpaper(view);
+            let panorama = self.panorama_loaded
+                && !self.in_game
+                && self.mods.config.wallpaper == mako_mods::Wallpaper::Panorama;
+            gfx.renderer.set_panorama(
+                panorama,
+                now.saturating_duration_since(self.session_started_at)
+                    .as_secs_f64(),
+            );
+            self.menu.set_panorama(panorama);
         }
         self.update_weather(dt);
         if let Some(s) = &mut self.frame_stats {
@@ -3846,6 +3868,7 @@ impl App {
         let Some(gfx) = &mut self.gfx else { return };
         *gfx.renderer.gui_entities_mut() = gui_models;
         self.skins.pump(&gfx.renderer);
+        self.menu.pump_icons(&gfx.renderer);
         self.mesh_queue.pump(
             &self.world,
             gfx.renderer.world_mut(),
@@ -3962,8 +3985,10 @@ impl ApplicationHandler for App {
                     let (width, height) = gfx.renderer.size();
                     let scale = f64::from(self.gui_scale(width, height));
                     let (x, y) = ((position.x / scale) as f32, (position.y / scale) as f32);
+                    let size = (width as f32 / scale as f32, height as f32 / scale as f32);
                     self.hud.set_cursor(x, y);
                     self.menu.set_cursor(x, y);
+                    self.menu.drag_move(size);
                 }
             }
             WindowEvent::MouseInput {
@@ -3981,6 +4006,11 @@ impl ApplicationHandler for App {
                     }
                 }
             }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } if !self.in_game || self.waiting_for_spawn.is_some() => self.menu.release(),
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
@@ -4041,7 +4071,9 @@ impl ApplicationHandler for App {
                     return;
                 };
                 if event.state == ElementState::Pressed
-                    && let Some(menu_event) = self.menu.key(code, event.text.as_deref(), &self.lang)
+                    && let Some(menu_event) =
+                        self.menu
+                            .key(code, event.text.as_deref(), self.shift, &self.lang)
                 {
                     self.menu_event(menu_event, event_loop);
                 }

@@ -141,17 +141,19 @@ pub enum Wallpaper {
     #[default]
     Theme,
     Off,
+    Panorama,
     Picture(usize),
 }
 
 impl Wallpaper {
-    pub const COUNT: usize = WALLPAPERS.len() + 2;
+    pub const COUNT: usize = WALLPAPERS.len() + 3;
 
     pub fn from_index(index: usize) -> Self {
         match index % Self::COUNT {
             0 => Self::Theme,
             1 => Self::Off,
-            n => Self::Picture(n - 2),
+            2 => Self::Panorama,
+            n => Self::Picture(n - 3),
         }
     }
 
@@ -159,7 +161,8 @@ impl Wallpaper {
         match self {
             Self::Theme => 0,
             Self::Off => 1,
-            Self::Picture(n) => n.min(WALLPAPERS.len() - 1) + 2,
+            Self::Panorama => 2,
+            Self::Picture(n) => n.min(WALLPAPERS.len() - 1) + 3,
         }
     }
 
@@ -167,6 +170,7 @@ impl Wallpaper {
         match self {
             Self::Theme => "theme",
             Self::Off => "none",
+            Self::Panorama => "panorama",
             Self::Picture(n) => WALLPAPERS[n.min(WALLPAPERS.len() - 1)].0,
         }
     }
@@ -175,6 +179,7 @@ impl Wallpaper {
         match key {
             "theme" => Some(Self::Theme),
             "none" => Some(Self::Off),
+            "panorama" => Some(Self::Panorama),
             _ => WALLPAPERS
                 .iter()
                 .position(|(k, _)| *k == key)
@@ -186,6 +191,7 @@ impl Wallpaper {
         match self {
             Self::Theme => "Match theme",
             Self::Off => "None",
+            Self::Panorama => "Panorama",
             Self::Picture(n) => WALLPAPERS[n.min(WALLPAPERS.len() - 1)].1,
         }
     }
@@ -193,7 +199,7 @@ impl Wallpaper {
     pub fn picture(self, theme: MenuTheme) -> Option<&'static str> {
         let key = match self {
             Self::Theme => theme.wallpaper(),
-            Self::Off => return None,
+            Self::Off | Self::Panorama => return None,
             Self::Picture(n) => WALLPAPERS[n.min(WALLPAPERS.len() - 1)].0,
         };
         WALLPAPERS.iter().map(|(k, _)| *k).find(|k| *k == key)
@@ -587,6 +593,12 @@ mod tests {
         );
         assert_eq!(Wallpaper::from_index(Wallpaper::COUNT), Wallpaper::Theme);
         assert_eq!(Wallpaper::Picture(15).index(), Wallpaper::COUNT - 1);
+        assert_eq!(Wallpaper::from_key("panorama"), Some(Wallpaper::Panorama));
+        assert_eq!(Wallpaper::Panorama.key(), "panorama");
+        assert_eq!(Wallpaper::Panorama.label(), "Panorama");
+        assert_eq!(Wallpaper::from_index(2), Wallpaper::Panorama);
+        assert_eq!(Wallpaper::Panorama.index(), 2);
+        assert_eq!(Wallpaper::Panorama.picture(MenuTheme::Default), None);
         for theme in MenuTheme::ALL {
             assert!(
                 Wallpaper::Theme.picture(theme).is_some(),
@@ -595,6 +607,23 @@ mod tests {
             );
         }
         assert_eq!(Wallpaper::from_key("missing"), None);
+    }
+
+    #[test]
+    fn panorama_wallpaper_round_trips_and_old_configs_keep_loading() {
+        let config = ModConfig {
+            wallpaper: Wallpaper::Panorama,
+            ..Default::default()
+        };
+        let text = config.to_json();
+        assert!(text.contains("\"wallpaper\": \"panorama\""));
+        assert_eq!(ModConfig::from_json(&text).unwrap(), config);
+        let old_picture = ModConfig::from_json(r#"{"version":1,"wallpaper":"graphite"}"#).unwrap();
+        assert_eq!(old_picture.wallpaper, Wallpaper::Picture(0));
+        let old_theme = ModConfig::from_json(r#"{"version":1,"wallpaper":"theme"}"#).unwrap();
+        assert_eq!(old_theme.wallpaper, Wallpaper::Theme);
+        let old_none = ModConfig::from_json(r#"{"version":1,"wallpaper":"none"}"#).unwrap();
+        assert_eq!(old_none.wallpaper, Wallpaper::Off);
     }
 
     #[test]
