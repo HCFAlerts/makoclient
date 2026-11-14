@@ -11,7 +11,7 @@ use mako_audio::{MusicContext, Volumes};
 use mako_integrated_server::{
     GameMode, PlayerData, Saves, Terrain, now_ms, random_seed, read_player,
 };
-use mako_inventory::{Key, creative::KeyPress, items::armor_points};
+use mako_inventory::{Key, creative::KeyPress, items::armor_points, text_edit::EditKey};
 use mako_physics::{
     Aabb, ClickAction, ClickEnv, ClickInput, Clicker, Pick, Target as AttackTarget, dragon_parts,
     entity_box, eye_medium, outline_box, pick,
@@ -260,6 +260,7 @@ pub struct App {
     tab_completion: TabCompletion,
     font: BitmapFont,
     containers: ContainerUi,
+    clipboard: crate::clipboard::SystemClipboard,
     container_shown: bool,
     item_icons: Arc<ItemIcons>,
     menu: Menu,
@@ -372,6 +373,21 @@ fn wheel_lines(delta: MouseScrollDelta) -> f32 {
     match delta {
         MouseScrollDelta::LineDelta(_, y) => y,
         MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
+    }
+}
+
+fn edit_key(code: KeyCode, ctrl: bool) -> Option<EditKey> {
+    match code {
+        KeyCode::ArrowLeft => Some(EditKey::Left),
+        KeyCode::ArrowRight => Some(EditKey::Right),
+        KeyCode::Home => Some(EditKey::Home),
+        KeyCode::End => Some(EditKey::End),
+        KeyCode::Delete => Some(EditKey::Delete),
+        KeyCode::KeyA if ctrl => Some(EditKey::SelectAll),
+        KeyCode::KeyC if ctrl => Some(EditKey::Copy),
+        KeyCode::KeyX if ctrl => Some(EditKey::Cut),
+        KeyCode::KeyV if ctrl => Some(EditKey::Paste),
+        _ => None,
     }
 }
 
@@ -910,6 +926,7 @@ impl App {
             font: BitmapFont::from_atlas(&[]),
             containers: ContainerUi::new(),
             container_shown: false,
+            clipboard: crate::clipboard::SystemClipboard::new(),
             item_icons: Arc::default(),
             menu: Menu::new(&options.name),
             in_game: false,
@@ -1958,6 +1975,7 @@ impl App {
                     &mut self.world.inventory,
                     code,
                     *state == ElementState::Pressed,
+                    &self.lang,
                 );
                 self.send_window_packets(packets);
                 true
@@ -1979,6 +1997,18 @@ impl App {
                     _ => {}
                 }
                 if !pressed || (event.repeat && !self.containers.wants_text()) {
+                    return true;
+                }
+                if self.containers.wants_text()
+                    && let Some(edit) = edit_key(code, self.ctrl)
+                {
+                    let packets = self.containers.edit(
+                        &self.world.inventory,
+                        edit,
+                        &mut self.clipboard,
+                        &self.lang,
+                    );
+                    self.send_window_packets(packets);
                     return true;
                 }
                 let action = Bind::key(code).and_then(|b| self.game_options.keys.action_for(b));

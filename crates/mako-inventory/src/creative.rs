@@ -29,6 +29,7 @@ use mako_world::{Inventory, ItemStack};
 use crate::creative_table::TABS;
 use crate::items::{has_subtypes, max_stack, tags_equal};
 use crate::session::Key;
+use crate::text_edit::{Clipboard, EditKey, TextEdit, allowed_char};
 use crate::window::Window;
 
 pub const WIDTH: i32 = 195;
@@ -45,7 +46,7 @@ pub const SEARCH_FIELD: (i32, i32, i32) = (82, 6, 89);
 pub const SCROLLBAR: (i32, i32, i32, i32, i32) = (175, 18, 12, 112, 15);
 const SCROLLBAR_HIT_WIDTH: i32 = 14;
 const KNOB_TRAVEL: f32 = 95.0;
-const MAX_SEARCH_CHARS: usize = 15;
+pub const MAX_SEARCH_CHARS: usize = 15;
 const OPEN_INVENTORY_STATUS: i32 = 2;
 const OUTSIDE: i16 = -1;
 const MODE_PICKUP: i32 = 0;
@@ -120,10 +121,6 @@ fn strip_codes(text: &str) -> String {
     out
 }
 
-fn allowed_char(c: char) -> bool {
-    c != '\u{a7}' && c >= ' ' && c != '\u{7f}'
-}
-
 fn same_item(a: &ItemStack, b: &ItemStack) -> bool {
     a.item == b.item && a.damage == b.damage && tags_equal(a, b)
 }
@@ -152,7 +149,7 @@ pub fn search_results(query: &str, tooltips: &dyn Tooltips) -> Vec<usize> {
 pub struct Creative {
     tab: usize,
     scroll: f32,
-    search: String,
+    search: TextEdit,
     results: Vec<usize>,
     clear_search: bool,
     cursor: Option<ItemStack>,
@@ -175,7 +172,7 @@ impl Creative {
         Self {
             tab: 0,
             scroll: 0.0,
-            search: String::new(),
+            search: TextEdit::new(MAX_SEARCH_CHARS),
             results: (0..TABS[SEARCH_TAB].items.len()).collect(),
             clear_search: false,
             cursor: None,
@@ -210,7 +207,11 @@ impl Creative {
         (KNOB_TRAVEL * self.scroll) as i32
     }
 
-    pub fn search(&self) -> &str {
+    pub fn search(&self) -> String {
+        self.search.text()
+    }
+
+    pub fn search_edit(&self) -> &TextEdit {
         &self.search
     }
 
@@ -396,34 +397,33 @@ impl Creative {
     }
 
     pub fn set_search(&mut self, text: String, tooltips: &dyn Tooltips) {
-        self.search = text.chars().take(MAX_SEARCH_CHARS).collect();
+        self.search.set(&text);
         self.refresh_search(tooltips);
     }
 
     fn refresh_search(&mut self, tooltips: &dyn Tooltips) {
-        self.results = search_results(&self.search.to_lowercase(), tooltips);
+        self.results = search_results(&self.search.text().to_lowercase(), tooltips);
         self.scroll = 0.0;
     }
 
-    fn type_char(&mut self, ch: char) {
-        if self.search.encode_utf16().count() < MAX_SEARCH_CHARS {
-            self.search.push(ch);
-        }
-    }
-
-    fn backspace(&mut self, word: bool) {
-        if !word {
-            self.search.pop();
+    pub fn edit_key(
+        &mut self,
+        key: EditKey,
+        word: bool,
+        select: bool,
+        clipboard: &mut dyn Clipboard,
+        tooltips: &dyn Tooltips,
+    ) {
+        if !self.open || self.tab != SEARCH_TAB {
             return;
         }
-        let mut chars: Vec<char> = self.search.chars().collect();
-        while chars.last() == Some(&' ') {
-            chars.pop();
+        if self.clear_search {
+            self.clear_search = false;
+            self.search.clear();
         }
-        while chars.last().is_some_and(|c| *c != ' ') {
-            chars.pop();
+        if self.search.apply(key, word, select, clipboard) {
+            self.refresh_search(tooltips);
         }
-        self.search = chars.into_iter().collect();
     }
 
     fn action(slot: i16, item: Option<ItemStack>) -> ClientPacket {
@@ -763,10 +763,10 @@ impl Creative {
             return out;
         }
         if press.backspace {
-            self.backspace(press.ctrl);
+            self.search.backspace(press.ctrl);
             self.refresh_search(tooltips);
         } else if let Some(ch) = press.text.filter(|c| allowed_char(*c)) {
-            self.type_char(ch);
+            self.search.insert(ch.encode_utf8(&mut [0; 4]));
             self.refresh_search(tooltips);
         } else {
             self.key_action(inv, press, focus, &mut out);
