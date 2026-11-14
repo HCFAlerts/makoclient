@@ -176,7 +176,7 @@ The [movement dev scene](images/movement-blocks-189.png) shows collision boxes a
 
 | Item | Status | Parity | Who |
 | --- | --- | --- | --- |
-| Fullscreen (borderless, Video Settings and F11), window resize, GUI scale setting; gap: vanilla uses exclusive fullscreen | 🟡 | | |
+| Fullscreen (exclusive mode with the desktop-size video mode of the current monitor at the highest refresh rate, borderless fallback when no mode is found, the exclusive request is refused or on Wayland; Video Settings and F11), window resize, GUI scale setting | 🟡 | | |
 | Mouse: raw input, sensitivity, invert mouse and the rebindable cinematic camera toggle (unbound by default). Cinematic mode filters both axes once per game tick and applies the result across render frames, including after the mouse stops. | ✅ | Java 1.8.9 mouse trace, including normal look and off/on reset | |
 | FPS limit (Max Framerate) and VSync from the options; menus without a world are capped to 30 FPS like vanilla | ✅ | unit tests | |
 | Screenshots (F2 in game saves a PNG; offscreen `--screenshot` of the demo scene) | ✅ | | |
