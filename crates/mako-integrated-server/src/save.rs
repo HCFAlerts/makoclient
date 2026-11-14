@@ -16,7 +16,9 @@ pub const SECTIONS_PER_CHUNK: usize = 16;
 const META_FILE: &str = "world.json";
 const CHUNK_FILE: &str = "chunks.bin";
 const MAGIC: &[u8; 4] = b"MSVC";
+const PLAYER_FILE: &str = "player.json";
 const MAX_META_BYTES: u64 = 64 * 1024;
+const MAX_PLAYER_BYTES: u64 = 1024 * 1024;
 const MAX_CHUNK_COUNT: usize = 70_000;
 const MAX_WORLDS: usize = 256;
 const MAX_COORD: f64 = 3.0e7;
@@ -110,6 +112,75 @@ impl PlayerState {
             && self.yaw.is_finite()
             && self.pitch.is_finite()
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedEnchantment {
+    pub id: i64,
+    pub level: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedStack {
+    pub item: i64,
+    pub count: i64,
+    pub damage: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enchantments: Vec<SavedEnchantment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dye: Option<i64>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tag_hash: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedSlot {
+    pub slot: i64,
+    #[serde(flatten)]
+    pub stack: SavedStack,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SavedDrop {
+    pub position: [f64; 3],
+    pub motion: [f64; 3],
+    pub age: i64,
+    pub delay: i64,
+    #[serde(flatten)]
+    pub stack: SavedStack,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedVitals {
+    pub health: f64,
+    pub food: i64,
+    pub saturation: f64,
+    pub exhaustion: f64,
+    pub food_timer: i64,
+    pub air: i64,
+    pub burning: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PlayerData {
+    #[serde(default)]
+    pub dead: bool,
+    #[serde(default)]
+    pub vitals: Option<SavedVitals>,
+    #[serde(default)]
+    pub selected: i64,
+    #[serde(default)]
+    pub inventory: Vec<SavedSlot>,
+    #[serde(default)]
+    pub spawn: Option<[f64; 3]>,
+    #[serde(default)]
+    pub drops: Vec<SavedDrop>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -543,6 +614,29 @@ pub fn write_meta(dir: &Path, meta: &WorldMeta) -> Result<(), SaveError> {
     write_atomic(&dir.join(META_FILE), &text, "world file")
 }
 
+pub fn read_player(dir: &Path) -> Result<PlayerData, SaveError> {
+    const WHAT: &str = "player file";
+    let file = match fs::File::open(dir.join(PLAYER_FILE)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(PlayerData::default()),
+        Err(error) => return Err(SaveError::io(WHAT)(error)),
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_PLAYER_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(SaveError::io(WHAT))?;
+    if bytes.len() as u64 > MAX_PLAYER_BYTES {
+        return Err(SaveError::damaged(WHAT, "it is too large"));
+    }
+    serde_json::from_slice(&bytes).map_err(|_| SaveError::damaged(WHAT, "it cannot be read"))
+}
+
+pub fn write_player(dir: &Path, player: &PlayerData) -> Result<(), SaveError> {
+    let bytes = serde_json::to_vec(player)
+        .map_err(|_| SaveError::damaged("player file", "it cannot be written"))?;
+    write_atomic(&dir.join(PLAYER_FILE), &bytes, "player file")
+}
+
 pub fn read_chunks(dir: &Path) -> Result<ChunkStore, SaveError> {
     let path = dir.join(CHUNK_FILE);
     match fs::read(&path) {
@@ -842,5 +936,81 @@ mod tests {
         assert_eq!(seed_from_text("hello"), Some(99_162_322));
         assert_eq!(seed_from_text("Mako Client"), Some(1_897_513_715));
         assert_eq!(seed_from_text("a"), Some(97));
+    }
+
+    #[test]
+    fn the_player_file_round_trips_and_may_be_missing() {
+        let (_guard, saves) = saves();
+        let (folder, _) = saves
+            .create("Hero", 1, GameMode::Survival, 5)
+            .expect("create");
+        let dir = saves.dir(&folder).expect("dir");
+        assert_eq!(read_player(&dir).expect("missing"), PlayerData::default());
+        let data = PlayerData {
+            dead: false,
+            vitals: Some(SavedVitals {
+                health: 13.5,
+                food: 11,
+                saturation: 2.5,
+                exhaustion: 1.25,
+                food_timer: 4,
+                air: 280,
+                burning: 0,
+            }),
+            selected: 4,
+            inventory: vec![SavedSlot {
+                slot: 36,
+                stack: SavedStack {
+                    item: 276,
+                    count: 1,
+                    damage: 3,
+                    enchantments: vec![SavedEnchantment { id: 16, level: 2 }],
+                    ..SavedStack::default()
+                },
+            }],
+            spawn: Some([1.5, 70.0, -2.5]),
+            drops: vec![SavedDrop {
+                position: [0.5, 64.0, 0.5],
+                motion: [0.0, 0.25, 0.0],
+                age: 12,
+                delay: 3,
+                stack: SavedStack {
+                    item: 4,
+                    count: 9,
+                    ..SavedStack::default()
+                },
+            }],
+        };
+        write_player(&dir, &data).expect("write");
+        assert_eq!(read_player(&dir).expect("read"), data);
+        assert!(saves.open(&folder).is_ok());
+    }
+
+    #[test]
+    fn a_world_saved_before_player_data_still_opens() {
+        let (_guard, saves) = saves();
+        let (folder, _) = saves
+            .create("Old", 1, GameMode::Survival, 5)
+            .expect("create");
+        let dir = saves.dir(&folder).expect("dir");
+        let text = r#"{"format":1,"name":"Old","seed":1,"created":0,"last_played":0,"game_mode":"survival","time_of_day":42}"#;
+        fs::write(dir.join("world.json"), text).expect("write");
+        let (meta, _) = saves.open(&folder).expect("open");
+        assert_eq!(meta.time_of_day, 42);
+        assert_eq!(read_player(&dir).expect("player"), PlayerData::default());
+    }
+
+    #[test]
+    fn a_broken_player_file_is_an_error_that_does_not_block_the_world() {
+        let (_guard, saves) = saves();
+        let (folder, _) = saves
+            .create("Bad", 1, GameMode::Survival, 5)
+            .expect("create");
+        let dir = saves.dir(&folder).expect("dir");
+        fs::write(dir.join("player.json"), b"{\"inventory\": [{\"slot\": ").expect("write");
+        assert!(read_player(&dir).is_err());
+        assert!(saves.open(&folder).is_ok());
+        fs::write(dir.join("player.json"), vec![b' '; 2 * 1024 * 1024]).expect("write");
+        assert!(read_player(&dir).is_err());
     }
 }

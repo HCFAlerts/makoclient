@@ -1,3 +1,5 @@
+use mako_integrated_server::SavedVitals;
+
 const MAX_HEALTH: f32 = 20.0;
 const MAX_FOOD: i32 = 20;
 const MAX_AIR: i32 = 300;
@@ -242,6 +244,52 @@ impl Vitals {
 
     pub fn respawn(&mut self) {
         *self = Self::default();
+    }
+
+    pub fn saved(&self) -> SavedVitals {
+        SavedVitals {
+            health: f64::from(self.health),
+            food: i64::from(self.food),
+            saturation: f64::from(self.saturation),
+            exhaustion: f64::from(self.exhaustion),
+            food_timer: i64::from(self.food_timer),
+            air: i64::from(self.air),
+            burning: i64::from(self.burning),
+        }
+    }
+
+    pub fn restored(saved: &SavedVitals) -> Self {
+        let defaults = Self::default();
+        let number = |value: f64, low: f64, high: f64, fallback: f64| {
+            if value.is_finite() {
+                value.clamp(low, high)
+            } else {
+                fallback
+            }
+        };
+        let food = saved.food.clamp(0, i64::from(MAX_FOOD)) as i32;
+        Self {
+            health: number(
+                saved.health,
+                0.5,
+                f64::from(MAX_HEALTH),
+                f64::from(MAX_HEALTH),
+            ) as f32,
+            food,
+            saturation: number(
+                saved.saturation,
+                0.0,
+                f64::from(food),
+                f64::from(START_SATURATION),
+            ) as f32,
+            exhaustion: number(saved.exhaustion, 0.0, 40.0, 0.0) as f32,
+            food_timer: saved.food_timer.clamp(0, i64::from(REGEN_INTERVAL)) as u32,
+            air: saved
+                .air
+                .clamp(i64::from(AIR_DAMAGE_AT), i64::from(MAX_AIR)) as i32,
+            burning: saved.burning.clamp(0, i64::from(IN_LAVA_TICKS)) as i32,
+            ..defaults
+        }
     }
 }
 
