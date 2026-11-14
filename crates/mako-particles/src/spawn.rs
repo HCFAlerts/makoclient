@@ -8,6 +8,7 @@ pub const EXPLOSION_HUGE: i32 = 2;
 pub const FIREWORKS_SPARK: i32 = 3;
 pub const BUBBLE: i32 = 4;
 pub const WATER_SPLASH: i32 = 5;
+pub const WATER_WAKE: i32 = 6;
 pub const SUSPENDED: i32 = 7;
 pub const DEPTH_SUSPENDED: i32 = 8;
 pub const CRIT: i32 = 9;
@@ -149,6 +150,13 @@ pub fn make(
             p.vel[1] = rng.unit() * 0.2 + 0.1;
             p.max_age = lifetime(rng, 8.0);
             p.set_index(19 + rng.below(4) as i32);
+            p
+        }
+        WATER_WAKE => {
+            let mut p = base(pos, [0.0; 3], rng, Behaviour::Wake);
+            p.vel = vel;
+            p.max_age = lifetime(rng, 8.0);
+            p.set_index(19);
             p
         }
         SUSPENDED | DEPTH_SUSPENDED => {
@@ -412,6 +420,10 @@ pub fn from_packet(
         return;
     }
     let texture = block_texture(packet.data[0]);
+    if packet.id == EXPLOSION_HUGE {
+        system.huge_explosion(at);
+        return;
+    }
     if packet.count == 0 {
         let vel = packet.offset.map(|o| f64::from(o * packet.speed));
         if system.allowed()
@@ -461,7 +473,7 @@ mod tests {
     #[test]
     fn every_plain_id_makes_a_live_particle() {
         let mut rng = Rng::new(5);
-        for id in (0..=35).chain([39]).filter(|id| *id != 6) {
+        for id in (0..=35).chain([39]) {
             let p = make(id, [0.0; 3], [0.1, 0.1, 0.1], None, &mut rng);
             assert!(p.is_some_and(|p| p.max_age >= 1), "id {id}");
         }
@@ -483,6 +495,25 @@ mod tests {
             panic!("not a block sprite")
         };
         assert!((rect[2] - rect[0] - 0.1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_huge_explosion_emits_large_ones_for_eight_ticks() {
+        let mut system = ParticleSystem::new(1);
+        from_packet(
+            &mut system,
+            &packet(EXPLOSION_HUGE, 1),
+            [1.0, 2.0, 3.0],
+            |_| None,
+        );
+        assert!(system.is_empty());
+        assert_eq!(system.emitter_count(), 1);
+        let world = mako_world::World::new();
+        for _ in 0..8 {
+            system.tick(&world);
+        }
+        assert_eq!(system.emitter_count(), 0);
+        assert!(system.len() >= 6);
     }
 
     #[test]

@@ -104,6 +104,64 @@ pub fn rain_splashes(
     system.boxes = boxes;
 }
 
+pub fn water_entry(
+    system: &mut ParticleSystem,
+    centre: [f64; 3],
+    min_y: f64,
+    width: f32,
+    motion: [f64; 3],
+) {
+    let count = 1 + (width * 20.0) as usize;
+    let surface = min_y.floor() + 1.0;
+    let w = f64::from(width);
+    for id in [spawn::BUBBLE, spawn::WATER_SPLASH] {
+        for _ in 0..count {
+            let rng = &mut system.rng;
+            let dx = (rng.unit() * 2.0 - 1.0) * w;
+            let dz = (rng.unit() * 2.0 - 1.0) * w;
+            let lift = if id == spawn::BUBBLE {
+                rng.unit() * 0.2
+            } else {
+                0.0
+            };
+            let vel = [motion[0], motion[1] - lift, motion[2]];
+            add(
+                system,
+                id,
+                [centre[0] + dx, surface, centre[2] + dz],
+                vel,
+                None,
+            );
+        }
+    }
+}
+
+pub fn potion_swirl(
+    system: &mut ParticleSystem,
+    feet: [f64; 3],
+    size: (f32, f32),
+    colour: i32,
+    ambient: bool,
+) {
+    let rng = &mut system.rng;
+    let pos = [
+        feet[0] + (rng.unit() - 0.5) * f64::from(size.0),
+        feet[1] + rng.unit() * f64::from(size.1),
+        feet[2] + (rng.unit() - 0.5) * f64::from(size.0),
+    ];
+    let vel = [
+        f64::from((colour >> 16) & 0xff) / 255.0,
+        f64::from((colour >> 8) & 0xff) / 255.0,
+        f64::from(colour & 0xff) / 255.0,
+    ];
+    let id = if ambient {
+        spawn::SPELL_MOB_AMBIENT
+    } else {
+        spawn::SPELL_MOB
+    };
+    add(system, id, pos, vel, None);
+}
+
 pub fn break_block(system: &mut ParticleSystem, block: [i32; 3], texture: Option<[f32; 4]>) {
     for i in 0..4 {
         for j in 0..4 {
@@ -226,12 +284,11 @@ pub fn explosion(
     blocks: &[(i32, i32, i32)],
 ) {
     let at = centre.map(f64::from);
-    let id = if radius < 2.0 {
-        spawn::EXPLOSION_HUGE
+    if radius >= 2.0 {
+        system.huge_explosion(at);
     } else {
-        spawn::EXPLOSION_LARGE
-    };
-    add(system, id, at, [1.0, 0.0, 0.0], None);
+        add(system, spawn::EXPLOSION_LARGE, at, [1.0, 0.0, 0.0], None);
+    }
     for &(x, y, z) in blocks.iter().take(256) {
         let rng = &mut system.rng;
         let pos = [
@@ -498,6 +555,23 @@ mod tests {
     }
 
     #[test]
+    fn entering_water_throws_bubbles_and_splashes_at_the_surface() {
+        let mut system = ParticleSystem::new(2);
+        water_entry(&mut system, [0.5, 61.3, 0.5], 61.3, 0.6, [0.0, -0.5, 0.0]);
+        assert_eq!(system.len(), 26);
+        assert!(system.particles().iter().all(|p| p.pos[1] == 62.0));
+    }
+
+    #[test]
+    fn potion_swirls_take_the_metadata_colour() {
+        let mut system = ParticleSystem::new(2);
+        potion_swirl(&mut system, [0.0, 60.0, 0.0], (0.6, 1.8), 0xff0000, true);
+        let p = system.particles()[0];
+        assert_eq!(p.colour, [1.0, 0.0, 0.0]);
+        assert!(p.alpha < 0.5);
+    }
+
+    #[test]
     fn breaking_a_block_throws_sixty_four_pieces() {
         let mut system = ParticleSystem::new(1);
         break_block(&mut system, [0, 5, 0], TEX);
@@ -548,7 +622,12 @@ mod tests {
     fn explosion_makes_one_burst_and_smoke_per_block() {
         let mut system = ParticleSystem::new(1);
         explosion(&mut system, [0.0, 5.0, 0.0], 4.0, &[(1, 5, 0), (2, 5, 0)]);
-        assert_eq!(system.len(), 5);
+        assert_eq!(system.len(), 4);
+        assert_eq!(system.emitter_count(), 1);
+        let mut small = ParticleSystem::new(1);
+        explosion(&mut small, [0.0, 5.0, 0.0], 1.0, &[(1, 5, 0)]);
+        assert_eq!(small.len(), 3);
+        assert_eq!(small.emitter_count(), 0);
     }
 
     #[test]

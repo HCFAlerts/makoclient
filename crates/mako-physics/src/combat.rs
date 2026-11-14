@@ -137,6 +137,12 @@ pub enum ClickAction {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClickParticle {
+    Hit { block: [i32; 3], face: u8 },
+    Broke { block: [i32; 3], state: BlockState },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClickSound {
     DigHit { block: [i32; 3], id: u16 },
     Broke { block: [i32; 3], id: u16 },
@@ -185,6 +191,7 @@ pub struct Clicker {
     using: Option<Using>,
     hit_sound_ticks: u32,
     sounds: Vec<ClickSound>,
+    particles: Vec<ClickParticle>,
     destroyed: Vec<([i32; 3], BlockState)>,
     next_map_id: i16,
 }
@@ -217,6 +224,7 @@ impl Default for Clicker {
             using: None,
             hit_sound_ticks: 0,
             sounds: Vec::new(),
+            particles: Vec::new(),
             destroyed: Vec::new(),
             next_map_id: 0,
         }
@@ -233,6 +241,10 @@ impl Clicker {
 
     pub fn drain_sounds(&mut self) -> std::vec::Drain<'_, ClickSound> {
         self.sounds.drain(..)
+    }
+
+    pub fn drain_particles(&mut self) -> std::vec::Drain<'_, ClickParticle> {
+        self.particles.drain(..)
     }
 
     pub fn drain_destroyed(&mut self) -> std::vec::Drain<'_, ([i32; 3], BlockState)> {
@@ -341,6 +353,9 @@ impl Clicker {
             Pick::Block { block, face, .. } if held => {
                 let id = world.block(block[0], block[1], block[2]).id();
                 if id != 0 && self.damage_block(world, block, face, id, env, out) {
+                    if world.block(block[0], block[1], block[2]).id() != 0 {
+                        self.particles.push(ClickParticle::Hit { block, face });
+                    }
                     out.push(ClickAction::Swing);
                 }
             }
@@ -857,6 +872,8 @@ impl Clicker {
             id: world.block(block[0], block[1], block[2]).id(),
         });
         let old = world.block(block[0], block[1], block[2]);
+        self.particles
+            .push(ClickParticle::Broke { block, state: old });
         self.destroyed.push((block, old));
         world.set_block(block[0], block[1], block[2], BlockState::AIR);
         out.push(ClickAction::Changed { block });
