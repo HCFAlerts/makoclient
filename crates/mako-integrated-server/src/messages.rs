@@ -129,6 +129,12 @@ pub enum ClientMessage {
         new_state: u16,
     },
     EntityTelemetry(BotCombatStats),
+    EntitySnapshot {
+        entity_id: u32,
+        pos: [f64; 3],
+        yaw: f32,
+        hurt_flash_ticks: u8,
+    },
     PlayerTeleport {
         pos: [f64; 3],
         yaw: f32,

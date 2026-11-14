@@ -15,6 +15,7 @@ log.workspace = true
 mako-assets.workspace = true
 mako-audio.workspace = true
 mako-auth.workspace = true
+mako-integrated-server.workspace = true
 mako-inventory.workspace = true
 mako-mods.workspace = true
 mako-physics.workspace = true

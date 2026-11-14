@@ -56,6 +56,7 @@ use crate::mod_menu::{ModMenu, Viewport};
 use crate::mods::{Mods, Potions, mods_path};
 use crate::net::{NetSession, PlayerUpdate, Target, parse_uuid};
 use crate::options_menu::OptionsMenu;
+use crate::sandbox::{self, Practice};
 use crate::screenshot;
 use crate::server_ui::{invisible_to_viewer, name_tag_visible};
 use crate::settings::Settings;
@@ -133,6 +134,8 @@ pub struct App {
     gfx: Option<Gfx>,
     world: World,
     net: Option<NetSession>,
+    sandbox: Option<Practice>,
+    practice_prewarm: Receiver<Arc<mako_integrated_server::PrewarmedArena>>,
     camera: Camera,
     sim: Sim,
     free_fly: bool,
@@ -367,6 +370,8 @@ impl App {
             gfx: None,
             world: World::new(),
             net: None,
+            sandbox: None,
+            practice_prewarm: sandbox::prewarm(),
             camera,
             sim: Sim::new(),
             free_fly: false,
@@ -670,8 +675,31 @@ impl App {
         log::info!("entered the demo world");
     }
 
+    fn enter_practice(&mut self) {
+        let ready = self.practice_prewarm.try_recv().ok();
+        match sandbox::open(ready) {
+            Ok((session, world)) => {
+                let spawn = sandbox::spawn_pos();
+                self.reset_world();
+                self.server = None;
+                self.world = world;
+                self.sandbox = Some(session);
+                self.sim.spawn(spawn[0], spawn[1], spawn[2], 0.0, 0.0);
+                self.sim.sync_camera(&mut self.camera);
+                self.mesh_queue.push(&section_positions(&self.world));
+                self.enter_game();
+                log::info!("entered the practice arena");
+            }
+            Err(error) => {
+                log::warn!("practice arena failed: {error:#}");
+                self.enter_demo();
+            }
+        }
+    }
+
     fn reset_world(&mut self) {
         self.net = None;
+        self.sandbox = None;
         self.waiting_for_spawn = None;
         self.difficulty = None;
         self.containers.reset();
@@ -714,7 +742,7 @@ impl App {
     fn menu_event(&mut self, event: MenuEvent, event_loop: &ActiveEventLoop) {
         match event {
             MenuEvent::Connect(target) => self.start_connect(target),
-            MenuEvent::Demo => self.enter_demo(),
+            MenuEvent::Demo => self.enter_practice(),
             MenuEvent::Quit => event_loop.exit(),
             MenuEvent::CancelConnect => {
                 self.connecting = None;
@@ -980,6 +1008,7 @@ impl App {
         let spectator = self.gamemode == 3;
         let sounds = &mut self.sounds;
         let online = net.is_some();
+        let sandbox = self.sandbox.as_ref();
         self.sim
             .advance(&mut self.world, dt, &input, |phase| match phase {
                 Phase::Before(player, world, tick_input) => {
@@ -1039,6 +1068,9 @@ impl App {
                             ClickAction::Attack { id, player: other } => {
                                 if let Some(net) = net {
                                     net.send_attack(id)?;
+                                }
+                                if let Some(sandbox) = sandbox {
+                                    sandbox.send_attack(id);
                                 }
                                 player.attack(other);
                             }
@@ -1106,8 +1138,87 @@ impl App {
             }
             self.broken.clear();
         }
+        if let Some(sandbox) = self.sandbox.as_ref() {
+            sandbox.send_input(&self.sim.player);
+        }
         self.sim.sync_camera(&mut self.camera);
         Ok(())
+    }
+
+    fn poll_practice(&mut self) {
+        let messages = match &mut self.sandbox {
+            Some(session) => session.poll(),
+            None => return,
+        };
+        for message in messages {
+            self.apply_practice(message);
+        }
+    }
+
+    fn apply_practice(&mut self, message: mako_integrated_server::ClientMessage) {
+        use mako_integrated_server::ClientMessage;
+        use mako_world::{Entity, EntityKind};
+        match message {
+            ClientMessage::DirectChunkLoad { cx, cz, chunk } => {
+                let column = sandbox::column_from_chunk(&chunk);
+                self.world
+                    .insert_column(mako_world::ColumnPos { x: cx, z: cz }, column);
+                self.queue_column(cx, cz);
+            }
+            ClientMessage::DirectBlockDelta { pos, new_state } => {
+                self.world
+                    .set_block(pos.x, pos.y, pos.z, mako_world::BlockState(new_state));
+                sections_affected_by(pos.x, pos.y, pos.z, &mut self.broken);
+            }
+            ClientMessage::PlayerTeleport { pos, yaw, pitch } => {
+                self.sim.teleport(&sandbox::teleport_from(pos, yaw, pitch));
+                self.sim.sync_camera(&mut self.camera);
+            }
+            ClientMessage::EntityTelemetry(stats) => {
+                if stats.entity_id == 0
+                    && let Some(update) = sandbox::knockback_update(stats.knockback)
+                {
+                    self.sim.apply(&update);
+                }
+            }
+            ClientMessage::EntitySnapshot {
+                entity_id,
+                pos,
+                yaw,
+                hurt_flash_ticks,
+            } => {
+                let id = entity_id as i32;
+                let fixed = sandbox::fixed_pos(pos);
+                let yaw = sandbox::yaw_byte(yaw);
+                if self.world.entities.get(id).is_none() {
+                    self.world
+                        .entities
+                        .spawn(id, Entity::new(EntityKind::Mob { kind: 54 }, fixed, yaw, 0));
+                } else {
+                    self.world
+                        .entities
+                        .teleport(id, fixed, yaw, 0, hurt_flash_ticks == 0);
+                }
+            }
+            ClientMessage::ArenaReady { .. } => {}
+        }
+    }
+
+    fn queue_column(&mut self, cx: i32, cz: i32) {
+        let Some(column) = self.world.column(mako_world::ColumnPos { x: cx, z: cz }) else {
+            return;
+        };
+        let mut positions = Vec::new();
+        for (y, section) in column.sections.iter().enumerate() {
+            if section.is_some() {
+                positions.push(SectionPos {
+                    x: cx,
+                    y: y as i32,
+                    z: cz,
+                });
+            }
+        }
+        self.mesh_queue.push(&positions);
     }
 
     fn outline_target(&mut self) -> Option<(Vec3, Vec3)> {
@@ -2043,6 +2154,9 @@ impl App {
             self.poll_connect();
         }
 
+        if self.in_game {
+            self.poll_practice();
+        }
         if self.in_game && self.physics_active() {
             if let Err(error) = self.run_physics(dt) {
                 self.leave_game(Page::Disconnected {

@@ -49,7 +49,9 @@ fn wait_ready(server: &IntegratedServerHandle) -> ([f64; 3], u64) {
                 spawn_pos,
                 load_time_us,
             } => return (spawn_pos, load_time_us),
-            ClientMessage::DirectChunkLoad { .. } | ClientMessage::EntityTelemetry(_) => {}
+            ClientMessage::DirectChunkLoad { .. }
+            | ClientMessage::EntityTelemetry(_)
+            | ClientMessage::EntitySnapshot { .. } => {}
             other => panic!("unexpected message before ready: {other:?}"),
         }
     }
@@ -112,7 +114,9 @@ fn chunk_arcs_are_shared_and_deltas_follow_edits() {
                 assert!(Arc::ptr_eq(&chunk, &original));
                 shared = Some(chunk);
             }
-            ClientMessage::DirectChunkLoad { .. } | ClientMessage::EntityTelemetry(_) => {}
+            ClientMessage::DirectChunkLoad { .. }
+            | ClientMessage::EntityTelemetry(_)
+            | ClientMessage::EntitySnapshot { .. } => {}
             ClientMessage::ArenaReady { load_time_us, .. } => load_us = Some(load_time_us),
             other => panic!("unexpected boot message: {other:?}"),
         }
@@ -334,6 +338,7 @@ fn hit_once(config: SandboxConfig) -> mako_integrated_server::BotCombatStats {
                 return stats;
             }
             ClientMessage::EntityTelemetry(_)
+            | ClientMessage::EntitySnapshot { .. }
             | ClientMessage::DirectChunkLoad { .. }
             | ClientMessage::DirectBlockDelta { .. }
             | ClientMessage::PlayerTeleport { .. }
@@ -351,6 +356,7 @@ fn next_delta(server: &IntegratedServerHandle) -> (BlockPos, u16) {
             ClientMessage::DirectBlockDelta { pos, new_state } => return (pos, new_state),
             ClientMessage::DirectChunkLoad { .. }
             | ClientMessage::EntityTelemetry(_)
+            | ClientMessage::EntitySnapshot { .. }
             | ClientMessage::PlayerTeleport { .. }
             | ClientMessage::ArenaReady { .. } => {}
         }
@@ -375,6 +381,7 @@ fn next_chunk(
             ClientMessage::DirectChunkLoad { .. }
             | ClientMessage::DirectBlockDelta { .. }
             | ClientMessage::EntityTelemetry(_)
+            | ClientMessage::EntitySnapshot { .. }
             | ClientMessage::PlayerTeleport { .. }
             | ClientMessage::ArenaReady { .. } => {}
         }

@@ -615,11 +615,31 @@ impl ServerState {
                 }
             }
         }
-        if let Some((index, bot_pos, reach)) = pending {
+        let hit = if let Some((index, bot_pos, reach)) = pending {
             self.apply_bot_hit(index, bot_pos, reach)
         } else {
             true
+        };
+        hit && self.emit_bots()
+    }
+
+    fn emit_bots(&self) -> bool {
+        for bot in &self.bots {
+            let yaw = if bot.dir >= 0.0 { -90.0 } else { 90.0 };
+            if self
+                .tx
+                .send(ClientMessage::EntitySnapshot {
+                    entity_id: bot.id,
+                    pos: bot.pos,
+                    yaw,
+                    hurt_flash_ticks: bot.hurt_ticks,
+                })
+                .is_err()
+            {
+                return false;
+            }
         }
+        true
     }
 
     fn apply_bot_hit(&mut self, index: usize, bot_pos: [f64; 3], reach: f64) -> bool {

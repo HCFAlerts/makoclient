@@ -13,6 +13,7 @@ publish = false
 mako-assets = { path = "crates/mako-assets" }
 mako-audio = { path = "crates/mako-audio" }
 mako-auth = { path = "crates/mako-auth" }
+mako-integrated-server = { path = "crates/mako-integrated-server" }
 mako-inventory = { path = "crates/mako-inventory" }
 mako-mods = { path = "crates/mako-mods" }
 mako-physics = { path = "crates/mako-physics" }
