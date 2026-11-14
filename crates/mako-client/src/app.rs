@@ -3710,6 +3710,7 @@ impl App {
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
         if self.frame_stats.as_ref().is_some_and(|s| s.auto_demo())
+            && self.options.connect.is_none()
             && !self.in_game
             && self.gfx.is_some()
         {
