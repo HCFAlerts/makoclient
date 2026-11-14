@@ -519,6 +519,9 @@ impl App {
             (None, Some(error)) => return Err(error),
             (None, None) => bail!("no graphics backend is available"),
         };
+        if self.frame_stats.is_some() {
+            renderer.track_presents();
+        }
         let info = renderer.adapter_info();
         log::info!(
             "graphics adapter: {} ({:?}, {:?}, driver {} {})",
@@ -2019,9 +2022,7 @@ impl App {
     }
 
     fn mark_input(&mut self, at: Instant) {
-        if self.frame_stats.is_some()
-            && let Some(gfx) = &mut self.gfx
-        {
+        if let Some(gfx) = &mut self.gfx {
             gfx.renderer.mark_input(at);
         }
     }
@@ -2306,7 +2307,8 @@ impl App {
             s.phase(7, t.submit);
             s.phase(8, t.present);
             s.phase(9, t.wait);
-            gfx.renderer.take_input_delays(|delay| s.input_delay(delay));
+            gfx.renderer
+                .take_presents(|at, inputs| s.presented(at, inputs));
             t_phase = Instant::now();
         }
         self.frames += 1;
@@ -2608,7 +2610,13 @@ impl ApplicationHandler for App {
             .flatten();
         #[cfg(not(feature = "frame-log"))]
         let limit = self.game_options.fps_limit();
-        match self.limiter.wait_until(Instant::now(), limit) {
+        let limit = self
+            .frame_stats
+            .as_ref()
+            .and_then(|s| s.fps_limit)
+            .or(limit);
+        let now = Instant::now();
+        match self.limiter.wait_until(now, limit) {
             Some(wake) => event_loop.set_control_flow(ControlFlow::WaitUntil(wake)),
             None => {
                 event_loop.set_control_flow(ControlFlow::Poll);

@@ -94,7 +94,8 @@ pub struct Renderer {
     presented: u64,
     last_timings: RenderTimings,
     input_stamps: Vec<Instant>,
-    input_delays: Vec<Duration>,
+    track_presents: bool,
+    presents: Vec<(Instant, Vec<Instant>)>,
 }
 
 impl Drop for Renderer {
@@ -107,6 +108,7 @@ struct Job {
     commands: wgpu::CommandBuffer,
     frame: Option<wgpu::SurfaceTexture>,
     limit_in_flight: bool,
+    track: bool,
     inputs: Vec<Instant>,
 }
 
@@ -211,7 +213,7 @@ fn run_worker(
         let submitted = Instant::now();
         let mut present = Duration::ZERO;
         if let Some(frame) = job.frame {
-            if !job.inputs.is_empty() {
+            if job.track {
                 let _ = delays.send((submitted, job.inputs));
             }
             queue.present(frame);
@@ -518,7 +520,8 @@ impl Renderer {
             worker: None,
             presented: 0,
             input_stamps: Vec::new(),
-            input_delays: Vec::new(),
+            track_presents: false,
+            presents: Vec::new(),
             refresh_millihertz: None,
             vsync: true,
         }
@@ -555,20 +558,24 @@ impl Renderer {
         self.presented
     }
 
-    pub fn mark_input(&mut self, at: Instant) {
-        self.input_stamps.push(at);
+    pub fn track_presents(&mut self) {
+        self.track_presents = true;
     }
 
-    pub fn take_input_delays(&mut self, mut each: impl FnMut(Duration)) {
+    pub fn mark_input(&mut self, at: Instant) {
+        if self.track_presents {
+            self.input_stamps.push(at);
+        }
+    }
+
+    pub fn take_presents(&mut self, mut each: impl FnMut(Instant, &[Instant])) {
         if let Some(worker) = &self.worker {
             while let Ok((presented, inputs)) = worker.delays.try_recv() {
-                for input in inputs {
-                    each(presented.saturating_duration_since(input));
-                }
+                each(presented, &inputs);
             }
         }
-        for delay in self.input_delays.drain(..) {
-            each(delay);
+        for (presented, inputs) in self.presents.drain(..) {
+            each(presented, &inputs);
         }
     }
 
@@ -1052,6 +1059,7 @@ impl Renderer {
                 commands,
                 frame,
                 limit_in_flight: self.pacing.is_some(),
+                track: self.track_presents,
                 inputs,
             };
             if !worker.send(&self.gate, job) {
@@ -1078,12 +1086,9 @@ impl Renderer {
             if std::mem::take(&mut self.capture_requested) {
                 self.screenshot = self.read_frame(&frame.texture);
             }
-            let presenting = Instant::now();
-            self.input_delays.extend(
-                inputs
-                    .into_iter()
-                    .map(|input| presenting.saturating_duration_since(input)),
-            );
+            if self.track_presents {
+                self.presents.push((Instant::now(), inputs));
+            }
             self.queue.present(frame);
             self.presented += 1;
             self.last_timings.present = t3.elapsed();

@@ -95,6 +95,8 @@ pub struct FrameStats {
     begins: Vec<f32>,
     reported: bool,
     input_delays: Vec<f32>,
+    present_intervals: Vec<f32>,
+    last_present: Option<Instant>,
     started: Instant,
     last_begin: Option<Instant>,
     last_end: Option<Instant>,
@@ -110,6 +112,7 @@ pub struct FrameStats {
     pub no_hud: bool,
     pub fullscreen: bool,
     pub window: Option<(u32, u32)>,
+    pub fps_limit: Option<u32>,
 }
 
 impl FrameStats {
@@ -141,6 +144,8 @@ impl FrameStats {
             begins: Vec::with_capacity(RESERVED_FRAMES),
             reported: false,
             input_delays: Vec::with_capacity(RESERVED_FRAMES),
+            present_intervals: Vec::with_capacity(RESERVED_FRAMES),
+            last_present: None,
             started: Instant::now(),
             last_begin: None,
             last_end: None,
@@ -156,6 +161,9 @@ impl FrameStats {
             no_hud: flag("MAKO_FRAME_STATS_NOHUD"),
             fullscreen: flag("MAKO_FRAME_STATS_FULLSCREEN"),
             window,
+            fps_limit: std::env::var("MAKO_FRAME_STATS_FPS_LIMIT")
+                .ok()
+                .and_then(|v| v.parse().ok()),
         })
     }
 
@@ -203,9 +211,18 @@ impl FrameStats {
         }
     }
 
-    pub fn input_delay(&mut self, d: Duration) {
-        if self.recording {
-            self.input_delays.push(d.as_secs_f32() * 1000.0);
+    pub fn presented(&mut self, at: Instant, inputs: &[Instant]) {
+        if !self.recording {
+            self.last_present = None;
+            return;
+        }
+        for input in inputs {
+            self.input_delays
+                .push(at.saturating_duration_since(*input).as_secs_f32() * 1000.0);
+        }
+        if let Some(last) = self.last_present.replace(at) {
+            self.present_intervals
+                .push(at.saturating_duration_since(last).as_secs_f32() * 1000.0);
         }
     }
 
@@ -257,6 +274,7 @@ impl FrameStats {
             "frame time: avg {average:.4} ms, 1% low {low_1:.0} fps, 0.1% low {low_01:.0} fps, worst frame {:.3} ms, {stutters} frames over 2x the average",
             self.intervals[0],
         );
+        let (shown_p99, shown_worst, shown_over) = self.report_shown();
         self.input_delays.sort_by(f32::total_cmp);
         let (input_avg, input_p99) = if self.input_delays.is_empty() {
             eprintln!("input delay: no input events in this scene");
@@ -273,7 +291,7 @@ impl FrameStats {
             (sum / n as f64, p99)
         };
         eprintln!(
-            "summary scene={} drawn={drawn:.0} shown={shown:.0} low1={low_1:.0} low01={low_01:.0} avg_ms={average:.4} worst_ms={:.3} over2x={stutters} input_avg_ms={input_avg:.3} input_p99_ms={input_p99:.3}",
+            "summary scene={} drawn={drawn:.0} shown={shown:.0} low1={low_1:.0} low01={low_01:.0} avg_ms={average:.4} worst_ms={:.3} over2x={stutters} shown_p99_ms={shown_p99:.3} shown_worst_ms={shown_worst:.3} shown_over2x={shown_over} input_avg_ms={input_avg:.3} input_p99_ms={input_p99:.3}",
             self.scene.name(),
             self.intervals[0],
         );
@@ -301,6 +319,27 @@ impl FrameStats {
 }
 
 impl FrameStats {
+    fn report_shown(&mut self) -> (f32, f32, usize) {
+        let n = self.present_intervals.len();
+        if n == 0 {
+            eprintln!("shown frames: none");
+            return (f32::NAN, f32::NAN, 0);
+        }
+        let average = self.present_intervals.iter().sum::<f32>() / n as f32;
+        let over = self
+            .present_intervals
+            .iter()
+            .filter(|&&ms| ms > average * 2.0)
+            .count();
+        self.present_intervals.sort_by(f32::total_cmp);
+        let p99 = self.present_intervals[((n - 1) as f64 * 0.99) as usize];
+        let worst = self.present_intervals[n - 1];
+        eprintln!(
+            "shown frames (time between present calls): avg {average:.3} ms, p99 {p99:.3} ms, worst {worst:.3} ms, {over} over 2x the average"
+        );
+        (p99, worst, over)
+    }
+
     fn report_worst(&self) {
         let mut order: Vec<usize> = (0..self.intervals.len()).collect();
         order.sort_by(|&a, &b| self.intervals[b].total_cmp(&self.intervals[a]));
