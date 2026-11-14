@@ -2011,6 +2011,7 @@ mod outline_tests {
         assert_eq!(outline(177, 5), [0.0, 60.0, 0.0, 0.125, 60.78125, 1.0]);
         assert_eq!(outline(75, 5), outline(76, 5));
         assert_eq!(outline(75, 1), outline(50, 1));
+        assert_eq!(outline(119, 0), [0.0, 60.0, 0.0, 1.0, 60.0625, 1.0]);
     }
 
     #[test]

@@ -720,6 +720,7 @@ const fn build_outline() -> [u8; 256] {
     t[40] = MUSHROOM;
     t[51] = FULL_OUTLINE;
     t[55] = FLAT;
+    t[119] = FLAT;
     t[111] = FLAT;
     t[132] = FLAT;
     t[70] = PLATE;
