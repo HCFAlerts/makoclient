@@ -733,8 +733,13 @@ impl Renderer {
         self.ui_renderer.set_gui(&self.queue, rgba)
     }
 
+    pub fn set_torch_flicker(&mut self, flicker: f32) {
+        self.world.set_torch_flicker(flicker);
+    }
+
     pub fn set_sky_state(&mut self, state: SkyState) {
         self.sky_state = state;
+        self.world.set_end_light(state.dimension == Dimension::End);
         self.world.set_sun_brightness(weathered_sun_brightness(
             celestial_angle(state.time),
             self.weather,

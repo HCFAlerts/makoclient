@@ -90,7 +90,7 @@ use crate::tile_view::TileView;
 use crate::view::{Perspective, SelfModel, blocks_camera, render_camera};
 use crate::view_bob::ViewBob;
 use crate::view_hurt::ViewHurt;
-use crate::weather::{FANCY_RADIUS, RainCache};
+use crate::weather::{RainCache, rain_radius};
 use crate::widgets::Rect;
 
 const TITLE: &str = "Mako Client";
@@ -102,6 +102,9 @@ const BURP_VOLUME: f32 = 0.5;
 const BURP_PITCH: f32 = 1.0;
 const POP_VOLUME: f32 = 0.2;
 const POP_PITCH: f32 = 1.4;
+const EFFECT_WATER_BREATHING: u8 = 13;
+const EFFECT_BLINDNESS: u8 = 15;
+const ENCHANTMENT_RESPIRATION: i16 = 5;
 const EFFECT_REGENERATION: u8 = 10;
 const EFFECT_HUNGER: u8 = 17;
 const EFFECT_POISON: u8 = 19;
@@ -292,6 +295,7 @@ pub struct App {
     music_context: Option<MusicContext>,
     day: DayClock,
     cloud_ticks: f64,
+    torch_flicker: mako_render::TorchFlicker,
     dimension: Dimension,
     weather: WeatherState,
     rain_cache: RainCache,
@@ -503,6 +507,7 @@ impl ClientAssets {
             checker_atlas()
         } else {
             mako_render::block_models::install_from_jar(&mut jar);
+            mako_render::biome_colors::install_from_jar(&mut jar);
             jar.block_atlas()?
         };
         let (mut gui, icons) = gui_assets(&mut jar)?;
@@ -728,6 +733,7 @@ pub fn load_atlas(checker: bool) -> BlockAtlas {
     }
     let loaded = version(Vec::new()).and_then(|mut jar| {
         mako_render::block_models::install_from_jar(&mut jar);
+        mako_render::biome_colors::install_from_jar(&mut jar);
         jar.block_atlas()
     });
     match loaded {
@@ -865,6 +871,7 @@ impl App {
             music_context: None,
             day: DayClock::default(),
             cloud_ticks: 0.0,
+            torch_flicker: mako_render::TorchFlicker::new(0x4D41_4B4F_464C_494B),
             dimension: Dimension::default(),
             weather: WeatherState::default(),
             rain_cache: RainCache::default(),
@@ -2174,6 +2181,35 @@ impl App {
         }
     }
 
+    fn sky_state(&self) -> SkyState {
+        let mut state = SkyState {
+            time: self.day.time(),
+            dimension: self.dimension,
+            ..SkyState::default()
+        };
+        if !self.in_game {
+            return state;
+        }
+        let eye = self.camera.position;
+        let biome = self
+            .world
+            .biome_at(eye.x.floor() as i32, eye.z.floor() as i32);
+        state.temperature = mako_world::biome::biome_climate(biome).temperature;
+        state.medium = eye_medium(&self.world, eye.to_array().map(f64::from));
+        state.respiration = self
+            .world
+            .inventory
+            .max_armor_enchantment_level(ENCHANTMENT_RESPIRATION)
+            .clamp(0, 3) as u8;
+        state.water_breathing = self.world.effects.get(EFFECT_WATER_BREATHING).is_some();
+        state.blindness = self
+            .world
+            .effects
+            .get(EFFECT_BLINDNESS)
+            .map_or(0, |effect| effect.duration);
+        state
+    }
+
     fn update_weather(&mut self, dt: f32) {
         let Some(gfx) = &mut self.gfx else {
             return;
@@ -2186,13 +2222,14 @@ impl App {
             gfx.renderer.set_bolts(self.weather.bolts());
         }
         let eye = self.camera.position.to_array();
+        let radius = rain_radius(self.game_options.fancy_graphics);
         let raining = overworld && view.rain > 0.0;
         if self
             .rain_cache
-            .refresh(&self.world, eye, FANCY_RADIUS, raining, dt)
+            .refresh(&self.world, eye, radius, raining, dt)
         {
             gfx.renderer
-                .set_rain_columns(self.rain_cache.columns(), FANCY_RADIUS);
+                .set_rain_columns(self.rain_cache.columns(), radius);
         }
     }
 
@@ -4131,13 +4168,13 @@ impl App {
             }
             self.weather.advance(dt);
             self.cloud_ticks += f64::from(dt) * mako_render::daylight::TICKS_PER_SECOND;
+            self.torch_flicker.advance(dt);
         }
+        let sky_state = self.sky_state();
         if let Some(gfx) = &mut self.gfx {
             gfx.renderer.advance_block_animations(f64::from(dt));
-            gfx.renderer.set_sky_state(SkyState {
-                time: self.day.time(),
-                dimension: self.dimension,
-            });
+            gfx.renderer.set_sky_state(sky_state);
+            gfx.renderer.set_torch_flicker(self.torch_flicker.value());
             gfx.renderer.set_cloud_ticks(self.cloud_ticks);
             gfx.renderer
                 .set_cloud_settings(cloud_settings(&self.game_options));

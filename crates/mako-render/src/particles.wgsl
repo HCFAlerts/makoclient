@@ -68,10 +68,15 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     if c.a <= 0.004 {
         discard;
     }
-    let f = clamp(
-        (length(in.rel) - frame.fog_eye_start.w) / (frame.fog_color_end.w - frame.fog_eye_start.w),
-        0.0,
-        1.0,
-    );
+    var f: f32;
+    if frame.fog_eye_start.w < 0.0 {
+        f = 1.0 - exp(-frame.fog_color_end.w * length(in.rel));
+    } else {
+        f = clamp(
+            (length(in.rel) - frame.fog_eye_start.w) / (frame.fog_color_end.w - frame.fog_eye_start.w),
+            0.0,
+            1.0,
+        );
+    }
     return vec4<f32>(mix(c.rgb, frame.fog_color_end.rgb, f), c.a);
 }

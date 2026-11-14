@@ -2,6 +2,7 @@ use std::f32::consts::PI;
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
+use mako_world::Medium;
 
 pub const DAY_TICKS: f64 = 24000.0;
 pub const TICKS_PER_SECOND: f64 = 20.0;
@@ -36,6 +37,11 @@ impl Dimension {
 pub struct SkyState {
     pub time: f64,
     pub dimension: Dimension,
+    pub temperature: f32,
+    pub medium: Medium,
+    pub respiration: u8,
+    pub water_breathing: bool,
+    pub blindness: i32,
 }
 
 impl Default for SkyState {
@@ -43,8 +49,59 @@ impl Default for SkyState {
         Self {
             time: NOON as f64,
             dimension: Dimension::Overworld,
+            temperature: PLAINS_TEMPERATURE,
+            medium: Medium::Air,
+            respiration: 0,
+            water_breathing: false,
+            blindness: 0,
         }
     }
+}
+
+const WATER_FOG_DENSITY: f32 = 0.1;
+const RESPIRATION_DENSITY_STEP: f32 = 0.03;
+const WATER_BREATHING_DENSITY: f32 = 0.01;
+const LAVA_FOG_DENSITY: f32 = 2.0;
+const WATER_FOG_BASE: [f32; 3] = [0.02, 0.02, 0.2];
+const WATER_FOG_RESPIRATION: f32 = 0.2;
+const LAVA_FOG: [f32; 3] = [0.6, 0.1, 0.0];
+const BLINDNESS_FOG_END: f32 = 5.0;
+const BLINDNESS_FOG_START: f32 = 0.25;
+const BLINDNESS_FADE_TICKS: f32 = 20.0;
+const FLUID_SKY_RANGE: f32 = 16.0;
+
+pub fn fluid_fog_density(medium: Medium, respiration: u8, water_breathing: bool) -> Option<f32> {
+    match medium {
+        Medium::Air => None,
+        Medium::Lava => Some(LAVA_FOG_DENSITY),
+        Medium::Water if water_breathing => Some(WATER_BREATHING_DENSITY),
+        Medium::Water => {
+            Some((WATER_FOG_DENSITY - f32::from(respiration) * RESPIRATION_DENSITY_STEP).max(0.0))
+        }
+    }
+}
+
+pub fn blindness_fog_end(ticks: i32, far: f32) -> f32 {
+    if ticks >= BLINDNESS_FADE_TICKS as i32 {
+        BLINDNESS_FOG_END
+    } else {
+        BLINDNESS_FOG_END + (far - BLINDNESS_FOG_END) * (1.0 - ticks as f32 / BLINDNESS_FADE_TICKS)
+    }
+}
+
+pub fn blindness_fog_scale(ticks: i32) -> f32 {
+    if ticks < BLINDNESS_FADE_TICKS as i32 {
+        1.0 - ticks as f32 / BLINDNESS_FADE_TICKS
+    } else {
+        0.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FogShape {
+    Distance,
+    Exponential(f32),
+    Linear { start: f32, end: f32 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -256,6 +313,8 @@ pub struct Environment {
     pub fog: [f32; 3],
     pub far: f32,
     pub weather: WeatherView,
+    pub shape: FogShape,
+    pub bodies_hidden: bool,
 }
 
 impl Environment {
@@ -265,11 +324,11 @@ impl Environment {
 
     pub fn with_weather(state: SkyState, render_chunks: Option<u32>, weather: WeatherView) -> Self {
         let chunks = render_chunks.unwrap_or(UNLIMITED_FOG_CHUNKS).max(1);
-        let far = chunks as f32 * 16.0;
+        let mut far = chunks as f32 * 16.0;
         let angle = celestial_angle(state.time);
-        let (sky, fog) = match state.dimension {
+        let (mut sky, mut fog) = match state.dimension {
             Dimension::Overworld => {
-                let sky = weathered_sky_color(sky_color(angle, PLAINS_TEMPERATURE), weather);
+                let sky = weathered_sky_color(sky_color(angle, state.temperature), weather);
                 (
                     sky,
                     weathered_fog_color(fog_color(angle, sky, chunks), weather),
@@ -278,6 +337,32 @@ impl Environment {
             Dimension::Nether => (NETHER_FOG, NETHER_FOG),
             Dimension::End => (END_FOG, END_FOG),
         };
+        let mut shape = FogShape::Distance;
+        let mut hidden = false;
+        let density = fluid_fog_density(state.medium, state.respiration, state.water_breathing);
+        if let Some(density) = density {
+            fog = if state.medium == Medium::Lava {
+                LAVA_FOG
+            } else {
+                let boost = f32::from(state.respiration) * WATER_FOG_RESPIRATION;
+                WATER_FOG_BASE.map(|c| c + boost)
+            };
+            sky = fog;
+            shape = FogShape::Exponential(density);
+            far = far.min(FLUID_SKY_RANGE);
+            hidden = true;
+        } else if state.blindness > 0 {
+            let end = blindness_fog_end(state.blindness, far);
+            let scale = blindness_fog_scale(state.blindness);
+            fog = fog.map(|c| c * scale);
+            sky = sky.map(|c| c * scale);
+            shape = FogShape::Linear {
+                start: end * BLINDNESS_FOG_START,
+                end,
+            };
+            far = far.min(end);
+            hidden = scale < 1.0;
+        }
         Self {
             dimension: state.dimension,
             angle,
@@ -289,11 +374,27 @@ impl Environment {
             } else {
                 WeatherView::default()
             },
+            shape,
+            bodies_hidden: hidden,
+        }
+    }
+
+    pub fn body_alpha(&self) -> f32 {
+        if self.bodies_hidden {
+            0.0
+        } else {
+            sky_body_alpha(self.weather)
         }
     }
 
     pub fn fog_uniform(&self, eye: Vec3) -> FogUniform {
-        FogUniform::new(self.fog, eye, self.far * FOG_START_FRACTION, self.far)
+        match self.shape {
+            FogShape::Distance => {
+                FogUniform::new(self.fog, eye, self.far * FOG_START_FRACTION, self.far)
+            }
+            FogShape::Exponential(density) => FogUniform::exponential(self.fog, eye, density),
+            FogShape::Linear { start, end } => FogUniform::new(self.fog, eye, start, end),
+        }
     }
 }
 
@@ -310,6 +411,10 @@ impl FogUniform {
             color_end: [color[0], color[1], color[2], end],
             eye_start: [eye.x, eye.y, eye.z, start],
         }
+    }
+
+    pub fn exponential(color: [f32; 3], eye: Vec3, density: f32) -> Self {
+        Self::new(color, eye, -1.0, density)
     }
 
     pub fn disabled() -> Self {
@@ -435,11 +540,178 @@ mod tests {
             SkyState {
                 time: 6000.0,
                 dimension: Dimension::Nether,
+                ..SkyState::default()
             },
             Some(8),
         );
         assert_eq!(env.fog, NETHER_FOG);
         assert_eq!(env.far, 128.0);
+    }
+
+    fn medium(medium: Medium) -> SkyState {
+        SkyState {
+            medium,
+            ..SkyState::default()
+        }
+    }
+
+    #[test]
+    fn the_sky_colour_follows_the_biome_temperature() {
+        let cold = Environment::new(
+            SkyState {
+                temperature: -0.5,
+                ..SkyState::default()
+            },
+            Some(8),
+        );
+        let hot = Environment::new(
+            SkyState {
+                temperature: 2.0,
+                ..SkyState::default()
+            },
+            Some(8),
+        );
+        let plains = Environment::new(SkyState::default(), Some(8));
+        assert_eq!(plains.sky, sky_color(celestial_angle(6000.0), 0.8));
+        assert!(cold.sky != hot.sky && cold.sky != plains.sky);
+        assert!(close(cold.sky[2], 1.0) && close(hot.sky[2], 1.0));
+        assert!(cold.sky[0] > hot.sky[0]);
+    }
+
+    #[test]
+    fn water_fog_is_dark_blue_and_short() {
+        let env = Environment::new(medium(Medium::Water), Some(12));
+        assert_eq!(env.fog, [0.02, 0.02, 0.2]);
+        assert_eq!(env.shape, FogShape::Exponential(0.1));
+        assert!(env.far <= FLUID_SKY_RANGE);
+        assert_eq!(env.body_alpha(), 0.0);
+        let uniform = env.fog_uniform(Vec3::ZERO);
+        assert_eq!(bytemuck::bytes_of(&uniform).len(), 32);
+        assert_eq!(uniform.eye_start[3], -1.0);
+        assert_eq!(uniform.color_end[3], 0.1);
+    }
+
+    #[test]
+    fn respiration_and_water_breathing_thin_the_water_fog() {
+        assert_eq!(fluid_fog_density(Medium::Water, 0, false), Some(0.1));
+        let one = fluid_fog_density(Medium::Water, 1, false).unwrap();
+        let three = fluid_fog_density(Medium::Water, 3, false).unwrap();
+        assert!(close(one, 0.07) && close(three, 0.01));
+        assert_eq!(fluid_fog_density(Medium::Water, 0, true), Some(0.01));
+        assert_eq!(fluid_fog_density(Medium::Lava, 3, true), Some(2.0));
+        assert_eq!(fluid_fog_density(Medium::Air, 0, false), None);
+        let plain = Environment::new(medium(Medium::Water), Some(12));
+        let deep = Environment::new(
+            SkyState {
+                respiration: 3,
+                ..medium(Medium::Water)
+            },
+            Some(12),
+        );
+        assert!(deep.fog[2] > plain.fog[2]);
+    }
+
+    #[test]
+    fn lava_fog_is_orange_and_very_dense() {
+        let env = Environment::new(medium(Medium::Lava), Some(12));
+        assert_eq!(env.fog, [0.6, 0.1, 0.0]);
+        assert_eq!(env.shape, FogShape::Exponential(2.0));
+    }
+
+    #[test]
+    fn lava_fog_works_in_the_nether_too() {
+        let env = Environment::new(
+            SkyState {
+                dimension: Dimension::Nether,
+                ..medium(Medium::Lava)
+            },
+            Some(12),
+        );
+        assert_eq!(env.fog, [0.6, 0.1, 0.0]);
+    }
+
+    #[test]
+    fn blindness_pulls_the_fog_in_to_five_blocks_and_fades_out() {
+        let blind = |blindness| {
+            Environment::new(
+                SkyState {
+                    blindness,
+                    ..SkyState::default()
+                },
+                Some(12),
+            )
+        };
+        let full = blind(100);
+        assert_eq!(full.fog, [0.0; 3]);
+        assert_eq!(
+            full.shape,
+            FogShape::Linear {
+                start: 1.25,
+                end: 5.0
+            }
+        );
+        let fading = blind(10);
+        let FogShape::Linear { end, .. } = fading.shape else {
+            panic!("blindness uses linear fog");
+        };
+        assert!(close(end, 5.0 + (192.0 - 5.0) * 0.5));
+        assert!(fading.fog[2] > 0.0);
+        assert_eq!(blind(0).shape, FogShape::Distance);
+    }
+
+    #[test]
+    fn open_air_keeps_the_distance_fog() {
+        let env = Environment::new(SkyState::default(), Some(12));
+        assert_eq!(env.shape, FogShape::Distance);
+        assert_eq!(env.body_alpha(), 1.0);
+        let uniform = env.fog_uniform(Vec3::ZERO);
+        assert_eq!(uniform.eye_start[3], env.far * FOG_START_FRACTION);
+    }
+
+    #[test]
+    fn torch_flicker_stays_small_and_decays() {
+        let mut flicker = TorchFlicker::new(7);
+        let mut peak = 0.0f32;
+        for _ in 0..2000 {
+            flicker.tick();
+            peak = peak.max(flicker.value().abs());
+        }
+        assert!(peak > 0.0 && peak < 1.0, "{peak}");
+        let mut a = TorchFlicker::new(7);
+        let mut b = TorchFlicker::new(7);
+        a.advance(0.2);
+        for _ in 0..4 {
+            b.tick();
+        }
+        assert_eq!(a.value(), b.value());
+    }
+
+    #[test]
+    fn torch_flicker_scales_block_light_only() {
+        let steady = Lighting::FULL;
+        let bright = Lighting {
+            flicker: 2.0,
+            ..Lighting::FULL
+        };
+        assert_eq!(steady.light(15, 0), bright.light(15, 0));
+        assert!(bright.light(0, 10)[0] > steady.light(0, 10)[0]);
+    }
+
+    #[test]
+    fn the_end_lightmap_lifts_darkness_to_a_fixed_blue_green() {
+        let end = Lighting {
+            end: true,
+            ..Lighting::FULL
+        };
+        let dark = end.light(0, 0);
+        let normal = Lighting::FULL.light(0, 0);
+        assert!(
+            dark.iter().zip(normal).all(|(e, n)| *e > n + 0.1),
+            "{dark:?}"
+        );
+        assert!(dark[1] > dark[0] && dark[1] > dark[2]);
+        let lit = end.light(15, 0);
+        assert!(lit.iter().all(|c| *c > 0.95), "{lit:?}");
     }
 
     #[test]
@@ -555,6 +827,7 @@ mod tests {
         let state = SkyState {
             time: 6000.0,
             dimension: Dimension::Nether,
+            ..SkyState::default()
         };
         let env = Environment::with_weather(state, Some(8), storm(1.0, 1.0, 1.0));
         assert_eq!(env.fog, NETHER_FOG);
@@ -572,6 +845,53 @@ pub struct Lighting {
     pub sun: f32,
     pub gamma: f32,
     pub ambient: f32,
+    pub flicker: f32,
+    pub end: bool,
+}
+
+const END_LIGHT: [f32; 3] = [0.22, 0.28, 0.25];
+const FLICKER_DECAY: f32 = 0.9;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TorchFlicker {
+    value: f32,
+    pending: f64,
+    state: u64,
+}
+
+impl TorchFlicker {
+    pub fn new(seed: u64) -> Self {
+        Self {
+            value: 0.0,
+            pending: 0.0,
+            state: seed | 1,
+        }
+    }
+
+    fn unit(&mut self) -> f32 {
+        self.state ^= self.state << 13;
+        self.state ^= self.state >> 7;
+        self.state ^= self.state << 17;
+        (self.state >> 40) as f32 / (1u64 << 24) as f32
+    }
+
+    pub fn tick(&mut self) {
+        let (a, b, c, d) = (self.unit(), self.unit(), self.unit(), self.unit());
+        self.value += (a - b) * c * d;
+        self.value *= FLICKER_DECAY;
+    }
+
+    pub fn advance(&mut self, seconds: f32) {
+        self.pending = (self.pending + f64::from(seconds) * TICKS_PER_SECOND).min(4.0);
+        while self.pending >= 1.0 {
+            self.pending -= 1.0;
+            self.tick();
+        }
+    }
+
+    pub fn value(&self) -> f32 {
+        self.value
+    }
 }
 
 impl Lighting {
@@ -579,6 +899,8 @@ impl Lighting {
         sun: 1.0,
         gamma: 0.0,
         ambient: 0.0,
+        flicker: 0.0,
+        end: false,
     };
 
     fn level(&self, level: f32) -> f32 {
@@ -597,7 +919,7 @@ impl Lighting {
 
     pub fn light(&self, sky: u8, block: u8) -> [f32; 3] {
         let s = self.level(f32::from(sky)) * (self.sun * 0.95 + 0.05);
-        let b = self.level(f32::from(block)) * 1.6;
+        let b = self.level(f32::from(block)) * (self.flicker * 0.1 + 1.5);
         let s_rg = s * (self.sun * 0.65 + 0.35);
         let warm = [
             b,
@@ -605,13 +927,18 @@ impl Lighting {
             b * (b * b * 0.6 + 0.4),
         ];
         let base = [s_rg + warm[0], s_rg + warm[1], s + warm[2]];
-        base.map(|v| {
-            let c = (v * 0.96 + 0.03).clamp(0.0, 1.0);
+        let mut out = [0.0; 3];
+        for ((out, v), end) in out.iter_mut().zip(base).zip(END_LIGHT) {
+            let mut c = (v * 0.96 + 0.03).clamp(0.0, 1.0);
+            if self.end {
+                c = (end + c * 0.75).clamp(0.0, 1.0);
+            }
             let inv = 1.0 - c;
             let boosted = 1.0 - inv * inv * inv * inv;
             let c = c + (boosted - c) * self.gamma;
-            (c * 0.96 + 0.03).clamp(0.0, 1.0)
-        })
+            *out = (c * 0.96 + 0.03).clamp(0.0, 1.0);
+        }
+        out
     }
 }
 

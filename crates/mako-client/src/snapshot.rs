@@ -40,7 +40,7 @@ use crate::sim::Sim;
 use crate::weather::{FANCY_RADIUS, collect_columns};
 use mako_world::{
     BlockState, Column, ColumnPos, EQUIPMENT_SLOTS, Effect, Effects, Entity, EntityKind, FixedPos,
-    Inventory, ItemStack, SKIN_PARTS_ALL, SLOT_HELD, SkinModel, World, Worn,
+    Inventory, ItemStack, Medium, SKIN_PARTS_ALL, SLOT_HELD, SkinModel, World, Worn,
     inventory::HOTBAR_START,
 };
 
@@ -488,6 +488,39 @@ fn sky_scene(name: Option<&str>) -> Option<(f64, f32, f32)> {
         "sky-noon" => Some((6000.0, 0.0, 1.2)),
         "sky-sunset" => Some((12300.0, std::f32::consts::FRAC_PI_2, 0.2)),
         "sky-night" => Some((18000.0, 0.0, 1.2)),
+        "sky-cold" | "sky-hot" => Some((6000.0, 0.0, 1.2)),
+        "sky-underwater" | "sky-underwater-respiration" | "sky-lava" | "sky-blind" => {
+            Some((6000.0, std::f32::consts::FRAC_PI_2, 0.1))
+        }
+        _ => None,
+    }
+}
+
+fn sky_extras(name: Option<&str>) -> SkyState {
+    let mut state = SkyState::default();
+    match name {
+        Some("sky-cold") => state.temperature = mako_world::biome::biome_climate(30).temperature,
+        Some("sky-hot") => state.temperature = mako_world::biome::biome_climate(2).temperature,
+        Some("sky-underwater") => state.medium = Medium::Water,
+        Some("sky-underwater-respiration") => {
+            state.medium = Medium::Water;
+            state.respiration = 3;
+        }
+        Some("sky-lava") => state.medium = Medium::Lava,
+        Some("sky-blind") => state.blindness = 100,
+        _ => {}
+    }
+    state
+}
+
+fn biome_scene(name: Option<&str>) -> Option<u8> {
+    match name? {
+        "biome-desert" => Some(2),
+        "biome-swamp" => Some(6),
+        "biome-mesa" => Some(37),
+        "biome-roofed" => Some(29),
+        "biome-cold-taiga" => Some(30),
+        "biome-jungle" => Some(21),
         _ => None,
     }
 }
@@ -1602,7 +1635,10 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         hud = Hud::new(font.clone());
         hud.items = Arc::new(icons);
     }
-    let lit_scene = matches!(scene.name, Some("lighting" | "lighting-night"));
+    let lit_scene = matches!(
+        scene.name,
+        Some("lighting" | "lighting-night" | "lighting-end")
+    );
     let breaking = scene.name == Some("break-crack");
     let interaction = scene.name == Some("interaction-189");
     let movement_scene = cfg!(feature = "dev") && scene.name == Some("movement-blocks");
@@ -1626,6 +1662,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     let weather = weather_scene(scene.name);
     if let Some(weather) = &weather {
         set_biome(&mut world, weather.biome);
+    }
+    if let Some(biome) = biome_scene(scene.name) {
+        set_biome(&mut world, biome);
     }
     let tiles_scene = matches!(scene.name, Some("tiles" | "tiles-spawner"));
     if tiles_scene {
@@ -1657,6 +1696,14 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         renderer.set_sky_state(SkyState {
             time: 18000.0,
             dimension: Dimension::Overworld,
+            ..SkyState::default()
+        });
+    }
+    if scene.name == Some("lighting-end") {
+        renderer.set_sky_state(SkyState {
+            time: 18000.0,
+            dimension: Dimension::End,
+            ..SkyState::default()
         });
     }
     let mob_scene = scene
@@ -1717,6 +1764,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         renderer.set_sky_state(SkyState {
             time,
             dimension: Dimension::Overworld,
+            ..sky_extras(scene.name)
         });
         renderer.set_render_distance(Some(SKY_RENDER_DISTANCE));
         camera.yaw = yaw;
@@ -1746,6 +1794,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         renderer.set_sky_state(SkyState {
             time: cloud.time,
             dimension: Dimension::Overworld,
+            ..SkyState::default()
         });
         renderer.set_render_distance(Some(CLOUD_RENDER_DISTANCE));
         renderer.set_cloud_ticks(CLOUD_TICKS);

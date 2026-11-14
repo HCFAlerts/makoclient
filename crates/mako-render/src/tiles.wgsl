@@ -48,11 +48,16 @@ fn lightmap(sky: f32, block: f32) -> vec3<f32> {
 }
 
 fn apply_fog(rgb: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
-    let f = clamp(
-        (length(rel) - fog.eye_start.w) / (fog.color_end.w - fog.eye_start.w),
-        0.0,
-        1.0,
-    );
+    var f: f32;
+    if fog.eye_start.w < 0.0 {
+        f = 1.0 - exp(-fog.color_end.w * length(rel));
+    } else {
+        f = clamp(
+            (length(rel) - fog.eye_start.w) / (fog.color_end.w - fog.eye_start.w),
+            0.0,
+            1.0,
+        );
+    }
     return mix(rgb, fog.color_end.rgb, f);
 }
 

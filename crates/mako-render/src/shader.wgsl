@@ -1,10 +1,10 @@
 struct Frame {
     view_proj: mat4x4<f32>,
     light: vec4<f32>,
+    extra: vec4<f32>,
 };
 
 struct Statics {
-    tints: array<vec4<f32>, 16>,
     tiles: array<vec4<f32>, 1024>,
 };
 
@@ -20,14 +20,30 @@ struct Fog {
 };
 
 @group(0) @binding(5) var<uniform> fog: Fog;
+@group(0) @binding(6) var<storage, read> palettes: array<u32>;
 
-fn apply_fog(rgb: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
-    let f = clamp(
-        (length(rel) - fog.eye_start.w) / (fog.color_end.w - fog.eye_start.w),
+fn fog_factor(distance: f32) -> f32 {
+    if fog.eye_start.w < 0.0 {
+        return 1.0 - exp(-fog.color_end.w * distance);
+    }
+    return clamp(
+        (distance - fog.eye_start.w) / (fog.color_end.w - fog.eye_start.w),
         0.0,
         1.0,
     );
-    return mix(rgb, fog.color_end.rgb, f);
+}
+
+fn apply_fog(rgb: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
+    return mix(rgb, fog.color_end.rgb, fog_factor(length(rel)));
+}
+
+fn palette_tint(section: u32, index: u32) -> vec3<f32> {
+    let packed = palettes[section * 16u + index];
+    return vec3<f32>(
+        f32((packed >> 16u) & 0xFFu),
+        f32((packed >> 8u) & 0xFFu),
+        f32(packed & 0xFFu),
+    ) * (1.0 / 255.0);
 }
 
 struct VertexInput {
@@ -96,10 +112,13 @@ fn level_brightness(level: f32) -> f32 {
 fn lightmap(sky: f32, block: f32) -> vec3<f32> {
     let sun = frame.light.x;
     let s = level_brightness(sky) * (sun * 0.95 + 0.05);
-    let b = level_brightness(block) * 1.6;
+    let b = level_brightness(block) * (frame.light.w * 0.1 + 1.5);
     let s_rg = s * (sun * 0.65 + 0.35);
     let warm = vec3<f32>(b, b * ((b * 0.6 + 0.4) * 0.6 + 0.4), b * (b * b * 0.6 + 0.4));
     var c = clamp((vec3<f32>(s_rg, s_rg, s) + warm) * 0.96 + 0.03, vec3<f32>(0.0), vec3<f32>(1.0));
+    if frame.extra.x > 0.5 {
+        c = clamp(vec3<f32>(0.22, 0.28, 0.25) + c * 0.75, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
     let inv = vec3<f32>(1.0) - c;
     let boosted = vec3<f32>(1.0) - inv * inv * inv * inv;
     c = mix(c, boosted, frame.light.y);
@@ -161,7 +180,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     out.uv0 = mix(r0.xy, r0.zw, cuv);
     out.uv1 = mix(r1.xy, r1.zw, cuv);
     out.shade = lightmap(sky, block) * (occlusion * face_shade(shade_face));
-    out.tint = statics.tints[tint_index].rgb;
+    out.tint = palette_tint(in.section, tint_index);
     out.overlay = select(0.0, 1.0, overlay_tile != 0u);
     return out;
 }
