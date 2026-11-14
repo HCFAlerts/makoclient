@@ -1982,6 +1982,33 @@ mod outline_tests {
     }
 
     #[test]
+    fn portals_hooks_banners_and_unlit_redstone_torches_have_their_own_outlines() {
+        let mut world = world();
+        let mut scratch = Vec::new();
+        let mut outline = |id: u16, meta: u8| {
+            world.set_block(0, 60, 0, BlockState::new(id, meta));
+            let b = outline_box(&world, [0, 60, 0], &mut scratch).unwrap();
+            [b.min_x, b.min_y, b.min_z, b.max_x, b.max_y, b.max_z]
+        };
+        assert_eq!(outline(90, 1), [0.0, 60.0, 0.375, 1.0, 61.0, 0.625]);
+        assert_eq!(outline(90, 2), [0.375, 60.0, 0.0, 0.625, 61.0, 1.0]);
+        let (low, high) = (f64::from(0.2f32), f64::from(0.8f32));
+        assert_eq!(
+            outline(131, 3),
+            [0.0, 60.0 + low, 0.3125, 0.375, 60.0 + high, 0.6875]
+        );
+        assert_eq!(
+            outline(131, 2),
+            [0.3125, 60.0 + low, 0.625, 0.6875, 60.0 + high, 1.0]
+        );
+        assert_eq!(outline(176, 0), [0.25, 60.0, 0.25, 0.75, 61.0, 0.75]);
+        assert_eq!(outline(177, 2), [0.0, 60.0, 0.875, 1.0, 60.78125, 1.0]);
+        assert_eq!(outline(177, 5), [0.0, 60.0, 0.0, 0.125, 60.78125, 1.0]);
+        assert_eq!(outline(75, 5), outline(76, 5));
+        assert_eq!(outline(75, 1), outline(50, 1));
+    }
+
+    #[test]
     fn the_pick_ray_hits_tall_grass_and_mushrooms() {
         let mut world = world();
         let mut scratch = Vec::new();

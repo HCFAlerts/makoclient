@@ -678,6 +678,9 @@ const MUSHROOM: u8 = 16;
 const FLAT: u8 = 17;
 const PLATE: u8 = 18;
 const TRIPWIRE_HOOK: u8 = 19;
+const PORTAL: u8 = 20;
+const STANDING_BANNER: u8 = 21;
+const WALL_BANNER: u8 = 22;
 
 const fn build_outline() -> [u8; 256] {
     let mut t = [0u8; 256];
@@ -687,7 +690,11 @@ const fn build_outline() -> [u8; 256] {
     t[37] = SMALL;
     t[38] = SMALL;
     t[50] = TORCH;
+    t[75] = TORCH;
     t[76] = TORCH;
+    t[90] = PORTAL;
+    t[176] = STANDING_BANNER;
+    t[177] = WALL_BANNER;
     t[30] = FULL_OUTLINE;
     t[175] = FULL_OUTLINE;
     t[77] = BUTTON;
@@ -900,6 +907,28 @@ pub fn selection_boxes(
         }
         SUGAR_CANE => {
             put([0.125, 0.0, 0.125, 0.875, 1.0, 0.875]);
+            return true;
+        }
+        PORTAL => {
+            if meta & 3 == 2 {
+                put([0.375, 0.0, 0.0, 0.625, 1.0, 1.0]);
+            } else {
+                put([0.0, 0.0, 0.375, 1.0, 1.0, 0.625]);
+            }
+            return true;
+        }
+        STANDING_BANNER => {
+            put([0.25, 0.0, 0.25, 0.75, 1.0, 0.75]);
+            return true;
+        }
+        WALL_BANNER => {
+            let bounds = match meta {
+                3 => [0.0, 0.0, 0.0, 1.0, 0.78125, 0.125],
+                4 => [0.875, 0.0, 0.0, 1.0, 0.78125, 1.0],
+                5 => [0.0, 0.0, 0.0, 0.125, 0.78125, 1.0],
+                _ => [0.0, 0.0, 0.875, 1.0, 0.78125, 1.0],
+            };
+            put(bounds);
             return true;
         }
         _ => {}
