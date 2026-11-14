@@ -3,6 +3,8 @@ package eu.makoclient.oracle.mixin;
 import eu.makoclient.oracle.Oracle;
 import net.minecraft.client.network.ClientPlayNetworkHandler;
 import net.minecraft.network.Packet;
+import net.minecraft.network.packet.s2c.play.BlockUpdateS2CPacket;
+import net.minecraft.network.packet.s2c.play.ChunkDeltaUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.CloseScreenS2CPacket;
 import net.minecraft.network.packet.s2c.play.ConfirmGuiActionS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityStatusS2CPacket;
@@ -72,5 +74,15 @@ public abstract class ClientPlayNetworkHandlerMixin {
 	@Inject(method = "onScreenHandlerPropertyUpdate", at = @At("HEAD"))
 	private void makoOracleProperty(ScreenHandlerPropertyUpdateS2CPacket packet, CallbackInfo ci) {
 		Oracle.get().receivedProperty(packet);
+	}
+
+	@Inject(method = "onBlockUpdate", at = @At("HEAD"))
+	private void makoOracleBlockUpdate(BlockUpdateS2CPacket packet, CallbackInfo ci) {
+		Oracle.get().receivedBlockUpdate(packet);
+	}
+
+	@Inject(method = "onChunkDeltaUpdate", at = @At("HEAD"))
+	private void makoOracleChunkDelta(ChunkDeltaUpdateS2CPacket packet, CallbackInfo ci) {
+		Oracle.get().receivedChunkDelta(packet);
 	}
 }

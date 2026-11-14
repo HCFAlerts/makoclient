@@ -9,6 +9,7 @@ final class Scenario {
 	Start start;
 	int settle = 20;
 	boolean creative;
+	boolean adventure;
 	boolean sounds;
 	int selected;
 	int food = 20;

@@ -971,6 +971,10 @@ impl App {
                         food: player.food_level,
                         player_box: player.bb,
                         blockers,
+                        sneaking: player.sneaking,
+                        yaw: player.yaw,
+                        pitch: player.pitch,
+                        adventure: self.gamemode == 2,
                     };
                     actions.clear();
                     let click_input = ClickInput {
