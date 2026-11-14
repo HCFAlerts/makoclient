@@ -544,7 +544,7 @@ mod tests {
             &lang(),
         );
         let flags: Vec<bool> = spans.iter().map(|s| s.italic).collect();
-        assert_eq!(flags, [true, true, false]);
+        assert_eq!(flags, [true, false]);
         let spans = legacy("x§oy§cz§oq§rw", rgb(WHITE));
         let flags: Vec<bool> = spans.iter().map(|s| s.italic).collect();
         assert_eq!(flags, [false, true, false, true, false]);

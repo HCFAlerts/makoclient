@@ -62,7 +62,14 @@ pub fn page_alpha(page: &Image) -> Option<Vec<u8>> {
         && page.width >= GLYPH_CELL
         && page.width.is_multiple_of(16)
         && page.rgba.len() == (page.width * page.height * 4) as usize;
-    valid.then(|| page.rgba.as_chunks::<4>().0.iter().map(|px| px[3]).collect())
+    valid.then(|| {
+        page.rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|px| px[3])
+            .collect()
+    })
 }
 
 pub fn glyph_cell(alpha: &[u8], page_size: u32, point: u16) -> Option<[u8; GLYPH_CELL_BYTES]> {

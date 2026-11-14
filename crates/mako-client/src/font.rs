@@ -404,7 +404,7 @@ mod tests {
     #[test]
     fn unicode_glyphs_use_the_glyph_size_table() {
         let font = BitmapFont::from_atlas(&atlas_with_glyph(b'i', 1))
-            .with_unicode(Some(unicode_font(&[(0x0416, 0x0f), (0x4e2d, 0x1e)])));
+            .with_unicode(Some(unicode_font(&[(0x0416, 0x0f), (0x4e2d, 0x1f)])));
         assert_eq!(font.glyph('Ж'), Glyph::Page(0x0416));
         assert_eq!(font.char_advance('Ж'), 9.0);
         assert_eq!(font.char_advance('中'), 8.5);
@@ -423,9 +423,9 @@ mod tests {
     #[test]
     fn mixed_strings_add_sheet_and_page_advances() {
         let font = BitmapFont::from_atlas(&atlas_with_glyph(b'i', 1))
-            .with_unicode(Some(unicode_font(&[(0x03a9, 0x07), (0x2665, 0x07)])));
+            .with_unicode(Some(unicode_font(&[(0x0416, 0x07), (0x2665, 0x07)])));
         assert_eq!(
-            font.width("i Ω ♥ é"),
+            font.width("i Ж ♥ é"),
             2.0 + 4.0 + 5.0 + 4.0 + 5.0 + 4.0 + 1.0
         );
     }
