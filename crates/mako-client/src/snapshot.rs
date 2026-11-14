@@ -1921,6 +1921,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         position: Some((sim.player.x, sim.player.y, sim.player.z)),
         yaw: sim.player.yaw,
         sprint: SprintState::Toggled,
+        sneak_toggled: false,
         potions: &SCENE_POTIONS,
         sample: false,
     };

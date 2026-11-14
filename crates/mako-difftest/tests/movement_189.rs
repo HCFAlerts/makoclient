@@ -2,7 +2,7 @@ use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use mako_mods::{FreeLook, SprintToggle};
+use mako_mods::{FreeLook, SneakToggle, SprintToggle};
 use mako_physics::{
     Aabb, ClickAction, ClickEnv, ClickInput, ClickSound, Clicker, Cue, DigStatus, EntityAction,
     Input, MovePacket, Pick, Player, SentState, Target, TickEnd, TickOutput, TickStart, Walker,
@@ -645,12 +645,18 @@ fn java_sounds(expected: &Value) -> Result<Vec<String>> {
 enum Mode {
     Plain,
     ToggleSprint,
+    ToggleSneak,
     Freelook,
 }
 
 fn uses_sprint_key(scenario_path: &Path) -> Result<bool> {
     let scenario: Value = serde_json::from_str(&fs::read_to_string(scenario_path)?)?;
     Ok(steps(&scenario)?.iter().any(|s| s.input.sprint))
+}
+
+fn uses_sneak_key(scenario_path: &Path) -> Result<bool> {
+    let scenario: Value = serde_json::from_str(&fs::read_to_string(scenario_path)?)?;
+    Ok(steps(&scenario)?.iter().any(|s| s.input.sneak))
 }
 
 fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
@@ -756,6 +762,9 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
     let mut toggle = SprintToggle::default();
     toggle.set_enabled(true);
     let mut sprint_held = false;
+    let mut sneak = SneakToggle::default();
+    sneak.set_enabled(true);
+    let mut sneak_held = false;
     let mut look = FreeLook::default();
     if mode == Mode::Freelook {
         look.begin(player.yaw, player.pitch);
@@ -808,6 +817,13 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
                     toggle.press();
                 }
                 input.sprint = toggle.key_down(false);
+            }
+            Mode::ToggleSneak => {
+                if input.sneak != sneak_held {
+                    sneak_held = input.sneak;
+                    sneak.press();
+                }
+                input.sneak = sneak.key_down(false, false);
             }
             Mode::Freelook => {
                 let before = (player.yaw.to_bits(), player.pitch.to_bits());
@@ -1086,6 +1102,25 @@ fn toggle_sprint_matches_vanilla_held_sprint_key() -> Result {
     assert!(
         failures.is_empty(),
         "toggle sprint differs from the held sprint key:\n{}",
+        failures.join("\n")
+    );
+    Ok(())
+}
+
+#[test]
+fn toggle_sneak_matches_vanilla_held_sneak_key() -> Result {
+    let mut checked = 0;
+    let mut failures = Vec::new();
+    for path in scenario_paths()? {
+        if uses_sneak_key(&path)? {
+            checked += 1;
+            failures.extend(replay(&path, Mode::ToggleSneak)?);
+        }
+    }
+    assert!(checked >= 23, "only {checked} sneak scenarios");
+    assert!(
+        failures.is_empty(),
+        "toggle sneak differs from the held sneak key:\n{}",
         failures.join("\n")
     );
     Ok(())

@@ -68,6 +68,7 @@ pub struct HudFrame<'a> {
     pub position: Option<(f64, f64, f64)>,
     pub yaw: f32,
     pub sprint: SprintState,
+    pub sneak_toggled: bool,
     pub potions: &'a [PotionLine],
     pub sample: bool,
 }
@@ -575,6 +576,12 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
             };
             p.text(0.0, 0.0, text, p.ink);
         }
+        mako_mods::TOGGLE_SNEAK => {
+            if !config.flag(id, "status") || !(frame.sneak_toggled || frame.sample) {
+                return None;
+            }
+            p.text(0.0, 0.0, "[Sneaking (Toggled)]", p.ink);
+        }
         _ => return None,
     }
     Some(())
@@ -925,6 +932,7 @@ mod tests {
             position: None,
             yaw: 0.0,
             sprint: SprintState::Idle,
+            sneak_toggled: false,
             potions: &[],
             sample,
         }
@@ -1097,6 +1105,7 @@ mod tests {
             mako_mods::ARMOR_STATUS,
             mako_mods::POTION_STATUS,
             mako_mods::TOGGLE_SPRINT,
+            mako_mods::TOGGLE_SNEAK,
         ] {
             assert_eq!(element_size(id, &config, &live), None, "{id}");
         }

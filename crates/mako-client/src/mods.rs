@@ -2,8 +2,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use mako_mods::{
-    BUILTIN, ClickRate, Combo, FreeLook, ModConfig, RECONNECT, ServerPolicy, SprintToggle, Zoom,
-    control,
+    BUILTIN, ClickRate, Combo, FreeLook, ModConfig, RECONNECT, ServerPolicy, SneakToggle,
+    SprintToggle, Zoom, control,
 };
 use mako_protocol::play::ClientPacket;
 use mako_protocol::play::serverbound::PluginMessage;
@@ -27,6 +27,7 @@ pub struct Mods {
     pub config: ModConfig,
     pub policy: ServerPolicy,
     pub sprint: SprintToggle,
+    pub sneak: SneakToggle,
     pub freelook: FreeLook,
     pub zoom: Zoom,
     pub left_clicks: ClickRate,
@@ -94,6 +95,7 @@ impl Mods {
             config,
             policy: ServerPolicy::default(),
             sprint: SprintToggle::default(),
+            sneak: SneakToggle::default(),
             freelook: FreeLook::default(),
             zoom: Zoom::default(),
             left_clicks: ClickRate::default(),
@@ -154,6 +156,7 @@ impl Mods {
     pub fn sync(&mut self) {
         self.sprint
             .set_enabled(self.active(mako_mods::TOGGLE_SPRINT));
+        self.sneak.set_enabled(self.active(mako_mods::TOGGLE_SNEAK));
         if !self.active(mako_mods::FREELOOK) {
             self.freelook.end();
         }
@@ -172,6 +175,7 @@ impl Mods {
         self.right_clicks.clear();
         self.combo.reset();
         self.freelook.end();
+        self.sneak.release();
         self.zoom.reset();
         self.sync();
     }
@@ -294,6 +298,33 @@ mod tests {
         mods.leave_server();
         assert!(mods.active(mako_mods::FREELOOK));
         assert!(mods.sprint.is_enabled());
+    }
+
+    #[test]
+    fn toggle_sneak_follows_server_rules_and_releases() {
+        let mut mods = Mods::new(ModConfig::default(), None);
+        assert!(!mods.active(mako_mods::TOGGLE_SNEAK));
+        assert!(mods.toggle(mako_mods::TOGGLE_SNEAK));
+        assert!(mods.sneak.is_enabled());
+        mods.sneak.press();
+        assert!(mods.sneak.is_latched());
+
+        let replies = mods.receive(
+            control::CHANNEL,
+            br#"{"v":1,"type":"disable","mods":["toggle_sneak"]}"#,
+        );
+        assert_eq!(replies.len(), 2);
+        assert!(!mods.sneak.is_enabled() && !mods.sneak.is_latched());
+        assert!(!mods.toggle(mako_mods::TOGGLE_SNEAK));
+
+        mods.receive(
+            control::CHANNEL,
+            br#"{"v":1,"type":"allow","mods":["toggle_sneak"]}"#,
+        );
+        assert!(mods.sneak.is_enabled());
+        mods.sneak.press();
+        mods.leave_server();
+        assert!(mods.sneak.is_enabled() && !mods.sneak.is_latched());
     }
 
     #[test]
