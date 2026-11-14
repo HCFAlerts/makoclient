@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use mako_mods::{
-    BUILTIN, ClickRate, FreeLook, ModConfig, ServerPolicy, SprintToggle, Zoom, control,
+    BUILTIN, ClickRate, FreeLook, ModConfig, RECONNECT, ServerPolicy, SprintToggle, Zoom, control,
 };
 use mako_protocol::play::ClientPacket;
 use mako_protocol::play::serverbound::PluginMessage;
@@ -150,7 +150,7 @@ impl Mods {
     }
 
     pub fn receive(&mut self, channel: &str, data: &[u8]) -> Vec<ClientPacket> {
-        let ids = BUILTIN.iter().map(|m| m.id);
+        let ids = BUILTIN.iter().map(|m| m.id).chain([RECONNECT]);
         let received = self.policy.receive(channel, data, ids);
         if let Some(error) = &received.error {
             log::warn!("ignoring {} message: {error}", control::CHANNEL);

@@ -232,6 +232,8 @@ pub struct Menu {
     local: Option<Local>,
     worlds: Vec<WorldInfo>,
     from_local: bool,
+    last_server: Option<String>,
+    reconnect_allowed: bool,
     started_at: Instant,
     wallpaper: Option<(f32, f32)>,
     panorama: bool,
@@ -359,6 +361,7 @@ enum Action {
     Back,
     Done,
     CancelConnect,
+    Reconnect,
 }
 
 fn ping_entry(entry: &ServerEntry, lang: &Translations) -> Ping {
@@ -411,6 +414,8 @@ impl Menu {
             local: config_dir().map(|dir| Local::official(dir.join("singleplayer"))),
             worlds: Vec::new(),
             from_local: false,
+            last_server: None,
+            reconnect_allowed: true,
             started_at: Instant::now(),
             wallpaper: None,
             panorama: false,
@@ -449,6 +454,22 @@ impl Menu {
             kind: DisconnectKind::Failed,
             reason,
         };
+    }
+
+    pub fn set_reconnect_allowed(&mut self, allowed: bool) {
+        self.reconnect_allowed = allowed;
+    }
+
+    fn reconnect_shown(&self) -> bool {
+        !self.from_local && self.reconnect_allowed && self.last_server.is_some()
+    }
+
+    fn connect_to(&mut self, address: String) -> Option<MenuEvent> {
+        let target = self.target(&address)?;
+        self.last_server = Some(address.clone());
+        self.reconnect_allowed = true;
+        self.page = Page::Connecting { target: address };
+        Some(MenuEvent::Connect(target))
     }
 
     pub fn open_worlds(&mut self) {
@@ -818,18 +839,27 @@ impl Menu {
                 true,
                 Action::CancelConnect,
             )],
-            Page::Disconnected { .. } => vec![item(
-                cx - 100.0,
-                h / 2.0 + 30.0,
-                200.0,
-                if self.from_local {
+            Page::Disconnected { .. } => {
+                let back = h / 2.0 + 30.0;
+                let label = if self.from_local {
                     "Back to world list"
                 } else {
                     "Back to server list"
-                },
-                true,
-                Action::Back,
-            )],
+                };
+                let mut buttons = Vec::new();
+                if self.reconnect_shown() {
+                    buttons.push(item(
+                        cx - 100.0,
+                        back - BUTTON_H - 4.0,
+                        200.0,
+                        "Reconnect",
+                        true,
+                        Action::Reconnect,
+                    ));
+                }
+                buttons.push(item(cx - 100.0, back, 200.0, label, true, Action::Back));
+                buttons
+            }
             Page::Worlds { selected } => {
                 let selected = selected.is_some();
                 let row1 = h - 52.0;
@@ -1153,10 +1183,7 @@ impl Menu {
                     let index = self.lan_slot(i)?;
                     self.lan_games()[index].address.to_string()
                 };
-                if let Some(target) = self.target(&address) {
-                    self.page = Page::Connecting { target: address };
-                    return Some(MenuEvent::Connect(target));
-                }
+                return self.connect_to(address);
             }
             (Action::Direct, _) => {
                 self.page = Page::Direct {
@@ -1226,12 +1253,12 @@ impl Menu {
             }
             (Action::Done, Page::Direct { address }) => {
                 self.direct_address = address.text.trim().to_string();
-                if let Some(target) = self.target(&self.direct_address) {
-                    self.page = Page::Connecting {
-                        target: self.direct_address.clone(),
-                    };
-                    return Some(MenuEvent::Connect(target));
-                }
+                let address = self.direct_address.clone();
+                return self.connect_to(address);
+            }
+            (Action::Reconnect, Page::Disconnected { .. }) if self.reconnect_shown() => {
+                let address = self.last_server.clone()?;
+                return self.connect_to(address);
             }
             (Action::CancelConnect, _) => {
                 self.open_servers(lang);
@@ -1754,8 +1781,15 @@ impl Menu {
             Page::Disconnected { kind, reason } => {
                 background(ui);
                 dim(ui);
-                font.draw_centered(ui, w / 2.0, h / 2.0 - 40.0, &kind.title(lang), rgb(GRAY));
-                let mut y = h / 2.0 - 20.0;
+                let lift = if self.reconnect_shown() { 24.0 } else { 0.0 };
+                font.draw_centered(
+                    ui,
+                    w / 2.0,
+                    h / 2.0 - 40.0 - lift,
+                    &kind.title(lang),
+                    rgb(GRAY),
+                );
+                let mut y = h / 2.0 - 20.0 - lift;
                 for line in wrap(ui, font, reason, w - 40.0).into_iter().take(5) {
                     font.draw_centered(ui, w / 2.0, y, &line, rgb(WHITE));
                     y += LINE;
@@ -2130,6 +2164,82 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let local = Local::official(&dir);
         (Menu::with_local("Tester", Some(local)), dir)
+    }
+
+    fn has_label(m: &Menu, size: (f32, f32), label: &str) -> bool {
+        m.items(size).iter().any(|i| i.label == label)
+    }
+
+    fn lost_from_server(address_entry: usize) -> Menu {
+        let lang = Arc::new(Translations::default());
+        let mut m = menu();
+        m.page = Page::Servers {
+            selected: Some(address_entry),
+        };
+        assert!(matches!(
+            m.act(Action::Join, &lang),
+            Some(MenuEvent::Connect(_))
+        ));
+        m.page = Page::Disconnected {
+            kind: DisconnectKind::Lost,
+            reason: "Kicked for flying".into(),
+        };
+        m
+    }
+
+    #[test]
+    fn reconnect_sits_above_back_and_rejoins_the_same_address_once() {
+        let size = (427.0, 240.0);
+        let lang = Arc::new(Translations::default());
+        let mut m = lost_from_server(0);
+        let items = m.items(size);
+        let reconnect = items
+            .iter()
+            .find(|i| i.label == "Reconnect")
+            .expect("reconnect");
+        let back = items
+            .iter()
+            .find(|i| i.label == "Back to server list")
+            .expect("back");
+        assert_eq!(
+            (reconnect.rect.w, reconnect.rect.h),
+            (back.rect.w, back.rect.h)
+        );
+        assert_eq!(reconnect.rect.x, back.rect.x);
+        assert_eq!(reconnect.rect.y + reconnect.rect.h + 4.0, back.rect.y);
+
+        let Some(MenuEvent::Connect(target)) = click_label(&mut m, size, "Reconnect") else {
+            panic!("expected connect");
+        };
+        assert_eq!((target.host.as_str(), target.port), ("127.0.0.1", 25570));
+        assert!(matches!(m.page, Page::Connecting { ref target } if target == "127.0.0.1:25570"));
+        assert_eq!(m.act(Action::Reconnect, &lang), None);
+    }
+
+    #[test]
+    fn reconnect_is_hidden_in_singleplayer_without_a_server_and_when_the_server_disabled_it() {
+        let size = (427.0, 240.0);
+        let mut fresh = menu();
+        fresh.page = Page::Disconnected {
+            kind: DisconnectKind::Failed,
+            reason: "Nope".into(),
+        };
+        assert!(!has_label(&fresh, size, "Reconnect"));
+
+        let mut m = lost_from_server(0);
+        assert!(has_label(&m, size, "Reconnect"));
+        m.set_reconnect_allowed(false);
+        assert!(!has_label(&m, size, "Reconnect"));
+        assert!(has_label(&m, size, "Back to server list"));
+        assert_eq!(
+            m.act(Action::Reconnect, &Arc::new(Translations::default())),
+            None
+        );
+
+        m.set_reconnect_allowed(true);
+        m.from_local = true;
+        assert!(!has_label(&m, size, "Reconnect"));
+        assert!(has_label(&m, size, "Back to world list"));
     }
 
     #[test]
