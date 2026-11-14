@@ -3525,7 +3525,7 @@ impl App {
             worn: Worn::from_stack(stack),
         });
         self.hand.advance(dt, carried);
-        if self.perspective.is_third() || self.hud.hidden || self.free_fly {
+        if self.view_perspective().is_third() || self.hud.hidden || self.free_fly {
             return;
         }
         let Some(sample) = self.self_model.sample() else {
@@ -4842,6 +4842,33 @@ mod tests {
         assert!(app.playing_bind(mouse, true, false, false));
         assert!(app.mods.freelook.is_active());
         assert_eq!(app.render_camera(0.5).fov_y, normal);
+    }
+
+    fn hand_is_drawn(app: &mut App) -> bool {
+        let mut mesh = EntityMesh::default();
+        app.self_model.update(0.0, &app.sim.player);
+        app.push_hand(&mut mesh, 0.0);
+        !mesh.is_empty()
+    }
+
+    #[test]
+    fn third_person_hides_the_hand_with_freelook_and_zoom() {
+        let mut app = zoom_app();
+        assert!(hand_is_drawn(&mut app));
+
+        app.perspective = Perspective::Back;
+        assert!(!hand_is_drawn(&mut app));
+        app.perspective = Perspective::Front;
+        assert!(!hand_is_drawn(&mut app));
+
+        app.perspective = Perspective::First;
+        app.mods
+            .freelook
+            .begin(app.sim.player.yaw, app.sim.player.pitch);
+        assert!(app.mods.freelook.is_active());
+        assert!(!hand_is_drawn(&mut app));
+        app.perspective = Perspective::Front;
+        assert!(!hand_is_drawn(&mut app));
     }
 
     #[test]
