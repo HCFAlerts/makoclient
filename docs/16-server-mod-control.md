@@ -79,9 +79,10 @@ Sent once, right after the client's `REGISTER`:
 | `server_address` | Server address | No |
 | `memory` | Memory | No |
 | `hurt_cam` | Hurt cam | No. It scales the camera roll the client already shows when the player is hurt. |
-| `block_outline` | Block outline | No. It changes the colour and thickness of the block selection outline. |
+| `block_outline` | Block outline | No. It changes the colour, thickness and fill of the block selection outline. |
 | `fov_changer` | FOV changer | No. It stops the sprint and speed or slowness effects from changing the field of view. Movement is unchanged. |
 | `hit_colour` | Hit colour | No. It changes the colour and strength of the red flash on hurt entities. |
+| `nick_hider` | Nick hider | No. It changes only the name and skin the client draws for the player. |
 
 `reconnect` is not a mod menu entry. It switches the Reconnect button on the disconnect screens (Connection Lost and Failed to connect) off for the player. The client lists it in `hello` like the ids above. Only the server turns it off or on; the player has no setting for it.
 

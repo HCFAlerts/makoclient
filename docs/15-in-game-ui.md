@@ -89,9 +89,10 @@ Built: the Right Shift mod menu, built-in mods, the HUD editor and the server co
 - **Server address.** Shows the address you joined. It stays hidden in singleplayer unless "Show Singleplayer" is on, which shows the word "Singleplayer" instead.
 - **Memory.** Shows the game process's resident memory in MB, refreshed once per second. Only Linux reads it; elsewhere it shows `--`.
 - **Hurt cam.** Scales the camera roll shown when you take damage. 100% (the default) is the vanilla tilt, 0% turns it off. Off or server-locked keeps the vanilla tilt.
-- **Block outline.** Sets the colour (with alpha) and line thickness of the block selection outline. Off or server-locked keeps the vanilla dark translucent outline.
+- **Block outline.** Sets the colour (with alpha) and line thickness of the block selection outline. Turn on fill to tint the selected faces with a second color (white at 20% by default). Off or server-locked keeps the vanilla dark translucent outline.
 - **FOV changer.** Two toggles, both on by default: hide the field of view change from sprinting, and hide the change from speed and slowness effects. Only the camera changes; movement and packets are untouched. Off or server-locked keeps the vanilla field of view.
 - **Hit colour.** Sets the colour and strength of the red flash on hurt entities. The default red at 30% is the vanilla flash. Off or server-locked keeps the vanilla flash.
+- **Nick hider.** Replaces your own name with a custom text (default "You") in chat, titles, action bar and your name tag. Only what your screen draws changes: the name in packets and the server's view stay the same. Matching is by whole name only, so "Notchy" is not changed, and colour codes around the name do not stop a match. The "Hide skin" option shows the default Steve or Alex for you. Off by default.
 
 The built-in catalog, per-player settings, HUD drawing and server controls cover these native Rust mods. Third-party mods require a separate sandbox and API.
 

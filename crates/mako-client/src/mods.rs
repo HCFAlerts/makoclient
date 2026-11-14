@@ -128,6 +128,14 @@ impl Mods {
         self.config.enabled(id) && self.policy.allows(id)
     }
 
+    pub fn nick(&self) -> Option<&str> {
+        self.active(mako_mods::NICK_HIDER)
+            .then(|| self.config.nick_text())
+    }
+
+    pub fn nick_hides_skin(&self) -> bool {
+        self.active(mako_mods::NICK_HIDER) && self.config.flag(mako_mods::NICK_HIDER, "skin")
+    }
     pub fn reason(&self, id: &str) -> Option<&str> {
         self.policy.reason(id)
     }

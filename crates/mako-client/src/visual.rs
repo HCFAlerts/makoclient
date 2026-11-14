@@ -36,6 +36,9 @@ impl Visual {
             visual.outline = OutlineStyle {
                 color: rgba(config.color(BLOCK_OUTLINE, "color")),
                 width: number(config, BLOCK_OUTLINE, "thickness", 2.0),
+                fill: config
+                    .flag(BLOCK_OUTLINE, "fill")
+                    .then(|| rgba(config.color(BLOCK_OUTLINE, "fill_color"))),
             };
         }
         if active(FOV_CHANGER) {
