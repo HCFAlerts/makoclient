@@ -53,7 +53,7 @@ impl<R: Ruleset> Player<R> {
         self.sprinting = false;
         self.fall_distance = 0.0;
         TickOutput {
-            send_abilities: false,
+            abilities: None,
             sprint_action: None,
             sneak_action: None,
             packet: MovePacket::Look {

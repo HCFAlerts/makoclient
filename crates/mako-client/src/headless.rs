@@ -42,9 +42,6 @@ pub fn run(config: &Config) -> Result<()> {
             if let Some(gamemode) = changes.gamemode {
                 sim.set_gamemode(gamemode);
             }
-            if let Some((flags, fly_speed, walk_speed)) = changes.abilities {
-                sim.set_abilities(flags, fly_speed, walk_speed);
-            }
             if let Some(food) = changes.food {
                 sim.player.food_level = food;
             }
@@ -72,7 +69,7 @@ pub fn run(config: &Config) -> Result<()> {
                     if config.scenario.swings(tick_number) {
                         net.send_swing()?;
                     }
-                    net.send_tick(&output, &sim.player.abilities)?;
+                    net.send_tick(&output)?;
                 }
                 summary.record(&sim.player, &output, before);
                 tick_number += 1;

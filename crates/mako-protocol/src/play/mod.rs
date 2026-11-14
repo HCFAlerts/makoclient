@@ -30,7 +30,6 @@ pub enum ClientboundPacket {
     BlockBreakAnimation(clientbound::BlockBreakAnimation),
     MapChunkBulk(clientbound::MapChunkBulk),
     ChangeGameState(clientbound::ChangeGameState),
-    PlayerAbilities(clientbound::PlayerAbilities),
     AttachEntity(clientbound::AttachEntity),
     EntityProperties(clientbound::EntityProperties),
     PluginMessage(clientbound::PluginMessage),
@@ -50,6 +49,7 @@ pub enum ClientboundPacket {
     Explosion(clientbound::Explosion),
     SetExperience(clientbound::SetExperience),
     PlayerListItem(players::PlayerListItem),
+    PlayerAbilities(clientbound::PlayerAbilities),
     Animation(players::Animation),
     EntityStatus(players::EntityStatus),
     EntityMetadata(players::EntityMetadata),
@@ -102,7 +102,6 @@ impl ClientboundPacket {
             }
             c::MapChunkBulk::ID => Self::MapChunkBulk(c::MapChunkBulk::decode(payload)?),
             c::ChangeGameState::ID => Self::ChangeGameState(c::ChangeGameState::decode(payload)?),
-            c::PlayerAbilities::ID => Self::PlayerAbilities(c::PlayerAbilities::decode(payload)?),
             c::AttachEntity::ID => Self::AttachEntity(c::AttachEntity::decode(payload)?),
             c::EntityProperties::ID => {
                 Self::EntityProperties(c::EntityProperties::decode(payload)?)
@@ -130,6 +129,7 @@ impl ClientboundPacket {
             players::PlayerListItem::ID => {
                 Self::PlayerListItem(players::PlayerListItem::decode(payload)?)
             }
+            c::PlayerAbilities::ID => Self::PlayerAbilities(c::PlayerAbilities::decode(payload)?),
             players::Animation::ID => Self::Animation(players::Animation::decode(payload)?),
             players::EntityStatus::ID => {
                 Self::EntityStatus(players::EntityStatus::decode(payload)?)
@@ -178,12 +178,12 @@ pub enum ClientPacket {
     Animation(serverbound::Animation),
     EntityAction(serverbound::EntityAction),
     ConfirmTransaction(serverbound::ConfirmTransaction),
+    PlayerAbilities(serverbound::PlayerAbilities),
     ClientSettings(serverbound::ClientSettings),
     ClientStatus(serverbound::ClientStatus),
     PluginMessage(serverbound::PluginMessage),
     ClickWindow(window::ClickWindow),
     CloseWindow(window::CloseWindowRequest),
-    Abilities(serverbound::PlayerAbilities),
     SteerVehicle(serverbound::SteerVehicle),
     CreativeInventory(serverbound::CreativeInventoryAction),
     EnchantItem(serverbound::EnchantItem),
@@ -205,12 +205,12 @@ impl ClientPacket {
             Self::Animation(p) => p.encode(),
             Self::EntityAction(p) => p.encode(),
             Self::ConfirmTransaction(p) => p.encode(),
+            Self::PlayerAbilities(p) => p.encode(),
             Self::ClientSettings(p) => p.encode(),
             Self::ClientStatus(p) => p.encode(),
             Self::PluginMessage(p) => p.encode(),
             Self::ClickWindow(p) => p.encode(),
             Self::CloseWindow(p) => p.encode(),
-            Self::Abilities(p) => p.encode(),
             Self::SteerVehicle(p) => p.encode(),
             Self::CreativeInventory(p) => p.encode(),
             Self::EnchantItem(p) => p.encode(),
@@ -387,11 +387,6 @@ mod tests {
             reason: 3,
             value: 1.0,
         });
-        round_trip(c::PlayerAbilities {
-            flags: 0x0d,
-            fly_speed: 0.05,
-            walk_speed: 0.1,
-        });
         round_trip(c::EntityProperties {
             entity_id: 3,
             properties: vec![c::EntityProperty {
@@ -408,11 +403,6 @@ mod tests {
             entity_id: 7,
             vehicle_id: -1,
             leash: false,
-        });
-        round_trip(s::PlayerAbilities {
-            flags: 0x0f,
-            fly_speed: 0.05,
-            walk_speed: 0.1,
         });
         round_trip(s::SteerVehicle {
             sideways: -0.98,
@@ -439,6 +429,16 @@ mod tests {
             reason: "{\"text\":\"bye\"}".into(),
         });
         round_trip(c::SetCompression { threshold: 256 });
+        round_trip(c::PlayerAbilities {
+            flags: c::ABILITY_FLYING | c::ABILITY_ALLOW_FLYING,
+            fly_speed: 0.05,
+            walk_speed: 0.1,
+        });
+        round_trip(c::PlayerAbilities {
+            flags: 0xff,
+            fly_speed: 0.5,
+            walk_speed: 1.5,
+        });
     }
 
     #[test]
@@ -560,6 +560,11 @@ mod tests {
             skin_parts: 0x7f,
         });
         round_trip(s::ClientStatus { action: 0 });
+        round_trip(s::PlayerAbilities {
+            flags: c::ABILITY_FLYING,
+            fly_speed: 0.05,
+            walk_speed: 0.1,
+        });
         round_trip(s::PluginMessage {
             channel: "MC|Brand".into(),
             data: b"mako".to_vec(),
@@ -615,6 +620,56 @@ mod tests {
             s::HeldItemChange { slot: 2 }.encode().unwrap(),
             vec![0x09, 0, 2]
         );
+    }
+
+    #[test]
+    fn player_abilities_wire_bytes_and_limits() {
+        let bytes = vec![0x39, 0x06, 0x3d, 0x4c, 0xcc, 0xcd, 0x3d, 0xcc, 0xcc, 0xcd];
+        let packet = c::PlayerAbilities {
+            flags: c::ABILITY_FLYING | c::ABILITY_ALLOW_FLYING,
+            fly_speed: 0.05,
+            walk_speed: 0.1,
+        };
+        assert_eq!(packet.encode().unwrap(), bytes);
+        assert_eq!(c::PlayerAbilities::decode(&bytes).unwrap(), packet);
+        assert_eq!(
+            ClientboundPacket::decode(&bytes).unwrap(),
+            ClientboundPacket::PlayerAbilities(packet)
+        );
+        let sent = s::PlayerAbilities {
+            flags: c::ABILITY_FLYING,
+            fly_speed: 0.05,
+            walk_speed: 0.1,
+        };
+        let sent_bytes = vec![0x13, 0x02, 0x3d, 0x4c, 0xcc, 0xcd, 0x3d, 0xcc, 0xcc, 0xcd];
+        assert_eq!(sent.encode().unwrap(), sent_bytes);
+        assert_eq!(s::PlayerAbilities::decode(&sent_bytes).unwrap(), sent);
+        assert_eq!(
+            ClientPacket::PlayerAbilities(sent).encode().unwrap(),
+            sent_bytes
+        );
+        for len in 1..bytes.len() {
+            assert!(matches!(
+                c::PlayerAbilities::decode(&bytes[..len]),
+                Err(Error::UnexpectedEof)
+            ));
+            assert!(matches!(
+                s::PlayerAbilities::decode(&sent_bytes[..len]),
+                Err(Error::UnexpectedEof)
+            ));
+        }
+        let mut trailing = bytes;
+        trailing.push(0);
+        assert!(matches!(
+            c::PlayerAbilities::decode(&trailing),
+            Err(Error::TrailingBytes(1))
+        ));
+        let mut trailing = sent_bytes;
+        trailing.push(0);
+        assert!(matches!(
+            s::PlayerAbilities::decode(&trailing),
+            Err(Error::TrailingBytes(1))
+        ));
     }
 
     #[test]

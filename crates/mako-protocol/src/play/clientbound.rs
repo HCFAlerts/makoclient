@@ -1290,6 +1290,11 @@ impl Packet for SetExperience {
     }
 }
 
+pub const ABILITY_INVULNERABLE: u8 = 0x01;
+pub const ABILITY_FLYING: u8 = 0x02;
+pub const ABILITY_ALLOW_FLYING: u8 = 0x04;
+pub const ABILITY_CREATIVE_MODE: u8 = 0x08;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlayerAbilities {
     pub flags: u8,

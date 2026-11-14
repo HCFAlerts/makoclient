@@ -68,6 +68,7 @@ impl Sim {
                 self.player.motion_y += *y;
                 self.player.motion_z += *z;
             }
+            PlayerUpdate::Abilities(abilities) => self.player.abilities = *abilities,
         }
     }
 
@@ -77,15 +78,10 @@ impl Sim {
     }
 
     pub fn set_gamemode(&mut self, gamemode: u8) {
-        self.player.spectator = gamemode & 7 == 3;
-        self.player.abilities.configure(gamemode);
-    }
-
-    pub fn set_abilities(&mut self, flags: u8, fly_speed: f32, walk_speed: f32) {
-        let abilities = &mut self.player.abilities;
-        abilities.apply_flags(flags);
-        abilities.fly_speed = fly_speed;
-        abilities.walk_speed = walk_speed;
+        let mode = gamemode & 7;
+        self.player.spectator = mode == 3;
+        self.player.abilities.allow_flying = mode == 1 || mode == 3;
+        self.player.abilities.flying = mode == 3;
     }
 
     pub fn place_feet_at(&mut self, position: Vec3) {
@@ -156,6 +152,8 @@ impl Sim {
 
 #[cfg(test)]
 mod tests {
+    use mako_physics::Abilities;
+
     use super::*;
 
     #[test]
@@ -223,5 +221,57 @@ mod tests {
         let world = World::new();
         let mut sim = Sim::new();
         assert!(sim.tick(&world, &Input::default()).is_none());
+    }
+
+    #[test]
+    fn gamemode_derives_flying_until_abilities_arrive() {
+        let mut sim = Sim::new();
+        sim.set_gamemode(1);
+        assert!(sim.player.abilities.allow_flying);
+        assert!(!sim.player.abilities.flying);
+        assert!(!sim.player.spectator);
+        sim.set_gamemode(3);
+        assert!(sim.player.abilities.flying);
+        assert!(sim.player.spectator);
+        sim.set_gamemode(0);
+        assert!(!sim.player.abilities.allow_flying);
+        assert!(!sim.player.abilities.flying);
+        assert!(!sim.player.spectator);
+        assert_eq!(sim.player.abilities.fly_speed, 0.05);
+        assert_eq!(sim.player.abilities.walk_speed, 0.1);
+    }
+
+    #[test]
+    fn server_abilities_keep_the_spectator_flag() {
+        let mut sim = Sim::new();
+        sim.set_gamemode(3);
+        sim.apply(&PlayerUpdate::Abilities(Abilities {
+            invulnerable: true,
+            flying: true,
+            allow_flying: true,
+            creative_mode: false,
+            fly_speed: 0.05,
+            walk_speed: 0.1,
+        }));
+        assert!(sim.player.spectator);
+    }
+
+    #[test]
+    fn server_abilities_replace_the_gamemode_defaults() {
+        let mut sim = Sim::new();
+        sim.spawn(0.5, 64.0, 0.5, 0.0, 0.0);
+        sim.set_gamemode(0);
+        sim.apply(&PlayerUpdate::Abilities(Abilities {
+            invulnerable: true,
+            flying: true,
+            allow_flying: true,
+            creative_mode: false,
+            fly_speed: 0.1,
+            walk_speed: 0.2,
+        }));
+        let abilities = sim.player.abilities;
+        assert!(abilities.invulnerable && abilities.flying && abilities.allow_flying);
+        assert!(!abilities.creative_mode);
+        assert_eq!((abilities.fly_speed, abilities.walk_speed), (0.1, 0.2));
     }
 }

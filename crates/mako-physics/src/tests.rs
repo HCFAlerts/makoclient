@@ -1,6 +1,6 @@
 use mako_world::{BlockState, Column, ColumnPos, World};
 
-use crate::{Aabb, EntityAction, Input, MovePacket, Player, collision_boxes};
+use crate::{Aabb, Abilities, EntityAction, Input, MovePacket, Player, collision_boxes};
 
 const STONE: BlockState = BlockState::new(1, 0);
 const FLOOR_Y: i32 = 63;
@@ -49,6 +49,23 @@ fn sprint() -> Input {
         sprint: true,
         ..Input::default()
     }
+}
+
+fn jump() -> Input {
+    Input {
+        jump: true,
+        ..Input::default()
+    }
+}
+
+fn flying_player(world: &World, fly_speed: f32) -> Player {
+    let mut p = settled(world);
+    p.abilities.allow_flying = true;
+    p.abilities.fly_speed = fly_speed;
+    p.set_flying(true);
+    p.set_position(0.5, 70.0, 0.5);
+    p.on_ground = false;
+    p
 }
 
 fn boxes_at(world: &World, x: i32, y: i32, z: i32) -> Vec<Aabb> {
@@ -758,19 +775,6 @@ fn with_effect(world: &mut World, id: u8, amplifier: i8) {
     });
 }
 
-fn press(jump: bool) -> Input {
-    Input {
-        jump,
-        ..Input::default()
-    }
-}
-
-fn creative_player(world: &World) -> Player {
-    let mut p = settled(world);
-    p.abilities.configure(1);
-    p
-}
-
 #[test]
 fn speed_effect_raises_the_walk_speed_by_twenty_percent_per_level() {
     let mut world = flat_world();
@@ -829,7 +833,7 @@ fn jump_boost_adds_a_tenth_per_level_to_the_jump() {
     let mut world = flat_world();
     with_effect(&mut world, 8, 1);
     let mut p = settled(&world);
-    p.tick(&world, &press(true));
+    p.tick(&world, &jump());
     assert!((p.y - 64.0 - f64::from(0.42f32 + 0.2f32)).abs() < 1e-6);
     let mut peak = p.y;
     for _ in 0..40 {
@@ -853,85 +857,6 @@ fn blindness_stops_sprinting() {
 }
 
 #[test]
-fn double_tapping_jump_toggles_flying_and_sends_the_abilities() {
-    let world = flat_world();
-    let mut p = creative_player(&world);
-    assert!(!p.tick(&world, &press(true)).send_abilities);
-    assert!(!p.tick(&world, &press(false)).send_abilities);
-    assert!(p.tick(&world, &press(true)).send_abilities);
-    assert!(p.abilities.flying);
-    assert!(!p.tick(&world, &press(false)).send_abilities);
-    assert!(!p.tick(&world, &press(true)).send_abilities);
-    assert!(!p.tick(&world, &press(false)).send_abilities);
-    assert!(p.tick(&world, &press(true)).send_abilities);
-    assert!(!p.abilities.flying);
-}
-
-#[test]
-fn the_second_tap_must_come_within_six_ticks() {
-    let world = flat_world();
-    let mut p = creative_player(&world);
-    p.tick(&world, &press(true));
-    for _ in 0..5 {
-        p.tick(&world, &press(false));
-    }
-    p.tick(&world, &press(true));
-    assert!(p.abilities.flying);
-    let mut q = creative_player(&world);
-    q.tick(&world, &press(true));
-    for _ in 0..6 {
-        q.tick(&world, &press(false));
-    }
-    q.tick(&world, &press(true));
-    assert!(!q.abilities.flying);
-}
-
-#[test]
-fn survival_players_cannot_fly_by_tapping() {
-    let world = flat_world();
-    let mut p = settled(&world);
-    for _ in 0..3 {
-        p.tick(&world, &press(true));
-        p.tick(&world, &press(false));
-    }
-    assert!(!p.abilities.flying);
-}
-
-#[test]
-fn landing_while_flying_ends_the_flight_and_sends_the_abilities() {
-    let world = flat_world();
-    let mut p = creative_player(&world);
-    p.set_position(0.5, 70.0, 0.5);
-    p.abilities.flying = true;
-    p.on_ground = false;
-    let down = Input {
-        sneak: true,
-        ..Input::default()
-    };
-    let mut sent = false;
-    for _ in 0..60 {
-        sent |= p.tick(&world, &down).send_abilities;
-    }
-    assert!(p.on_ground);
-    assert!(!p.abilities.flying);
-    assert!(sent);
-}
-
-#[test]
-fn abilities_flags_round_trip() {
-    let mut a = crate::Abilities::default();
-    a.configure(1);
-    assert_eq!(a.flags(), 0x0d);
-    a.flying = true;
-    assert_eq!(a.flags(), 0x0f);
-    let mut b = crate::Abilities::default();
-    b.apply_flags(0x0f);
-    assert_eq!(b.flags(), 0x0f);
-    b.configure(0);
-    assert_eq!(b.flags(), 0);
-}
-
-#[test]
 fn spectator_flies_through_walls_and_ignores_ladders() {
     let mut world = flat_world();
     for y in 64..68 {
@@ -940,7 +865,8 @@ fn spectator_flies_through_walls_and_ignores_ladders() {
     world.set_block(0, 64, 0, BlockState::new(65, 3));
     let mut p = Player::new(0.5, 64.0, 0.5, -90.0, 0.0);
     p.spectator = true;
-    p.abilities.configure(3);
+    p.abilities.allow_flying = true;
+    p.abilities.flying = true;
     run(&mut p, &world, &walk(), 40);
     assert!(p.x > 4.0, "{}", p.x);
     assert!(p.abilities.flying);
@@ -1030,19 +956,34 @@ fn walls_are_one_and_a_half_blocks_tall_and_join_neighbours() {
 }
 
 #[test]
-fn panes_connect_to_their_own_kind_glass_and_solid_blocks_only() {
-    let mut world = flat_world();
-    world.set_block(0, 64, 0, BlockState::new(102, 0));
-    world.set_block(1, 64, 0, BlockState::new(160, 0));
-    let joined = boxes_at(&world, 0, 64, 0);
-    assert_eq!(joined.len(), 1);
-    assert_eq!((joined[0].min_x, joined[0].max_x), (0.5, 1.0));
-    let mut stained = flat_world();
-    stained.set_block(0, 64, 0, BlockState::new(160, 0));
-    stained.set_block(1, 64, 0, BlockState::new(102, 0));
-    assert_eq!(boxes_at(&stained, 0, 64, 0).len(), 2);
-    stained.set_block(1, 64, 0, STONE);
-    assert_eq!(boxes_at(&stained, 0, 64, 0).len(), 1);
+fn every_pane_connects_to_panes_bars_glass_and_solid_blocks_only() {
+    const PANES: [u16; 3] = [102, 101, 160];
+    const CONNECTS: [u16; 6] = [102, 101, 160, 20, 95, 1];
+    const FREE: [u16; 3] = [0, 50, 44];
+    for pane in PANES {
+        for other in CONNECTS {
+            let mut world = flat_world();
+            world.set_block(0, 64, 0, BlockState::new(pane, 0));
+            world.set_block(1, 64, 0, BlockState::new(other, 0));
+            let boxes = boxes_at(&world, 0, 64, 0);
+            assert_eq!(boxes.len(), 1, "{pane} next to {other}");
+            assert_eq!(
+                (boxes[0].min_x, boxes[0].max_x),
+                (0.5, 1.0),
+                "{pane} next to {other}"
+            );
+        }
+        for other in FREE {
+            let mut world = flat_world();
+            world.set_block(0, 64, 0, BlockState::new(pane, 0));
+            world.set_block(1, 64, 0, BlockState::new(other, 0));
+            assert_eq!(
+                boxes_at(&world, 0, 64, 0).len(),
+                2,
+                "{pane} next to {other}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1096,4 +1037,152 @@ fn server_movement_speed_base_replaces_the_default() {
     p.speed_base = 0.2;
     p.tick(&world, &walk());
     assert!((f64::from(p.ai_move_speed()) - 0.2).abs() < 1e-6);
+}
+
+#[test]
+fn abilities_default_to_the_vanilla_speeds() {
+    let abilities = Abilities::default();
+    assert_eq!(abilities.fly_speed, 0.05);
+    assert_eq!(abilities.walk_speed, 0.1);
+    assert!(!abilities.flying);
+    assert!(!abilities.allow_flying);
+    assert!(!abilities.invulnerable);
+    assert!(!abilities.creative_mode);
+}
+
+#[test]
+fn movement_ignores_walk_speed() {
+    let world = flat_world();
+    let mut base = settled(&world);
+    let mut fast = settled(&world);
+    fast.abilities.walk_speed = 0.2;
+    run(&mut base, &world, &walk(), 20);
+    run(&mut fast, &world, &walk(), 20);
+    assert_eq!((base.x, base.y, base.z), (fast.x, fast.y, fast.z));
+}
+
+#[test]
+fn flying_lift_is_three_times_fly_speed_and_drag_is_0_6() {
+    let world = flat_world();
+    let mut p = flying_player(&world, 0.05);
+    p.motion_y = 0.2;
+    p.tick(&world, &Input::default());
+    assert!((p.motion_y - 0.2 * 0.6).abs() < 1e-12);
+    p.motion_y = 0.0;
+    p.tick(&world, &jump());
+    assert!((p.motion_y - f64::from(0.05f32 * 3.0f32) * 0.6).abs() < 1e-12);
+}
+
+#[test]
+fn fly_speed_scales_climb_and_horizontal_flight() {
+    let world = flat_world();
+    let mut slow = flying_player(&world, 0.05);
+    let mut fast = flying_player(&world, 0.1);
+    let input = Input {
+        jump: true,
+        forward: true,
+        ..Input::default()
+    };
+    run(&mut slow, &world, &input, 20);
+    run(&mut fast, &world, &input, 20);
+    assert!(fast.y > slow.y + 1.0, "{} {}", slow.y, fast.y);
+    assert!(fast.z > slow.z + 1.0, "{} {}", slow.z, fast.z);
+}
+
+#[test]
+fn double_tap_jump_toggles_flight_and_reports_it_once() {
+    let world = flat_world();
+    let mut p = settled(&world);
+    p.abilities.allow_flying = true;
+    let out = p.tick(&world, &jump());
+    assert!(out.abilities.is_none());
+    assert!(!p.abilities.flying);
+    p.tick(&world, &Input::default());
+    let out = p.tick(&world, &jump());
+    assert!(p.abilities.flying);
+    let abilities = out.abilities.expect("a flight change is reported");
+    assert!(abilities.flying && abilities.allow_flying);
+    assert_eq!((abilities.fly_speed, abilities.walk_speed), (0.05, 0.1));
+    for _ in 0..3 {
+        assert!(p.tick(&world, &jump()).abilities.is_none());
+    }
+    p.tick(&world, &Input::default());
+    assert!(p.tick(&world, &jump()).abilities.is_none());
+    assert!(p.abilities.flying);
+    p.tick(&world, &Input::default());
+    let out = p.tick(&world, &jump());
+    assert!(!p.abilities.flying);
+    assert!(out.abilities.is_some_and(|a| !a.flying));
+}
+
+#[test]
+fn double_tap_jump_needs_allow_flying() {
+    let world = flat_world();
+    let mut p = settled(&world);
+    p.tick(&world, &jump());
+    p.tick(&world, &Input::default());
+    let out = p.tick(&world, &jump());
+    assert!(!p.abilities.flying);
+    assert!(out.abilities.is_none());
+
+    let mut p = settled(&world);
+    p.tick(&world, &jump());
+    p.abilities.allow_flying = true;
+    p.tick(&world, &Input::default());
+    let out = p.tick(&world, &jump());
+    assert!(!p.abilities.flying);
+    assert!(out.abilities.is_none());
+}
+
+#[test]
+fn spectators_do_not_toggle_flight_by_double_tap() {
+    let world = flat_world();
+    let mut p = settled(&world);
+    p.spectator = true;
+    p.abilities.allow_flying = true;
+    p.set_flying(true);
+    p.tick(&world, &jump());
+    p.tick(&world, &Input::default());
+    let out = p.tick(&world, &jump());
+    assert!(p.abilities.flying);
+    assert!(out.abilities.is_none());
+}
+
+#[test]
+fn landing_stops_flight_and_reports_it() {
+    let world = flat_world();
+    let mut p = flying_player(&world, 0.05);
+    p.set_position(0.5, 64.5, 0.5);
+    p.motion_y = -0.6;
+    let out = p.tick(&world, &Input::default());
+    assert!(p.on_ground);
+    assert!(!p.abilities.flying);
+    assert!(out.abilities.is_some_and(|a| !a.flying));
+    assert!(p.tick(&world, &Input::default()).abilities.is_none());
+}
+
+#[test]
+fn spectators_keep_flying_when_they_pass_through_the_ground() {
+    let world = flat_world();
+    let mut p = flying_player(&world, 0.05);
+    p.spectator = true;
+    p.set_position(0.5, 64.5, 0.5);
+    p.motion_y = -0.6;
+    let out = p.tick(&world, &Input::default());
+    assert!(!p.on_ground);
+    assert!(p.abilities.flying);
+    assert!(out.abilities.is_none());
+}
+
+#[test]
+fn fly_toggle_window_closes_after_seven_ticks() {
+    let world = flat_world();
+    for (gap, flies) in [(2, true), (6, true), (7, false)] {
+        let mut p = settled(&world);
+        p.abilities.allow_flying = true;
+        p.tick(&world, &jump());
+        run(&mut p, &world, &Input::default(), gap - 1);
+        p.tick(&world, &jump());
+        assert_eq!(p.abilities.flying, flies, "gap {gap}");
+    }
 }

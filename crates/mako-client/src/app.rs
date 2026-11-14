@@ -763,9 +763,6 @@ impl App {
         if let Some(vehicle) = changes.vehicle {
             self.vehicle = (vehicle >= 0).then_some(vehicle);
         }
-        if let Some((flags, fly_speed, walk_speed)) = changes.abilities {
-            self.sim.set_abilities(flags, fly_speed, walk_speed);
-        }
         if let Some(experience) = changes.experience {
             self.containers.set_level(experience.1);
             self.experience = Some(experience);
@@ -1075,7 +1072,7 @@ impl App {
                 Phase::After(output, player, world) => {
                     sounds.end_tick(player, world);
                     match net {
-                        Some(net) => net.send_tick(output, &player.abilities),
+                        Some(net) => net.send_tick(output),
                         None => Ok(()),
                     }
                 }

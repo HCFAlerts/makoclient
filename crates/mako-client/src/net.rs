@@ -9,15 +9,19 @@ use mako_protocol::client::{
 };
 use mako_protocol::codec::Position;
 use mako_protocol::play::ClientPacket;
+use mako_protocol::play::clientbound::{
+    ABILITY_ALLOW_FLYING, ABILITY_CREATIVE_MODE, ABILITY_FLYING, ABILITY_INVULNERABLE,
+};
 use mako_protocol::play::players::{
     ANIMATION_SWING_ARM, ANIMATION_TAKE_DAMAGE, STATUS_HURT, STATUS_ITEM_USE_FINISHED,
 };
 use mako_protocol::play::server_ui::TitleAction;
 use mako_protocol::play::serverbound::{
     Animation, Chat, ClientStatus, DigStatus as DigStatusPacket,
-    EntityAction as EntityActionPacket, EntityActionKind, HeldItemChange, Player, PlayerAbilities,
-    PlayerBlockPlacement, PlayerDigging, PlayerLook, PlayerPosition, PlayerPositionAndLook,
-    STEER_JUMP, STEER_UNMOUNT, SteerVehicle, UseAction, UseEntity,
+    EntityAction as EntityActionPacket, EntityActionKind, HeldItemChange, Player,
+    PlayerAbilities as PlayerAbilitiesPacket, PlayerBlockPlacement, PlayerDigging, PlayerLook,
+    PlayerPosition, PlayerPositionAndLook, STEER_JUMP, STEER_UNMOUNT, SteerVehicle, UseAction,
+    UseEntity,
 };
 use mako_world::inventory::HOTBAR_SIZE;
 use mako_world::{
@@ -125,6 +129,7 @@ pub enum PlayerUpdate {
     Teleport(Teleport),
     SetMotion([f64; 3]),
     AddMotion([f64; 3]),
+    Abilities(Abilities),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,7 +194,6 @@ pub struct Changes {
     pub chat: Vec<String>,
     pub experience: Option<(f32, i32)>,
     pub gamemode: Option<u8>,
-    pub abilities: Option<(u8, f32, f32)>,
     pub vehicle: Option<i32>,
     pub movement_speed: Option<f64>,
     pub hardcore: Option<bool>,
@@ -352,11 +356,21 @@ impl NetSession {
                 changes.vehicle = Some(vehicle);
             }
             ServerEvent::Abilities {
-                flags,
+                invulnerable,
+                flying,
+                allow_flying,
+                creative_mode,
                 fly_speed,
                 walk_speed,
             } => {
-                changes.abilities = Some((flags, fly_speed, walk_speed));
+                changes.player.push(PlayerUpdate::Abilities(Abilities {
+                    invulnerable,
+                    flying,
+                    allow_flying,
+                    creative_mode,
+                    fly_speed,
+                    walk_speed,
+                }));
             }
             ServerEvent::ChunkLoaded(pos, column) => {
                 world.insert_column(pos, column);
@@ -793,14 +807,14 @@ impl NetSession {
             .context("cannot send attack")
     }
 
-    pub fn send_tick(&mut self, output: &TickOutput, abilities: &Abilities) -> Result<()> {
+    pub fn send_tick(&mut self, output: &TickOutput) -> Result<()> {
         if !self.joined {
             return Ok(());
         }
-        if output.send_abilities {
+        if let Some(abilities) = output.abilities {
             self.connection
-                .send(ClientPacket::Abilities(PlayerAbilities {
-                    flags: abilities.flags(),
+                .send(ClientPacket::PlayerAbilities(PlayerAbilitiesPacket {
+                    flags: ability_flags(&abilities),
                     fly_speed: abilities.fly_speed,
                     walk_speed: abilities.walk_speed,
                 }))
@@ -876,6 +890,23 @@ impl NetSession {
         }
         Ok(())
     }
+}
+
+fn ability_flags(abilities: &Abilities) -> u8 {
+    let mut flags = 0;
+    if abilities.invulnerable {
+        flags |= ABILITY_INVULNERABLE;
+    }
+    if abilities.flying {
+        flags |= ABILITY_FLYING;
+    }
+    if abilities.allow_flying {
+        flags |= ABILITY_ALLOW_FLYING;
+    }
+    if abilities.creative_mode {
+        flags |= ABILITY_CREATIVE_MODE;
+    }
+    flags
 }
 
 fn merge(existing: Option<Column>, update: Column) -> Column {
@@ -959,5 +990,17 @@ mod tests {
         assert_eq!(out.len(), 5 * SECTIONS_PER_COLUMN);
         assert!(out.contains(&SectionPos { x: 3, y: 15, z: -3 }));
         assert!(out.contains(&SectionPos { x: 2, y: 0, z: -4 }));
+    }
+
+    #[test]
+    fn ability_flags_match_the_protocol_bits() {
+        let mut abilities = Abilities::default();
+        assert_eq!(ability_flags(&abilities), 0);
+        abilities.flying = true;
+        abilities.allow_flying = true;
+        assert_eq!(ability_flags(&abilities), 0x06);
+        abilities.invulnerable = true;
+        abilities.creative_mode = true;
+        assert_eq!(ability_flags(&abilities), 0x0f);
     }
 }
