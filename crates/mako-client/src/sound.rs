@@ -138,6 +138,11 @@ impl Sounds {
 
     pub fn reset(&mut self) {
         self.walker.reset();
+        self.stop_records();
+    }
+
+    pub fn stop_records(&self) {
+        self.audio.stop_all_records();
     }
 
     pub fn ui_click(&self) {

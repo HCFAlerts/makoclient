@@ -785,7 +785,15 @@ impl App {
             self.sounds.thunder(pos.map(f64::from));
         }
         if let Some(dimension) = changes.dimension {
-            self.dimension = Dimension::from_id(dimension);
+            let next = Dimension::from_id(dimension);
+            if change_dimension(
+                &mut self.dimension,
+                next,
+                &mut self.weather,
+                &mut self.rain_cache,
+            ) {
+                self.sounds.stop_records();
+            }
         }
         if let Some(hardcore) = changes.hardcore {
             self.hud.hardcore = hardcore;
@@ -2469,6 +2477,21 @@ impl ApplicationHandler for App {
     }
 }
 
+fn change_dimension(
+    current: &mut Dimension,
+    next: Dimension,
+    weather: &mut WeatherState,
+    rain_cache: &mut RainCache,
+) -> bool {
+    let changed = *current != next;
+    *current = next;
+    if changed {
+        weather.clear();
+        rain_cache.clear();
+    }
+    changed
+}
+
 fn music_context(
     in_game: bool,
     gamemode: u8,
@@ -2604,5 +2627,29 @@ mod music_tests {
             music_context(false, 0, Dimension::End, true, true),
             MusicContext::Menu
         );
+    }
+
+    #[test]
+    fn a_dimension_change_clears_weather_and_rain() {
+        let mut weather = WeatherState::default();
+        weather.set_raining(true);
+        weather.set_thunder_strength(1.0);
+        let mut rain = RainCache::default();
+        let mut current = Dimension::Overworld;
+        assert!(!change_dimension(
+            &mut current,
+            Dimension::Overworld,
+            &mut weather,
+            &mut rain
+        ));
+        assert!(!weather.view().is_calm());
+        assert!(change_dimension(
+            &mut current,
+            Dimension::Nether,
+            &mut weather,
+            &mut rain
+        ));
+        assert_eq!(current, Dimension::Nether);
+        assert!(weather.view().is_calm());
     }
 }

@@ -350,6 +350,12 @@ impl<F: SoundFiles> Core<F> {
         });
     }
 
+    pub fn stop_all_records(&mut self) {
+        for record in self.records.drain(..) {
+            record.buffer.stopped.store(true, Ordering::Release);
+        }
+    }
+
     pub fn records_playing(&self) -> usize {
         self.records.len()
     }
@@ -543,6 +549,16 @@ mod tests {
             loudest(&mut mixer, 1_024);
         }
         assert_eq!(mixer.active(), 0);
+    }
+
+    #[test]
+    fn stopping_all_records_silences_every_jukebox() {
+        let (mut core, _volumes, _queue) = core();
+        core.play_record("records.t", [30, 0, 0]);
+        core.play_record("records.t", [40, 0, 0]);
+        assert_eq!(core.records_playing(), 2);
+        core.stop_all_records();
+        assert_eq!(core.records_playing(), 0);
     }
 
     #[test]
