@@ -117,14 +117,15 @@ fn neighbour_flags() -> &'static [u32] {
 }
 
 fn position_random(x: i32, y: i32, z: i32) -> i64 {
-    let a = i64::from(x.wrapping_mul(3129871));
-    let b = (z as i64).wrapping_mul(6129871);
-    let c = i64::from(y.wrapping_mul(42317861));
-    let h = a ^ b ^ c;
+    let h =
+        i64::from(x.wrapping_mul(3129871)) ^ i64::from(z).wrapping_mul(116129781) ^ i64::from(y);
     h.wrapping_mul(h)
         .wrapping_mul(42317861)
         .wrapping_add(h.wrapping_mul(11))
-        >> 16
+}
+
+fn variant_rotation(x: i32, y: i32, z: i32) -> u32 {
+    ((position_random(x, y, z) >> 16) as i32).unsigned_abs() % 4
 }
 
 #[derive(Clone, Copy)]
@@ -495,7 +496,7 @@ impl Mesher {
                             let wx = section.x * SECTION_SIZE as i32 + x as i32;
                             let wy = section.y * SECTION_SIZE as i32 + y as i32;
                             let wz = section.z * SECTION_SIZE as i32 + z as i32;
-                            (position_random(wx, wy, wz) & 3) as u32
+                            variant_rotation(wx, wy, wz)
                         } else {
                             0
                         };
@@ -1287,7 +1288,7 @@ mod tests {
             ..TerrainSettings::default()
         };
         let m = mesh_with(&w, 0, 0, 0, on);
-        let expected = (position_random(5, 4, 2) & 3) as u32;
+        let expected = variant_rotation(5, 4, 2);
         let top: Vec<_> = fields(&m).into_iter().filter(|f| f.face == 0).collect();
         assert_eq!(top.len(), 4);
         assert!(top.iter().all(|f| f.rotation == expected));
