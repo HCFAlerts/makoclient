@@ -141,11 +141,15 @@ impl Session {
         if self.open {
             return Vec::new();
         }
-        self.open = true;
-        self.gui = Gui::default();
+        self.show_inventory();
         vec![ClientPacket::ClientStatus(ClientStatus {
             action: OPEN_INVENTORY_STATUS,
         })]
+    }
+
+    pub fn show_inventory(&mut self) {
+        self.open = true;
+        self.gui = Gui::default();
     }
 
     pub fn close(&mut self, inv: &mut Inventory) -> Vec<ClientPacket> {

@@ -3128,6 +3128,7 @@ dependencies = [
 name = "mako-difftest"
 version = "0.1.0"
 dependencies = [
+ "mako-assets",
  "mako-inventory",
  "mako-mods",
  "mako-physics",

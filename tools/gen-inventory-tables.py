@@ -78,6 +78,7 @@ def creative(dump):
     for t in dump["creative"]["tabs"]:
         items = t.get("items")
         body = "&[]" if items is None else "&[" + ", ".join(entry(s) for s in items) + "]"
+        slots = "&[" + ", ".join(f"({x}, {y})" for x, y in t["slots"]) + "]"
         icon = t["icon"]
         lines += [
             "    Tab {",
@@ -90,6 +91,7 @@ def creative(dump):
             f"        tooltip: {str(t['tooltip']).lower()},",
             f"        texture: \"{t['texture']}\",",
             f"        items: {body},",
+            f"        slots: {slots},",
             "    },",
         ]
     lines.append("];")
