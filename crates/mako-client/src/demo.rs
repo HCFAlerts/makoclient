@@ -184,6 +184,66 @@ pub fn demo_world() -> World {
 
 pub const LIGHTING_SPAWN: (f64, f64, f64, f32, f32) = (14.5, 53.0, 8.5, 90.0, 4.0);
 
+#[cfg(feature = "dev")]
+pub const MOVEMENT_SPAWN: (f64, f64, f64, f32, f32) = (8.0, 65.0, -2.0, 0.0, 26.0);
+
+#[cfg(feature = "dev")]
+pub fn movement_world() -> World {
+    let mut world = World::new();
+    for cz in -1..=1 {
+        for cx in -1..=1 {
+            world.insert_column(ColumnPos { x: cx, z: cz }, Column::empty());
+        }
+    }
+    let mut place = |x, y, z, id, meta| {
+        world.set_block(x, y, z, BlockState::new(id, meta));
+    };
+    for x in -1..=16 {
+        for z in -3..=11 {
+            place(x, 60, z, 43, 0);
+        }
+    }
+    for x in 1..=5 {
+        place(x, 61, 8, 139, u8::from(x % 2 == 0));
+    }
+    for x in 9..=14 {
+        place(x, 61, 8, 160, 3);
+    }
+    place(15, 61, 8, 20, 0);
+    for y in 61..=64 {
+        for x in 6..=9 {
+            place(x, y, 10, 98, 0);
+        }
+        place(7, y, 9, 65, 2);
+        place(8, y, 9, 106, 1);
+    }
+    for x in 1..=3 {
+        for z in 1..=5 {
+            place(x, 60, z, 9, (z - 1) as u8);
+        }
+    }
+    for x in 5..=6 {
+        for z in 1..=3 {
+            place(x, 60, z, 165, 0);
+        }
+    }
+    for x in 9..=10 {
+        for z in 1..=3 {
+            place(x, 60, z, 170, 0);
+        }
+    }
+    place(12, 61, 2, 26, 0);
+    place(12, 61, 3, 26, 8);
+    place(13, 61, 6, 64, 1);
+    place(13, 62, 6, 64, 8);
+    place(15, 61, 6, 64, 5);
+    place(15, 62, 6, 64, 9);
+    place(14, 61, 2, 96, 0);
+    place(15, 61, 2, 96, 4);
+    world.compute_light();
+    world
+}
+
 const TORCH: BlockState = BlockState::new(50, 5);
 const GLOWSTONE: BlockState = BlockState::new(89, 0);
 const COBBLE: BlockState = BlockState::new(4, 0);

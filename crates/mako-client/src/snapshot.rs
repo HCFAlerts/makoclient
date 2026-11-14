@@ -510,12 +510,15 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         hud.items = Arc::new(icons);
     }
     let lit_scene = matches!(scene.name, Some("lighting" | "lighting-night"));
-    let mut world = if lit_scene {
-        lighting_world()
-    } else {
-        demo_world()
-    };
     let breaking = scene.name == Some("break-crack");
+    let movement_scene = cfg!(feature = "dev") && scene.name == Some("movement-blocks");
+    let (mut world, spawn) = match scene.name {
+        #[cfg(feature = "dev")]
+        Some("movement-blocks") => (crate::demo::movement_world(), crate::demo::MOVEMENT_SPAWN),
+        _ if lit_scene => (lighting_world(), LIGHTING_SPAWN),
+        _ if breaking => (demo_world(), CRACK_SPAWN),
+        _ => (demo_world(), SPAWN),
+    };
     if breaking {
         crack_blocks(&mut world);
     }
@@ -527,14 +530,11 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     for (pos, mesh) in mesh_sections(&world, &section_positions(&world)) {
         renderer.world_mut().update_section(pos, mesh);
     }
+    #[cfg(feature = "dev")]
+    if movement_scene {
+        movement_collision_boxes(&world, renderer.boxes_mut());
+    }
     let mut sim = Sim::new();
-    let spawn = if lit_scene {
-        LIGHTING_SPAWN
-    } else if breaking {
-        CRACK_SPAWN
-    } else {
-        SPAWN
-    };
     sim.spawn(spawn.0, spawn.1, spawn.2, spawn.3, spawn.4);
     if scene.name == Some("lighting-night") {
         renderer.set_sky_state(SkyState {
@@ -654,7 +654,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         }
     }
     ui.begin(width, height, scale);
-    if sky.is_none() {
+    if sky.is_none() && !movement_scene {
         hud.draw(ui, &info, &inventory, Instant::now());
     }
     if let Some((mods, menu)) = &mut mod_scene {
@@ -694,4 +694,39 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     std::fs::write(path, png).with_context(|| format!("cannot write {}", path.display()))?;
     println!("screenshot {width}x{height} saved to {}", path.display());
     Ok(())
+}
+
+#[cfg(feature = "dev")]
+fn movement_collision_boxes(world: &World, boxes: &mut mako_render::Boxes) {
+    let mask = mako_physics::Aabb::new(0.0, 61.0, 0.0, 17.0, 66.0, 11.0);
+    let mut collisions = Vec::new();
+    for x in 0..17 {
+        for z in 0..11 {
+            for y in 61..65 {
+                let block = world.block(x, y, z);
+                let tint = match block.id() {
+                    26 => [0.86, 0.27, 0.35, 0.9],
+                    64 | 96 => [0.79, 0.56, 0.28, 0.9],
+                    65 => [0.96, 0.78, 0.41, 0.9],
+                    139 => [0.46, 0.52, 0.58, 0.9],
+                    160 => [0.23, 0.75, 0.91, 0.5],
+                    106 => {
+                        let min = Vec3::new(x as f32, y as f32, z as f32 + 0.95);
+                        let max = min + Vec3::new(1.0, 1.0, 0.02);
+                        boxes.push(min, max, [0.34, 0.65, 0.31, 0.7]);
+                        continue;
+                    }
+                    _ => continue,
+                };
+                mako_physics::collision_boxes(world, x, y, z, block, &mask, &mut collisions);
+                for bb in collisions.drain(..) {
+                    boxes.push(
+                        Vec3::new(bb.min_x as f32, bb.min_y as f32, bb.min_z as f32),
+                        Vec3::new(bb.max_x as f32, bb.max_y as f32, bb.max_z as f32),
+                        tint,
+                    );
+                }
+            }
+        }
+    }
 }
