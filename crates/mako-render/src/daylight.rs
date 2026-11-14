@@ -276,7 +276,8 @@ pub fn fog_color(angle: f32, sky: [f32; 3], render_chunks: u32) -> [f32; 3] {
         FOG_BASE[1] * (f * 0.94 + 0.06),
         FOG_BASE[2] * (f * 0.91 + 0.09),
     ];
-    let blend = 1.0 - (0.25 + 0.75 * render_chunks as f32 / 32.0).powf(0.25);
+    let blend =
+        1.0 - (0.25 + 0.75 * render_chunks.min(UNLIMITED_FOG_CHUNKS) as f32 / 32.0).powf(0.25);
     [
         base[0] + (sky[0] - base[0]) * blend,
         base[1] + (sky[1] - base[1]) * blend,
@@ -388,10 +389,12 @@ impl Environment {
     }
 
     pub fn fog_uniform(&self, eye: Vec3) -> FogUniform {
+        self.fog_uniform_to(eye, self.far)
+    }
+
+    pub fn fog_uniform_to(&self, eye: Vec3, far: f32) -> FogUniform {
         match self.shape {
-            FogShape::Distance => {
-                FogUniform::new(self.fog, eye, self.far * FOG_START_FRACTION, self.far)
-            }
+            FogShape::Distance => FogUniform::new(self.fog, eye, far * FOG_START_FRACTION, far),
             FogShape::Exponential(density) => FogUniform::exponential(self.fog, eye, density),
             FogShape::Linear { start, end } => FogUniform::new(self.fog, eye, start, end),
         }

@@ -1,0 +1,374 @@
+use glam::Mat4;
+
+pub const TILE_CELLS: i32 = 32;
+pub const RING_HALF_TILES: i32 = 6;
+pub const MAX_RING: u8 = 13;
+pub const LOD_NEAR: f32 = 2.0;
+const TRIM_MARGIN: f64 = 1.2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Rect {
+    pub min_x: i32,
+    pub min_z: i32,
+    pub max_x: i32,
+    pub max_z: i32,
+}
+
+impl Rect {
+    pub fn contains_rect(&self, other: &Rect) -> bool {
+        other.min_x >= self.min_x
+            && other.max_x <= self.max_x
+            && other.min_z >= self.min_z
+            && other.max_z <= self.max_z
+    }
+
+    pub fn intersects(&self, other: &Rect) -> bool {
+        other.min_x < self.max_x
+            && other.max_x > self.min_x
+            && other.min_z < self.max_z
+            && other.max_z > self.min_z
+    }
+
+    pub fn contains_point(&self, x: i32, z: i32) -> bool {
+        x >= self.min_x && x < self.max_x && z >= self.min_z && z < self.max_z
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TileKey {
+    pub ring: u8,
+    pub x: i32,
+    pub z: i32,
+    pub cut: Option<Rect>,
+}
+
+impl TileKey {
+    pub fn cell(&self) -> i32 {
+        1 << self.ring
+    }
+
+    pub fn size(&self) -> i32 {
+        TILE_CELLS << self.ring
+    }
+
+    pub fn origin(&self) -> (i32, i32) {
+        (self.x * self.size(), self.z * self.size())
+    }
+
+    pub fn rect(&self) -> Rect {
+        let (x, z) = self.origin();
+        Rect {
+            min_x: x,
+            min_z: z,
+            max_x: x + self.size(),
+            max_z: z + self.size(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LodConfig {
+    pub chunks: u32,
+    pub near_chunks: u32,
+}
+
+impl LodConfig {
+    pub fn distance(&self) -> i32 {
+        i32::try_from(u64::from(self.chunks) * 16).unwrap_or(i32::MAX / 4)
+    }
+}
+
+pub fn ring_count(distance: i32) -> u8 {
+    let mut ring = 0;
+    while ring < MAX_RING && (RING_HALF_TILES - 1) * (TILE_CELLS << ring) < distance {
+        ring += 1;
+    }
+    ring + 1
+}
+
+pub fn ring_center_tile(ring: u8, cam_x: i32, cam_z: i32) -> (i32, i32) {
+    let size = TILE_CELLS << ring;
+    (cam_x.div_euclid(size), cam_z.div_euclid(size))
+}
+
+pub fn ring_rect(ring: u8, cam_x: i32, cam_z: i32) -> Rect {
+    let size = TILE_CELLS << ring;
+    let (cx, cz) = ring_center_tile(ring, cam_x, cam_z);
+    Rect {
+        min_x: (cx - RING_HALF_TILES) * size,
+        min_z: (cz - RING_HALF_TILES) * size,
+        max_x: (cx + RING_HALF_TILES) * size,
+        max_z: (cz + RING_HALF_TILES) * size,
+    }
+}
+
+pub fn near_hole(near_chunks: u32, cam_x: i32, cam_z: i32) -> Option<Rect> {
+    let half = (i32::try_from(near_chunks).ok()? - 1) * 16;
+    if half < 16 {
+        return None;
+    }
+    let size = TILE_CELLS;
+    let (cx, cz) = ring_center_tile(0, cam_x, cam_z);
+    let center_x = cx * size + size / 2;
+    let center_z = cz * size + size / 2;
+    Some(Rect {
+        min_x: center_x - half,
+        min_z: center_z - half,
+        max_x: center_x + half,
+        max_z: center_z + half,
+    })
+}
+
+fn beyond(rect: &Rect, cam_x: i32, cam_z: i32, limit: f64) -> bool {
+    let gap = |low: i32, high: i32, at: i32| -> f64 {
+        if at < low {
+            f64::from(low) - f64::from(at)
+        } else if at > high {
+            f64::from(at) - f64::from(high)
+        } else {
+            0.0
+        }
+    };
+    gap(rect.min_x, rect.max_x, cam_x).max(gap(rect.min_z, rect.max_z, cam_z)) > limit
+}
+
+pub fn plan(config: &LodConfig, cam_x: i32, cam_z: i32) -> Vec<TileKey> {
+    let mut keys = Vec::new();
+    if config.chunks <= config.near_chunks {
+        return keys;
+    }
+    let limit = f64::from(config.distance()) * TRIM_MARGIN;
+    let (anchor_x, anchor_z) = ring_center_tile(0, cam_x, cam_z);
+    let (anchor_x, anchor_z) = (
+        anchor_x * TILE_CELLS + TILE_CELLS / 2,
+        anchor_z * TILE_CELLS + TILE_CELLS / 2,
+    );
+    let mut inner = near_hole(config.near_chunks, cam_x, cam_z);
+    for ring in 0..ring_count(config.distance()) {
+        let rect = ring_rect(ring, cam_x, cam_z);
+        let size = TILE_CELLS << ring;
+        let (cx, cz) = ring_center_tile(ring, cam_x, cam_z);
+        let first = keys.len();
+        for z in (cz - RING_HALF_TILES)..(cz + RING_HALF_TILES) {
+            for x in (cx - RING_HALF_TILES)..(cx + RING_HALF_TILES) {
+                let mut key = TileKey {
+                    ring,
+                    x,
+                    z,
+                    cut: None,
+                };
+                let tile = key.rect();
+                if let Some(hole) = inner {
+                    if hole.contains_rect(&tile) {
+                        continue;
+                    }
+                    if hole.intersects(&tile) {
+                        key.cut = Some(hole);
+                    }
+                }
+                if beyond(&tile, anchor_x, anchor_z, limit) {
+                    continue;
+                }
+                keys.push(key);
+            }
+        }
+        let center_x = f64::from(anchor_x);
+        let center_z = f64::from(anchor_z);
+        keys[first..].sort_by(|a, b| {
+            let distance = |key: &TileKey| {
+                let (ox, oz) = key.origin();
+                let half = f64::from(size) / 2.0;
+                (f64::from(ox) + half - center_x)
+                    .abs()
+                    .max((f64::from(oz) + half - center_z).abs())
+            };
+            distance(a).total_cmp(&distance(b))
+        });
+        inner = Some(rect);
+    }
+    keys
+}
+
+pub fn lod_projection(fov_y: f32, aspect: f32) -> Mat4 {
+    Mat4::perspective_infinite_reverse_rh(fov_y, aspect.max(0.01), LOD_NEAR)
+}
+
+pub fn lod_cull_projection(fov_y: f32, aspect: f32, far: f32) -> Mat4 {
+    Mat4::perspective_rh(fov_y, aspect.max(0.01), LOD_NEAR, far)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(chunks: u32) -> LodConfig {
+        LodConfig {
+            chunks,
+            near_chunks: 3,
+        }
+    }
+
+    #[test]
+    fn ring_count_grows_with_the_logarithm_of_the_distance() {
+        assert_eq!(ring_count(16 * 16), 2);
+        assert_eq!(ring_count(512 * 16), 7);
+        assert_eq!(ring_count(2048 * 16), 9);
+        assert_eq!(ring_count(10_000 * 16), 11);
+        assert!(ring_count(i32::MAX) <= MAX_RING + 1);
+    }
+
+    #[test]
+    fn rings_double_their_cells_and_tiles_stay_bounded() {
+        let keys = plan(&config(10_000), 0, 0);
+        let mut per_ring = [0usize; 16];
+        for key in &keys {
+            per_ring[usize::from(key.ring)] += 1;
+            assert_eq!(key.cell(), 1 << key.ring);
+            assert_eq!(key.size(), 32 << key.ring);
+        }
+        let rings = usize::from(ring_count(160_000));
+        for count in &per_ring[..rings] {
+            assert!(
+                (1..=(2 * RING_HALF_TILES * 2 * RING_HALF_TILES) as usize).contains(count),
+                "{per_ring:?}"
+            );
+        }
+        assert!(per_ring[rings..].iter().all(|count| *count == 0));
+        assert!(keys.len() < 1500, "{}", keys.len());
+    }
+
+    #[test]
+    fn rings_tile_the_plane_without_gaps_or_overlaps() {
+        let cfg = LodConfig {
+            chunks: 600,
+            near_chunks: 3,
+        };
+        for (cam_x, cam_z) in [(0, 0), (31, -1), (-1234, 98765), (1000, 33)] {
+            let keys = plan(&cfg, cam_x, cam_z);
+            let hole = near_hole(cfg.near_chunks, cam_x, cam_z).unwrap();
+            let half = (cfg.distance() / 2).min(2000);
+            let step = 7;
+            let mut z = cam_z - half;
+            while z < cam_z + half {
+                let mut x = cam_x - half;
+                while x < cam_x + half {
+                    let covering: Vec<_> = keys
+                        .iter()
+                        .filter(|key| {
+                            key.rect().contains_point(x, z)
+                                && key.cut.is_none_or(|cut| !cut.contains_point(x, z))
+                        })
+                        .collect();
+                    if hole.contains_point(x, z) {
+                        assert!(covering.is_empty(), "overlap in the hole at {x},{z}");
+                    } else {
+                        assert_eq!(covering.len(), 1, "{x},{z} is covered {covering:?}");
+                    }
+                    x += step;
+                }
+                z += step;
+            }
+        }
+    }
+
+    #[test]
+    fn the_hole_stays_inside_the_loaded_chunks_for_any_camera_in_the_tile() {
+        let near = 3;
+        for cam in [0, 1, 15, 16, 31, 32, -1, -16, -33, 4097] {
+            let hole = near_hole(near, cam, cam).unwrap();
+            let loaded_min = (cam.div_euclid(16) - near as i32) * 16;
+            let loaded_max = (cam.div_euclid(16) + near as i32 + 1) * 16;
+            assert!(
+                hole.min_x >= loaded_min && hole.max_x <= loaded_max,
+                "{cam}"
+            );
+        }
+        assert!(near_hole(1, 0, 0).is_none());
+    }
+
+    #[test]
+    fn nothing_is_planned_when_the_far_distance_is_inside_the_loaded_area() {
+        assert!(plan(&config(3), 0, 0).is_empty());
+        assert!(plan(&config(0), 0, 0).is_empty());
+    }
+
+    #[test]
+    fn the_plan_only_changes_when_the_camera_crosses_a_ring_zero_tile() {
+        let cfg = config(2048);
+        let base = plan(&cfg, 100, 100);
+        assert_eq!(base, plan(&cfg, 127, 96));
+        assert_ne!(base, plan(&cfg, 128, 100));
+        assert_ne!(base, plan(&cfg, 100, 95));
+    }
+
+    #[test]
+    fn crossing_a_coarse_tile_boundary_leaves_far_rings_alone() {
+        let cfg = config(2048);
+        let before = plan(&cfg, 100, 100);
+        let after = plan(&cfg, 130, 100);
+        let far = |keys: &[TileKey]| {
+            keys.iter()
+                .filter(|key| key.ring >= 3)
+                .copied()
+                .collect::<Vec<_>>()
+        };
+        let unchanged = far(&before)
+            .iter()
+            .filter(|key| far(&after).contains(key))
+            .count();
+        assert!(unchanged * 10 >= far(&before).len() * 9);
+    }
+
+    #[test]
+    fn tiles_beyond_the_far_distance_are_dropped() {
+        let keys = plan(&config(100), 0, 0);
+        let limit = 100.0 * 16.0 * TRIM_MARGIN;
+        for key in &keys {
+            assert!(!beyond(&key.rect(), 16, 16, limit));
+        }
+        let far = keys.iter().map(|key| key.ring).max().unwrap();
+        assert!(far < ring_count(1600));
+    }
+
+    #[test]
+    fn reversed_z_keeps_one_block_steps_apart_at_160000_blocks() {
+        let projection = lod_projection(70f32.to_radians(), 16.0 / 9.0);
+        let depth = |distance: f32| {
+            let clip = projection * glam::Vec4::new(0.0, 0.0, -distance, 1.0);
+            clip.z / clip.w
+        };
+        let mut previous = depth(LOD_NEAR);
+        assert!((previous - 1.0).abs() < 1e-6);
+        let mut distance = LOD_NEAR;
+        while distance < 160_000.0 {
+            distance = (distance * 1.5).min(160_000.0);
+            let current = depth(distance);
+            assert!(current < previous && current > 0.0);
+            previous = current;
+        }
+        for far in [1000.0f32, 16_000.0, 100_000.0, 160_000.0] {
+            let near_step = depth(far);
+            let next = depth(far + 1.0);
+            assert!(next < near_step, "no depth step at {far}");
+            let steps = (near_step - next) / (near_step * f32::EPSILON);
+            assert!(steps > 8.0, "only {steps} representable steps at {far}");
+        }
+    }
+
+    #[test]
+    fn a_standard_depth_buffer_would_lose_the_steps_at_that_distance() {
+        let projection = Mat4::perspective_rh(70f32.to_radians(), 1.0, LOD_NEAR, 160_000.0);
+        let depth = |distance: f32| {
+            let clip = projection * glam::Vec4::new(0.0, 0.0, -distance, 1.0);
+            clip.z / clip.w
+        };
+        assert_eq!(depth(150_000.0), depth(150_001.0));
+    }
+
+    #[test]
+    fn the_cull_projection_reaches_the_far_distance() {
+        let projection = lod_cull_projection(70f32.to_radians(), 1.0, 200_000.0);
+        let clip = projection * glam::Vec4::new(0.0, 0.0, -160_000.0, 1.0);
+        assert!(clip.z / clip.w < 1.0);
+    }
+}
