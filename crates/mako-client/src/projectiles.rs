@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
-use mako_physics::{Aabb, Projectile, ProjectileKind, ProjectileSample};
-use mako_world::{Entities, Entity, EntityKind, World};
+use mako_physics::{Aabb, DroppedItem, Projectile, ProjectileKind, ProjectileSample};
+use mako_world::{Entities, Entity, EntityKind, OBJECT_ITEM, World};
 
 use crate::sim::TICK_SECONDS;
 
@@ -84,16 +84,61 @@ impl Tracked {
     }
 }
 
+fn is_dropped_item(entity: &Entity) -> bool {
+    matches!(
+        entity.kind,
+        EntityKind::Object {
+            kind: OBJECT_ITEM,
+            ..
+        }
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TrackedDrop {
+    item: DroppedItem,
+    seen: Seen,
+}
+
+impl TrackedDrop {
+    fn new(entity: &Entity) -> Self {
+        let data = match entity.kind {
+            EntityKind::Object { data, .. } => data,
+            _ => 0,
+        };
+        let velocity = (data != 0 || entity.velocity_updates != 0).then_some(entity.velocity);
+        Self {
+            item: DroppedItem::spawn(blocks(entity), velocity),
+            seen: Seen::of(entity),
+        }
+    }
+
+    fn sync(&mut self, entity: &Entity) {
+        let now = Seen::of(entity);
+        if now.velocity != self.seen.velocity {
+            self.item.set_velocity(entity.velocity);
+        }
+        if now.teleports != self.seen.teleports {
+            self.item.teleport(blocks(entity));
+        } else if now.moves != self.seen.moves {
+            self.item.set_position(blocks(entity));
+        }
+        self.seen = now;
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Projectiles {
     accumulator: f64,
     by_id: HashMap<i32, Tracked>,
+    drops: HashMap<i32, TrackedDrop>,
     scratch: Vec<Aabb>,
 }
 
 impl Projectiles {
     pub fn clear(&mut self) {
         self.by_id.clear();
+        self.drops.clear();
         self.accumulator = 0.0;
     }
 
@@ -114,6 +159,18 @@ impl Projectiles {
                 self.by_id.insert(*id, tracked);
             }
         }
+        self.drops
+            .retain(|id, _| entities.get(*id).is_some_and(is_dropped_item));
+        for (id, entity) in entities.iter() {
+            if !is_dropped_item(entity) {
+                continue;
+            }
+            if let Some(tracked) = self.drops.get_mut(id) {
+                tracked.sync(entity);
+            } else {
+                self.drops.insert(*id, TrackedDrop::new(entity));
+            }
+        }
     }
 
     pub fn advance(&mut self, dt: f32, world: &World) {
@@ -129,11 +186,22 @@ impl Projectiles {
             for tracked in self.by_id.values_mut() {
                 tracked.projectile.tick(world, &mut self.scratch);
             }
+            for tracked in self.drops.values_mut() {
+                tracked.item.tick(world, &mut self.scratch);
+            }
         }
     }
 
     pub fn sample(&self, id: i32) -> Option<ProjectileSample> {
         let t = (self.accumulator / TICK_SECONDS).clamp(0.0, 1.0) as f32;
+        if let Some(tracked) = self.drops.get(&id) {
+            return Some(ProjectileSample {
+                position: tracked.item.sample(t),
+                yaw: 0.0,
+                pitch: 0.0,
+                shake: 0.0,
+            });
+        }
         self.by_id
             .get(&id)
             .map(|tracked| tracked.projectile.sample(t))
@@ -212,6 +280,54 @@ mod tests {
         );
         projectiles.sync(&entities);
         assert_eq!(projectiles.get(1).unwrap().position()[0], 3.0);
+    }
+
+    #[test]
+    fn dropped_items_fly_between_server_updates() {
+        let world = World::default();
+        let mut entities = Entities::default();
+        entities.spawn(1, object(2, 1, [0.5, 80.0, 0.5], [800, 1600, 0]));
+        let mut projectiles = Projectiles::default();
+        projectiles.sync(&entities);
+        let start = projectiles.sample(1).unwrap().position;
+        let mut peak = start[1];
+        for _ in 0..10 {
+            projectiles.advance(TICK_SECONDS as f32, &world);
+            peak = peak.max(projectiles.sample(1).unwrap().position[1]);
+        }
+        let later = projectiles.sample(1).unwrap().position;
+        assert!(later[0] > start[0] + 0.5);
+        assert!(peak > start[1] + 0.3);
+        assert!(later[1] < peak);
+    }
+
+    #[test]
+    fn dropped_items_take_server_velocity_and_positions() {
+        let world = World::default();
+        let mut entities = Entities::default();
+        entities.spawn(1, object(2, 1, [0.5, 80.0, 0.5], [0; 3]));
+        let mut projectiles = Projectiles::default();
+        projectiles.sync(&entities);
+        entities.set_velocity(1, [8000, 0, 0]);
+        projectiles.sync(&entities);
+        projectiles.advance(TICK_SECONDS as f32, &world);
+        assert_eq!(projectiles.drops[&1].item.position()[0], 1.5);
+        entities.teleport(
+            1,
+            FixedPos {
+                x: 96,
+                y: 2560,
+                z: 16,
+            },
+            0,
+            0,
+            false,
+        );
+        projectiles.sync(&entities);
+        assert_eq!(projectiles.drops[&1].item.position()[0], 3.0);
+        entities.remove(1);
+        projectiles.sync(&entities);
+        assert!(projectiles.sample(1).is_none());
     }
 
     #[test]
