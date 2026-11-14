@@ -404,8 +404,18 @@ impl ClientAssets {
         let sky = jar.sky_textures()?;
         let armour = jar.armour_textures();
         let lang = translations(&mut jar)?;
-        let weather = jar.weather_textures().map_err(|e| log::warn!("cannot load 1.8.9 rain and snow textures, weather is not drawn: {e}")).ok();
-        let cloud = jar.cloud_texture().map_err(|e| log::warn!("cannot load the 1.8.9 cloud texture, clouds are not drawn: {e}")).ok();
+        let weather = jar
+            .weather_textures()
+            .map_err(|e| {
+                log::warn!("cannot load 1.8.9 rain and snow textures, weather is not drawn: {e}")
+            })
+            .ok();
+        let cloud = jar
+            .cloud_texture()
+            .map_err(|e| {
+                log::warn!("cannot load the 1.8.9 cloud texture, clouds are not drawn: {e}")
+            })
+            .ok();
         let particles = if checker {
             None
         } else {
