@@ -693,6 +693,24 @@ pub const BUILTIN: &[ModInfo] = &[
             toggle("shiny_potions", "Shiny potions", false),
         ],
     },
+    ModInfo {
+        id: crate::MOTION_BLUR,
+        name: "Motion blur",
+        description: "Blends each frame of the world with the one before it.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[SettingDef {
+            key: "strength",
+            label: "Strength",
+            kind: SettingKind::Range {
+                min: crate::motion_blur::MIN_STRENGTH,
+                max: crate::motion_blur::MAX_STRENGTH,
+                step: 1.0,
+                default: crate::motion_blur::DEFAULT_STRENGTH,
+            },
+        }],
+    },
 ];
 
 pub fn find(id: &str) -> Option<&'static ModInfo> {

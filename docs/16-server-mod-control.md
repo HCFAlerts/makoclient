@@ -86,6 +86,7 @@ Sent once, right after the client's `REGISTER`:
 | `hit_colour` | Hit colour | No. It changes the colour and strength of the red flash on hurt entities. |
 | `nick_hider` | Nick hider | No. It changes only the name and skin the client draws for the player. |
 | `glint_color` | Glint color | No. It only changes the color of the drawn enchantment glint and, with "Shiny potions", draws it on potions. |
+| `motion_blur` | Motion blur | No. It blends the drawn frames. Off by default. |
 
 `reconnect` is not a mod menu entry. It switches the Reconnect button on the disconnect screens (Connection Lost and Failed to connect) off for the player. The client lists it in `hello` like the ids above. Only the server turns it off or on; the player has no setting for it.
 

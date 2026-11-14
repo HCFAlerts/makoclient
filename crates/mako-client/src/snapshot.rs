@@ -2481,6 +2481,12 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     if scene.name == Some("mods-glass") {
         renderer.set_region_blur(true);
     }
+    if scene.name == Some("motion-blur") {
+        renderer.set_motion_blur(Some(mako_mods::blend_weight(8.0, 1.0 / 60.0)));
+        let mut before = camera.clone();
+        before.yaw += 0.12;
+        renderer.capture(&before)?;
+    }
     let image = renderer.capture(&camera)?;
     let png = mako_assets::encode_png(&image)?;
     std::fs::write(path, png).with_context(|| format!("cannot write {}", path.display()))?;

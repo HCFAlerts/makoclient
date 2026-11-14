@@ -1,6 +1,6 @@
 use mako_mods::{
-    BLOCK_OUTLINE, FOV_CHANGER, GLINT_COLOR, GlintStyle, HIT_COLOUR, HURT_CAM, ModConfig,
-    SettingValue,
+    BLOCK_OUTLINE, FOV_CHANGER, GLINT_COLOR, GlintStyle, HIT_COLOUR, HURT_CAM, MOTION_BLUR,
+    ModConfig, SettingValue,
 };
 use mako_physics::{SLOWNESS_POTION_UUID, SPEED_POTION_UUID, SPRINT_UUID};
 use mako_render::daylight::VANILLA_HURT_FLASH;
@@ -15,6 +15,7 @@ pub struct Visual {
     pub no_sprint_fov: bool,
     pub no_effects_fov: bool,
     pub glint: GlintStyle,
+    pub motion_blur: Option<f32>,
 }
 
 impl Default for Visual {
@@ -27,6 +28,7 @@ impl Default for Visual {
             no_sprint_fov: false,
             no_effects_fov: false,
             glint: GlintStyle::default(),
+            motion_blur: None,
         }
     }
 }
@@ -56,6 +58,7 @@ impl Visual {
             visual.hit_strength = number(config, HIT_COLOUR, "strength", 30.0) / 100.0;
         }
         visual.glint = GlintStyle::resolve(config, active(GLINT_COLOR));
+        visual.motion_blur = mako_mods::motion_blur_strength(config, active(MOTION_BLUR));
         visual
     }
 

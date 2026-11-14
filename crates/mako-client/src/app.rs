@@ -4691,6 +4691,13 @@ impl App {
         gfx.renderer.set_outline_style(self.mods.visual.outline);
         gfx.renderer
             .set_hit_colour(self.mods.visual.hit_colour, self.mods.visual.hit_strength);
+        gfx.renderer.set_motion_blur(
+            self.mods
+                .visual
+                .motion_blur
+                .filter(|_| self.in_game)
+                .map(|strength| mako_mods::blend_weight(strength, dt)),
+        );
         self.particles.set_option(self.game_options.particles as u8);
         self.particles
             .system

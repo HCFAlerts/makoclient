@@ -18,6 +18,7 @@ pub mod mesh_queue;
 pub mod mesher;
 pub mod mob_model;
 pub mod mob_parts;
+mod motion_blur;
 pub mod objects;
 pub mod occlusion;
 pub mod outline;
