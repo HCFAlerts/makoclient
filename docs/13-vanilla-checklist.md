@@ -113,7 +113,7 @@ Rules for everything below: no Mojang code. Textures, sounds, fonts and language
 | Potion effect icons (inventory): effect list left of the player inventory (moved GUI when effects are active, names with levels, durations counting down, `**:**` for infinite) ([screenshot](images/inventory-effects.png)) | ✅ | visual | |
 | Mako HUD mods (keystrokes, CPS, FPS, armor and potion status, coordinates, toggle sprint status) drawn on top of the vanilla HUD, off by default, hidden with F1 and F3; see [15-in-game-ui.md](15-in-game-ui.md#status-2026-11-12) | ✅ | visual | |
 | Toggle sprint presses the vanilla sprint input; freelook turns only the camera ([16-server-mod-control.md](16-server-mod-control.md#tests)) | ✅ | oracle (every sprint scenario through toggle sprint, every scenario with freelook turning) | |
-| F1 hide HUD and name tags, F2 screenshot (PNG in `screenshots/` of the install, UTC time in the name), F5 first person, third person back and front with wall clipping and the own player model ([screenshot](images/view-third-person-front.png)) | ✅ | | |
+| F1 hide HUD and name tags, F2 screenshot (PNG in `screenshots/` of the install, local time in the name), F5 first person, third person back and front with wall clipping and the own player model ([screenshot](images/view-third-person-front.png)) | ✅ | | |
 
 ## 7. Screens and menus
 
