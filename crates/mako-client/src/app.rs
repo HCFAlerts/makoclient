@@ -1888,7 +1888,7 @@ impl App {
             yaw,
             pitch,
             creative,
-            attack_targets(&self.world.entities),
+            attack_targets(&self.world.entities, self.vehicle),
             &mut scratch,
         );
         let Pick::Block { block, .. } = picked else {
@@ -1964,6 +1964,7 @@ impl App {
         let local = self.sandbox.is_some();
         let projectiles = &self.projectiles;
         let held = self.attack_held;
+        let vehicle = self.vehicle;
         self.sim.ride = self.vehicle.and_then(|id| {
             let entity = self.world.entities.get(id)?;
             let (object, mob) = match entity.kind {
@@ -2095,11 +2096,12 @@ impl App {
                         player.head_yaw,
                         player.pitch,
                         creative,
-                        attack_targets(&world.entities),
+                        attack_targets(&world.entities, vehicle),
                         pick_boxes,
                     );
                     blockers.clear();
-                    blockers.extend(attack_targets(&world.entities).map(|target| target.bb));
+                    blockers
+                        .extend(attack_targets(&world.entities, vehicle).map(|target| target.bb));
                     let env = ClickEnv {
                         creative,
                         on_ground: player.on_ground,
@@ -2334,6 +2336,7 @@ impl App {
             eye,
             (player.yaw, player.pitch),
             self.gamemode == 1,
+            self.vehicle,
             &mut self.outline_boxes,
         )
     }
@@ -5345,6 +5348,7 @@ pub fn block_outline(
     eye: [f64; 3],
     (yaw, pitch): (f32, f32),
     creative: bool,
+    vehicle: Option<i32>,
     scratch: &mut Vec<Aabb>,
 ) -> Option<(Vec3, Vec3)> {
     if eye_medium(world, eye) == Medium::Water {
@@ -5356,7 +5360,7 @@ pub fn block_outline(
         yaw,
         pitch,
         creative,
-        attack_targets(&world.entities),
+        attack_targets(&world.entities, vehicle),
         scratch,
     );
     let Pick::Block { block, .. } = picked else {
@@ -5383,8 +5387,11 @@ fn shadow_ground(world: &World, position: Vec3) -> Option<f32> {
     None
 }
 
-fn attack_targets(entities: &Entities) -> impl Iterator<Item = AttackTarget> + '_ {
-    entities.iter().filter_map(|(id, entity)| {
+fn attack_targets(
+    entities: &Entities,
+    vehicle: Option<i32>,
+) -> impl Iterator<Item = AttackTarget> + '_ {
+    entities.iter().filter_map(move |(id, entity)| {
         let (width, height, border, player) = match entity.kind {
             EntityKind::Player { .. } => (PLAYER_WIDTH, PLAYER_HEIGHT, PLAYER_BORDER, true),
             _ => {
@@ -5399,6 +5406,7 @@ fn attack_targets(entities: &Entities) -> impl Iterator<Item = AttackTarget> + '
             bb: entity_box(x, y, z, width, height),
             border,
             player,
+            vehicle: vehicle == Some(*id),
         })
     })
 }

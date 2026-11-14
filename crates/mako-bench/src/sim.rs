@@ -51,6 +51,7 @@ fn picks(world: &World, radius: i32) -> f64 {
                 bb: entity_box(x, y, z, 0.6, 1.8),
                 border: 0.1,
                 player: i % 2 == 0,
+                vehicle: false,
             }
         })
         .collect();

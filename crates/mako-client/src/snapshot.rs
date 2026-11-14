@@ -1916,6 +1916,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             player.eye_position(),
             (player.yaw, player.pitch),
             false,
+            None,
             &mut scratch,
         );
         anyhow::ensure!(

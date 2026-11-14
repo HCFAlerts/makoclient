@@ -100,15 +100,22 @@ fn world_info(sample: &DebugSample) -> WorldInfo {
     let world = sample.world;
     let [x, y, z] = sample.feet.map(|v| v.floor() as i32);
     let (yaw, pitch) = sample.look;
-    let target =
-        block_outline(world, sample.eye, (yaw, pitch), false, &mut Vec::new()).map(|(min, max)| {
-            let center = (min + max) * 0.5;
-            let block = [center.x, center.y, center.z].map(|v| v.floor() as i32);
-            Target {
-                block,
-                state: world.block(block[0], block[1], block[2]),
-            }
-        });
+    let target = block_outline(
+        world,
+        sample.eye,
+        (yaw, pitch),
+        false,
+        None,
+        &mut Vec::new(),
+    )
+    .map(|(min, max)| {
+        let center = (min + max) * 0.5;
+        let block = [center.x, center.y, center.z].map(|v| v.floor() as i32);
+        Target {
+            block,
+            state: world.block(block[0], block[1], block[2]),
+        }
+    });
     let mut counts = WorldInfo {
         block_entities: world.tiles.len(),
         biome: world.biome_at(x, z),

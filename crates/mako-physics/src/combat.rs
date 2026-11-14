@@ -73,6 +73,7 @@ pub struct Target {
     pub bb: Aabb,
     pub border: f32,
     pub player: bool,
+    pub vehicle: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1381,7 +1382,11 @@ pub fn pick(
             }
         } else if let Some(pos) = hit {
             let d = distance(eye, pos);
-            if d < nearest || nearest == 0.0 {
+            if target.vehicle {
+                if nearest == 0.0 {
+                    best = Some((target, pos));
+                }
+            } else if d < nearest || nearest == 0.0 {
                 best = Some((target, pos));
                 nearest = d;
             }
@@ -2006,6 +2011,40 @@ mod outline_tests {
         assert_eq!(outline(177, 5), [0.0, 60.0, 0.0, 0.125, 60.78125, 1.0]);
         assert_eq!(outline(75, 5), outline(76, 5));
         assert_eq!(outline(75, 1), outline(50, 1));
+    }
+
+    #[test]
+    fn the_ridden_vehicle_is_skipped_unless_the_eye_is_inside_it() {
+        let mut world = world();
+        let mut scratch = Vec::new();
+        world.set_block(1, 59, 1, BlockState::new(1, 0));
+        let boat = |vehicle| Target {
+            id: 3,
+            origin: [1.5, 60.0, 1.5],
+            bb: entity_box(1.5, 60.0, 1.5, 1.5, 0.6),
+            border: 0.1,
+            player: false,
+            vehicle,
+        };
+        let look_down = |world: &World, eye, vehicle, scratch: &mut Vec<Aabb>| {
+            pick(world, eye, 0.0, 90.0, false, [boat(vehicle)], scratch)
+        };
+        let eye = [1.5, 61.6, 1.5];
+        assert!(matches!(
+            look_down(&world, eye, false, &mut scratch),
+            Pick::Entity { id: 3, .. }
+        ));
+        assert!(matches!(
+            look_down(&world, eye, true, &mut scratch),
+            Pick::Block {
+                block: [1, 59, 1],
+                ..
+            }
+        ));
+        assert!(matches!(
+            look_down(&world, [1.5, 60.3, 1.5], true, &mut scratch),
+            Pick::Entity { id: 3, .. }
+        ));
     }
 
     #[test]
