@@ -38,3 +38,4 @@ pub const CUSTOM_CROSSHAIR: &str = "custom_crosshair";
 pub const ZOOM: &str = "zoom";
 pub const ITEM_COUNTER: &str = "item_counter";
 pub const PLAYTIME: &str = "playtime";
+pub const RECONNECT: &str = "reconnect";

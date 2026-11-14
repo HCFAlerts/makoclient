@@ -1276,6 +1276,8 @@ impl App {
 
     fn leave_game(&mut self, page: Page) {
         let was_local = self.sandbox.is_some();
+        self.menu
+            .set_reconnect_allowed(!was_local && self.mods.reason(mako_mods::RECONNECT).is_none());
         let was_online = self.net.is_some();
         self.mod_menu.finish_edit(&self.mods);
         self.reset_world();
