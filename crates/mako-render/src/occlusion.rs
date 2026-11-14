@@ -47,9 +47,9 @@ impl Connectivity {
     }
 
     fn link(&mut self, faces: u8) {
-        for a in 0..6 {
+        for (a, slot) in self.0.iter_mut().enumerate() {
             if faces >> a & 1 != 0 {
-                self.0[a] |= faces & !(1 << a);
+                *slot |= faces & !(1 << a);
             }
         }
     }

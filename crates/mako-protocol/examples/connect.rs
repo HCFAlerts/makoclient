@@ -93,7 +93,7 @@ fn main() -> ExitCode {
             }
             Ok(ServerEvent::ChunkUnloaded(_)) => chunks_unloaded += 1,
             Ok(ServerEvent::BlockChanged { .. }) => block_changes += 1,
-            Ok(ServerEvent::Chat(json)) => println!("chat: {}", chat_text(&json)),
+            Ok(ServerEvent::Chat(json, _)) => println!("chat: {}", chat_text(&json)),
             Ok(ServerEvent::Health { health, food, .. }) => {
                 println!("health: {health} food: {food}");
             }

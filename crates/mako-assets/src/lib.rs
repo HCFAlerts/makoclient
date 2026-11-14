@@ -5,6 +5,7 @@ mod atlas;
 mod items;
 mod mobs;
 mod pack;
+mod lang;
 mod skin;
 mod store;
 mod tile_items;
@@ -25,6 +26,7 @@ pub use mobs::{
     MobTexture, MobTextureSpec,
 };
 pub use pack::ResourcePack;
+pub use lang::{LanguageInfo, languages, read_language};
 pub use skin::{
     CAPE_HEIGHT, CAPE_WIDTH, LEGACY_SKIN_HEIGHT, MAX_TEXTURE_BYTES, convert_skin, player_cape,
     player_skin,
@@ -489,6 +491,7 @@ pub const SUN_TEXTURE: &str = "assets/minecraft/textures/environment/sun.png";
 pub const MOON_PHASES_TEXTURE: &str = "assets/minecraft/textures/environment/moon_phases.png";
 pub const RAIN_TEXTURE: &str = "assets/minecraft/textures/environment/rain.png";
 pub const SNOW_TEXTURE: &str = "assets/minecraft/textures/environment/snow.png";
+pub const SHADOW_TEXTURE: &str = "assets/minecraft/textures/misc/shadow.png";
 
 impl VersionJar {
     pub fn sky_textures(&mut self) -> Result<(Image, Image)> {
@@ -513,6 +516,10 @@ pub const CLOUDS_TEXTURE: &str = "assets/minecraft/textures/environment/clouds.p
 impl VersionJar {
     pub fn cloud_texture(&mut self) -> Result<Image> {
         decode_png(&self.read(CLOUDS_TEXTURE)?)
+    }
+
+    pub fn shadow_texture(&mut self) -> Result<Image> {
+        decode_png(&self.read(SHADOW_TEXTURE)?)
     }
 }
 

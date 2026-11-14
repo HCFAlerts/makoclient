@@ -30,6 +30,23 @@ fn pack_with_limit(mut tiles: Vec<(String, Image)>, max_size: u32) -> Result<Blo
         ok
     });
 
+    let mut opaque_leaves = Vec::new();
+    for (name, frame) in &frames {
+        if !name.starts_with("leaves_") || name.ends_with("_opaque") {
+            continue;
+        }
+        let opaque_name = format!("{name}_opaque");
+        if frames.iter().any(|(n, _)| *n == opaque_name) {
+            continue;
+        }
+        let mut image = frame.clone();
+        for pixel in image.rgba.as_chunks_mut::<4>().0 {
+            pixel[3] = 255;
+        }
+        opaque_leaves.push((opaque_name, image));
+    }
+    frames.extend(opaque_leaves);
+
     let tile_size = frames
         .iter()
         .map(|(_, f)| f.width)
@@ -228,5 +245,49 @@ mod tests {
             .map(|i| (format!("t{i}"), solid(4, 4, [0, 0, 0, 255])))
             .collect();
         assert!(pack_with_limit(tiles, 8).is_err());
+    }
+
+    fn tile_pixel(atlas: &BlockAtlas, name: &str, dx: u32, dy: u32) -> [u8; 4] {
+        let rect = atlas.tiles[name];
+        let side = atlas.image.width as f32;
+        let x0 = (rect.u0 * side - 0.5).round() as u32;
+        let y0 = (rect.v0 * side - 0.5).round() as u32;
+        pixel(atlas, x0 + dx, y0 + dy)
+    }
+
+    #[test]
+    fn synthesizes_opaque_leaves_when_missing() {
+        let mut leaf = solid(4, 4, [5, 9, 5, 255]);
+        for i in 0..8 {
+            leaf.rgba[i * 4 + 3] = 0;
+        }
+        let atlas = pack_atlas(vec![("leaves_oak".to_string(), leaf)]).unwrap();
+        assert!(atlas.tiles.contains_key("leaves_oak"));
+        assert!(atlas.tiles.contains_key("leaves_oak_opaque"));
+        assert_eq!(tile_pixel(&atlas, "leaves_oak", 0, 0)[3], 0);
+        assert_eq!(tile_pixel(&atlas, "leaves_oak_opaque", 0, 0)[3], 255);
+        assert_eq!(tile_pixel(&atlas, "leaves_oak_opaque", 0, 0)[0], 5);
+        assert_eq!(tile_pixel(&atlas, "leaves_oak_opaque", 3, 3)[3], 255);
+    }
+
+    #[test]
+    fn keeps_provided_opaque_leaves() {
+        let atlas = pack_atlas(vec![
+            ("leaves_oak".to_string(), solid(4, 4, [5, 9, 5, 255])),
+            ("leaves_oak_opaque".to_string(), solid(4, 4, [1, 2, 3, 255])),
+        ])
+        .unwrap();
+        assert_eq!(atlas.tiles.len(), 2);
+        assert_eq!(
+            tile_pixel(&atlas, "leaves_oak_opaque", 0, 0),
+            [1, 2, 3, 255]
+        );
+    }
+
+    #[test]
+    fn non_leaf_tiles_get_no_opaque_variant() {
+        let atlas = pack_atlas(vec![("stone".to_string(), solid(4, 4, [7, 7, 7, 255]))]).unwrap();
+        assert_eq!(atlas.tiles.len(), 1);
+        assert!(!atlas.tiles.contains_key("stone_opaque"));
     }
 }

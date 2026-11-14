@@ -12,8 +12,8 @@ pub mod status;
 pub mod tile_data;
 
 pub use client::{
-    ClientConfig, Connection, ServerEvent, connect_offline, connect_offline_with, connect_online,
-    connect_online_with,
+    ClientConfig, ClientSettingsConfig, Connection, ServerEvent, connect_offline,
+    connect_offline_with, connect_online, connect_online_with,
 };
 pub use error::{Error, Result};
 pub use frame::FrameCodec;

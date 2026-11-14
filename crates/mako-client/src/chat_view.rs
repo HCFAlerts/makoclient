@@ -2,16 +2,14 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use mako_render::{Ui, rgba};
+use mako_render::{Color, Ui, rgb, rgba};
 
-use crate::chat::{Click, Span, Styled};
+use crate::chat::{Click, Span, Styled, linkify};
 use crate::font::{BitmapFont, LINE};
+use crate::game_options::{ChatVisibility, GameOptions};
 use crate::text::{draw_spans, spans_width, with_alpha, wrap_spans, wrap_styled};
 
 pub const CHAT_KEEP: usize = 100;
-pub const CHAT_VISIBLE: usize = 10;
-pub const CHAT_OPEN_VISIBLE: usize = 20;
-pub const CHAT_WIDTH: f32 = 320.0;
 const CHAT_SHOW: Duration = Duration::from_secs(10);
 const BOTTOM_MARGIN: f32 = 28.0;
 const TEXT_LEFT: f32 = 2.0;
@@ -20,16 +18,100 @@ const HOVER_MIN_WIDTH: f32 = 200.0;
 const TOOLTIP_BACKGROUND: u32 = 0x100010;
 const TOOLTIP_BORDER_TOP: u32 = 0x5000ff;
 const TOOLTIP_BORDER_BOTTOM: u32 = 0x28007f;
+const SYSTEM_POSITION: i8 = 1;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChatSettings {
+    pub visibility: ChatVisibility,
+    pub colors: bool,
+    pub links: bool,
+    pub links_prompt: bool,
+    pub opacity: f32,
+    pub scale: f32,
+    pub width: f32,
+    pub height_focused: f32,
+    pub height_unfocused: f32,
+}
+
+impl Default for ChatSettings {
+    fn default() -> Self {
+        Self {
+            visibility: ChatVisibility::Shown,
+            colors: true,
+            links: true,
+            links_prompt: true,
+            opacity: 1.0,
+            scale: 1.0,
+            width: 1.0,
+            height_focused: 1.0,
+            height_unfocused: 0.44366196,
+        }
+    }
+}
+
+impl ChatSettings {
+    pub fn from_options(options: &GameOptions) -> Self {
+        Self {
+            visibility: options.chat_visibility,
+            colors: options.chat_colors,
+            links: options.chat_links,
+            links_prompt: options.chat_links_prompt,
+            opacity: options.chat_opacity,
+            scale: options.chat_scale,
+            width: options.chat_width,
+            height_focused: options.chat_height_focused,
+            height_unfocused: options.chat_height_unfocused,
+        }
+    }
+
+    pub fn width_px(&self) -> f32 {
+        (self.width * 280.0 + 40.0).floor()
+    }
+
+    pub fn wrap_width(&self) -> f32 {
+        if self.scale > 0.0 {
+            (self.width_px() / self.scale).floor()
+        } else {
+            self.width_px()
+        }
+    }
+
+    pub fn height_px(&self, focused: bool) -> f32 {
+        let h = if focused {
+            self.height_focused
+        } else {
+            self.height_unfocused
+        };
+        (h * 160.0 + 20.0).floor()
+    }
+
+    pub fn line_count(&self, focused: bool) -> usize {
+        (self.height_px(focused) / LINE).floor() as usize
+    }
+
+    fn opacity_factor(&self) -> f32 {
+        self.opacity * 0.9 + 0.1
+    }
+}
+
+struct Message {
+    pieces: Vec<Styled>,
+    position: i8,
+    at: Instant,
+}
 
 struct ChatLine {
     pieces: Vec<Styled>,
+    position: i8,
     at: Instant,
 }
 
 #[derive(Default)]
 pub struct ChatView {
+    messages: VecDeque<Message>,
     lines: VecDeque<ChatLine>,
     scroll: usize,
+    settings: ChatSettings,
 }
 
 fn bottom_of(height: f32) -> f32 {
@@ -47,15 +129,43 @@ impl ChatView {
         self.scroll
     }
 
-    pub fn push(&mut self, font: &BitmapFont, pieces: &[Styled], now: Instant) {
+    pub fn set_settings(&mut self, font: &BitmapFont, settings: ChatSettings) {
+        let rewrap = settings.width != self.settings.width
+            || settings.scale != self.settings.scale
+            || settings.links != self.settings.links;
+        self.settings = settings;
+        if rewrap {
+            self.rebuild(font);
+        }
+    }
+
+    pub fn links_prompt(&self) -> bool {
+        self.settings.links_prompt
+    }
+
+    pub fn can_send(&self, text: &str) -> bool {
+        match self.settings.visibility {
+            ChatVisibility::Shown => true,
+            ChatVisibility::CommandsOnly => text.starts_with('/'),
+            ChatVisibility::Hidden => false,
+        }
+    }
+
+    pub fn push(&mut self, font: &BitmapFont, pieces: &[Styled], position: i8, now: Instant) {
         if pieces.is_empty() {
             return;
         }
-        let wrapped = wrap_styled(font, pieces, CHAT_WIDTH, font.char_advance(' '));
-        let added = wrapped.len();
-        for pieces in wrapped {
-            self.lines.push_back(ChatLine { pieces, at: now });
+        self.messages.push_back(Message {
+            pieces: pieces.to_vec(),
+            position,
+            at: now,
+        });
+        while self.messages.len() > CHAT_KEEP {
+            self.messages.pop_front();
         }
+        let wrapped = self.wrap_message(font, pieces, position, now);
+        let added = wrapped.len();
+        self.lines.extend(wrapped);
         if self.scroll > 0 {
             self.scroll += added;
         }
@@ -65,8 +175,48 @@ impl ChatView {
         self.clamp_scroll();
     }
 
+    fn wrap_message(
+        &self,
+        font: &BitmapFont,
+        pieces: &[Styled],
+        position: i8,
+        at: Instant,
+    ) -> Vec<ChatLine> {
+        let linked = if self.settings.links {
+            linkify(pieces)
+        } else {
+            pieces.to_vec()
+        };
+        wrap_styled(
+            font,
+            &linked,
+            self.settings.wrap_width(),
+            font.char_advance(' '),
+        )
+        .into_iter()
+        .map(|pieces| ChatLine {
+            pieces,
+            position,
+            at,
+        })
+        .collect()
+    }
+
+    fn rebuild(&mut self, font: &BitmapFont) {
+        let mut lines = VecDeque::new();
+        for message in &self.messages {
+            lines.extend(self.wrap_message(font, &message.pieces, message.position, message.at));
+        }
+        while lines.len() > CHAT_KEEP {
+            lines.pop_front();
+        }
+        self.lines = lines;
+        self.clamp_scroll();
+    }
+
     fn clamp_scroll(&mut self) {
-        let most = self.lines.len().saturating_sub(CHAT_OPEN_VISIBLE);
+        let visible = self.visible_lines().count();
+        let most = visible.saturating_sub(self.settings.line_count(true));
         self.scroll = self.scroll.min(most);
     }
 
@@ -82,7 +232,7 @@ impl ChatView {
     }
 
     pub fn page(&mut self, up: bool) {
-        let step = (CHAT_OPEN_VISIBLE - 1) as i32;
+        let step = self.settings.line_count(true).saturating_sub(1) as i32;
         self.scroll_by(if up { step } else { -step });
     }
 
@@ -102,49 +252,87 @@ impl ChatView {
         Some(t * t)
     }
 
+    fn line_alpha(&self, line: &ChatLine, open: bool, now: Instant) -> Option<f32> {
+        let fade = Self::fade(line, open, now)?;
+        let alpha = fade * self.settings.opacity_factor();
+        if alpha * 255.0 <= 3.0 {
+            None
+        } else {
+            Some(alpha)
+        }
+    }
+
+    fn display_color(&self, color: Color) -> Color {
+        if self.settings.colors {
+            color
+        } else {
+            rgb(0xffffff)
+        }
+    }
+
+    fn visible_lines(&self) -> impl DoubleEndedIterator<Item = &ChatLine> + '_ {
+        let visibility = self.settings.visibility;
+        self.lines.iter().filter(move |line| match visibility {
+            ChatVisibility::Shown => true,
+            ChatVisibility::CommandsOnly => line.position == SYSTEM_POSITION,
+            ChatVisibility::Hidden => false,
+        })
+    }
+
     pub fn draw(&self, ui: &mut Ui, font: &BitmapFont, open: bool, now: Instant) {
         let (_, h) = ui.size();
-        let limit = if open {
-            CHAT_OPEN_VISIBLE
-        } else {
-            CHAT_VISIBLE
-        };
+        let scale = self.settings.scale;
+        let limit = self.settings.line_count(open);
         let scroll = if open { self.scroll } else { 0 };
         let bottom = bottom_of(h);
-        let rows = self.lines.iter().rev().skip(scroll).take(limit);
+        let width = self.settings.width_px();
+        let rows = self.visible_lines().rev().skip(scroll).take(limit);
         for (i, line) in rows.enumerate() {
-            let Some(alpha) = Self::fade(line, open, now) else {
+            let Some(alpha) = self.line_alpha(line, open, now) else {
                 continue;
             };
-            let y = bottom - (i + 1) as f32 * LINE;
-            ui.rect(2.0, y, CHAT_WIDTH + 4.0, LINE, rgba(0, 0.5 * alpha), 0.0);
+            let y = bottom - (i + 1) as f32 * LINE * scale;
+            ui.rect(
+                TEXT_LEFT,
+                y,
+                (width + 4.0) * scale,
+                LINE * scale,
+                rgba(0, 0.5 * alpha),
+                0.0,
+            );
             let mut pen = TEXT_LEFT;
             for piece in &line.pieces {
-                pen += font.draw(
+                pen += font.draw_scaled(
                     ui,
-                    pen,
-                    y + 1.0,
+                    (pen, y + scale),
                     &piece.span.text,
-                    with_alpha(piece.span.color, alpha),
+                    with_alpha(self.display_color(piece.span.color), alpha),
+                    scale,
+                    true,
                 );
             }
         }
     }
 
     pub fn piece_at(&self, font: &BitmapFont, (x, y): (f32, f32), height: f32) -> Option<&Styled> {
+        let scale = self.settings.scale;
+        if scale <= 0.0 {
+            return None;
+        }
         let bottom = bottom_of(height);
         if y >= bottom || x < TEXT_LEFT {
             return None;
         }
-        let row = (((bottom - y) / LINE).ceil() - 1.0).max(0.0) as usize;
-        if row >= CHAT_OPEN_VISIBLE {
+        let row = (((bottom - y) / (LINE * scale)).ceil() - 1.0).max(0.0) as usize;
+        if row >= self.settings.line_count(true) {
             return None;
         }
-        let line = self.lines.iter().rev().nth(self.scroll + row)?;
+        let line = self.visible_lines().rev().nth(self.scroll + row)?;
+        let local_x = TEXT_LEFT + (x - TEXT_LEFT) / scale;
         let mut pen = TEXT_LEFT;
         for piece in &line.pieces {
             pen += font.width(&piece.span.text);
-            if x < pen {
+            if local_x < pen {
                 return Some(piece);
             }
         }
@@ -266,7 +454,7 @@ mod tests {
         let mut view = ChatView::default();
         let now = Instant::now();
         for i in 0..count {
-            view.push(&font(), &message(&format!("m{i}")), now);
+            view.push(&font(), &message(&format!("m{i}")), 0, now);
         }
         view
     }
@@ -274,14 +462,14 @@ mod tests {
     #[test]
     fn long_messages_wrap_to_the_chat_width() {
         let mut view = ChatView::default();
-        view.push(&font(), &message(&"word ".repeat(40)), Instant::now());
+        view.push(&font(), &message(&"word ".repeat(40)), 0, Instant::now());
         assert!(view.len() > 1);
         assert!(view.lines.iter().all(|l| {
             l.pieces
                 .iter()
                 .map(|p| font().width(&p.span.text))
                 .sum::<f32>()
-                <= CHAT_WIDTH
+                <= ChatSettings::default().width_px()
         }));
     }
 
@@ -307,14 +495,17 @@ mod tests {
         view.page(true);
         assert_eq!(view.scroll_position(), 20);
         view.scroll_by(10_000);
-        assert_eq!(view.scroll_position(), 50 - CHAT_OPEN_VISIBLE);
+        assert_eq!(
+            view.scroll_position(),
+            50 - ChatSettings::default().line_count(true)
+        );
         view.scroll_by(i32::MIN);
         assert_eq!(view.scroll_position(), 0);
         view.scroll_by(3);
-        view.push(&font(), &message("new"), Instant::now());
+        view.push(&font(), &message("new"), 0, Instant::now());
         assert_eq!(view.scroll_position(), 4);
         view.reset_scroll();
-        view.push(&font(), &message("newer"), Instant::now());
+        view.push(&font(), &message("newer"), 0, Instant::now());
         assert_eq!(view.scroll_position(), 0);
         let mut short = filled(5);
         short.scroll_by(3);
@@ -328,7 +519,7 @@ mod tests {
             r#"[{"text":"ab"},{"text":"cd","clickEvent":{"action":"run_command","value":"/go"},"hoverEvent":{"action":"show_text","value":"tip"}}]"#,
             &chat::Translations::default(),
         );
-        view.push(&font(), &pieces, Instant::now());
+        view.push(&font(), &pieces, 0, Instant::now());
         let height = 240.0;
         let row_y = bottom_of(height) - 4.0;
         let f = font();
@@ -366,7 +557,7 @@ mod tests {
     fn closed_chat_hides_old_lines_and_open_chat_shows_them() {
         let mut view = ChatView::default();
         let old = Instant::now();
-        view.push(&font(), &message("old"), old);
+        view.push(&font(), &message("old"), 0, old);
         let later = old + Duration::from_secs(30);
         assert!(ChatView::fade(&view.lines[0], false, later).is_none());
         assert_eq!(ChatView::fade(&view.lines[0], true, later), Some(1.0));
@@ -384,5 +575,251 @@ mod tests {
         let text = chat::legacy("§aLine one\nSecond line", rgb(0xffffff));
         draw_tooltip(&mut ui, &font(), &text, (390.0, 295.0));
         draw_tooltip(&mut ui, &font(), &text, (-50.0, -50.0));
+    }
+
+    #[test]
+    fn settings_default_to_vanilla_and_come_from_options() {
+        let defaults = ChatSettings::default();
+        assert_eq!(defaults.visibility, ChatVisibility::Shown);
+        assert!(defaults.colors && defaults.links && defaults.links_prompt);
+        assert_eq!(defaults.opacity, 1.0);
+        assert_eq!(defaults.scale, 1.0);
+        assert_eq!(defaults.width, 1.0);
+        assert_eq!(defaults.height_focused, 1.0);
+        assert_eq!(
+            ChatSettings::from_options(&GameOptions::default()),
+            defaults
+        );
+
+        let mut options = GameOptions::default();
+        options.chat_visibility = ChatVisibility::Hidden;
+        options.chat_colors = false;
+        options.chat_links = false;
+        options.chat_links_prompt = false;
+        options.chat_opacity = 0.5;
+        options.chat_scale = 0.75;
+        options.chat_width = 0.5;
+        options.chat_height_focused = 0.5;
+        options.chat_height_unfocused = 0.25;
+        let s = ChatSettings::from_options(&options);
+        assert_eq!(s.visibility, ChatVisibility::Hidden);
+        assert!(!s.colors && !s.links && !s.links_prompt);
+        assert_eq!(s.opacity, 0.5);
+        assert_eq!(s.scale, 0.75);
+        assert_eq!(s.width, 0.5);
+        assert_eq!(s.height_focused, 0.5);
+        assert_eq!(s.height_unfocused, 0.25);
+    }
+
+    #[test]
+    fn geometry_formulas_at_defaults_and_extremes() {
+        let d = ChatSettings::default();
+        assert_eq!(d.width_px(), 320.0);
+        assert_eq!(d.wrap_width(), 320.0);
+        assert_eq!(d.height_px(true), 180.0);
+        assert_eq!(d.height_px(false), 90.0);
+        assert_eq!(d.line_count(true), 20);
+        assert_eq!(d.line_count(false), 10);
+
+        let min = ChatSettings {
+            width: 0.0,
+            height_focused: 0.0,
+            height_unfocused: 0.0,
+            ..d
+        };
+        assert_eq!(min.width_px(), 40.0);
+        assert_eq!(min.height_px(true), 20.0);
+        assert_eq!(min.line_count(true), 2);
+        assert_eq!(min.line_count(false), 2);
+
+        let scaled = ChatSettings { scale: 0.5, ..d };
+        assert_eq!(scaled.width_px(), 320.0);
+        assert_eq!(scaled.wrap_width(), 640.0);
+        assert_eq!(scaled.line_count(true), 20);
+    }
+
+    #[test]
+    fn width_change_rewraps_stored_messages() {
+        let mut view = ChatView::default();
+        let f = font();
+        view.push(&f, &message(&"word ".repeat(40)), 0, Instant::now());
+        let before = view.len();
+        assert!(before > 1);
+        let narrow = ChatSettings {
+            width: 0.5,
+            ..ChatSettings::default()
+        };
+        view.set_settings(&f, narrow);
+        assert!(view.len() > before);
+        let joined: String = view
+            .lines
+            .iter()
+            .flat_map(|l| l.pieces.iter())
+            .map(|p| p.span.text.as_str())
+            .collect();
+        assert_eq!(joined.matches("word").count(), 40);
+        view.set_settings(&f, ChatSettings::default());
+        assert_eq!(view.len(), before);
+    }
+
+    #[test]
+    fn opacity_scales_alpha_and_hides_near_transparent_lines() {
+        let d = ChatSettings::default();
+        assert_eq!(d.opacity_factor(), 1.0);
+        let half = ChatSettings { opacity: 0.5, ..d };
+        assert!((half.opacity_factor() - 0.55).abs() < 1e-6);
+        let zero = ChatSettings { opacity: 0.0, ..d };
+        assert!((zero.opacity_factor() - 0.1).abs() < 1e-6);
+
+        let view = ChatView::default();
+        let at = Instant::now();
+        let line = ChatLine {
+            pieces: message("x"),
+            position: 0,
+            at,
+        };
+        assert_eq!(view.line_alpha(&line, true, at), Some(1.0));
+        let later = at + Duration::from_millis(9900);
+        assert!(view.line_alpha(&line, false, later).is_none());
+    }
+
+    #[test]
+    fn colors_off_draws_white() {
+        let mut view = ChatView::default();
+        let red = rgb(0xff5555);
+        assert_eq!(view.display_color(red), red);
+        view.set_settings(
+            &font(),
+            ChatSettings {
+                colors: false,
+                ..ChatSettings::default()
+            },
+        );
+        assert_eq!(view.display_color(red), rgb(0xffffff));
+    }
+
+    #[test]
+    fn web_links_setting_controls_clickability() {
+        let mut view = ChatView::default();
+        let f = font();
+        view.push(&f, &message("https://example.com"), 0, Instant::now());
+        let height = 240.0;
+        let row_y = bottom_of(height) - 4.0;
+        let hit = view.click_at(&f, (TEXT_LEFT + 1.0, row_y), height);
+        assert_eq!(
+            hit.as_deref(),
+            Some(&Click::OpenUrl("https://example.com".into()))
+        );
+        view.set_settings(
+            &f,
+            ChatSettings {
+                links: false,
+                ..ChatSettings::default()
+            },
+        );
+        assert!(
+            view.click_at(&f, (TEXT_LEFT + 1.0, row_y), height)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn scale_changes_hit_positions_around_the_bottom_left_anchor() {
+        let mut view = ChatView::default();
+        let f = font();
+        let pieces = chat::parse_styled(
+            r#"[{"text":"ab"},{"text":"cd","clickEvent":{"action":"run_command","value":"/go"}}]"#,
+            &chat::Translations::default(),
+        );
+        view.push(&f, &pieces, 0, Instant::now());
+        view.set_settings(
+            &f,
+            ChatSettings {
+                scale: 2.0,
+                ..ChatSettings::default()
+            },
+        );
+        let height = 240.0;
+        let row_y = bottom_of(height) - 4.0;
+        let two = f.width("ab");
+        let hit = view.click_at(&f, (TEXT_LEFT + two * 2.0 + 1.0, row_y), height);
+        assert_eq!(hit.as_deref(), Some(&Click::RunCommand("/go".into())));
+        assert!(
+            view.click_at(&f, (TEXT_LEFT + 1.0, row_y), height)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn visibility_filters_lines_and_blocks_hit_tests() {
+        let mut view = ChatView::default();
+        let f = font();
+        let now = Instant::now();
+        view.push(&f, &message("player"), 0, now);
+        view.push(&f, &message("system"), SYSTEM_POSITION, now);
+        assert_eq!(view.visible_lines().count(), 2);
+        view.set_settings(
+            &f,
+            ChatSettings {
+                visibility: ChatVisibility::CommandsOnly,
+                ..ChatSettings::default()
+            },
+        );
+        assert_eq!(view.visible_lines().count(), 1);
+        view.set_settings(
+            &f,
+            ChatSettings {
+                visibility: ChatVisibility::Hidden,
+                ..ChatSettings::default()
+            },
+        );
+        assert_eq!(view.visible_lines().count(), 0);
+        let mut ui = Ui::new();
+        ui.begin(854, 480, 1.0);
+        view.draw(&mut ui, &f, true, now);
+        assert_eq!(ui.vertex_count(), 0);
+        assert!(
+            view.piece_at(&f, (TEXT_LEFT + 1.0, bottom_of(480.0) - 4.0), 480.0)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn can_send_follows_visibility() {
+        let mut view = ChatView::default();
+        assert!(view.can_send("hello"));
+        assert!(view.can_send("/help"));
+        view.set_settings(
+            &font(),
+            ChatSettings {
+                visibility: ChatVisibility::CommandsOnly,
+                ..ChatSettings::default()
+            },
+        );
+        assert!(!view.can_send("hello"));
+        assert!(view.can_send("/help"));
+        view.set_settings(
+            &font(),
+            ChatSettings {
+                visibility: ChatVisibility::Hidden,
+                ..ChatSettings::default()
+            },
+        );
+        assert!(!view.can_send("hello"));
+        assert!(!view.can_send("/help"));
+    }
+
+    #[test]
+    fn links_prompt_getter_follows_settings() {
+        let mut view = ChatView::default();
+        assert!(view.links_prompt());
+        view.set_settings(
+            &font(),
+            ChatSettings {
+                links_prompt: false,
+                ..ChatSettings::default()
+            },
+        );
+        assert!(!view.links_prompt());
     }
 }

@@ -1,0 +1,387 @@
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Vec3};
+use mako_assets::Image;
+
+pub const SHADOW_RADIUS: f32 = 0.5;
+pub const SHADOW_MAX_HEIGHT: f32 = 2.0;
+pub const SHADOW_ALPHA: f32 = 0.5;
+const SHADOW_LIFT: f32 = 0.01;
+const MAX_SHADOW_TEXTURE: u32 = 4096;
+
+pub fn shadow_alpha(dy: f32) -> f32 {
+    if !(0.0..SHADOW_MAX_HEIGHT).contains(&dy) {
+        return 0.0;
+    }
+    ((1.0 - dy / SHADOW_MAX_HEIGHT) * SHADOW_ALPHA).clamp(0.0, 1.0)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShadowCaster {
+    pub position: Vec3,
+    pub ground_y: f32,
+    pub radius: f32,
+}
+
+#[derive(Debug, Default)]
+pub struct Shadows {
+    casters: Vec<ShadowCaster>,
+}
+
+impl Shadows {
+    pub fn clear(&mut self) {
+        self.casters.clear();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.casters.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.casters.len()
+    }
+
+    pub fn push(&mut self, position: Vec3, ground_y: f32, radius: f32) {
+        let dy = position.y - ground_y;
+        if !position.is_finite()
+            || !ground_y.is_finite()
+            || radius <= 0.0
+            || shadow_alpha(dy) <= 0.0
+        {
+            return;
+        }
+        self.casters.push(ShadowCaster {
+            position,
+            ground_y,
+            radius,
+        });
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct ShadowVertex {
+    pos: [f32; 3],
+    uv: [f32; 2],
+    alpha: f32,
+}
+
+const VERTEX_SIZE: u64 = std::mem::size_of::<ShadowVertex>() as u64;
+
+fn shadow_vertices(casters: &[ShadowCaster]) -> Vec<ShadowVertex> {
+    let mut out = Vec::with_capacity(casters.len() * 6);
+    for c in casters {
+        let y = c.ground_y + SHADOW_LIFT;
+        let x0 = c.position.x - c.radius;
+        let x1 = c.position.x + c.radius;
+        let z0 = c.position.z - c.radius;
+        let z1 = c.position.z + c.radius;
+        let alpha = shadow_alpha(c.position.y - c.ground_y);
+        let corners = [
+            ([x0, y, z0], [0.0, 0.0]),
+            ([x1, y, z0], [1.0, 0.0]),
+            ([x1, y, z1], [1.0, 1.0]),
+            ([x0, y, z1], [0.0, 1.0]),
+        ];
+        for i in [0, 1, 2, 0, 2, 3] {
+            out.push(ShadowVertex {
+                pos: corners[i].0,
+                uv: corners[i].1,
+                alpha,
+            });
+        }
+    }
+    out
+}
+
+pub fn valid_shadow_image(image: &Image) -> bool {
+    image.width > 0
+        && image.height > 0
+        && image.width <= MAX_SHADOW_TEXTURE
+        && image.height <= MAX_SHADOW_TEXTURE
+        && (image.width as usize)
+            .checked_mul(image.height as usize)
+            .and_then(|n| n.checked_mul(4))
+            == Some(image.rgba.len())
+}
+
+pub struct ShadowRenderer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    uniform: wgpu::Buffer,
+    pipeline: wgpu::RenderPipeline,
+    bind_group: Option<wgpu::BindGroup>,
+    vertex_buffer: wgpu::Buffer,
+    vertex_capacity: usize,
+    vertex_count: u32,
+    has_texture: bool,
+}
+
+impl ShadowRenderer {
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        color_format: wgpu::TextureFormat,
+        depth_format: wgpu::TextureFormat,
+    ) -> Self {
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("shadow uniform"),
+            size: std::mem::size_of::<[[f32; 4]; 4]>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("entity shadow"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("entity shadow"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("entity shadow"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let shader = device.create_shader_module(wgpu::include_wgsl!("shadows.wgsl"));
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("entity shadow"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: VERTEX_SIZE,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x3, 1 => Float32x2, 2 => Float32
+                    ],
+                })],
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: depth_format,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: color_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let vertex_capacity = 256;
+        Self {
+            device: device.clone(),
+            queue: queue.clone(),
+            layout,
+            sampler,
+            uniform,
+            pipeline,
+            bind_group: None,
+            vertex_buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("shadow vertices"),
+                size: vertex_capacity as u64 * VERTEX_SIZE,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            vertex_capacity,
+            vertex_count: 0,
+            has_texture: false,
+        }
+    }
+
+    pub fn set_texture(&mut self, image: &Image) -> bool {
+        if !valid_shadow_image(image) {
+            return false;
+        }
+        let extent = wgpu::Extent3d {
+            width: image.width,
+            height: image.height,
+            depth_or_array_layers: 1,
+        };
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("entity shadow"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        self.queue.write_texture(
+            texture.as_image_copy(),
+            &image.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(image.width * 4),
+                rows_per_image: Some(image.height),
+            },
+            extent,
+        );
+        let view = texture.create_view(&Default::default());
+        self.bind_group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("entity shadow"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        }));
+        self.has_texture = true;
+        true
+    }
+
+    pub fn prepare(&mut self, view_proj: &Mat4, shadows: &Shadows) {
+        if !self.has_texture || shadows.is_empty() {
+            self.vertex_count = 0;
+            return;
+        }
+        let vertices = shadow_vertices(&shadows.casters);
+        if vertices.len() > self.vertex_capacity {
+            self.vertex_capacity = vertices.len().next_power_of_two();
+            self.vertex_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("shadow vertices"),
+                size: self.vertex_capacity as u64 * VERTEX_SIZE,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+        }
+        self.queue
+            .write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&vertices));
+        self.vertex_count = vertices.len() as u32;
+        self.queue.write_buffer(
+            &self.uniform,
+            0,
+            bytemuck::cast_slice(&view_proj.to_cols_array()),
+        );
+    }
+
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let Some(group) = &self.bind_group else {
+            return;
+        };
+        if self.vertex_count == 0 {
+            return;
+        }
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, group, &[]);
+        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+        pass.draw(0..self.vertex_count, 0..1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alpha_falls_with_height_and_clamps() {
+        assert!((shadow_alpha(0.0) - 0.5).abs() < 1e-6);
+        assert!((shadow_alpha(1.0) - 0.25).abs() < 1e-6);
+        assert_eq!(shadow_alpha(2.0), 0.0);
+        assert_eq!(shadow_alpha(3.0), 0.0);
+        assert_eq!(shadow_alpha(-0.5), 0.0);
+    }
+
+    #[test]
+    fn push_filters_invalid_casters() {
+        let mut s = Shadows::default();
+        assert!(s.is_empty());
+        s.push(Vec3::new(0.0, 64.0, 0.0), 64.0, SHADOW_RADIUS);
+        assert_eq!(s.len(), 1);
+        s.push(Vec3::new(0.0, 67.0, 0.0), 64.0, SHADOW_RADIUS);
+        s.push(Vec3::new(0.0, 64.0, 0.0), 64.0, 0.0);
+        s.push(Vec3::splat(f32::NAN), 64.0, SHADOW_RADIUS);
+        assert_eq!(s.len(), 1);
+        s.clear();
+        assert!(s.is_empty());
+    }
+
+    #[test]
+    fn quads_sit_on_the_ground_and_span_the_radius() {
+        let casters = [ShadowCaster {
+            position: Vec3::new(1.0, 65.0, 2.0),
+            ground_y: 64.0,
+            radius: 0.5,
+        }];
+        let v = shadow_vertices(&casters);
+        assert_eq!(v.len(), 6);
+        assert!(
+            v.iter()
+                .all(|v| (v.pos[1] - 64.0 - SHADOW_LIFT).abs() < 1e-4)
+        );
+        let xs: Vec<f32> = v.iter().map(|v| v.pos[0]).collect();
+        assert!(xs.iter().any(|&x| (x - 0.5).abs() < 1e-6));
+        assert!(xs.iter().any(|&x| (x - 1.5).abs() < 1e-6));
+        assert!(v.iter().all(|v| (v.alpha - 0.25).abs() < 1e-6));
+    }
+
+    #[test]
+    fn texture_sizes_are_checked() {
+        assert!(valid_shadow_image(&Image {
+            width: 16,
+            height: 16,
+            rgba: vec![0; 16 * 16 * 4],
+        }));
+        assert!(!valid_shadow_image(&Image {
+            width: 16,
+            height: 16,
+            rgba: vec![0; 10],
+        }));
+    }
+}

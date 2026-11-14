@@ -7,7 +7,7 @@ use mako_world::Inventory;
 use mako_world::inventory::HOTBAR_START;
 
 use crate::chat::{Click, Span, Styled, Translations};
-use crate::chat_view::ChatView;
+use crate::chat_view::{ChatSettings, ChatView};
 use crate::crosshair::Crosshair;
 use crate::font::{BitmapFont, LINE};
 use crate::items::ItemIcons;
@@ -137,6 +137,7 @@ const DEATH_QUIT_BUTTONS: [DeathButton; 2] = [
 pub struct HudInfo {
     pub fps: u32,
     pub position: Option<(f64, f64, f64)>,
+    pub reduced_debug: bool,
     pub yaw: f32,
     pub pitch: f32,
     pub chunks: usize,
@@ -266,6 +267,18 @@ impl Hud {
         self.chat.reset_scroll();
     }
 
+    pub fn set_chat_settings(&mut self, settings: ChatSettings) {
+        self.chat.set_settings(&self.font, settings);
+    }
+
+    pub fn chat_links_prompt(&self) -> bool {
+        self.chat.links_prompt()
+    }
+
+    pub fn can_send_chat(&self, text: &str) -> bool {
+        self.chat.can_send(text)
+    }
+
     pub fn chat_click(&self, height: f32) -> Option<Arc<Click>> {
         self.chat.click_at(&self.font, self.cursor, height)
     }
@@ -274,7 +287,7 @@ impl Hud {
         self.cursor = (x, y);
     }
 
-    pub fn push_chat(&mut self, spans: Vec<Span>, now: Instant) {
+    pub fn push_chat(&mut self, spans: Vec<Span>, position: i8, now: Instant) {
         let pieces: Vec<Styled> = spans
             .into_iter()
             .map(|span| Styled {
@@ -283,11 +296,11 @@ impl Hud {
                 hover: None,
             })
             .collect();
-        self.push_chat_styled(&pieces, now);
+        self.push_chat_styled(&pieces, position, now);
     }
 
-    pub fn push_chat_styled(&mut self, pieces: &[Styled], now: Instant) {
-        self.chat.push(&self.font, pieces, now);
+    pub fn push_chat_styled(&mut self, pieces: &[Styled], position: i8, now: Instant) {
+        self.chat.push(&self.font, pieces, position, now);
     }
 
     pub fn type_text(&mut self, text: &str) {
@@ -671,7 +684,7 @@ impl Hud {
             format!("Mako Client 1.8.9 ({} fps)", info.fps),
             format!("C: {} chunks, E: {} entities", info.chunks, info.entities),
         ];
-        if let Some((x, y, z)) = info.position {
+        if let Some((x, y, z)) = info.position.filter(|_| !info.reduced_debug) {
             left.push(String::new());
             left.push(format!("XYZ: {x:.3} / {y:.5} / {z:.3}"));
             left.push(format!(
@@ -942,11 +955,27 @@ mod tests {
                     text: i.to_string(),
                     color: rgb(WHITE),
                 }],
+                0,
                 now,
             );
         }
-        hud.push_chat(Vec::new(), now);
+        hud.push_chat(Vec::new(), 0, now);
         assert_eq!(hud.chat.len(), crate::chat_view::CHAT_KEEP);
+    }
+
+    #[test]
+    fn chat_settings_pass_through_to_the_view() {
+        let mut hud = hud();
+        assert!(hud.chat_links_prompt());
+        assert!(hud.can_send_chat("hello"));
+        hud.set_chat_settings(ChatSettings {
+            visibility: crate::game_options::ChatVisibility::Hidden,
+            links_prompt: false,
+            ..ChatSettings::default()
+        });
+        assert!(!hud.chat_links_prompt());
+        assert!(!hud.can_send_chat("hello"));
+        assert!(!hud.can_send_chat("/help"));
     }
 
     #[test]
@@ -983,6 +1012,7 @@ mod tests {
                 text: "hello".into(),
                 color: rgb(WHITE),
             }],
+            0,
             now,
         );
         for debug in [false, true] {
