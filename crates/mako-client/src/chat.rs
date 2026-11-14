@@ -59,6 +59,21 @@ impl Translations {
         self.map.get(key).map(String::as_str)
     }
 
+    pub fn text<'a>(&'a self, key: &str, fallback: &'a str) -> &'a str {
+        self.get(key).unwrap_or(fallback)
+    }
+
+    pub fn needs_unicode_font(&self) -> bool {
+        let (mut wide, mut total) = (0usize, 0usize);
+        for value in self.map.values() {
+            for c in value.chars() {
+                total += 1;
+                wide += usize::from(u32::from(c) >= 256);
+            }
+        }
+        total > 0 && wide as f32 / total as f32 > 0.1
+    }
+
     fn format(&self, key: &str, args: &[Vec<Styled>], style: &Style, out: &mut Vec<Styled>) {
         let Some(pattern) = self.map.get(key) else {
             push_legacy(key, style, out);

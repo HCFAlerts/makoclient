@@ -16,6 +16,8 @@ pub const ICON_SLOTS: u16 = (ICON_COLS * ICON_ROWS) as u16;
 const GLINT_SIZE: u32 = mako_assets::GLINT_SIZE;
 const ICON_SHEET: (u32, u32) = (ICON_COLS * ICON_SIZE, ICON_ROWS * ICON_SIZE);
 const GLYPH_PADDING: u32 = 1;
+const GLYPH_COLUMNS: u32 = GUI_WIDTH / mako_assets::GLYPH_CELL;
+const GLYPH_SLOTS: u32 = GLYPH_COLUMNS * mako_assets::GUI_GLYPH_ROWS;
 const MAX_TEXT_PX: f32 = 256.0;
 const REGULAR_TTF: &[u8] = include_bytes!("../assets/fonts/Poppins-Regular.ttf");
 const SEMIBOLD_TTF: &[u8] = include_bytes!("../assets/fonts/Poppins-SemiBold.ttf");
@@ -97,6 +99,9 @@ pub struct Ui {
     height: f32,
     glint_time: f32,
     glint_tint: Color,
+    cells: HashMap<u64, u32>,
+    cells_full: bool,
+    cell_uploads: Vec<(u32, Box<[u8; mako_assets::GLYPH_CELL_BYTES]>)>,
 }
 
 impl Ui {
@@ -124,6 +129,9 @@ impl Ui {
             height: 1.0,
             glint_time: 0.0,
             glint_tint: VANILLA_GLINT_TINT,
+            cells: HashMap::new(),
+            cells_full: false,
+            cell_uploads: Vec::new(),
         }
     }
 
@@ -143,6 +151,10 @@ impl Ui {
         self.vertices.clear();
         self.indices.clear();
         self.model_split = None;
+        if self.cells_full {
+            self.cells_full = false;
+            self.cells.clear();
+        }
         self.scale = if scale.is_finite() && scale > 0.0 {
             scale
         } else {
@@ -380,6 +392,32 @@ impl Ui {
             });
         }
         self.push_quad(base);
+    }
+
+    pub fn glyph_cell(
+        &mut self,
+        key: u64,
+        pixels: impl FnOnce() -> Option<[u8; mako_assets::GLYPH_CELL_BYTES]>,
+    ) -> Option<[f32; 2]> {
+        let slot = match self.cells.get(&key) {
+            Some(&slot) => slot,
+            None => {
+                let slot = self.cells.len() as u32;
+                if slot >= GLYPH_SLOTS {
+                    self.cells_full = true;
+                    return None;
+                }
+                let pixels = pixels()?;
+                self.cells.insert(key, slot);
+                self.cell_uploads.push((slot, Box::new(pixels)));
+                slot
+            }
+        };
+        let cell = mako_assets::GLYPH_CELL;
+        Some([
+            ((slot % GLYPH_COLUMNS) * cell) as f32,
+            (mako_assets::GUI_GLYPH_TOP + (slot / GLYPH_COLUMNS) * cell) as f32,
+        ])
     }
 
     pub fn icon(&mut self, x: f32, y: f32, w: f32, h: f32, slot: u16, tint: Color) {
@@ -1162,17 +1200,18 @@ impl UiRenderer {
         if rgba.len() != (GUI_WIDTH * GUI_HEIGHT * 4) as usize {
             return false;
         }
+        let rows = mako_assets::GUI_GLYPH_TOP;
         queue.write_texture(
             self.gui.as_image_copy(),
-            rgba,
+            &rgba[..(GUI_WIDTH * rows * 4) as usize],
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(GUI_WIDTH * 4),
-                rows_per_image: Some(GUI_HEIGHT),
+                rows_per_image: Some(rows),
             },
             wgpu::Extent3d {
                 width: GUI_WIDTH,
-                height: GUI_HEIGHT,
+                height: rows,
                 depth_or_array_layers: 1,
             },
         );
@@ -1269,6 +1308,29 @@ impl UiRenderer {
                 wgpu::Extent3d {
                     width: ATLAS_SIZE,
                     height: dirty.max_y.min(ATLAS_SIZE) - dirty.min_y,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        for (slot, pixels) in ui.cell_uploads.drain(..) {
+            let cell = mako_assets::GLYPH_CELL;
+            let mut destination = self.gui.as_image_copy();
+            destination.origin = wgpu::Origin3d {
+                x: (slot % GLYPH_COLUMNS) * cell,
+                y: mako_assets::GUI_GLYPH_TOP + (slot / GLYPH_COLUMNS) * cell,
+                z: 0,
+            };
+            queue.write_texture(
+                destination,
+                pixels.as_slice(),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(cell * 4),
+                    rows_per_image: Some(cell),
+                },
+                wgpu::Extent3d {
+                    width: cell,
+                    height: cell,
                     depth_or_array_layers: 1,
                 },
             );

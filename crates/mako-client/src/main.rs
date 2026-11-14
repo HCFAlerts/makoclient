@@ -70,6 +70,7 @@ mod text;
 mod tile_view;
 mod titles;
 mod tooltip;
+mod unicode_font;
 mod view;
 mod view_bob;
 mod view_hurt;

@@ -1847,7 +1847,8 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     let mut hud = Hud::new(font.clone());
     if let Some((gui, icons)) = load_gui_atlas() {
         renderer.set_gui_atlas(&gui);
-        font = BitmapFont::from_atlas(&gui);
+        font = BitmapFont::from_atlas(&gui)
+            .with_unicode(crate::unicode_font::UnicodeFont::open(Vec::new()));
         hud = Hud::new(font.clone());
         hud.items = Arc::new(icons);
     }
