@@ -545,10 +545,15 @@ impl VersionJar {
 }
 
 pub const CLOUDS_TEXTURE: &str = "assets/minecraft/textures/environment/clouds.png";
+pub const UNDERWATER_TEXTURE: &str = "assets/minecraft/textures/misc/underwater.png";
 
 impl VersionJar {
     pub fn cloud_texture(&mut self) -> Result<Image> {
         decode_png(&self.read(CLOUDS_TEXTURE)?)
+    }
+
+    pub fn underwater_texture(&mut self) -> Result<Image> {
+        decode_png(&self.read(UNDERWATER_TEXTURE)?)
     }
 
     pub fn shadow_texture(&mut self) -> Result<Image> {

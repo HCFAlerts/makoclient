@@ -159,6 +159,24 @@ impl Simplex {
     }
 }
 
+fn temperature_noise(noise: &Simplex, x: i32, z: i32) -> f32 {
+    (noise.value(
+        f64::from(x) * TEMPERATURE_NOISE_SCALE,
+        f64::from(z) * TEMPERATURE_NOISE_SCALE,
+    ) * TEMPERATURE_NOISE_AMPLITUDE) as f32
+}
+
+static TEMPERATURE_NOISE: OnceLock<Simplex> = OnceLock::new();
+
+pub fn temperature_at(biome: u8, x: i32, y: i32, z: i32) -> f32 {
+    let base = biome_climate(biome).temperature;
+    if y <= COOLING_START {
+        return base;
+    }
+    let noise = TEMPERATURE_NOISE.get_or_init(|| Simplex::new(TEMPERATURE_NOISE_SEED));
+    cooled(base, temperature_noise(noise, x, z), y)
+}
+
 fn cooled(temperature: f32, noise: f32, y: i32) -> f32 {
     if y > COOLING_START {
         temperature - (noise + y as f32 - COOLING_START as f32) * COOLING_PER_BLOCK
@@ -246,15 +264,12 @@ impl BiomeColors {
     }
 
     pub fn column_noise(&self, x: i32, z: i32) -> ColumnNoise {
-        let (x, z) = (f64::from(x), f64::from(z));
         ColumnNoise {
-            swamp: self
-                .grass_noise
-                .value(x * SWAMP_NOISE_SCALE, z * SWAMP_NOISE_SCALE),
-            temperature: (self
-                .temperature_noise
-                .value(x * TEMPERATURE_NOISE_SCALE, z * TEMPERATURE_NOISE_SCALE)
-                * TEMPERATURE_NOISE_AMPLITUDE) as f32,
+            swamp: self.grass_noise.value(
+                f64::from(x) * SWAMP_NOISE_SCALE,
+                f64::from(z) * SWAMP_NOISE_SCALE,
+            ),
+            temperature: temperature_noise(&self.temperature_noise, x, z),
         }
     }
 
@@ -455,6 +470,13 @@ mod tests {
             c.color_at(Kind::Grass, 37, 160, flat),
             c.color(Kind::Grass, 37)
         );
+    }
+
+    #[test]
+    fn the_temperature_cools_only_above_sea_level() {
+        assert_eq!(temperature_at(1, 10, 64, 10), 0.8);
+        assert!(temperature_at(1, 10, 120, 10) < 0.8);
+        assert!(temperature_at(1, 10, 200, 10) < temperature_at(1, 10, 120, 10));
     }
 
     #[test]

@@ -333,6 +333,7 @@ pub struct App {
     day: DayClock,
     cloud_ticks: f64,
     torch_flicker: mako_render::TorchFlicker,
+    eye_fog: mako_render::daylight::EyeFog,
     dimension: Dimension,
     weather: WeatherState,
     rain_cache: RainCache,
@@ -561,6 +562,7 @@ struct ClientAssets {
     unicode: Option<crate::unicode_font::UnicodeFont>,
     weather: Option<(Image, Image)>,
     cloud: Option<Image>,
+    underwater: Option<Image>,
     particles: Option<(Image, Vec<mako_assets::TileAnimation>)>,
 }
 
@@ -593,6 +595,10 @@ impl ClientAssets {
                 log::warn!("cannot load the 1.8.9 cloud texture, clouds are not drawn: {e}")
             })
             .ok();
+        let underwater = jar
+            .underwater_texture()
+            .map_err(|e| log::warn!("cannot load the 1.8.9 underwater overlay texture: {e}"))
+            .ok();
         let particles = if checker {
             None
         } else {
@@ -612,6 +618,7 @@ impl ClientAssets {
             unicode,
             weather,
             cloud,
+            underwater,
             particles,
         })
     }
@@ -626,6 +633,11 @@ impl ClientAssets {
         renderer.set_armour_textures(&self.armour);
         if let Some((rain, snow)) = &self.weather {
             renderer.set_weather_textures(rain, snow);
+        }
+        if let Some(underwater) = &self.underwater
+            && !renderer.set_water_overlay_texture(underwater)
+        {
+            log::warn!("the 1.8.9 underwater overlay texture is empty, it is not drawn");
         }
         if let Some(cloud) = &self.cloud
             && !renderer.set_cloud_texture(cloud)
@@ -968,6 +980,7 @@ impl App {
             day: DayClock::default(),
             cloud_ticks: 0.0,
             torch_flicker: mako_render::TorchFlicker::new(0x4D41_4B4F_464C_494B),
+            eye_fog: mako_render::daylight::EyeFog::default(),
             dimension: Dimension::default(),
             weather: WeatherState::default(),
             rain_cache: RainCache::default(),
@@ -2463,6 +2476,51 @@ impl App {
         }
     }
 
+    fn eye_fog_target(&self) -> f32 {
+        use mako_render::daylight::eye_fog_target;
+        if !self.in_game {
+            return 1.0;
+        }
+        let feet = self.own_position().map(|v| v.floor() as i32);
+        eye_fog_target(
+            self.brightness_at(feet),
+            u32::from(self.game_options.render_distance),
+        )
+    }
+
+    fn water_view(&self, sky: &SkyState) -> Option<mako_render::water_overlay::WaterView> {
+        if !self.in_game
+            || sky.medium != Medium::Water
+            || self.gamemode == 3
+            || self.view_perspective() != Perspective::First
+        {
+            return None;
+        }
+        let eye = self.camera.position.to_array().map(|v| v.floor() as i32);
+        Some(mako_render::water_overlay::WaterView {
+            brightness: self.brightness_at(eye),
+            yaw_degrees: 180.0 - self.camera.yaw.to_degrees(),
+            pitch_degrees: -self.camera.pitch.to_degrees(),
+        })
+    }
+
+    fn brightness_at(&self, [x, y, z]: [i32; 3]) -> f32 {
+        use mako_render::daylight::{celestial_angle, light_brightness, skylight_subtracted};
+        let (sky, block) = self.world.entity_light(x, y, z);
+        let (sky, ambient) = match self.dimension {
+            Dimension::Overworld => {
+                let angle = celestial_angle(self.day.time());
+                (
+                    sky.saturating_sub(skylight_subtracted(angle, self.weather.view())),
+                    0.0,
+                )
+            }
+            Dimension::Nether => (0, 0.1),
+            Dimension::End => (0, 0.0),
+        };
+        light_brightness(sky.max(block), ambient)
+    }
+
     fn sky_state(&self) -> SkyState {
         let mut state = SkyState {
             time: self.day.time(),
@@ -2473,10 +2531,11 @@ impl App {
             return state;
         }
         let eye = self.camera.position;
-        let biome = self
-            .world
-            .biome_at(eye.x.floor() as i32, eye.z.floor() as i32);
-        state.temperature = mako_world::biome::biome_climate(biome).temperature;
+        let [x, y, z] = self.own_position().map(|v| v.floor() as i32);
+        let biome = self.world.biome_at(x, z);
+        state.temperature = mako_render::biome_colors::temperature_at(biome, x, y, z);
+        state.eye_y = self.own_position()[1] as f32;
+        state.fog_brightness = self.eye_fog.value();
         state.medium = eye_medium(&self.world, eye.to_array().map(f64::from));
         state.respiration = self
             .world
@@ -4857,11 +4916,15 @@ impl App {
             self.weather.advance(dt);
             self.cloud_ticks += f64::from(dt) * mako_render::daylight::TICKS_PER_SECOND;
             self.torch_flicker.advance(dt);
+            let target = self.eye_fog_target();
+            self.eye_fog.advance(dt, target);
         }
         let sky_state = self.sky_state();
+        let water_view = self.water_view(&sky_state);
         if let Some(gfx) = &mut self.gfx {
             gfx.renderer.advance_block_animations(f64::from(dt));
             gfx.renderer.set_sky_state(sky_state);
+            gfx.renderer.set_water_view(water_view);
             gfx.renderer.set_torch_flicker(self.torch_flicker.value());
             gfx.renderer.set_cloud_ticks(self.cloud_ticks);
             gfx.renderer
