@@ -15,6 +15,8 @@ const ENCHANTMENT_ID: &[u8] = b"id";
 const ENCHANTMENT_LEVEL: &[u8] = b"lvl";
 const DISPLAY: &[u8] = b"display";
 const DISPLAY_COLOR: &[u8] = b"Color";
+const EXPLOSION: &[u8] = b"Explosion";
+const EXPLOSION_COLORS: &[u8] = b"Colors";
 
 const TAG_END: u8 = 0;
 const TAG_BYTE: u8 = 1;
@@ -31,7 +33,7 @@ const TAG_INT_ARRAY: u8 = 11;
 
 const HASH_MULTIPLIER: u64 = 0x9E37_79B9_7F4A_7C15;
 const HASH_CHUNK: usize = 256;
-const NAME_HEAD: usize = 8;
+const NAME_HEAD: usize = 9;
 pub const MAX_RAW_TAG: usize = 16384;
 
 fn mix(hash: u64, value: u64) -> u64 {
@@ -212,6 +214,40 @@ fn read_display<R: Read>(r: &mut R, dye: &mut Option<u32>) -> Result<u64> {
     }
 }
 
+fn read_explosion<R: Read>(r: &mut R, dye: &mut Option<u32>) -> Result<u64> {
+    let (mut sum, mut count) = (0u64, 0u64);
+    loop {
+        let tag = read_u8(r)?;
+        if tag == TAG_END {
+            return Ok(finish_compound(sum, count));
+        }
+        let name = read_name(r, &[EXPLOSION_COLORS])?;
+        let payload = if name.matched == Some(0) && tag == TAG_INT_ARRAY {
+            let len = read_len(r)?;
+            let mut hash = mix(0, len * 4);
+            let mut sums = [0u64; 3];
+            for _ in 0..len {
+                let value = read_i32(r)? as u32;
+                for (sum, shift) in sums.iter_mut().zip([16, 8, 0]) {
+                    *sum += u64::from((value >> shift) & 0xff);
+                }
+                for byte in value.to_be_bytes() {
+                    hash = mix(hash, u64::from(byte));
+                }
+            }
+            if len > 0 {
+                let [red, green, blue] = sums.map(|sum| (sum / len) as u32);
+                *dye = Some(red << 16 | green << 8 | blue);
+            }
+            hash
+        } else {
+            hash_payload(r, tag, 3)?
+        };
+        sum = sum.wrapping_add(entry_hash(name.hash, tag, payload));
+        count += 1;
+    }
+}
+
 fn read_enchantments<R: Read>(r: &mut R, out: &mut Vec<Enchantment>) -> Result<u64> {
     let element = read_u8(r)?;
     let len = read_len(r)?;
@@ -262,11 +298,13 @@ fn read_item_tag<R: Read>(
         if tag == TAG_END {
             return Ok(finish_compound(sum, count).max(1));
         }
-        let name = read_name(r, &[ENCHANTMENT_LIST, DISPLAY])?;
+        let name = read_name(r, &[ENCHANTMENT_LIST, DISPLAY, EXPLOSION])?;
         let payload = if name.matched == Some(0) && tag == TAG_LIST {
             read_enchantments(r, out)?
         } else if name.matched == Some(1) && tag == TAG_COMPOUND {
             read_display(r, dye)?
+        } else if name.matched == Some(2) && tag == TAG_COMPOUND {
+            read_explosion(r, dye)?
         } else {
             hash_payload(r, tag, 2)?
         };
@@ -575,6 +613,46 @@ mod tests {
         );
         let outside = slot_with(&[int_tag("Color", 7)]);
         assert_eq!(outside.dye, None);
+    }
+
+    fn explosion(entries: &[Vec<u8>]) -> Vec<u8> {
+        let mut tag = vec![TAG_COMPOUND, 0, 9];
+        tag.extend(b"Explosion");
+        for entry in entries {
+            tag.extend(entry);
+        }
+        tag.push(TAG_END);
+        tag
+    }
+
+    fn colors(values: &[i32]) -> Vec<u8> {
+        let mut tag = vec![TAG_INT_ARRAY, 0, 6];
+        tag.extend(b"Colors");
+        tag.extend((values.len() as i32).to_be_bytes());
+        for value in values {
+            tag.extend(value.to_be_bytes());
+        }
+        tag
+    }
+
+    #[test]
+    fn firework_star_colour_is_the_average_explosion_colour() {
+        let star = slot_with(&[explosion(&[colors(&[0x00aa_5511, 0x0000_00ff])])]);
+        assert_eq!(star.dye, Some(0x0055_2a88));
+        let single = slot_with(&[explosion(&[colors(&[0x00aa_5511])])]);
+        assert_eq!(single.dye, Some(0x00aa_5511));
+        assert_eq!(slot_with(&[explosion(&[colors(&[])])]).dye, None);
+        assert_eq!(slot_with(&[explosion(&[])]).dye, None);
+        assert_eq!(slot_with(&[colors(&[5])]).dye, None);
+    }
+
+    #[test]
+    fn explosion_colours_change_the_tag_hash() {
+        let a = slot_with(&[explosion(&[colors(&[1, 2])])]);
+        let b = slot_with(&[explosion(&[colors(&[1, 3])])]);
+        let again = slot_with(&[explosion(&[colors(&[1, 2])])]);
+        assert_ne!(a.tag_hash, b.tag_hash);
+        assert_eq!(a.tag_hash, again.tag_hash);
     }
 
     #[test]

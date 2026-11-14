@@ -223,6 +223,7 @@ pub struct Changes {
     pub difficulty: Option<u8>,
     pub reduced_debug: Option<bool>,
     pub time_of_day: Option<i64>,
+    pub spawn: Option<[i32; 3]>,
     pub dimension: Option<i32>,
     pub respawned: bool,
     pub finished_use: bool,
@@ -504,6 +505,9 @@ impl NetSession {
             }
             ServerEvent::TimeUpdate { time_of_day, .. } => {
                 changes.time_of_day = Some(time_of_day);
+            }
+            ServerEvent::SpawnPosition { x, y, z } => {
+                changes.spawn = Some([x, y, z]);
             }
             ServerEvent::Experience { bar, level, .. } => {
                 changes.experience = Some((bar, level));

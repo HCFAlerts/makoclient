@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use mako_assets::{GUI_ICONS, GUI_WIDGETS};
 use mako_render::{Ui, rgb, rgba};
 use mako_world::Inventory;
-use mako_world::inventory::HOTBAR_START;
+use mako_world::inventory::{HOTBAR_START, POP_TICKS};
 
 use crate::achievements::Map;
 use crate::chat::{Click, Span, Styled, Translations};
@@ -205,6 +205,7 @@ pub struct Hud {
     lang: Arc<Translations>,
     cursor: (f32, f32),
     pub items: Arc<ItemIcons>,
+    pub tick_alpha: f32,
     vitals: Vitals,
 }
 
@@ -277,6 +278,7 @@ impl Hud {
             lang: Arc::new(Translations::default()),
             cursor: (-1.0, -1.0),
             items: Arc::default(),
+            tick_alpha: 0.0,
             vitals: Vitals::default(),
         }
     }
@@ -600,7 +602,17 @@ impl Hud {
         for i in 0..9 {
             if let Some(stack) = inventory.slot(HOTBAR_START + i) {
                 let ix = x + 3.0 + i as f32 * 20.0;
+                let start = ui.vertex_count();
                 self.items.draw(ui, ix, top, stack);
+                let pop = f32::from(inventory.pop(i)) - self.tick_alpha;
+                if pop > 0.0 {
+                    let grow = 1.0 + pop / f32::from(POP_TICKS);
+                    ui.scale_since(
+                        start,
+                        (ix + 8.0, top + 12.0),
+                        (1.0 / grow, (grow + 1.0) / 2.0),
+                    );
+                }
             }
         }
         for i in 0..9 {

@@ -5,6 +5,7 @@ use glam::{Mat4, Vec3};
 pub const HAND_FOV_DEGREES: f32 = 70.0;
 pub const HAND_NEAR: f32 = 0.05;
 pub const HAND_FAR: f32 = 100.0;
+const SWAY_SCALE: f32 = 0.1;
 const BOW_FULL_TICKS: f32 = 20.0;
 const EAT_FADE_START: f32 = 0.8;
 const EAT_EXPONENT: i32 = 27;
@@ -30,6 +31,7 @@ pub struct HandPose {
     pub walked: f32,
     pub bob: f32,
     pub using: HandUse,
+    pub sway: [f32; 2],
 }
 
 pub fn hand_projection(aspect: f32) -> Mat4 {
@@ -153,6 +155,8 @@ fn bow_pose(drawn: f32) -> Mat4 {
 impl HandPose {
     fn bob(&self) -> Mat4 {
         bob_matrix(self.walked, self.bob)
+            * rot_x(self.sway[0] * SWAY_SCALE)
+            * rot_y(self.sway[1] * SWAY_SCALE)
     }
 
     pub fn arm(&self) -> Mat4 {
@@ -192,6 +196,29 @@ mod tests {
 
     fn at(m: Mat4, p: Vec3) -> Vec3 {
         m.transform_point3(p)
+    }
+
+    #[test]
+    fn sway_turns_the_item_with_the_lag_of_the_view() {
+        let still = at(HandPose::default().item(), Vec3::ZERO);
+        let swayed = at(
+            HandPose {
+                sway: [0.0, 30.0],
+                ..HandPose::default()
+            }
+            .item(),
+            Vec3::ZERO,
+        );
+        assert!((swayed - still).length() > 0.01);
+        let none = at(
+            HandPose {
+                sway: [0.0, 0.0],
+                ..HandPose::default()
+            }
+            .item(),
+            Vec3::ZERO,
+        );
+        assert_eq!(none, still);
     }
 
     #[test]

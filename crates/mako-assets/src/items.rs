@@ -13,6 +13,13 @@ const ICON_DIRS: [(&str, &str); 2] = [
     ("assets/minecraft/textures/items/", "items/"),
     ("assets/minecraft/textures/blocks/", "blocks/"),
 ];
+const ANIMATED_ICONS: [&str; 2] = ["compass", "clock"];
+const MAX_FRAMES: u32 = 128;
+
+pub fn frame_key(stem: &str, frame: usize) -> String {
+    format!("items/{stem}#{frame}")
+}
+
 const AMBIENT: f32 = 0.4;
 const DIFFUSE: f32 = 0.6;
 const LIGHTS: [[f32; 3]; 2] = [[0.2, 1.0, -0.7], [-0.2, 1.0, 0.7]];
@@ -132,6 +139,40 @@ pub fn place_icons(
         blit_padded(rgba, size, &image, x0, y0);
         icons.insert(key, [(x0 + 1) as f32, (y0 + 1) as f32]);
         index += 1;
+    }
+    for stem in ANIMATED_ICONS {
+        let path = format!("assets/minecraft/textures/items/{stem}.png");
+        let Ok(bytes) = jar.read(&path) else { continue };
+        let Ok(image) = crate::decode_png(&bytes) else {
+            continue;
+        };
+        if image.width == 0 || image.rgba.len() != (image.width * image.height * 4) as usize {
+            continue;
+        }
+        let frames = (image.height / image.width).min(MAX_FRAMES) as usize;
+        let frame_bytes = (image.width * image.width * 4) as usize;
+        for frame in 0..frames {
+            if index >= cols * rows {
+                log::warn!("gui atlas full, skipping {stem} frames");
+                break;
+            }
+            let Some(pixels) = image
+                .rgba
+                .get(frame * frame_bytes..(frame + 1) * frame_bytes)
+            else {
+                break;
+            };
+            let slice = Image {
+                width: image.width,
+                height: image.width,
+                rgba: pixels.to_vec(),
+            };
+            let x0 = (index % cols) * CELL;
+            let y0 = top + (index / cols) * CELL;
+            blit_padded(rgba, size, &slice, x0, y0);
+            icons.insert(frame_key(stem, frame), [(x0 + 1) as f32, (y0 + 1) as f32]);
+            index += 1;
+        }
     }
     Ok(icons)
 }

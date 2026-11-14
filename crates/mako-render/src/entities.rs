@@ -139,6 +139,7 @@ pub struct HandArm {
 pub struct HeldItem<'a> {
     pub model: &'a HeldModel,
     pub enchanted: bool,
+    pub uv_shift: [f32; 2],
     pub tints: [Color; 5],
 }
 
@@ -473,7 +474,8 @@ impl EntityMesh {
                 tint[3],
             ];
             let corners = q.corners.map(|c| m.transform_point3(Vec3::from(c)));
-            let uv = q.uv.map(|[u, v]| sheet_uv((0, GUI_TOP), u, v));
+            let [du, dv] = held.uv_shift;
+            let uv = q.uv.map(|[u, v]| sheet_uv((0, GUI_TOP), u + du, v + dv));
             self.quad(Layer::Model, corners, uv, color, [1.0, hurt]);
             if held.enchanted {
                 self.glint_quad(corners, q.corners.map(Vec3::from), uv);
@@ -1387,6 +1389,7 @@ mod tests {
         let held = HeldItem {
             model: &model,
             enchanted: false,
+            uv_shift: [0.0; 2],
             tints: [[1.0, 0.0, 0.0, 1.0]; 5],
         };
         let mut plain = EntityMesh::default();
@@ -1416,6 +1419,7 @@ mod tests {
         let held = HeldItem {
             model: &model,
             enchanted: false,
+            uv_shift: [0.0; 2],
             tints: [[1.0; 4]; 5],
         };
         let centre = |p: &PlayerInstance| {
@@ -1488,6 +1492,7 @@ mod tests {
         let held = HeldItem {
             model: &model,
             enchanted: false,
+            uv_shift: [0.0; 2],
             tints: [[1.0; 4]; 5],
         };
         let mut lit = EntityMesh::default();
@@ -1514,6 +1519,7 @@ mod tests {
         let held = HeldItem {
             model: &model,
             enchanted: false,
+            uv_shift: [0.0; 2],
             tints: [[1.0; 4]; 5],
         };
         let instance = PlayerInstance {

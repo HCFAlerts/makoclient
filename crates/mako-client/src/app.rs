@@ -68,6 +68,7 @@ use crate::links;
 use crate::menu::{DisconnectKind, Menu, MenuEvent, Page, config_dir, singleplayer_dir};
 use crate::mod_menu::{ModMenu, Viewport};
 use crate::mods::{Mods, Potions, mods_path};
+use crate::needles::{NeedleView, Needles};
 use crate::net::{EntityEvent, NetSession, PlayerUpdate, Target, drop_packets, parse_uuid};
 use crate::options_menu::OptionsMenu;
 use crate::pack_menu::{PACK_ICON_X, PACK_ICON_Y, PackAction, PackEntry, PackMenu, PackPrompt};
@@ -237,6 +238,8 @@ pub struct App {
     skins_loaded: bool,
     mobs_loaded: bool,
     glint_clock: f32,
+    needles: Needles,
+    spawn_point: Option<[i32; 3]>,
     skins: Skins,
     health: Option<f32>,
     max_health: f32,
@@ -808,6 +811,8 @@ impl App {
             skins_loaded: false,
             mobs_loaded: false,
             glint_clock: 0.0,
+            needles: Needles::default(),
+            spawn_point: None,
             skins: Skins::new(cache_dir()),
             health: None,
             max_health: MAX_HEALTH,
@@ -1504,6 +1509,9 @@ impl App {
         if let Some(time_of_day) = changes.time_of_day {
             self.day.set(time_of_day);
         }
+        if let Some(spawn) = changes.spawn {
+            self.spawn_point = Some(spawn);
+        }
         for (reason, value) in std::mem::take(&mut changes.weather) {
             self.weather.apply_game_state(reason, value);
         }
@@ -1832,6 +1840,11 @@ impl App {
         let pick_boxes = &mut self.pick_boxes;
         let self_model = &mut self.self_model;
         let broken = &mut self.broken;
+        let spawn_point = self
+            .survival
+            .as_ref()
+            .map(|survival| survival.spawn_cell())
+            .or(self.spawn_point);
         let survival = &mut self.survival;
         let local = self.sandbox.is_some();
         let projectiles = &self.projectiles;
@@ -1861,6 +1874,9 @@ impl App {
         let fov_ease = &mut self.fov_ease;
         let view_bob = &mut self.view_bob;
         let view_hurt = &mut self.view_hurt;
+        let needles = &mut self.needles;
+        let overworld = self.dimension == Dimension::Overworld;
+        let day_time = self.day.time() as i64;
         let riding = self.sim.ride.is_some();
         let eye_cell =
             |p: &mako_physics::Player| [p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32];
@@ -1869,6 +1885,15 @@ impl App {
             .advance(&mut self.world, dt, &input, |phase| match phase {
                 Phase::Before(player, world, tick_input) => {
                     world.effects.tick();
+                    world.inventory.tick_pop();
+                    needles.tick(&NeedleView {
+                        x: player.x,
+                        z: player.z,
+                        yaw: player.yaw,
+                        spawn: spawn_point,
+                        time: day_time,
+                        overworld,
+                    });
                     world.breaks.tick();
                     particles.tick(world);
                     mako_particles::ambient(&mut particles.system, world, eye_cell(player));
@@ -3664,6 +3689,8 @@ impl App {
             slot,
             worn: Worn::from_stack(stack),
         });
+        self.hand
+            .set_look(self.sim.player.yaw, self.sim.player.pitch);
         self.hand.advance(dt, carried);
         if self.view_perspective().is_third() || self.hud.hidden || self.free_fly {
             return;
@@ -4198,6 +4225,8 @@ impl App {
                 .sync(&self.world, &self.font, &self.lang, dt, gui_width, visible);
         }
         self.glint_clock = (self.glint_clock + dt) % 3600.0;
+        self.item_icons
+            .set_needles(self.needles.compass_turn(), self.needles.clock_turn());
         figures.set_glint_time(self.glint_clock);
         hand.set_glint_time(self.glint_clock);
         self.push_entities(&mut boxes, dt);
@@ -4262,6 +4291,7 @@ impl App {
         }
         let ui = gfx.renderer.ui_mut();
         ui.begin(width, height, scale);
+        ui.set_glint_time(self.glint_clock);
         #[cfg(feature = "frame-log")]
         let draw_hud = self.frame_log.is_none();
         #[cfg(not(feature = "frame-log"))]
@@ -4295,6 +4325,7 @@ impl App {
             if draw_hud {
                 self.hud.covered = self.options_menu.is_open();
                 self.hud.editing_layout = self.mod_menu.is_open();
+                self.hud.tick_alpha = self.sim.alpha() as f32;
                 self.hud
                     .draw(ui, &info, &self.world.inventory, now, self.mods.crosshair);
                 let editor = self.mod_menu.is_open() && !self.mod_menu.shows_hud();

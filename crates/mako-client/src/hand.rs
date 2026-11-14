@@ -9,6 +9,7 @@ const EQUIP_SWAP: f32 = 0.1;
 const CONTINUOUS_USE_LIMIT: i32 = 1000;
 const BOW_PULL_SMALL: f32 = 13.0;
 const BOW_PULL_LARGE: f32 = 18.0;
+const SWAY_CHASE: f32 = 0.5;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Carried {
@@ -34,14 +35,32 @@ pub struct HandState {
     previous: f32,
     current: f32,
     pending: f32,
+    look: [f32; 2],
+    arm: [[f32; 2]; 2],
+    arm_ready: bool,
+}
+
+fn wrap_degrees(angle: f32) -> f32 {
+    angle - (angle / 360.0).round() * 360.0
 }
 
 impl HandState {
+    pub fn set_look(&mut self, yaw: f32, pitch: f32) {
+        self.look = [yaw, pitch];
+        if !self.arm_ready {
+            self.arm = [self.look; 2];
+            self.arm_ready = true;
+        }
+    }
+
     pub fn advance(&mut self, dt: f32, carried: Option<Carried>) {
         self.pending += dt.clamp(0.0, 1.0);
         while self.pending >= TICK {
             self.pending -= TICK;
             self.previous = self.current;
+            self.arm[0] = self.arm[1];
+            self.arm[1][0] += wrap_degrees(self.look[0] - self.arm[1][0]) * SWAY_CHASE;
+            self.arm[1][1] += (self.look[1] - self.arm[1][1]) * SWAY_CHASE;
             let target = if same_item(&self.shown, &carried) {
                 1.0
             } else {
@@ -60,6 +79,13 @@ impl HandState {
 
     pub fn partial(&self) -> f32 {
         self.pending / TICK
+    }
+
+    pub fn sway(&self) -> [f32; 2] {
+        let partial = self.partial();
+        let yaw = self.arm[0][0] + wrap_degrees(self.arm[1][0] - self.arm[0][0]) * partial;
+        let pitch = self.arm[0][1] + (self.arm[1][1] - self.arm[0][1]) * partial;
+        [self.look[1] - pitch, wrap_degrees(self.look[0] - yaw)]
     }
 
     pub fn lowered(&self) -> f32 {
@@ -116,6 +142,7 @@ pub fn pose(
         walked,
         bob,
         using: hand_use(state.shown(), ticks, state.partial()),
+        sway: state.sway(),
     }
 }
 
@@ -221,6 +248,33 @@ mod tests {
         assert_eq!(hand_use(Some(&apple), long, 0.0), HandUse::None);
         assert_eq!(hand_use(Some(&sword), None, 0.0), HandUse::None);
         assert_eq!(hand_use(None, short, 0.0), HandUse::None);
+    }
+
+    #[test]
+    fn the_arm_lags_behind_a_turn_and_catches_up() {
+        let mut state = HandState::default();
+        state.set_look(10.0, 0.0);
+        run(&mut state, 3, None);
+        assert_eq!(state.sway(), [0.0, 0.0]);
+        state.set_look(50.0, 20.0);
+        state.advance(TICK, None);
+        let [pitch, yaw] = state.sway();
+        assert!((yaw - 40.0).abs() < 1e-3, "{yaw}");
+        assert!((pitch - 20.0).abs() < 1e-3, "{pitch}");
+        run(&mut state, 20, None);
+        let [pitch, yaw] = state.sway();
+        assert!(pitch.abs() < 1e-3 && yaw.abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_arm_takes_the_short_way_over_the_yaw_wrap() {
+        let mut state = HandState::default();
+        state.set_look(179.0, 0.0);
+        run(&mut state, 2, None);
+        state.set_look(-179.0, 0.0);
+        state.advance(TICK, None);
+        let [_, yaw] = state.sway();
+        assert!((yaw - 2.0).abs() < 1e-3, "{yaw}");
     }
 
     #[test]

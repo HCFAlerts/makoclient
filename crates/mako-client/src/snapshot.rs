@@ -116,6 +116,8 @@ fn snapshot_effects(scene: &Scene) -> Effects {
     effects
 }
 
+type GlintRow = (u16, i16, &'static [(i16, i16)]);
+
 fn windows(scene: &Scene, inv: &mut Inventory, lang: &Translations) -> ContainerUi {
     let mut ui = ContainerUi::new();
     let mut player = kit();
@@ -140,6 +142,35 @@ fn windows(scene: &Scene, inv: &mut Inventory, lang: &Translations) -> Container
             player[9 + slot] = stack(item, 1, damage, &[]);
         }
     }
+    if scene.name == Some("item-glint") {
+        let rows: [GlintRow; 19] = [
+            (276, 0, &[(16, 5)]),
+            (403, 0, &[]),
+            (322, 1, &[]),
+            (322, 0, &[]),
+            (373, 8193, &[]),
+            (373, 0, &[]),
+            (384, 0, &[]),
+            (399, 0, &[]),
+            (261, 0, &[(48, 3)]),
+            (310, 0, &[(0, 4)]),
+            (1, 0, &[(0, 1)]),
+            (54, 0, &[(0, 1)]),
+            (298, 0, &[]),
+            (299, 0, &[(0, 1)]),
+            (383, 50, &[]),
+            (383, 90, &[]),
+            (383, 92, &[]),
+            (345, 0, &[]),
+            (347, 0, &[]),
+        ];
+        for (slot, (item, damage, ench)) in rows.into_iter().enumerate() {
+            player[9 + slot] = stack(item, 1, damage, ench);
+        }
+        if let Some(helmet) = &mut player[9 + 12] {
+            helmet.dye = Some(0x3c44aa);
+        }
+    }
     let mut updates = vec![WindowUpdate::Items {
         window_id: 0,
         items: player.clone(),
@@ -157,7 +188,7 @@ fn windows(scene: &Scene, inv: &mut Inventory, lang: &Translations) -> Container
                 items: chest(&player),
             });
         }
-        Some("inventory" | "inventory-effects" | "tile-items") => {
+        Some("inventory" | "inventory-effects" | "tile-items" | "item-glint") => {
             ui.open_inventory(inv);
         }
         Some("creative" | "creative-search" | "creative-inventory") => {
@@ -914,6 +945,10 @@ fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: 
     mesh.set_lamp(lamp);
     let worn = match name {
         "hand-sword" | "hand-night" | "hand-cave" | "hand-torch" => Some(Worn::plain(276)),
+        "hand-glint" => Some(Worn {
+            enchanted: true,
+            ..Worn::plain(276)
+        }),
         "hand-block" => Some(Worn::plain(1)),
         "hand-chest" => Some(Worn::plain(54)),
         "hand-skull" => Some(Worn {
@@ -1887,7 +1922,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     if let Some(
         name @ ("hand-empty" | "hand-sword" | "hand-block" | "hand-chest" | "hand-skull"
-        | "hand-banner" | "hand-night" | "hand-cave" | "hand-torch"),
+        | "hand-banner" | "hand-night" | "hand-cave" | "hand-torch" | "hand-glint"),
     ) = scene.name
     {
         hand_scene(&mut renderer, &icons, name, textured);
@@ -2072,6 +2107,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         if let Some(menu) = menu {
             menu.draw(ui, view, mods, &frame);
         }
+    }
+    if scene.name == Some("item-glint") {
+        icons.set_needles(0.25, 0.5);
     }
     let preview = containers.draw(ui, &font, &inventory, &icons, &lang, &effects);
     #[cfg(feature = "dev")]

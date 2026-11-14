@@ -13,6 +13,7 @@ pub const ICON_SIZE: u32 = 64;
 const ICON_COLS: u32 = 8;
 const ICON_ROWS: u32 = 9;
 pub const ICON_SLOTS: u16 = (ICON_COLS * ICON_ROWS) as u16;
+const GLINT_SIZE: u32 = mako_assets::GLINT_SIZE;
 const ICON_SHEET: (u32, u32) = (ICON_COLS * ICON_SIZE, ICON_ROWS * ICON_SIZE);
 const GLYPH_PADDING: u32 = 1;
 const MAX_TEXT_PX: f32 = 256.0;
@@ -21,6 +22,8 @@ const SEMIBOLD_TTF: &[u8] = include_bytes!("../assets/fonts/Poppins-SemiBold.ttf
 const BRAND_TTF: &[u8] = include_bytes!("../assets/fonts/Tektur-SemiBold.ttf");
 
 pub type Color = [f32; 4];
+
+const GLINT_TINT: Color = [0.5, 0.25, 0.8, 1.0];
 
 pub const fn rgb(hex: u32) -> Color {
     rgba(hex, 1.0)
@@ -92,6 +95,7 @@ pub struct Ui {
     scale: f32,
     width: f32,
     height: f32,
+    glint_time: f32,
 }
 
 impl Ui {
@@ -117,7 +121,12 @@ impl Ui {
             scale: 1.0,
             width: 1.0,
             height: 1.0,
+            glint_time: 0.0,
         }
+    }
+
+    pub fn set_glint_time(&mut self, seconds: f32) {
+        self.glint_time = if seconds.is_finite() { seconds } else { 0.0 };
     }
 
     pub fn begin(&mut self, width_px: u32, height_px: u32, scale: f32) {
@@ -188,6 +197,15 @@ impl Ui {
 
     pub fn vertex_count(&self) -> usize {
         self.vertices.len()
+    }
+
+    pub fn scale_since(&mut self, start: usize, center: (f32, f32), factor: (f32, f32)) {
+        let s = self.scale;
+        let (cx, cy) = (center.0 * s, center.1 * s);
+        for vertex in self.vertices.iter_mut().skip(start) {
+            vertex.pos[0] = cx + (vertex.pos[0] - cx) * factor.0;
+            vertex.pos[1] = cy + (vertex.pos[1] - cy) * factor.1;
+        }
     }
 
     pub fn fade_since(&mut self, start: usize, opacity: f32) {
@@ -407,6 +425,56 @@ impl Ui {
         self.push_quad(base);
     }
 
+    pub fn glint_sprite(&mut self, x: f32, y: f32, w: f32, h: f32, src: [f32; 4]) {
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let s = self.scale;
+        let gw = GUI_WIDTH as f32;
+        let gh = GUI_HEIGHT as f32;
+        let (u0, v0, u1, v1) = (
+            src[0] / gw,
+            src[1] / gh,
+            (src[0] + src[2]) / gw,
+            (src[1] + src[3]) / gh,
+        );
+        let base = self.vertices.len() as u32;
+        for (lx, ly, u, v) in [
+            (0.0, 0.0, u0, v0),
+            (w, 0.0, u1, v0),
+            (w, h, u1, v1),
+            (0.0, h, u0, v1),
+        ] {
+            self.vertices.push(UiVertex {
+                pos: [(x + lx) * s, (y + ly) * s],
+                uv: [u, v],
+                color: GLINT_TINT,
+                local: [lx, ly],
+                half: [0.0, 0.0],
+                shape: [0.0, 6.0],
+            });
+        }
+        self.push_quad(base);
+    }
+
+    pub fn glint_quad(&mut self, x: f32, y: f32, pos: &[[f32; 2]; 4], uv: &[[f32; 2]; 4]) {
+        let s = self.scale;
+        let gw = GUI_WIDTH as f32;
+        let gh = GUI_HEIGHT as f32;
+        let base = self.vertices.len() as u32;
+        for (p, t) in pos.iter().zip(uv) {
+            self.vertices.push(UiVertex {
+                pos: [(x + p[0]) * s, (y + p[1]) * s],
+                uv: [t[0] / gw, t[1] / gh],
+                color: GLINT_TINT,
+                local: *p,
+                half: [0.0, 0.0],
+                shape: [0.0, 6.0],
+            });
+        }
+        self.push_quad(base);
+    }
+
     pub fn line_height(&self, size: f32) -> f32 {
         size * 1.5
     }
@@ -608,9 +676,13 @@ pub struct UiRenderer {
     theme: wgpu::TextureView,
     icons: wgpu::Texture,
     icons_view: wgpu::TextureView,
+    glint: wgpu::Texture,
+    glint_view: wgpu::TextureView,
+    repeat: wgpu::Sampler,
     index_count: u32,
     split: u32,
     screen_size: [f32; 2],
+    glint_time: f32,
 }
 
 fn cover(target: f32, image: f32) -> (f32, f32) {
@@ -710,6 +782,34 @@ impl UiRenderer {
             &vec![0; (ICON_SHEET.0 * ICON_SHEET.1 * 4) as usize],
         );
         let icons_view = icons.create_view(&Default::default());
+        let glint = device.create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some("ui glint"),
+                size: wgpu::Extent3d {
+                    width: GLINT_SIZE,
+                    height: GLINT_SIZE,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &vec![0; (GLINT_SIZE * GLINT_SIZE * 4) as usize],
+        );
+        let glint_view = glint.create_view(&Default::default());
+        let repeat = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("ui repeat"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         let screen = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("ui screen"),
             contents: bytemuck::bytes_of(&ScreenUniform {
@@ -757,6 +857,13 @@ impl UiRenderer {
                 },
                 texture_entry(6),
                 texture_entry(7),
+                texture_entry(8),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 9,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
         let bind_group = Self::make_bind_group(
@@ -770,6 +877,8 @@ impl UiRenderer {
             &linear,
             &theme,
             &icons_view,
+            &glint_view,
+            &repeat,
         );
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("ui"),
@@ -803,7 +912,7 @@ impl UiRenderer {
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: color_format,
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
@@ -838,6 +947,10 @@ impl UiRenderer {
             theme,
             icons,
             icons_view,
+            glint,
+            glint_view,
+            repeat,
+            glint_time: 0.0,
             index_count: 0,
             split: 0,
         }
@@ -894,6 +1007,8 @@ impl UiRenderer {
         linear: &wgpu::Sampler,
         theme: &wgpu::TextureView,
         icons: &wgpu::TextureView,
+        glint: &wgpu::TextureView,
+        repeat: &wgpu::Sampler,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ui"),
@@ -931,6 +1046,14 @@ impl UiRenderer {
                     binding: 7,
                     resource: wgpu::BindingResource::TextureView(icons),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: wgpu::BindingResource::TextureView(glint),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: wgpu::BindingResource::Sampler(repeat),
+                },
             ],
         })
     }
@@ -947,6 +1070,8 @@ impl UiRenderer {
             &self.linear,
             &self.theme,
             &self.icons_view,
+            &self.glint_view,
+            &self.repeat,
         );
     }
 
@@ -1044,6 +1169,29 @@ impl UiRenderer {
         true
     }
 
+    pub fn set_glint(&self, queue: &GatedQueue, rgba: &[u8]) -> bool {
+        if rgba.len() != (GLINT_SIZE * GLINT_SIZE * 4) as usize {
+            return false;
+        }
+        let mut destination = self.glint.as_image_copy();
+        destination.origin = wgpu::Origin3d::ZERO;
+        queue.write_texture(
+            destination,
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(GLINT_SIZE * 4),
+                rows_per_image: Some(GLINT_SIZE),
+            },
+            wgpu::Extent3d {
+                width: GLINT_SIZE,
+                height: GLINT_SIZE,
+                depth_or_array_layers: 1,
+            },
+        );
+        true
+    }
+
     pub fn set_icon(&self, queue: &GatedQueue, slot: u16, rgba: &[u8]) -> bool {
         if slot >= ICON_SLOTS || rgba.len() != (ICON_SIZE * ICON_SIZE * 4) as usize {
             return false;
@@ -1076,14 +1224,15 @@ impl UiRenderer {
     }
 
     pub fn prepare(&mut self, queue: &GatedQueue, arena: &mut FrameArena, ui: &mut Ui) {
-        if self.screen_size != [ui.width, ui.height] {
+        if self.screen_size != [ui.width, ui.height] || self.glint_time != ui.glint_time {
             self.screen_size = [ui.width, ui.height];
+            self.glint_time = ui.glint_time;
             queue.write_buffer(
                 &self.screen,
                 0,
                 bytemuck::bytes_of(&ScreenUniform {
                     size: self.screen_size,
-                    pad: [0.0, 0.0],
+                    pad: [self.glint_time, 0.0],
                 }),
             );
         }
@@ -1180,6 +1329,30 @@ mod tests {
         assert!((u - 0.25).abs() < 1e-6);
         assert_eq!(v, 0.5);
         assert_eq!(cover(0.0, 1.0), (0.5, 0.5));
+    }
+
+    #[test]
+    fn glint_quads_carry_the_item_local_position_and_the_glint_shape() {
+        let mut ui = Ui::new();
+        ui.begin(100, 100, 2.0);
+        ui.glint_sprite(3.0, 4.0, 16.0, 16.0, [0.0, 0.0, 16.0, 16.0]);
+        assert_eq!(ui.indices.len(), 6);
+        assert!(ui.vertices.iter().all(|v| v.shape == [0.0, 6.0]));
+        assert_eq!(ui.vertices[2].local, [16.0, 16.0]);
+        assert_eq!(ui.vertices[2].pos, [38.0, 40.0]);
+    }
+
+    #[test]
+    fn scaling_moves_vertices_around_the_centre_only_after_the_mark() {
+        let mut ui = Ui::new();
+        ui.begin(100, 100, 1.0);
+        ui.glint_sprite(0.0, 0.0, 10.0, 10.0, [0.0; 4]);
+        let mark = ui.vertex_count();
+        ui.glint_sprite(0.0, 0.0, 10.0, 10.0, [0.0; 4]);
+        ui.scale_since(mark, (5.0, 5.0), (0.5, 2.0));
+        assert_eq!(ui.vertices[2].pos, [10.0, 10.0]);
+        assert_eq!(ui.vertices[4].pos, [2.5, -5.0]);
+        assert_eq!(ui.vertices[6].pos, [7.5, 15.0]);
     }
 
     #[test]
