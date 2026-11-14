@@ -1,6 +1,7 @@
 use crate::blocks::{BEDROCK, LEAVES, SANDSTONE, STONE, TALLGRASS, encode_state};
 use crate::chunk::ChunkColumn;
 
+pub const GENERATOR_VERSION: u32 = 1;
 const SEA: i32 = 62;
 const BASE: f32 = 64.0;
 const AMPLITUDE: f32 = 22.0;

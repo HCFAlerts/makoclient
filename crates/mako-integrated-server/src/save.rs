@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::overworld::GENERATOR_VERSION;
+
 pub const FORMAT_VERSION: u32 = 1;
 pub const MAX_NAME_CHARS: usize = 32;
 pub const SECTION_BLOCKS: usize = 4096;
@@ -115,6 +117,8 @@ pub struct WorldMeta {
     pub format: u32,
     pub name: String,
     pub seed: i64,
+    #[serde(default = "first_generator")]
+    pub generator: u32,
     pub created: i64,
     pub last_played: i64,
     pub game_mode: GameMode,
@@ -130,6 +134,7 @@ impl WorldMeta {
             format: FORMAT_VERSION,
             name: clean_name(name)?,
             seed,
+            generator: GENERATOR_VERSION,
             created: now_ms,
             last_played: now_ms,
             game_mode,
@@ -150,6 +155,10 @@ impl WorldMeta {
         }
         Ok(())
     }
+}
+
+fn first_generator() -> u32 {
+    1
 }
 
 fn clean_name(name: &str) -> Result<String, SaveError> {
@@ -518,6 +527,12 @@ pub fn read_meta(dir: &Path) -> Result<WorldMeta, SaveError> {
     }
     let meta: WorldMeta =
         serde_json::from_str(&text).map_err(|_| SaveError::damaged(WHAT, "it cannot be read"))?;
+    if meta.generator > GENERATOR_VERSION {
+        return Err(SaveError::Newer {
+            what: "terrain",
+            found: meta.generator,
+        });
+    }
     meta.validate()?;
     Ok(meta)
 }
@@ -755,11 +770,28 @@ mod tests {
             .create("Future", 1, GameMode::Survival, 5)
             .expect("create");
         let dir = saves.dir(&folder).expect("dir");
-        let text = serde_json::to_string(&WorldMeta { format: 2, ..meta }).expect("json");
+        let text = serde_json::to_string(&WorldMeta {
+            format: 2,
+            ..meta.clone()
+        })
+        .expect("json");
         fs::write(dir.join("world.json"), text).expect("write");
         let error = saves.open(&folder).expect_err("newer");
         assert!(matches!(error, SaveError::Newer { found: 2, .. }));
         assert!(error.to_string().contains("newer version"));
+        let text = serde_json::to_string(&WorldMeta {
+            generator: GENERATOR_VERSION + 1,
+            ..meta.clone()
+        })
+        .expect("json");
+        fs::write(dir.join("world.json"), text).expect("write");
+        assert!(matches!(
+            saves.open(&folder),
+            Err(SaveError::Newer {
+                what: "terrain",
+                ..
+            })
+        ));
         let text = r#"{"format":0,"name":"x","seed":1,"created":0,"last_played":0,"game_mode":"survival"}"#;
         fs::write(dir.join("world.json"), text).expect("write");
         assert!(matches!(
