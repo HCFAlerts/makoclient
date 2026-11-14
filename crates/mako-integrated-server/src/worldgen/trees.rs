@@ -271,25 +271,40 @@ fn blob(canvas: &mut Canvas, rng: &mut Rng, centre: [i32; 3], radius: f32) {
     }
 }
 
+fn cluster(canvas: &mut Canvas, rng: &mut Rng, centre: [i32; 3]) {
+    for (dy, limit) in [(-1, 4.5f32), (0, 6.5), (1, 6.5), (2, 3.0)] {
+        for dz in -2..=2i32 {
+            for dx in -2..=2i32 {
+                let d = (dx * dx + dz * dz) as f32;
+                if d > limit || (d > limit - 1.5 && rng.one_in(5)) {
+                    continue;
+                }
+                canvas.leaf([centre[0] + dx, centre[1] + dy, centre[2] + dz]);
+            }
+        }
+    }
+}
+
 fn fancy(canvas: &mut Canvas, rng: &mut Rng) {
     let height = 9 + rng.below(6) as i32;
     for y in 1..=height {
         canvas.log([0, y, 0], AXIS_Y);
     }
-    blob(canvas, rng, [0, height + 1, 0], 3.2);
-    let branches = 5 + rng.below(4);
-    for _ in 0..branches {
-        let start_y = height * 2 / 5 + rng.below((height * 3 / 5).max(1) as u32) as i32;
-        let angle = rng.unit() * std::f32::consts::TAU;
-        let length = 2.5 + rng.unit() * 3.0;
-        let rise = if start_y > height - 3 { 1 } else { 2 };
+    cluster(canvas, rng, [0, height, 0]);
+    let branches = 3 + rng.below(3) as i32;
+    let turn = rng.unit() * std::f32::consts::TAU;
+    for i in 0..branches {
+        let start_y =
+            height * 2 / 5 + (height * 3 / 5 - 2) * i / branches.max(1) + rng.below(2) as i32;
+        let angle = turn + i as f32 * std::f32::consts::TAU / branches as f32;
+        let length = 2.5 + rng.unit() * 1.5;
         let end = [
             (angle.cos() * length).round() as i32,
-            start_y + rise,
+            start_y + 1 + rng.below(3) as i32,
             (angle.sin() * length).round() as i32,
         ];
         canvas.line([0, start_y, 0], end);
-        blob(canvas, rng, [end[0], end[1] + 1, end[2]], 2.5);
+        cluster(canvas, rng, [end[0], end[1], end[2]]);
     }
 }
 
@@ -391,43 +406,48 @@ fn big_jungle(canvas: &mut Canvas, rng: &mut Rng) {
 }
 
 fn acacia(canvas: &mut Canvas, rng: &mut Rng) {
-    let height = 5 + rng.below(3) as i32;
-    let dir = [[1, 0], [-1, 0], [0, 1], [0, -1]][rng.below(4) as usize];
-    let bend = height - 1 - rng.below(2) as i32;
-    for y in 1..=bend {
+    const DIRS: [[i32; 2]; 4] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    let straight = 3 + rng.below(3) as i32;
+    let dir = DIRS[rng.below(4) as usize];
+    for y in 1..=straight {
         canvas.log([0, y, 0], AXIS_Y);
     }
-    let mut end = [0, bend, 0];
-    for step in 1..=(height - bend + 1) {
-        end = [dir[0] * step, bend + step, dir[1] * step];
+    let steps = 1 + rng.below(3) as i32;
+    let mut end = [0, straight, 0];
+    for step in 1..=steps {
+        end = [dir[0] * step, straight + step, dir[1] * step];
         canvas.log(end, AXIS_Y);
     }
-    canopy(canvas, end, 3);
+    canopy(canvas, end, 2);
     if rng.one_in(2) {
-        let other = [[1, 0], [-1, 0], [0, 1], [0, -1]]
+        let other = DIRS
             .into_iter()
             .filter(|d| *d != dir)
             .nth(rng.below(3) as usize)
             .unwrap_or(dir);
-        let start = bend - 1 - rng.below(2) as i32;
-        let steps = 2 + rng.below(2) as i32;
+        let start = straight - 1 - rng.below(2) as i32;
+        let steps = 1 + rng.below(2) as i32;
         let mut tip = [0, start, 0];
         for step in 1..=steps {
             tip = [other[0] * step, start + step, other[1] * step];
             canvas.log(tip, AXIS_Y);
         }
-        canopy(canvas, tip, 2);
+        canopy(canvas, tip, 1);
     }
 }
 
 fn canopy(canvas: &mut Canvas, centre: [i32; 3], radius: i32) {
-    for (dy, r) in [(0, radius), (1, radius - 1)] {
-        for dz in -r..=r {
-            for dx in -r..=r {
-                if dx.abs() + dz.abs() <= r + 1 {
-                    canvas.leaf([centre[0] + dx, centre[1] + dy, centre[2] + dz]);
-                }
+    for dz in -radius..=radius {
+        for dx in -radius..=radius {
+            if radius > 1 && dx.abs() == radius && dz.abs() == radius {
+                continue;
             }
+            canvas.leaf([centre[0] + dx, centre[1], centre[2] + dz]);
+        }
+    }
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            canvas.leaf([centre[0] + dx, centre[1] + 1, centre[2] + dz]);
         }
     }
 }

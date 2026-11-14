@@ -284,25 +284,35 @@ fn place_trees(ctx: &Ctx, blocks: &mut Blocks) {
             }
         }
     }
-    for sz in cz - 1..=cz + 1 {
-        for sx in cx - 1..=cx + 1 {
+    let mut taken: Vec<(i32, i32)> = Vec::new();
+    for sz in cz - 2..=cz + 2 {
+        for sx in cx - 2..=cx + 2 {
             let mut rng = Rng::at(ctx.g.salt, sx, sz, 50);
             for _ in 0..TREE_TRIES {
                 let x = sx * 16 + rng.below(16) as i32;
                 let z = sz * 16 + rng.below(16) as i32;
                 let (accept, roll) = (rng.unit(), rng.unit());
                 let seed = u64::from(rng.next_u32()) << 32 | u64::from(rng.next_u32());
-                if gap(blocks, x, z) > 10 {
-                    continue;
-                }
                 let biome = ctx.g.biome(x as f32, z as f32);
                 let Some((rate, shape)) = tree_for(biome, roll) else {
                     continue;
                 };
-                if accept >= rate / TREE_TRIES as f32 || gap(blocks, x, z) > shape.reach() {
+                let room = if matches!(shape, TreeShape::SmallJungle | TreeShape::BigJungle) {
+                    2
+                } else {
+                    4
+                };
+                if accept >= rate / TREE_TRIES as f32
+                    || taken
+                        .iter()
+                        .any(|&(tx, tz)| (tx - x).abs() <= room && (tz - z).abs() <= room)
+                {
                     continue;
                 }
-                if lakes.iter().any(|lake| lake.covers_ground(x, z)) {
+                taken.push((x, z));
+                if gap(blocks, x, z) > shape.reach()
+                    || lakes.iter().any(|lake| lake.covers_ground(x, z))
+                {
                     continue;
                 }
                 let Some(top) = ctx.region.top_at(x, z) else {

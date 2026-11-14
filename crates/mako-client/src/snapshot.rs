@@ -1186,7 +1186,7 @@ fn particle_scene(
 }
 
 const TERRAIN_SCENES: [(&str, &[u8], f32, f32, f64); 12] = [
-    ("terrain-forest", &[4, 27], 0.0, 12.0, 4.0),
+    ("terrain-forest", &[4, 27], 0.0, 4.0, 0.5),
     ("terrain-hills", &[3, 34], 30.0, 8.0, 16.0),
     ("terrain-river", &[7], 0.0, 20.0, 6.0),
     ("terrain-beach", &[16], 0.0, 10.0, 6.0),
