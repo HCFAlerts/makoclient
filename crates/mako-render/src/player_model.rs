@@ -1,6 +1,6 @@
 use std::f32::consts::{PI, TAU};
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec3, Vec4};
 use mako_assets::ItemDisplay;
 use mako_world::SkinModel;
 
@@ -500,6 +500,22 @@ pub fn death_tilt(death: f32) -> Mat4 {
     } else {
         Mat4::IDENTITY
     }
+}
+
+pub const SLEEP_BODY_LENGTH: f32 = 1.8;
+
+pub fn sleep_root_matrix(position: Vec3, head: [f32; 2]) -> Mat4 {
+    let head = Vec3::new(head[0], 0.0, head[1]);
+    let side = head.cross(Vec3::Y) * MODEL_SCALE;
+    let feet = position - head * SLEEP_BODY_LENGTH;
+    Mat4::from_translation(feet)
+        * Mat4::from_cols(
+            side.extend(0.0),
+            (-head * MODEL_SCALE).extend(0.0),
+            (Vec3::NEG_Y * MODEL_SCALE).extend(0.0),
+            Vec4::W,
+        )
+        * Mat4::from_translation(Vec3::new(0.0, -MODEL_LIFT, 0.0))
 }
 
 pub fn corpse_root_matrix(feet: Vec3, body_yaw: f32, sneaking: bool, death: f32) -> Mat4 {

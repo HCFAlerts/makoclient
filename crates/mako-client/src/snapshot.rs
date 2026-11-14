@@ -1103,6 +1103,18 @@ fn push_players(renderer: &mut Renderer, scene: &Scene, textured: bool) -> Resul
     let mesh = renderer.entities_mut();
     mesh.clear();
     let at = |dx: f32| Vec3::new(x + dx, y, z + 4.0);
+    if scene.name == Some("players-sleeping") {
+        for (dx, head) in [
+            (2.0, [0.0, 1.0]),
+            (0.7, [0.0, -1.0]),
+            (-0.7, [1.0, 0.0]),
+            (-2.0, [-1.0, 0.0]),
+        ] {
+            let lying = snapshot_player(at(dx), 0.0, custom_model, (None, None), textured);
+            mesh.player_sleeping(&lying, None, head);
+        }
+        return Ok(());
+    }
     mesh.player(&snapshot_player(
         at(2.0),
         180.0,
@@ -2082,7 +2094,10 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         );
         hand_scene(&mut renderer, &icons, "hand-sword", textured);
     }
-    if matches!(scene.name, Some("players" | "players-slim")) {
+    if matches!(
+        scene.name,
+        Some("players" | "players-slim" | "players-sleeping")
+    ) {
         push_players(&mut renderer, scene, textured)?;
     }
     if scene.name == Some("players-armour") {

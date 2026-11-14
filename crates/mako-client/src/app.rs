@@ -187,6 +187,8 @@ const DRAW_IN_ABOUT_TO_WAIT: bool = cfg!(windows);
 const LIMITER_SPIN: Duration = Duration::from_micros(1500);
 const PLAYER_LIGHT_HEIGHT: f32 = 1.62;
 const PLAYER_EYE_HEIGHT: f32 = 1.62;
+const SLEEPING_EYE_HEIGHT: f32 = 0.2;
+const BED_BLOCK: u16 = 26;
 const SNEAKING_EYE_HEIGHT: f32 = 1.54;
 const MOB_EYE_SCALE: f32 = 0.85;
 const PLAYER_CULL_BELOW: Vec3 = Vec3::new(2.0, 1.0, 2.0);
@@ -266,6 +268,7 @@ pub struct App {
     gamemode: u8,
     vehicle: Option<i32>,
     camera_entity: Option<i32>,
+    sleeping: Option<[i32; 3]>,
     shift: bool,
     ctrl: bool,
     perspective: Perspective,
@@ -845,6 +848,7 @@ impl App {
             gamemode: 0,
             vehicle: None,
             camera_entity: None,
+            sleeping: None,
             shift: false,
             ctrl: false,
             perspective: Perspective::First,
@@ -1243,6 +1247,7 @@ impl App {
         self.gamemode = 0;
         self.vehicle = None;
         self.camera_entity = None;
+        self.sleeping = None;
         self.containers.reset();
         self.container_shown = false;
         self.open_screen(Screen::Playing);
@@ -1567,6 +1572,7 @@ impl App {
             self.sim.respawn();
             self.vehicle = None;
             self.camera_entity = None;
+            self.sleeping = None;
             self.max_health = MAX_HEALTH;
             self.health = Some(MAX_HEALTH);
             self.air = MAX_AIR;
@@ -1632,6 +1638,9 @@ impl App {
         }
         if let Some(vehicle) = changes.vehicle {
             self.vehicle = (vehicle >= 0).then_some(vehicle);
+        }
+        if let Some(bed) = changes.bed {
+            self.sleeping = bed;
         }
         if let Some(id) = changes.camera {
             let own = self.net.as_ref().map(NetSession::entity_id);
@@ -1903,7 +1912,11 @@ impl App {
     }
 
     fn run_physics(&mut self, dt: f32) -> Result<()> {
-        let mut input = self.input.physics();
+        let mut input = if self.sleeping.is_some() {
+            mako_physics::Input::default()
+        } else {
+            self.input.physics()
+        };
         input.sprint = self.game_focused() && self.mods.sprint.key_down(input.sprint);
         input.sneak = self.sneak_input(input.sneak);
         let dead = self.has_vitals() && self.health.is_some_and(|health| health <= 0.0);
@@ -2900,6 +2913,12 @@ impl App {
             first.pitch = camera_pitch(pitch);
             return first;
         }
+        if let Some((position, yaw, pitch)) = self.sleeping_view() {
+            first.position = position;
+            first.yaw = camera_yaw(yaw);
+            first.pitch = camera_pitch(pitch);
+            return first;
+        }
         render_camera(&first, self.view_perspective(), |x, y, z| {
             blocks_camera(self.world.block(x, y, z).id())
         })
@@ -3706,32 +3725,33 @@ impl App {
                 mesh.set_lamp(
                     lighting.at(&self.world, sample.position + Vec3::Y * PLAYER_LIGHT_HEIGHT),
                 );
-                mesh.player_held(
-                    &PlayerInstance {
-                        position: sample.position,
-                        body_yaw: sample.body_yaw,
-                        pose: PlayerPose {
-                            head_yaw: sample.head_yaw,
-                            head_pitch: sample.pitch,
-                            limb_swing: sample.limb_swing,
-                            limb_amount: sample.limb_amount,
-                            age: sample.age,
-                            swing: sample.swing,
-                            sneaking,
-                            arm: gear::arm_pose(held_item.as_ref(), entity.is_using_item()),
-                        },
-                        model: look.model,
-                        textured: self.skins_loaded,
-                        hurt: sample.hurt,
-                        death: sample.death,
-                        skin: look.skin,
-                        cape,
-                        layers: entity.skin_parts,
-                        local: false,
-                        armour: gear::armour_from(&entity.equipment),
+                let instance = PlayerInstance {
+                    position: sample.position,
+                    body_yaw: sample.body_yaw,
+                    pose: PlayerPose {
+                        head_yaw: sample.head_yaw,
+                        head_pitch: sample.pitch,
+                        limb_swing: sample.limb_swing,
+                        limb_amount: sample.limb_amount,
+                        age: sample.age,
+                        swing: sample.swing,
+                        sneaking,
+                        arm: gear::arm_pose(held_item.as_ref(), entity.is_using_item()),
                     },
-                    held.as_ref(),
-                );
+                    model: look.model,
+                    textured: self.skins_loaded,
+                    hurt: sample.hurt,
+                    death: sample.death,
+                    skin: look.skin,
+                    cape,
+                    layers: entity.skin_parts,
+                    local: false,
+                    armour: gear::armour_from(&entity.equipment),
+                };
+                match entity.bed {
+                    Some(bed) => mesh.player_sleeping(&instance, held.as_ref(), self.bed_head(bed)),
+                    None => mesh.player_held(&instance, held.as_ref()),
+                }
                 mesh.set_lamp([1.0; 3]);
             }
             let Some(info) = info else {
@@ -3794,16 +3814,47 @@ impl App {
                 sneaking,
             );
         }
-        if (self.view_perspective().is_third() || self.camera_entity.is_some())
+        if (self.view_perspective().is_third()
+            || self.camera_entity.is_some()
+            || self.sleeping.is_some())
             && self.sim.is_active()
             && let Some(sample) = self.self_model.sample()
         {
             let equipment = gear::own_equipment(&self.world.inventory);
             let held = equipment[SLOT_HELD].and_then(|worn| self.item_icons.held(&worn));
             mesh.set_lamp(lighting.at(&self.world, self.sim.eye_position()));
-            mesh.player_held(&self.own_instance(&sample, &equipment), held.as_ref());
+            let instance = self.own_instance(&sample, &equipment);
+            match self.sleeping {
+                Some(bed) => mesh.player_sleeping(&instance, held.as_ref(), self.bed_head(bed)),
+                None => mesh.player_held(&instance, held.as_ref()),
+            }
             mesh.set_lamp([1.0; 3]);
         }
+    }
+
+    fn bed_head(&self, bed: [i32; 3]) -> [f32; 2] {
+        let state = self.world.block(bed[0], bed[1], bed[2]);
+        if state.id() != BED_BLOCK {
+            return [0.0, 1.0];
+        }
+        match state.meta() & 3 {
+            0 => [0.0, 1.0],
+            1 => [-1.0, 0.0],
+            2 => [0.0, -1.0],
+            _ => [1.0, 0.0],
+        }
+    }
+
+    fn sleeping_view(&self) -> Option<(Vec3, f32, f32)> {
+        let bed = self.sleeping?;
+        let head = self.bed_head(bed);
+        let (x, y, z) = self.sim.player.interpolated_position(self.sim.alpha());
+        let yaw = head[0].atan2(-head[1]).to_degrees();
+        Some((
+            Vec3::new(x as f32, y as f32 + SLEEPING_EYE_HEIGHT, z as f32),
+            yaw,
+            0.0,
+        ))
     }
 
     fn push_shadows(&self, shadows: &mut Shadows) {
@@ -3939,6 +3990,7 @@ impl App {
             || self.hud.hidden
             || self.free_fly
             || self.camera_entity.is_some()
+            || self.sleeping.is_some()
         {
             return;
         }
@@ -5362,6 +5414,28 @@ mod tests {
         assert!((view.yaw - camera_yaw(0.0)).abs() < 0.01);
         app.camera_entity = None;
         assert_eq!(app.render_camera(0.0).position, own);
+    }
+
+    #[test]
+    fn the_bed_block_sets_the_head_direction_and_the_sleeping_view() {
+        let mut app = zoom_app();
+        let bed = [1, 60, 1];
+        assert_eq!(app.bed_head(bed), [0.0, 1.0]);
+        let state = mako_world::BlockState::new(BED_BLOCK, 3 | 8);
+        app.world.insert_column(
+            mako_world::ColumnPos { x: 0, z: 0 },
+            mako_world::Column::empty(),
+        );
+        assert!(app.world.set_block(1, 60, 1, state).is_some());
+        assert_eq!(app.bed_head(bed), [1.0, 0.0]);
+        app.sleeping = Some(bed);
+        let view = app.render_camera(0.0);
+        assert!((view.yaw - camera_yaw(90.0)).abs() < 1e-4);
+        assert_eq!(view.pitch, 0.0);
+        let feet = app.sim.player.y as f32;
+        assert!((view.position.y - feet - SLEEPING_EYE_HEIGHT).abs() < 0.01);
+        app.sleeping = None;
+        assert!(app.render_camera(0.0).position.y > feet + 1.0);
     }
 
     #[test]

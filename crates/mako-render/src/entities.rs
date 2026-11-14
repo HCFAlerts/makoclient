@@ -15,7 +15,7 @@ use crate::player_model::{
     ARMOUR_OVERLAY_GROW, ARMOUR_SLOTS, CAPE_BOX, CapeSwing, InventoryLook, PIXEL, PartKind,
     PlayerPose, Skeleton, SkinBox, armour_boxes, armour_layer, box_faces, cape_matrix,
     corpse_root_matrix, display_matrix, entity_shade, hand_matrix, inventory_light,
-    inventory_matrix, render_feet, root_matrix, skin_boxes,
+    inventory_matrix, render_feet, root_matrix, skin_boxes, sleep_root_matrix,
 };
 use crate::queue_gate::GatedQueue;
 use crate::ui::Color;
@@ -297,6 +297,27 @@ impl EntityMesh {
         let root = corpse_root_matrix(feet, player.body_yaw, sneaking, player.death);
         let cape_root = corpse_root_matrix(feet, player.body_yaw, false, player.death);
         self.model(player, root, cape_root, Mat3::IDENTITY, held);
+    }
+
+    pub fn player_sleeping(
+        &mut self,
+        player: &PlayerInstance,
+        held: Option<&HeldItem<'_>>,
+        head: [f32; 2],
+    ) {
+        let root = sleep_root_matrix(player.position, head);
+        let player = PlayerInstance {
+            pose: PlayerPose {
+                head_yaw: 0.0,
+                head_pitch: 0.0,
+                limb_amount: 0.0,
+                swing: 0.0,
+                sneaking: false,
+                ..player.pose
+            },
+            ..*player
+        };
+        self.model(&player, root, root, Mat3::IDENTITY, held);
     }
 
     pub fn inventory_player(
@@ -1284,6 +1305,32 @@ mod tests {
                 })
             })
             .count()
+    }
+
+    #[test]
+    fn a_sleeping_player_lies_flat_with_the_head_at_the_pillow() {
+        let at = Vec3::new(0.5, 64.6875, 0.5);
+        for (head, axis, sign) in [
+            ([0.0, 1.0], 2, 1.0),
+            ([0.0, -1.0], 2, -1.0),
+            ([1.0, 0.0], 0, 1.0),
+            ([-1.0, 0.0], 0, -1.0),
+        ] {
+            let mut mesh = EntityMesh::default();
+            let mut instance = player(SkinModel::Classic, true);
+            instance.position = at;
+            mesh.player_sleeping(&instance, None, head);
+            let points: Vec<Vec3> = mesh.positions().collect();
+            let along = |p: &Vec3| (p[axis] - at[axis]) * sign;
+            let top = points.iter().map(along).fold(f32::MIN, f32::max);
+            let bottom = points.iter().map(along).fold(f32::MAX, f32::min);
+            assert!(top < 0.2 && top > -0.1, "{head:?} head end {top}");
+            assert!((1.7..2.1).contains(&(top - bottom)), "{head:?} {bottom}");
+            let low = points.iter().map(|p| p.y).fold(f32::MAX, f32::min);
+            let high = points.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+            assert!(high - low < 0.6, "{head:?} thickness {}", high - low);
+            assert!(low > at.y - 0.4 && high < at.y + 0.4);
+        }
     }
 
     #[test]
