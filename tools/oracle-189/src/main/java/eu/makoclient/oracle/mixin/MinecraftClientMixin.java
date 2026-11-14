@@ -14,6 +14,7 @@ public abstract class MinecraftClientMixin {
 	private void makoBenchFrame(CallbackInfo ci) {
 		Bench.beforeFrame((MinecraftClient) (Object) this);
 		eu.makoclient.oracle.Shot.beforeFrame((MinecraftClient) (Object) this);
+		eu.makoclient.oracle.ParticleProbe.beforeFrame((MinecraftClient) (Object) this);
 	}
 
 	@Inject(method = "tick", at = @At("HEAD"))

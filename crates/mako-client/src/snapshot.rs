@@ -7,13 +7,14 @@ use glam::Vec3;
 use mako_render::first_person::HandPose;
 use mako_render::player_model::display_matrix;
 use mako_render::{
-    ARMOUR_SLOTS, Camera, Cape, CapeSwing, Dimension, HandArm, INVENTORY_MODEL_SCALE,
-    PlayerInstance, PlayerPose, Renderer, SkyState, mesh_sections,
+    ARMOUR_SLOTS, Camera, Cape, CapeSwing, CloudSettings, Dimension, HandArm,
+    INVENTORY_MODEL_SCALE, PlayerInstance, PlayerPose, Renderer, SkyState, WeatherState,
+    mesh_sections,
 };
 
 use crate::app::{
-    block_outline, collect_cracks, load_armour, load_atlas, load_gui_atlas, load_skins,
-    load_sky_textures, load_translations,
+    block_outline, collect_cracks, load_armour, load_atlas, load_cloud_texture, load_gui_atlas,
+    load_skins, load_sky_textures, load_translations, load_weather_textures,
 };
 use crate::chat::Translations;
 use crate::containers::ContainerUi;
@@ -24,14 +25,17 @@ use crate::gear;
 use crate::hud::{Hud, HudInfo, gui_scale};
 use crate::hud_mods::{self, HudFrame, Keys, PotionLine, SprintState};
 use crate::items::ItemIcons;
+use crate::menu::{Menu, Page as MenuPage};
 use crate::mod_menu::{ModMenu, Page as ModPage, Viewport};
 use crate::mods::Mods;
 use crate::net::WindowUpdate;
 use crate::options_menu::{OptionsMenu, Page};
 use crate::sim::Sim;
+use crate::weather::{FANCY_RADIUS, collect_columns};
+use crate::widgets::Field;
 use mako_world::{
-    BlockState, EQUIPMENT_SLOTS, Effect, Effects, Inventory, ItemStack, SKIN_PARTS_ALL, SLOT_HELD,
-    SkinModel, World, Worn,
+    BlockState, ColumnPos, EQUIPMENT_SLOTS, Effect, Effects, Inventory, ItemStack, SKIN_PARTS_ALL,
+    SLOT_HELD, SkinModel, World, Worn,
 };
 
 pub struct Scene<'a> {
@@ -129,6 +133,52 @@ fn windows(scene: &Scene, inv: &mut Inventory, lang: &Translations) -> Container
         Some("inventory" | "inventory-effects") => {
             ui.open_inventory();
         }
+        Some(
+            name @ ("furnace-progress" | "brewing-progress" | "anvil-cost" | "enchant-levels"),
+        ) => {
+            let (kind, title, slots, properties): (&str, &str, u8, &[i16]) = match name {
+                "furnace-progress" => ("minecraft:furnace", "Furnace", 3, &[900, 1600, 120, 200]),
+                "brewing-progress" => ("minecraft:brewing_stand", "Brewing Stand", 4, &[150]),
+                "anvil-cost" => ("minecraft:anvil", "Repair & Name", 3, &[7]),
+                _ => ("minecraft:enchanting_table", "Enchant", 2, &[8, 20, 30]),
+            };
+            updates.push(WindowUpdate::Open {
+                id: 1,
+                kind: kind.into(),
+                title: format!("{{\"text\":\"{title}\"}}"),
+                slots,
+            });
+            let mut items = vec![None; usize::from(slots)];
+            match name {
+                "furnace-progress" => {
+                    items[0] = stack(4, 8, 0, &[]);
+                    items[1] = stack(263, 3, 0, &[]);
+                }
+                "enchant-levels" => {
+                    items[0] = stack(276, 1, 0, &[]);
+                    items[1] = stack(351, 3, 4, &[]);
+                }
+                "anvil-cost" => {
+                    items[0] = stack(276, 1, 0, &[]);
+                    items[1] = stack(276, 1, 0, &[]);
+                    items[2] = stack(276, 1, 0, &[(16, 2)]);
+                }
+                _ => {}
+            }
+            items.extend_from_slice(&player[9..45]);
+            updates.push(WindowUpdate::Items {
+                window_id: 1,
+                items,
+            });
+            for (property, &value) in properties.iter().enumerate() {
+                updates.push(WindowUpdate::Property {
+                    window_id: 1,
+                    property: property as i16,
+                    value,
+                });
+            }
+            ui.set_level(12);
+        }
         _ => {}
     }
     ui.apply(inv, updates, lang);
@@ -159,6 +209,66 @@ fn options_scene(scene: &Scene) -> Option<OptionsMenu> {
 }
 
 const SKY_RENDER_DISTANCE: u32 = 6;
+const CLOUD_RENDER_DISTANCE: u32 = 16;
+const CLOUD_TICKS: f64 = 4000.0;
+
+struct CloudScene {
+    time: f64,
+    yaw: f32,
+    pitch: f32,
+    lift: f32,
+    fancy: bool,
+}
+
+fn cloud_scene(name: Option<&str>) -> Option<CloudScene> {
+    let scene = |time, yaw, pitch, lift, fancy| CloudScene {
+        time,
+        yaw,
+        pitch,
+        lift,
+        fancy,
+    };
+    match name? {
+        "clouds-fast" => Some(scene(6000.0, 0.0, 0.45, 0.0, false)),
+        "clouds-fancy" => Some(scene(6000.0, 0.0, 0.45, 0.0, true)),
+        "clouds-sunset" => Some(scene(12300.0, std::f32::consts::FRAC_PI_2, 0.3, 0.0, true)),
+        "clouds-night" => Some(scene(18000.0, 0.0, 0.45, 0.0, true)),
+        "clouds-above" => Some(scene(6000.0, 0.0, -0.45, 125.0, true)),
+        _ => None,
+    }
+}
+
+struct WeatherScene {
+    biome: u8,
+    rain: f32,
+    thunder: f32,
+    strike: bool,
+}
+
+fn weather_scene(name: Option<&str>) -> Option<WeatherScene> {
+    let (biome, rain, thunder, strike) = match name? {
+        "weather-rain" => (1, 1.0, 0.0, false),
+        "weather-snow" => (12, 1.0, 0.0, false),
+        "weather-thunder" => (1, 1.0, 1.0, true),
+        _ => return None,
+    };
+    Some(WeatherScene {
+        biome,
+        rain,
+        thunder,
+        strike,
+    })
+}
+
+fn set_biome(world: &mut World, biome: u8) {
+    let positions: Vec<ColumnPos> = world.columns().map(|(pos, _)| *pos).collect();
+    for pos in positions {
+        if let Some(mut column) = world.remove_column(pos) {
+            column.biomes = Some(Box::new([biome; 256]));
+            world.insert_column(pos, column);
+        }
+    }
+}
 
 fn sky_scene(name: Option<&str>) -> Option<(f64, f32, f32)> {
     match name? {
@@ -450,6 +560,136 @@ fn push_players(renderer: &mut Renderer, scene: &Scene, textured: bool) -> Resul
     Ok(())
 }
 
+fn menu_scene(name: &str) -> Option<Menu> {
+    if !matches!(
+        name,
+        "sp-title" | "sp-worlds" | "sp-create" | "sp-eula" | "sp-delete" | "sp-preparing"
+    ) {
+        return None;
+    }
+    let root = std::env::temp_dir().join(format!("mako-scene-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let local = mako_local::Local::official(&root);
+    let samples = [
+        (
+            "Survival Island",
+            mako_local::GameMode::Survival,
+            false,
+            1_763_000_000_000,
+        ),
+        (
+            "Redstone Lab",
+            mako_local::GameMode::Creative,
+            true,
+            1_762_000_000_000,
+        ),
+        (
+            "Hardcore Run",
+            mako_local::GameMode::Hardcore,
+            false,
+            1_761_000_000_000,
+        ),
+    ];
+    let mut first = None;
+    for (title, mode, cheats, played) in samples {
+        let new = mako_local::NewWorld {
+            name: title.into(),
+            mode,
+            allow_cheats: cheats,
+            ..mako_local::NewWorld::default()
+        };
+        if let Ok(info) = local.worlds().create(&new, played) {
+            let _ = local.worlds().mark_played(&info.id, played);
+            first.get_or_insert(info.id);
+        }
+    }
+    let mut menu = Menu::with_local("Player", Some(local));
+    menu.open_worlds();
+    match name {
+        "sp-title" => menu.page = MenuPage::Title,
+        "sp-worlds" => menu.page = MenuPage::Worlds { selected: Some(0) },
+        "sp-create" => {
+            menu.page = MenuPage::Create {
+                name: Field::new("New World", 64),
+                seed: Field::new("", 64),
+                mode: 2,
+                kind: 1,
+                structures: true,
+                cheats: true,
+                focus: 0,
+            }
+        }
+        "sp-eula" => {
+            menu.page = MenuPage::Eula {
+                world: first.unwrap_or_default(),
+            }
+        }
+        "sp-delete" => {
+            menu.page = MenuPage::ConfirmDelete {
+                id: first.unwrap_or_default(),
+                name: "Survival Island".into(),
+            }
+        }
+        _ => {
+            menu.page = MenuPage::Preparing {
+                status: "Downloading Java: 42% (18 of 43 MB)".into(),
+            }
+        }
+    }
+    Some(menu)
+}
+
+fn particle_scene(
+    renderer: &mut Renderer,
+    atlas: &mako_assets::BlockAtlas,
+    world: &World,
+    camera: &Camera,
+) {
+    use mako_particles::spawn as ids;
+    let mut particles = crate::particles::Particles::new();
+    particles.set_tiles(mako_render::BlockTiles::new(atlas));
+    let forward = camera.forward();
+    let right = forward.cross(Vec3::Y).normalize_or_zero();
+    let origin = camera.position + forward * 3.5;
+    let at = |x: f32, y: f32| {
+        let p = origin + right * x + Vec3::Y * y;
+        [f64::from(p.x), f64::from(p.y), f64::from(p.z)]
+    };
+    let system = &mut particles.system;
+    let kinds = [
+        ids::FLAME,
+        ids::SMOKE,
+        ids::HEART,
+        ids::SPELL,
+        ids::CRIT,
+        ids::PORTAL,
+        ids::REDSTONE,
+        ids::CLOUD,
+    ];
+    for (i, id) in kinds.into_iter().enumerate() {
+        for _ in 0..24 {
+            let x = -2.1 + i as f32 * 0.6;
+            if let Some(p) = mako_particles::make(id, at(x, -0.2), [0.0; 3], None, &mut system.rng)
+            {
+                system.push(p);
+            }
+        }
+    }
+    let [bx, by, bz] = at(0.0, -1.0).map(|v| v.floor() as i32);
+    let stone = particles.texture(mako_world::BlockState::new(1, 0));
+    mako_particles::break_block(&mut particles.system, [bx, by, bz], stone);
+    mako_particles::explosion(
+        &mut particles.system,
+        at(-1.5, 0.8).map(|v| v as f32),
+        4.0,
+        &[],
+    );
+    for _ in 0..4 {
+        particles.system.tick(world);
+    }
+    particles.system.fill(renderer.particle_batch_mut(), 0.5);
+}
+
 pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     let atlas = load_atlas(false);
     let instance =
@@ -463,12 +703,30 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         hud = Hud::new(font.clone());
         hud.items = Arc::new(icons);
     }
+    if let Some(mut menu) = scene.name.and_then(menu_scene) {
+        if let Some((x, y)) = scene.cursor {
+            menu.set_cursor(x, y);
+        }
+        let scale = gui_scale(width, height);
+        let ui = renderer.ui_mut();
+        ui.begin(width, height, scale);
+        menu.draw(ui, &font, Instant::now());
+        let image = renderer.capture(&Camera::new(Vec3::ZERO, 0.0, 0.0))?;
+        let png = mako_assets::encode_png(&image)?;
+        std::fs::write(path, png).with_context(|| format!("cannot write {}", path.display()))?;
+        println!("screenshot {width}x{height} saved to {}", path.display());
+        return Ok(());
+    }
     let lit_scene = matches!(scene.name, Some("lighting" | "lighting-night"));
     let mut world = if lit_scene {
         lighting_world()
     } else {
         demo_world()
     };
+    let weather = weather_scene(scene.name);
+    if let Some(weather) = &weather {
+        set_biome(&mut world, weather.biome);
+    }
     let breaking = scene.name == Some("break-crack");
     if breaking {
         crack_blocks(&mut world);
@@ -517,6 +775,22 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         renderer.set_cracks(&cracks);
     }
     sim.sync_camera(&mut camera);
+    if let Some(ticks) = scene
+        .name
+        .and_then(|n| n.strip_prefix("animated-"))
+        .and_then(|n| n.parse::<u32>().ok())
+    {
+        crate::app::load_particle_assets(&mut renderer, &atlas);
+        camera.yaw -= 0.9;
+        camera.pitch = -0.45;
+        for _ in 0..ticks {
+            renderer.tick_block_animations();
+        }
+    }
+    if scene.name == Some("particles") {
+        crate::app::load_particle_assets(&mut renderer, &atlas);
+        particle_scene(&mut renderer, &atlas, &world, &camera);
+    }
     let sky = sky_scene(scene.name);
     if let Some((time, yaw, pitch)) = sky {
         renderer.set_sky_state(SkyState {
@@ -526,6 +800,42 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         renderer.set_render_distance(Some(SKY_RENDER_DISTANCE));
         camera.yaw = yaw;
         camera.pitch = pitch;
+    }
+    if let Some(weather) = &weather {
+        let mut state = WeatherState::default();
+        state.set_rain_strength(weather.rain);
+        state.set_thunder_strength(weather.thunder);
+        if weather.strike {
+            state.strike([SPAWN.0 as f32 - 7.0, 61.0, SPAWN.2 as f32 + 18.0]);
+        }
+        renderer.set_render_distance(Some(SKY_RENDER_DISTANCE));
+        camera.pitch = 0.18;
+        let mut columns = Vec::new();
+        collect_columns(
+            &world,
+            camera.position.to_array(),
+            FANCY_RADIUS,
+            &mut columns,
+        );
+        renderer.set_rain_columns(&columns, FANCY_RADIUS);
+        renderer.set_bolts(state.bolts());
+        renderer.set_weather(state.view());
+    }
+    if let Some(cloud) = cloud_scene(scene.name) {
+        renderer.set_sky_state(SkyState {
+            time: cloud.time,
+            dimension: Dimension::Overworld,
+        });
+        renderer.set_render_distance(Some(CLOUD_RENDER_DISTANCE));
+        renderer.set_cloud_ticks(CLOUD_TICKS);
+        renderer.set_cloud_settings(CloudSettings {
+            enabled: true,
+            fancy: cloud.fancy,
+        });
+        load_cloud_texture(&mut renderer);
+        camera.yaw = cloud.yaw;
+        camera.pitch = cloud.pitch;
+        camera.position.y += cloud.lift;
     }
     let info = HudInfo {
         health: Some(20.0),
@@ -566,6 +876,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         }
     }
     load_sky_textures(&mut renderer);
+    load_weather_textures(&mut renderer);
     let textured = load_skins(&renderer);
     load_armour(&renderer);
     if matches!(scene.name, Some("players" | "players-slim")) {
@@ -629,7 +940,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     };
     let ui = renderer.ui_mut();
     ui.begin(width, height, scale);
-    if sky.is_none() {
+    if sky.is_none() && weather.is_none() {
         hud.draw(ui, &info, &inventory, Instant::now());
     }
     if let Some((mods, menu)) = &mut mod_scene {

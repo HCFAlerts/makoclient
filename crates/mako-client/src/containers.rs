@@ -4,8 +4,10 @@ use mako_assets::{
     GUI_ANVIL, GUI_BREWING, GUI_CHEST, GUI_CRAFTING, GUI_DISPENSER, GUI_ENCHANTING, GUI_FURNACE,
     GUI_HOPPER, GUI_INVENTORY, GuiSheet,
 };
+use mako_inventory::progress::{self, AnvilCost, RowState};
 use mako_inventory::{Key, Kind, Session};
 use mako_protocol::play::ClientPacket;
+use mako_protocol::play::serverbound::EnchantItem;
 use mako_render::{Ui, rgb, rgba};
 use mako_world::{Effect, Effects, Inventory, ItemStack};
 
@@ -51,6 +53,8 @@ pub struct ContainerUi {
     ctrl: bool,
     started: Instant,
     dragging: bool,
+    creative: bool,
+    level: i32,
 }
 
 fn sheet_for(kind: Kind) -> GuiSheet {
@@ -77,6 +81,8 @@ impl ContainerUi {
             ctrl: false,
             started: Instant::now(),
             dragging: false,
+            creative: false,
+            level: 0,
         }
     }
 
@@ -90,7 +96,12 @@ impl ContainerUi {
         self.dragging = false;
     }
 
+    pub fn set_level(&mut self, level: i32) {
+        self.level = level;
+    }
+
     pub fn set_creative(&mut self, creative: bool) {
+        self.creative = creative;
         self.session.set_creative(creative);
     }
 
@@ -171,6 +182,15 @@ impl ContainerUi {
         pressed: bool,
     ) -> Vec<ClientPacket> {
         let (x, y) = self.mouse;
+        if pressed
+            && button == 0
+            && let Some(row) = self.enchant_row_at(inv)
+        {
+            return vec![ClientPacket::EnchantItem(EnchantItem {
+                window_id: self.session.window_id(),
+                enchantment: row as u8,
+            })];
+        }
         if pressed {
             self.dragging = true;
             let now = self.now_ms();
@@ -179,6 +199,30 @@ impl ContainerUi {
             self.dragging = false;
             self.session.mouse_release(inv, x, y, button, self.shift)
         }
+    }
+
+    fn enchant_row_at(&self, inv: &Inventory) -> Option<usize> {
+        let window = self.session.window();
+        if window.layout.kind != Kind::Enchanting {
+            return None;
+        }
+        let (ox, oy) = (window.origin.0, window.origin.1);
+        let (x, y) = (self.mouse.0 - ox, self.mouse.1 - oy);
+        let lapis = window
+            .stack(inv, 1)
+            .map_or(0, |stack| i32::from(stack.count));
+        (0..3usize).find(|&row| {
+            let top = 14 + 19 * row as i32;
+            (60..168).contains(&x)
+                && (top..top + 19).contains(&y)
+                && progress::enchant_row_state(
+                    row,
+                    self.session.property(row),
+                    self.level,
+                    self.creative,
+                    lapis,
+                ) == RowState::Available
+        })
     }
 
     pub fn key(&mut self, inv: &mut Inventory, key: Key) -> Vec<ClientPacket> {
@@ -248,6 +292,7 @@ impl ContainerUi {
                 font.draw_flat(ui, ox + 8.0, oy + gh - 94.0, &label, rgb(TEXT));
             }
         }
+        self.draw_progress(ui, font, inv, lang, (ox, oy), (gw, gh), (sx, sy));
         let hover = window.slot_at(self.mouse.0, self.mouse.1);
         for (i, spec) in window.layout.slots.iter().enumerate() {
             let (x, y) = (ox + f32::from(spec.x), oy + f32::from(spec.y));
@@ -265,6 +310,150 @@ impl ContainerUi {
             Self::tooltip(ui, font, lang, stack, mx, my, (w, h));
         }
         preview
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_progress(
+        &self,
+        ui: &mut Ui,
+        font: &BitmapFont,
+        inv: &Inventory,
+        lang: &Translations,
+        origin: (f32, f32),
+        size: (f32, f32),
+        sheet: (f32, f32),
+    ) {
+        let window = self.session.window();
+        let (ox, oy) = origin;
+        let (sx, sy) = sheet;
+        let property = |i: usize| self.session.property(i);
+        match window.layout.kind {
+            Kind::Furnace => {
+                let flame = progress::furnace_flame(property(0), property(1));
+                if flame > 0 {
+                    let f = flame as f32;
+                    ui.sprite(
+                        ox + 56.0,
+                        oy + 36.0 + 12.0 - f,
+                        14.0,
+                        f + 1.0,
+                        [sx + 176.0, sy + 12.0 - f, 14.0, f + 1.0],
+                        rgb(WHITE),
+                    );
+                }
+                let arrow = progress::furnace_arrow(property(2), property(3));
+                if arrow > 0 {
+                    let a = arrow as f32;
+                    ui.sprite(
+                        ox + 79.0,
+                        oy + 34.0,
+                        a + 1.0,
+                        16.0,
+                        [sx + 176.0, sy + 14.0, a + 1.0, 16.0],
+                        rgb(WHITE),
+                    );
+                }
+            }
+            Kind::Brewing => {
+                let arrow = progress::brewing_arrow(property(0));
+                if arrow > 0 {
+                    let a = arrow as f32;
+                    ui.sprite(
+                        ox + 97.0,
+                        oy + 16.0,
+                        9.0,
+                        a,
+                        [sx + 176.0, sy, 9.0, a],
+                        rgb(WHITE),
+                    );
+                }
+                let bubbles = progress::brewing_bubbles(property(0));
+                if bubbles > 0 {
+                    let b = bubbles as f32;
+                    ui.sprite(
+                        ox + 65.0,
+                        oy + 14.0 + 29.0 - b,
+                        12.0,
+                        b,
+                        [sx + 185.0, sy + 29.0 - b, 12.0, b],
+                        rgb(WHITE),
+                    );
+                }
+            }
+            Kind::Anvil => {
+                let has_output = window.stack(inv, 2).is_some();
+                let text = match progress::anvil_cost(
+                    property(0),
+                    self.level,
+                    self.creative,
+                    has_output,
+                ) {
+                    AnvilCost::Hidden => None,
+                    AnvilCost::TooExpensive => Some((
+                        lang.get("container.repair.expensive")
+                            .unwrap_or("Too Expensive!")
+                            .to_string(),
+                        0xff6060,
+                    )),
+                    AnvilCost::Affordable(cost) => Some((cost_text(lang, cost), 0x80ff20)),
+                    AnvilCost::Unaffordable(cost) => Some((cost_text(lang, cost), 0xff6060)),
+                };
+                if let Some((text, color)) = text {
+                    let width = font.width(&text);
+                    let x = ox + size.0 - 8.0 - width;
+                    ui.rect(
+                        x - 2.0,
+                        oy + 67.0,
+                        width + 4.0,
+                        12.0,
+                        rgba(0x000000, 0.5),
+                        0.0,
+                    );
+                    font.draw(ui, x, oy + 69.0, &text, rgb(color));
+                }
+            }
+            Kind::Enchanting => {
+                let lapis = window
+                    .stack(inv, 1)
+                    .map_or(0, |stack| i32::from(stack.count));
+                let (mx, my) = (self.mouse.0 as f32 - ox, self.mouse.1 as f32 - oy);
+                for row in 0..3usize {
+                    let cost = property(row);
+                    let state =
+                        progress::enchant_row_state(row, cost, self.level, self.creative, lapis);
+                    let y = 14.0 + 19.0 * row as f32;
+                    let hover = (60.0..168.0).contains(&mx) && (y..y + 19.0).contains(&my);
+                    let (v, icon_v, color) = match state {
+                        RowState::Empty => (185.0, 0.0, 0),
+                        RowState::Disabled => (185.0, 239.0, 0x407f10),
+                        RowState::Available if hover => (204.0, 223.0, 0xffff80),
+                        RowState::Available => (166.0, 223.0, 0x80ff20),
+                    };
+                    ui.sprite(
+                        ox + 60.0,
+                        oy + y,
+                        108.0,
+                        19.0,
+                        [sx, sy + v, 108.0, 19.0],
+                        rgb(WHITE),
+                    );
+                    if state != RowState::Empty {
+                        let text = cost.to_string();
+                        ui.sprite(
+                            ox + 61.0,
+                            oy + y + 1.0,
+                            16.0,
+                            16.0,
+                            [sx + 16.0 * row as f32, sy + icon_v, 16.0, 16.0],
+                            rgb(WHITE),
+                        );
+                        let width = font.width(&text);
+                        font.draw(ui, ox + 166.0 - width, oy + y + 9.0, &text, rgb(color));
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     fn tooltip(
@@ -317,6 +506,13 @@ impl ContainerUi {
             at += if i == 0 { 12.0 } else { 10.0 };
         }
     }
+}
+
+fn cost_text(lang: &Translations, cost: i32) -> String {
+    lang.get("container.repair.cost")
+        .unwrap_or("Enchantment Cost: %d")
+        .replace("%1$d", &cost.to_string())
+        .replace("%d", &cost.to_string())
 }
 
 fn translate(lang: &Translations, key: &str) -> String {

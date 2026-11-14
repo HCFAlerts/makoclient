@@ -476,6 +476,32 @@ impl Packet for ClientStatus {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlayerAbilities {
+    pub flags: u8,
+    pub fly_speed: f32,
+    pub walk_speed: f32,
+}
+
+impl Packet for PlayerAbilities {
+    const ID: i32 = 0x13;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_u8(out, self.flags);
+        write_f32(out, self.fly_speed);
+        write_f32(out, self.walk_speed);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            flags: read_u8(r)?,
+            fly_speed: read_f32(r)?,
+            walk_speed: read_f32(r)?,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginMessage {
     pub channel: String,
@@ -544,5 +570,80 @@ impl Packet for ResourcePackStatus {
         write_string(out, &self.hash, 40)?;
         write_var_int(out, self.status as i32);
         Ok(())
+    }
+}
+
+pub const STEER_JUMP: u8 = 0x01;
+pub const STEER_UNMOUNT: u8 = 0x02;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SteerVehicle {
+    pub sideways: f32,
+    pub forward: f32,
+    pub flags: u8,
+}
+
+impl Packet for SteerVehicle {
+    const ID: i32 = 0x0c;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_f32(out, self.sideways);
+        write_f32(out, self.forward);
+        write_u8(out, self.flags);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            sideways: read_f32(r)?,
+            forward: read_f32(r)?,
+            flags: read_u8(r)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CreativeInventoryAction {
+    pub slot: i16,
+    pub item: Option<ItemStack>,
+}
+
+impl Packet for CreativeInventoryAction {
+    const ID: i32 = 0x10;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_i16(out, self.slot);
+        write_slot(out, self.item.as_ref());
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            slot: read_i16(r)?,
+            item: read_slot(r)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EnchantItem {
+    pub window_id: u8,
+    pub enchantment: u8,
+}
+
+impl Packet for EnchantItem {
+    const ID: i32 = 0x11;
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_u8(out, self.window_id);
+        write_u8(out, self.enchantment);
+        Ok(())
+    }
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            window_id: read_u8(r)?,
+            enchantment: read_u8(r)?,
+        })
     }
 }

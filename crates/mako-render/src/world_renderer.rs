@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
-use mako_assets::BlockAtlas;
+use mako_assets::{Animator, BlockAtlas};
 use mako_world::SectionPos;
 use mako_world::blocks::{render_tables, tint};
 use wgpu::util::DeviceExt;
@@ -128,6 +128,9 @@ pub struct WorldRenderer {
     sun_brightness: f32,
     gamma: f32,
     ambient_light: f32,
+    atlas_texture: wgpu::Texture,
+    atlas_view: wgpu::TextureView,
+    animator: Option<Animator>,
     page_vertices: u32,
     multi_draw: bool,
     indirect_buffer: Option<wgpu::Buffer>,
@@ -200,7 +203,11 @@ fn index_data() -> Vec<u32> {
     out
 }
 
-fn atlas_view(device: &wgpu::Device, queue: &wgpu::Queue, atlas: &BlockAtlas) -> wgpu::TextureView {
+fn atlas_texture_view(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    atlas: &BlockAtlas,
+) -> (wgpu::Texture, wgpu::TextureView) {
     let image = &atlas.image;
     let extent = wgpu::Extent3d {
         width: image.width,
@@ -227,7 +234,8 @@ fn atlas_view(device: &wgpu::Device, queue: &wgpu::Queue, atlas: &BlockAtlas) ->
         },
         extent,
     );
-    atlas_texture.create_view(&Default::default())
+    let view = atlas_texture.create_view(&Default::default());
+    (atlas_texture, view)
 }
 
 fn world_bind_group(
@@ -291,7 +299,7 @@ impl WorldRenderer {
             page_vertices,
             u64::from(page_vertices) * VERTEX_SIZE / (1024 * 1024)
         );
-        let atlas_view = atlas_view(device, queue, atlas);
+        let (atlas_texture, atlas_view) = atlas_texture_view(device, queue, atlas);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("nearest"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -475,6 +483,9 @@ impl WorldRenderer {
             sun_brightness: 1.0,
             gamma: 0.0,
             ambient_light: 0.0,
+            atlas_texture,
+            atlas_view,
+            animator: None,
             page_vertices,
             multi_draw,
             indirect_buffer: None,
@@ -483,6 +494,52 @@ impl WorldRenderer {
             draw_groups: [Vec::new(), Vec::new(), Vec::new()],
             stats: WorldStats::default(),
         }
+    }
+
+    pub fn atlas_view(&self) -> &wgpu::TextureView {
+        &self.atlas_view
+    }
+
+    pub fn light_params(&self) -> [f32; 4] {
+        [self.sun_brightness, self.gamma, self.ambient_light, 0.0]
+    }
+
+    pub fn set_animations(&mut self, animator: Animator) {
+        self.animator = (!animator.is_empty()).then_some(animator);
+    }
+
+    pub fn tick_animations(&mut self) {
+        profiling::scope!("animated textures");
+        let Some(animator) = &mut self.animator else {
+            return;
+        };
+        let texture = &self.atlas_texture;
+        let queue = &self.queue;
+        animator.tick(|update| {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: update.x,
+                        y: update.y,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                update.rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(update.size * 4),
+                    rows_per_image: Some(update.size),
+                },
+                wgpu::Extent3d {
+                    width: update.size,
+                    height: update.size,
+                    depth_or_array_layers: 1,
+                },
+            );
+        });
     }
 
     pub fn stats(&self) -> WorldStats {
@@ -550,7 +607,7 @@ impl WorldRenderer {
     }
 
     pub(crate) fn set_atlas(&mut self, atlas: &BlockAtlas) {
-        let view = atlas_view(&self.device, &self.queue, atlas);
+        let (texture, view) = atlas_texture_view(&self.device, &self.queue, atlas);
         self.bind_group = world_bind_group(
             &self.device,
             &self.layout,
@@ -563,6 +620,8 @@ impl WorldRenderer {
                 &self.fog_buffer,
             ],
         );
+        self.atlas_texture = texture;
+        self.atlas_view = view;
         self.queue.write_buffer(
             &self.statics_buffer,
             0,

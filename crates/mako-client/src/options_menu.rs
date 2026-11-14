@@ -34,8 +34,11 @@ enum Id {
     Controls,
     ResourcePacks,
     GuiScale,
+    Particles,
     Vsync,
     Fullscreen,
+    Graphics,
+    Clouds,
     Invert,
     ResetKeys,
     Bind(Action),
@@ -58,14 +61,17 @@ struct Widget {
 enum VideoItem {
     Slider(Slider),
     GuiScale,
+    Particles,
     Vsync,
     Fullscreen,
+    Graphics,
+    Clouds,
     Fixed(&'static str),
     FixedSlider(&'static str, u8),
 }
 
 const VIDEO: [VideoItem; 16] = [
-    VideoItem::Fixed("Graphics: Fancy"),
+    VideoItem::Graphics,
     VideoItem::Slider(Slider::RenderDistance),
     VideoItem::Fixed("Smooth Lighting: Maximum"),
     VideoItem::Slider(Slider::MaxFps),
@@ -73,8 +79,8 @@ const VIDEO: [VideoItem; 16] = [
     VideoItem::Fixed("View Bobbing: ON"),
     VideoItem::GuiScale,
     VideoItem::Slider(Slider::Gamma),
-    VideoItem::Fixed("Clouds: Fancy"),
-    VideoItem::Fixed("Particles: All"),
+    VideoItem::Clouds,
+    VideoItem::Particles,
     VideoItem::Fullscreen,
     VideoItem::Vsync,
     VideoItem::FixedSlider("Mipmap Levels: 4", 100),
@@ -324,8 +330,11 @@ impl OptionsMenu {
                     let (id, label, enabled) = match *item {
                         VideoItem::Slider(kind) => (Id::Slider(kind), options.label(kind), true),
                         VideoItem::GuiScale => (Id::GuiScale, options.gui_scale_label(), true),
+                        VideoItem::Particles => (Id::Particles, options.particles_label(), true),
                         VideoItem::Vsync => (Id::Vsync, options.vsync_label(), true),
                         VideoItem::Fullscreen => (Id::Fullscreen, options.fullscreen_label(), true),
+                        VideoItem::Graphics => (Id::Graphics, options.graphics_label(), true),
+                        VideoItem::Clouds => (Id::Clouds, options.clouds_label(), true),
                         VideoItem::Fixed(text) => (Id::Fixed, text.to_string(), false),
                         VideoItem::FixedSlider(text, percent) => {
                             (Id::FixedSlider(percent), text.to_string(), false)
@@ -525,8 +534,11 @@ impl OptionsMenu {
             Id::Controls => self.show(Page::Controls),
             Id::ResourcePacks => outcome.packs = true,
             Id::GuiScale => options.cycle_gui_scale(),
+            Id::Particles => options.cycle_particles(),
             Id::Vsync => options.vsync = !options.vsync,
             Id::Fullscreen => options.fullscreen = !options.fullscreen,
+            Id::Graphics => options.fancy_graphics = !options.fancy_graphics,
+            Id::Clouds => options.clouds = !options.clouds,
             Id::Invert => options.invert_mouse = !options.invert_mouse,
             Id::ResetKeys => {
                 options.keys.reset_all();
@@ -851,6 +863,10 @@ mod tests {
         assert!(options.fullscreen);
         click(&mut menu, &mut options, Id::GuiScale);
         assert_eq!(options.gui_scale, 1);
+        click(&mut menu, &mut options, Id::Graphics);
+        assert!(!options.fancy_graphics);
+        click(&mut menu, &mut options, Id::Clouds);
+        assert!(!options.clouds);
         let fps = find(&menu, &options, Id::Slider(Slider::MaxFps));
         menu.set_cursor(
             fps.x + fps.w - 1.0,

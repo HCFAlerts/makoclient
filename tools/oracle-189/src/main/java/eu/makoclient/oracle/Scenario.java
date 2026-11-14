@@ -9,6 +9,7 @@ final class Scenario {
 	Start start;
 	int settle = 20;
 	boolean creative;
+	boolean adventure;
 	boolean sounds;
 	int selected;
 	int food = 20;
@@ -59,6 +60,15 @@ final class Scenario {
 		Stack set;
 		@SerializedName("server_close")
 		boolean serverClose;
+		Spawn particle;
+	}
+
+	static final class Spawn {
+		int id;
+		double[] at;
+		double[] velocity = new double[3];
+		int[] data = new int[0];
+		int repeat = 1;
 	}
 
 	static final class Window {
@@ -140,6 +150,10 @@ final class Scenario {
 			if (event.replace != null && (event.replace.slot < 0 || event.replace.slot > 8)) {
 				throw new IllegalStateException(file + ": event slot needs 0..8");
 			}
+			if (event.particle != null && (event.particle.at == null || event.particle.at.length != 3
+					|| event.particle.velocity.length != 3 || event.particle.repeat < 1)) {
+				throw new IllegalStateException(file + ": particle needs at [x, y, z], velocity [x, y, z] and repeat >= 1");
+			}
 			if (event.heldSlot != null && (event.heldSlot < 0 || event.heldSlot > 8)) {
 				throw new IllegalStateException(file + ": event held slot needs 0..8");
 			}
@@ -182,6 +196,15 @@ final class Scenario {
 		}
 		for (Event event : events) {
 			if (event.ui != null || event.open != null || event.set != null || event.serverClose) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	boolean particles() {
+		for (Event event : events) {
+			if (event.particle != null) {
 				return true;
 			}
 		}

@@ -19,9 +19,9 @@ use mako_render::first_person::HandUse;
 use mako_render::player_model::display_matrix;
 use mako_render::sections_affected_by;
 use mako_render::{
-    Boxes, Camera, Cape, CapeSwing, DayClock, Dimension, EntityMesh, Frustum, HandArm,
-    INVENTORY_MODEL_SCALE, MeshQueue, PlayerInstance, PlayerPose, Renderer, SkyState,
-    backend_candidates, checker_atlas, mesh_sections, name_tag_anchor, rgba,
+    Boxes, Camera, Cape, CapeSwing, CloudSettings, DayClock, Dimension, EntityMesh, Frustum,
+    HandArm, INVENTORY_MODEL_SCALE, MeshQueue, PlayerInstance, PlayerPose, Renderer, SkyState,
+    WeatherState, backend_candidates, checker_atlas, mesh_sections, name_tag_anchor, rgba,
 };
 use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START};
 use mako_world::{
@@ -60,6 +60,7 @@ use crate::net::{NetSession, PlayerUpdate, Target, parse_uuid};
 use crate::options_menu::OptionsMenu;
 use crate::pack_menu::{PACK_ICON_X, PACK_ICON_Y, PackAction, PackEntry, PackMenu, PackPrompt};
 use crate::packs;
+use crate::particles::Particles;
 use crate::screenshot;
 use crate::server_ui::{invisible_to_viewer, name_tag_visible};
 use crate::settings::Settings;
@@ -68,6 +69,7 @@ use crate::skins::{Look, Skins, cache_dir};
 use crate::sound::Sounds;
 use crate::text::{colored_glyphs, spans_width};
 use crate::view::{Perspective, SelfModel, blocks_camera, render_camera};
+use crate::weather::{FANCY_RADIUS, RainCache};
 use crate::widgets::Rect;
 
 const TITLE: &str = "Mako Client";
@@ -140,6 +142,7 @@ impl Drop for PackDownload {
     }
 }
 
+const LOCAL_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 const MESH_BUDGET: std::time::Duration = std::time::Duration::from_millis(2);
 const DRAW_IN_ABOUT_TO_WAIT: bool = cfg!(windows);
 
@@ -176,6 +179,9 @@ pub struct App {
     menu: Menu,
     in_game: bool,
     connecting: Option<Receiver<Result<NetSession>>>,
+    launch: Option<mako_local::Launch>,
+    local_server: Option<mako_local::LocalServer>,
+    stopping: Option<std::thread::JoinHandle<()>>,
     server: Option<String>,
     lang: Arc<Translations>,
     entity_view: HashMap<i32, Vec3>,
@@ -189,6 +195,7 @@ pub struct App {
     score: i32,
     experience: Option<(f32, i32)>,
     gamemode: u8,
+    vehicle: Option<i32>,
     shift: bool,
     perspective: Perspective,
     self_model: SelfModel,
@@ -203,6 +210,8 @@ pub struct App {
     error: Option<anyhow::Error>,
     settings: Settings,
     sounds: Sounds,
+    particles: Particles,
+    dig_face: u8,
     options_menu: OptionsMenu,
     pack_menu: Option<PackMenu>,
     pack_inventory: Vec<ResourcePack>,
@@ -217,7 +226,10 @@ pub struct App {
     difficulty: Option<u8>,
     music_context: Option<MusicContext>,
     day: DayClock,
+    cloud_ticks: f64,
     dimension: Dimension,
+    weather: WeatherState,
+    rain_cache: RainCache,
     mods: Mods,
     mod_menu: ModMenu,
     potions: Potions,
@@ -296,6 +308,57 @@ pub fn load_sky_textures(renderer: &mut Renderer) -> bool {
     }
 }
 
+pub fn load_weather_textures(renderer: &mut Renderer) -> bool {
+    let load = || -> Result<_> {
+        Ok(MinecraftDir::locate()?
+            .version("1.8.9")?
+            .weather_textures()?)
+    };
+    match load() {
+        Ok((rain, snow)) => renderer.set_weather_textures(&rain, &snow),
+        Err(error) => {
+            log::warn!("cannot load 1.8.9 rain and snow textures, weather is not drawn: {error}");
+            false
+        }
+    }
+}
+
+pub fn load_cloud_texture(renderer: &mut Renderer) -> bool {
+    let load = || -> Result<_> { Ok(MinecraftDir::locate()?.version("1.8.9")?.cloud_texture()?) };
+    match load() {
+        Ok(image) => {
+            let ok = renderer.set_cloud_texture(&image);
+            if !ok {
+                log::warn!("the 1.8.9 cloud texture is not 256x256, clouds are not drawn");
+            }
+            ok
+        }
+        Err(error) => {
+            log::warn!("cannot load the 1.8.9 cloud texture, clouds are not drawn: {error}");
+            false
+        }
+    }
+}
+
+pub fn load_particle_assets(renderer: &mut Renderer, atlas: &BlockAtlas) {
+    let load = || -> Result<_> {
+        let mut jar = MinecraftDir::locate()?.version("1.8.9")?;
+        Ok((jar.particle_sheet()?, jar.block_animations(atlas)))
+    };
+    match load() {
+        Ok((sheet, animations)) => {
+            if !renderer.set_particle_sheet(&sheet) {
+                log::warn!("the particle sheet has an invalid size, particles are hidden");
+            }
+            log::info!("{} animated block textures", animations.len());
+            renderer.set_block_animations(mako_assets::Animator::new(animations));
+        }
+        Err(error) => {
+            log::warn!("cannot load 1.8.9 particle and animation data: {error}");
+        }
+    }
+}
+
 pub fn load_gui_atlas() -> Option<(Vec<u8>, ItemIcons)> {
     let load = || -> Result<_> { Ok(gui_assets(&mut version(Vec::new())?)?) };
     match load() {
@@ -322,6 +385,9 @@ struct ClientAssets {
     sky: (Image, Image),
     armour: Vec<Option<Image>>,
     lang: Translations,
+    weather: Option<(Image, Image)>,
+    cloud: Option<Image>,
+    particles: Option<(Image, Vec<mako_assets::TileAnimation>)>,
 }
 
 impl ClientAssets {
@@ -338,6 +404,16 @@ impl ClientAssets {
         let sky = jar.sky_textures()?;
         let armour = jar.armour_textures();
         let lang = translations(&mut jar)?;
+        let weather = jar.weather_textures().map_err(|e| log::warn!("cannot load 1.8.9 rain and snow textures, weather is not drawn: {e}")).ok();
+        let cloud = jar.cloud_texture().map_err(|e| log::warn!("cannot load the 1.8.9 cloud texture, clouds are not drawn: {e}")).ok();
+        let particles = if checker {
+            None
+        } else {
+            jar.particle_sheet()
+                .map(|sheet| (sheet, jar.block_animations(&atlas)))
+                .map_err(|e| log::warn!("cannot load 1.8.9 particle and animation data: {e}"))
+                .ok()
+        };
         Ok(Self {
             atlas,
             gui,
@@ -346,6 +422,9 @@ impl ClientAssets {
             sky,
             armour,
             lang,
+            weather,
+            cloud,
+            particles,
         })
     }
 
@@ -357,6 +436,21 @@ impl ClientAssets {
         let skins = renderer.set_player_skins(&self.skins.0, &self.skins.1);
         renderer.set_sky_textures(&self.sky.0, &self.sky.1);
         renderer.set_armour_textures(&self.armour);
+        if let Some((rain, snow)) = &self.weather {
+            renderer.set_weather_textures(rain, snow);
+        }
+        if let Some(cloud) = &self.cloud
+            && !renderer.set_cloud_texture(cloud)
+        {
+            log::warn!("the 1.8.9 cloud texture is not 256x256, clouds are not drawn");
+        }
+        if let Some((sheet, animations)) = self.particles {
+            if !renderer.set_particle_sheet(&sheet) {
+                log::warn!("the particle sheet has an invalid size, particles are hidden");
+            }
+            log::info!("{} animated block textures", animations.len());
+            renderer.set_block_animations(mako_assets::Animator::new(animations));
+        }
         (
             BitmapFont::from_atlas(&self.gui),
             Arc::new(self.icons),
@@ -474,6 +568,9 @@ impl App {
             menu: Menu::new(&options.name),
             in_game: false,
             connecting: None,
+            launch: None,
+            local_server: None,
+            stopping: None,
             server: None,
             lang: Arc::new(Translations::default()),
             entity_view: HashMap::new(),
@@ -487,6 +584,7 @@ impl App {
             score: 0,
             experience: None,
             gamemode: 0,
+            vehicle: None,
             shift: false,
             perspective: Perspective::First,
             self_model: SelfModel::default(),
@@ -501,6 +599,8 @@ impl App {
             error: None,
             settings,
             sounds,
+            particles: Particles::new(),
+            dig_face: 1,
             options_menu: OptionsMenu::new(),
             pack_menu: None,
             pack_inventory: Vec::new(),
@@ -515,7 +615,10 @@ impl App {
             difficulty: None,
             music_context: None,
             day: DayClock::default(),
+            cloud_ticks: 0.0,
             dimension: Dimension::default(),
+            weather: WeatherState::default(),
+            rain_cache: RainCache::default(),
             mods,
             mod_menu: ModMenu::new(),
             potions: Potions::default(),
@@ -523,7 +626,11 @@ impl App {
         }
     }
 
-    pub fn finish(self) -> Result<()> {
+    pub fn finish(mut self) -> Result<()> {
+        self.stop_local();
+        if let Some(stopping) = self.stopping.take() {
+            let _ = stopping.join();
+        }
         if let Some(error) = self.error {
             return Err(error);
         }
@@ -559,6 +666,8 @@ impl App {
                 &fallback
             }
         };
+        self.particles
+            .set_tiles(mako_render::BlockTiles::new(atlas));
         let window = Arc::new(
             event_loop
                 .create_window(
@@ -634,7 +743,12 @@ impl App {
                 self.lang = Arc::new(load_translations());
                 self.skins_loaded = load_skins(&renderer);
                 load_sky_textures(&mut renderer);
+                load_weather_textures(&mut renderer);
+                load_cloud_texture(&mut renderer);
                 load_armour(&renderer);
+                if !self.options.checker {
+                    load_particle_assets(&mut renderer, atlas);
+                }
             }
         }
         if let Some(target) = self.options.connect.clone() {
@@ -668,6 +782,8 @@ impl App {
         };
         let upload = gfx.renderer.set_block_atlas(&assets.atlas);
         if upload.is_ok() {
+            self.particles
+                .set_tiles(mako_render::BlockTiles::new(&assets.atlas));
             self.apply_assets(assets, &mut gfx.renderer);
             self.reload_pack_audio(packs);
         }
@@ -711,6 +827,103 @@ impl App {
         scale_for(width, height, self.game_options.gui_scale)
     }
 
+    fn abandon_launch(&mut self) {
+        let Some(handle) = self.launch.take().and_then(mako_local::Launch::abandon) else {
+            return;
+        };
+        let previous = self.stopping.take();
+        self.stopping = std::thread::Builder::new()
+            .name("mako-local-cancel".into())
+            .spawn(move || {
+                if let Some(previous) = previous {
+                    let _ = previous.join();
+                }
+                let _ = handle.join();
+            })
+            .ok();
+    }
+
+    fn stop_local(&mut self) {
+        self.abandon_launch();
+        let Some(server) = self.local_server.take() else {
+            return;
+        };
+        let previous = self.stopping.take();
+        self.hud.local = false;
+        self.stopping = std::thread::Builder::new()
+            .name("mako-local-stop".into())
+            .spawn(move || {
+                if let Some(previous) = previous {
+                    let _ = previous.join();
+                }
+                if server.stop() == mako_local::StopOutcome::Killed {
+                    log::warn!("the local server did not stop in time and was ended");
+                }
+            })
+            .ok();
+    }
+
+    fn start_launch(&mut self, id: String, proof: mako_local::Acceptance) {
+        let Some(local) = self.menu.local().cloned() else {
+            return;
+        };
+        let request = mako_local::LaunchRequest {
+            world_id: id,
+            player_name: self.options.name.clone(),
+            proof,
+        };
+        self.launch = Some(local.launch(request, self.stopping.take()));
+    }
+
+    fn poll_launch(&mut self) {
+        while let Some(event) = self.launch.as_ref().and_then(mako_local::Launch::poll) {
+            match event {
+                mako_local::Event::Progress(progress) => {
+                    self.menu
+                        .set_status(crate::worlds_ui::status_text(progress));
+                }
+                mako_local::Event::Ready(server) => {
+                    self.launch = None;
+                    let port = server.port();
+                    self.local_server = Some(*server);
+                    self.menu.page = Page::Connecting {
+                        target: "Local world".into(),
+                    };
+                    let target = Target {
+                        host: "127.0.0.1".into(),
+                        port,
+                        name: self.options.name.clone(),
+                        session: None,
+                        view_distance: None,
+                        read_timeout: Some(LOCAL_READ_TIMEOUT),
+                    };
+                    self.start_connect(target);
+                    return;
+                }
+                mako_local::Event::Failed(reason) => {
+                    self.launch = None;
+                    self.menu.fail(reason);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn update_local_pause(&mut self) {
+        let paused = self.in_game && self.hud.screen == Screen::Paused;
+        let Some(server) = &mut self.local_server else {
+            return;
+        };
+        if server.is_paused() != paused
+            && let Err(error) = server.set_paused(paused)
+        {
+            log::warn!("cannot change the local server pause: {error}");
+        }
+        if let Err(error) = server.service_pause() {
+            log::warn!("cannot keep the paused local server alive: {error}");
+        }
+    }
+
     fn start_connect(&mut self, mut target: Target) {
         target.view_distance = Some(self.game_options.render_distance);
         let target = target.with_session(self.options.session.clone());
@@ -735,6 +948,7 @@ impl App {
             }
             Ok(Err(error)) => {
                 self.connecting = None;
+                self.stop_local();
                 self.menu.page = Page::Disconnected {
                     reason: format!("{error:#}"),
                 };
@@ -742,6 +956,7 @@ impl App {
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => {
                 self.connecting = None;
+                self.stop_local();
                 self.menu.page = Page::Disconnected {
                     reason: "Connection attempt failed".into(),
                 };
@@ -758,6 +973,7 @@ impl App {
     fn enter_game(&mut self) {
         self.in_game = true;
         self.hud = self.new_hud();
+        self.hud.local = self.local_server.is_some();
         self.hud.set_lang(self.lang.clone());
         self.hud.server_ui.set_local_name(&self.player_name);
         self.perspective = Perspective::First;
@@ -774,6 +990,7 @@ impl App {
         self.score = 0;
         self.experience = None;
         self.gamemode = 0;
+        self.vehicle = None;
         self.containers.reset();
         self.container_shown = false;
         self.open_screen(Screen::Playing);
@@ -823,9 +1040,12 @@ impl App {
         self.entity_view.clear();
         self.animator.clear();
         self.sounds.reset();
+        self.particles.clear();
         self.self_model.clear();
         self.day = DayClock::default();
         self.dimension = Dimension::default();
+        self.weather.clear();
+        self.rain_cache.clear();
         self.mods.leave_server();
         self.potions.clear();
         if let Some(gfx) = &mut self.gfx {
@@ -836,6 +1056,8 @@ impl App {
     }
 
     fn leave_game(&mut self, page: Page) {
+        let was_local = self.local_server.is_some();
+        self.stop_local();
         let was_online = self.net.is_some();
         self.reset_world();
         self.in_game = false;
@@ -843,6 +1065,7 @@ impl App {
         self.hud.screen = Screen::Playing;
         self.set_grab(false);
         match page {
+            Page::Servers { .. } if was_local => self.menu.page = Page::Title,
             Page::Servers { .. } if was_online => self.menu.open_servers(&self.lang),
             Page::Servers { .. } => self.menu.page = Page::Title,
             other => self.menu.page = other,
@@ -854,7 +1077,17 @@ impl App {
             MenuEvent::Connect(target) => self.start_connect(target),
             MenuEvent::Demo => self.enter_demo(),
             MenuEvent::Quit => event_loop.exit(),
-            MenuEvent::CancelConnect => self.connecting = None,
+            MenuEvent::CancelConnect => {
+                self.connecting = None;
+                self.stop_local();
+            }
+            MenuEvent::Launch(id, proof) => self.start_launch(id, proof),
+            MenuEvent::CancelLaunch => self.abandon_launch(),
+            MenuEvent::OpenUrl(url) => {
+                if let Err(error) = links::open(&url) {
+                    log::warn!("cannot open {url}: {error}");
+                }
+            }
             MenuEvent::Options => self.options_menu.open(false, None),
         }
     }
@@ -903,6 +1136,12 @@ impl App {
         if let Some(time_of_day) = changes.time_of_day {
             self.day.set(time_of_day);
         }
+        for (reason, value) in std::mem::take(&mut changes.weather) {
+            self.weather.apply_game_state(reason, value);
+        }
+        for pos in std::mem::take(&mut changes.lightning) {
+            self.weather.strike(pos);
+        }
         if let Some(dimension) = changes.dimension {
             self.dimension = Dimension::from_id(dimension);
         }
@@ -923,7 +1162,14 @@ impl App {
             self.containers.set_creative(self.gamemode == 1);
             self.sim.set_gamemode(gamemode);
         }
+        if let Some(base) = changes.movement_speed {
+            self.sim.player.speed_base = base;
+        }
+        if let Some(vehicle) = changes.vehicle {
+            self.vehicle = (vehicle >= 0).then_some(vehicle);
+        }
         if let Some(experience) = changes.experience {
+            self.containers.set_level(experience.1);
             self.experience = Some(experience);
         }
         if let Some(food) = changes.food {
@@ -949,6 +1195,7 @@ impl App {
         for sound in &changes.sounds {
             self.sounds.net(sound, own);
         }
+        self.particles.apply(&changes.particles, own, &self.world);
         for json in &changes.chat {
             self.hud
                 .push_chat_styled(&chat::parse_styled(json, &self.lang), now);
@@ -1112,15 +1359,31 @@ impl App {
         let self_model = &mut self.self_model;
         let broken = &mut self.broken;
         let held = self.attack_held;
+        self.sim.ride = self.vehicle.and_then(|id| {
+            let entity = self.world.entities.get(id)?;
+            let (x, y, z) = entity.pos.to_blocks();
+            let (object, mob) = match entity.kind {
+                mako_world::EntityKind::Object { kind, .. } => (Some(kind), None),
+                mako_world::EntityKind::Mob { kind } => (None, Some(kind)),
+                mako_world::EntityKind::Player { .. } => (None, None),
+            };
+            Some(([x, y, z], mako_physics::mounted_offset(object, mob)))
+        });
         let creative = self.gamemode == 1;
         let spectator = self.gamemode == 3;
         let sounds = &mut self.sounds;
+        let particles = &mut self.particles;
+        let dig_face = &mut self.dig_face;
+        let eye_cell =
+            |p: &mako_physics::Player| [p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32];
         let online = net.is_some();
         self.sim
             .advance(&mut self.world, dt, &input, |phase| match phase {
                 Phase::Before(player, world, tick_input) => {
                     world.effects.tick();
                     world.breaks.tick();
+                    particles.system.tick(world);
+                    mako_particles::ambient(&mut particles.system, world, eye_cell(player));
                     sounds.begin_tick(player);
                     let pending = std::mem::take(clicks);
                     let pending_use = std::mem::take(use_clicks);
@@ -1150,6 +1413,10 @@ impl App {
                         food: player.food_level,
                         player_box: player.bb,
                         blockers,
+                        sneaking: player.sneaking,
+                        yaw: player.yaw,
+                        pitch: player.pitch,
+                        adventure: self.gamemode == 2,
                     };
                     actions.clear();
                     let click_input = ClickInput {
@@ -1162,6 +1429,15 @@ impl App {
                     tick_input.using_item = clicker.is_using();
                     let own = [player.x, player.y, player.z];
                     for sound in clicker.drain_sounds() {
+                        match sound {
+                            mako_physics::ClickSound::DigHit { block, id } => {
+                                particles.hit(block, id, *dig_face)
+                            }
+                            mako_physics::ClickSound::Broke { block, id } => {
+                                particles.broke(block, id)
+                            }
+                            _ => {}
+                        }
                         sounds.clicker(sound, own, online);
                     }
                     for action in actions.drain(..) {
@@ -1183,6 +1459,7 @@ impl App {
                                 block,
                                 face,
                             } => {
+                                *dig_face = face;
                                 if let Some(net) = net {
                                     net.send_dig(status, block, face)?;
                                 }
@@ -1225,6 +1502,18 @@ impl App {
                     Ok(())
                 }
                 Phase::After(output, player, world) => {
+                    if player.sprinting && player.on_ground {
+                        let below = world.block(
+                            player.x.floor() as i32,
+                            (player.y - 0.2).floor() as i32,
+                            player.z.floor() as i32,
+                        );
+                        particles.sprint(
+                            [player.x, player.y, player.z],
+                            [player.motion_x, player.motion_y, player.motion_z],
+                            below,
+                        );
+                    }
                     sounds.end_tick(player, world);
                     match net {
                         Some(net) => net.send_tick(output),
@@ -1267,6 +1556,28 @@ impl App {
             [self.sim.player.x, self.sim.player.y, self.sim.player.z]
         } else {
             self.camera.position.to_array().map(f64::from)
+        }
+    }
+
+    fn update_weather(&mut self, dt: f32) {
+        let Some(gfx) = &mut self.gfx else {
+            return;
+        };
+        let overworld = self.dimension == Dimension::Overworld;
+        let view = self.weather.view();
+        gfx.renderer.set_cloud_weather(view.rain, view.thunder);
+        gfx.renderer.set_weather(view);
+        if self.weather.take_bolts_dirty() {
+            gfx.renderer.set_bolts(self.weather.bolts());
+        }
+        let eye = self.camera.position.to_array();
+        let raining = overworld && view.rain > 0.0;
+        if self
+            .rain_cache
+            .refresh(&self.world, eye, FANCY_RADIUS, raining, dt)
+        {
+            gfx.renderer
+                .set_rain_columns(self.rain_cache.columns(), FANCY_RADIUS);
         }
     }
 
@@ -2298,7 +2609,10 @@ impl App {
         } else {
             self.menu.poll();
             self.poll_connect();
+            self.poll_launch();
         }
+
+        self.update_local_pause();
 
         if self.in_game && self.physics_active() {
             if let Err(error) = self.run_physics(dt) {
@@ -2317,13 +2631,21 @@ impl App {
 
         if self.in_game {
             self.day.advance(dt);
+            self.weather.advance(dt);
+            self.cloud_ticks += f64::from(dt) * mako_render::daylight::TICKS_PER_SECOND;
         }
         if let Some(gfx) = &mut self.gfx {
             gfx.renderer.set_sky_state(SkyState {
                 time: self.day.time(),
                 dimension: self.dimension,
             });
+            gfx.renderer.set_cloud_ticks(self.cloud_ticks);
+            gfx.renderer.set_cloud_settings(CloudSettings {
+                enabled: self.game_options.clouds,
+                fancy: self.game_options.fancy_graphics,
+            });
         }
+        self.update_weather(dt);
         self.update_audio();
         let info = self.hud_info();
         self.hud.advance(dt, &info);
@@ -2376,6 +2698,10 @@ impl App {
         );
         let Some(gfx) = &mut self.gfx else { return };
         gfx.renderer.set_outline(outline);
+        self.particles.set_option(self.game_options.particles);
+        self.particles
+            .system
+            .fill(gfx.renderer.particle_batch_mut(), self.sim.alpha());
         gfx.renderer.set_cracks(&self.cracks);
         *gfx.renderer.boxes_mut() = boxes;
         *gfx.renderer.entities_mut() = figures;
@@ -2689,10 +3015,6 @@ impl ApplicationHandler for App {
                                 self.open_screen(Screen::Chat(String::new()));
                             }
                             KeyCode::KeyF => self.toggle_free_fly(),
-                            KeyCode::KeyG => {
-                                let flying = self.sim.player.abilities.flying;
-                                self.sim.player.set_flying(!flying);
-                            }
                             _ => {}
                         }
                     }

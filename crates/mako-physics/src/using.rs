@@ -7,6 +7,8 @@ pub(crate) enum UseKind {
     Bow,
     Throw,
     Rod,
+    Bucket { holds: u16 },
+    Boat,
 }
 
 pub(crate) const SPLASH_FLAG: i16 = 0x4000;
@@ -33,6 +35,10 @@ pub(crate) fn use_kind(item: u16, damage: i16) -> UseKind {
         261 => UseKind::Bow,
         332 | 344 | 368 => UseKind::Throw,
         346 => UseKind::Rod,
+        325 => UseKind::Bucket { holds: 0 },
+        326 => UseKind::Bucket { holds: 8 },
+        327 => UseKind::Bucket { holds: 10 },
+        333 => UseKind::Boat,
         _ => UseKind::Nothing,
     }
 }
@@ -64,5 +70,8 @@ mod tests {
         assert_eq!(use_kind(373, 8193), UseKind::Drink);
         assert_eq!(use_kind(373, 16421), UseKind::Throw);
         assert_eq!(use_kind(1, 0), UseKind::Nothing);
+        assert_eq!(use_kind(325, 0), UseKind::Bucket { holds: 0 });
+        assert_eq!(use_kind(327, 0), UseKind::Bucket { holds: 10 });
+        assert_eq!(use_kind(333, 0), UseKind::Boat);
     }
 }
