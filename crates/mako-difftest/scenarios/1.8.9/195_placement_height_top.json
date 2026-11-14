@@ -1,0 +1,1 @@
+{"name":"placement_height_top","start":{"x":0.5,"y":255,"z":0.5,"yaw":0,"pitch":11.67674},"settle":10,"hotbar":[{"slot":0,"item":1,"count":3,"damage":0}],"blocks":[{"from":[-4,254,-4],"to":[4,254,5],"id":1,"meta":0},{"from":[0,255,3],"to":[0,255,3],"id":1,"meta":0}],"probe":[[0,255,3]],"steps":[{"ticks":3,"keys":""},{"ticks":1,"keys":"V"},{"ticks":4,"keys":""}]}

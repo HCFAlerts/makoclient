@@ -4,6 +4,7 @@ import eu.makoclient.oracle.Oracle;
 import net.minecraft.client.network.ClientPlayNetworkHandler;
 import net.minecraft.network.Packet;
 import net.minecraft.network.packet.s2c.play.BlockUpdateS2CPacket;
+import net.minecraft.network.packet.s2c.play.ChatMessageS2CPacket;
 import net.minecraft.network.packet.s2c.play.ChunkDeltaUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.CloseScreenS2CPacket;
 import net.minecraft.network.packet.s2c.play.ConfirmGuiActionS2CPacket;
@@ -22,6 +23,11 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(ClientPlayNetworkHandler.class)
 public abstract class ClientPlayNetworkHandlerMixin {
+	@Inject(method = "onChatMessage", at = @At("HEAD"))
+	private void makoOracleChat(ChatMessageS2CPacket packet, CallbackInfo ci) {
+		Oracle.get().receivedChat(packet);
+	}
+
 	@Inject(method = "sendPacket", at = @At("HEAD"))
 	private void makoOracleSent(Packet<?> packet, CallbackInfo ci) {
 		Oracle.get().sent(packet);

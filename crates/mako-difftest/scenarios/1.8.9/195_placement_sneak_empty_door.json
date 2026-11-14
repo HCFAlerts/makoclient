@@ -1,0 +1,1 @@
+{"name":"placement_sneak_empty_door","start":{"x":0.5,"y":4,"z":0.5,"yaw":0,"pitch":6.61674},"settle":10,"hotbar":[],"blocks":[{"from":[-4,3,-4],"to":[4,3,5],"id":1,"meta":0},{"from":[0,4,3],"to":[0,4,3],"id":64,"meta":1},{"from":[0,5,3],"to":[0,5,3],"id":64,"meta":8}],"probe":[[0,4,3],[0,5,3]],"steps":[{"ticks":3,"keys":"N"},{"ticks":1,"keys":"NV"},{"ticks":4,"keys":"N"}]}

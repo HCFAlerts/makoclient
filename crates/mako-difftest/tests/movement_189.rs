@@ -9,6 +9,7 @@ use mako_physics::{
     break_cue, entity_box, fall_damage, hit_cue, landing_multiplier, pick,
 };
 use mako_protocol::Packet;
+use mako_protocol::play::clientbound::ChatMessage;
 use mako_protocol::play::serverbound::PlayerBlockPlacement;
 use mako_world::inventory::{ARMOR_START, HOTBAR_START};
 use mako_world::{
@@ -974,6 +975,9 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
                 ));
             }
         }
+        if expected["sign_editor"] == true {
+            return Ok(diff.into_iter().map(|d| format!("{name}: {d}")).collect());
+        }
         let click_sounds: Vec<ClickSound> = clicker.drain_sounds().collect();
         let sound_start = TickStart::of(&player);
         let output = player.tick(&world, &input);
@@ -1016,6 +1020,31 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
         }
     }
     Ok(fall.map_or_else(Vec::new, |fall| fall.verify(name)))
+}
+
+#[test]
+fn build_height_warning_arrives_as_translated_chat() -> Result {
+    let trace: Value =
+        serde_json::from_str(include_str!("../traces/1.8.9/placement_height_top.json"))?;
+    let warning = trace["ticks"]
+        .as_array()
+        .ok_or("height trace ticks")?
+        .iter()
+        .flat_map(|tick| tick["received"].as_array().into_iter().flatten())
+        .find(|message| message["type"] == "chat")
+        .ok_or("build height warning")?;
+    let wire = warning["wire"].as_str().ok_or("chat packet")?;
+    let bytes = (0..wire.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&wire[i..i + 2], 16))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let message = ChatMessage::decode_body(&mut bytes.as_slice())?;
+    let content: Value = serde_json::from_str(&message.json)?;
+    assert_eq!(content["translate"], "build.tooHigh");
+    assert!(matches!(&content["with"][0], Value::String(limit) if limit == "256"));
+    assert_eq!(content["color"], "red");
+    assert_eq!(message.position, 1);
+    Ok(())
 }
 
 #[test]
