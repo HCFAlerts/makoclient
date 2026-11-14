@@ -1683,6 +1683,49 @@ mod outline_tests {
     }
 
     #[test]
+    fn plants_and_flat_blocks_without_collision_are_targets() {
+        let mut world = world();
+        let mut scratch = Vec::new();
+        for id in [
+            6u16, 31, 32, 37, 38, 39, 40, 51, 55, 59, 70, 72, 83, 111, 132, 175,
+        ] {
+            world.set_block(1, 60, 1, BlockState::new(id, 0));
+            assert!(
+                outline_box(&world, [1, 60, 1], &mut scratch).is_some(),
+                "block {id}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_pick_ray_hits_tall_grass_and_mushrooms() {
+        let mut world = world();
+        let mut scratch = Vec::new();
+        for id in [31u16, 39, 175, 55] {
+            world.set_block(1, 60, 1, BlockState::new(id, 1));
+            let picked = pick(
+                &world,
+                [1.5, 61.6, 1.5],
+                0.0,
+                90.0,
+                false,
+                std::iter::empty(),
+                &mut scratch,
+            );
+            assert!(
+                matches!(
+                    picked,
+                    Pick::Block {
+                        block: [1, 60, 1],
+                        ..
+                    }
+                ),
+                "block {id}: {picked:?}"
+            );
+        }
+    }
+
+    #[test]
     fn eye_medium_follows_the_liquid_surface() {
         let mut world = world();
         assert_eq!(eye_medium(&world, [1.5, 60.5, 1.5]), Medium::Air);

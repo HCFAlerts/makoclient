@@ -697,6 +697,20 @@ fn connect(
     })
 }
 
+fn error_reason(error: &Error) -> String {
+    match error {
+        Error::Io(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            ) =>
+        {
+            "Timed out".into()
+        }
+        other => other.to_string(),
+    }
+}
+
 fn write_loop(mut stream: Writer, mut codec: FrameCodec, rx: Receiver<Outgoing>) {
     let mut buf = Vec::new();
     while let Ok(message) = rx.recv() {
@@ -731,7 +745,7 @@ impl ReadLoop {
     fn run(&mut self) {
         let reason = match self.pump() {
             Ok(reason) => reason,
-            Err(e) => Some(e.to_string()),
+            Err(e) => Some(error_reason(&e)),
         };
         if let Some(reason) = reason
             && !self.shared.closing.load(Ordering::Acquire)
@@ -1271,6 +1285,14 @@ mod tests {
     use crate::play::players::{Animation, EntityMetadata, EntityStatus, PlayerListItem};
 
     const WAIT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn a_socket_timeout_reads_as_timed_out() {
+        let timeout = Error::Io(std::io::Error::from(std::io::ErrorKind::TimedOut));
+        assert_eq!(error_reason(&timeout), "Timed out");
+        let reset = Error::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+        assert!(error_reason(&reset).starts_with("io error"));
+    }
 
     struct ServerSide {
         stream: CipherWriter<TcpStream>,

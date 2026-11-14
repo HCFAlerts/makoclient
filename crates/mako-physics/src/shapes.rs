@@ -674,6 +674,9 @@ const WALL_SIGN: u8 = 12;
 const CROP: u8 = 13;
 const STEM: u8 = 14;
 const SUGAR_CANE: u8 = 15;
+const MUSHROOM: u8 = 16;
+const FLAT: u8 = 17;
+const PLATE: u8 = 18;
 
 const fn build_outline() -> [u8; 256] {
     let mut t = [0u8; 256];
@@ -705,6 +708,16 @@ const fn build_outline() -> [u8; 256] {
     t[104] = STEM;
     t[105] = STEM;
     t[83] = SUGAR_CANE;
+    t[39] = MUSHROOM;
+    t[40] = MUSHROOM;
+    t[51] = FULL_OUTLINE;
+    t[55] = FLAT;
+    t[111] = FLAT;
+    t[132] = FLAT;
+    t[70] = PLATE;
+    t[72] = PLATE;
+    t[147] = PLATE;
+    t[148] = PLATE;
     t
 }
 
@@ -848,6 +861,25 @@ pub fn selection_boxes(
         STEM => {
             let height = f64::from((meta & 7) + 1) * 0.125;
             put([0.375, 0.0, 0.375, 0.625, height, 0.625]);
+            return true;
+        }
+        MUSHROOM => {
+            let f = 0.2f32;
+            put(single([0.5 - f, 0.0, 0.5 - f, 0.5 + f, f * 2.0, 0.5 + f]));
+            return true;
+        }
+        FLAT => {
+            let height = match id {
+                111 => 0.015625,
+                132 => 0.15625,
+                _ => 0.0625,
+            };
+            put([0.0, 0.0, 0.0, 1.0, height, 1.0]);
+            return true;
+        }
+        PLATE => {
+            let height = if meta > 0 { 0.03125 } else { 0.0625 };
+            put([0.0625, 0.0, 0.0625, 0.9375, height, 0.9375]);
             return true;
         }
         SUGAR_CANE => {

@@ -3,6 +3,7 @@ mod activate;
 mod attribute;
 mod combat;
 mod dig;
+mod dropped;
 mod fall;
 mod liquid;
 mod math;
@@ -25,6 +26,7 @@ pub use combat::{
     UseTicks, distance, entity_box, eye_medium, intercept, look_vector, outline_box, pick,
 };
 pub use dig::is_diggable;
+pub use dropped::DroppedItem;
 pub use fall::{fall_damage, landing_multiplier};
 pub use math::{cos, floor_double, sin, sqrt_float};
 pub use player::{
