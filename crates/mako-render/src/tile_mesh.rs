@@ -11,7 +11,7 @@ pub const MAX_SIGN_WIDTH: f32 = 90.0;
 const SIGN_SCALE: f32 = 0.666_666_7;
 const TEXT_SCALE: f32 = 0.016_666_668 * SIGN_SCALE;
 const BEAM_TOP: i32 = 256;
-const LAYER_STEP: f32 = 0.0004;
+const LAYER_STEP: f32 = 0.1;
 const SHEET_W: f32 = TILE_SHEET_WIDTH as f32;
 const SHEET_H: f32 = TILE_SHEET_HEIGHT as f32;
 
@@ -299,7 +299,7 @@ impl Painter<'_> {
         self.region(
             matrix,
             [p(x1, y0, z1), p(x0, y0, z1), p(x0, y1, z1), p(x1, y1, z1)],
-            (tu + dz + dx + dz, tv + dz, dx, dy),
+            (tu + dz, tv + dz, dx, dy),
             None,
         );
     }
@@ -685,7 +685,7 @@ impl TileBuilder {
         };
         let matrix = Mat4::from_translation(origin)
             * Mat4::from_scale(Vec3::new(-1.0, -1.0, 1.0))
-            * rotation_y(degrees);
+            * rotation_y(degrees + 180.0);
         let Some(mut painter) = self.painter(out, name, light, [1.0; 4]) else {
             return;
         };
@@ -718,7 +718,7 @@ impl TileBuilder {
     ) {
         let standing = block.id() == STANDING_BANNER;
         debug_assert!(standing || block.id() == WALL_BANNER);
-        let origin = Vec3::new(at[0] as f32 + 0.5, at[1] as f32 + 0.75, at[2] as f32 + 0.5);
+        let origin = Vec3::new(at[0] as f32 + 0.5, at[1] as f32 + 0.5, at[2] as f32 + 0.5);
         let frame = if standing {
             Mat4::from_translation(origin) * rotation_y(-(f32::from(block.meta()) * 360.0 / 16.0))
         } else {
@@ -736,7 +736,7 @@ impl TileBuilder {
         if let Some(mut painter) = self.painter(out, "banner_base", light, [1.0; 4]) {
             painter.cuboid(
                 &model,
-                [-10.0, 0.0, -2.0],
+                [-10.0, -32.0, -2.0],
                 [20.0, 40.0, 1.0],
                 (0.0, 0.0),
                 0.0,
@@ -767,16 +767,16 @@ impl TileBuilder {
         for (index, (file, color)) in layers.into_iter().enumerate() {
             let rgb = dye_color(color);
             let name = format!("banner/{file}");
-            let Some(mut painter) = self.painter(out, &name, light, [rgb[0], rgb[1], rgb[2], 1.0])
+            let Some(mut painter) = self.painter(out, &name, light, [rgb[0], rgb[1], rgb[2], 2.0])
             else {
                 continue;
             };
             painter.slab_faces(
                 &model,
-                [-10.0, 0.0, -2.0],
+                [-10.0, -32.0, -2.0],
                 [20.0, 40.0, 1.0],
                 (0.0, 0.0),
-                LAYER_STEP * 16.0 * (index as f32 + 1.0),
+                LAYER_STEP * (index as f32 + 1.0),
             );
         }
     }
@@ -1033,4 +1033,85 @@ fn chest_animating(world: &World, at: [i32; 3], block: BlockState) -> bool {
 
 pub fn is_wall_block(id: u16) -> bool {
     matches!(id, WALL_SIGN | WALL_BANNER)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mako_world::{Column, ColumnPos, Section};
+
+    #[test]
+    fn pattern_codes_map_to_files() {
+        assert_eq!(pattern_file("bs"), Some("stripe_bottom"));
+        assert_eq!(pattern_file("cbo"), Some("curly_border"));
+        assert_eq!(pattern_file("zzz"), None);
+        for (_, file) in PATTERN_FILES {
+            assert!(mako_assets::BANNER_PATTERNS.contains(&file), "{file}");
+        }
+    }
+
+    #[test]
+    fn dye_colors_follow_dye_order() {
+        assert_eq!(dye_color(15), [240.0 / 255.0; 3]);
+        assert_eq!(dye_color(31), dye_color(15));
+        assert!(dye_color(0)[0] < 0.2);
+    }
+
+    fn world_with_column() -> World {
+        let mut world = World::new();
+        let mut column = Column::empty();
+        for y in 0..16 {
+            column.sections[y] = Some(Section::empty());
+        }
+        world.insert_column(ColumnPos { x: 0, z: 0 }, column);
+        world
+    }
+
+    #[test]
+    fn beam_runs_to_the_sky_and_stops_at_solid_blocks() {
+        let mut world = world_with_column();
+        world.set_block(1, 10, 1, BlockState::new(138, 0));
+        let open = beam_segments(&world, [1, 10, 1]);
+        assert_eq!(open.len(), 1);
+        assert_eq!((open[0].from, open[0].to), (11, BEAM_TOP));
+        world.set_block(1, 40, 1, BlockState::new(1, 0));
+        assert!(beam_segments(&world, [1, 10, 1]).is_empty());
+    }
+
+    #[test]
+    fn stained_glass_tints_and_splits_the_beam() {
+        let mut world = world_with_column();
+        world.set_block(1, 10, 1, BlockState::new(138, 0));
+        world.set_block(1, 11, 1, BlockState::new(95, 14));
+        let segments = beam_segments(&world, [1, 10, 1]);
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].color, GLASS_RGB[14]);
+        world.set_block(1, 20, 1, BlockState::new(95, 3));
+        let split = beam_segments(&world, [1, 10, 1]);
+        assert_eq!(split.len(), 2);
+        assert_ne!(split[1].color, split[0].color);
+    }
+
+    #[test]
+    fn walls_and_signs_are_recognised() {
+        assert!(is_wall_block(68));
+        assert!(is_wall_block(177));
+        assert!(!is_wall_block(63));
+    }
+
+    #[test]
+    fn chest_sides_follow_the_block_meta() {
+        assert_eq!(side_of(2), Side::North);
+        assert_eq!(side_of(3), Side::South);
+        assert_eq!(side_of(4), Side::West);
+        assert_eq!(side_of(5), Side::East);
+    }
+
+    #[test]
+    fn face_shade_matches_block_faces() {
+        let up = [Vec3::ZERO, Vec3::Z, Vec3::new(1.0, 0.0, 1.0), Vec3::X];
+        assert_eq!(face_shade(&up), 1.0);
+        let down = [up[0], up[3], up[2], up[1]];
+        assert_eq!(face_shade(&down), 0.5);
+    }
 }

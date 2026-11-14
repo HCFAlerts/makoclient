@@ -242,6 +242,92 @@ fn crack_blocks(world: &mut World) {
     }
 }
 
+fn tile_blocks(world: &mut World) {
+    use mako_world::TileData;
+    for x in -10..20 {
+        for z in -9..14 {
+            world.set_block(x, 60, z, BlockState::new(2, 0));
+            for y in 61..90 {
+                world.set_block(x, y, z, BlockState::AIR);
+            }
+        }
+    }
+    let row = 5;
+    let place = |world: &mut World, x: i32, y: i32, id: u16, meta: u8| {
+        world.set_block(x, y, row, BlockState::new(id, meta));
+    };
+    place(world, -5, 61, 54, 2);
+    place(world, -4, 61, 54, 2);
+    place(world, -2, 61, 54, 2);
+    place(world, -1, 61, 130, 2);
+    place(world, 0, 61, 146, 2);
+    place(world, 2, 61, 63, 8);
+    for x in 3..=6 {
+        place(world, x, 61, 144, 1);
+        world.tiles.set_data(
+            [x, 61, row],
+            TileData::Skull {
+                kind: 4,
+                rotation: ((x - 3) * 5 + 6) as u8,
+                owner: None,
+            },
+        );
+    }
+    place(world, 7, 61, 176, 8);
+    place(world, 9, 61, 138, 0);
+    place(world, 9, 60, 133, 0);
+    place(world, 11, 61, 116, 0);
+    place(world, 13, 61, 52, 0);
+    place(world, 14, 61, 63, 8);
+    for z in 7..9 {
+        world.set_block(2, 61, z, BlockState::new(68, 2));
+    }
+    world.set_block(0, 62, row, BlockState::new(68, 2));
+    let lines = |a: &str, b: &str| {
+        [
+            a.to_string(),
+            b.to_string(),
+            String::new(),
+            "Mako".to_string(),
+        ]
+    };
+    world.tiles.set_data(
+        [2, 61, row],
+        TileData::Sign {
+            lines: lines("Hello", "World"),
+        },
+    );
+    world.tiles.set_data(
+        [14, 61, row],
+        TileData::Sign {
+            lines: lines("Second", "sign"),
+        },
+    );
+    world.tiles.set_data(
+        [0, 62, row],
+        TileData::Sign {
+            lines: lines("Wall", "sign"),
+        },
+    );
+    world.tiles.set_data(
+        [7, 61, row],
+        TileData::Banner {
+            base: 15,
+            patterns: vec![("bs".into(), 1), ("cr".into(), 11), ("mc".into(), 4)],
+        },
+    );
+    world
+        .tiles
+        .set_data([9, 61, row], TileData::Beacon { levels: 4 });
+    world.tiles.open_lid([-4, 61, row], 1);
+    world.tiles.open_lid([-5, 61, row], 1);
+    world.tiles.open_lid([0, 61, row], 1);
+    for _ in 0..5 {
+        world.tiles.tick();
+    }
+    world.compute_light();
+}
+
 const SKIN_SLOT: u16 = 0;
 const CAPE_SLOT: u16 = 1;
 
@@ -470,6 +556,10 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         demo_world()
     };
     let breaking = scene.name == Some("break-crack");
+    let tiles_scene = scene.name == Some("tiles");
+    if tiles_scene {
+        tile_blocks(&mut world);
+    }
     if breaking {
         crack_blocks(&mut world);
     }
@@ -482,7 +572,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         renderer.world_mut().update_section(pos, mesh);
     }
     let mut sim = Sim::new();
-    let spawn = if lit_scene {
+    let spawn = if tiles_scene {
+        (4.5, 61.0, 1.5, 0.0, 10.0)
+    } else if lit_scene {
         LIGHTING_SPAWN
     } else if breaking {
         CRACK_SPAWN
@@ -576,6 +668,10 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     }
     if let Some(name @ ("hand-empty" | "hand-sword" | "hand-block")) = scene.name {
         hand_scene(&mut renderer, &icons, name, textured);
+    }
+    if tiles_scene {
+        let mut view = crate::tile_view::TileView::load(&atlas, &renderer);
+        view.sync(&world, &mut renderer, 0.5);
     }
     let custom = load_custom(&renderer, scene)?;
     let mut mod_scene = mods_scene(scene);
