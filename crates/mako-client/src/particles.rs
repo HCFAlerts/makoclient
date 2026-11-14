@@ -68,6 +68,7 @@ fn entity_dimensions(kind: EntityKind) -> (f32, f32) {
         EntityKind::Player { .. } => None,
         EntityKind::Mob { kind } => mob_size(kind),
         EntityKind::Object { kind, .. } => object_size(kind),
+        EntityKind::Painting { .. } | EntityKind::XpOrb { .. } => return (0.5, 0.5),
     };
     size.map_or((0.6, 1.8), |size| (size.width, size.height))
 }
@@ -124,7 +125,9 @@ impl Particles {
         let kind = match entity.kind {
             EntityKind::Player { .. } => None,
             EntityKind::Mob { kind } => Some(kind),
-            EntityKind::Object { .. } => return,
+            EntityKind::Object { .. } | EntityKind::Painting { .. } | EntityKind::XpOrb { .. } => {
+                return;
+            }
         };
         if player.fall_distance > 0.0
             && !player.on_ground
