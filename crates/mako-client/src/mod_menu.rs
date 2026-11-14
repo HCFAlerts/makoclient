@@ -851,6 +851,12 @@ fn mod_icon(ui: &mut Ui, id: &str, (cx, cy): (f32, f32), r: f32, color: Color) {
             }
             ring(ui, head, 0.18 * r, w, 0.0, TAU, color);
         }
+        mako_mods::TOGGLE_SNEAK => {
+            ui.line(p(-0.62, -0.5), p(0.0, -0.05), w, color);
+            ui.line(p(0.62, -0.5), p(0.0, -0.05), w, color);
+            ui.line(p(-0.62, 0.15), p(0.0, 0.6), w, color);
+            ui.line(p(0.62, 0.15), p(0.0, 0.6), w, color);
+        }
         mako_mods::TOGGLE_SPRINT => poly(
             ui,
             &[
@@ -3576,6 +3582,7 @@ mod tests {
                 position: Some((1.0, 2.0, 3.0)),
                 yaw: 0.0,
                 sprint: SprintState::Idle,
+                sneak_toggled: false,
                 potions: &[],
                 sample: false,
             }

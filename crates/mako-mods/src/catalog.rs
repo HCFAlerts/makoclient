@@ -113,7 +113,7 @@ pub const STYLE_KEYS: &[&str] = &[
     "match_theme",
 ];
 
-pub const FREELOOK_MODES: &[&str] = &["Hold", "Toggle"];
+pub const FREELOOK_MODES: &[&str] = &["Hold", "Toggle", "Snap"];
 pub const COUNTER_ITEMS: &[&str] = &[
     "Arrows",
     "Golden apples",
@@ -430,6 +430,24 @@ pub const BUILTIN: &[ModInfo] = &[
         hud: Some((1.0, 0.4324)),
         settings: &[
             BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
+        ],
+    },
+    ModInfo {
+        id: crate::TOGGLE_SNEAK,
+        name: "Toggle sneak",
+        description: "Press sneak once to keep sneaking.",
+        category: Category::PvpHud,
+        new: true,
+        hud: Some((0.0, 0.5375)),
+        settings: &[
+            toggle("status", "Show status text", true),
+            NO_BACKGROUND,
             BLUR,
             BACKGROUND_COLOR,
             TEXT_COLOR,
