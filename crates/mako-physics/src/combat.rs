@@ -144,6 +144,7 @@ pub struct ClickEnv<'a> {
     pub yaw: f32,
     pub pitch: f32,
     pub adventure: bool,
+    pub local: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -420,6 +421,7 @@ impl Clicker {
         match placement {
             Placement::Refused | Placement::Declined => return false,
             Placement::Swing => return true,
+            Placement::Assumed if env.local => return false,
             Placement::Assumed => {}
             Placement::Placed { first, second } => {
                 for ([x, y, z], state) in std::iter::once(first).chain(second) {
@@ -1250,6 +1252,7 @@ mod sound_tests {
             yaw: 0.0,
             pitch: 0.0,
             adventure: false,
+            local: false,
         }
     }
 
@@ -1408,6 +1411,53 @@ mod sound_tests {
                 id: 1
             }]
         );
+    }
+
+    fn place_with(held: ItemStack, local: bool) -> (World, Vec<ClickAction>) {
+        let mut world = world_with(DIRT);
+        assert!(world.inventory.set_slot(36, Some(held)));
+        let mut clicker = Clicker::default();
+        let mut out = Vec::new();
+        let input = ClickInput {
+            use_clicks: 1,
+            ..ClickInput::default()
+        };
+        let env = ClickEnv {
+            local,
+            ..env(false)
+        };
+        clicker.tick(&mut world, &aim(), input, &env, &mut out);
+        (world, out)
+    }
+
+    #[test]
+    fn placing_in_survival_takes_one_item_from_the_stack() {
+        let mut held = stack(1);
+        held.count = 3;
+        let (world, out) = place_with(held, true);
+        assert_eq!(world.block(1, 61, 1).id(), 1);
+        assert_eq!(world.inventory.held().map(|s| s.count), Some(2));
+        assert!(out.contains(&ClickAction::Changed { block: [1, 61, 1] }));
+    }
+
+    #[test]
+    fn the_last_item_of_a_stack_empties_the_slot() {
+        let mut held = stack(1);
+        held.count = 1;
+        let (world, _) = place_with(held, true);
+        assert_eq!(world.block(1, 61, 1).id(), 1);
+        assert!(world.inventory.held().is_none());
+    }
+
+    #[test]
+    fn a_block_the_client_cannot_shape_is_kept_when_there_is_no_server_to_decide() {
+        let mut sapling = stack(6);
+        sapling.count = 1;
+        let (world, _) = place_with(sapling.clone(), true);
+        assert_eq!(world.block(1, 61, 1).id(), 0);
+        assert_eq!(world.inventory.held().map(|s| s.count), Some(1));
+        let (online, _) = place_with(sapling, false);
+        assert!(online.inventory.held().is_none());
     }
 
     #[test]

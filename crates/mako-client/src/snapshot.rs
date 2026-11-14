@@ -724,6 +724,7 @@ fn interaction_world() -> Result<World> {
         yaw,
         pitch,
         adventure: false,
+        local: false,
     };
     let input = ClickInput {
         use_clicks: 1,

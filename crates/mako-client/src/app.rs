@@ -1662,6 +1662,7 @@ impl App {
         let self_model = &mut self.self_model;
         let broken = &mut self.broken;
         let survival = &mut self.survival;
+        let local = self.sandbox.is_some();
         let projectiles = &self.projectiles;
         let held = self.attack_held;
         self.sim.ride = self.vehicle.and_then(|id| {
@@ -1758,6 +1759,7 @@ impl App {
                         yaw: player.yaw,
                         pitch: player.pitch,
                         adventure: self.gamemode == 2,
+                        local,
                     };
                     actions.clear();
                     let click_input = ClickInput {
