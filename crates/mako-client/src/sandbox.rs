@@ -30,8 +30,8 @@ impl Practice {
     }
 
     pub fn lod_near_chunks(&self) -> u32 {
-        let inside = (self.center.0 - self.origin.0).abs() <= WORLD_LIMIT - self.view - 1
-            && (self.center.1 - self.origin.1).abs() <= WORLD_LIMIT - self.view - 1;
+        let inside = (self.center.0 - self.origin.0).abs() < WORLD_LIMIT - self.view
+            && (self.center.1 - self.origin.1).abs() < WORLD_LIMIT - self.view;
         if inside { LOD_NEAR_CHUNKS } else { 0 }
     }
 }
