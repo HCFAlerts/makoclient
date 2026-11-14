@@ -1,7 +1,7 @@
 use mako_world::blocks::{RenderKind, RenderTables, StateRender, render_tables, tint};
 use mako_world::flow;
 use mako_world::light::{MAX_LIGHT, light_tables};
-use mako_world::model_state::{self, Dynamic};
+use mako_world::model_state;
 use mako_world::{BlockState, ColumnPos, SECTION_SIZE, Section, SectionPos, World};
 use rayon::prelude::*;
 
@@ -657,24 +657,15 @@ impl Mesher {
                             let neighbour = |dx: i32, dy: i32, dz: i32| {
                                 padded[i.wrapping_add_signed(cell_offset(dx, dy, dz))]
                             };
-                            let model = set.kind(state).and_then(|kind| {
-                                let code = match kind {
-                                    Dynamic::Static => 0,
-                                    Dynamic::Fire => {
-                                        model_state::code(kind, state, neighbour)
-                                            | model_state::fire_variant(
-                                                section.x * SECTION_SIZE as i32 + x as i32,
-                                                section.y * SECTION_SIZE as i32 + y as i32,
-                                                section.z * SECTION_SIZE as i32 + z as i32,
-                                            )
-                                    }
-                                    Dynamic::Pot => pots
-                                        .iter()
-                                        .find(|(cell, _)| usize::from(*cell) == i)
-                                        .map_or(0, |(_, contents)| *contents),
-                                    _ => model_state::code(kind, state, neighbour),
-                                };
-                                set.model(state, code)
+                            let world_pos = [
+                                section.x * SECTION_SIZE as i32 + x as i32,
+                                section.y * SECTION_SIZE as i32 + y as i32,
+                                section.z * SECTION_SIZE as i32 + z as i32,
+                            ];
+                            let model = set.resolve(state, world_pos, neighbour, || {
+                                pots.iter()
+                                    .find(|(cell, _)| usize::from(*cell) == i)
+                                    .map_or(0, |(_, contents)| *contents)
                             });
                             if let Some(model) = model {
                                 let pass = if model.translucent {

@@ -104,6 +104,26 @@ impl ModelSet {
         self.models.get(slot as usize)
     }
 
+    pub fn resolve(
+        &self,
+        state: BlockState,
+        pos: [i32; 3],
+        at: impl Fn(i32, i32, i32) -> BlockState,
+        pot: impl FnOnce() -> u8,
+    ) -> Option<&Model> {
+        let kind = self.kind(state)?;
+        let code = match kind {
+            Dynamic::Static => 0,
+            Dynamic::Fire => {
+                model_state::code(kind, state, at)
+                    | model_state::fire_variant(pos[0], pos[1], pos[2])
+            }
+            Dynamic::Pot => pot(),
+            _ => model_state::code(kind, state, at),
+        };
+        self.model(state, code)
+    }
+
     pub fn quads(&self, model: &Model) -> &[ModelQuad] {
         &self.quads[model.start as usize..(model.start + model.len) as usize]
     }
