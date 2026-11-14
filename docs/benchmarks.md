@@ -348,3 +348,17 @@ Median average FPS 1420 → 2161 (+52 %); the lows and p99 are about the same (t
 | chunk decode (ms) | 14.1 | 16.4 |
 
 The client meshes on worker threads, so the parallel number is the one players feel.
+
+## Frame time, input delay and frames on screen (2026-11-14)
+
+Tool: `MAKO_FRAME_STATS=1` with `MAKO_FRAME_STATS_SCENE=still|turn|heavy` (also `_WINDOW=WxH`, `_FULLSCREEN`, `_SECONDS`, `_WARMUP`, `_FPS_LIMIT`, `_NOHUD`). A run prints FPS drawn and FPS shown (present calls per second), frame time lows, the spacing of shown frames, the input delay (input event to the present call of the first shown frame that uses it) and the worst frames with their slow stages.
+
+Turn scene, RX 6650 XT, Dx12, Immediate, release, medians of 3 (full table and every A/B in draft PR #43):
+
+| Mode | FPS drawn | FPS shown | Shown p99 | Input delay avg / p99 |
+|---|---|---|---|---|
+| Window 1280x720, before (present every 2 ms) | 6874 | 482 | - | 1.27 / 2.33 ms |
+| Window 1280x720, now (every 1 ms) | 7663 | 939 | 1.32 ms | 0.72 / 1.36 ms |
+| Borderless fullscreen, now (every 0.5 ms) | 4675 | 1685 | 0.87 ms | 0.63 / 1.53 ms |
+
+Limits: one `queue.submit` costs about 0.05 ms, so about 10,000-16,000 frames drawn per second is the ceiling with one submit per frame. DXGI present calls block when presents come closer than about 1 ms (window) or 0.5 ms (fullscreen) on this PC.
