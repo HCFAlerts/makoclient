@@ -1686,7 +1686,9 @@ mod outline_tests {
     fn plants_and_flat_blocks_without_collision_are_targets() {
         let mut world = world();
         let mut scratch = Vec::new();
-        for id in [6u16, 31, 32, 37, 38, 39, 40, 51, 55, 59, 70, 72, 83, 111, 132, 175] {
+        for id in [
+            6u16, 31, 32, 37, 38, 39, 40, 51, 55, 59, 70, 72, 83, 111, 132, 175,
+        ] {
             world.set_block(1, 60, 1, BlockState::new(id, 0));
             assert!(
                 outline_box(&world, [1, 60, 1], &mut scratch).is_some(),
@@ -1711,7 +1713,13 @@ mod outline_tests {
                 &mut scratch,
             );
             assert!(
-                matches!(picked, Pick::Block { block: [1, 60, 1], .. }),
+                matches!(
+                    picked,
+                    Pick::Block {
+                        block: [1, 60, 1],
+                        ..
+                    }
+                ),
                 "block {id}: {picked:?}"
             );
         }

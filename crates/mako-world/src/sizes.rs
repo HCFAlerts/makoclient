@@ -178,7 +178,7 @@ impl crate::Entity {
 
 #[cfg(test)]
 mod tests {
-    use crate::{Entity, EntityKind, FixedPos, MetaValue};
+    use crate::{Entity, EntityKind, FixedPos};
 
     fn entity(kind: EntityKind) -> Entity {
         Entity::new(kind, FixedPos { x: 0, y: 0, z: 0 }, 0, 0)
@@ -196,8 +196,8 @@ mod tests {
     #[test]
     fn every_hostile_and_passive_mob_can_be_targeted() {
         for kind in [
-            50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 64, 65, 66, 67, 68, 90, 91, 92,
-            93, 94, 95, 96, 97, 98, 99, 100, 101, 120,
+            50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 64, 65, 66, 67, 68, 90, 91, 92, 93,
+            94, 95, 96, 97, 98, 99, 100, 101, 120,
         ] {
             assert!(mob(kind).target_size().is_some(), "mob {kind}");
         }
@@ -240,6 +240,10 @@ mod tests {
             0.9875
         );
         assert!(with_meta(object(78), 10, 16).target_size().is_none());
-        assert!(entity(EntityKind::Player { uuid: 1 }).target_size().is_none());
+        assert!(
+            entity(EntityKind::Player { uuid: 1 })
+                .target_size()
+                .is_none()
+        );
     }
 }
