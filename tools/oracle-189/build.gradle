@@ -49,6 +49,9 @@ loom {
 				vmArg "-Dmako.bench.seconds=${project.findProperty('benchSeconds') ?: '30'}"
 				programArgs "--server", "127.0.0.1", "--port", "${project.benchPort}", "--width", "1280", "--height", "720"
 			} else {
+				if (project.hasProperty("chatItemOut")) {
+					vmArg "-Dmako.oracle.chat-item=${project.chatItemOut}"
+				}
 				if (project.hasProperty('outlineOut')) {
 					vmArg "-Dmako.oracle.outlines=${project.outlineOut}"
 				}

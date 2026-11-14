@@ -6,6 +6,7 @@ mod boss;
 mod bot;
 mod brand;
 mod chat;
+mod chat_item;
 mod chat_view;
 mod containers;
 mod crash;

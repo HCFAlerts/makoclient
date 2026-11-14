@@ -534,7 +534,8 @@ impl Hud {
         self.draw_chat(ui, size, now);
         self.server_ui.draw(ui, &self.font);
         if let Screen::Chat(_) = self.screen {
-            self.chat.draw_hover(ui, &self.font, self.cursor, true);
+            self.chat
+                .draw_hover(ui, &self.font, &self.lang, self.cursor, true);
         }
         if self.screen == Screen::Paused && !self.covered {
             self.pause_menu(ui, size);

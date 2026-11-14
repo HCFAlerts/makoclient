@@ -22,8 +22,6 @@ const TEXT: u32 = 0x404040;
 const WHITE: u32 = 0xffffff;
 const SHEET_BOTTOM: f32 = 126.0;
 const CHEST_BOTTOM_HEIGHT: f32 = 96.0;
-const TOOLTIP_BACKGROUND: u32 = 0xf0100010;
-const TOOLTIP_BORDER: u32 = 0x505000ff;
 const PLAYER_ANCHOR: (f32, f32) = (51.0, 75.0);
 const PLAYER_EYE_LIFT: f32 = 50.0;
 const EFFECT_PANEL: (f32, f32) = (140.0, 32.0);
@@ -394,7 +392,7 @@ impl ContainerUi {
         if let Some(stack) = &self.session.cursor {
             draw_stack(ui, font, icons, mx - 8.0, my - 8.0, stack);
         } else if let Some(stack) = hover.and_then(|i| window.stack(inv, i)) {
-            Self::tooltip(ui, font, lang, stack, mx, my, (w, h));
+            Self::tooltip(ui, font, lang, stack, mx, my);
         }
         preview
     }
@@ -646,7 +644,7 @@ impl ContainerUi {
         if let Some(stack) = self.creative.cursor() {
             draw_stack(ui, font, icons, mx - 8.0, my - 8.0, stack);
         } else if let Some(stack) = hover.and_then(|i| slots.get(i)).and_then(|s| s.as_ref()) {
-            Self::tooltip(ui, font, lang, stack, mx, my, (w, h));
+            Self::tooltip(ui, font, lang, stack, mx, my);
         } else if let Some(i) = self.creative.tab_at(rx, ry)
             && TABS[i].tooltip
         {
@@ -655,7 +653,7 @@ impl ContainerUi {
                 text: name,
                 color: rgb(WHITE),
             };
-            Self::tooltip_lines(ui, font, &[line], mx, my, (w, h));
+            tooltip::draw_lines(ui, font, &[line], mx, my);
         }
         preview
     }
@@ -667,59 +665,9 @@ impl ContainerUi {
         stack: &ItemStack,
         x: f32,
         y: f32,
-        (w, h): (f32, f32),
     ) {
         let lines = tooltip::lines(stack, lang);
-        Self::tooltip_lines(ui, font, &lines, x, y, (w, h));
-    }
-
-    fn tooltip_lines(
-        ui: &mut Ui,
-        font: &BitmapFont,
-        lines: &[tooltip::Line],
-        x: f32,
-        y: f32,
-        (w, h): (f32, f32),
-    ) {
-        let width = lines
-            .iter()
-            .map(|l| font.width(&l.text))
-            .fold(0.0, f32::max);
-        let height = 8.0 + (lines.len().saturating_sub(1)) as f32 * 10.0 + 2.0;
-        let mut left = x + 12.0;
-        if left + width + 4.0 > w {
-            left = x - 16.0 - width;
-        }
-        let top = (y - 12.0).clamp(4.0, (h - height - 4.0).max(4.0));
-        ui.rect(
-            left - 3.0,
-            top - 4.0,
-            width + 6.0,
-            height + 8.0,
-            rgba(TOOLTIP_BACKGROUND & 0xffffff, 0.94),
-            0.0,
-        );
-        ui.rect(
-            left - 3.0,
-            top - 4.0,
-            width + 6.0,
-            1.0,
-            rgba(TOOLTIP_BORDER & 0xffffff, 0.8),
-            0.0,
-        );
-        ui.rect(
-            left - 3.0,
-            top + height + 3.0,
-            width + 6.0,
-            1.0,
-            rgba(0x28007f, 0.8),
-            0.0,
-        );
-        let mut at = top;
-        for (i, line) in lines.iter().enumerate() {
-            font.draw(ui, left, at, &line.text, line.color);
-            at += if i == 0 { 12.0 } else { 10.0 };
-        }
+        tooltip::draw_lines(ui, font, &lines, x, y);
     }
 }
 
