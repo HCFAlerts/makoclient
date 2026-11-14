@@ -2,6 +2,7 @@
 
 mod atlas;
 mod items;
+mod lang;
 mod skin;
 mod store;
 
@@ -14,6 +15,7 @@ pub use atlas::{MAX_ATLAS_SIZE, pack_atlas};
 pub use items::{
     GuiQuad, HeldModel, HeldQuad, ICON, ItemDisplay, ItemModel, ItemModels, Layer, TINT_NONE,
 };
+pub use lang::{LanguageInfo, languages, read_language};
 pub use skin::{
     CAPE_HEIGHT, CAPE_WIDTH, LEGACY_SKIN_HEIGHT, MAX_TEXTURE_BYTES, convert_skin, player_cape,
     player_skin,

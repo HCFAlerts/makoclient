@@ -13,7 +13,8 @@ use mako_world::ItemStack;
 pub const MAX_CHAT_CHARS: usize = 100;
 pub const MAX_PLUGIN_DATA: usize = 32767;
 const MAX_CHANNEL_CHARS: usize = 20;
-const MAX_LOCALE_CHARS: usize = 16;
+// The vanilla 1.8.9 server rejects locales longer than 7 UTF-16 units.
+pub(crate) const MAX_LOCALE_CHARS: usize = 7;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeepAlive {
