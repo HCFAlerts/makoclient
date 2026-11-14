@@ -651,9 +651,9 @@ impl WorldRenderer {
         let mut quads = 0u64;
         for v in &self.visible {
             if let Some(s) = &self.slots[v.slot as usize] {
-                for kind in 0..3 {
+                for (kind, counts) in s.face_counts.iter().enumerate() {
                     let mask = if kind == 1 { ALL_FACES } else { v.faces };
-                    for_each_run(&s.face_counts[kind], mask, |_, len| {
+                    for_each_run(counts, mask, |_, len| {
                         draw_calls += 1;
                         quads += u64::from(len / 4);
                     });

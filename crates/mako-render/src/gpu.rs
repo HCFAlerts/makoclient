@@ -13,7 +13,7 @@ use crate::first_person::hand_projection;
 use crate::outline::OutlineRenderer;
 use crate::pacing::{InFlight, MAX_FRAMES_IN_FLIGHT, PresentPacer};
 use crate::sky::SkyRenderer;
-use crate::ui::{Ui, UiRenderer};
+use crate::ui::{ICON_SIZE, Ui, UiRenderer};
 use crate::world_renderer::WorldRenderer;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -412,6 +412,12 @@ impl Renderer {
 
     pub fn set_skin_slot(&self, slot: u16, image: &Image) -> bool {
         self.entity_renderer.set_slot(&self.queue, slot, image)
+    }
+
+    pub fn set_server_icon(&self, slot: u16, image: &Image) -> bool {
+        image.width == ICON_SIZE
+            && image.height == ICON_SIZE
+            && self.ui_renderer.set_icon(&self.queue, slot, &image.rgba)
     }
 
     pub fn entities_mut(&mut self) -> &mut EntityMesh {

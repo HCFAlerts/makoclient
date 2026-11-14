@@ -158,6 +158,88 @@ fn options_scene(scene: &Scene) -> Option<OptionsMenu> {
     Some(menu)
 }
 
+fn scene_icon() -> mako_assets::Image {
+    let size = crate::favicon::SIZE;
+    let mut rgba = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            let border = x < 2 || y < 2 || x >= size - 2 || y >= size - 2;
+            let pixel = if border {
+                [0xe0, 0xf7, 0xfa, 0xff]
+            } else if (x + y) / 10 % 2 == 0 {
+                [0x2e, 0xc4, 0xb6, 0xff]
+            } else {
+                [0x0d, 0x1b, 0x2a, 0xff]
+            };
+            rgba.extend_from_slice(&pixel);
+        }
+    }
+    mako_assets::Image {
+        width: size,
+        height: size,
+        rgba,
+    }
+}
+
+fn scene_ping(
+    motd: &str,
+    online: i32,
+    max: i32,
+    millis: u128,
+    lang: &Translations,
+) -> crate::menu::Ping {
+    let json = serde_json::json!({ "text": motd }).to_string();
+    crate::menu::Ping::Online {
+        motd: crate::chat::parse(&json, lang),
+        online,
+        max,
+        millis,
+        version: "1.8.9".into(),
+        protocol: mako_protocol::PROTOCOL_VERSION,
+        favicon: None,
+    }
+}
+
+fn servers_scene(
+    menu: &mut crate::menu::Menu,
+    name: &str,
+    size: (f32, f32),
+    lang: &Arc<Translations>,
+) {
+    let entry = |name: &str, address: &str, icon: Option<String>| crate::menu::ServerEntry {
+        name: name.into(),
+        address: address.into(),
+        icon,
+    };
+    let icon = crate::favicon::data_url(&scene_icon()).unwrap_or_default();
+    let mut servers = vec![
+        entry("Local test server", "127.0.0.1:25570", Some(icon)),
+        entry("Practice", "practice.example.net", None),
+    ];
+    if name != "servers" {
+        servers.push(entry("Duels", "duels.example.net", None));
+    }
+    menu.servers = servers;
+    menu.set_ping(0, scene_ping("Mako practice and duels", 12, 100, 24, lang));
+    menu.set_ping(1, scene_ping("Waiting for players", 3, 20, 180, lang));
+    if name == "servers" {
+        let address = std::net::SocketAddrV4::new(std::net::Ipv4Addr::new(192, 168, 1, 42), 25565);
+        menu.set_lan_games(vec![crate::lan::Game::new("My World", address)]);
+    }
+    menu.page = crate::menu::Page::Servers { selected: Some(0) };
+    let left = size.0 / 2.0 - 152.5;
+    match name {
+        "servers-drag" => {
+            menu.set_cursor(left + 150.0, 50.0);
+            menu.click(size, lang);
+            menu.set_cursor(left + 150.0, 122.0);
+            menu.drag_move(size);
+        }
+        "servers-hover" => menu.set_cursor(left + 18.0, 86.0),
+        _ => {}
+    }
+}
+
 const SKY_RENDER_DISTANCE: u32 = 6;
 
 fn sky_scene(name: Option<&str>) -> Option<(f64, f32, f32)> {
@@ -759,26 +841,24 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         let volumes = mako_audio::Volumes::default();
         menu.draw(ui, &font, &GameOptions::default(), &volumes);
     }
-    if let Some(name @ ("title" | "title-sakura" | "servers")) = scene.name {
+    if let Some(name @ ("title" | "title-sakura" | "servers" | "servers-drag" | "servers-hover")) =
+        scene.name
+    {
         let mut title = crate::menu::Menu::new("MakoDev");
         title.set_wallpaper(title_wallpaper);
-        if name == "servers" {
-            title.servers = vec![
-                crate::menu::ServerEntry {
-                    name: "Local test server".into(),
-                    address: "127.0.0.1:25570".into(),
-                },
-                crate::menu::ServerEntry {
-                    name: "Practice".into(),
-                    address: "practice.example.net".into(),
-                },
-            ];
-            title.page = crate::menu::Page::Servers { selected: Some(0) };
+        if name.starts_with("servers") {
+            servers_scene(
+                &mut title,
+                name,
+                (width as f32 / scale, height as f32 / scale),
+                &lang,
+            );
         }
         if let Some((x, y)) = scene.cursor {
             title.set_cursor(x, y);
         }
         title.draw(ui, &font, std::time::Instant::now(), title_theme);
+        title.pump_icons(&renderer);
     }
     if let Some(preview) = preview {
         let mut own = snapshot_player(Vec3::ZERO, 0.0, SkinModel::Classic, custom, textured);
