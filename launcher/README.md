@@ -29,7 +29,9 @@ For a browser-only visual preview: `node tools/serve.mjs launcher 4322`. Launch 
 - Mods: a coming-soon page with the official Peakstone mark bundled locally.
 - Settings: toggles and update channels save on change. The Dev player name saves on Enter or when the field loses focus. Vertical sync applies the next time the game launches. The checker-texture switch exists only in the Dev build; normal builds ignore a saved `checker` value and never pass `--checker`.
 - Session: prevent duplicate client launches, detect exit status, stop a running client and launch again.
-- Client log: inspect or refresh the latest 16 KB of client output inside the launcher.
+- Client log: the latest 16 KB of client output, reloaded every second while the log is open.
+- Instance Settings: vertical sync for the selected version (and checker textures in the Dev build).
+- The launcher window hides while the game runs and comes back when the game exits, also after a crash.
 - Closing the launcher leaves the client running. Stopping a client from the launcher terminates that process.
 
 Preferences are stored in Tauri's per-user application config directory under `eu.makomc.launcher/preferences.json`. Client output is written to `client.log` in Tauri's application log directory. Invalid preferences fall back to defaults with a visible warning; the original file is retained until the user saves changes.

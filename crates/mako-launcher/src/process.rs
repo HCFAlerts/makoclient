@@ -1,12 +1,42 @@
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use mako_auth::GameSession;
 use serde::Serialize;
+use tauri::{AppHandle, Manager};
 
 use crate::preferences::Preferences;
 use crate::versions;
+
+pub const MAIN_WINDOW: &str = "main";
+const EXIT_POLL: Duration = Duration::from_millis(500);
+
+pub fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+pub fn hide_until_exit(app: &AppHandle, running: fn(&AppHandle) -> bool) {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        let _ = window.hide();
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        wait_for_exit(|| running(&app), EXIT_POLL).await;
+        show_main_window(&app);
+    });
+}
+
+async fn wait_for_exit(mut running: impl FnMut() -> bool, tick: Duration) {
+    while running() {
+        tokio::time::sleep(tick).await;
+    }
+}
 
 #[derive(Clone, Default, Serialize)]
 pub struct Session {
@@ -232,6 +262,19 @@ mod tests {
         );
         assert!(args.iter().all(|arg| !arg.contains("SECRET-VALUE")));
         Ok(())
+    }
+
+    #[test]
+    fn waits_until_the_client_stops_running() {
+        let mut checks = 0;
+        tauri::async_runtime::block_on(wait_for_exit(
+            || {
+                checks += 1;
+                checks < 3
+            },
+            Duration::from_millis(1),
+        ));
+        assert_eq!(checks, 3);
     }
 
     #[test]

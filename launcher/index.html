@@ -28,18 +28,18 @@
     />
     <link rel="preload" href="assets/ocean.png" as="image" />
     <link rel="preload" href="assets/breach.png" as="image" />
-    <link rel="preload" href="assets/isle.png" as="image" />
-    <link rel="preload" href="assets/dusk.png" as="image" />
     <link rel="stylesheet" href="style.css" />
     <script type="module" src="app.js"></script>
   </head>
   <body>
     <header class="topbar" data-tauri-drag-region>
-      <a class="brand" href="#play" aria-label="Mako Client home"
-        ><img src="assets/mark.svg" alt="" /><span class="wordmark"
-          >Mako <span>Client</span></span
-        ></a
-      >
+      <div class="topbar-start" data-tauri-drag-region>
+        <a class="brand" href="#play" aria-label="Mako Client home"
+          ><img src="assets/mark.svg" alt="" /><span class="wordmark"
+            >Mako <span>Client</span></span
+          ></a
+        >
+      </div>
       <nav aria-label="Main navigation">
         <button class="nav-item active" data-page="play" aria-current="page">
           Play
@@ -50,30 +50,59 @@
         </button>
       </nav>
       <div class="topbar-end" data-tauri-drag-region>
-        <span
-          class="dev-mark"
-          id="dev-mark"
-          title="Developer build: no sign-in needed, no updates"
-          hidden
-          >DEV</span
-        >
-        <button
-          class="profile account-button"
-          id="account-button"
-          type="button"
-          aria-haspopup="dialog"
-          aria-controls="account-drawer"
-          aria-expanded="false"
-          hidden
-        >
-          <img class="account-head" id="account-head" alt="" hidden /><span
-            class="account-head empty"
-            id="account-head-empty"
-            aria-hidden="true"
-          ></span>
-          <span class="profile-name" id="account-name">Sign in</span
-          ><span data-icon="chevron"></span>
-        </button>
+        <span class="env-badge" id="env-badge" hidden></span>
+        <div class="menu-anchor account-anchor">
+          <button
+            class="profile account-button"
+            id="account-button"
+            type="button"
+            aria-haspopup="dialog"
+            aria-expanded="false"
+            hidden
+          >
+            <img class="account-head" id="account-head" alt="" hidden /><span
+              class="account-head silhouette"
+              id="account-head-empty"
+              data-icon="skin"
+              aria-hidden="true"
+            ></span>
+            <span class="profile-name" id="account-name">Sign in</span
+            ><span data-icon="chevron"></span>
+          </button>
+          <div
+            class="menu account-menu"
+            id="account-menu"
+            role="menu"
+            aria-label="Account"
+            hidden
+          >
+            <div class="account-menu-head">
+              <img class="account-head large" id="account-menu-head" alt="" />
+              <div class="account-row-text">
+                <strong id="account-menu-name"></strong
+                ><small>Microsoft account</small>
+              </div>
+            </div>
+            <button
+              class="menu-item"
+              id="account-switch"
+              type="button"
+              role="menuitem"
+              tabindex="-1"
+            >
+              <span data-icon="swap"></span>Use another account
+            </button>
+            <button
+              class="menu-item danger"
+              id="account-sign-out"
+              type="button"
+              role="menuitem"
+              tabindex="-1"
+            >
+              <span data-icon="logout"></span>Sign out
+            </button>
+          </div>
+        </div>
         <div class="window-controls" id="window-controls" hidden>
           <button
             class="window-button"
@@ -108,29 +137,25 @@
       <section id="page-play" class="page" aria-label="Play">
         <div class="banner" data-art="ocean" data-focus="300,104" data-top="30">
           <div class="hero">
-            <h1 id="version-title">Minecraft 1.8.9</h1>
-            <div class="launch-row">
+            <div class="launch-split">
               <button id="launch" class="launch-button" disabled>
                 <span data-icon="play"></span
-                ><span id="launch-label">Launch</span>
+                ><span id="launch-label">Launch Mako</span>
               </button>
               <div class="menu-anchor version-picker">
                 <button
                   id="game-version"
-                  class="version-button"
+                  class="version-bar"
                   type="button"
                   aria-haspopup="listbox"
                   aria-expanded="false"
                   aria-controls="version-list"
-                  aria-labelledby="version-label version-name"
+                  aria-label="Minecraft version"
                 >
                   <span data-icon="cube"></span>
-                  <span class="version-text">
-                    <span class="version-label" id="version-label"
-                      >Version</span
-                    >
-                    <span class="version-name" id="version-name">1.8.9</span>
-                  </span>
+                  <span class="version-name" id="version-name"
+                    >Minecraft 1.8.9</span
+                  >
                   <span data-icon="chevron"></span>
                 </button>
                 <ul
@@ -142,47 +167,78 @@
                 ></ul>
               </div>
             </div>
+          </div>
+          <div class="hero-corner start">
             <div class="launch-status" id="launch-status" hidden>
               <span id="session-status" aria-live="polite"></span>
-              <button id="stop" class="status-action" type="button" hidden>
-                <span data-icon="stop"></span
-                ><span id="stop-label">Stop game</span>
-              </button>
-              <button id="view-log" class="status-action" type="button" hidden>
-                <span data-icon="log"></span>Client log
+              <button
+                id="stop"
+                class="status-stop"
+                type="button"
+                aria-label="Stop game"
+                title="Stop game"
+              >
+                <span data-icon="stop"></span>
               </button>
             </div>
+          </div>
+          <div class="hero-corner end">
+            <button id="view-log" class="hero-pill" type="button">
+              <span data-icon="log"></span><span>Client Log</span>
+            </button>
+            <button id="instance-settings" class="hero-pill" type="button">
+              <span data-icon="sliders"></span><span>Instance Settings</span>
+            </button>
           </div>
         </div>
         <section class="whats-new" aria-labelledby="update-heading">
           <div class="section-heading">
-            <h2 id="update-heading">
-              What’s new <span class="release-version">0.1.0</span>
-            </h2>
+            <h2 id="update-heading">What’s new</h2>
             <button class="link" id="whats-new">
               Changelog <span data-icon="arrow"></span>
             </button>
           </div>
           <div class="release-strip">
-            <div class="release-entry">
-              <span data-icon="server"></span
-              ><span>Server browser and saved servers</span>
-            </div>
-            <button
-              class="release-entry mods-entry"
-              type="button"
-              data-page="mods"
-            >
+            <button class="release-entry" type="button" data-page="servers">
+              <span class="entry-icon" data-icon="server"></span
+              ><span class="entry-text">Server browser and saved servers</span
+              ><span data-icon="arrow"></span>
+            </button>
+            <button class="release-entry" type="button" data-page="mods">
               <img
+                class="entry-icon"
                 src="assets/peakstone.svg"
                 alt=""
                 width="24"
                 height="24"
-              /><span>Peakstone <small>Mods</small></span
+              /><span class="entry-text">Peakstone Mods</span
               ><span data-icon="arrow"></span>
             </button>
           </div>
         </section>
+      </section>
+      <section
+        id="page-servers"
+        class="page servers-page"
+        aria-labelledby="servers-heading"
+        hidden
+      >
+        <div class="mods-intro">
+          <span class="servers-mark" data-icon="server"></span>
+          <h1 id="servers-heading">Server browser and saved servers</h1>
+          <p>
+            Open Multiplayer on the game’s title screen to browse servers, join
+            one directly or manage your saved servers.
+          </p>
+          <div class="intro-actions">
+            <button class="btn accent" id="servers-launch" type="button">
+              <span data-icon="play"></span>Launch Mako
+            </button>
+            <button class="link" type="button" data-page="play">
+              Back to Play
+            </button>
+          </div>
+        </div>
       </section>
       <section
         id="page-mods"
@@ -321,7 +377,7 @@
               </div>
               <div>
                 <dt>Minecraft</dt>
-                <dd>1.8.9</dd>
+                <dd id="about-game">1.8.9</dd>
               </div>
               <div>
                 <dt>Servers</dt>
@@ -343,7 +399,7 @@
       aria-labelledby="account-drawer-title"
     >
       <div class="account-drawer-heading">
-        <h2 id="account-drawer-title">Account</h2>
+        <h2 id="account-drawer-title">Sign in</h2>
         <button
           class="icon-button"
           id="close-account-drawer"
@@ -351,20 +407,6 @@
           aria-label="Close"
         >
           <span data-icon="close"></span>
-        </button>
-      </div>
-      <div class="account-row" id="account-row" hidden>
-        <img class="account-head large" id="account-row-head" alt="" /><span
-          class="account-head large empty"
-          id="account-row-head-empty"
-          aria-hidden="true"
-        ></span>
-        <div class="account-row-text">
-          <strong id="account-row-name"></strong
-          ><small>Microsoft account</small>
-        </div>
-        <button class="account-action" id="account-sign-out" type="button">
-          Sign out
         </button>
       </div>
       <div class="account" id="account">
@@ -433,7 +475,7 @@
         </button>
       </div>
     </dialog>
-    <dialog id="log-dialog" aria-labelledby="log-title">
+    <dialog id="log-dialog" class="drawer" aria-labelledby="log-title">
       <div class="dialog-heading">
         <h2 id="log-title">Client log</h2>
         <button
@@ -445,7 +487,8 @@
         </button>
       </div>
       <p class="dialog-description">
-        The latest 16 KB of client output. Stored on this device.
+        <span class="live-dot" aria-hidden="true"></span>Live output of the
+        game, the latest 16 KB. Stored on this device.
       </p>
       <pre id="client-log" tabindex="0" aria-label="Client log output"></pre>
       <div class="dialog-actions">
@@ -453,6 +496,57 @@
           <span data-icon="refresh"></span>Refresh log
         </button>
       </div>
+    </dialog>
+    <dialog id="instance-dialog" aria-labelledby="instance-title">
+      <div class="dialog-heading">
+        <div>
+          <h2 id="instance-title">Instance settings</h2>
+          <small class="dialog-subtitle" id="instance-version"
+            >Minecraft 1.8.9</small
+          >
+        </div>
+        <button
+          class="icon-button"
+          id="close-instance"
+          aria-label="Close instance settings"
+        >
+          <span data-icon="close"></span>
+        </button>
+      </div>
+      <div class="instance-grid">
+        <label class="setting-card" for="instance-vsync">
+          <div class="setting-head">
+            <span>Vertical sync</span>
+            <small>Match the frame rate to your monitor</small>
+          </div>
+          <div class="setting-control">
+            <input type="checkbox" id="instance-vsync" /><span
+              class="state-label"
+            ></span>
+          </div>
+        </label>
+        <label
+          class="setting-card"
+          for="instance-checker"
+          id="instance-checker-setting"
+          hidden
+        >
+          <div class="setting-head">
+            <span>Checker textures</span>
+            <small>Test textures instead of the Minecraft ones</small>
+          </div>
+          <div class="setting-control">
+            <input type="checkbox" id="instance-checker" /><span
+              class="state-label"
+            ></span>
+          </div>
+        </label>
+      </div>
+      <p class="field-help">
+        Mako Client runs natively without Java, so there are no JVM or memory
+        settings. Changes apply the next time the game launches.
+      </p>
+      <p class="instance-feedback" id="instance-feedback" role="status"></p>
     </dialog>
     <div id="toast" class="toast" role="status" hidden>
       <span data-icon="check"></span><span id="toast-text"></span>
