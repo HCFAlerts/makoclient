@@ -1289,3 +1289,25 @@ impl Packet for SetExperience {
         })
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourcePackSend {
+    pub url: String,
+    pub hash: String,
+}
+
+impl Packet for ResourcePackSend {
+    const ID: i32 = 0x48;
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        Ok(Self {
+            url: read_string(r, 32767)?,
+            hash: read_string(r, 40)?,
+        })
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_string(out, &self.url, 32767)?;
+        write_string(out, &self.hash, 40)
+    }
+}

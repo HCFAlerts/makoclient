@@ -61,6 +61,7 @@ pub enum ClientboundPacket {
     Teams(server_ui::Teams),
     PlayerListHeaderFooter(server_ui::PlayerListHeaderFooter),
     Title(server_ui::Title),
+    ResourcePackSend(clientbound::ResourcePackSend),
     Unknown(i32),
 }
 
@@ -150,6 +151,9 @@ impl ClientboundPacket {
                 Self::PlayerListHeaderFooter(server_ui::PlayerListHeaderFooter::decode(payload)?)
             }
             server_ui::Title::ID => Self::Title(server_ui::Title::decode(payload)?),
+            c::ResourcePackSend::ID => {
+                Self::ResourcePackSend(c::ResourcePackSend::decode(payload)?)
+            }
             other => Self::Unknown(other),
         })
     }
@@ -175,6 +179,7 @@ pub enum ClientPacket {
     PluginMessage(serverbound::PluginMessage),
     ClickWindow(window::ClickWindow),
     CloseWindow(window::CloseWindowRequest),
+    ResourcePackStatus(serverbound::ResourcePackStatus),
 }
 
 impl ClientPacket {
@@ -198,6 +203,7 @@ impl ClientPacket {
             Self::PluginMessage(p) => p.encode(),
             Self::ClickWindow(p) => p.encode(),
             Self::CloseWindow(p) => p.encode(),
+            Self::ResourcePackStatus(p) => p.encode(),
         }
     }
 }
@@ -517,6 +523,50 @@ mod tests {
             .encode()
             .is_err()
         );
+    }
+
+    #[test]
+    fn resource_pack_status_matches_java_wire_values() {
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+        for (status, id) in [
+            (s::ResourcePackResult::SuccessfullyLoaded, 0),
+            (s::ResourcePackResult::Declined, 1),
+            (s::ResourcePackResult::FailedDownload, 2),
+            (s::ResourcePackResult::Accepted, 3),
+        ] {
+            let packet = s::ResourcePackStatus {
+                hash: hash.into(),
+                status,
+            };
+            let mut wire = [0x19, 40].to_vec();
+            wire.extend_from_slice(hash.as_bytes());
+            wire.push(id);
+            assert_eq!(
+                ClientPacket::ResourcePackStatus(packet.clone())
+                    .encode()
+                    .unwrap(),
+                wire
+            );
+            assert_eq!(s::ResourcePackStatus::decode(&wire).unwrap(), packet);
+        }
+        assert!(s::ResourcePackStatus::decode(&[0x19, 0, 4]).is_err());
+    }
+
+    #[test]
+    fn resource_pack_send_is_dispatched() {
+        let wire = b"\x48\x15https://example/p.zip\x00";
+        let request = c::ResourcePackSend {
+            url: "https://example/p.zip".into(),
+            hash: String::new(),
+        };
+        assert_eq!(request.encode().unwrap(), wire);
+        assert_eq!(
+            ClientboundPacket::decode(wire).unwrap(),
+            ClientboundPacket::ResourcePackSend(request)
+        );
+        let mut oversized_hash = b"\x48\x00\x29".to_vec();
+        oversized_hash.extend([b'a'; 41]);
+        assert!(ClientboundPacket::decode(&oversized_hash).is_err());
     }
 
     #[test]

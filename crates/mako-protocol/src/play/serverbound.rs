@@ -504,3 +504,45 @@ impl Packet for PluginMessage {
         })
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
+pub enum ResourcePackResult {
+    SuccessfullyLoaded = 0,
+    Declined = 1,
+    FailedDownload = 2,
+    Accepted = 3,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourcePackStatus {
+    pub hash: String,
+    pub status: ResourcePackResult,
+}
+
+impl Packet for ResourcePackStatus {
+    const ID: i32 = 0x19;
+
+    fn decode_body<R: Read>(r: &mut R) -> Result<Self> {
+        let hash = read_string(r, 40)?;
+        let status = match read_var_int(r)? {
+            0 => ResourcePackResult::SuccessfullyLoaded,
+            1 => ResourcePackResult::Declined,
+            2 => ResourcePackResult::FailedDownload,
+            3 => ResourcePackResult::Accepted,
+            value => {
+                return Err(Error::InvalidAction {
+                    what: "resource pack status",
+                    value,
+                });
+            }
+        };
+        Ok(Self { hash, status })
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<()> {
+        write_string(out, &self.hash, 40)?;
+        write_var_int(out, self.status as i32);
+        Ok(())
+    }
+}

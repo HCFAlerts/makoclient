@@ -47,6 +47,7 @@ const CHAT_ACTION_BAR: i8 = 2;
 
 #[derive(Debug, Clone)]
 pub enum ServerEvent {
+    ResourcePack(crate::play::clientbound::ResourcePackSend),
     Joined {
         entity_id: i32,
         gamemode: u8,
@@ -1011,6 +1012,7 @@ impl ReadLoop {
                     footer: p.footer,
                 })?;
             }
+            ClientboundPacket::ResourcePackSend(p) => self.emit(ServerEvent::ResourcePack(p))?,
             ClientboundPacket::Title(p) => self.emit(ServerEvent::Title(p.action))?,
             ClientboundPacket::Unknown(_) => {
                 self.shared.skipped.fetch_add(1, Ordering::Relaxed);
