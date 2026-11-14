@@ -933,11 +933,15 @@ impl Hud {
                 continue;
             }
             let y = 2.0 + i as f32 * LINE;
-            let text = self.fit_debug_line(line, room);
-            let lw = self.font.width(&text);
+            let base = rgb(0xe0e0e0);
+            let mut spans = crate::chat::legacy(line, base);
+            let plain = crate::chat::plain(&spans);
+            if self.font.width(&plain) > room {
+                spans = crate::chat::legacy(&self.fit_debug_line(&plain, room), base);
+            }
+            let lw = crate::text::spans_width(&self.font, &spans);
             ui.rect(w - lw - 3.0, y - 1.0, lw + 1.0, LINE, background, 0.0);
-            self.font
-                .draw_flat(ui, w - lw - 2.0, y, &text, rgb(0xe0e0e0));
+            crate::text::draw_spans(&self.font, ui, (w - lw - 2.0, y), &spans, 1.0, false);
         }
     }
 

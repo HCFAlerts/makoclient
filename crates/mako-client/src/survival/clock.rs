@@ -19,7 +19,7 @@ impl Default for TickClock {
 impl TickClock {
     pub fn at(time_of_day: u64) -> Self {
         Self {
-            ticks: time_of_day % DAY_LENGTH,
+            ticks: time_of_day,
             paused: false,
         }
     }
@@ -32,6 +32,10 @@ impl TickClock {
 
     pub fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
+    }
+
+    pub fn total(&self) -> u64 {
+        self.ticks
     }
 
     pub fn time_of_day(&self) -> u64 {
@@ -61,6 +65,7 @@ mod tests {
     fn a_saved_time_of_day_is_restored_inside_one_day() {
         assert_eq!(TickClock::at(18_000).time_of_day(), 18_000);
         assert_eq!(TickClock::at(30_000).time_of_day(), 6_000);
+        assert_eq!(TickClock::at(30_000).total(), 30_000);
     }
 
     #[test]

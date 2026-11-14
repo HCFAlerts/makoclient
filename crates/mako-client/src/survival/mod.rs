@@ -2,6 +2,7 @@ mod clock;
 mod drops;
 mod field;
 mod food;
+mod inhabited;
 mod persist;
 pub(crate) mod rng;
 mod vitals;
@@ -14,12 +15,13 @@ use mako_physics::{
 };
 use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START, PLAYER_WINDOW_SLOTS};
 use mako_world::item_data::max_damage;
-use mako_world::{BlockState, ItemStack, Medium, World};
+use mako_world::{BlockState, ColumnPos, ItemStack, Medium, World};
 
 use clock::TickClock;
 use drops::{Loot, block_drops};
 use field::{DEATH_PICKUP_DELAY, DropField, PICKUP_DELAY};
 use food::meal_of;
+use inhabited::Inhabited;
 pub(crate) use rng::Rng;
 pub use vitals::{Damage, Vitals};
 use vitals::{Exertion, Surroundings};
@@ -53,6 +55,7 @@ pub struct Survival {
     rng: Rng,
     drops: DropField,
     clock: TickClock,
+    inhabited: Inhabited,
     vitals: Vitals,
     track: Track,
     spawn: [f64; 3],
@@ -65,6 +68,7 @@ impl Survival {
             rng: Rng::from_clock(),
             drops: DropField::default(),
             clock: time_of_day.map_or_else(TickClock::default, TickClock::at),
+            inhabited: Inhabited::default(),
             vitals: Vitals::default(),
             track: Track::default(),
             spawn,
@@ -81,6 +85,18 @@ impl Survival {
 
     pub fn time_of_day(&self) -> u64 {
         self.clock.time_of_day()
+    }
+
+    pub fn total_ticks(&self) -> u64 {
+        self.clock.total()
+    }
+
+    pub fn inhabited_ticks(&self, pos: ColumnPos) -> u64 {
+        self.inhabited.at(pos)
+    }
+
+    pub fn set_view_distance(&mut self, chunks: u8) {
+        self.inhabited.set_radius(chunks);
     }
 
     pub fn spawn_cell(&self) -> [i32; 3] {
@@ -130,6 +146,7 @@ impl Survival {
         position_of: impl Fn(i32) -> Option<[f64; 3]>,
     ) -> usize {
         self.clock.tick();
+        self.inhabited.tick(world, [player.x, player.z]);
         if !self.is_survival() || self.vitals.is_dead() {
             return 0;
         }
