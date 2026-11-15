@@ -344,6 +344,7 @@ pub struct App {
     game_options: GameOptions,
     limiter: FrameLimiter,
     frame_stats: Option<crate::framestats::FrameStats>,
+    world_start: Option<crate::world_start::WorldStart>,
     difficulty: Option<u8>,
     server_reduced_debug: bool,
     music_context: Option<MusicContext>,
@@ -1034,6 +1035,7 @@ impl App {
             game_options,
             limiter: FrameLimiter::default(),
             frame_stats: crate::framestats::FrameStats::from_env(),
+            world_start: None,
             difficulty: None,
             server_reduced_debug: false,
             music_context: None,
@@ -1116,6 +1118,7 @@ impl App {
             let instance = wgpu::Instance::new(
                 wgpu::InstanceDescriptor {
                     backends,
+                    flags: mako_render::instance_flags(),
                     ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window.clone()))
                 }
                 .with_env(),
@@ -1460,6 +1463,7 @@ impl App {
     }
 
     fn enter_world(&mut self, folder: &str) {
+        let started = Instant::now();
         let saves = Saves::new(singleplayer_dir());
         let opened = saves.open(folder).and_then(|(meta, store)| {
             let dir = saves.dir(folder)?;
@@ -1559,6 +1563,9 @@ impl App {
         }
         self.block_ticks = Some(BlockTicks::new(&mut self.world, meta.generator));
         self.set_local_gamemode(mode);
+        let mut timer = crate::world_start::WorldStart::new(started);
+        timer.opened(Instant::now());
+        self.world_start = Some(timer);
         log::info!("entered the world {folder}");
     }
 
@@ -1645,6 +1652,7 @@ impl App {
     fn reset_world(&mut self) {
         self.net = None;
         self.sandbox = None;
+        self.world_start = None;
         if let Some(gfx) = &mut self.gfx {
             gfx.renderer.set_lod_source(None);
         }
@@ -5722,9 +5730,17 @@ impl App {
             s.phase(7, t.submit);
             s.phase(8, t.present);
             s.phase(9, t.wait);
+            s.phase(12, t.finish);
             gfx.renderer
                 .take_presents(|at, inputs| s.presented(at, inputs));
             t_phase = Instant::now();
+        }
+        if let Some(timer) = &mut self.world_start {
+            let ready =
+                self.mesh_queue.is_empty() && self.sandbox.as_ref().is_none_or(Practice::settled);
+            if timer.frame(Instant::now(), ready) {
+                self.world_start = None;
+            }
         }
         self.frames += 1;
         self.fps_frames += 1;

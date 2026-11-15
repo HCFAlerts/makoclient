@@ -93,6 +93,7 @@ mod weather;
 mod widgets;
 mod world_screen;
 mod world_sounds;
+mod world_start;
 
 use anyhow::{Context, Result, bail};
 use app::{App, Capture, Options};

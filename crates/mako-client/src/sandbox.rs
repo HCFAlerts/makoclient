@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use mako_integrated_server::{BlockPos, BlockSink, ChunkColumn, ChunkStore, Terrain};
 use mako_physics::floor_double;
@@ -15,10 +16,12 @@ const WORLD_LIMIT: i32 = 32;
 const CHUNK_BUDGET: usize = 2;
 const LOD_NEAR_CHUNKS: u32 = 3;
 const MAX_IN_FLIGHT: usize = 8;
+const MAX_GENERATORS: usize = 4;
 const MAX_DELIVERED: usize = 4;
 
 pub struct Practice {
     terrain: Terrain,
+    spawn: [f64; 3],
     saved: ChunkStore,
     origin: (i32, i32),
     center: (i32, i32),
@@ -32,7 +35,11 @@ pub struct Practice {
 
 impl Practice {
     pub fn spawn(&self) -> [f64; 3] {
-        self.terrain.spawn_pos()
+        self.spawn
+    }
+
+    pub fn settled(&self) -> bool {
+        self.queue.is_empty() && self.in_flight == 0
     }
 
     pub fn lod_near_chunks(&self) -> u32 {
@@ -54,18 +61,22 @@ pub fn open(
     let mut world = World::new();
     let (requests, results) = spawn_generator(terrain);
     let mut loaded = FxHashSet::default();
+    let mut baked = Vec::new();
     for z in (near.1 - BAKED)..=(near.1 + BAKED) {
         for x in (near.0 - BAKED)..=(near.0 + BAKED) {
-            if (x - origin.0).abs() > WORLD_LIMIT || (z - origin.1).abs() > WORLD_LIMIT {
-                continue;
+            if (x - origin.0).abs() <= WORLD_LIMIT && (z - origin.1).abs() <= WORLD_LIMIT {
+                baked.push((x, z));
             }
-            world.insert_column(ColumnPos { x, z }, column_at(&terrain, &saved, x, z));
-            loaded.insert((x, z));
         }
+    }
+    for (x, z, column) in columns_at(&terrain, &saved, &baked) {
+        world.insert_column(ColumnPos { x, z }, column);
+        loaded.insert((x, z));
     }
     world.compute_light();
     let session = Practice {
         terrain,
+        spawn,
         saved,
         origin,
         center: near,
@@ -82,6 +93,41 @@ pub fn open(
 fn within_limit(origin: (i32, i32), at: &[f64; 3]) -> bool {
     (chunk_of(at[0]) - origin.0).abs() < WORLD_LIMIT
         && (chunk_of(at[2]) - origin.1).abs() < WORLD_LIMIT
+}
+
+fn columns_at(
+    terrain: &Terrain,
+    saved: &ChunkStore,
+    positions: &[(i32, i32)],
+) -> Vec<(i32, i32, Column)> {
+    let threads = generator_count().max(1);
+    let per_thread = positions.len().div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = positions
+            .chunks(per_thread)
+            .map(|part| {
+                scope.spawn(move || {
+                    part.iter()
+                        .map(|&(x, z)| (x, z, column_at(terrain, saved, x, z)))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        parts
+            .into_iter()
+            .flat_map(|part| match part.join() {
+                Ok(columns) => columns,
+                Err(panic) => std::panic::resume_unwind(panic),
+            })
+            .collect()
+    })
+}
+
+fn generator_count() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .saturating_sub(2)
+        .clamp(1, MAX_GENERATORS)
 }
 
 fn column_at(terrain: &Terrain, saved: &ChunkStore, cx: i32, cz: i32) -> Column {
@@ -104,19 +150,28 @@ type Delivery = (i32, i32, Column);
 fn spawn_generator(terrain: Terrain) -> (Sender<(i32, i32)>, Receiver<Delivery>) {
     let (requests, wanted) = channel::<(i32, i32)>();
     let (sender, results) = channel();
-    let spawned = std::thread::Builder::new()
-        .name("mako-terrain".into())
-        .spawn(move || {
-            let none = ChunkStore::default();
-            while let Ok((cx, cz)) = wanted.recv() {
-                let column = lit_column(&terrain, &none, cx, cz);
-                if sender.send((cx, cz, column)).is_err() {
-                    break;
+    let wanted = Arc::new(Mutex::new(wanted));
+    for index in 0..generator_count() {
+        let wanted = Arc::clone(&wanted);
+        let sender = sender.clone();
+        let spawned = std::thread::Builder::new()
+            .name(format!("mako-terrain-{index}"))
+            .spawn(move || {
+                let none = ChunkStore::default();
+                loop {
+                    let next = wanted.lock().unwrap_or_else(PoisonError::into_inner).recv();
+                    let Ok((cx, cz)) = next else {
+                        break;
+                    };
+                    let column = lit_column(&terrain, &none, cx, cz);
+                    if sender.send((cx, cz, column)).is_err() {
+                        break;
+                    }
                 }
-            }
-        });
-    if let Err(error) = spawned {
-        log::warn!("cannot start the terrain thread: {error}");
+            });
+        if let Err(error) = spawned {
+            log::warn!("cannot start a terrain thread: {error}");
+        }
     }
     (requests, results)
 }
