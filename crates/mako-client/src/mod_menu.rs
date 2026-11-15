@@ -350,7 +350,10 @@ struct Drag {
     id: &'static str,
     kind: DragKind,
     guides: (Option<f32>, Option<f32>),
+    before: Option<Placement>,
 }
+
+const UNDO_STEPS: usize = 64;
 
 fn scale_bounds(_base: f32) -> (f32, f32) {
     (Placement::MIN_SCALE, Placement::MAX_SCALE)
@@ -423,6 +426,10 @@ pub struct ModMenu {
     paint_grid: Option<Rect>,
     stroke: Option<Stroke>,
     elements: Vec<(&'static str, Rect, f32)>,
+    editor_screen: (f32, f32),
+    editor_hover: Option<&'static str>,
+    undo: Vec<(&'static str, Option<Placement>)>,
+    wheeled: Option<&'static str>,
     picker: Option<Picker>,
     slider: Option<(SliderTarget, Rect)>,
     capture: Option<(usize, usize, KeyCapture)>,
@@ -1037,6 +1044,10 @@ impl ModMenu {
             paint_grid: None,
             stroke: None,
             elements: Vec::new(),
+            editor_screen: (0.0, 0.0),
+            editor_hover: None,
+            undo: Vec::new(),
+            wheeled: None,
             picker: None,
             slider: None,
             capture: None,
@@ -1045,6 +1056,64 @@ impl ModMenu {
             mod_scroll_max: 0,
             from_editor: false,
         }
+    }
+
+    fn remember(&mut self, id: &'static str, before: Option<Placement>) {
+        self.wheeled = None;
+        if self.undo.len() == UNDO_STEPS {
+            self.undo.remove(0);
+        }
+        self.undo.push((id, before));
+    }
+
+    pub fn undo(&mut self, mods: &mut Mods) -> bool {
+        if self.page != Page::HudEditor {
+            return false;
+        }
+        self.end_drag(mods);
+        let Some((id, before)) = self.undo.pop() else {
+            return false;
+        };
+        mods.config.set_placement(id, before);
+        mods.save();
+        true
+    }
+
+    fn end_drag(&mut self, mods: &Mods) -> bool {
+        let Some(drag) = self.drag.take() else {
+            return false;
+        };
+        if mods.config.placement(drag.id) != drag.before {
+            self.remember(drag.id, drag.before);
+        }
+        true
+    }
+
+    fn nudge(&mut self, (dx, dy): (f32, f32), mods: &mut Mods) -> bool {
+        let Some(id) = self.editor_hover.filter(|_| self.drag.is_none()) else {
+            return false;
+        };
+        let Some(&(_, rect, scale)) = self.elements.iter().find(|(e, ..)| *e == id) else {
+            return false;
+        };
+        let before = mods.config.placement(id);
+        let screen = self.editor_screen;
+        let placement = Placement {
+            scale: before.map_or(scale, |p| p.scale),
+            ..hud_mods::placement_at((rect.x + dx, rect.y + dy), rect, screen, scale)
+        };
+        if before == Some(placement) {
+            return true;
+        }
+        self.remember(id, before);
+        mods.config.set_placement(id, Some(placement));
+        mods.save();
+        let size = (rect.w / scale, rect.h / scale);
+        let moved = hud_mods::element_rect(Placement { scale, ..placement }, size, screen);
+        if let Some(entry) = self.elements.iter_mut().find(|(e, ..)| *e == id) {
+            entry.1 = moved;
+        }
+        true
     }
 
     fn commit_nick(&mut self, mods: &mut Mods) {
@@ -1479,11 +1548,12 @@ impl ModMenu {
             sample: true,
             ..*frame
         };
+        self.editor_screen = view.gui_size();
         hud_mods::layout(
             &mods.config,
             |id| mods.active(id),
             &editing,
-            (view.gui_size(), view.gui()),
+            (self.editor_screen, view.gui()),
             &mut self.elements,
         );
     }
@@ -1594,6 +1664,7 @@ impl ModMenu {
                         unit: (rect.w / scale, rect.h / scale),
                     },
                     guides: (None, None),
+                    before: mods.config.placement(id),
                 });
                 return Outcome::default();
             }
@@ -1608,10 +1679,15 @@ impl ModMenu {
                             grab: (point.0 - rect.x, point.1 - rect.y),
                         },
                         guides: (None, None),
+                        before: mods.config.placement(id),
                     });
                 }
                 MouseButton::Right => {
+                    let before = mods.config.placement(id);
                     mods.config.set_placement(id, None);
+                    if mods.config.placement(id) != before {
+                        self.remember(id, before);
+                    }
                     mods.save();
                     return Outcome {
                         click: true,
@@ -1640,15 +1716,13 @@ impl ModMenu {
         {
             self.finish_edit(mods);
         }
-        if button == MouseButton::Left
-            && (self.drag.take().is_some() | self.slider.take().is_some())
-        {
+        if button == MouseButton::Left && (self.end_drag(mods) | self.slider.take().is_some()) {
             mods.save();
         }
     }
 
     pub fn finish_edit(&mut self, mods: &Mods) {
-        let moved = self.drag.take().is_some();
+        let moved = self.end_drag(mods);
         let painted = self.stroke.take().is_some();
         let slid = self.slider.take().is_some();
         if moved || painted || slid {
@@ -1688,6 +1762,10 @@ impl ModMenu {
                     return;
                 }
                 if let Some(placement) = mods.config.placement(id) {
+                    if self.wheeled != Some(id) {
+                        self.remember(id, Some(placement));
+                        self.wheeled = Some(id);
+                    }
                     mods.config.set_placement(
                         id,
                         Some(Placement {
@@ -1786,6 +1864,19 @@ impl ModMenu {
         } else {
             1
         };
+        if self.page == Page::HudEditor {
+            let step = if shift { 10.0 } else { 1.0 };
+            let delta = match code {
+                KeyCode::ArrowLeft => Some((-step, 0.0)),
+                KeyCode::ArrowRight => Some((step, 0.0)),
+                KeyCode::ArrowUp => Some((0.0, -step)),
+                KeyCode::ArrowDown => Some((0.0, step)),
+                _ => None,
+            };
+            if delta.is_some_and(|delta| self.nudge(delta, mods)) {
+                return Outcome::default();
+            }
+        }
         match code {
             KeyCode::ShiftRight => {
                 self.close();
@@ -3411,6 +3502,7 @@ impl ModMenu {
                     .map(|(id, ..)| *id)
             })
         });
+        self.editor_hover = hovered;
         for &(id, rect, scale) in &self.elements {
             let active = hovered == Some(id);
             hud_mods::draw_scaled(ui, id, &mods.config, &editing, rect, scale);
@@ -4034,6 +4126,53 @@ mod tests {
         assert!(menu.shows_hud());
         assert!(menu.hits.iter().all(|&(_, hit)| hit != Hit::EditHud));
         assert!(menu.back().closed);
+    }
+
+    #[test]
+    fn arrows_nudge_the_hovered_widget_and_undo_steps_back() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        mods.toggle(mako_mods::ITEM_COUNTER);
+        let mut menu = ModMenu::new();
+        menu.open(Page::HudEditor);
+        draw(&mut menu, &mods, &fixture);
+        let frame = fixture.frame();
+        let id = mako_mods::ITEM_COUNTER;
+        let (_, start, _) = menu.elements[0];
+        let g = VIEW.gui();
+        menu.key(KeyCode::ArrowLeft, None, false, &mut mods);
+        assert_eq!(menu.elements[0].1, start, "nothing hovered, nothing moves");
+
+        let grab = ((start.x + 2.0) * g, (start.y + 2.0) * g);
+        menu.cursor(grab.0, grab.1, VIEW, &mut mods, &frame);
+        draw(&mut menu, &mods, &fixture);
+        let original = mods.config.placement(id);
+        menu.key(KeyCode::ArrowLeft, None, false, &mut mods);
+        menu.key(KeyCode::ArrowUp, None, true, &mut mods);
+        menu.key(KeyCode::ArrowDown, None, false, &mut mods);
+        draw(&mut menu, &mods, &fixture);
+        let (_, nudged, _) = menu.elements[0];
+        assert_eq!((nudged.x, nudged.y), (start.x - 1.0, start.y - 9.0));
+        assert_eq!(menu.page, Page::HudEditor);
+
+        menu.press(MouseButton::Left, VIEW, &mut mods, &frame);
+        menu.release(MouseButton::Left, &mut mods);
+        assert_eq!(menu.undo.len(), 3, "a click without a move is no step");
+        menu.wheel(1, false, VIEW, &mut mods, &frame);
+        menu.wheel(1, false, VIEW, &mut mods, &frame);
+        assert_eq!(menu.undo.len(), 4, "one scroll is one step");
+        menu.press(MouseButton::Right, VIEW, &mut mods, &frame);
+
+        let mut config = mods.config.clone();
+        while menu.undo(&mut mods) {
+            assert_ne!(mods.config, config);
+            config = mods.config.clone();
+        }
+        assert_eq!(mods.config.placement(id), original);
+        draw(&mut menu, &mods, &fixture);
+        assert_eq!(menu.elements[0].1, start);
+        menu.show(Page::Mods);
+        assert!(!menu.undo(&mut mods));
     }
 
     #[test]

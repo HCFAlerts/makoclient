@@ -3725,6 +3725,9 @@ impl App {
                 {
                     return true;
                 }
+                if self.ctrl && code == KeyCode::KeyZ && self.mod_menu.undo(&mut self.mods) {
+                    return true;
+                }
                 self.mod_menu
                     .key(code, event.text.as_deref(), self.shift, &mut self.mods)
             }
