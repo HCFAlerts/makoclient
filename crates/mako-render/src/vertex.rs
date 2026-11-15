@@ -11,6 +11,12 @@ pub const TILE_MASK: u32 = (1 << TILE_BITS) - 1;
 pub const OVERLAY_SHIFT: u32 = 12;
 pub const TINT_SHIFT: u32 = 24;
 pub const TINT_MASK: u32 = 0xF;
+pub const TINT_LOW_BITS: u32 = 4;
+pub const TINT_HIGH_SHIFT: u32 = 30;
+pub const TINT_HIGH_MASK: u32 = 3;
+pub const TINT_TOP_BIT: u32 = 6;
+pub const TINT_TOP_SHIFT: u32 = 31;
+pub const TINT_SLOTS: usize = 1 << 7;
 pub const ROT_SHIFT: u32 = 28;
 pub const ROT_MASK: u32 = 3;
 pub const LIGHT_MASK: u32 = 0xFF;
@@ -81,14 +87,16 @@ impl PackedVertex {
             w1: (f.tile & TILE_MASK)
                 | ((f.u & MODEL_UV_MASK) << MODEL_UV_SHIFT)
                 | ((f.v & MODEL_UV_MASK) << MODEL_V_SHIFT)
-                | ((f.tint & TINT_MASK) << MODEL_TINT_SHIFT),
+                | ((f.tint & TINT_MASK) << MODEL_TINT_SHIFT)
+                | (((f.tint >> TINT_LOW_BITS) & TINT_HIGH_MASK) << TINT_HIGH_SHIFT),
             w2: (f.sky & LIGHT_MASK)
                 | ((f.block & LIGHT_MASK) << BLOCK_LIGHT_SHIFT)
                 | ((f.ao & AO_MASK) << AO_SHIFT)
                 | ((f.x & mask) << MODEL_FRACTION_SHIFT)
                 | ((f.y & mask) << (MODEL_FRACTION_SHIFT + frac))
                 | ((f.z & mask) << (MODEL_FRACTION_SHIFT + 2 * frac))
-                | ((f.shade & 7) << MODEL_SHADE_SHIFT),
+                | ((f.shade & 7) << MODEL_SHADE_SHIFT)
+                | (((f.tint >> TINT_TOP_BIT) & 1) << TINT_TOP_SHIFT),
         }
     }
 
@@ -108,7 +116,9 @@ impl PackedVertex {
             u: (self.w1 >> MODEL_UV_SHIFT) & MODEL_UV_MASK,
             v: (self.w1 >> MODEL_V_SHIFT) & MODEL_UV_MASK,
             tile: self.w1 & TILE_MASK,
-            tint: (self.w1 >> MODEL_TINT_SHIFT) & TINT_MASK,
+            tint: ((self.w1 >> MODEL_TINT_SHIFT) & TINT_MASK)
+                | (((self.w1 >> TINT_HIGH_SHIFT) & TINT_HIGH_MASK) << TINT_LOW_BITS)
+                | ((self.w2 >> TINT_TOP_SHIFT) << TINT_TOP_BIT),
             shade: (self.w2 >> MODEL_SHADE_SHIFT) & 7,
             sky: self.w2 & LIGHT_MASK,
             block: (self.w2 >> BLOCK_LIGHT_SHIFT) & LIGHT_MASK,
@@ -132,10 +142,12 @@ impl PackedVertex {
             w1: (f.tile & TILE_MASK)
                 | ((f.overlay & TILE_MASK) << OVERLAY_SHIFT)
                 | ((f.tint & TINT_MASK) << TINT_SHIFT)
-                | ((f.rotation & ROT_MASK) << ROT_SHIFT),
+                | ((f.rotation & ROT_MASK) << ROT_SHIFT)
+                | (((f.tint >> TINT_LOW_BITS) & TINT_HIGH_MASK) << TINT_HIGH_SHIFT),
             w2: (f.sky & LIGHT_MASK)
                 | ((f.block & LIGHT_MASK) << BLOCK_LIGHT_SHIFT)
-                | ((f.ao & AO_MASK) << AO_SHIFT),
+                | ((f.ao & AO_MASK) << AO_SHIFT)
+                | (((f.tint >> TINT_TOP_BIT) & 1) << TINT_TOP_SHIFT),
         }
     }
 
@@ -148,7 +160,9 @@ impl PackedVertex {
             face: (self.w0 >> FACE_SHIFT) & 7,
             tile: self.w1 & TILE_MASK,
             overlay: (self.w1 >> OVERLAY_SHIFT) & TILE_MASK,
-            tint: (self.w1 >> TINT_SHIFT) & TINT_MASK,
+            tint: ((self.w1 >> TINT_SHIFT) & TINT_MASK)
+                | (((self.w1 >> TINT_HIGH_SHIFT) & TINT_HIGH_MASK) << TINT_LOW_BITS)
+                | ((self.w2 >> TINT_TOP_SHIFT) << TINT_TOP_BIT),
             rotation: (self.w1 >> ROT_SHIFT) & ROT_MASK,
             sky: self.w2 & LIGHT_MASK,
             block: (self.w2 >> BLOCK_LIGHT_SHIFT) & LIGHT_MASK,
@@ -214,7 +228,7 @@ mod tests {
                         face,
                         tile: 1023 + face,
                         overlay: 4095 - corner,
-                        tint: 15 - corner,
+                        tint: 127 - corner * 37,
                         rotation: (corner + face) & 3,
                         sky: 240 - corner * 4,
                         block: 17 + face,
@@ -249,6 +263,44 @@ mod tests {
     }
 
     #[test]
+    fn high_tint_bits_live_in_the_top_of_w1_for_both_layouts() {
+        let plain = PackedVertex::pack(VertexFields {
+            x: 0,
+            y: 0,
+            z: 0,
+            corner: 0,
+            face: 0,
+            tile: 0,
+            overlay: 0,
+            tint: 0x75,
+            rotation: 1,
+            sky: 0,
+            block: 0,
+            ao: 0,
+        });
+        assert_eq!(plain.w1, (5 << 24) | (1 << 28) | (3 << 30));
+        assert_eq!(plain.w2, 1 << 31);
+        assert_eq!(plain.unpack().tint, 0x75);
+        let model = PackedVertex::pack_model(ModelVertexFields {
+            x: 0,
+            y: 0,
+            z: 0,
+            u: 0,
+            v: 0,
+            tile: 0,
+            tint: 0x75,
+            shade: 0,
+            sky: 0,
+            block: 0,
+            ao: 0,
+        });
+        assert_eq!(model.w1, (5 << 26) | (3 << 30));
+        assert_eq!(model.w2, 1 << 31);
+        assert_eq!(model.unpack_model().tint, 0x75);
+        assert_eq!(TINT_SLOTS, 128);
+    }
+
+    #[test]
     fn rotation_stays_in_the_top_two_bits_of_w1() {
         for rotation in 0..4 {
             let v = PackedVertex::pack(VertexFields {
@@ -267,6 +319,7 @@ mod tests {
             });
             assert_eq!(v.unpack().rotation, rotation);
             assert_eq!(v.w1 & 0x0FFF_FFFF, 0x0FFF_FFFF);
+            assert_eq!(v.w1 >> 30, 0);
         }
     }
 
@@ -280,7 +333,7 @@ mod tests {
                 u: 64,
                 v: 33,
                 tile: 1023,
-                tint: 9,
+                tint: 105,
                 shade: 6,
                 sky: 252,
                 block: 17,
@@ -353,6 +406,10 @@ mod tests {
             "(w1 >> 12u) & 0xFFFu",
             "(w1 >> 24u) & 0xFu",
             "(w1 >> 28u) & 3u",
+            "(w1 >> 30u) & 3u",
+            "(w1 >> 26u) & 0xFu",
+            "section * 128u + index",
+            "(w2 >> 31u) << 6u",
             "w2 & 0xFFu",
             "(w2 >> 8u) & 0xFFu",
             "(w2 >> 16u) & 7u",
