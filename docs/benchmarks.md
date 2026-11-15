@@ -457,3 +457,17 @@ The first world run still generated chunks in the recording window (frames of 33
 
 Reading for #169: the drop the founder saw is most likely the scene (the title screen button now opens a singleplayer world with mobs, items and terrain v2 instead of the small demo arena), not a slower renderer. Measure both scenes on the Windows PC with this tool before changing the present path.
 
+
+### Objects culled to the view (2026-11-15)
+
+Change: `push_objects` skips dropped items, XP orbs, projectiles, carts, boats, item frames and other objects whose box (2.5 blocks around the position, 3.5 for paintings) is outside the view frustum, as mobs and players already were. Fishing bobbers are always built, because their line can be on screen while the bobber is not. The cull runs before the item model lookup and lighting. Unit test: `objects_outside_the_view_are_not_built`.
+
+Same save and settings as above, a fresh copy of the save for every run, 8 s after 10 s, 3 interleaved pairs (before = `4fab432`):
+
+| run | before: FPS | `build: hud` ms | 1 % low | after: FPS | `build: hud` ms | 1 % low |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 1157 | 0.199 | 302 | 1171 | 0.074 | 311 |
+| 2 | 1063 | 0.222 | 291 | 1149 | 0.102 | 341 |
+| 3 | 1087 | 0.209 | 286 | 1145 | 0.078 | 303 |
+
+The frame build is 0.12-0.13 ms cheaper, but FPS rises only about 5 %, because this iGPU is the limit in the world scene: `gpu wait` grew from 0.25 to 0.34 ms. A faster GPU (the Windows PC) should show more of the CPU saving; measure there with the same tool.
