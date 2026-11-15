@@ -6,7 +6,9 @@ const MOON = { x: 374, y: 62, r: 21 };
 const LAMP = { x: 98, y: 115 };
 const BOAT = { x: 214, y: HORIZON - 11 };
 const FIN_Y = 172;
-const FPS = 24;
+const IDLE_FPS = 12;
+const ACTION_FPS = 30;
+const FIN_SPEED = 2.5;
 
 const rgba = (hex, alpha = 255) => {
   const n = parseInt(hex.slice(1), 16);
@@ -90,26 +92,26 @@ export function startScene(canvas) {
   };
 
   const twinkles = [];
-  while (twinkles.length < 70) {
+  while (twinkles.length < 36) {
     const x = Math.floor(rand() * W);
     const y = Math.floor((1 - Math.sqrt(rand())) * (HORIZON - 30));
     if (Math.hypot(x - MOON.x, y - MOON.y) < MOON.r * 2.8) continue;
     twinkles.push({
       x,
       y,
-      speed: 0.6 + rand() * 1.8,
+      speed: 0.15 + rand() * 0.45,
       phase: rand() * Math.PI * 2,
-      big: twinkles.length < 6,
+      big: twinkles.length < 4,
     });
   }
   const clouds = [
-    { ...makeCloud(rand, 130, 4), y: 20, speed: 1.2, offset: 40 },
-    { ...makeCloud(rand, 170, 5), y: 70, speed: 2, offset: 400 },
-    { ...makeCloud(rand, 110, 3), y: 94, speed: 2.8, offset: 230 },
+    { ...makeCloud(rand, 130, 4), y: 20, speed: 0.35, offset: 40 },
+    { ...makeCloud(rand, 170, 5), y: 70, speed: 0.55, offset: 400 },
+    { ...makeCloud(rand, 110, 3), y: 94, speed: 0.8, offset: 230 },
   ];
   const glints = [];
   let meteor = null;
-  let nextMeteor = 2.5;
+  let nextMeteor = 15 + rand() * 20;
 
   function drawTwinkles(t) {
     for (const s of twinkles) {
@@ -160,7 +162,7 @@ export function startScene(canvas) {
         dx: left ? 1 : -1,
         age: 0,
       };
-      nextMeteor = 5 + rand() * 7;
+      nextMeteor = 25 + rand() * 35;
     }
     if (!meteor) return;
     meteor.age += dt;
@@ -186,14 +188,14 @@ export function startScene(canvas) {
   }
 
   function drawGlints(dt) {
-    while (glints.length < 34) {
+    while (glints.length < 14) {
       const d = 0.04 + rand() * 0.8;
       const u = (rand() + rand() + rand()) / 1.5 - 1;
       glints.push({
         x: MOON.x + u * pathHalf(d) * 1.4,
         y: HORIZON + 2 + Math.round(d * (SEA - 4)),
         run: 1 + Math.round(rand() * (1 + d * 5)),
-        life: 0.25 + rand() * 0.9,
+        life: 1.5 + rand() * 2.5,
         bright: Math.abs(u) < 0.4,
       });
     }
@@ -209,7 +211,7 @@ export function startScene(canvas) {
   }
 
   function drawBeam(t) {
-    const angle = t * 0.9;
+    const angle = t * 0.22;
     const facing = Math.cos(angle);
     const side = Math.sin(angle) >= 0 ? 1 : -1;
     const reach = Math.round(Math.abs(facing) * 150) + 6;
@@ -235,16 +237,145 @@ export function startScene(canvas) {
   }
 
   function drawBoat(t) {
-    if (Math.sin(t * 2.4) > 0.2) {
+    if (Math.sin(t * 0.8) > 0.3) {
       plot(BOAT.x, BOAT.y, INK.lamp);
       plot(BOAT.x, HORIZON + 3, INK.beamCore);
     }
   }
 
-  function drawFin(t, still) {
-    const loop = W + 120;
-    const fx = still ? 368 : Math.round(((t * 7 + 420) % loop) - 50);
-    const fy = FIN_Y + (still ? 0 : Math.round(Math.sin(t * 1.7) * 0.6));
+  const BELLY = rgba("#9fb7d6");
+  const BACK = rgba("#040b18");
+  const SIDE = rgba("#0b1f3d");
+  const EYE = rgba("#9fb7d6");
+  const SCALE = 1.7;
+  const FOAM = rgba("#eef4fa", 200);
+  const inTriangle = (x, y, [ax, ay], [bx, by], [cx, cy]) => {
+    const d1 = (x - bx) * (ay - by) - (ax - bx) * (y - by);
+    const d2 = (x - cx) * (by - cy) - (bx - cx) * (y - cy);
+    const d3 = (x - ax) * (cy - ay) - (cx - ax) * (y - ay);
+    return !((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0));
+  };
+  function sharkPart(lx, ly) {
+    if (lx >= -11 && lx <= 15) {
+      const h =
+        lx > 8 ? 4 * Math.sqrt((15 - lx) / 7) : lx < -2 ? 4 - (-2 - lx) * 0.3 : 4;
+      if (ly >= -h && ly <= h * 0.85) {
+        if (Math.abs(lx - 11) < 0.8 && Math.abs(ly + 1) < 0.8) return EYE;
+        if (ly > h * 0.2) return BELLY;
+        return ly < -h * 0.45 ? BACK : SIDE;
+      }
+    }
+    if (inTriangle(lx, ly, [3.5, -2.5], [-4, -2.5], [-2.5, -9])) return BACK;
+    if (inTriangle(lx, ly, [-9, -2.5], [-11, 1], [-17.5, -9])) return BACK;
+    if (inTriangle(lx, ly, [-9, -2.5], [-14, -2.5], [-17.5, -9])) return BACK;
+    if (inTriangle(lx, ly, [-9, 0], [-11.5, 1.5], [-16, 6])) return SIDE;
+    if (inTriangle(lx, ly, [5, 2], [1, 2], [-1.5, 6.5])) return SIDE;
+    return 0;
+  }
+
+  let finX = 300;
+  let jump = null;
+  let nextJump = 40 + rand() * 30;
+  const drops = [];
+  const rings = [];
+
+  function splash(x, y, dir, count) {
+    for (let i = 0; i < count; i++) {
+      drops.push({
+        x,
+        y,
+        vx: (rand() * 2 - 1) * 22 + dir * 8,
+        vy: -(25 + rand() * 45),
+      });
+    }
+    rings.push({ x, y, age: 0 });
+  }
+
+  function startJump(x, dir) {
+    if (jump) return;
+    jump = { x, dir, age: 0, landed: false };
+    splash(x, FIN_Y, dir, 12);
+  }
+
+  const JUMP_TIME = 2.6;
+  const JUMP_RISE = 40;
+  const JUMP_TRAVEL = 84;
+
+  function drawJump(dt) {
+    if (!jump) return;
+    jump.age += dt;
+    const u = jump.age / JUMP_TIME;
+    const lift = JUMP_RISE + 8;
+    const cx = jump.x + jump.dir * JUMP_TRAVEL * u;
+    const cy = FIN_Y + 8 - lift * 4 * u * (1 - u);
+    if (u >= 0.97 && !jump.landed) {
+      jump.landed = true;
+      splash(jump.x + jump.dir * JUMP_TRAVEL, FIN_Y, jump.dir, 16);
+    }
+    if (u >= 1.25) {
+      finX = jump.x + jump.dir * JUMP_TRAVEL;
+      jump = null;
+      return;
+    }
+    if (u > 1) return;
+    const angle = Math.atan2(-lift * 4 * (1 - 2 * u), JUMP_TRAVEL);
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const part = (px, py) => {
+      const dx = ((px - cx) * jump.dir) / SCALE;
+      const dy = (py - cy) / SCALE;
+      return sharkPart(dx * cos + dy * sin, -dx * sin + dy * cos);
+    };
+    for (let py = Math.floor(cy - 32); py <= Math.ceil(cy + 32); py++) {
+      if (py >= FIN_Y) continue;
+      for (let px = Math.floor(cx - 32); px <= Math.ceil(cx + 32); px++) {
+        const c = part(px, py);
+        if (!c) continue;
+        plot(px, py, part(px, py - 1) || c === BELLY ? c : INK.light);
+      }
+    }
+  }
+
+  function drawSplash(dt) {
+    for (let i = drops.length - 1; i >= 0; i--) {
+      const d = drops[i];
+      d.vy += 110 * dt;
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+      if (d.y > FIN_Y) {
+        drops.splice(i, 1);
+        continue;
+      }
+      plot(d.x, d.y, d.vy < 0 ? INK.white : INK.light);
+    }
+    for (let i = rings.length - 1; i >= 0; i--) {
+      const r = rings[i];
+      r.age += dt;
+      if (r.age > 2.5) {
+        rings.splice(i, 1);
+        continue;
+      }
+      const w = 3 + r.age * 7;
+      const c = r.age < 0.8 ? FOAM : r.age < 1.6 ? INK.light : INK.halo;
+      span(r.x - w, r.x - w + 2, r.y, c);
+      span(r.x + w - 2, r.x + w, r.y, c);
+      if (r.age < 1) span(r.x - 2, r.x + 2, r.y, FOAM);
+    }
+  }
+
+  function drawFin(t, dt, still) {
+    if (!still) {
+      if (!jump) finX += FIN_SPEED * dt;
+      if (finX > W + 60) finX = -60;
+      nextJump -= dt;
+      if (nextJump <= 0 && !jump && finX > 150 && finX < 330) {
+        startJump(finX + 6, 1);
+        nextJump = 70 + rand() * 70;
+      }
+    }
+    if (jump) return;
+    const fx = Math.round(still ? 368 : finX);
+    const fy = FIN_Y + (still ? 0 : Math.round(Math.sin(t * 0.6) * 0.6));
     const rows = [
       [-1, -1], [-1, 0], [0, 1], [0, 2], [0, 3], [0, 3], [0, 4],
       [0, 5], [0, 5], [0, 6], [0, 6], [-1, 7], [-2, 7], [-4, 8],
@@ -257,7 +388,7 @@ export function startScene(canvas) {
       if (i > 2) plot(fx + a, y, lit ? INK.finShade : INK.light);
       plot(fx + b, y, lit ? (i < 4 ? INK.light : INK.blue) : INK.finShade);
     });
-    const ripple = still ? 0 : Math.floor(t * 6) % 3;
+    const ripple = still ? 0 : Math.floor(t * 1.5) % 3;
     span(fx - 4, fx + 7, fy, INK.light);
     span(fx + 8, fx + 10, fy, INK.white);
     span(fx - 8, fx - 6, fy, INK.white);
@@ -287,7 +418,11 @@ export function startScene(canvas) {
     if (!calm) drawGlints(dt);
     drawBeam(calm ? Math.PI / 2 : t);
     if (!calm) drawBoat(t);
-    drawFin(t, calm);
+    drawFin(t, dt, calm);
+    if (!calm) {
+      drawJump(dt);
+      drawSplash(dt);
+    }
     context.putImageData(image, 0, 0);
   }
 
@@ -296,7 +431,8 @@ export function startScene(canvas) {
     if (!visible || document.hidden) return;
     frame = requestAnimationFrame(tick);
     if (still.matches) return;
-    if (now - last < 1000 / FPS - 2) return;
+    const busy = jump || meteor || drops.length || rings.length;
+    if (now - last < 1000 / (busy ? ACTION_FPS : IDLE_FPS) - 2) return;
     last = now;
     draw(now);
   }
@@ -311,6 +447,15 @@ export function startScene(canvas) {
   }).observe(canvas.parentElement);
   document.addEventListener("visibilitychange", resume);
   still.addEventListener("change", () => draw(performance.now()));
+  canvas.closest("[data-art]").addEventListener("click", (event) => {
+    if (still.matches || event.target.closest("button, a, [role=listbox]")) return;
+    const box = canvas.getBoundingClientRect();
+    const x = ((event.clientX - box.left) / box.width) * W;
+    const y = ((event.clientY - box.top) / box.height) * H;
+    if (y < HORIZON + 6) return;
+    startJump(x, x < finX ? 1 : -1);
+    resume();
+  });
   draw(performance.now());
   resume();
 }
