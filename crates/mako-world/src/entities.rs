@@ -22,6 +22,7 @@ pub const META_SLOTS: usize = 24;
 pub const META_HEALTH: usize = 6;
 pub const META_CUSTOM_NAME: usize = 2;
 pub const META_ALWAYS_NAME: usize = 3;
+const META_OWNER: usize = 17;
 pub const STAND_PARTS: usize = 6;
 pub const OBJECT_ITEM: u8 = 2;
 pub const OBJECT_ARMOR_STAND: u8 = 78;
@@ -123,6 +124,7 @@ pub struct Entity {
     pub looks: u8,
     pub teleports: u8,
     pub bed: Option<[i32; 3]>,
+    pub owner: Option<u128>,
     pub smooth: Smoothed,
 }
 
@@ -151,6 +153,7 @@ impl Entity {
             looks: 0,
             teleports: 0,
             bed: None,
+            owner: None,
             smooth: Smoothed::at(pos, yaw, pitch),
         }
     }
@@ -202,6 +205,19 @@ impl Entity {
     pub fn is_invisible(&self) -> bool {
         self.flags & FLAG_INVISIBLE != 0
     }
+}
+
+pub fn parse_uuid(text: &str) -> Option<u128> {
+    let mut value = 0u128;
+    let mut digits = 0;
+    for c in text.chars().filter(|&c| c != '-') {
+        value = (value << 4) | u128::from(c.to_digit(16)?);
+        digits += 1;
+        if digits > 32 {
+            return None;
+        }
+    }
+    (digits == 32).then_some(value)
 }
 
 fn default_meta() -> [i32; META_SLOTS] {
@@ -441,6 +457,9 @@ impl Entities {
                 }
             }
             MetaValue::Text(text) => {
+                if index == META_OWNER && matches!(e.kind, EntityKind::Mob { kind: 95 | 98 }) {
+                    e.owner = parse_uuid(&text);
+                }
                 if index == META_CUSTOM_NAME && self.by_id.contains_key(&id) {
                     if text.is_empty() {
                         self.names.remove(&id);
@@ -679,6 +698,23 @@ mod meta_tests {
         assert_eq!(entities.get(1).unwrap().max_health, Some(600.0));
         entities.remove(1);
         assert!(entities.get(1).is_none());
+    }
+
+    #[test]
+    fn tamed_animals_keep_the_owner_uuid_from_text_metadata() {
+        let mut entities = Entities::default();
+        let at = FixedPos { x: 0, y: 0, z: 0 };
+        entities.spawn(1, Entity::new(EntityKind::Mob { kind: 95 }, at, 0, 0));
+        let text = |s: &str| MetaValue::Text(s.into());
+        entities.apply_meta(1, 17, text("069a79f4-44e9-4726-a5be-fca90e38aaf5"));
+        assert_eq!(
+            entities.get(1).and_then(|e| e.owner),
+            Some(0x069a79f444e94726a5befca90e38aaf5)
+        );
+        entities.apply_meta(1, 17, text("nonsense"));
+        assert_eq!(entities.get(1).and_then(|e| e.owner), None);
+        entities.apply_meta(1, 17, text("069a79f444e94726a5befca90e38aaf5"));
+        assert!(entities.get(1).and_then(|e| e.owner).is_some());
     }
 
     #[test]

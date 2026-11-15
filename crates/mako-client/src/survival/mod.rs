@@ -884,6 +884,7 @@ mod tests {
             adventure: false,
             local: true,
             own_id: None,
+            own_uuid: None,
         };
         let input = ClickInput {
             use_held: true,

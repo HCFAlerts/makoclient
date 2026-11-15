@@ -277,6 +277,7 @@ pub struct ClickEnv<'a> {
     pub adventure: bool,
     pub local: bool,
     pub own_id: Option<i32>,
+    pub own_uuid: Option<u128>,
 }
 
 #[derive(Debug, Clone)]
@@ -933,6 +934,16 @@ impl Clicker {
             return true;
         }
         if entity.leash.is_some() || !LEASHABLE_MOBS.contains(&kind) {
+            return false;
+        }
+        let flags = entity.meta_int(WOLF_META);
+        if kind == MOB_WOLF && flags & WOLF_ANGRY != 0 {
+            return false;
+        }
+        if matches!(kind, MOB_WOLF | MOB_OCELOT)
+            && flags & WOLF_TAMED != 0
+            && (entity.owner.is_none() || entity.owner != env.own_uuid)
+        {
             return false;
         }
         world.entities.attach(id, own, true);
@@ -1998,6 +2009,7 @@ mod sound_tests {
             adventure: false,
             local: false,
             own_id: None,
+            own_uuid: None,
         }
     }
 
@@ -2708,6 +2720,7 @@ mod interaction_tests {
             adventure: false,
             local: false,
             own_id: Some(9),
+            own_uuid: None,
         }
     }
 
@@ -2945,6 +2958,41 @@ mod interaction_tests {
         let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
         assert!(sent_use(&out));
         assert_eq!(world.entities.get(7).and_then(|e| e.leash), Some(4));
+    }
+
+    #[test]
+    fn tamed_wolves_and_ocelots_take_a_lead_only_from_their_owner() {
+        let uuid = 0x069a79f444e94726a5befca90e38aaf5u128;
+        let owned = ClickEnv {
+            own_uuid: Some(uuid),
+            ..env()
+        };
+        for kind in [95, 98] {
+            let mut world = world_with(1, ItemStack::new(420, 2, 0));
+            spawn(&mut world, EntityKind::Mob { kind });
+            world.entities.apply_meta(7, 16, MetaValue::Int(4));
+            world.entities.apply_meta(
+                7,
+                17,
+                MetaValue::Text("069a79f4-44e9-4726-a5be-fca90e38aaf5".into()),
+            );
+            let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+            assert!(sent_use(&out));
+            assert_eq!(world.entities.get(7).and_then(|e| e.leash), None);
+            let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &owned);
+            assert!(!sent_use(&out));
+            assert_eq!(world.entities.get(7).and_then(|e| e.leash), Some(9));
+        }
+    }
+
+    #[test]
+    fn angry_wolves_refuse_a_lead() {
+        let mut world = world_with(1, ItemStack::new(420, 2, 0));
+        spawn(&mut world, EntityKind::Mob { kind: 95 });
+        world.entities.apply_meta(7, 16, MetaValue::Int(2));
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(sent_use(&out));
+        assert_eq!(world.entities.get(7).and_then(|e| e.leash), None);
     }
 
     #[test]

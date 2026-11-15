@@ -2401,6 +2401,7 @@ impl App {
                         adventure: self.gamemode == 2,
                         local,
                         own_id: net.as_ref().and_then(|net| net.own_entity_id()),
+                        own_uuid: net.as_ref().and_then(|net| net.uuid()),
                     };
                     actions.clear();
                     let click_input = ClickInput {
