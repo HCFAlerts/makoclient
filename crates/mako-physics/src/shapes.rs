@@ -944,7 +944,9 @@ pub fn selection_boxes(
         Kind::Stairs => put([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
         Kind::Full => put([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
         Kind::Farmland => put([0.0, 0.0, 0.0, 1.0, 0.9375, 1.0]),
-        Kind::SoulSand | Kind::Cauldron | Kind::EndPortalFrame => put([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+        Kind::SoulSand | Kind::Cauldron | Kind::EndPortalFrame => {
+            put([0.0, 0.0, 0.0, 1.0, 1.0, 1.0])
+        }
         Kind::Slab => {
             if meta & 8 != 0 {
                 put([0.0, 0.5, 0.0, 1.0, 1.0, 1.0]);

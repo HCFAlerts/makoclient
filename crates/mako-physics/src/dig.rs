@@ -305,6 +305,16 @@ pub fn hardness(id: u16) -> Option<f32> {
         .map(|props| props.hardness)
 }
 
+pub fn is_sword(item: u16) -> bool {
+    matches!(
+        tool_of(item),
+        Some(Tool {
+            class: Class::Sword,
+            ..
+        })
+    )
+}
+
 pub fn tool_wear(item: u16) -> u16 {
     match tool_of(item) {
         Some(Tool {

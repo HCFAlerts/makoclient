@@ -11,9 +11,11 @@ use mako_physics::{
 use mako_protocol::Packet;
 use mako_protocol::play::clientbound::ChatMessage;
 use mako_protocol::play::serverbound::PlayerBlockPlacement;
+use mako_protocol::slot::read_slot;
 use mako_world::inventory::{ARMOR_START, HOTBAR_START};
 use mako_world::{
-    BlockState, Column, ColumnPos, Effect, Enchantment, ItemStack, World, mob_size, object_size,
+    BlockState, Column, ColumnPos, Effect, Enchantment, Entity, EntityKind, FixedPos, ItemStack,
+    World, mob_size, object_size,
 };
 use serde_json::Value;
 
@@ -123,6 +125,48 @@ fn stack(spec: &Value) -> Result<ItemStack> {
         raw_tag: None,
         dye: None,
     })
+}
+
+fn minecart_data(name: &str) -> i32 {
+    match name {
+        "MinecartChest" => 1,
+        "MinecartFurnace" => 2,
+        "MinecartTNT" => 3,
+        "MinecartSpawner" => 4,
+        "MinecartHopper" => 5,
+        "MinecartCommandBlock" => 6,
+        _ => 0,
+    }
+}
+
+fn spawn_targets(world: &mut World, scenario: &Value) -> Result {
+    for (i, spec) in scenario["entities"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        let kind = match spec["type"].as_str() {
+            Some("pig") => EntityKind::Mob { kind: 90 },
+            Some("mob") => EntityKind::Mob {
+                kind: u8::try_from(int(&spec["id"])?)?,
+            },
+            Some("object") => EntityKind::Object {
+                kind: u8::try_from(int(&spec["id"])?)?,
+                data: minecart_data(spec["name"].as_str().unwrap_or_default()),
+            },
+            _ => continue,
+        };
+        let at = FixedPos {
+            x: (num(&spec["x"])? * 32.0) as i32,
+            y: (num(&spec["y"])? * 32.0) as i32,
+            z: (num(&spec["z"])? * 32.0) as i32,
+        };
+        world
+            .entities
+            .spawn(i32::try_from(i)?, Entity::new(kind, at, 0, 0));
+    }
+    Ok(())
 }
 
 fn name_hash(name: &str) -> u64 {
@@ -675,6 +719,7 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
 
     let mut world = build_world(&scenario)?;
     load_loadout(&mut world, &scenario)?;
+    spawn_targets(&mut world, &scenario)?;
     let creative = scenario
         .get("creative")
         .and_then(Value::as_bool)
@@ -857,6 +902,23 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
                         .inventory
                         .set_slot(usize::try_from(int(&message["slot"])?)?, stack.transpose()?);
                 }
+                Some("window_items") if int(&message["window"])? == 0 => {
+                    for (slot, wire) in message["items"]
+                        .as_array()
+                        .ok_or("items")?
+                        .iter()
+                        .enumerate()
+                    {
+                        let text = wire.as_str().ok_or("wire")?;
+                        let bytes = (0..text.len())
+                            .step_by(2)
+                            .map(|i| u8::from_str_radix(&text[i..i + 2], 16))
+                            .collect::<std::result::Result<Vec<u8>, _>>()?;
+                        world
+                            .inventory
+                            .set_slot(slot, read_slot(&mut bytes.as_slice())?);
+                    }
+                }
                 Some("block") => {
                     let at = message["pos"].as_array().ok_or("block pos")?;
                     let state = u16::try_from(int(&message["state"])?)?;
@@ -932,7 +994,7 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
                 pitch: player.pitch,
                 adventure: false,
                 local: false,
-                own_id: None,
+                own_id: Some(1_000_000),
             };
             clicker.tick(&mut world, &picked, click_input, &env, &mut actions);
             input.using_item = clicker.is_using();
@@ -978,6 +1040,19 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
                         ours.push("dig RELEASE_USE_ITEM 0,0,0 face 0".to_string());
                     }
                 }
+            }
+        }
+        if let Some(held) = expected.get("held").filter(|held| !held.is_null()) {
+            let ours = world.inventory.held().map_or((-1, 0, 0), |s| {
+                (i32::from(s.item), i32::from(s.count), i32::from(s.damage))
+            });
+            let java = (
+                int(&held["item"])?,
+                int(&held["count"])?,
+                int(&held["damage"])?,
+            );
+            if ours != java && !(ours.1 == 0 && java.1 == 0) {
+                diff.push(format!("tick {tick}: held {ours:?}, java {java:?}"));
             }
         }
         for (i, at) in scenario["probe"]

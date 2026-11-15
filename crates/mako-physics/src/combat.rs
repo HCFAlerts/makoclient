@@ -1,4 +1,5 @@
 use mako_world::inventory::{HOTBAR_SIZE, HOTBAR_START, MAIN_START};
+use mako_world::item_data::max_damage;
 use mako_world::{
     BlockState, Entity, EntityKind, ItemStack, Medium, MetaValue, OBJECT_ARMOR_STAND,
     OBJECT_ITEM_FRAME, World,
@@ -12,7 +13,7 @@ use crate::using::{
 };
 
 use crate::aabb::Aabb;
-use crate::dig::{crack_stage, damage_per_tick, same_held_item};
+use crate::dig::{crack_stage, damage_per_tick, hardness, is_sword, same_held_item, tool_wear};
 use crate::math::{cos, floor_double, sin};
 use crate::shapes::{blocks_movement, collision_boxes, is_lava, is_water, selection_boxes};
 
@@ -52,6 +53,7 @@ const ITEM_SADDLE: u16 = 329;
 const ITEM_SHEARS: u16 = 359;
 const ITEM_LEAD: u16 = 420;
 const SHEARS_DURABILITY: i16 = 237;
+const SHEARS_WEAR_BLOCKS: &[u16] = &[18, 30, 31, 35, 106, 132, 161];
 
 const ITEM_FILLED_MAP: u16 = 358;
 const ITEM_RABBIT_STEW: u16 = 413;
@@ -69,6 +71,23 @@ const MOB_WOLF: u8 = 95;
 const MOB_OCELOT: u8 = 98;
 const MOB_HORSE: u8 = 100;
 const MOB_RABBIT: u8 = 101;
+const MOB_CREEPER: u8 = 50;
+const AGEABLE_MOBS: &[u8] = &[
+    MOB_PIG,
+    MOB_SHEEP,
+    MOB_COW,
+    MOB_MOOSHROOM,
+    MOB_CHICKEN,
+    MOB_WOLF,
+    MOB_OCELOT,
+    MOB_HORSE,
+    MOB_RABBIT,
+    MOB_VILLAGER,
+];
+const MINECART_FURNACE: i32 = 2;
+const ITEM_COAL: u16 = 263;
+const ITEM_RAW_FISH: u16 = 349;
+const WOLF_FOODS: &[u16] = &[319, 320, 363, 364, 365, 366, 367, 411, 412, 423, 424];
 const LEASHABLE_MOBS: &[u8] = &[
     MOB_PIG,
     MOB_SHEEP,
@@ -440,6 +459,15 @@ impl Clicker {
                     return;
                 }
                 out.push(ClickAction::Interact { id });
+                if entity.is_some_and(|entity| {
+                    entity.kind == EntityKind::Mob { kind: MOB_CREEPER }
+                        && world
+                            .inventory
+                            .held()
+                            .is_some_and(|s| s.item == ITEM_FLINT_AND_STEEL)
+                }) {
+                    out.push(ClickAction::Swing);
+                }
                 if entity.is_some_and(|entity| self.interact(world, id, &entity, env)) {
                     use_item = false;
                 }
@@ -595,6 +623,7 @@ impl Clicker {
             UseKind::Rod => out.push(ClickAction::Swing),
             UseKind::Bucket { holds } => self.use_bucket(world, env, holds, out),
             UseKind::Boat => self.use_boat(world, env),
+            UseKind::GlassBottle => self.fill_bottle(world, env),
             UseKind::EmptyMap => self.use_empty_map(world),
             UseKind::LilyPad => self.use_lily_pad(world, env, out),
             UseKind::Nothing => {}
@@ -646,7 +675,17 @@ impl Clicker {
             EntityKind::Object {
                 kind: OBJECT_MINECART,
                 data,
-            } => !MINECARTS_WITHOUT_USE.contains(&data),
+            } => {
+                if data == MINECART_FURNACE && held == Some(ITEM_COAL) && !env.creative {
+                    self.take_one(world);
+                }
+                !MINECARTS_WITHOUT_USE.contains(&data)
+            }
+            EntityKind::Mob { kind }
+                if held == Some(ITEM_SPAWN_EGG) && AGEABLE_MOBS.contains(&kind) =>
+            {
+                true
+            }
             EntityKind::Mob { kind: MOB_VILLAGER } => {
                 held != Some(ITEM_SPAWN_EGG) && !entity.is_baby() && !env.sneaking
             }
@@ -676,7 +715,7 @@ impl Clicker {
         match held {
             Some(ITEM_LEAD) => self.leash(world, id, entity, kind, env),
             Some(ITEM_DYE) if kind == MOB_SHEEP => self.dye_sheep(world, id, entity, env),
-            Some(ITEM_SHEARS) if kind == MOB_SHEEP => self.shear_sheep(world, id, entity, env),
+            Some(ITEM_SHEARS) if kind == MOB_SHEEP => self.shear_sheep(world, entity, env),
             Some(ITEM_SADDLE) if kind == MOB_PIG => self.saddle_pig(world, id, entity, env),
             Some(ITEM_BONE) if kind == MOB_WOLF => self.tame_wolf(world, entity, env),
             _ => self.breed(world, id, entity, kind, held, env),
@@ -697,6 +736,7 @@ impl Clicker {
         };
         if entity.is_baby()
             || entity.meta_int(AGE_META) != 0
+            || (kind == MOB_WOLF && entity.meta_int(WOLF_META) & WOLF_TAMED != 0)
             || self.in_love(id)
             || !breeding_food(kind).contains(&item)
         {
@@ -760,18 +800,12 @@ impl Clicker {
         true
     }
 
-    fn shear_sheep(&mut self, world: &mut World, id: i32, entity: &Entity, env: &ClickEnv) -> bool {
+    fn shear_sheep(&mut self, world: &mut World, entity: &Entity, env: &ClickEnv) -> bool {
         let flags = entity.meta_int(SHEEP_META);
-        if entity.is_baby() || flags & SHEEP_SHEARED != 0 {
-            return false;
-        }
-        world
-            .entities
-            .apply_meta(id, SHEEP_META as u8, MetaValue::Int(flags | SHEEP_SHEARED));
-        if !env.creative {
+        if !entity.is_baby() && flags & SHEEP_SHEARED == 0 && !env.creative {
             self.wear_held(world, SHEARS_DURABILITY);
         }
-        true
+        false
     }
 
     fn saddle_pig(&mut self, world: &mut World, id: i32, entity: &Entity, env: &ClickEnv) -> bool {
@@ -919,6 +953,21 @@ impl Clicker {
         add_to_inventory(world, filled, 1);
     }
 
+    fn fill_bottle(&mut self, world: &mut World, env: &ClickEnv) {
+        let reach = if env.creative {
+            CREATIVE_BLOCK_REACH
+        } else {
+            SURVIVAL_BLOCK_REACH
+        };
+        let Some((cell, _)) = use_trace(world, env, reach, TraceMode::Liquids) else {
+            return;
+        };
+        if env.adventure || !is_water(world.block(cell[0], cell[1], cell[2]).id()) {
+            return;
+        }
+        self.fill_bucket(world, ITEM_POTION);
+    }
+
     fn use_boat(&mut self, world: &mut World, env: &ClickEnv) {
         let Some((cell, _)) = use_trace(world, env, BOAT_REACH, TraceMode::Liquids) else {
             return;
@@ -944,12 +993,32 @@ impl Clicker {
         }
     }
 
+    fn wear_for_block(&mut self, world: &mut World, block: u16) {
+        let Some(item) = world.inventory.held().map(|stack| stack.item) else {
+            return;
+        };
+        let wear = if item == ITEM_SHEARS {
+            u16::from(SHEARS_WEAR_BLOCKS.contains(&block))
+        } else if hardness(block).is_some_and(|hardness| hardness != 0.0) {
+            tool_wear(item)
+        } else {
+            0
+        };
+        if wear > 0 {
+            self.wear_held_by(world, max_damage(item) as i16, wear as i16);
+        }
+    }
+
     fn wear_held(&mut self, world: &mut World, durability: i16) {
+        self.wear_held_by(world, durability, 1);
+    }
+
+    fn wear_held_by(&mut self, world: &mut World, durability: i16, amount: i16) {
         let broke = world.inventory.held_mut().is_some_and(|stack| {
             if stack.enchantment_level(ENCHANTMENT_UNBREAKING) > 0 {
                 return false;
             }
-            stack.damage = stack.damage.saturating_add(1);
+            stack.damage = stack.damage.saturating_add(amount);
             if stack.damage <= durability {
                 return false;
             }
@@ -1044,12 +1113,21 @@ impl Clicker {
         }
     }
 
-    fn destroy(&mut self, world: &mut World, block: [i32; 3], out: &mut Vec<ClickAction>) {
+    fn destroy(
+        &mut self,
+        world: &mut World,
+        block: [i32; 3],
+        creative: bool,
+        out: &mut Vec<ClickAction>,
+    ) {
         self.sounds.push(ClickSound::Broke {
             block,
             id: world.block(block[0], block[1], block[2]).id(),
         });
         let old = world.block(block[0], block[1], block[2]);
+        if !creative {
+            self.wear_for_block(world, old.id());
+        }
         self.particles
             .push(ClickParticle::Broke { block, state: old });
         self.destroyed.push((block, old));
@@ -1073,7 +1151,9 @@ impl Clicker {
                 block,
                 face,
             });
-            self.destroy(world, block, out);
+            if !holds_sword(world) {
+                self.destroy(world, block, true, out);
+            }
             self.delay = HIT_DELAY;
             return true;
         }
@@ -1096,7 +1176,7 @@ impl Clicker {
             face,
         });
         if damage >= 1.0 {
-            self.destroy(world, block, out);
+            self.destroy(world, block, env.creative, out);
         } else {
             self.hitting = true;
             self.current = block;
@@ -1127,7 +1207,9 @@ impl Clicker {
                 block,
                 face,
             });
-            self.destroy(world, block, out);
+            if !holds_sword(world) {
+                self.destroy(world, block, true, out);
+            }
             return true;
         }
         if !self.hitting_position(world, block) {
@@ -1148,7 +1230,7 @@ impl Clicker {
                 block,
                 face,
             });
-            self.destroy(world, block, out);
+            self.destroy(world, block, env.creative, out);
             self.progress = 0.0;
             self.delay = HIT_DELAY;
         }
@@ -1270,6 +1352,8 @@ fn breeding_food(kind: u8) -> &'static [u16] {
         MOB_PIG => &[ITEM_CARROT],
         MOB_CHICKEN => &[ITEM_WHEAT_SEEDS, ITEM_PUMPKIN_SEEDS, ITEM_MELON_SEEDS],
         MOB_RABBIT => &[ITEM_CARROT, ITEM_GOLDEN_CARROT, ITEM_DANDELION],
+        MOB_WOLF => WOLF_FOODS,
+        MOB_OCELOT => &[ITEM_RAW_FISH],
         _ => &[],
     }
 }
@@ -1293,6 +1377,13 @@ fn add_to_inventory(world: &mut World, stack: ItemStack, max: u8) -> bool {
         Some(index) => world.inventory.set_slot(index, Some(stack)),
         None => false,
     }
+}
+
+fn holds_sword(world: &World) -> bool {
+    world
+        .inventory
+        .held()
+        .is_some_and(|stack| is_sword(stack.item))
 }
 
 fn is_posable_armor_stand(entity: &Entity) -> bool {
@@ -1407,7 +1498,7 @@ fn hit_block(
 ) -> Result<Option<(Point, u8)>, ()> {
     let state = world.block(cell[0], cell[1], cell[2]);
     let id = state.id();
-    if id == 0 {
+    if id == 0 || id == FIRE {
         return Err(());
     }
     let origin = [f64::from(cell[0]), f64::from(cell[1]), f64::from(cell[2])];
@@ -1855,7 +1946,7 @@ mod sound_tests {
 
     #[test]
     fn a_block_the_client_cannot_shape_is_kept_when_there_is_no_server_to_decide() {
-        let mut sapling = stack(99);
+        let mut sapling = stack(43);
         sapling.count = 1;
         let (world, _) = place_with(sapling.clone(), true);
         assert_eq!(world.block(1, 61, 1).id(), 0);
@@ -2578,17 +2669,18 @@ mod interaction_tests {
     }
 
     #[test]
-    fn shears_shear_adult_sheep_once_and_wear_the_shears() {
+    fn shears_wear_on_an_unsheared_adult_sheep_and_still_send_the_use_packet() {
         let mut world = world_with(1, ItemStack::new(359, 1, 0));
         spawn(&mut world, EntityKind::Mob { kind: 91 });
         let mut clicker = Clicker::default();
         let out = click(&mut world, &mut clicker, &entity_pick(), &env());
-        assert!(!sent_use(&out));
+        assert!(sent_use(&out));
         assert_eq!(
             world.entities.get(7).map(|e| e.meta_int(16) & 0x10),
-            Some(0x10)
+            Some(0)
         );
         assert_eq!(world.inventory.held().map(|s| s.damage), Some(1));
+        world.entities.apply_meta(7, 16, MetaValue::Int(0x10));
         settle(&mut world, &mut clicker, &env());
         let out = click(&mut world, &mut clicker, &entity_pick(), &env());
         assert!(sent_use(&out));
