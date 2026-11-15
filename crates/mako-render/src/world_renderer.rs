@@ -137,6 +137,7 @@ pub struct WorldRenderer {
     ambient_light: f32,
     torch_flicker: f32,
     night_vision: f32,
+    fullbright: f32,
     end_light: bool,
     atlas_texture: wgpu::Texture,
     atlas_view: wgpu::TextureView,
@@ -573,6 +574,7 @@ impl WorldRenderer {
             ambient_light: 0.0,
             torch_flicker: 0.0,
             night_vision: 0.0,
+            fullbright: 0.0,
             end_light: false,
             atlas_texture,
             atlas_view,
@@ -603,7 +605,7 @@ impl WorldRenderer {
     pub fn light_extra(&self) -> [f32; 4] {
         [
             f32::from(u8::from(self.end_light)),
-            self.night_vision,
+            self.brightening(),
             self.torch_flicker,
             0.0,
         ]
@@ -745,12 +747,24 @@ impl WorldRenderer {
             ambient: self.ambient_light,
             flicker: self.torch_flicker,
             end: self.end_light,
-            night_vision: self.night_vision,
+            night_vision: self.brightening(),
         }
+    }
+
+    fn brightening(&self) -> f32 {
+        self.night_vision.max(self.fullbright)
     }
 
     pub fn set_night_vision(&mut self, strength: f32) {
         self.night_vision = strength.clamp(0.0, 1.0);
+    }
+
+    pub fn set_fullbright(&mut self, strength: f32) {
+        self.fullbright = if strength.is_finite() {
+            strength.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
     }
 
     pub fn set_torch_flicker(&mut self, flicker: f32) {

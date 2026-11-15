@@ -585,7 +585,11 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         | "inventory-hud-editor"
         | "hud-editor-sakura"
         | "hub-sakura" => Some(ModPage::HudEditor),
-        _ => return None,
+        _ => {
+            Some(ModPage::Mod(mako_mods::BUILTIN.iter().position(
+                |info| name.strip_prefix("mod-") == Some(info.id),
+            )?))
+        }
     };
     let mut config = mako_mods::ModConfig::default();
     if matches!(

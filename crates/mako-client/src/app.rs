@@ -3594,6 +3594,14 @@ impl App {
         if self.freelook_key(code, pressed, repeat) {
             return true;
         }
+        if !synthetic
+            && pressed
+            && !repeat
+            && self.mod_key(mako_mods::FULLBRIGHT, code, pressed)
+            && self.mods.toggle(mako_mods::FULLBRIGHT)
+        {
+            return true;
+        }
         let bind = match trigger {
             LookTrigger::Key(code) => Bind::key(code),
             LookTrigger::Mouse(button) => Bind::mouse(button),
@@ -3924,6 +3932,14 @@ impl App {
         }
         let t = self.animator.partial();
         let frustum = self.view_frustum(camera);
+        let health = (self.mods.active(mako_mods::HEALTH_INDICATOR)
+            && self.mods.config.flag(mako_mods::HEALTH_INDICATOR, "mobs"))
+        .then(|| {
+            self.mods
+                .config
+                .choice(mako_mods::HEALTH_INDICATOR, "display")
+                == 0
+        });
         for (id, entity) in self.world.entities.iter() {
             let Some((kind, look)) = MobLook::from_entity(entity) else {
                 continue;
@@ -3973,6 +3989,7 @@ impl App {
                 entity,
                 sample.position + Vec3::Y * height,
                 camera,
+                health,
             );
             if kind == MobKind::Guardian
                 && let Some(&ticks) = self.use_draw.get(id)
@@ -4003,17 +4020,20 @@ impl App {
         entity: &Entity,
         top: Vec3,
         camera: &Camera,
+        hearts_style: Option<bool>,
     ) {
-        if self.hud.hidden
-            || entity.meta_int(META_ALWAYS_NAME) == 0
-            || entity.is_invisible()
-            || self.world.entities.rider_of(id).is_some()
-        {
+        if self.hud.hidden || entity.is_invisible() || self.world.entities.rider_of(id).is_some() {
             return;
         }
-        let Some(name) = self.world.entities.custom_name(id) else {
+        let name = self
+            .world
+            .entities
+            .custom_name(id)
+            .filter(|_| entity.meta_int(META_ALWAYS_NAME) != 0);
+        let health = hearts_style.zip(entity.reported_health.filter(|h| *h > 0.0));
+        if name.is_none() && health.is_none() {
             return;
-        };
+        }
         let viewer = if self.sim.is_active() {
             let p = &self.sim.player;
             Vec3::new(p.x as f32, p.y as f32, p.z as f32)
@@ -4026,15 +4046,34 @@ impl App {
         let forward = camera.forward();
         let right = forward.cross(Vec3::Y).normalize_or_zero();
         let up = right.cross(forward).normalize_or_zero();
-        let spans = crate::chat::legacy(name, rgb(0xffffff));
-        mesh.label_colored(
-            top + Vec3::Y * mako_render::player_model::NAME_TAG_LIFT,
-            right,
-            up,
-            spans_width(&self.font, &spans),
-            colored_glyphs(&self.font, &spans),
-            false,
-        );
+        let mut line = top + Vec3::Y * mako_render::player_model::NAME_TAG_LIFT;
+        if let Some((hearts_style, health)) = health {
+            let mut buffer = itoa::Buffer::new();
+            let text = health_tag::text(health, hearts_style, &mut buffer);
+            let color = rgb(health_tag::color(health, entity.max_health));
+            mesh.label_colored(
+                line,
+                right,
+                up,
+                self.font.width(text),
+                self.font
+                    .glyph_positions(text)
+                    .map(move |(code, x)| (code, x, color)),
+                false,
+            );
+            line += up * BELOW_NAME_LIFT;
+        }
+        if let Some(name) = name {
+            let spans = crate::chat::legacy(name, rgb(0xffffff));
+            mesh.label_colored(
+                line,
+                right,
+                up,
+                spans_width(&self.font, &spans),
+                colored_glyphs(&self.font, &spans),
+                false,
+            );
+        }
     }
 
     fn beam_target(&self, guardian: &Entity, t: f32) -> Option<(Vec3, f32)> {
@@ -4361,7 +4400,11 @@ impl App {
         let board = &self.world.scoreboard;
         let local = self.hud.server_ui.local_name();
         let tags = &self.hud.server_ui.tags;
-        let health_on = self.mods.active(mako_mods::HEALTH_INDICATOR);
+        let health_on = self.mods.active(mako_mods::HEALTH_INDICATOR)
+            && self
+                .mods
+                .config
+                .flag(mako_mods::HEALTH_INDICATOR, "players");
         let hearts_style = self
             .mods
             .config
@@ -5468,6 +5511,7 @@ impl App {
         gfx.renderer.set_outline_style(self.mods.visual.outline);
         gfx.renderer
             .set_hit_colour(self.mods.visual.hit_colour, self.mods.visual.hit_strength);
+        gfx.renderer.set_fullbright(self.mods.visual.fullbright);
         gfx.renderer.set_motion_blur(
             self.mods
                 .visual
