@@ -248,6 +248,15 @@ pub struct PlayerData {
     pub drops: Vec<SavedDrop>,
     #[serde(default)]
     pub mobs: Option<SavedMobs>,
+    #[serde(default)]
+    pub experience: Option<SavedExperience>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SavedExperience {
+    pub level: i64,
+    pub bar: f64,
+    pub total: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1130,6 +1139,11 @@ mod tests {
                     age: 33,
                 }],
                 populated: vec![[0, 0], [-1, 2]],
+            }),
+            experience: Some(SavedExperience {
+                level: 12,
+                bar: 0.25,
+                total: 300,
             }),
         };
         write_player(&dir, &data).expect("write");
