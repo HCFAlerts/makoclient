@@ -66,15 +66,15 @@ fn glint_color(v: VertexOut) -> vec3<f32> {
     let p = v.local / GLINT_TILE;
     let first = rotate(p, 30.0) + vec2<f32>(t / 3.0, 0.0);
     let second = rotate(p, -60.0) + vec2<f32>(-t / 4.873, 0.0);
-    let a = textureSample(glint, repeat_sampler, first).rgb * v.color.rgb;
-    let b = textureSample(glint, repeat_sampler, second).rgb * v.color.rgb;
+    let a = textureSampleLevel(glint, repeat_sampler, first, 0.0).rgb * v.color.rgb;
+    let b = textureSampleLevel(glint, repeat_sampler, second, 0.0).rgb * v.color.rgb;
     return a * a + b * b;
 }
 
 @fragment
 fn fs_main(v: VertexOut) -> @location(0) vec4<f32> {
     if (v.shape.y > 5.5) {
-        let mask = textureSample(gui, glyph_sampler, v.uv).a;
+        let mask = textureSampleLevel(gui, glyph_sampler, v.uv, 0.0).a;
         if (mask < 0.1) {
             discard;
         }
@@ -86,25 +86,25 @@ fn fs_main(v: VertexOut) -> @location(0) vec4<f32> {
 
 fn shade(v: VertexOut) -> vec4<f32> {
     if (v.shape.y > 4.5) {
-        let texel = textureSample(icons, glyph_sampler, v.uv);
+        let texel = textureSampleLevel(icons, glyph_sampler, v.uv, 0.0);
         return texel * v.color;
     }
     if (v.shape.y > 3.5) {
-        let texel = textureSample(theme, linear_sampler, v.uv);
+        let texel = textureSampleLevel(theme, linear_sampler, v.uv, 0.0);
         return texel * v.color * vec4<f32>(1.0, 1.0, 1.0, rounded_coverage(v));
     }
     if (v.shape.y > 2.5) {
         let uv = v.clip.xy / screen.size;
-        let texel = textureSample(backdrop, linear_sampler, uv).rgb;
+        let texel = textureSampleLevel(backdrop, linear_sampler, uv, 0.0).rgb;
         let rgb = mix(texel, v.color.rgb, v.color.a);
         return vec4<f32>(rgb, rounded_coverage(v));
     }
     if (v.shape.y > 1.5) {
-        let texel = textureSample(gui, glyph_sampler, v.uv);
+        let texel = textureSampleLevel(gui, glyph_sampler, v.uv, 0.0);
         return texel * v.color;
     }
     if (v.shape.y > 0.5) {
-        let coverage = textureSample(glyphs, glyph_sampler, v.uv).r;
+        let coverage = textureSampleLevel(glyphs, glyph_sampler, v.uv, 0.0).r;
         return vec4<f32>(v.color.rgb, v.color.a * coverage);
     }
     let radius = v.shape.x;
