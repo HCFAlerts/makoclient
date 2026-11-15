@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use mako_world::{BlockState, Entity, EntityKind, FixedPos, SectionPos, World};
 
-pub const PHASES: [&str; 12] = [
+pub const PHASES: [&str; 13] = [
     "game tick",
     "build: hud",
     "build: ui",
@@ -15,6 +15,7 @@ pub const PHASES: [&str; 12] = [
     "gpu wait",
     "title",
     "input",
+    "finish",
 ];
 
 pub const LOOP_GAP: usize = 11;
@@ -308,7 +309,7 @@ impl FrameStats {
             self.intervals[0],
         );
         eprintln!(
-            "{:<12} {:>9} {:>9} {:>9} {:>7}  (submit and present run on the render thread)",
+            "{:<12} {:>9} {:>9} {:>9} {:>7}  (finish runs on the encode thread, submit and present on the render thread)",
             "stage", "mean ms", "p50 ms", "p99 ms", "share"
         );
         for (name, samples) in PHASES.iter().zip(&mut self.phases) {

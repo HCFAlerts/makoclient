@@ -1,5 +1,5 @@
-use std::ops::Deref;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::ops::{Deref, Range};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -19,19 +19,22 @@ impl Gate {
     }
 
     pub fn finish(&self) {
-        if self.pending.fetch_sub(1, Ordering::AcqRel) == 1 {
-            let _guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
-            self.idle.notify_all();
-        }
+        self.pending.fetch_sub(1, Ordering::AcqRel);
+        let _guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.idle.notify_all();
     }
 
     pub fn wait_idle(&self) {
-        if self.pending.load(Ordering::Acquire) == 0 {
+        self.wait_below(1);
+    }
+
+    pub fn wait_below(&self, limit: u32) {
+        if self.pending.load(Ordering::Acquire) < limit {
             return;
         }
         let start = Instant::now();
         while start.elapsed() < SPIN {
-            if self.pending.load(Ordering::Acquire) == 0 {
+            if self.pending.load(Ordering::Acquire) < limit {
                 self.blocked_ns
                     .fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
                 return;
@@ -39,7 +42,7 @@ impl Gate {
             std::hint::spin_loop();
         }
         let mut guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
-        while self.pending.load(Ordering::Acquire) != 0 {
+        while self.pending.load(Ordering::Acquire) >= limit {
             guard = self
                 .idle
                 .wait(guard)
@@ -55,15 +58,89 @@ impl Gate {
     }
 }
 
+enum Write {
+    Buffer {
+        buffer: wgpu::Buffer,
+        offset: wgpu::BufferAddress,
+        bytes: Range<usize>,
+    },
+    Texture {
+        texture: wgpu::Texture,
+        mip_level: u32,
+        origin: wgpu::Origin3d,
+        aspect: wgpu::TextureAspect,
+        layout: wgpu::TexelCopyBufferLayout,
+        size: wgpu::Extent3d,
+        bytes: Range<usize>,
+    },
+}
+
+#[derive(Default)]
+pub struct Writes {
+    bytes: Vec<u8>,
+    writes: Vec<Write>,
+}
+
+impl Writes {
+    fn push_bytes(&mut self, data: &[u8]) -> Range<usize> {
+        let start = self.bytes.len();
+        self.bytes.extend_from_slice(data);
+        start..self.bytes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.writes.is_empty()
+    }
+
+    pub fn apply(&mut self, queue: &wgpu::Queue) {
+        for write in self.writes.drain(..) {
+            match write {
+                Write::Buffer {
+                    buffer,
+                    offset,
+                    bytes,
+                } => queue.write_buffer(&buffer, offset, &self.bytes[bytes]),
+                Write::Texture {
+                    texture,
+                    mip_level,
+                    origin,
+                    aspect,
+                    layout,
+                    size,
+                    bytes,
+                } => queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &texture,
+                        mip_level,
+                        origin,
+                        aspect,
+                    },
+                    &self.bytes[bytes],
+                    layout,
+                    size,
+                ),
+            }
+        }
+        self.bytes.clear();
+    }
+}
+
 #[derive(Clone)]
 pub struct GatedQueue {
     queue: wgpu::Queue,
     gate: Arc<Gate>,
+    deferred: Arc<Mutex<Writes>>,
+    defer: Arc<AtomicBool>,
 }
 
 impl GatedQueue {
     pub fn new(queue: wgpu::Queue, gate: Arc<Gate>) -> Self {
-        Self { queue, gate }
+        Self {
+            queue,
+            gate,
+            deferred: Arc::default(),
+            defer: Arc::default(),
+        }
     }
 
     pub fn gate(&self) -> &Arc<Gate> {
@@ -74,7 +151,34 @@ impl GatedQueue {
         &self.queue
     }
 
+    pub fn set_deferred(&self, defer: bool) {
+        if !defer {
+            self.flush_deferred();
+        }
+        self.defer.store(defer, Ordering::Release);
+    }
+
+    pub fn take_deferred(&self, spare: Writes) -> Writes {
+        let mut deferred = self.deferred.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::replace(&mut *deferred, spare)
+    }
+
+    pub fn flush_deferred(&self) {
+        let mut deferred = self.deferred.lock().unwrap_or_else(PoisonError::into_inner);
+        deferred.apply(&self.queue);
+    }
+
     pub fn write_buffer(&self, buffer: &wgpu::Buffer, offset: wgpu::BufferAddress, data: &[u8]) {
+        if self.defer.load(Ordering::Acquire) {
+            let mut deferred = self.deferred.lock().unwrap_or_else(PoisonError::into_inner);
+            let bytes = deferred.push_bytes(data);
+            deferred.writes.push(Write::Buffer {
+                buffer: buffer.clone(),
+                offset,
+                bytes,
+            });
+            return;
+        }
         self.gate.wait_idle();
         self.queue.write_buffer(buffer, offset, data);
     }
@@ -86,6 +190,20 @@ impl GatedQueue {
         layout: wgpu::TexelCopyBufferLayout,
         size: wgpu::Extent3d,
     ) {
+        if self.defer.load(Ordering::Acquire) {
+            let mut deferred = self.deferred.lock().unwrap_or_else(PoisonError::into_inner);
+            let bytes = deferred.push_bytes(data);
+            deferred.writes.push(Write::Texture {
+                texture: texture.texture.clone(),
+                mip_level: texture.mip_level,
+                origin: texture.origin,
+                aspect: texture.aspect,
+                layout,
+                size,
+                bytes,
+            });
+            return;
+        }
         self.gate.wait_idle();
         self.queue.write_texture(texture, data, layout, size);
     }
@@ -96,5 +214,28 @@ impl Deref for GatedQueue {
 
     fn deref(&self) -> &wgpu::Queue {
         &self.queue
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wait_below_returns_once_enough_jobs_finish() {
+        let gate = Arc::new(Gate::default());
+        gate.begin();
+        gate.begin();
+        gate.wait_below(3);
+        let worker = Arc::clone(&gate);
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(5));
+            worker.finish();
+        });
+        gate.wait_below(2);
+        assert_eq!(gate.pending.load(Ordering::Acquire), 1);
+        handle.join().unwrap();
+        gate.finish();
+        gate.wait_idle();
     }
 }

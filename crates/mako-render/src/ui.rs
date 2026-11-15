@@ -1367,6 +1367,18 @@ impl UiRenderer {
         self.draw_range(&self.pipeline, pass, self.split..self.index_count);
     }
 
+    pub fn draw_before_models_in_depth_pass(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.draw_range(&self.pipeline_in_depth_pass, pass, 0..self.split);
+    }
+
+    pub fn draw_after_models_in_depth_pass(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.draw_range(
+            &self.pipeline_in_depth_pass,
+            pass,
+            self.split..self.index_count,
+        );
+    }
+
     fn draw_range(
         &self,
         pipeline: &wgpu::RenderPipeline,

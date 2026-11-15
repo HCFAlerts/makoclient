@@ -54,7 +54,9 @@ pub use entities::{
     MAP_SLOTS, MapCard, MapCardIcon, PlayerInstance, SKIN_SLOTS,
 };
 pub use frustum::Frustum;
-pub use gpu::{RenderError, RenderTimings, Renderer, Screenshot, backend_candidates};
+pub use gpu::{
+    RenderError, RenderTimings, Renderer, Screenshot, backend_candidates, instance_flags,
+};
 pub use lod::LodStats;
 pub use lod_layout::LodConfig;
 pub use lod_mesh::{SurfaceSample, SurfaceSource};
