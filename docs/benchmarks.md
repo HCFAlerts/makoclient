@@ -535,3 +535,34 @@ The launcher has a **Benchmark** button next to Singleplayer that starts the sam
 - FPS counts every drawn frame (as the title bar and F3 do); presents per second are the frames handed to the screen.
 - Backend: on Windows try the default (D3D12) first, then `--backend vulkan`; on NVIDIA and Intel the faster one can differ from AMD, so run both. `--backend` also works without `--benchmark`.
 - Linux: a bare Xorg session without a compositor is the fastest path (Immediate). XWayland also offers Immediate. Native Wayland only offers Immediate when the compositor has `wp_tearing_control_v1`; without it the client uses Mailbox with the present pacer (see above). On Windows a borderless fullscreen window can get independent flip (direct scan-out) while a normal window is composed by DWM; check the present path with PresentMon when comparing numbers.
+
+## GPU timing per section and GPU cuts (2026-11-15, issue #169, not measured yet)
+
+Code only; no run on the RX 6650 XT yet. Numbers below are what to look for, not results.
+
+### GPU timing
+
+Every frame stats run (`MAKO_FRAME_STATS=1 ...`) and every `--benchmark` run now times the frame on the GPU with timestamp queries. `MAKO_GPU_TIMING=0` turns it off (to check that the timestamps themselves do not cost FPS).
+
+- Mode `per section` (D3D12 and Vulkan on desktop GPUs, needs `TIMESTAMP_QUERY_INSIDE_PASSES`): a timestamp after each part of the world pass and after the later passes. Sections: sky, far terrain, terrain opaque, terrain cutout, entities (boxes, entity shadows, entity models), block entities (tile entities, cracks, block outline), translucent, weather, clouds, particles (with beacon beams), hand (with the water overlay), hud and text (with GUI item models), post and blur (motion blur, menu blur, panorama).
+- Mode `per pass` (timestamps only at pass begin and end): only `world pass`, `hand` and `hud and text`.
+- Mode `unsupported`: no GPU table.
+- Results are read back 1 to 8 frames late from a ring of 8 readback buffers that are mapped on the render thread after submit, so nothing waits for the GPU. Frames without a free buffer count as `frames not measured`.
+- Output: a `gpu section` table after the CPU stage table (mean ms per frame, max ms, share of the GPU frame), the same in the benchmark stdout summary, and `result.gpu` in the benchmark JSON (`mode`, `frames`, `skipped_frames`, `avg_frame_ms`, `max_frame_ms`, `sections[]` with `name`, `avg_ms`, `max_ms`, `share_percent`).
+- Timestamps inside a pass are a guide, not exact: the GPU overlaps work, so a section can look cheaper or dearer than it is. Compare sections between runs, and check a cut by FPS too.
+
+### GPU and CPU cuts (all on by default, none changes the picture)
+
+- Sky after solid terrain: the sky now draws at a depth just in front of the far plane, after opaque and cutout terrain, with a depth test, so sky pixels behind terrain are skipped. With far terrain on, the old order stays.
+- Fancy clouds: faces now wind outward and back faces are culled in both cloud passes (unless the camera is inside a cloud), so about half the cloud triangles are not rasterized. The depth pre-pass uses an empty fragment shader. The two passes stay: the second blends at 80 % alpha and needs the depth of the nearest cloud face, like vanilla.
+- Terrain: opaque and cutout are timed apart. They were already drawn front to back, opaque without `discard`, with one multi-draw-indirect call per page and pass.
+- World prepare: when the camera and the sections did not change since the last frame, the visible list, draw groups and indirect commands are reused (only the indirect upload repeats). This helps the still benchmark scene most. The quad count for F3 no longer walks every section a second time when multi-draw is on.
+- HUD: samples at mip level 0 explicitly (all HUD textures have one mip). The HUD was already one batched draw.
+- Small CPU items: the entity shadow vertex list is reused instead of allocated every frame; the tile entity uniform is not written when there are no tile entities.
+
+### What to measure
+
+1. Same build, `MAKO_GPU_TIMING=0` vs default: FPS should be the same within noise.
+2. The `gpu section` table at 1280x720: expect the sum near the 0.2 ms GPU frame seen before; clouds should be lower than terrain now.
+3. FPS vs the 4858-5052 FPS run above (same scene and command).
+4. Look at the sky at sunrise and sunset, stars at night, the sun and moon behind hills, fancy clouds from below, from above and from inside a cloud: nothing should look different from the previous build.
