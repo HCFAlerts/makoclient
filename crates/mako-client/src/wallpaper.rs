@@ -228,6 +228,20 @@ mod tests {
     }
 
     #[test]
+    fn every_theme_and_wallpaper_choice_decodes_from_the_binary() {
+        for theme in mako_mods::MenuTheme::ALL {
+            for mode in [
+                mako_mods::Wallpaper::Theme,
+                mako_mods::Wallpaper::Picture(0),
+                mako_mods::Wallpaper::Picture(1),
+            ] {
+                let key = mode.picture(theme).unwrap();
+                assert!(decode(key).is_some(), "{key}");
+            }
+        }
+    }
+
+    #[test]
     fn box_blur_spreads_a_bright_pixel_and_keeps_flat_areas() {
         let mut rgba = vec![0u8; 5 * 5 * 4];
         for pixel in rgba.chunks_mut(4) {
