@@ -148,6 +148,7 @@ const FREELOOK_HOLD: usize = 0;
 const FREELOOK_SNAP: usize = 2;
 const BELOW_NAME_RANGE: f32 = 10.0;
 const CHUNK_BORDER_RADIUS: i32 = 4;
+pub(crate) const ENCHANT_BOOK_SCALE: f32 = 60.0;
 const BELOW_NAME_LIFT: f32 = 9.0 * 1.15 * mako_render::entities::NAME_TAG_SCALE;
 const DEFAULT_CAPTURE_FRAMES: u32 = 300;
 
@@ -5687,6 +5688,9 @@ impl App {
         gfx.renderer.set_region_blur(glass);
         let mut gui_models = std::mem::take(gfx.renderer.gui_entities_mut());
         self.push_inventory_player(&mut gui_models, preview);
+        if let Some((anchor, pose)) = self.containers.book() {
+            gui_models.gui_book(anchor, ENCHANT_BOOK_SCALE, &pose);
+        }
         let Some(gfx) = &mut self.gfx else { return };
         *gfx.renderer.gui_entities_mut() = gui_models;
         let skins = &self.skins;

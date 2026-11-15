@@ -3,6 +3,7 @@ pub mod atlas;
 pub mod biome_colors;
 pub mod block_models;
 mod blur;
+pub mod book_model;
 pub mod boxes;
 pub mod camera;
 pub mod clouds;
@@ -43,6 +44,7 @@ pub mod weather;
 pub mod world_renderer;
 
 pub use atlas::checker_atlas;
+pub use book_model::BookPose;
 pub use boxes::Boxes;
 pub use camera::{Camera, MoveInput};
 pub use clouds::{CloudSettings, Weather};
