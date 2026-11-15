@@ -19,6 +19,7 @@ mod crash;
 mod crosshair;
 mod debug_screen;
 mod demo;
+mod enchant_ui;
 mod favicon;
 mod font;
 mod fov;

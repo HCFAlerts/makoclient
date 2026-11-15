@@ -121,7 +121,7 @@ impl Line {
         Self { text, color, spans }
     }
 
-    fn coded(raw: &str, start: (Color, Format)) -> Self {
+    pub(crate) fn coded(raw: &str, start: (Color, Format)) -> Self {
         let spans = chat::legacy_from(raw, start, rgb(WHITE));
         let color = spans.last().map_or(start.0, |span| span.color);
         Self {
@@ -198,7 +198,7 @@ fn translate(lang: &Translations, key: &str) -> String {
     crate::chat::plain(&crate::chat::parse(&json, lang))
 }
 
-fn enchantment_name(lang: &Translations, id: i16, level: i16) -> String {
+pub fn enchantment_name(lang: &Translations, id: i16, level: i16) -> String {
     let name = ENCHANTMENTS.iter().find(|(i, _)| *i == id).map_or_else(
         || format!("Unknown {id}"),
         |(_, key)| translate(lang, &format!("enchantment.{key}")),

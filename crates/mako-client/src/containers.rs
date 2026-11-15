@@ -16,6 +16,7 @@ use mako_world::{Effect, Effects, Inventory, ItemStack};
 
 use crate::anvil::AnvilField;
 use crate::chat::{self, Translations};
+use crate::enchant_ui::{self, Hint, NameParts};
 use crate::font::BitmapFont;
 use crate::items::ItemIcons;
 use crate::net::WindowUpdate;
@@ -42,6 +43,11 @@ const ANVIL_FIELD_SHEET_V: f32 = 166.0;
 const ANVIL_DISABLED: u32 = 0x707070;
 const ANVIL_NAME_UNITS: usize = 40;
 const KNOB_U: f32 = 232.0;
+const ENCHANT_NAME_X: f32 = 62.0;
+const ENCHANT_NAME_WIDTH: f32 = 86.0;
+const ENCHANT_TEXT: u32 = 0x685e4a;
+const ENCHANT_HOVER: u32 = 0xffff80;
+const ENCHANT_DISABLED: u32 = 0x342f25;
 const EFFECT_STACK_LIMIT: usize = 5;
 const EFFECT_STACK_SPAN: i32 = 132;
 const EFFECT_INFINITE_TICKS: i32 = 32767;
@@ -509,7 +515,42 @@ impl ContainerUi {
         } else if let Some(stack) = hover.and_then(|i| window.stack(inv, i)) {
             Self::tooltip(ui, font, lang, stack, mx, my);
         }
+        if let Some(lines) = self.enchant_hint(inv, lang) {
+            tooltip::draw_lines(ui, font, &lines, mx, my);
+        }
         preview
+    }
+
+    fn enchant_hint(&self, inv: &Inventory, lang: &Translations) -> Option<Vec<tooltip::Line>> {
+        let window = self.session.window();
+        if window.layout.kind != Kind::Enchanting {
+            return None;
+        }
+        let x = self.mouse.0 - window.origin.0;
+        let y = self.mouse.1 - window.origin.1;
+        let row = (0..3usize).find(|&row| {
+            let top = 14 + 19 * row as i32;
+            (60..168).contains(&x) && (top..top + 17).contains(&y)
+        })?;
+        let cost = i32::from(self.session.property(row));
+        if cost <= 0 {
+            return None;
+        }
+        let clue_id = self.session.property(4 + row);
+        let clue = (clue_id >= 0)
+            .then(|| tooltip::enchantment_name(lang, clue_id, self.session.property(7 + row)));
+        let lapis = window
+            .stack(inv, 1)
+            .map_or(0, |stack| i32::from(stack.count));
+        Some(enchant_ui::hint_lines(&Hint {
+            row,
+            cost,
+            clue,
+            creative: self.creative_mode,
+            player_level: self.level,
+            lapis,
+            lang,
+        }))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -617,6 +658,7 @@ impl ContainerUi {
                     .stack(inv, 1)
                     .map_or(0, |stack| i32::from(stack.count));
                 let (mx, my) = (self.mouse.0 as f32 - ox, self.mouse.1 as f32 - oy);
+                let mut names = NameParts::new(i64::from(property(3)));
                 for row in 0..3usize {
                     let cost = property(row);
                     let state = progress::enchant_row_state(
@@ -653,6 +695,22 @@ impl ContainerUi {
                             rgb(WHITE),
                         );
                         let width = font.width(&text);
+                        let glyph_color = match state {
+                            RowState::Available if hover => ENCHANT_HOVER,
+                            RowState::Available => ENCHANT_TEXT,
+                            _ => ENCHANT_DISABLED,
+                        };
+                        let lines = names
+                            .next_name(ENCHANT_NAME_WIDTH - width, &|s| font.galactic_width(s));
+                        for (i, line) in lines.iter().enumerate() {
+                            font.draw_galactic(
+                                ui,
+                                ox + ENCHANT_NAME_X,
+                                oy + y + 2.0 + 9.0 * i as f32,
+                                line,
+                                rgb(glyph_color),
+                            );
+                        }
                         font.draw(ui, ox + 166.0 - width, oy + y + 9.0, &text, rgb(color));
                     }
                 }

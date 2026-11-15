@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use mako_assets::{GUI_ATLAS_HEIGHT, GUI_ATLAS_SIZE, GUI_FONT};
+use mako_assets::{GUI_ATLAS_HEIGHT, GUI_ATLAS_SIZE, GUI_FONT, GUI_GALACTIC, GuiSheet};
 use mako_render::{Color, Ui, Weight};
 
 use crate::unicode_font::UnicodeFont;
@@ -53,9 +53,14 @@ pub fn sheet_code(c: char) -> Option<u8> {
     }
 }
 
+fn galactic_code(c: char) -> u8 {
+    if c.is_ascii() { c as u8 } else { b'?' }
+}
+
 #[derive(Debug, Clone)]
 pub struct BitmapFont {
     widths: [u8; 256],
+    galactic: [u8; 256],
     loaded: bool,
     unicode: Option<Arc<UnicodeFont>>,
 }
@@ -121,23 +126,15 @@ fn shadow(color: Color) -> Color {
 }
 
 impl BitmapFont {
-    pub fn from_atlas(rgba: &[u8]) -> Self {
+    fn sheet_widths(rgba: &[u8], sheet: GuiSheet) -> [u8; 256] {
         let mut widths = [4; 256];
-        widths[b' ' as usize] = SPACE_WIDTH;
-        if rgba.len() != (GUI_ATLAS_SIZE * GUI_ATLAS_HEIGHT * 4) as usize {
-            return Self {
-                widths,
-                loaded: false,
-                unicode: None,
-            };
-        }
         for (code, width) in widths.iter_mut().enumerate() {
             let (cx, cy) = (code as u32 % 16, code as u32 / 16);
             let mut right = 0;
             for x in 0..CELL {
                 let column_used = (0..CELL).any(|y| {
-                    let px = GUI_FONT.x + cx * CELL + x;
-                    let py = GUI_FONT.y + cy * CELL + y;
+                    let px = sheet.x + cx * CELL + x;
+                    let py = sheet.y + cy * CELL + y;
                     rgba[((py * GUI_ATLAS_SIZE + px) * 4 + 3) as usize] > 0
                 });
                 if column_used {
@@ -147,13 +144,53 @@ impl BitmapFont {
             *width = right as u8;
         }
         widths[b' ' as usize] = SPACE_WIDTH;
+        widths
+    }
+
+    pub fn from_atlas(rgba: &[u8]) -> Self {
+        let mut widths = [4; 256];
+        widths[b' ' as usize] = SPACE_WIDTH;
+        if rgba.len() != (GUI_ATLAS_SIZE * GUI_ATLAS_HEIGHT * 4) as usize {
+            return Self {
+                widths,
+                galactic: widths,
+                loaded: false,
+                unicode: None,
+            };
+        }
         Self {
-            widths,
+            widths: Self::sheet_widths(rgba, GUI_FONT),
+            galactic: Self::sheet_widths(rgba, GUI_GALACTIC),
             loaded: true,
             unicode: None,
         }
     }
 
+    pub fn galactic_width(&self, text: &str) -> f32 {
+        text.chars()
+            .map(|c| f32::from(self.galactic[usize::from(galactic_code(c))]) + 1.0)
+            .sum()
+    }
+
+    pub fn draw_galactic(&self, ui: &mut Ui, x: f32, y: f32, text: &str, color: Color) {
+        if !self.loaded {
+            return;
+        }
+        let mut pen = x;
+        for c in text.chars() {
+            let code = galactic_code(c);
+            if code != b' ' {
+                let src = [
+                    (GUI_GALACTIC.x + u32::from(code % 16) * CELL) as f32,
+                    (GUI_GALACTIC.y + u32::from(code / 16) * CELL) as f32,
+                    CELL as f32,
+                    CELL as f32,
+                ];
+                ui.sprite(pen, y, CELL as f32, CELL as f32, src, color);
+            }
+            pen += f32::from(self.galactic[usize::from(code)]) + 1.0;
+        }
+    }
     pub fn with_unicode(mut self, unicode: Option<UnicodeFont>) -> Self {
         self.unicode = unicode.map(Arc::new);
         self
