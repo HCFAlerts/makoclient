@@ -113,27 +113,35 @@ pub struct FrameStats {
     pub fullscreen: bool,
     pub window: Option<(u32, u32)>,
     pub fps_limit: Option<u32>,
+    world: Option<String>,
+    entered: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Entry {
+    Demo,
+    World(String),
 }
 
 impl FrameStats {
     pub fn from_env() -> Option<Self> {
-        std::env::var_os("MAKO_FRAME_STATS")?;
+        Self::from_vars(|key| std::env::var(key).ok())
+    }
+
+    fn from_vars(var: impl Fn(&str) -> Option<String>) -> Option<Self> {
+        var("MAKO_FRAME_STATS")?;
         let seconds = |key: &str, default: u64| {
-            Duration::from_secs(
-                std::env::var(key)
-                    .ok()
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(default),
-            )
+            Duration::from_secs(var(key).and_then(|v| v.parse().ok()).unwrap_or(default))
         };
-        let flag = |key: &str| std::env::var_os(key).is_some();
-        let window = std::env::var("MAKO_FRAME_STATS_WINDOW").ok().and_then(|v| {
+        let flag = |key: &str| var(key).is_some();
+        let window = var("MAKO_FRAME_STATS_WINDOW").and_then(|v| {
             let (w, h) = v.split_once('x')?;
             Some((w.parse().ok()?, h.parse().ok()?))
         });
+        let world = var("MAKO_FRAME_STATS_WORLD").filter(|folder| !folder.is_empty());
         let scene = Scene::parse(
-            std::env::var("MAKO_FRAME_STATS_SCENE").ok().as_deref(),
-            flag("MAKO_FRAME_STATS_DEMO"),
+            var("MAKO_FRAME_STATS_SCENE").as_deref(),
+            flag("MAKO_FRAME_STATS_DEMO") || world.is_some(),
         );
         Some(Self {
             phases: PHASES
@@ -161,14 +169,18 @@ impl FrameStats {
             no_hud: flag("MAKO_FRAME_STATS_NOHUD"),
             fullscreen: flag("MAKO_FRAME_STATS_FULLSCREEN"),
             window,
-            fps_limit: std::env::var("MAKO_FRAME_STATS_FPS_LIMIT")
-                .ok()
-                .and_then(|v| v.parse().ok()),
+            fps_limit: var("MAKO_FRAME_STATS_FPS_LIMIT").and_then(|v| v.parse().ok()),
+            world,
+            entered: false,
         })
     }
 
-    pub fn auto_demo(&self) -> bool {
-        self.scene != Scene::Menu
+    pub fn entry(&mut self) -> Option<Entry> {
+        if self.entered || self.scene == Scene::Menu {
+            return None;
+        }
+        self.entered = true;
+        Some(self.world.clone().map_or(Entry::Demo, Entry::World))
     }
 
     pub fn next_mouse_event(&mut self, now: Instant) -> Option<Instant> {
@@ -424,6 +436,35 @@ pub fn tick_heavy(world: &mut World, tick: u64, dirty: &mut Vec<SectionPos>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn stats(vars: &[(&str, &str)]) -> Option<FrameStats> {
+        FrameStats::from_vars(|key| {
+            vars.iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, value)| value.to_string())
+        })
+    }
+
+    #[test]
+    fn the_scene_is_entered_once_and_a_world_folder_replaces_the_demo() {
+        assert!(stats(&[]).is_none());
+        let mut menu = stats(&[("MAKO_FRAME_STATS", "1")]).unwrap();
+        assert_eq!(menu.entry(), None);
+        let mut demo = stats(&[("MAKO_FRAME_STATS", "1"), ("MAKO_FRAME_STATS_DEMO", "1")]).unwrap();
+        assert_eq!(demo.entry(), Some(Entry::Demo));
+        assert_eq!(demo.entry(), None);
+        let mut world = stats(&[
+            ("MAKO_FRAME_STATS", "1"),
+            ("MAKO_FRAME_STATS_WORLD", "New World"),
+        ])
+        .unwrap();
+        assert_eq!(world.scene, Scene::Still);
+        assert_eq!(world.entry(), Some(Entry::World("New World".into())));
+        assert_eq!(world.entry(), None);
+        let mut empty =
+            stats(&[("MAKO_FRAME_STATS", "1"), ("MAKO_FRAME_STATS_WORLD", "")]).unwrap();
+        assert_eq!(empty.entry(), None);
+    }
 
     #[test]
     fn scene_names_parse_and_the_demo_flag_means_still() {
