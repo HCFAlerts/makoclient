@@ -1543,6 +1543,9 @@ impl App {
             resume.map(|player| [player.x, player.y, player.z]),
         );
         self.reset_world();
+        if self.options.benchmark.is_some() {
+            self.mobs = Mobs::seeded(crate::survival::Rng::new(crate::benchmark::SEED as u64));
+        }
         if let Some(gfx) = &mut self.gfx {
             gfx.renderer.set_lod_source(Some(surface));
         }

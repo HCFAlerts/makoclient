@@ -197,6 +197,7 @@ pub struct Mobs {
     arrows: Vec<Arrow>,
     populated: FxHashSet<(i32, i32)>,
     rng: Rng,
+    chunk_seed: u64,
     next: i32,
     ticks: u64,
     chunks: usize,
@@ -222,6 +223,15 @@ fn fixed(pos: [f64; 3]) -> FixedPos {
     }
 }
 
+fn chunk_rng(seed: u64, (x, z): (i32, i32)) -> Rng {
+    let mut mixed = seed
+        ^ u64::from(x as u32).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ u64::from(z as u32).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+    mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    Rng::new(mixed ^ (mixed >> 31))
+}
+
 fn angle_byte(degrees: f32) -> i8 {
     ((degrees * 256.0 / 360.0).floor() as i32 & 255) as u8 as i8
 }
@@ -243,12 +253,14 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 
 impl Mobs {
-    pub fn seeded(rng: Rng) -> Self {
+    pub fn seeded(mut rng: Rng) -> Self {
+        let chunk_seed = u64::from(rng.next_u32()) << 32 | u64::from(rng.next_u32());
         Self {
             list: Vec::new(),
             arrows: Vec::new(),
             populated: FxHashSet::default(),
             rng,
+            chunk_seed,
             next: 0,
             ticks: 0,
             chunks: 0,
@@ -300,7 +312,8 @@ impl Mobs {
             return;
         }
         let darkness = sky_darkness(time);
-        if let Some(pack) = chunk_pack(world, &mut self.rng, chunk, darkness, &mut self.scratch) {
+        let mut rng = chunk_rng(self.chunk_seed, chunk);
+        if let Some(pack) = chunk_pack(world, &mut rng, chunk, darkness, &mut self.scratch) {
             for spot in pack.spots {
                 self.add(pack.species, spot);
             }

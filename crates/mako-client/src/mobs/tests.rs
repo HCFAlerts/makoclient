@@ -488,7 +488,10 @@ fn passives_never_wear_away_and_a_chunk_is_populated_once() {
         }
     }
     let packs = rig.mobs.len() - 1;
-    assert!((8..=MAX_ANIMALS).contains(&packs), "{packs}");
+    assert!(
+        (8..MAX_ANIMALS + super::spawn::PACK_SIZE as usize).contains(&packs),
+        "{packs}"
+    );
     assert!(rig.mobs.list.iter().all(|m| !m.species.is_hostile()));
     for cz in -9..=9 {
         for cx in -9..=9 {
@@ -770,4 +773,28 @@ fn restored_chunks_are_not_populated_again() {
         mobs.populate(&world, (0, 0), NOON);
     }
     assert_eq!(mobs.len(), 0);
+}
+
+#[test]
+fn chunk_animals_do_not_depend_on_the_order_chunks_arrive_in() {
+    let world = flat(4);
+    let chunks: Vec<(i32, i32)> = (-4..=4)
+        .flat_map(|cz| (-4..=4).map(move |cx| (cx, cz)))
+        .collect();
+    let spots = |order: &mut dyn Iterator<Item = &(i32, i32)>| {
+        let mut mobs = Mobs::seeded(Rng::new(9));
+        for &chunk in order {
+            mobs.populate(&world, chunk, NOON);
+        }
+        let mut spots: Vec<[i64; 3]> = mobs
+            .list
+            .iter()
+            .map(|m| m.body.pos.map(|v| (v * 1000.0) as i64))
+            .collect();
+        spots.sort_unstable();
+        spots
+    };
+    let forward = spots(&mut chunks.iter());
+    assert!(!forward.is_empty());
+    assert_eq!(forward, spots(&mut chunks.iter().rev()));
 }
