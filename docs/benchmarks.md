@@ -536,9 +536,9 @@ The launcher has a **Benchmark** button next to Singleplayer that starts the sam
 - Backend: on Windows try the default (D3D12) first, then `--backend vulkan`; on NVIDIA and Intel the faster one can differ from AMD, so run both. `--backend` also works without `--benchmark`.
 - Linux: a bare Xorg session without a compositor is the fastest path (Immediate). XWayland also offers Immediate. Native Wayland only offers Immediate when the compositor has `wp_tearing_control_v1`; without it the client uses Mailbox with the present pacer (see above). On Windows a borderless fullscreen window can get independent flip (direct scan-out) while a normal window is composed by DWM; check the present path with PresentMon when comparing numbers.
 
-## GPU timing per section and GPU cuts (2026-11-15, issue #169, not measured yet)
+## GPU timing per section and GPU cuts (2026-11-15, issue #169)
 
-Code only; no run on the RX 6650 XT yet. Numbers below are what to look for, not results.
+Measured on 2026-11-15 on the RX 6650 XT PC. All FPS numbers in this section are from a background window with Roblox running in the foreground (checked with GetForegroundWindow during every run: foreground window `Roblox`, not Mako; occlusion was not measured). They are not representative and must not be compared with the earlier ~5k numbers. Windows throttles background and occluded windows (EcoQoS, DWM, present path); this is a likely cause of the unexplained 2x run-to-run variance seen earlier (for example 5k vs 11k). Confirm with a foreground run later.
 
 ### GPU timing
 
@@ -559,6 +559,45 @@ Every frame stats run (`MAKO_FRAME_STATS=1 ...`) and every `--benchmark` run now
 - World prepare: when the camera and the sections did not change since the last frame, the visible list, draw groups and indirect commands are reused (only the indirect upload repeats). This helps the still benchmark scene most. The quad count for F3 no longer walks every section a second time when multi-draw is on.
 - HUD: samples at mip level 0 explicitly (all HUD textures have one mip). The HUD was already one batched draw.
 - Small CPU items: the entity shadow vertex list is reused instead of allocated every frame; the tile entity uniform is not written when there are no tile entities.
+
+### Results (2026-11-15, background window, Roblox running, not representative)
+
+Release build with `dev,frame-log`, 1280x720, D3D12, `--no-vsync`, singleplayer save `New World` (render distance 32, still scene, 8 s after 8 s warm-up, fresh config copy per run). The log showed `gpu timing: per section`. No shader, WGSL or validation errors in any run.
+
+| run | GPU timing | FPS | 1% low | 0.1% low | gpu frame avg |
+|---|---|---|---|---|---|
+| 1 | on | 3041 | 286 | 185 | 0.221 ms |
+| 1 | off | 4220 | 347 | 297 | none |
+| 2 | on | 2722 | 277 | 184 | 0.248 ms |
+| 2 | off | 4085 | 320 | 236 | none |
+| 3 | on | 3930 | 317 | 254 | 0.162 ms |
+| 3 | off | 2904 | 255 | 156 | none |
+| mean | on | 3231 | | | |
+| mean | off | 3736 | | | |
+
+The spread inside one setting is larger than the gap between settings, so no conclusion about the cost of the timestamps is possible from a background window. Repeat in the foreground.
+
+`gpu section` table, run 1 (timing on):
+
+```
+gpu section        mean ms    max ms   share
+sky                 0.0034    1.6621    1.5%
+terrain opaque      0.0442    1.1390   20.0%
+terrain cutout      0.0826    2.1157   37.4%
+entities            0.0001    0.0007    0.0%
+block entities      0.0001    0.0411    0.0%
+translucent         0.0002    0.3452    0.1%
+weather             0.0001    0.0002    0.0%
+clouds              0.0040    0.4918    1.8%
+particles           0.0001    0.0003    0.0%
+hand                0.0085    0.4004    3.8%
+hud and text        0.0196    0.3548    8.9%
+post and blur       0.0585    1.7812   26.4%
+```
+
+Terrain cutout, post and blur, and terrain opaque cost the most in runs 1 to 3; clouds are about 0.004 ms, far below terrain.
+
+`mako-client --benchmark --seconds 20` (background window, Roblox in the foreground): average 3823 FPS, 1% low 328, 0.1% low 236, p99 2.672 ms, worst 6.93 ms. 76453 frames rendered, 721 presents per second (about 14,400 presented). `result.gpu` in `benchmark-*.json`: mode `per section`, 76458 frames, 0 skipped, avg 0.143 ms, max 4.60 ms. Shares: sky 6.2 %, terrain opaque 21.1 %, terrain cutout 14.5 %, clouds 4.1 %, hand 6.3 %, hud and text 8.0 %, post and blur 38.4 % (0.055 ms with no blur active; worth a look). The launcher Benchmark path was not run (needs clicks).
 
 ### What to measure
 
