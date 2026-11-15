@@ -762,6 +762,19 @@ fn damaged_mob_data_is_skipped() {
 }
 
 #[test]
+fn stopped_mobs_neither_populate_chunks_nor_spawn_at_night() {
+    let mut rig = Rig::new(flat(9), NIGHT);
+    rig.mobs.stop_spawning();
+    for cz in -9..=9 {
+        for cx in -9..=9 {
+            rig.mobs.populate(&rig.world, (cx, cz), NOON);
+        }
+    }
+    rig.run(3000);
+    assert_eq!(rig.mobs.len(), 0);
+}
+
+#[test]
 fn restored_chunks_are_not_populated_again() {
     let mut mobs = Mobs::seeded(Rng::new(3));
     let world = flat(1);

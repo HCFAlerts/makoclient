@@ -206,6 +206,7 @@ pub struct Mobs {
     deaths: Vec<Death>,
     events: Vec<(i32, EntityEvent)>,
     gone: Vec<i32>,
+    spawning: bool,
 }
 
 impl Default for Mobs {
@@ -269,7 +270,12 @@ impl Mobs {
             deaths: Vec::new(),
             events: Vec::new(),
             gone: Vec::new(),
+            spawning: true,
         }
+    }
+
+    pub fn stop_spawning(&mut self) {
+        self.spawning = false;
     }
 
     pub fn clear(&mut self) {
@@ -308,7 +314,7 @@ impl Mobs {
     }
 
     pub fn populate(&mut self, world: &World, chunk: (i32, i32), time: u64) {
-        if !self.populated.insert(chunk) || self.count(false) >= MAX_ANIMALS {
+        if !self.spawning || !self.populated.insert(chunk) || self.count(false) >= MAX_ANIMALS {
             return;
         }
         let darkness = sky_darkness(time);
@@ -321,6 +327,9 @@ impl Mobs {
     }
 
     fn spawn_cycle(&mut self, world: &World, target: &Target, time: u64) {
+        if !self.spawning {
+            return;
+        }
         if self.ticks.is_multiple_of(20) {
             self.chunks = world.columns().count();
         }

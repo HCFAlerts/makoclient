@@ -20,6 +20,7 @@ pub struct Settings {
     pub size: (u32, u32),
     pub fullscreen: bool,
     pub backend: Option<String>,
+    pub mobs: bool,
 }
 
 impl Settings {
@@ -47,6 +48,7 @@ impl Settings {
             size,
             fullscreen: has("--fullscreen"),
             backend: value("--backend"),
+            mobs: !has("--no-mobs"),
         })
     }
 }
@@ -102,6 +104,7 @@ pub fn report(run: &Run<'_>) -> serde_json::Value {
             "generator": 2,
             "position": "world spawn, looking south, level",
             "render_distance": run.render_distance,
+            "mobs": run.settings.mobs,
             "warmup_seconds": run.settings.warmup,
             "measured_seconds": run.settings.seconds,
         },
@@ -237,6 +240,7 @@ mod tests {
         assert_eq!(s.size, (1280, 720));
         assert!(!s.fullscreen);
         assert_eq!(s.backend, None);
+        assert!(s.mobs);
     }
 
     #[test]
@@ -251,6 +255,7 @@ mod tests {
             "--fullscreen",
             "--backend",
             "vulkan",
+            "--no-mobs",
         ])
         .unwrap();
         assert_eq!(s.seconds, 90);
@@ -258,6 +263,7 @@ mod tests {
         assert_eq!(s.size, (1920, 1080));
         assert!(s.fullscreen);
         assert_eq!(s.backend.as_deref(), Some("vulkan"));
+        assert!(!s.mobs);
     }
 
     #[test]
