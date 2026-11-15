@@ -67,8 +67,8 @@ struct ShadowVertex {
 
 const VERTEX_SIZE: u64 = std::mem::size_of::<ShadowVertex>() as u64;
 
-fn shadow_vertices(casters: &[ShadowCaster]) -> Vec<ShadowVertex> {
-    let mut out = Vec::with_capacity(casters.len() * 6);
+fn shadow_vertices(casters: &[ShadowCaster], out: &mut Vec<ShadowVertex>) {
+    out.clear();
     for c in casters {
         let y = c.ground_y + SHADOW_LIFT;
         let x0 = c.position.x - c.radius;
@@ -90,7 +90,6 @@ fn shadow_vertices(casters: &[ShadowCaster]) -> Vec<ShadowVertex> {
             });
         }
     }
-    out
 }
 
 pub fn valid_shadow_image(image: &Image) -> bool {
@@ -116,6 +115,7 @@ pub struct ShadowRenderer {
     vertex_capacity: usize,
     vertex_count: u32,
     has_texture: bool,
+    scratch: Vec<ShadowVertex>,
 }
 
 impl ShadowRenderer {
@@ -231,6 +231,7 @@ impl ShadowRenderer {
             vertex_capacity,
             vertex_count: 0,
             has_texture: false,
+            scratch: Vec::new(),
         }
     }
 
@@ -291,7 +292,8 @@ impl ShadowRenderer {
             self.vertex_count = 0;
             return;
         }
-        let vertices = shadow_vertices(&shadows.casters);
+        shadow_vertices(&shadows.casters, &mut self.scratch);
+        let vertices = &self.scratch;
         if vertices.len() > self.vertex_capacity {
             self.vertex_capacity = vertices.len().next_power_of_two();
             self.vertex_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -302,7 +304,7 @@ impl ShadowRenderer {
             });
         }
         self.queue
-            .write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&vertices));
+            .write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(vertices));
         self.vertex_count = vertices.len() as u32;
         self.queue.write_buffer(
             &self.uniform,
@@ -359,7 +361,9 @@ mod tests {
             ground_y: 64.0,
             radius: 0.5,
         }];
-        let v = shadow_vertices(&casters);
+        let mut v = Vec::new();
+        shadow_vertices(&casters, &mut v);
+
         assert_eq!(v.len(), 6);
         assert!(
             v.iter()

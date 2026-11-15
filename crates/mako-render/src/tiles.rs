@@ -294,6 +294,9 @@ impl TileRenderer {
     }
 
     pub fn prepare(&self, queue: &GatedQueue, view_proj: &Mat4, light: [f32; 4], extra: [f32; 4]) {
+        if self.statics.count == 0 && self.dynamics.count == 0 && self.beams.count == 0 {
+            return;
+        }
         let uniform = FrameUniform {
             view_proj: view_proj.to_cols_array_2d(),
             light,
