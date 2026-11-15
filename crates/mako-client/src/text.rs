@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use mako_render::{Color, Ui};
+use mako_render::{Color, LabelLine, Ui};
 
 use crate::chat::{Span, Styled};
 use crate::font::{BitmapFont, Format};
@@ -67,6 +67,34 @@ pub fn colored_glyphs<'a>(
         .flat_map(move |(start, span)| {
             font.glyph_positions_styled(&span.text, span.format)
                 .map(move |(code, x)| (code, start + x, span.color))
+        })
+}
+
+pub fn span_lines<'a>(
+    font: &'a BitmapFont,
+    spans: &'a [Span],
+) -> impl Iterator<Item = LabelLine> + Clone + 'a {
+    spans
+        .iter()
+        .scan(0.0f32, move |offset, span| {
+            let start = *offset;
+            *offset += font.width_styled(&span.text, span.format.bold);
+            Some((start, *offset, span))
+        })
+        .flat_map(|(start, end, span)| {
+            let strike = span.format.strike.then_some(LabelLine {
+                from: start,
+                to: end,
+                y: 3.0,
+                color: span.color,
+            });
+            let underline = span.format.underline.then_some(LabelLine {
+                from: start - 1.0,
+                to: end,
+                y: 8.0,
+                color: span.color,
+            });
+            strike.into_iter().chain(underline)
         })
 }
 
@@ -219,6 +247,45 @@ mod tests {
 
     fn texts(lines: &[Vec<Span>]) -> Vec<String> {
         lines.iter().map(|l| crate::chat::plain(l)).collect()
+    }
+
+    #[test]
+    fn strike_and_underline_spans_give_label_lines() {
+        let font = font();
+        let mut struck = span("ab", 0xff5555);
+        struck.format.strike = true;
+        let mut both = span("cd", 0x55ff55);
+        both.format.underline = true;
+        both.format.strike = true;
+        let spans = [span("x", 0xffffff), struck, both];
+        let lines: Vec<LabelLine> = span_lines(&font, &spans).collect();
+        let x = font.width("x");
+        let ab = x + font.width("ab");
+        let end = spans_width(&font, &spans);
+        assert_eq!(
+            lines,
+            [
+                LabelLine {
+                    from: x,
+                    to: ab,
+                    y: 3.0,
+                    color: rgb(0xff5555),
+                },
+                LabelLine {
+                    from: ab,
+                    to: end,
+                    y: 3.0,
+                    color: rgb(0x55ff55),
+                },
+                LabelLine {
+                    from: ab - 1.0,
+                    to: end,
+                    y: 8.0,
+                    color: rgb(0x55ff55),
+                },
+            ]
+        );
+        assert_eq!(span_lines(&font, &spans[..1]).count(), 0);
     }
 
     #[test]

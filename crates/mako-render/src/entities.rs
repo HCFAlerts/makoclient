@@ -803,6 +803,28 @@ impl EntityMesh {
         glyphs: impl Iterator<Item = (u8, f32, Color)> + Clone,
         sneaking: bool,
     ) {
+        self.label_decorated(
+            anchor,
+            right,
+            up,
+            width,
+            (glyphs, std::iter::empty()),
+            sneaking,
+        );
+    }
+
+    pub fn label_decorated(
+        &mut self,
+        anchor: Vec3,
+        right: Vec3,
+        up: Vec3,
+        width: f32,
+        (glyphs, lines): (
+            impl Iterator<Item = (u8, f32, Color)> + Clone,
+            impl Iterator<Item = LabelLine> + Clone,
+        ),
+        sneaking: bool,
+    ) {
         let s = NAME_TAG_SCALE;
         let anchor = if sneaking {
             anchor - up * (SNEAK_LABEL_SHIFT * s)
@@ -831,8 +853,30 @@ impl EntityMesh {
             Layer::SeeThrough
         };
         self.text(faint, &rect, -half, glyphs.clone(), LABEL_FAINT_ALPHA);
+        self.lines(faint, &rect, -half, lines.clone(), LABEL_FAINT_ALPHA);
         if !sneaking {
             self.text(Layer::Label, &rect, -half, glyphs, 1.0);
+            self.lines(Layer::Label, &rect, -half, lines, 1.0);
+        }
+    }
+
+    fn lines(
+        &mut self,
+        layer: Layer,
+        rect: &impl Fn(f32, f32, f32, f32) -> [Vec3; 4],
+        left: f32,
+        lines: impl Iterator<Item = LabelLine>,
+        alpha: f32,
+    ) {
+        for line in lines {
+            let [r, g, b, a] = line.color;
+            self.quad(
+                layer,
+                rect(left + line.from, line.y, left + line.to, line.y + 1.0),
+                [[0.0; 2]; 4],
+                [r, g, b, a * alpha],
+                [0.0, 0.0],
+            );
         }
     }
 
@@ -866,6 +910,14 @@ impl EntityMesh {
             );
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LabelLine {
+    pub from: f32,
+    pub to: f32,
+    pub y: f32,
+    pub color: Color,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -2166,6 +2218,38 @@ mod tests {
         assert_eq!(faint.color, [1.0, 0.0, 0.0, LABEL_FAINT_ALPHA]);
         let solid = mesh.batches[Layer::Label as usize].vertices.last().unwrap();
         assert_eq!(solid.color, [1.0, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn label_lines_are_flat_quads_in_both_passes() {
+        let mut mesh = EntityMesh::default();
+        let glyphs = vec![(b'a', 0.0, [1.0; 4])];
+        let lines = vec![LabelLine {
+            from: 0.0,
+            to: 6.0,
+            y: 8.0,
+            color: [0.0, 1.0, 0.0, 1.0],
+        }];
+        mesh.label_decorated(
+            Vec3::ZERO,
+            Vec3::X,
+            Vec3::Y,
+            8.0,
+            (glyphs.into_iter(), lines.into_iter()),
+            false,
+        );
+        let s = NAME_TAG_SCALE;
+        let solid = &mesh.batches[Layer::Label as usize].vertices;
+        assert_eq!(solid.len(), 2 * 4);
+        let line = &solid[4..];
+        assert!(line.iter().all(|v| v.color == [0.0, 1.0, 0.0, 1.0]));
+        assert!((line[0].pos[0] - (-4.0 * s)).abs() < 1e-6);
+        assert!((line[1].pos[0] - (2.0 * s)).abs() < 1e-6);
+        assert!((line[0].pos[1] + 8.0 * s).abs() < 1e-6);
+        assert!((line[2].pos[1] + 9.0 * s).abs() < 1e-6);
+        let faint = &mesh.batches[Layer::SeeThrough as usize].vertices;
+        let last = faint.last().unwrap();
+        assert_eq!(last.color, [0.0, 1.0, 0.0, LABEL_FAINT_ALPHA]);
     }
 
     #[test]

@@ -102,7 +102,7 @@ use crate::skins::{Kind, Look, Skins, cache_dir};
 use crate::sound::Sounds;
 use crate::survival::{self, Survival};
 use crate::tab_complete::TabCompletion;
-use crate::text::{colored_glyphs, spans_width};
+use crate::text::{colored_glyphs, span_lines, spans_width};
 use crate::tile_view::TileView;
 use crate::view::{Perspective, SelfModel, blocks_camera, render_camera};
 use crate::view_bob::ViewBob;
@@ -4070,12 +4070,15 @@ impl App {
         }
         if let Some(name) = name {
             let spans = crate::chat::legacy(name, rgb(0xffffff));
-            mesh.label_colored(
+            mesh.label_decorated(
                 line,
                 right,
                 up,
                 spans_width(&self.font, &spans),
-                colored_glyphs(&self.font, &spans),
+                (
+                    colored_glyphs(&self.font, &spans),
+                    span_lines(&self.font, &spans),
+                ),
                 false,
             );
         }
@@ -4560,22 +4563,28 @@ impl App {
                 line += up * BELOW_NAME_LIFT;
             }
             if let Some(below) = below {
-                mesh.label_colored(
+                mesh.label_decorated(
                     line,
                     right,
                     up,
                     spans_width(&self.font, below),
-                    colored_glyphs(&self.font, below),
+                    (
+                        colored_glyphs(&self.font, below),
+                        span_lines(&self.font, below),
+                    ),
                     false,
                 );
                 line += up * BELOW_NAME_LIFT;
             }
-            mesh.label_colored(
+            mesh.label_decorated(
                 line,
                 right,
                 up,
                 spans_width(&self.font, &tag.name),
-                colored_glyphs(&self.font, &tag.name),
+                (
+                    colored_glyphs(&self.font, &tag.name),
+                    span_lines(&self.font, &tag.name),
+                ),
                 sneaking,
             );
         }
