@@ -219,7 +219,7 @@ impl HandPose {
             * shift(5.6, 0.0, 0.0)
     }
 
-    fn map_frame(&self) -> Mat4 {
+    fn map_hold(&self) -> Mat4 {
         let (_, arc, wave) = swing_terms(self.swing);
         let tilt = map_tilt(self.pitch);
         self.bob()
@@ -227,7 +227,10 @@ impl HandPose {
             * shift(0.0, 0.04, -0.72)
             * shift(0.0, self.lowered * -1.2, 0.0)
             * shift(0.0, tilt * -0.5, 0.0)
-            * rot_x(tilt * -85.0)
+    }
+
+    fn map_frame(&self) -> Mat4 {
+        self.map_hold() * rot_x(map_tilt(self.pitch) * -85.0)
     }
 
     pub fn map(&self) -> Mat4 {
@@ -241,7 +244,7 @@ impl HandPose {
     }
 
     pub fn map_arms(&self) -> MapArms {
-        let frame = self.map_frame() * rot_y(90.0);
+        let frame = self.map_hold() * rot_y(90.0);
         MapArms {
             right: frame * rot_y(54.0) * rot_x(64.0) * rot_z(-62.0) * shift(0.25, -0.85, 0.75),
             left: frame * rot_y(92.0) * rot_x(45.0) * rot_z(41.0) * shift(-0.3, -1.1, 0.45),
