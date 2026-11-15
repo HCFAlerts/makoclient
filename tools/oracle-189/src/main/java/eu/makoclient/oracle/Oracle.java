@@ -213,6 +213,7 @@ public final class Oracle {
 		}
 		switch (phase) {
 			case WAIT_SETUP:
+				clearServerEntities(mc);
 				if (++waited > MAX_WAIT_TICKS) {
 					fail(mc, "scenario setup did not reach the client");
 				} else if (setupVisible(mc)) {
@@ -226,7 +227,11 @@ public final class Oracle {
 				}
 				break;
 			case SETTLE:
-				if (++settled >= scenario.settle) {
+				clearServerEntities(mc);
+				if (removeStrayClientEntities(mc)) {
+					log("a late entity reached the client during setup of " + scenario.name + ", setting up again");
+					setup(mc);
+				} else if (++settled >= scenario.settle) {
 					trace = new ArrayList<>();
 					Map<String, Object> initial = snapshot(mc.player, -1, scenario.fall);
 					Box bounds = mc.player.getBoundingBox();
@@ -594,8 +599,9 @@ public final class Oracle {
 			for (int i = 0; i < 5; i++) {
 				player.playerScreenHandler.getSlot(i).setStack(null);
 			}
+			player.playerScreenHandler.sendContentUpdates();
 			world.setBlockState(CONTAINER_AT, Block.getById(0).getDefaultState());
-			for (Entity entity : new ArrayList<>(world.entities)) {
+			for (Entity entity : new ArrayList<>(world.loadedEntities)) {
 				if (!(entity instanceof PlayerEntity)) {
 					entity.remove();
 				}
@@ -773,7 +779,7 @@ public final class Oracle {
 		log("held item does not match " + target.name + ", clearing again");
 		server.submit(() -> {
 			ServerWorld world = server.getWorld(0);
-			for (Entity entity : new ArrayList<>(world.entities)) {
+			for (Entity entity : new ArrayList<>(world.loadedEntities)) {
 				if (entity instanceof ItemEntity) {
 					entity.remove();
 				}
@@ -790,25 +796,43 @@ public final class Oracle {
 		});
 	}
 
+	private void clearServerEntities(MinecraftClient mc) {
+		IntegratedServer server = mc.getServer();
+		server.submit(() -> {
+			for (Entity entity : new ArrayList<>(server.getWorld(0).loadedEntities)) {
+				if (!(entity instanceof PlayerEntity)) {
+					entity.remove();
+				}
+			}
+		});
+	}
+
+	private boolean stuck(String why) {
+		if (waited == MAX_WAIT_TICKS) {
+			log("setup is waiting for the client: " + why);
+		}
+		return false;
+	}
+
 	private boolean setupVisible(MinecraftClient mc) {
 		ClientPlayerEntity player = mc.player;
 		if (removeStrayClientEntities(mc)) {
-			return false;
+			return stuck("a stray entity");
 		}
 		if (Math.abs(player.x - scenario.start.x) > 1.0E-9 || Math.abs(player.z - scenario.start.z) > 1.0E-9) {
-			return false;
+			return stuck("the player is at " + player.x + "," + player.z);
 		}
 		for (Scenario.Stack stack : scenario.hotbar) {
 			ItemStack seen = mc.player.inventory.getInvStack(stack.slot);
 			if (seen == null || Item.getRawId(seen.getItem()) != stack.item || seen.count != stack.count) {
-				return false;
+				return stuck("hotbar slot " + stack.slot + " holds " + seen);
 			}
 		}
 		if (!handMatches(mc)) {
 			if (waited % 20 == 19) {
 				clearStrayItems(mc);
 			}
-			return false;
+			return stuck("the held item does not match");
 		}
 		for (Scenario.Stack stack : scenario.inventory) {
 			ItemStack seen = mc.player.playerScreenHandler.getSlot(stack.slot).getStack();
@@ -832,6 +856,9 @@ public final class Oracle {
 				continue;
 			}
 			Block block = Block.getById(box.id);
+			if (scenario.loose) {
+				continue;
+			}
 			if (!matches(mc.world.getBlockState(new BlockPos(box.from[0], box.from[1], box.from[2])), block, box.meta)
 					|| !matches(mc.world.getBlockState(new BlockPos(box.to[0], box.to[1], box.to[2])), block, box.meta)) {
 				if (waited == MAX_WAIT_TICKS) {
@@ -921,7 +948,7 @@ public final class Oracle {
 
 	private static boolean removeStrayClientEntities(MinecraftClient mc) {
 		boolean removed = false;
-		for (Entity entity : new ArrayList<>(mc.world.entities)) {
+		for (Entity entity : new ArrayList<>(mc.world.loadedEntities)) {
 			if (!(entity instanceof PlayerEntity) && entity.getEntityId() < FIRST_ENTITY_ID) {
 				mc.world.removeEntity(entity.getEntityId());
 				removed = true;

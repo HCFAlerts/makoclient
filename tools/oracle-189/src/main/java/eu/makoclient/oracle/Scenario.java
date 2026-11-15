@@ -15,6 +15,9 @@ final class Scenario {
 	@SerializedName("hit_particles")
 	boolean hitParticles;
 	boolean projectiles;
+	@SerializedName("held_state")
+	boolean heldState;
+	boolean loose;
 	int selected;
 	int food = 20;
 	int[][] probe = new int[0][];
@@ -222,6 +225,9 @@ final class Scenario {
 	}
 
 	boolean usesItems() {
+		if (heldState) {
+			return true;
+		}
 		for (Step step : steps) {
 			if (step.keys.matches(".*[UV].*")) {
 				return true;
