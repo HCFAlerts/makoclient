@@ -3,6 +3,7 @@ mod ambient;
 mod animation;
 mod anvil;
 mod app;
+mod banner_tex;
 mod block_properties;
 mod block_ticks;
 mod book;

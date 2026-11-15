@@ -5491,6 +5491,8 @@ impl App {
             .resolve_tab_faces(|url| skins.texture(Kind::Skin, url));
         self.skins.pump(&gfx.renderer);
         self.menu.pump_icons(&gfx.renderer);
+        self.tile_view
+            .pump_banners(&self.item_icons.banners(), &gfx.renderer);
         self.chunk_updates = self.mesh_queue.pump(
             &self.world,
             gfx.renderer.world_mut(),

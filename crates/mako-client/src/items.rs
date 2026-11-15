@@ -1,11 +1,15 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
-use mako_assets::{GuiAtlas, ICON, ItemModel, ItemModels, frame_key};
+use mako_assets::{
+    BANNER_TEXTURE_AT, GuiAtlas, ICON, ItemModel, ItemModels, banner_slot_origin, frame_key,
+};
 use mako_render::tile_mesh::dye_color;
 use mako_render::{Color, HeldItem, Ui, rgb};
 use mako_world::item_data::{durability, item_model};
 use mako_world::{ItemStack, Worn};
 
+use crate::banner_tex::{BannerSlots, BannerSpec};
 use crate::font::BitmapFont;
 use crate::needles;
 
@@ -85,8 +89,10 @@ pub struct ItemIcons {
     compass: Vec<[f32; 2]>,
     clock: Vec<[f32; 2]>,
     turns: Turns,
+    banners: Arc<Mutex<BannerSlots>>,
 }
 
+const ITEM_BANNER: u16 = 425;
 const ITEM_COMPASS: u16 = 345;
 const ITEM_CLOCK: u16 = 347;
 
@@ -147,6 +153,7 @@ impl ItemIcons {
             compass: frames(atlas, "compass"),
             clock: frames(atlas, "clock"),
             turns: Turns::default(),
+            banners: Arc::default(),
         }
     }
 
@@ -231,6 +238,23 @@ impl ItemIcons {
         }
     }
 
+    fn banner_shift(&self, stack: &ItemStack) -> Option<[f32; 2]> {
+        if stack.item != ITEM_BANNER {
+            return None;
+        }
+        let spec = BannerSpec::from_stack(stack)?;
+        let slot = self.banners.lock().ok()?.lookup(&spec)?;
+        let (x, y) = banner_slot_origin(slot)?;
+        Some([
+            x as f32 - BANNER_TEXTURE_AT.0 as f32,
+            y as f32 - BANNER_TEXTURE_AT.1 as f32,
+        ])
+    }
+
+    pub fn banners(&self) -> Arc<Mutex<BannerSlots>> {
+        Arc::clone(&self.banners)
+    }
+
     pub fn draw(&self, ui: &mut Ui, x: f32, y: f32, stack: &ItemStack) {
         let Some(model) = item_model(stack.item, stack.damage).and_then(|n| self.models.get(n))
         else {
@@ -250,15 +274,23 @@ impl ItemIcons {
                 }
             }
             ItemModel::Block(quads) => {
+                let shift = self.banner_shift(stack);
                 for quad in quads {
-                    let tint = if quad.tinted {
+                    let tint = if quad.tinted && shift.is_none() {
                         self.tint(stack, 0)
                     } else {
                         WHITE
                     };
-                    ui.quad(x, y, &quad.pos, &quad.uv, shaded(tint, quad.shade));
+                    let mut uv = quad.uv;
+                    if let Some([dx, dy]) = shift {
+                        for corner in &mut uv {
+                            corner[0] += dx;
+                            corner[1] += dy;
+                        }
+                    }
+                    ui.quad(x, y, &quad.pos, &uv, shaded(tint, quad.shade));
                     if glint {
-                        ui.glint_quad(x, y, &quad.pos, &quad.uv);
+                        ui.glint_quad(x, y, &quad.pos, &uv);
                     }
                 }
             }
