@@ -56,7 +56,7 @@ pub fn draw_spans_scaled(
 pub fn colored_glyphs<'a>(
     font: &'a BitmapFont,
     spans: &'a [Span],
-) -> impl Iterator<Item = (u8, f32, Color)> + Clone + 'a {
+) -> impl Iterator<Item = (u8, f32, Color, bool)> + Clone + 'a {
     spans
         .iter()
         .scan(0.0f32, move |offset, span| {
@@ -66,7 +66,7 @@ pub fn colored_glyphs<'a>(
         })
         .flat_map(move |(start, span)| {
             font.glyph_positions_styled(&span.text, span.format)
-                .map(move |(code, x)| (code, start + x, span.color))
+                .map(move |(code, x)| (code, start + x, span.color, span.format.italic))
         })
 }
 

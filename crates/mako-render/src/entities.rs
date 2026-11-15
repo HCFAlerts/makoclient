@@ -808,7 +808,10 @@ impl EntityMesh {
             right,
             up,
             width,
-            (glyphs, std::iter::empty()),
+            (
+                glyphs.map(|(code, x, color)| (code, x, color, false)),
+                std::iter::empty(),
+            ),
             sneaking,
         );
     }
@@ -820,7 +823,7 @@ impl EntityMesh {
         up: Vec3,
         width: f32,
         (glyphs, lines): (
-            impl Iterator<Item = (u8, f32, Color)> + Clone,
+            impl Iterator<Item = (u8, f32, Color, bool)> + Clone,
             impl Iterator<Item = LabelLine> + Clone,
         ),
         sneaking: bool,
@@ -885,10 +888,10 @@ impl EntityMesh {
         layer: Layer,
         rect: &impl Fn(f32, f32, f32, f32) -> [Vec3; 4],
         left: f32,
-        glyphs: impl Iterator<Item = (u8, f32, Color)>,
+        glyphs: impl Iterator<Item = (u8, f32, Color, bool)>,
         alpha: f32,
     ) {
-        for (code, x, tint) in glyphs {
+        for (code, x, tint, italic) in glyphs {
             if code == b' ' || code >= 128 {
                 continue;
             }
@@ -901,9 +904,12 @@ impl EntityMesh {
                 sheet_uv(FONT_ORIGIN, u + GLYPH_CELL, v + GLYPH_CELL),
                 sheet_uv(FONT_ORIGIN, u, v + GLYPH_CELL),
             ];
+            let lean = if italic { 1.0 } else { 0.0 };
+            let top = rect(x + lean, 0.0, x + GLYPH_CELL + lean, GLYPH_CELL);
+            let bottom = rect(x - lean, 0.0, x + GLYPH_CELL - lean, GLYPH_CELL);
             self.quad(
                 layer,
-                rect(x, 0.0, x + GLYPH_CELL, GLYPH_CELL),
+                [top[0], top[1], bottom[2], bottom[3]],
                 uv,
                 [tint[0], tint[1], tint[2], tint[3] * alpha],
                 [1.0, 0.0],
@@ -2223,7 +2229,7 @@ mod tests {
     #[test]
     fn label_lines_are_flat_quads_in_both_passes() {
         let mut mesh = EntityMesh::default();
-        let glyphs = vec![(b'a', 0.0, [1.0; 4])];
+        let glyphs = vec![(b'a', 0.0, [1.0; 4], false)];
         let lines = vec![LabelLine {
             from: 0.0,
             to: 6.0,
@@ -2250,6 +2256,28 @@ mod tests {
         let faint = &mesh.batches[Layer::SeeThrough as usize].vertices;
         let last = faint.last().unwrap();
         assert_eq!(last.color, [0.0, 1.0, 0.0, LABEL_FAINT_ALPHA]);
+    }
+
+    #[test]
+    fn italic_label_glyphs_lean_one_pixel_each_way() {
+        let mut mesh = EntityMesh::default();
+        let glyphs = vec![(b'a', 0.0, [1.0; 4], false), (b'a', 8.0, [1.0; 4], true)];
+        mesh.label_decorated(
+            Vec3::ZERO,
+            Vec3::X,
+            Vec3::Y,
+            16.0,
+            (glyphs.into_iter(), std::iter::empty()),
+            false,
+        );
+        let s = NAME_TAG_SCALE;
+        let solid = &mesh.batches[Layer::Label as usize].vertices;
+        let (upright, italic) = (&solid[0..4], &solid[4..8]);
+        assert!((upright[0].pos[0] - upright[3].pos[0]).abs() < 1e-6);
+        assert!((italic[0].pos[0] - s).abs() < 1e-6);
+        assert!((italic[1].pos[0] - (8.0 + 1.0) * s).abs() < 1e-6);
+        assert!((italic[2].pos[0] - (8.0 - 1.0) * s).abs() < 1e-6);
+        assert!((italic[3].pos[0] + s).abs() < 1e-6);
     }
 
     #[test]
