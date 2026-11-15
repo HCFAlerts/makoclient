@@ -1,6 +1,6 @@
 use mako_mods::{
-    BLOCK_OUTLINE, FOV_CHANGER, GLINT_COLOR, GlintStyle, HIT_COLOUR, HURT_CAM, MOTION_BLUR,
-    ModConfig, OLD_ANIMATIONS, OldAnimations, SettingValue,
+    BLOCK_OUTLINE, FOV_CHANGER, FULLBRIGHT, GLINT_COLOR, GlintStyle, HIT_COLOUR, HURT_CAM,
+    MOTION_BLUR, ModConfig, OLD_ANIMATIONS, OldAnimations, SettingValue,
 };
 use mako_physics::{SLOWNESS_POTION_UUID, SPEED_POTION_UUID, SPRINT_UUID};
 use mako_render::daylight::VANILLA_HURT_FLASH;
@@ -17,6 +17,7 @@ pub struct Visual {
     pub glint: GlintStyle,
     pub motion_blur: Option<f32>,
     pub old: OldAnimations,
+    pub fullbright: f32,
 }
 
 impl Default for Visual {
@@ -31,6 +32,7 @@ impl Default for Visual {
             glint: GlintStyle::default(),
             motion_blur: None,
             old: OldAnimations::default(),
+            fullbright: 0.0,
         }
     }
 }
@@ -62,6 +64,9 @@ impl Visual {
         visual.glint = GlintStyle::resolve(config, active(GLINT_COLOR));
         visual.old = OldAnimations::resolve(config, active(OLD_ANIMATIONS));
         visual.motion_blur = mako_mods::motion_blur_strength(config, active(MOTION_BLUR));
+        if active(FULLBRIGHT) {
+            visual.fullbright = number(config, FULLBRIGHT, "brightness", 100.0) / 100.0;
+        }
         visual
     }
 
@@ -185,5 +190,17 @@ mod tests {
         let visual = Visual::from_config(&config, |id| id == HIT_COLOUR);
         assert_eq!(visual.hit_colour, [0.0, 1.0, 0.0]);
         assert_eq!(visual.hit_strength, 0.5);
+    }
+
+    #[test]
+    fn fullbright_is_off_until_enabled_and_follows_the_brightness() {
+        let config = configured(FULLBRIGHT, &[("brightness", SettingValue::Number(40.0))]);
+        assert_eq!(Visual::from_config(&config, |_| false).fullbright, 0.0);
+        assert_eq!(
+            Visual::from_config(&config, |id| id == FULLBRIGHT).fullbright,
+            0.4
+        );
+        let full = Visual::from_config(&ModConfig::default(), |id| id == FULLBRIGHT);
+        assert_eq!(full.fullbright, 1.0);
     }
 }

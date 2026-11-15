@@ -49,6 +49,7 @@ mod menu;
 mod menu_theme;
 mod mobs;
 mod mod_menu;
+mod mod_preview;
 mod mods;
 mod needles;
 mod net;

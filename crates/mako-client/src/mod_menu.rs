@@ -15,6 +15,7 @@ use crate::crosshair::Crosshair;
 use crate::hud_mods::{self, HudFrame};
 use crate::keybinds::{RESERVED_CODE, bind_label, code_label};
 use crate::menu_theme::Palette;
+use crate::mod_preview;
 use crate::mods::Mods;
 use crate::widgets::{Field, Rect};
 
@@ -3196,7 +3197,7 @@ impl ModMenu {
             zoom_controls(ui, well, mods, self.palette);
             return;
         }
-        preview(ui, well, info, mods, frame);
+        preview(ui, well, info, mods, frame, self.palette.muted);
         ui.text(
             well.x + 7.0,
             well.y + 4.0,
@@ -3635,30 +3636,49 @@ fn zoom_controls(ui: &mut Ui, well: Rect, mods: &Mods, palette: Palette) {
     }
 }
 
-fn preview(ui: &mut Ui, well: Rect, info: &ModInfo, mods: &Mods, frame: &HudFrame) {
-    let center = (well.x + well.w / 2.0, well.y + well.h / 2.0);
+fn preview(ui: &mut Ui, well: Rect, info: &ModInfo, mods: &Mods, frame: &HudFrame, muted: Color) {
     let sample = HudFrame {
         sample: true,
         ..*frame
     };
-    let Some((w, h)) = hud_mods::element_size(info.id, &mods.config, &sample) else {
-        return;
-    };
+    if let Some(size) = hud_mods::element_size(info.id, &mods.config, &sample) {
+        fitted(ui, well, size, 2.5, |ui, origin| {
+            hud_mods::paint(ui, info.id, &mods.config, &sample, origin, size);
+        });
+    } else if let Some(size) = mod_preview::size(info.id) {
+        fitted(ui, well, size, 4.0, |ui, origin| {
+            mod_preview::paint(ui, info.id, mods, frame, origin);
+        });
+    } else {
+        let r = (well.w.min(well.h) * 0.16).min(22.0);
+        let center = (well.x + well.w / 2.0, well.y + well.h / 2.0 - r);
+        mod_icon(ui, info.id, center, r, muted);
+        let mut y = center.1 + r + 10.0;
+        for line in wrap(ui, info.description, 5.5, well.w - 24.0) {
+            let w = ui.text_width(&line, 5.5, Weight::Regular);
+            let x = well.x + (well.w - w) / 2.0;
+            ui.text(x, y, &line, 5.5, Weight::Regular, muted);
+            y += ui.line_height(5.5);
+        }
+    }
+}
+
+fn fitted(
+    ui: &mut Ui,
+    well: Rect,
+    (w, h): (f32, f32),
+    most: f32,
+    paint: impl FnOnce(&mut Ui, (f32, f32)),
+) {
+    let center = (well.x + well.w / 2.0, well.y + well.h / 2.0);
     let base = ui.scale();
-    let raw = ((well.w - 12.0) / w).min((well.h - 10.0) / h).min(2.5);
+    let raw = ((well.w - 12.0) / w).min((well.h - 10.0) / h).min(most);
     let fit = ((base * raw).floor().max(1.0)) / base;
     let (dw, dh) = (w * fit, h * fit);
     let x = (center.0 - dw / 2.0) * base;
     let y = (center.1 - dh / 2.0) * base;
     ui.set_scale(base * fit);
-    hud_mods::paint(
-        ui,
-        info.id,
-        &mods.config,
-        &sample,
-        (x.round() / (base * fit), y.round() / (base * fit)),
-        (w, h),
-    );
+    paint(ui, (x.round() / (base * fit), y.round() / (base * fit)));
     ui.set_scale(base);
 }
 

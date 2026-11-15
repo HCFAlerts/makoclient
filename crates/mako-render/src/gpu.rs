@@ -786,6 +786,10 @@ impl Renderer {
         self.world.set_torch_flicker(flicker);
     }
 
+    pub fn set_fullbright(&mut self, strength: f32) {
+        self.world.set_fullbright(strength);
+    }
+
     pub fn set_sky_state(&mut self, state: SkyState) {
         self.sky_state = state;
         self.world.set_end_light(state.dimension == Dimension::End);

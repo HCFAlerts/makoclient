@@ -459,18 +459,22 @@ pub const BUILTIN: &[ModInfo] = &[
     ModInfo {
         id: crate::HEALTH_INDICATOR,
         name: "Health indicator",
-        description: "Shows other players' health under their name tag.",
+        description: "Shows the health of other players under their name tag and above mobs.",
         category: Category::PvpHud,
         new: true,
         hud: None,
-        settings: &[SettingDef {
-            key: "display",
-            label: "Display",
-            kind: SettingKind::Choice {
-                options: &["Hearts", "Number"],
-                default: 0,
+        settings: &[
+            SettingDef {
+                key: "display",
+                label: "Display",
+                kind: SettingKind::Choice {
+                    options: &["Hearts", "Number"],
+                    default: 0,
+                },
             },
-        }],
+            toggle("players", "Show on players", true),
+            toggle("mobs", "Show above mobs", true),
+        ],
     },
     ModInfo {
         id: crate::COOLDOWNS,
@@ -710,6 +714,33 @@ pub const BUILTIN: &[ModInfo] = &[
                 default: crate::motion_blur::DEFAULT_STRENGTH,
             },
         }],
+    },
+    ModInfo {
+        id: crate::FULLBRIGHT,
+        name: "Fullbright",
+        description: "Lights up dark caves and nights so you can see everything.",
+        category: Category::Visual,
+        new: true,
+        hud: None,
+        settings: &[
+            SettingDef {
+                key: "brightness",
+                label: "Brightness",
+                kind: SettingKind::Range {
+                    min: 10.0,
+                    max: 100.0,
+                    step: 5.0,
+                    default: 100.0,
+                },
+            },
+            SettingDef {
+                key: "key",
+                label: "Toggle key",
+                kind: SettingKind::Key {
+                    default: KeyBind::NONE,
+                },
+            },
+        ],
     },
     ModInfo {
         id: crate::OLD_ANIMATIONS,

@@ -29,7 +29,7 @@ pub use control::{ControlError, ServerPolicy};
 pub use cooldown::{Cooldown, Cooldowns, ENDER_PEARL, GOLDEN_APPLE, length as cooldown_length};
 pub use crosshair::{CROSSHAIR_GRID, CrosshairPixels};
 pub use freelook::FreeLook;
-pub use glint::{GlintStyle, VANILLA_TINT, is_shiny_potion};
+pub use glint::{GlintStyle, VANILLA_TINT, is_shiny_potion, tint as glint_tint};
 pub use keys::{Capture, KeyBind, KeyCapture};
 pub use motion_blur::{blend_weight, strength as motion_blur_strength};
 pub use nick::{
@@ -71,3 +71,4 @@ pub const COOLDOWNS: &str = "cooldowns";
 pub const GLINT_COLOR: &str = "glint_color";
 pub const MOTION_BLUR: &str = "motion_blur";
 pub const OLD_ANIMATIONS: &str = "old_animations";
+pub const FULLBRIGHT: &str = "fullbright";
