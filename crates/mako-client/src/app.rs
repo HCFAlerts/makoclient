@@ -9,7 +9,7 @@ use glam::{Mat4, Vec3};
 use mako_assets::{BlockAtlas, Image, MinecraftDir, ResourcePack, VersionJar};
 use mako_audio::{MusicContext, Volumes};
 use mako_integrated_server::{
-    GameMode, PlayerData, Saves, Terrain, now_ms, random_seed, read_player,
+    GameMode, PlayerData, SavedTiles, Saves, Terrain, now_ms, random_seed, read_player, read_tiles,
 };
 use mako_inventory::{Key, creative::KeyPress, items::armor_points, text_edit::EditKey};
 use mako_physics::{
@@ -76,6 +76,7 @@ use crate::items::ItemIcons;
 use crate::keybinds::{Action, Bind};
 use crate::limiter::{FrameLimiter, effective_limit};
 use crate::links;
+use crate::local_windows::LocalWindows;
 use crate::lod_source::WorldSurface;
 use crate::map_view::{ITEM_FILLED_MAP, MapSlots};
 use crate::menu::{DisconnectKind, Menu, MenuEvent, PackMode, Page, config_dir, singleplayer_dir};
@@ -264,6 +265,8 @@ pub struct App {
     tab_completion: TabCompletion,
     font: BitmapFont,
     containers: ContainerUi,
+    local_windows: LocalWindows,
+    local_use: Option<([i32; 3], u8, bool)>,
     clipboard: crate::clipboard::SystemClipboard,
     container_shown: bool,
     item_icons: Arc<ItemIcons>,
@@ -951,6 +954,8 @@ impl App {
             tab_completion: TabCompletion::default(),
             font: BitmapFont::from_atlas(&[]),
             containers: ContainerUi::new(),
+            local_windows: LocalWindows::default(),
+            local_use: None,
             container_shown: false,
             clipboard: crate::clipboard::SystemClipboard::new(),
             item_icons: Arc::default(),
@@ -1474,6 +1479,13 @@ impl App {
                 return;
             }
         };
+        let saved_tiles = match read_tiles(&save_dir) {
+            Ok(tiles) => tiles,
+            Err(error) => {
+                log::warn!("cannot read the tiles of {folder}: {error}");
+                SavedTiles::default()
+            }
+        };
         let player_data = match read_player(&save_dir) {
             Ok(data) => data,
             Err(error) => {
@@ -1514,6 +1526,16 @@ impl App {
             .then(|| u64::try_from(meta.time_of_day).unwrap_or_default());
         let mut survival = Survival::new(mode, world_spawn, start);
         survival.restore(&mut self.world, &player_data);
+        survival.restore_tiles(&saved_tiles);
+        let columns: Vec<_> = self
+            .world
+            .columns()
+            .map(|(pos, _)| (pos.x, pos.z))
+            .collect();
+        for chunk in columns {
+            survival.tiles().restore_signs(&mut self.world, chunk);
+        }
+        self.containers.set_local(true);
         let time = survival.time_of_day();
         self.survival = Some(survival);
         if let Some(saved) = &player_data.mobs {
@@ -1576,10 +1598,14 @@ impl App {
                 survival.snapshot(&self.world, sample.position)
             });
         data.mobs = Some(self.mobs.saved(sample.position));
+        let tiles = self
+            .survival
+            .as_ref()
+            .map_or_else(SavedTiles::default, |survival| survival.saved_tiles());
         save.capture(
             &mut self.world,
             sample,
-            data,
+            (data, tiles),
             now_ms(),
             Instant::now(),
             force,
@@ -1615,6 +1641,8 @@ impl App {
             gfx.renderer.set_lod_source(None);
         }
         self.survival = None;
+        self.local_windows.reset();
+        self.containers.set_local(false);
         self.mobs.clear();
         self.block_ticks = None;
         self.pack_prompt = None;
@@ -2149,6 +2177,10 @@ impl App {
         input.sprint = self.game_focused() && self.mods.sprint.key_down(input.sprint);
         input.sneak = self.sneak_input(input.sneak);
         let dead = self.has_vitals() && self.health.is_some_and(|health| health <= 0.0);
+        if let Some(survival) = self.survival.as_mut() {
+            self.local_windows.sync_in(&self.containers, survival);
+        }
+        let local_use = &mut self.local_use;
         let net = &mut self.net;
         let clicker = &mut self.clicker;
         let clicks = &mut self.clicks;
@@ -2290,10 +2322,20 @@ impl App {
                     if let Some(net) = net {
                         net.send_packets(drop_packets(pending_drops, ctrl, spectator))?;
                     }
+                    if local
+                        && !spectator
+                        && !dead
+                        && let Some(survival) = survival
+                    {
+                        for _ in 0..pending_drops {
+                            survival.toss_held(world, player, ctrl);
+                        }
+                    }
                     if let Some(survival) = survival {
                         let picked = survival.tick(world, player, |id| {
                             projectiles.sample(id).map(|sample| sample.position)
                         });
+                        broken.extend(survival.take_dirty());
                         if picked > 0 {
                             sounds.named(
                                 "random.pop",
@@ -2488,6 +2530,10 @@ impl App {
                                 if let Some(stack) = &stack {
                                     cooldowns.use_item(stack.item, Instant::now());
                                 }
+                                if local {
+                                    *local_use =
+                                        Some((block, face, player.sneaking && stack.is_some()));
+                                }
                                 if let Some(net) = net {
                                     net.send_use_on_block(block, face, cursor, stack)?;
                                 }
@@ -2545,6 +2591,34 @@ impl App {
         if std::mem::take(&mut self.book_use) {
             self.open_held_book();
         }
+        let mut placed_sign = None;
+        if let Some(survival) = self.survival.as_mut() {
+            if let Some((at, face, bypass)) = self.local_use.take() {
+                let opened = !bypass
+                    && self.local_windows.open(
+                        at,
+                        &mut self.containers,
+                        &mut self.world,
+                        survival,
+                        &self.lang,
+                    );
+                if !opened {
+                    placed_sign =
+                        survival.place_held_sign(&mut self.world, at, face, self.sim.player.yaw);
+                }
+            }
+            self.local_windows.sync_out(&mut self.containers, survival);
+            self.local_windows.settle(
+                &mut self.containers,
+                &mut self.world,
+                survival,
+                &self.sim.player,
+            );
+            self.sync_container_grab();
+        }
+        if let Some(at) = placed_sign {
+            self.open_sign_editor(at);
+        }
         for [x, y, z] in self.sim.cleared.drain(..) {
             sections_affected_by(x, y, z, &mut self.broken);
         }
@@ -2597,6 +2671,9 @@ impl App {
         for (cx, cz, column) in added {
             self.world
                 .insert_column(mako_world::ColumnPos { x: cx, z: cz }, column);
+            if let Some(survival) = &self.survival {
+                survival.tiles().restore_signs(&mut self.world, (cx, cz));
+            }
             self.queue_column(cx, cz);
             self.mobs.populate(&self.world, (cx, cz), time);
         }
@@ -3263,6 +3340,17 @@ impl App {
 
     fn close_sign_editor(&mut self) {
         if let Screen::Sign(edit) = self.hud.screen.clone() {
+            if let Some(survival) = self.survival.as_mut() {
+                self.world.tiles.set_data(
+                    edit.position,
+                    TileData::Sign {
+                        lines: edit.lines.clone(),
+                    },
+                );
+                survival
+                    .tiles_mut()
+                    .set_sign(edit.position, edit.lines.clone());
+            }
             self.send_window_packets(vec![edit.packet()]);
         }
         self.open_screen(Screen::Playing);

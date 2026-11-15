@@ -293,6 +293,7 @@ pub struct Window {
     pub container: Vec<Option<ItemStack>>,
     pub origin: (i32, i32),
     pub(crate) drag: Drag,
+    pub(crate) dropped: Vec<ItemStack>,
     action: i16,
     pub(crate) merge: Option<std::ops::Range<usize>>,
 }
@@ -305,6 +306,7 @@ impl Window {
             container: Vec::new(),
             origin: (0, 0),
             drag: Drag::default(),
+            dropped: Vec::new(),
             action: 0,
             merge: None,
         }
@@ -318,6 +320,7 @@ impl Window {
             container,
             origin: (0, 0),
             drag: Drag::default(),
+            dropped: Vec::new(),
             action: 0,
             merge: None,
         }

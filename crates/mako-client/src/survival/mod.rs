@@ -5,9 +5,11 @@ mod food;
 mod inhabited;
 mod persist;
 pub(crate) mod rng;
+pub(crate) mod special;
+pub(crate) mod tiles;
 mod vitals;
 
-use mako_integrated_server::PlayerData;
+use mako_integrated_server::{PlayerData, SavedTiles};
 use mako_inventory::items::armor_points;
 use mako_physics::{
     Aabb, Clicker, Player, eye_medium, fall_damage, floor_double, hardness, landing_multiplier,
@@ -15,7 +17,8 @@ use mako_physics::{
 };
 use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START, PLAYER_WINDOW_SLOTS};
 use mako_world::item_data::max_damage;
-use mako_world::{BlockState, ColumnPos, ItemStack, Medium, World};
+use mako_world::tiles::WALL_SIGN;
+use mako_world::{BlockState, ColumnPos, ItemStack, Medium, SectionPos, World};
 
 use clock::TickClock;
 use drops::{Loot, block_drops};
@@ -23,6 +26,7 @@ use field::{DEATH_PICKUP_DELAY, DropField, PICKUP_DELAY};
 use food::meal_of;
 use inhabited::Inhabited;
 pub(crate) use rng::Rng;
+pub use tiles::LocalTiles;
 pub use vitals::{Damage, Vitals};
 use vitals::{Exertion, Surroundings};
 
@@ -36,6 +40,11 @@ const JUMP_SPEED: f64 = 0.3;
 const LAVA: [u16; 2] = [10, 11];
 const FIRE: [u16; 1] = [51];
 const BLAST_TOOL: u16 = 278;
+const TOSS_SPEED: f64 = 0.3;
+const TOSS_LIFT: f64 = 0.1;
+const TOSS_WOBBLE: f64 = 0.02;
+const TOSS_WOBBLE_UP: f64 = 0.1;
+const TOSS_EYE_DROP: f64 = 0.3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -59,6 +68,8 @@ pub struct Survival {
     vitals: Vitals,
     track: Track,
     spawn: [f64; 3],
+    tiles: LocalTiles,
+    dirty: Vec<SectionPos>,
 }
 
 impl Survival {
@@ -72,6 +83,8 @@ impl Survival {
             vitals: Vitals::default(),
             track: Track::default(),
             spawn,
+            tiles: LocalTiles::default(),
+            dirty: Vec::new(),
         }
     }
 
@@ -101,6 +114,26 @@ impl Survival {
 
     pub fn spawn_cell(&self) -> [i32; 3] {
         self.spawn.map(|v| v.floor() as i32)
+    }
+
+    pub fn tiles(&self) -> &LocalTiles {
+        &self.tiles
+    }
+
+    pub fn tiles_mut(&mut self) -> &mut LocalTiles {
+        &mut self.tiles
+    }
+
+    pub fn saved_tiles(&self) -> SavedTiles {
+        self.tiles.saved()
+    }
+
+    pub fn restore_tiles(&mut self, saved: &SavedTiles) {
+        self.tiles = LocalTiles::restored(saved);
+    }
+
+    pub fn take_dirty(&mut self) -> Vec<SectionPos> {
+        std::mem::take(&mut self.dirty)
     }
 
     pub fn snapshot(&self, world: &World, near: [f64; 3]) -> PlayerData {
@@ -147,6 +180,7 @@ impl Survival {
     ) -> usize {
         self.clock.tick();
         self.inhabited.tick(world, [player.x, player.z]);
+        self.tiles.tick(world, &mut self.dirty);
         if !self.is_survival() || self.vitals.is_dead() {
             return 0;
         }
@@ -258,6 +292,7 @@ impl Survival {
         changed: &mut Vec<[i32; 3]>,
     ) {
         let tool = world.inventory.held().map(|stack| stack.item);
+        self.forget_tile(world, at);
         if self.is_survival() {
             let loot = block_drops(state, tool, &mut self.rng);
             self.drop_loot(world, at, loot);
@@ -285,6 +320,7 @@ impl Survival {
                 let gone = world.block(x, y, z);
                 world.set_block(x, y, z, BlockState::AIR);
                 changed.push(neighbour);
+                self.forget_tile(world, neighbour);
                 removed += 1;
                 if self.is_survival() {
                     let loot = block_drops(gone, None, &mut self.rng);
@@ -312,6 +348,68 @@ impl Survival {
             .spawn(&mut world.entities, stack, at, motion, PICKUP_DELAY);
     }
 
+    pub fn toss(&mut self, world: &mut World, stack: ItemStack, player: &Player) {
+        let eye = player.eye_position();
+        let yaw = f64::from(player.yaw).to_radians();
+        let pitch = f64::from(player.pitch).to_radians();
+        let mut motion = [
+            -yaw.sin() * pitch.cos() * TOSS_SPEED,
+            -pitch.sin() * TOSS_SPEED + TOSS_LIFT,
+            yaw.cos() * pitch.cos() * TOSS_SPEED,
+        ];
+        let angle = self.rng.unit() * std::f64::consts::TAU;
+        let wobble = TOSS_WOBBLE * self.rng.unit();
+        motion[0] += angle.cos() * wobble;
+        motion[1] += (self.rng.unit() - self.rng.unit()) * TOSS_WOBBLE_UP;
+        motion[2] += angle.sin() * wobble;
+        let at = [eye[0], eye[1] - TOSS_EYE_DROP, eye[2]];
+        self.drops
+            .spawn(&mut world.entities, stack, at, motion, DEATH_PICKUP_DELAY);
+    }
+
+    pub fn toss_held(&mut self, world: &mut World, player: &Player, whole: bool) {
+        let Some(held) = world.inventory.held_mut() else {
+            return;
+        };
+        let count = if whole { held.count } else { 1 };
+        let mut thrown = held.clone();
+        thrown.count = count;
+        held.count -= count;
+        if held.count == 0 {
+            world.inventory.clear_held();
+        }
+        self.toss(world, thrown, player);
+    }
+
+    pub fn place_held_sign(
+        &mut self,
+        world: &mut World,
+        block: [i32; 3],
+        face: u8,
+        yaw: f32,
+    ) -> Option<[i32; 3]> {
+        if world.inventory.held()?.item != special::SIGN_ITEM {
+            return None;
+        }
+        let at = special::place_sign(world, block, face, yaw, &mut self.dirty)?;
+        if self.is_survival() {
+            let emptied = world.inventory.held_mut().is_some_and(|held| {
+                held.count = held.count.saturating_sub(1);
+                held.count == 0
+            });
+            if emptied {
+                world.inventory.clear_held();
+            }
+        }
+        Some(at)
+    }
+
+    pub fn give(&mut self, world: &mut World, stack: ItemStack, player: &Player) {
+        if let Some(rest) = field::store(&mut world.inventory, stack) {
+            self.toss(world, rest, player);
+        }
+    }
+
     pub fn wear_held(&mut self, world: &mut World, wear: i16) {
         if self.is_survival() {
             wear_held(world, wear);
@@ -336,6 +434,7 @@ impl Survival {
             cleared.push(([x, y, z], state));
         }
         for (at, state) in cleared {
+            self.forget_tile(world, at);
             if self.is_survival() && self.rng.one_in(yield_odds.max(1)) {
                 let loot = block_drops(state, Some(BLAST_TOOL), &mut self.rng);
                 self.drop_loot(world, at, loot);
@@ -345,6 +444,7 @@ impl Survival {
     }
 
     pub fn world_broke(&mut self, world: &mut World, at: [i32; 3], state: BlockState) {
+        self.forget_tile(world, at);
         if self.is_survival() {
             let loot = block_drops(state, None, &mut self.rng);
             self.drop_loot(world, at, loot);
@@ -358,20 +458,25 @@ impl Survival {
             damage,
         } in loot
         {
-            let spot = [0, 1, 2]
-                .map(|axis| f64::from(at[axis]) + (1.0 - SPREAD) * 0.5 + self.rng.unit() * SPREAD);
-            let motion = [
-                self.rng.unit() * POP - POP / 2.0,
-                POP,
-                self.rng.unit() * POP - POP / 2.0,
-            ];
-            self.drops.spawn(
-                &mut world.entities,
-                ItemStack::new(item, count, damage),
-                spot,
-                motion,
-                PICKUP_DELAY,
-            );
+            self.spill(world, at, ItemStack::new(item, count, damage));
+        }
+    }
+
+    fn spill(&mut self, world: &mut World, at: [i32; 3], stack: ItemStack) {
+        let spot = [0, 1, 2]
+            .map(|axis| f64::from(at[axis]) + (1.0 - SPREAD) * 0.5 + self.rng.unit() * SPREAD);
+        let motion = [
+            self.rng.unit() * POP - POP / 2.0,
+            POP,
+            self.rng.unit() * POP - POP / 2.0,
+        ];
+        self.drops
+            .spawn(&mut world.entities, stack, spot, motion, PICKUP_DELAY);
+    }
+
+    fn forget_tile(&mut self, world: &mut World, at: [i32; 3]) {
+        for stack in self.tiles.forget(at) {
+            self.spill(world, at, stack);
         }
     }
 
@@ -492,6 +597,17 @@ fn dependents(world: &World, at: [i32; 3], state: BlockState) -> Vec<[i32; 3]> {
     let below = world.block(x, y - 1, z);
     if is_upper_half(state) && below.id() == state.id() {
         out.push([x, y - 1, z]);
+    }
+    for (face, [dx, _, dz]) in [
+        (2, [0, 0, -1]),
+        (3, [0, 0, 1]),
+        (4, [-1, 0, 0]),
+        (5, [1, 0, 0]),
+    ] {
+        let side = world.block(x + dx, y, z + dz);
+        if side.id() == WALL_SIGN && side.meta() == face {
+            out.push([x + dx, y, z + dz]);
+        }
     }
     out
 }

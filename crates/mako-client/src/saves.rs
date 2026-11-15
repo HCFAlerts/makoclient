@@ -4,8 +4,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use mako_integrated_server::{
-    ChunkStore, PlayerData, PlayerState, SECTION_BLOCKS, SavedChunk, Terrain, WorldMeta,
-    write_chunks, write_meta, write_player,
+    ChunkStore, PlayerData, PlayerState, SECTION_BLOCKS, SavedChunk, SavedTiles, Terrain,
+    WorldMeta, write_chunks, write_meta, write_player, write_tiles,
 };
 use mako_world::{BlockState, Column, Section, World};
 
@@ -53,12 +53,13 @@ pub struct PlayerSample {
 struct Job {
     meta: WorldMeta,
     player: PlayerData,
+    tiles: SavedTiles,
     edits: Vec<(i32, i32, SavedChunk)>,
 }
 
 pub struct WorldSave {
     meta: WorldMeta,
-    last: Option<(PlayerSample, PlayerData)>,
+    last: Option<(PlayerSample, PlayerData, SavedTiles)>,
     next_autosave: Instant,
     sender: Sender<Job>,
     worker: JoinHandle<()>,
@@ -93,6 +94,9 @@ impl WorldSave {
                     if let Err(error) = write_player(&dir, &job.player) {
                         log::warn!("cannot save the player file: {error}");
                     }
+                    if let Err(error) = write_tiles(&dir, &job.tiles) {
+                        log::warn!("cannot save the tile file: {error}");
+                    }
                     if let Err(error) = write_meta(&dir, &job.meta) {
                         log::warn!("cannot save the world file: {error}");
                     }
@@ -115,7 +119,7 @@ impl WorldSave {
         &mut self,
         world: &mut World,
         sample: PlayerSample,
-        player: PlayerData,
+        (player, tiles): (PlayerData, SavedTiles),
         now_ms: i64,
         now: Instant,
         force: bool,
@@ -129,11 +133,11 @@ impl WorldSave {
                 Some((pos.x, pos.z, saved_chunk(column)))
             })
             .collect();
-        let state = (sample, player);
+        let state = (sample, player, tiles);
         if !force && edits.is_empty() && self.last.as_ref() == Some(&state) {
             return false;
         }
-        let (sample, player) = state.clone();
+        let (sample, player, tiles) = state.clone();
         self.last = Some(state);
         self.meta.last_played = now_ms;
         self.meta.time_of_day = sample.time_of_day;
@@ -148,6 +152,7 @@ impl WorldSave {
             .send(Job {
                 meta: self.meta.clone(),
                 player,
+                tiles,
                 edits,
             })
             .is_ok()
@@ -222,7 +227,7 @@ mod tests {
         assert!(save.capture(
             &mut world,
             sample(),
-            PlayerData::default(),
+            (PlayerData::default(), SavedTiles::default()),
             2_000,
             Instant::now(),
             false
@@ -258,7 +263,7 @@ mod tests {
         assert!(save.capture(
             &mut world,
             sample(),
-            PlayerData::default(),
+            (PlayerData::default(), SavedTiles::default()),
             2_000,
             now,
             false
@@ -266,7 +271,7 @@ mod tests {
         assert!(!save.capture(
             &mut world,
             sample(),
-            PlayerData::default(),
+            (PlayerData::default(), SavedTiles::default()),
             3_000,
             now,
             false
@@ -275,9 +280,30 @@ mod tests {
         assert!(save.autosave_due(now + AUTOSAVE_EVERY));
         let mut moved = sample();
         moved.position[0] += 1.0;
-        assert!(save.capture(&mut world, moved, PlayerData::default(), 4_000, now, false));
-        assert!(!save.capture(&mut world, moved, PlayerData::default(), 5_000, now, false));
-        assert!(save.capture(&mut world, moved, PlayerData::default(), 6_000, now, true));
+        assert!(save.capture(
+            &mut world,
+            moved,
+            (PlayerData::default(), SavedTiles::default()),
+            4_000,
+            now,
+            false
+        ));
+        assert!(!save.capture(
+            &mut world,
+            moved,
+            (PlayerData::default(), SavedTiles::default()),
+            5_000,
+            now,
+            false
+        ));
+        assert!(save.capture(
+            &mut world,
+            moved,
+            (PlayerData::default(), SavedTiles::default()),
+            6_000,
+            now,
+            true
+        ));
         save.finish();
         let (meta, store) = saves.open(&folder).expect("open");
         assert_eq!(meta.last_played, 6_000);
@@ -294,7 +320,7 @@ mod tests {
         assert!(save.capture(
             &mut world,
             sample(),
-            PlayerData::default(),
+            (PlayerData::default(), SavedTiles::default()),
             2_000,
             Instant::now(),
             false
@@ -303,7 +329,7 @@ mod tests {
         assert!(save.capture(
             &mut world,
             sample(),
-            PlayerData::default(),
+            (PlayerData::default(), SavedTiles::default()),
             3_000,
             Instant::now(),
             false

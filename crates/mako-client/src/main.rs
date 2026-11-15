@@ -42,6 +42,7 @@ mod lan;
 mod language;
 mod limiter;
 mod links;
+mod local_windows;
 mod lod_source;
 mod map_view;
 mod menu;

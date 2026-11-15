@@ -189,9 +189,10 @@ impl Window {
             if slot == OUTSIDE {
                 if let Some(held) = cursor.as_mut() {
                     if button == 0 {
-                        *cursor = None;
+                        self.dropped.extend(cursor.take());
                     } else {
-                        split(held, 1);
+                        let one = split(held, 1);
+                        self.dropped.push(one);
                         if held.count == 0 {
                             *cursor = None;
                         }
@@ -228,7 +229,8 @@ impl Window {
                     Some(held) => held.count,
                     None => return None,
                 };
-                self.take_from_slot(inv, index, count);
+                let part = self.take_from_slot(inv, index, count);
+                self.dropped.extend(part);
             }
             return None;
         }
