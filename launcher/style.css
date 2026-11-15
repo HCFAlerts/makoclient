@@ -587,8 +587,8 @@ main {
   flex: 1 1 auto;
   min-height: 17rem;
   display: grid;
-  place-items: center;
-  padding: 1.25rem;
+  place-items: start;
+  padding: clamp(1.5rem, 7vh, 4rem) clamp(1.5rem, 4vw, 3.5rem);
   border-radius: var(--radius-lg);
 }
 .banner::before,
@@ -604,7 +604,7 @@ main {
   background:
     linear-gradient(0deg, rgba(var(--night), 0.7), rgba(var(--night), 0) 18%),
     radial-gradient(
-    ellipse 24rem 14rem at 50% 50%,
+    ellipse 30rem 16rem at 20% 24%,
     rgba(var(--night), 0.5),
     rgba(var(--night), 0.22) 55%,
     rgba(var(--night), 0) 100%
