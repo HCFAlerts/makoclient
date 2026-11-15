@@ -297,7 +297,7 @@ impl VersionJar {
 }
 
 pub const GUI_ATLAS_SIZE: u32 = 1024;
-pub const GUI_GLYPH_TOP: u32 = 1536;
+pub const GUI_GLYPH_TOP: u32 = 1792;
 pub const GUI_GLYPH_ROWS: u32 = 64;
 pub const GUI_ATLAS_HEIGHT: u32 = GUI_GLYPH_TOP + GUI_GLYPH_ROWS * 16;
 pub const GUI_ICONS_TOP: u32 = 768;
@@ -336,6 +336,12 @@ pub const GUI_FONT: GuiSheet = GuiSheet {
     path: "assets/minecraft/textures/font/ascii.png",
     x: 0,
     y: 256,
+    size: 128,
+};
+pub const GUI_GALACTIC: GuiSheet = GuiSheet {
+    path: "assets/minecraft/textures/font/ascii_sga.png",
+    x: 0,
+    y: 1536,
     size: 128,
 };
 pub const GUI_BACKGROUND: GuiSheet = GuiSheet {
@@ -431,7 +437,7 @@ pub const GUI_CREATIVE_TABS: GuiSheet = container_sheet(
     1280,
 );
 
-pub const GUI_SHEETS: [GuiSheet; 20] = [
+pub const GUI_SHEETS: [GuiSheet; 21] = [
     GUI_WIDGETS,
     GUI_ICONS,
     GUI_FONT,
@@ -452,6 +458,7 @@ pub const GUI_SHEETS: [GuiSheet; 20] = [
     GUI_CREATIVE_SEARCH,
     GUI_CREATIVE_INVENTORY,
     GUI_CREATIVE_TABS,
+    GUI_GALACTIC,
 ];
 
 fn colormap_center(jar: &mut VersionJar, path: &str, fallback: u32) -> u32 {
