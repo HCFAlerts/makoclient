@@ -22,7 +22,7 @@ Right Shift opens the HUD editor. Its middle shows the large shark mark (no name
 
 ## HUD editor
 
-- "Edit HUD" shows the enabled Mako HUD widgets.
+- "Edit HUD" shows the enabled Mako HUD widgets. With no HUD mod on, one line under the hub buttons says to turn one on in the mod menu; there is no other hint text.
 - Drag to move, drag a corner handle or scroll to resize and right click to reset a widget. The wheel changes the size by 1 %, or by 10 % with Shift.
 - Widgets draw over the middle brand and Mods button and can go anywhere, also in the middle. While a widget is dragged, the middle stays visible but fades to 40 % in 0.16 s; it comes back when the drag ends. A click on a widget never presses a button under it.
 - While the cursor is over a widget, a small gear on a dark backing shows inside its bottom-right corner. The gear opens that mod's settings; Back returns to the HUD editor.
@@ -137,6 +137,7 @@ Screenshots (1280x720, GUI scale 3, `mako-client --screenshot out.png --scene <n
 | `mods-keybind` | [Zoom key chip waiting for a key](images/mods-keybind.png) |
 | `mods-hud` | [HUD mods in game](images/mods-hud.png) |
 | `hud-editor` | [HUD editor with the settings gear inside the hovered widget](images/mods-hud-editor.png) |
+| `hud-editor-empty` | [HUD editor with no HUD mod on](images/mods-hud-editor-empty.png) |
 | `hub-sakura` | HUD editor in Sakura with all HUD mods |
 | `hud-editor-sakura` | [HUD editor in Sakura while a widget is dragged](images/mods-hud-editor-drag.png) |
 | `hud-editor-resize` | [HUD editor with FPS at 300 %](images/mods-hud-editor-resize.png) |
