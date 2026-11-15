@@ -3,9 +3,7 @@ use std::marker::PhantomData;
 use mako_world::{ColumnPos, World};
 
 use crate::aabb::Aabb;
-use crate::attribute::{
-    Attribute, Modifier, OP_MULTIPLY, SLOWNESS_POTION_UUID, SPEED_POTION_UUID, SPRINT_UUID,
-};
+use crate::attribute::{Attribute, Modifier, OP_MULTIPLY, SPRINT_UUID};
 use crate::liquid;
 use crate::math::{cos, floor_double, sin, sqrt_float};
 use crate::rules::{BlockEffect, Ruleset, V189};
@@ -14,8 +12,6 @@ use crate::shapes::{self, Kind};
 const WALK_SPEED: f32 = 0.1;
 const SPEED_IN_AIR: f32 = 0.02;
 const SPRINT_MODIFIER: f64 = 0.30000001192092896;
-const SPEED_MODIFIER: f64 = 0.20000000298023224;
-const SLOWNESS_MODIFIER: f64 = -0.15000000596046448;
 const WATER_JUMP: f64 = 0.03999999910593033;
 const LIQUID_HOP: f64 = 0.30000001192092896;
 const LIQUID_HOP_LIFT: f64 = 0.6000000238418579;
@@ -33,15 +29,11 @@ pub struct Input {
     pub using_item: bool,
 }
 
-const EFFECT_SPEED: u8 = 1;
-const EFFECT_SLOWNESS: u8 = 2;
 const EFFECT_JUMP_BOOST: u8 = 8;
 const EFFECT_BLINDNESS: u8 = 15;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Effects {
-    pub speed: i16,
-    pub slowness: i16,
     pub jump_boost: i16,
     pub blindness: bool,
 }
@@ -54,8 +46,6 @@ impl Effects {
                 .map_or(0, |effect| i16::from(effect.amplifier) + 1)
         };
         Self {
-            speed: level(EFFECT_SPEED),
-            slowness: level(EFFECT_SLOWNESS),
             jump_boost: level(EFFECT_JUMP_BOOST),
             blindness: active.get(EFFECT_BLINDNESS).is_some(),
         }
@@ -174,8 +164,8 @@ pub struct Player<R: Ruleset = V189> {
     pub(crate) jump_input: bool,
     fly_toggle_timer: i32,
     send_abilities: bool,
-    move_strafe: f32,
-    move_forward: f32,
+    pub(crate) move_strafe: f32,
+    pub(crate) move_forward: f32,
     jump_ticks: i32,
     sprint_toggle_timer: i32,
     jump_movement_factor: f32,
@@ -378,13 +368,26 @@ impl<R: Ruleset> Player<R> {
         self.server_sneak = sent.sneaking;
     }
 
+    pub fn set_gamemode(&mut self, gamemode: u8) {
+        let mode = gamemode & 7;
+        let creative = mode == 1;
+        let spectator = mode == 3;
+        self.spectator = spectator;
+        self.abilities.allow_flying = creative || spectator;
+        self.abilities.creative_mode = creative;
+        self.abilities.invulnerable = creative || spectator;
+        if !creative {
+            self.abilities.flying = spectator;
+        }
+    }
+
     pub fn set_flying(&mut self, flying: bool) {
         self.abilities.flying = flying && self.abilities.allow_flying;
     }
 
     pub fn tick(&mut self, world: &World, input: &Input) -> TickOutput {
         self.horse_jump.dismount();
-        self.update_effects(Effects::of(&world.effects));
+        self.effects = Effects::of(&world.effects);
         if self.spectator {
             self.on_ground = false;
         }
@@ -405,7 +408,7 @@ impl<R: Ruleset> Player<R> {
         liquid::water_acceleration(world, &probe).0
     }
 
-    fn handle_water_movement(&mut self, world: &World) {
+    pub(crate) fn handle_water_movement(&mut self, world: &World) {
         let probe = self
             .bb
             .expand(0.0, -0.4000000059604645, 0.0)
@@ -429,7 +432,7 @@ impl<R: Ruleset> Player<R> {
         liquid::lava_in(world, &probe)
     }
 
-    fn living_update(&mut self, world: &World, input: &Input) {
+    pub(crate) fn living_update(&mut self, world: &World, input: &Input) {
         if self.sprint_toggle_timer > 0 {
             self.sprint_toggle_timer -= 1;
         }
@@ -572,35 +575,6 @@ impl<R: Ruleset> Player<R> {
                 operation: OP_MULTIPLY,
             });
         }
-    }
-
-    fn update_effects(&mut self, effects: Effects) {
-        for (uuid, old, new, per_level) in [
-            (
-                SPEED_POTION_UUID,
-                self.effects.speed,
-                effects.speed,
-                SPEED_MODIFIER,
-            ),
-            (
-                SLOWNESS_POTION_UUID,
-                self.effects.slowness,
-                effects.slowness,
-                SLOWNESS_MODIFIER,
-            ),
-        ] {
-            if old != new {
-                self.movement_speed.remove(uuid);
-                if new != 0 {
-                    self.movement_speed.apply(Modifier {
-                        uuid,
-                        amount: per_level * f64::from(new),
-                        operation: OP_MULTIPLY,
-                    });
-                }
-            }
-        }
-        self.effects = effects;
     }
 
     fn jump(&mut self) {
