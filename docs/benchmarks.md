@@ -471,3 +471,67 @@ Same save and settings as above, a fresh copy of the save for every run, 8 s aft
 | 3 | 1087 | 0.209 | 286 | 1145 | 0.078 | 303 |
 
 The frame build is 0.12-0.13 ms cheaper, but FPS rises only about 5 %, because this iGPU is the limit in the world scene: `gpu wait` grew from 0.25 to 0.34 ms. A faster GPU (the Windows PC) should show more of the CPU saving; measure there with the same tool.
+
+## Windows FPS and world start (2026-11-15, issue #169)
+
+Machine: Windows 11, Ryzen 7 5800X (16 logical CPUs), Radeon RX 6650 XT (driver 32.0.21045.16010), window 1280x720, D3D12, Immediate with the 1 ms present pacer, release build with `dev`. Scene: the founder's singleplayer save (`MAKO_FRAME_STATS_WORLD`, still scene, 8 s after 8 s warm-up, a fresh copy of the config for every run) with the founder's options: render distance 32, Max Framerate unlimited, VSync off, far terrain off. Command: `MAKO_FRAME_STATS=1 MAKO_FRAME_STATS_WORLD="New World" MAKO_FRAME_STATS_WINDOW=1280x720 mako-client --no-vsync`. Runs of the same build differ a lot on this PC (one setting gave 2406 and 5710 FPS in two runs), so the numbers below are single runs unless said otherwise; compare the large steps, not small ones.
+
+### Where the frame went (before)
+
+| scene | FPS | 1 % low | 0.1 % low |
+| --- | --- | --- | --- |
+| world, main `4222d63` | 3297 | 586 | 249 |
+| demo world, main | 4562 | 738 | 265 |
+
+- CPU: the main thread and the render thread were each at about 100 % of one core, the other threads idle (12.5 % of all 16 CPUs). So the client was not waiting on a cap or vsync; it was bound by two serial threads. This is the "never above 10 % CPU" the founder saw.
+- `encoder.finish()` on the main thread took about 140 µs per frame and was not in the stage table (now shown as `finish`). About 50 µs of it was wgpu's indirect draw validation (a compute pass that checks every multi-draw-indirect argument). An empty encoder costs 1.6 µs, one empty pass 10 µs, a pass with the depth buffer 11-16 µs; the real frame still costs 66 µs with every draw skipped, so most of the rest is fixed wgpu work per command buffer.
+- `uploads` (renderer prepare, 0.10 ms) included about 0.04 ms of waiting: every buffer write waited until the render thread had finished submitting and presenting the previous frame.
+- Present is not the limit here: it runs on the render thread and only once per millisecond (about 900 presents per second); its mean cost is 0.02-0.04 ms per drawn frame.
+- Vulkan vs D3D12, same build, indirect validation off: 2757 vs 4287 FPS (Vulkan spends more in acquire and present). D3D12 stays the default.
+
+### Changes and results
+
+| step | FPS | 1 % low | 0.1 % low |
+| --- | --- | --- | --- |
+| before | 3297 | 586 | 249 |
+| indirect draw validation off in release builds | 4287 | 1448 | 757 |
+| + `finish()` on an encode thread, writes queued with the frame, acquire waits only for the previous present | 4858, 5052 | 1358, 1476 | 972, 1022 |
+| same build, 320x180 window | 9249 | 1755 | 830 |
+
+- Queue depth: three queued frames instead of two gave 4815 FPS but a 1 % low of 370 (more frames waiting in the GPU queue), so two stay. Two vs three GPU frames in flight made no clear difference (5635, 5652 vs 4061, 5710).
+- GUI item models (hotbar blocks) are now drawn in the main pass instead of three extra passes when no blur is active: `finish()` 87 to 78 µs, within noise in FPS.
+- Final interleaved series at the end of the day (the PC was slower then, other work was running): before 1899, 2186, 2113 FPS; after 2903, 3686, 2725 FPS (+27 % to +69 %).
+- None of these changes is visible: same frames, same pixels, same 20 Hz ticks and packets.
+
+### What limits FPS now
+
+- At 1280x720 the frame is GPU-bound (about 0.2 ms): 320x180 nearly doubles the FPS. Skipping single parts (temporary switch, not committed) raised FPS by 40-57 % each for terrain, entities, clouds and the HUD. Clouds follow the render distance (32 here), so the fancy cloud ring is large and drawn twice (depth pass, then colour), like vanilla; a smaller ring would change the look, so it is not done.
+- CPU per frame: `finish` about 80 µs on the encode thread, buffer writes plus `submit` about 80 µs on the render thread (123 KB of frame data in 5 writes per frame, mostly entity and HUD vertices). 10,000 FPS needs both under 100 µs and a GPU frame under 100 µs.
+- Not measured: why runs of the same build differ by up to 2x (GPU clocks, DWM composition mode and overlays are the suspects; PresentMon is not installed on this PC), borderless fullscreen at 1280x720 (fullscreen runs at the monitor size, so it is not comparable), input latency, the benchmark mode itself (written after the founder asked to stop measuring).
+
+### Singleplayer world start
+
+Release, three runs each, from the start of `enter_world` to the first frame drawn in the world and to all chunks around the player (5 chunk view) being generated and meshed. Log lines: `world start: opened in X ms, first frame after Y ms` and `world start: terrain around the player ready after Z ms`.
+
+| world | opened | first frame | terrain ready |
+| --- | --- | --- | --- |
+| existing save, before | 99-104 ms | 115-135 ms | 274-325 ms |
+| existing save, after | 51-60 ms | 72-83 ms | 176-189 ms |
+| new world, before | 130-198 ms | 155-236 ms | 339-441 ms |
+| new world, after | 56-57 ms | 82-95 ms | 168-170 ms |
+
+Change: the 7x7 chunks around the player are generated on several threads when the world opens, the rest of the view on up to four terrain threads instead of one, and the spawn position is searched once instead of twice (terrain v2 generates whole chunks while searching). Far terrain was off in these runs.
+
+### Benchmark mode
+
+```
+mako-client --benchmark [--seconds 60] [--warmup 10] [--size 1280x720] [--fullscreen] [--backend dx12|vulkan|gl|metal]
+```
+
+The launcher has a **Benchmark** button next to Singleplayer that starts the same run with the defaults. Like singleplayer it needs a signed-in account that owns Java Edition (the Dev build also runs it offline).
+
+- Scene: a fresh local world (seed 1808009, terrain v2, creative) created in `<config>/benchmark/worlds` for every run, the player at the world spawn looking straight south, the HUD on, the player's own video options (render distance, clouds, smooth lighting). VSync and the Max Framerate cap are off for the run, and the window losing focus does not pause it. Nothing is sent to any server.
+- Output: a summary on stdout (in the launcher's client log) and a JSON file `<config>/benchmark/results/benchmark-<unix time>.json` (on Windows `%APPDATA%\mako-client\benchmark\results`). The file has the version, build hash (when `MAKO_BUILD_HASH` was set at build time), seed, average FPS, 1 % and 0.1 % lows, p99 and worst frame, a frame time histogram, frames for every second, presents per second, GPU name, vendor id, driver, backend, present mode, resolution, window mode, CPU name and the number of logical CPUs.
+- FPS counts every drawn frame (as the title bar and F3 do); presents per second are the frames handed to the screen.
+- Backend: on Windows try the default (D3D12) first, then `--backend vulkan`; on NVIDIA and Intel the faster one can differ from AMD, so run both. `--backend` also works without `--benchmark`.
+- Linux: a bare Xorg session without a compositor is the fastest path (Immediate). XWayland also offers Immediate. Native Wayland only offers Immediate when the compositor has `wp_tearing_control_v1`; without it the client uses Mailbox with the present pacer (see above). On Windows a borderless fullscreen window can get independent flip (direct scan-out) while a normal window is composed by DWM; check the present path with PresentMon when comparing numbers.
