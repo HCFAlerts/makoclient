@@ -700,3 +700,75 @@ Covered mean 3714 FPS against 4869 in the foreground (-24 %, range -15 % to -33 
 
 - No shader, WGSL or validation errors and no panics in any run of the clean series.
 - Not measured: PresentMon (present path, independent flip in fullscreen), Vulkan, input latency.
+
+## Run-to-run swing (2026-11-15, issue #169)
+
+Same PC (Ryzen 7 5800X, RX 6650 XT, 2560x1440 monitor, power plan High performance), D3D12, Immediate with the 1 ms present pacer, release build with `dev,frame-log`, `mako-client --benchmark --seconds 30` (10 s warm-up, 1280x720 window) unless noted. Every run: no `MAKO_*` variables left over, the window pushed to the front with `SetForegroundWindow` and `GetForegroundWindow` sampled every 0.7 s (57 samples per run), `typeperf` sampling `% Processor Performance`, `% Processor Time` and GPU 3D use every second. Config: the founder's own (`%APPDATA%\mako-client`, mods file `offline-MakoDev.json`) unless "fresh" (a copy of `options.txt`, `servers.json`, `settings.json` only, no mods file, like the earlier series).
+
+### What was logged
+
+- New in frame stats and the benchmark (`result.threads` in the JSON, `thread main|encode|render:` lines on stderr): for the main, `mako-encode` and `mako-render` threads, which logical CPU they ran on (`GetCurrentProcessorNumber`, sampled every 16th frame), how often the CPU changed between samples (`moves`) and how often the thread went to sleep after its 300 µs spin (`sleeps`).
+- New in the benchmark (`world` in the JSON, `terrain:` line on stdout): terrain sections, visible, occluded, quads and draw calls at the end of the run.
+- A temporary timer inside the `build: hud` stage (the scene build on the main thread, not committed) and a temporary count of the mobs drawn per frame.
+
+### Threads, power throttling, timers: no effect
+
+| setting (same build, founder config) | runs (FPS) |
+| --- | --- |
+| default | 5965, 5815, 5684, 6336, 6063, 6538, 5770 |
+| process affinity one logical CPU per core (`0x5555`, no SMT sharing) | 5826, 5523 |
+| process priority High | 6322, 6288 |
+| main, encode, render pinned to CPUs 2, 4, 6 | 5968, 5824 |
+| thread priority above normal + thread and process EcoQoS off + `timeBeginPeriod(1)` | 4784 (window lost focus, 22/57), 6212 |
+| all of the above | 5914, 5840 |
+
+- The threads move a lot (the render thread changes CPU at about 6 of 10 samples), main and encode often share core 0 (CPUs 0/1) or core 4 (CPUs 8/9), sleeps are rare (under 2,500 in 30 s for 180,000 frames). None of this matched the fast or slow runs, and none of the settings moved the result outside the spread. CPU `% Processor Performance` was 116-122 % in every run. So no thread or power API change was committed.
+
+### The variable that matches: animals in view
+
+`build: hud` (the scene build: entities, mobs, hand, shadows) was the stage that changed between the old fast and slow runs (earlier series, fresh config):
+
+| old run | FPS | `build: hud` mean |
+| --- | --- | --- |
+| E_bench_2 | 12221 | 0.026 ms |
+| L_bench_1 | 10657 | 0.041 ms |
+| R_bench_1 | 8826 | 0.030 ms |
+| E_bench_1 | 7314 | 0.088 ms |
+| R_bench_2 | 6339 | 0.105 ms |
+
+Inside it, only `push_mobs` changed. Mobs drawn per frame, with the blur fix below:
+
+| run | FPS | mobs drawn per frame | `push_mobs` mean |
+| --- | --- | --- | --- |
+| M4 | 8764 | 15.3 | 0.043 ms |
+| M2 | 7021 | 25.0 | 0.075 ms |
+| M3 | 6556 | 24.8 | 0.088 ms |
+| M1 | 5656 | 36.9 | 0.109 ms |
+
+Each visible mob costs about 3 µs of main-thread CPU per frame (the model is built on the CPU like vanilla). The benchmark world creates its animals when chunks are generated, from a random generator seeded by the clock and fed chunk by chunk in the order the terrain threads finish, so every run had a different herd in front of the camera. This is the 2x swing in the benchmark (and the demo-free world scenes with mobs walking in and out of view), not Windows scheduling.
+
+Fix (`c5667f2`): each chunk's animals now come from a generator seeded by a session seed and the chunk position, so the order the chunks arrive in no longer matters (like vanilla, where chunk animals depend on the world seed and chunk position). The benchmark uses a fixed session seed (the world seed). Normal play keeps a clock seed.
+
+### Second cut: region blur that was never drawn
+
+The founder's FPS counter has `blur: true` and `background: false`. With any HUD mod set to blur, the frame ran the blur (two blur passes, a copy pass, no merged overlay) although nothing sampled the blurred image: `finish` on the encode thread was 0.088 ms with the founder's config against 0.037 ms with a fresh one, and `post and blur` was 0.049 ms of GPU time (46 % of the GPU frame). Now the region blur only runs when the HUD actually draws a blurred panel this frame (`a542b03`). Same pixels.
+
+### Before and after (interleaved, founder config, foreground 57/57 in every run)
+
+| build | runs (FPS) | min | max | mean |
+| --- | --- | --- | --- | --- |
+| before (`bd5e5a9` + thread log) | 5734, 5006, 6252, 6265 | 5006 | 6265 | 5814 |
+| after (`c5667f2`) | 3902, 6902, 7035, 6798 | 3902 | 7035 | 6159 |
+| after, without the GPU outlier | 6902, 7035, 6798 | 6798 | 7035 | 6912 |
+| after, separate series (`P4`, same code) | 6851, 6960, 6940, 6868 | 6851 | 6960 | 6905 |
+| after, separate series with terrain stats (foreground 57/57) | 6893, 6900 | | | |
+
+- The same mobs now: 24-26 drawn per frame in every after run (before: 15 to 37).
+- 7 of 8 after runs land at 6.8-7.0k (spread under 3.5 %). The founder config is now +19 % (6912 against 5814 mean) on top of the steadier number.
+- Fresh config without the mods file, blur fix only, random mobs: 9744 and 10206 FPS.
+
+### Still open: a rare slow GPU state for terrain
+
+One run in eight (`AB-B1`, 3902 FPS) was GPU-bound: GPU frame 0.194 ms instead of 0.045 ms, all of it terrain (`terrain cutout` 0.127 ms instead of 0.0086 ms, `terrain opaque` 0.054 instead of 0.0195 ms), while sky, clouds and HUD were as fast as usual. So it is not the GPU clock (that would slow every section). It held for the whole run. Before the fix the same happens: cutout 0.030-0.034 ms in `AB-A1` and `AB-A2`, 0.0085 in `AB-A3` and `AB-A4`, and earlier runs showed cutout at 18-48 % of the GPU frame. In the terrain-stats series, 5 of 6 runs ended with 88 visible and about 148 occluded sections (68,000 quads, cutout 0.0086 ms) and one ended with 76 visible and 20 occluded sections (cutout 0.0198 ms), so the visibility (cave culling) result or the terrain itself (trees across chunk borders) differs between runs. The `terrain:` line in the benchmark now records this per run; the next step is to log it per second and compare a slow and a fast run.
+
+The last four runs of that series (`T3` to `T6`) lost the foreground (22, 32, 0 and 0 of 57 samples) because the PC was in use, so measuring stopped there.
