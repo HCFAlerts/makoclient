@@ -36,7 +36,7 @@ pub use skin::{
     player_skin,
 };
 pub use store::AssetStore;
-pub use tile_items::SIGN_TEXTURE_AT;
+pub use tile_items::{BANNER_TEXTURE_AT, SIGN_TEXTURE_AT};
 pub use tiles::{
     BANNER_PATTERNS, SheetRect, TILE_SHEET_HEIGHT, TILE_SHEET_WIDTH, TileSheet, font_widths,
     pack_sheet,
@@ -301,6 +301,26 @@ pub const GUI_GLYPH_TOP: u32 = 1792;
 pub const GUI_GLYPH_ROWS: u32 = 64;
 pub const GUI_ATLAS_HEIGHT: u32 = GUI_GLYPH_TOP + GUI_GLYPH_ROWS * 16;
 pub const GUI_ICONS_TOP: u32 = 768;
+pub const BANNER_CELL: u32 = 64;
+pub const BANNER_SLOTS: usize = 60;
+
+pub fn banner_slot_origin(slot: usize) -> Option<(u32, u32)> {
+    let cell = BANNER_CELL;
+    let first = (1024 - GUI_GALACTIC.size) / cell;
+    let full = 1024 / cell;
+    let (column, row) = match slot {
+        s if s < 2 * first as usize => (
+            GUI_GALACTIC.size / cell + (s as u32 % first),
+            s as u32 / first,
+        ),
+        s if s < BANNER_SLOTS => {
+            let rest = s as u32 - 2 * first;
+            (rest % full, 2 + rest / full)
+        }
+        _ => return None,
+    };
+    Some((column * cell, GUI_GALACTIC.y + row * cell))
+}
 const GRASS_COLORMAP: &str = "assets/minecraft/textures/colormap/grass.png";
 const FOLIAGE_COLORMAP: &str = "assets/minecraft/textures/colormap/foliage.png";
 
@@ -1060,6 +1080,21 @@ mod tests {
         assert_eq!(textures.iter().flatten().count(), 2);
     }
 
+    #[test]
+    fn banner_slots_stay_inside_the_atlas_and_clear_the_galactic_font() {
+        let font_right = GUI_GALACTIC.x + GUI_GALACTIC.size;
+        let font_bottom = GUI_GALACTIC.y + GUI_GALACTIC.size;
+        let mut seen = std::collections::HashSet::new();
+        for slot in 0..BANNER_SLOTS {
+            let (x, y) = banner_slot_origin(slot).unwrap();
+            assert!(x + BANNER_CELL <= GUI_ATLAS_SIZE);
+            assert!(y + BANNER_CELL <= GUI_GLYPH_TOP);
+            assert!(y >= GUI_GALACTIC.y);
+            assert!(x >= font_right || y >= font_bottom);
+            assert!(seen.insert((x, y)));
+        }
+        assert!(banner_slot_origin(BANNER_SLOTS).is_none());
+    }
     #[test]
     #[ignore]
     fn real_jar_block_atlas() {

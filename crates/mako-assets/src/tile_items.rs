@@ -22,6 +22,7 @@ struct Slot {
 }
 
 pub const SIGN_TEXTURE_AT: (u32, u32) = (0, 448);
+pub const BANNER_TEXTURE_AT: (u32, u32) = (192, 384);
 
 const SLOTS: [Slot; 10] = [
     Slot {
@@ -45,7 +46,7 @@ const SLOTS: [Slot; 10] = [
     Slot {
         key: "tile_banner",
         path: "entity/banner_base.png",
-        at: (192, 384),
+        at: BANNER_TEXTURE_AT,
         rows: 64,
     },
     Slot {

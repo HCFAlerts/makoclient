@@ -1,8 +1,11 @@
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use mako_assets::{BlockAtlas, MinecraftDir};
+use mako_assets::{BlockAtlas, MinecraftDir, banner_slot_origin};
 use mako_render::{Renderer, StaticMesh, TileBuilder, TileVertex};
 use mako_world::World;
+
+use crate::banner_tex::BannerSlots;
 
 const REBUILD_INTERVAL: Duration = Duration::from_millis(250);
 const MOVE_REBUILD: f32 = 32.0;
@@ -70,6 +73,22 @@ impl TileView {
                 log::warn!("cannot load tile entity textures, they are not drawn: {error}");
                 Self::default()
             }
+        }
+    }
+
+    pub fn pump_banners(&self, slots: &Mutex<BannerSlots>, renderer: &Renderer) {
+        let Some(builder) = &self.builder else {
+            return;
+        };
+        let Ok(mut slots) = slots.lock() else {
+            return;
+        };
+        for (key, spec) in slots.take_pending() {
+            let slot = slots.claim(key);
+            let uploaded = banner_slot_origin(slot)
+                .zip(spec.compose(builder.sheet()))
+                .is_some_and(|((x, y), image)| renderer.set_gui_region(x, y, &image));
+            slots.finish(key, slot, uploaded);
         }
     }
 
