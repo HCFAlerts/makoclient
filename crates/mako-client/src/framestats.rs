@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use mako_render::GpuTimings;
 use mako_world::{BlockState, Entity, EntityKind, FixedPos, SectionPos, World};
 
 pub const PHASES: [&str; 13] = [
@@ -133,6 +134,48 @@ pub struct Summary {
     pub worst_ms: f64,
     pub histogram: Vec<(String, usize)>,
     pub frames_per_second: Vec<usize>,
+    pub gpu: Option<GpuSummary>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct GpuSummary {
+    pub mode: &'static str,
+    pub frames: u64,
+    pub skipped_frames: u64,
+    pub avg_frame_ms: f64,
+    pub max_frame_ms: f64,
+    pub sections: Vec<GpuSection>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct GpuSection {
+    pub name: &'static str,
+    pub avg_ms: f64,
+    pub max_ms: f64,
+    pub share_percent: f64,
+}
+
+impl GpuSummary {
+    fn from_timings(timings: &GpuTimings) -> Self {
+        let total = timings.avg_frame_ms.max(f64::MIN_POSITIVE);
+        Self {
+            mode: timings.mode.name(),
+            frames: timings.frames,
+            skipped_frames: timings.skipped_frames,
+            avg_frame_ms: timings.avg_frame_ms,
+            max_frame_ms: timings.max_frame_ms,
+            sections: timings
+                .sections
+                .iter()
+                .map(|s| GpuSection {
+                    name: s.name,
+                    avg_ms: s.avg_ms,
+                    max_ms: s.max_ms,
+                    share_percent: s.avg_ms * 100.0 / total,
+                })
+                .collect(),
+        }
+    }
 }
 
 const HISTOGRAM_MS: [f32; 9] = [0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 50.0];
@@ -254,6 +297,39 @@ impl FrameStats {
 
     pub fn summary(&self) -> Option<&Summary> {
         self.summary.as_ref()
+    }
+
+    pub fn recording(&self) -> bool {
+        self.recording
+    }
+
+    pub fn add_gpu(&mut self, timings: &GpuTimings) {
+        let Some(summary) = &mut self.summary else {
+            return;
+        };
+        if summary.gpu.is_some() {
+            return;
+        }
+        let gpu = GpuSummary::from_timings(timings);
+        if gpu.frames == 0 {
+            eprintln!("gpu timing ({}): no frames measured", gpu.mode);
+        } else {
+            eprintln!(
+                "gpu timing ({}): {} frames, avg {:.4} ms, worst {:.4} ms, {} frames not measured",
+                gpu.mode, gpu.frames, gpu.avg_frame_ms, gpu.max_frame_ms, gpu.skipped_frames
+            );
+            eprintln!(
+                "{:<16} {:>9} {:>9} {:>7}",
+                "gpu section", "mean ms", "max ms", "share"
+            );
+            for s in &gpu.sections {
+                eprintln!(
+                    "{:<16} {:>9.4} {:>9.4} {:>6.1}%",
+                    s.name, s.avg_ms, s.max_ms, s.share_percent
+                );
+            }
+        }
+        summary.gpu = Some(gpu);
     }
 
     pub fn entry(&mut self) -> Option<Entry> {
@@ -384,6 +460,7 @@ impl FrameStats {
             worst_ms: f64::from(self.intervals[0]),
             histogram: buckets,
             frames_per_second: per_second,
+            gpu: None,
         });
         let (shown_p99, shown_worst, shown_over) = self.report_shown();
         self.input_delays.sort_by(f32::total_cmp);

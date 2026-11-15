@@ -1173,6 +1173,8 @@ impl App {
         };
         if self.frame_stats.is_some() {
             renderer.track_presents();
+            renderer.set_gpu_timing(std::env::var_os("MAKO_GPU_TIMING").is_none_or(|v| v != "0"));
+            log::info!("gpu timing: {}", renderer.gpu_timing_mode().name());
         }
         let info = renderer.adapter_info();
         log::info!(
@@ -5762,6 +5764,9 @@ impl App {
             s.phase(12, t.finish);
             gfx.renderer
                 .take_presents(|at, inputs| s.presented(at, inputs));
+            if !s.recording() {
+                gfx.renderer.reset_gpu_timings();
+            }
             t_phase = Instant::now();
         }
         if let Some(timer) = &mut self.world_start {
@@ -5795,6 +5800,8 @@ impl App {
         if let Some(s) = &mut self.frame_stats {
             s.phase(10, t_phase.elapsed());
             if s.end(Instant::now(), gfx.renderer.presented_frames()) {
+                s.add_gpu(&gfx.renderer.gpu_timings());
+
                 if s.benchmark {
                     finish_benchmark(
                         self.options.benchmark.as_ref(),

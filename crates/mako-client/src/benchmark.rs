@@ -164,6 +164,18 @@ pub fn print(run: &Run<'_>, path: Option<&Path>) {
         "average {:.0} FPS, 1 % low {:.0} FPS, 0.1 % low {:.0} FPS, p99 frame {:.3} ms, {:.0} presents per second",
         s.fps, s.low_1_percent_fps, s.low_01_percent_fps, s.p99_ms, s.presented_per_second
     );
+    if let Some(gpu) = s.gpu.as_ref().filter(|gpu| gpu.frames > 0) {
+        println!(
+            "GPU time per frame ({}): avg {:.4} ms, worst {:.4} ms",
+            gpu.mode, gpu.avg_frame_ms, gpu.max_frame_ms
+        );
+        for section in &gpu.sections {
+            println!(
+                "  {:<16} {:>8.4} ms {:>5.1} %",
+                section.name, section.avg_ms, section.share_percent
+            );
+        }
+    }
     match path {
         Some(path) => println!("result saved to {}", path.display()),
         None => println!("the result file could not be written"),
