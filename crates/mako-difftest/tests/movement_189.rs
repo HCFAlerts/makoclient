@@ -1523,7 +1523,7 @@ fn movement_matches_vanilla_1_8_9_tick_for_tick() -> Result {
     assert!(!scenarios.is_empty());
     let mut failures = Vec::new();
     for path in &scenarios {
-        failures.extend(replay(path, Mode::Plain)?);
+        failures.extend(replay(path, Mode::Plain).map_err(|e| format!("{}: {e}", path.display()))?);
     }
     assert!(
         failures.is_empty(),
@@ -1544,29 +1544,6 @@ fn json_files(folder: &Path) -> Result<Vec<PathBuf>> {
     scenarios.retain(|p| p.extension().is_some_and(|e| e == "json"));
     scenarios.sort();
     Ok(scenarios)
-}
-
-#[test]
-fn pending_scenarios_load_and_wait_for_a_recording() -> Result {
-    let pending = json_files(
-        &Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("scenarios")
-            .join("1.8.9-pending"),
-    )?;
-    let recorded: Vec<PathBuf> = scenario_paths()?;
-    for path in &pending {
-        let scenario: Value = serde_json::from_str(&fs::read_to_string(path)?)?;
-        let mut world = build_world(&scenario)?;
-        load_loadout(&mut world, &scenario)?;
-        assert!(!steps(&scenario)?.is_empty());
-        let name = path.file_name().ok_or("file name")?;
-        assert!(
-            !recorded.iter().any(|done| done.file_name() == Some(name)),
-            "{} is recorded; remove it from 1.8.9-pending",
-            path.display()
-        );
-    }
-    Ok(())
 }
 
 #[test]
@@ -1701,5 +1678,183 @@ fn entity_sizes_match_vanilla_1_8_9() -> Result {
         }
     }
     assert!(checked > 100);
+    Ok(())
+}
+
+fn box_bits(value: &Value) -> Result<[u64; 6]> {
+    let mut bits = [0u64; 6];
+    for (slot, v) in bits.iter_mut().zip(value.as_array().ok_or("box")?) {
+        *slot = hex64(v)?;
+    }
+    Ok(bits)
+}
+
+fn recorded_boxes(trace_name: &str) -> Result<Vec<([u64; 6], bool)>> {
+    let trace: Value = serde_json::from_str(&fs::read_to_string(
+        dir("traces").join(format!("{trace_name}.json")),
+    )?)?;
+    let tick = trace["ticks"]
+        .as_array()
+        .ok_or("ticks")?
+        .get(1)
+        .ok_or("tick 1")?;
+    let mut out = Vec::new();
+    for entity in tick["entities"].as_array().ok_or("entities")? {
+        out.push((box_bits(&entity["box"])?, flag(&entity["collidable"])?));
+    }
+    Ok(out)
+}
+
+fn bits6(b: &Aabb) -> [u64; 6] {
+    [b.min_x, b.min_y, b.min_z, b.max_x, b.max_y, b.max_z].map(f64::to_bits)
+}
+
+fn spawn_spec(scenario_file: &str) -> Result<Value> {
+    let scenario: Value =
+        serde_json::from_str(&fs::read_to_string(dir("scenarios").join(scenario_file))?)?;
+    Ok(scenario["entities"][0].clone())
+}
+
+fn facing_direction(facing: i64) -> Result<u8> {
+    Ok(match facing {
+        2 => 2,
+        3 => 0,
+        4 => 1,
+        5 => 3,
+        other => return Err(format!("facing {other}").into()),
+    })
+}
+
+#[test]
+fn hanging_boxes_match_vanilla_1_8_9() -> Result {
+    use mako_world::hanging::{PAINTING_PIXELS, hanging_box, leash_knot_box};
+    let cell = |spec: &Value| -> Result<[i32; 3]> {
+        Ok([
+            num(&spec["x"])?.floor() as i32,
+            num(&spec["y"])?.floor() as i32,
+            num(&spec["z"])?.floor() as i32,
+        ])
+    };
+    let frame_spec = spawn_spec("532_pick_item_frame.json")?;
+    let frame = hanging_box(
+        cell(&frame_spec)?,
+        facing_direction(frame_spec["facing"].as_i64().ok_or("facing")?)?,
+        12,
+        12,
+    );
+    assert_eq!(
+        recorded_boxes("pick_item_frame")?[0].0,
+        frame.bounds.map(f64::to_bits),
+        "item frame box"
+    );
+
+    let painting_spec = spawn_spec("533_pick_painting.json")?;
+    let motive = mako_world::PAINTING_TITLES
+        .iter()
+        .position(|t| Some(*t) == painting_spec["motive"].as_str())
+        .ok_or("motive")?;
+    let (width, height) = PAINTING_PIXELS[motive];
+    let painting = hanging_box(
+        cell(&painting_spec)?,
+        facing_direction(painting_spec["facing"].as_i64().ok_or("facing")?)?,
+        width,
+        height,
+    );
+    assert_eq!(
+        recorded_boxes("pick_painting")?[0].0,
+        painting.bounds.map(f64::to_bits),
+        "painting box"
+    );
+
+    let knot_spec = spawn_spec("531_pick_leash_knot.json")?;
+    assert_eq!(
+        recorded_boxes("pick_leash_knot")?[0].0,
+        leash_knot_box(cell(&knot_spec)?).bounds.map(f64::to_bits),
+        "leash knot box"
+    );
+    Ok(())
+}
+
+#[test]
+fn elder_guardian_and_falling_block_boxes_match_vanilla_1_8_9() -> Result {
+    use mako_world::{Entity, EntityKind, FixedPos};
+    let spec = spawn_spec("534_pick_elder_guardian.json")?;
+    let mut elder = Entity::new(
+        EntityKind::Mob { kind: 68 },
+        FixedPos { x: 0, y: 0, z: 0 },
+        0,
+        0,
+    );
+    elder.meta[16] = 4;
+    let size = elder.target_size().ok_or("elder size")?;
+    let ours = entity_box(
+        num(&spec["x"])?,
+        num(&spec["y"])?,
+        num(&spec["z"])?,
+        size.width,
+        size.height,
+    );
+    assert_eq!(
+        recorded_boxes("pick_elder_guardian")?[0].0,
+        bits6(&ours),
+        "elder guardian box"
+    );
+
+    let trace: Value = serde_json::from_str(&fs::read_to_string(
+        dir("traces").join("pick_falling_block.json"),
+    )?)?;
+    let size = object_size(70).ok_or("falling block size")?;
+    for tick in trace["ticks"].as_array().ok_or("ticks")?.iter().skip(1) {
+        let entity = &tick["entities"][0];
+        let at: Vec<f64> = entity["at"]
+            .as_array()
+            .ok_or("at")?
+            .iter()
+            .map(|v| hex64(v).map(f64::from_bits))
+            .collect::<Result<_>>()?;
+        let ours = entity_box(at[0], at[1], at[2], size.width, size.height);
+        assert_eq!(
+            box_bits(&entity["box"])?,
+            bits6(&ours),
+            "falling block box at {at:?}"
+        );
+        assert_eq!(size.border.to_bits(), hex32(&entity["margin"])?);
+        assert!(flag(&entity["collidable"])?);
+    }
+    Ok(())
+}
+
+#[test]
+fn ender_dragon_part_boxes_match_vanilla_1_8_9() -> Result {
+    use mako_physics::dragon_parts;
+    use mako_world::{Entities, Entity, EntityKind, FixedPos, MOB_ENDER_DRAGON};
+    let spec = spawn_spec("535_pick_ender_dragon_parts.json")?;
+    let mut entities = Entities::default();
+    entities.spawn(
+        40,
+        Entity::new(
+            EntityKind::Mob {
+                kind: MOB_ENDER_DRAGON,
+            },
+            FixedPos {
+                x: (num(&spec["x"])? * 32.0) as i32,
+                y: (num(&spec["y"])? * 32.0) as i32,
+                z: (num(&spec["z"])? * 32.0) as i32,
+            },
+            0,
+            0,
+        ),
+    );
+    entities.tick_smoothing();
+    let dragon = entities.get(40).ok_or("dragon")?;
+    let trail = entities.dragon_trail(40).ok_or("trail")?;
+    let parts = dragon_parts(40, dragon, trail);
+    let recorded = recorded_boxes("pick_ender_dragon_parts")?;
+    assert_eq!(recorded.len(), 8);
+    assert!(!recorded[0].1, "the dragon body itself is not targetable");
+    for (part, (bits, collidable)) in parts.iter().zip(&recorded[1..]) {
+        assert!(*collidable);
+        assert_eq!(*bits, bits6(&part.bb), "dragon part {}", part.id);
+    }
     Ok(())
 }

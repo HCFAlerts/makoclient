@@ -159,6 +159,11 @@ final class Scenario {
 		double x;
 		double y;
 		double z;
+		int facing = -1;
+		String motive;
+		boolean elder;
+		boolean saddled;
+		int[] block;
 	}
 
 	static final class Step {
