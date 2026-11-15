@@ -605,3 +605,98 @@ Terrain cutout, post and blur, and terrain opaque cost the most in runs 1 to 3; 
 2. The `gpu section` table at 1280x720: expect the sum near the 0.2 ms GPU frame seen before; clouds should be lower than terrain now.
 3. FPS vs the 4858-5052 FPS run above (same scene and command).
 4. Look at the sky at sunrise and sunset, stars at night, the sun and moon behind hills, fancy clouds from below, from above and from inside a cloud: nothing should look different from the previous build.
+
+## Foreground, full power (2026-11-15, issue #169)
+
+Machine: Windows 11, Ryzen 7 5800X, Radeon RX 6650 XT, monitor 2560x1440, D3D12, Immediate with the 1 ms present pacer. Release build with `dev,frame-log`, `--no-vsync`, Roblox and Valorant closed, normal priority, all cores. Branch = `perf/windows-fps-169` at `09d5740`. Main = `5207adf` (built in a separate worktree with its own target folder, same features, removed afterwards). Every run: a fresh copy of the config, the Mako window brought to the front with `SetForegroundWindow`, and `GetForegroundWindow` sampled about every 0.7 s. Every run was 100 % foreground except where noted. World runs: singleplayer save `New World` (render distance 32, still scene), 8 s warm-up, 10 s recorded. Runs were interleaved (branch with GPU timing, main, branch without GPU timing).
+
+An earlier set of series was thrown away: the runner kept `MAKO_*` variables from one run in the next (for example `MAKO_GPU_TIMING=0` and `MAKO_FRAME_STATS_WORLD` leaked into later runs, so GPU timing was off and the demo scene was not the demo). All numbers below are from a clean series where every run starts with no `MAKO_*` variables left over.
+
+### Top FPS
+
+14268 FPS: demo scene, 1280x720, branch (GPU timing on). Next: 12221 in the benchmark scene at 1280x720 (earlier series, GPU timing off). Singleplayer `New World` at 1280x720 stays near 4400-5000.
+
+### Singleplayer world, 1280x720 (3 interleaved rounds)
+
+| run | FPS | 1 % low | 0.1 % low |
+|---|---|---|---|
+| branch, GPU timing on, 1 | 4497 | 1559 | 785 |
+| branch, GPU timing on, 2 | 4387 | 1088 | 649 |
+| branch, GPU timing on, 3 | 4414 | 1041 | 592 |
+| branch, GPU timing off, 1 (25/26 foreground samples) | 4996 | 1944 | 1061 |
+| branch, GPU timing off, 2 | 4406 | 1554 | 707 |
+| branch, GPU timing off, 3 | 4657 | 1821 | 829 |
+| main, 1 (18/26 foreground samples, window lost focus) | 2606 | 518 | 208 |
+| main, 2 | 3316 | 1331 | 699 |
+| main, 3 | 3431 | 1288 | 655 |
+
+| | mean FPS | mean 1 % low |
+|---|---|---|
+| branch, timing on | 4433 | 1229 |
+| branch, timing off | 4686 | 1773 |
+| main (runs 2 and 3) | 3374 | 1310 |
+
+The branch is about 31 % faster than main (timing on) and 39 % faster (timing off). The GPU timestamps cost about 5 % of FPS and make the 1 % low worse (the readback adds rare 2 ms frames; `gpu max` is about 2 ms in these runs); the FPS spread inside one setting is about as large as the gap, so treat 5 % as an upper estimate. Presented frames are 880-910 per second in all of them.
+
+`gpu section` table, branch, timing on, run 2 (the sum is 0.1418 ms; `post and blur` is below 0.0001 ms and not listed):
+
+```
+gpu section        mean ms    max ms   share
+sky                 0.0049    1.5409    3.5%
+terrain opaque      0.0897    0.2371   63.3%
+terrain cutout      0.0360    1.9529   25.4%
+entities            0.0014    0.1930    1.0%
+block entities      0.0012    0.1895    0.8%
+translucent         0.0002    0.1570    0.1%
+weather             0.0001    0.0008    0.0%
+clouds              0.0034    0.1878    2.4%
+particles           0.0001    0.0041    0.1%
+hand                0.0024    0.1570    1.7%
+hud and text        0.0024    0.1480    1.7%
+```
+
+The GPU frame averaged 0.141-0.142 ms in all three runs (about 62 % of the 0.23 ms frame time). Terrain opaque and cutout are 89 % of it.
+
+### Other scenes (branch, timing on)
+
+| scene | run | FPS | 1 % low | 0.1 % low | presented/s | gpu frame avg |
+|---|---|---|---|---|---|---|
+| world, borderless fullscreen 2560x1440 | 1 | 4339 | 1530 | 585 | 1597 | 0.087 ms |
+| world, borderless fullscreen 2560x1440 | 2 | 2383 | 550 | 174 | 1399 | 0.274 ms |
+| world, 320x180 window | 1 | 4700 | 1848 | 820 | 890 | 0.056 ms |
+| world, 320x180 window | 2 | 4833 | 1885 | 827 | 890 | 0.031 ms |
+| world, 320x180 window | 3 | 4880 | 1809 | 785 | 899 | 0.048 ms |
+| demo scene, 1280x720, branch | 1 | 10378 | 2251 | 1260 | 946 | 0.061 ms |
+| demo scene, 1280x720, branch | 2 | 14268 | 2883 | 1465 | 960 | 0.032 ms |
+| demo scene, 1280x720, main | 1 | 8409 | 2744 | 1601 | 948 | none |
+| demo scene, 1280x720, main | 2 | 8478 | 2685 | 1537 | 947 | none |
+
+- The demo scene is `MAKO_FRAME_STATS=1 MAKO_FRAME_STATS_DEMO=1 MAKO_FRAME_STATS_WINDOW=1280x720`. Branch mean 12323 FPS against 8444 for main (+46 %). The founder's ~11k in the old demo is reproduced on the branch (and 8.4k on main), so the demo is much cheaper than the singleplayer world.
+- 320x180 gives no gain over 1280x720 any more (4804 against 4433-4686). Earlier (background window) it nearly doubled FPS. The GPU frame is now 0.03-0.14 ms, so the frame is bound by the CPU side (about 0.2 ms: `build: hud`, `submit`, `uploads`, `finish`), not by pixels.
+- Fullscreen run 1 (4339) is as fast as the window; run 2 (2383) is the slow state of the same bimodal behaviour seen in other scenes. In fullscreen about 1400-1600 frames per second are presented (not 900), so the 1 ms present pacer does not limit it the same way.
+- `gpu section` in the demo (run 2): sky 22.5 %, terrain opaque 51.2 %, clouds 10.7 %, hand 6.6 %, hud and text 7.3 %, terrain cutout 0.8 %. In fullscreen (run 1): terrain opaque 42.0 %, sky 31.4 %, hand 8.2 %, clouds 7.4 %, terrain cutout 6.1 %.
+
+### `mako-client --benchmark --seconds 30` (foreground 57/57 samples both runs, 1280x720, window, Immediate, timing on)
+
+| run | FPS | 1 % low | 0.1 % low | p99 | worst | frames | presents/s | result.gpu |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 8826 | 2014 | 1130 | 0.306 ms | 2.75 ms | 264787 | 940 | per section, 264788 frames, 0 skipped, avg 0.0704 ms, max 1.95 ms |
+| 2 | 6339 | 2378 | 1070 | 0.270 ms | 3.01 ms | 190169 | 928 | per section, 190171 frames, 0 skipped, avg 0.0457 ms, max 1.92 ms |
+
+Shares: run 1 sky 11.8 %, terrain opaque 27.1 %, terrain cutout 47.9 %, clouds 4.9 %, hand 3.7 %, hud and text 2.8 %. Run 2 sky 17.4 %, terrain opaque 43.2 %, terrain cutout 18.9 %, clouds 7.3 %, hand 5.9 %, hud and text 4.1 %. Rendered frames are about 7 to 9 times the presented ones. Earlier benchmark runs in the discarded series (GPU timing off by mistake) gave 7314, 12221, 8614, 8624 and 8448 FPS, so the benchmark spans 6.3k to 12.2k in the foreground.
+
+### Foreground against covered window (world, 1280x720, branch, timing on)
+
+| run | FPS | 1 % low | 0.1 % low | foreground samples |
+|---|---|---|---|---|
+| foreground 1 | 4888 | 1888 | 831 | 26/26 |
+| foreground 2 | 4849 | 1996 | 934 | 26/26 |
+| covered (maximized Notepad on top) 1 | 3275 | 770 | 528 | 5/25 |
+| covered 2 | 4152 | 2060 | 1204 | 5/25 |
+
+Covered mean 3714 FPS against 4869 in the foreground (-24 %, range -15 % to -33 %); the lost-focus main run (2606) is in line. So the background or occluded penalty is confirmed but it is about 1.3x, not 2x. It does not explain 5k against 11k: in the foreground the same build still went from 6.3k to 12.2k (benchmark), 10.4k to 14.3k (demo) and 2.4k to 4.3k (fullscreen) between runs of the same setting, while the world at 1280x720 stays tight (4387-4996). The cause of the bimodal runs is still unknown (GPU clock state and DWM presentation mode are the suspects; PresentMon is not installed).
+
+### Notes
+
+- No shader, WGSL or validation errors and no panics in any run of the clean series.
+- Not measured: PresentMon (present path, independent flip in fullscreen), Vulkan, input latency.
