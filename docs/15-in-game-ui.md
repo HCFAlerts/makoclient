@@ -24,6 +24,8 @@ Right Shift opens the HUD editor. Its middle shows the large shark mark (no name
 
 - "Edit HUD" shows the enabled Mako HUD widgets. With no HUD mod on, one line under the hub buttons says to turn one on in the mod menu; there is no other hint text.
 - Drag to move, drag a corner handle or scroll to resize and right click to reset a widget. The wheel changes the size by 1 %, or by 10 % with Shift.
+- The arrow keys move the widget under the cursor by one GUI pixel, or by ten with Shift.
+- Ctrl+Z undoes the last move, resize, nudge or reset, up to 64 steps back. One scroll on a widget is one step, and a click that does not move a widget is none. The history lasts while the game runs.
 - Widgets draw over the middle brand and Mods button and can go anywhere, also in the middle. While a widget is dragged, the middle stays visible but fades to 40 % in 0.16 s; it comes back when the drag ends. A click on a widget never presses a button under it.
 - While the cursor is over a widget, a small gear on a dark backing shows inside its bottom-right corner. The gear opens that mod's settings; Back returns to the HUD editor.
 - Blur, Guides and Snap are switches on the Settings tab. Blur softens the world behind menus. Guides appear only while dragging near a screen center or edge, or in line with another widget. Snap aligns widgets to those anchors and to the edges and centres of the other widgets (side by side with a 2-pixel gap, or lined up).
