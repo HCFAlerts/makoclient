@@ -1,0 +1,1 @@
+{"name":"adv_dig_instant_plants","adventure":true,"start":{"x":0.5,"y":4,"z":0.5,"yaw":0,"pitch":30},"blocks":[{"from":[-6,3,-6],"to":[6,3,12],"id":1,"meta":0},{"from":[0,3,2],"to":[0,3,3],"id":2,"meta":0},{"from":[0,4,2],"to":[0,4,3],"id":31,"meta":1}],"steps":[{"ticks":3,"keys":""},{"ticks":24,"keys":"L"},{"ticks":3,"keys":""}]}
