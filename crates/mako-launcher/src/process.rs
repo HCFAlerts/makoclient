@@ -76,9 +76,6 @@ pub fn arguments(
         args.push("--checker".into());
     }
     if singleplayer {
-        if !crate::account::DEV_BUILD {
-            bail!("Singleplayer is only in the Dev build.");
-        }
         args.push("--singleplayer".into());
     }
     Ok(args)
@@ -299,14 +296,10 @@ mod tests {
             expected.push("--checker");
         }
         assert_eq!(arguments(&preferences, None, false)?, expected);
-        if crate::account::DEV_BUILD {
-            let mut singleplayer: Vec<String> =
-                expected.iter().map(|item| (*item).to_string()).collect();
-            singleplayer.push("--singleplayer".into());
-            assert_eq!(arguments(&preferences, None, true)?, singleplayer);
-        } else {
-            assert!(arguments(&preferences, None, true).is_err());
-        }
+        let mut singleplayer: Vec<String> =
+            expected.iter().map(|item| (*item).to_string()).collect();
+        singleplayer.push("--singleplayer".into());
+        assert_eq!(arguments(&preferences, None, true)?, singleplayer);
         preferences.game_version = "1.21.11".into();
         assert!(arguments(&preferences, None, false).is_err());
         preferences.game_version = "--headless".into();

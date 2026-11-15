@@ -21,6 +21,7 @@ let polling = false;
 let updateNotice = null;
 let sessionNotice = null;
 let launchAfterSignIn = false;
+let singleplayerAfterSignIn = false;
 
 const defaults = {
   player_name: "MakoDev",
@@ -226,7 +227,7 @@ function updateSession() {
   $("#session-status").textContent = `Running • ${state.preferences.game_version}`;
   const singleplayer = $("#singleplayer");
   if (singleplayer) {
-    singleplayer.hidden = !state.account?.dev_build;
+    singleplayer.hidden = false;
     singleplayer.disabled = launch.disabled;
   }
   $("#stop").disabled = busy;
@@ -598,8 +599,10 @@ function resumeLaunch(current) {
   if (!launchAfterSignIn || pending !== null) return;
   if (current.phase === "signed_in") {
     launchAfterSignIn = false;
+    const singleplayer = singleplayerAfterSignIn;
+    singleplayerAfterSignIn = false;
     if (accountDrawer.open) accountDrawer.close();
-    setTimeout(launch);
+    setTimeout(() => launch(singleplayer));
   } else if (["signed_out", "failed"].includes(current.phase)) {
     launchAfterSignIn = false;
   }
@@ -815,6 +818,7 @@ async function launch(singleplayer = false) {
   if (state.session.running) return;
   if (needsSignIn()) {
     launchAfterSignIn = true;
+    singleplayerAfterSignIn = singleplayer;
     openAccountDrawer();
     updateSession();
     if (["signed_out", "failed"].includes(account().phase))
