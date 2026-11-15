@@ -740,6 +740,11 @@ impl Clicker {
             EntityKind::Mob { kind } => {
                 let absorbed = match kind {
                     MOB_VILLAGER => !entity.is_baby() && !env.sneaking,
+                    MOB_HORSE
+                        if held == Some(ITEM_LEAD) && self.leash(world, id, entity, kind, env) =>
+                    {
+                        true
+                    }
                     MOB_HORSE => self.interact_horse(world, id, entity, held, env),
                     _ => self.interact_mob(world, id, entity, kind, held, env),
                 };
@@ -1377,6 +1382,9 @@ impl Clicker {
         env: &ClickEnv,
         out: &mut Vec<ClickAction>,
     ) -> bool {
+        if env.adventure {
+            return false;
+        }
         if env.creative {
             out.push(ClickAction::Dig {
                 status: DigStatus::Start,
@@ -1428,6 +1436,9 @@ impl Clicker {
         env: &ClickEnv,
         out: &mut Vec<ClickAction>,
     ) -> bool {
+        if env.adventure {
+            return false;
+        }
         if self.delay > 0 {
             self.delay -= 1;
             return true;

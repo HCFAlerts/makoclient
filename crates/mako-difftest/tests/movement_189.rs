@@ -128,9 +128,20 @@ fn stack(spec: &Value) -> Result<ItemStack> {
             .and_then(|d| Ok(i16::try_from(d)?))?,
         enchantments,
         tag_hash,
-        raw_tag: None,
+        raw_tag: (!name.is_empty()).then(|| display_name_tag(name)),
         dye: None,
     })
+}
+
+fn display_name_tag(name: &str) -> Box<[u8]> {
+    let mut tag = vec![10, 0, 0, 10, 0, 7];
+    tag.extend_from_slice(b"display");
+    tag.extend_from_slice(&[8, 0, 4]);
+    tag.extend_from_slice(b"Name");
+    tag.extend_from_slice(&(name.len() as u16).to_be_bytes());
+    tag.extend_from_slice(name.as_bytes());
+    tag.extend_from_slice(&[0, 0]);
+    tag.into()
 }
 
 fn minecart_data(name: &str) -> i32 {
@@ -1342,7 +1353,7 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
                 player.eye_position(),
                 player.head_yaw,
                 player.pitch,
-                creative,
+                creative && !adventure,
                 targets(expected)?,
                 &mut scratch,
             );
@@ -1353,7 +1364,7 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
             actions.clear();
             let blockers: Vec<Aabb> = targets(expected)?.into_iter().map(|t| t.bb).collect();
             let env = ClickEnv {
-                creative,
+                creative: creative && !adventure,
                 on_ground: player.on_ground,
                 eye: player.eye_position(),
                 food: player.food_level,
