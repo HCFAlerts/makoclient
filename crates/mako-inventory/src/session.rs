@@ -402,22 +402,9 @@ impl Session {
         let count = usize::from(held.count);
         let eligible = count > self.gui.drag_slots.len()
             && !self.gui.drag_slots.contains(&slot)
-            && self.can_add(inv, slot, held)
-            && window.valid(slot, held);
+            && window.can_drag_into(inv, slot, held);
         if eligible {
             self.gui.drag_slots.push(slot);
-        }
-    }
-
-    fn can_add(&self, inv: &Inventory, slot: usize, held: &ItemStack) -> bool {
-        match self.window().stack(inv, slot) {
-            None => true,
-            Some(there) => {
-                there.item == held.item
-                    && there.damage == held.damage
-                    && there.tag_hash == held.tag_hash
-                    && u32::from(there.count) <= u32::from(max_stack(held.item))
-            }
         }
     }
 

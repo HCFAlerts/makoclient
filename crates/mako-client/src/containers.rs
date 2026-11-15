@@ -1,8 +1,9 @@
 use std::time::Instant;
 
 use mako_assets::{
-    GUI_ANVIL, GUI_BREWING, GUI_CHEST, GUI_CRAFTING, GUI_DISPENSER, GUI_ENCHANTING, GUI_FURNACE,
-    GUI_HOPPER, GUI_INVENTORY, GuiSheet,
+    GUI_ANVIL, GUI_BREWING, GUI_CHEST, GUI_CRAFTING, GUI_CREATIVE_INVENTORY, GUI_CREATIVE_ITEMS,
+    GUI_CREATIVE_SEARCH, GUI_CREATIVE_TABS, GUI_DISPENSER, GUI_ENCHANTING, GUI_FURNACE, GUI_HOPPER,
+    GUI_INVENTORY, GuiSheet,
 };
 use mako_inventory::creative::{self, Creative, KeyPress, Tooltips};
 use mako_inventory::progress::{self, AnvilCost, RowState};
@@ -40,6 +41,7 @@ const ANVIL_FIELD: (i32, i32, i32, i32) = (62, 24, 103, 12);
 const ANVIL_FIELD_SHEET_V: f32 = 166.0;
 const ANVIL_DISABLED: u32 = 0x707070;
 const ANVIL_NAME_UNITS: usize = 40;
+const KNOB_U: f32 = 232.0;
 const EFFECT_STACK_LIMIT: usize = 5;
 const EFFECT_STACK_SPAN: i32 = 132;
 const EFFECT_INFINITE_TICKS: i32 = 32767;
@@ -228,7 +230,13 @@ impl ContainerUi {
     }
 
     pub fn drag(&mut self, inv: &Inventory) {
-        if self.dragging && !self.creative.is_open() {
+        if !self.dragging {
+            return;
+        }
+        if self.creative.is_open() {
+            let (x, y) = self.creative_mouse();
+            self.creative.mouse_drag(inv, x, y);
+        } else {
             self.session.mouse_drag(inv, self.mouse.0, self.mouse.1);
         }
     }
@@ -269,7 +277,8 @@ impl ContainerUi {
             }
             let (x, y) = self.creative_mouse();
             return if pressed {
-                self.creative.mouse_press(inv, x, y, button, self.shift)
+                self.creative
+                    .mouse_press(inv, x, y, button, self.shift, self.now_ms())
             } else {
                 self.creative.mouse_release(inv, x, y, button, self.shift)
             };
@@ -669,11 +678,57 @@ impl ContainerUi {
         let oy = ((h as i32 - creative::HEIGHT) / 2) as f32;
         let gw = creative::WIDTH as f32;
         let gh = creative::HEIGHT as f32;
-        ui.rect(ox - 1.0, oy - 1.0, gw + 2.0, gh + 2.0, rgb(0x000000), 0.0);
-        ui.rect(ox, oy, gw, gh, rgb(0xc6c6c6), 0.0);
         let mut preview = None;
+        let tab_sheet = |i: usize| match i {
+            creative::SEARCH_TAB => GUI_CREATIVE_SEARCH,
+            creative::INVENTORY_TAB => GUI_CREATIVE_INVENTORY,
+            _ => GUI_CREATIVE_ITEMS,
+        };
+        let strip = GUI_CREATIVE_TABS;
+        let draw_tab = |ui: &mut Ui, i: usize| {
+            let def = &TABS[i];
+            let (tw, th) = (creative::TAB_WIDTH, creative::TAB_HEIGHT);
+            let column = i32::from(def.column);
+            let tx = if column == 5 {
+                creative::WIDTH - creative::TAB_WIDTH
+            } else {
+                column * creative::TAB_WIDTH + column
+            };
+            let ty = if def.top {
+                -creative::TAB_HEIGHT + 4
+            } else {
+                creative::HEIGHT - 4
+            };
+            let (x, y) = (ox + tx as f32, oy + ty as f32);
+            let u = column as f32 * tw as f32;
+            let v = if i == tab { 32.0 } else { 0.0 } + if def.top { 0.0 } else { 64.0 };
+            ui.sprite(
+                x,
+                y,
+                tw as f32,
+                th as f32,
+                [strip.x as f32 + u, strip.y as f32 + v, tw as f32, th as f32],
+                rgb(WHITE),
+            );
+            let (item, damage) = def.icon;
+            let icon = ItemStack::new(item, 1, damage);
+            let lift = if def.top { 9.0 } else { 7.0 };
+            draw_stack(ui, font, icons, x + 6.0, y + lift, &icon);
+        };
+        for i in (0..TABS.len()).filter(|&i| i != tab) {
+            draw_tab(ui, i);
+        }
+        let window = tab_sheet(tab);
+        ui.sprite(
+            ox,
+            oy,
+            gw,
+            gh,
+            [window.x as f32, window.y as f32, gw, gh],
+            rgb(WHITE),
+        );
+        draw_tab(ui, tab);
         if tab == creative::INVENTORY_TAB {
-            ui.rect(ox + 1.0, oy + 1.0, gw - 2.0, gh - 2.0, rgb(0xc6c6c6), 0.0);
             ui.split_for_models();
             let anchor = (ox + 43.0, oy + 45.0);
             preview = Some(PlayerPreview {
@@ -684,17 +739,6 @@ impl ContainerUi {
                 ),
             });
         }
-        for (i, tab_def) in TABS.iter().enumerate() {
-            let (tx, ty, tw, th) = creative::tab_rect(i);
-            let (x, y) = (ox + tx as f32, oy + ty as f32);
-            let selected = i == tab;
-            let color = if selected { 0xc6c6c6 } else { 0x8b8b8b };
-            ui.rect(x, y, tw as f32, th as f32, rgb(color), 0.0);
-            ui.rect(x, y, tw as f32, 1.0, rgb(0xffffff), 0.0);
-            let (item, damage) = tab_def.icon;
-            let icon = ItemStack::new(item, 1, damage);
-            draw_stack(ui, font, icons, x + 6.0, y + 8.0, &icon);
-        }
         let slots = self.creative.slots(inv);
         let positions = TABS[tab].slots;
         let hover = self.creative.slot_at(rx, ry);
@@ -703,8 +747,6 @@ impl ContainerUi {
                 continue;
             }
             let (x, y) = (ox + f32::from(sx), oy + f32::from(sy));
-            ui.rect(x - 1.0, y - 1.0, 18.0, 18.0, rgb(0x8b8b8b), 0.0);
-            ui.rect(x, y, 16.0, 16.0, rgb(0x373737), 0.0);
             if let Some(stack) = slots.get(i).and_then(|s| s.as_ref()) {
                 draw_stack(ui, font, icons, x, y, stack);
             }
@@ -713,24 +755,22 @@ impl ContainerUi {
             }
         }
         if TABS[tab].scrollbar {
-            let (bx, by, bw, bh, kh) = creative::SCROLLBAR;
+            let (bx, by, bw, _, kh) = creative::SCROLLBAR;
             let (x, y) = (ox + bx as f32, oy + by as f32);
-            ui.rect(x, y, bw as f32, bh as f32, rgb(0x000000), 0.0);
-            ui.rect(
-                x + 1.0,
-                y + 1.0,
-                bw as f32 - 2.0,
-                bh as f32 - 2.0,
-                rgb(0x373737),
-                0.0,
-            );
             let ky = y + self.creative.knob_offset() as f32;
-            let knob = if self.creative.needs_scrollbar() {
-                0xc6c6c6
+            let u = if self.creative.needs_scrollbar() {
+                KNOB_U
             } else {
-                0x8b8b8b
+                KNOB_U + bw as f32
             };
-            ui.rect(x, ky, bw as f32, kh as f32, rgb(knob), 0.0);
+            ui.sprite(
+                x,
+                ky,
+                bw as f32,
+                kh as f32,
+                [strip.x as f32 + u, strip.y as f32, bw as f32, kh as f32],
+                rgb(WHITE),
+            );
         }
         if tab != creative::INVENTORY_TAB {
             let title = translate(lang, TABS[tab].key);
@@ -739,15 +779,13 @@ impl ContainerUi {
         if tab == creative::SEARCH_TAB {
             let (fx, fy, fw) = creative::SEARCH_FIELD;
             let (x, y) = (ox + fx as f32, oy + fy as f32);
-            ui.rect(x - 1.0, y - 1.0, fw as f32 + 2.0, 12.0, rgb(0xa0a0a0), 0.0);
-            ui.rect(x, y, fw as f32, 10.0, rgb(0x000000), 0.0);
             let blink = text_field::blink(self.started.elapsed().as_millis());
             text_field::draw(
                 ui,
                 font,
                 self.creative.search_edit(),
                 &mut self.search_view,
-                (x, y + 1.0, fw as f32),
+                (x, y, fw as f32),
                 WHITE,
                 blink,
                 creative::MAX_SEARCH_CHARS,

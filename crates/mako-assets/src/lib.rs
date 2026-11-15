@@ -295,7 +295,7 @@ impl VersionJar {
 }
 
 pub const GUI_ATLAS_SIZE: u32 = 1024;
-pub const GUI_GLYPH_TOP: u32 = 1280;
+pub const GUI_GLYPH_TOP: u32 = 1536;
 pub const GUI_GLYPH_ROWS: u32 = 64;
 pub const GUI_ATLAS_HEIGHT: u32 = GUI_GLYPH_TOP + GUI_GLYPH_ROWS * 16;
 pub const GUI_ICONS_TOP: u32 = 768;
@@ -408,7 +408,28 @@ pub const GUI_STATS: GuiSheet = GuiSheet {
 
 pub const GUI_BOOK: GuiSheet = container_sheet("assets/minecraft/textures/gui/book.png", 640, 1024);
 
-pub const GUI_SHEETS: [GuiSheet; 16] = [
+pub const GUI_CREATIVE_ITEMS: GuiSheet = container_sheet(
+    "assets/minecraft/textures/gui/container/creative_inventory/tab_items.png",
+    0,
+    1280,
+);
+pub const GUI_CREATIVE_SEARCH: GuiSheet = container_sheet(
+    "assets/minecraft/textures/gui/container/creative_inventory/tab_item_search.png",
+    256,
+    1280,
+);
+pub const GUI_CREATIVE_INVENTORY: GuiSheet = container_sheet(
+    "assets/minecraft/textures/gui/container/creative_inventory/tab_inventory.png",
+    512,
+    1280,
+);
+pub const GUI_CREATIVE_TABS: GuiSheet = container_sheet(
+    "assets/minecraft/textures/gui/container/creative_inventory/tabs.png",
+    768,
+    1280,
+);
+
+pub const GUI_SHEETS: [GuiSheet; 20] = [
     GUI_WIDGETS,
     GUI_ICONS,
     GUI_FONT,
@@ -425,6 +446,10 @@ pub const GUI_SHEETS: [GuiSheet; 16] = [
     GUI_ACHIEVEMENT_MAP,
     GUI_STATS,
     GUI_BOOK,
+    GUI_CREATIVE_ITEMS,
+    GUI_CREATIVE_SEARCH,
+    GUI_CREATIVE_INVENTORY,
+    GUI_CREATIVE_TABS,
 ];
 
 fn colormap_center(jar: &mut VersionJar, path: &str, fallback: u32) -> u32 {
