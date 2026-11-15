@@ -4,7 +4,7 @@ use std::sync::Arc;
 use mako_assets::{GUI_BACKGROUND, Image, ResourcePack, VersionJar, decode_png};
 use mako_render::{Ui, rgb, rgba};
 
-use crate::chat::{self, Span, Translations};
+use crate::chat::{self, Format, Span, Translations};
 use crate::font::{BitmapFont, LINE};
 use crate::text::{draw_spans, spans_width, wrap_spans};
 use crate::widgets::{self, BUTTON_H, List, Rect};
@@ -583,7 +583,7 @@ impl PackMenu {
             let spans = [Span {
                 text: error.clone(),
                 color: rgb(0xff5555),
-                italic: false,
+                format: Format::default(),
             }];
             for (i, line) in wrap_spans(font, &spans, (size.0 - 12.0).max(1.0))
                 .iter()

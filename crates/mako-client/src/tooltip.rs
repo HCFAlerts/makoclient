@@ -7,8 +7,10 @@ use mako_render::{Color, Ui, rgb, rgba};
 use mako_world::item_data::max_damage;
 use mako_world::{Enchantment, ItemStack};
 
+use crate::chat::{self, Span, Translations};
+use crate::font::{BitmapFont, Format};
 use crate::hud_mods::POTIONS;
-use crate::{chat::Translations, font::BitmapFont};
+use crate::text::{draw_spans, spans_width};
 
 const MAX_LORE_LINES: usize = 32;
 const MAX_EFFECTS: usize = 32;
@@ -74,10 +76,6 @@ const EGGS: [(u16, &str); 22] = [
     (100, "EntityHorse"),
     (120, "Villager"),
 ];
-const COLOR_CODES: [u32; 16] = [
-    0x000000, 0x0000aa, 0x00aa00, 0x00aaaa, 0xaa0000, 0xaa00aa, 0xffaa00, 0xaaaaaa, 0x555555,
-    0x5555ff, 0x55ff55, 0x55ffff, 0xff5555, 0xff55ff, 0xffff55, 0xffffff,
-];
 const ENCHANTMENTS: [(i16, &str); 25] = [
     (0, "protect.all"),
     (1, "protect.fire"),
@@ -110,6 +108,37 @@ const ENCHANTMENTS: [(i16, &str); 25] = [
 pub struct Line {
     pub text: String,
     pub color: Color,
+    pub spans: Vec<Span>,
+}
+
+impl Line {
+    pub fn plain(text: String, color: Color) -> Self {
+        let spans = vec![Span {
+            text: text.clone(),
+            color,
+            format: Format::default(),
+        }];
+        Self { text, color, spans }
+    }
+
+    fn coded(raw: &str, start: (Color, Format)) -> Self {
+        let spans = chat::legacy_from(raw, start, rgb(WHITE));
+        let color = spans.last().map_or(start.0, |span| span.color);
+        Self {
+            text: chat::plain(&spans),
+            color,
+            spans,
+        }
+    }
+
+    fn append(&mut self, text: String, color: Color) {
+        self.text.push_str(&text);
+        self.spans.push(Span {
+            text,
+            color,
+            format: Format::default(),
+        });
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -268,14 +297,12 @@ fn effect_line(lang: &Translations, effect: &Effect) -> Line {
     } else {
         format!("{name} ({})", duration(effect.ticks))
     };
-    Line {
-        text,
-        color: rgb(if HARMFUL.contains(&effect.id) {
-            RED
-        } else {
-            BLUE
-        }),
-    }
+    let color = if HARMFUL.contains(&effect.id) {
+        RED
+    } else {
+        BLUE
+    };
+    Line::plain(text, rgb(color))
 }
 
 fn potion_name(lang: &Translations, meta: u16) -> Option<String> {
@@ -340,10 +367,10 @@ fn banner_lines(lang: &Translations, nbt: &Nbt) -> Vec<Line> {
                         return None;
                     }
                     let color = DYES[usize::try_from(entry.int("Color")?).ok()? & 15];
-                    Some(Line {
-                        text: translate(lang, &format!("item.banner.{file}.{color}")),
-                        color: rgb(GRAY),
-                    })
+                    Some(Line::plain(
+                        translate(lang, &format!("item.banner.{file}.{color}")),
+                        rgb(GRAY),
+                    ))
                 })
                 .take(MAX_PATTERN_LINES)
                 .collect()
@@ -361,19 +388,6 @@ pub fn strip_codes(text: &str) -> String {
         }
     }
     out
-}
-
-pub fn code_color(text: &str, base: u32) -> u32 {
-    let mut color = base;
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        if c == '\u{a7}'
-            && let Some(code) = chars.next().and_then(|d| d.to_digit(16))
-        {
-            color = COLOR_CODES[code as usize];
-        }
-    }
-    color
 }
 
 fn name_of(stack: &ItemStack, lang: &Translations, custom: Option<&String>) -> String {
@@ -462,18 +476,20 @@ pub fn lines_with(stack: &ItemStack, lang: &Translations, advanced: bool) -> Vec
     let enchanted = !stack.enchantments.is_empty();
     let base = if enchanted { AQUA } else { WHITE };
     let name = name_of(stack, lang, extra.name.as_ref());
-    let mut title = strip_codes(&name);
-    if advanced && !title.is_empty() {
-        if has_subtypes(stack.item) {
-            title.push_str(&format!(" (#{:04}/{})", stack.item, stack.damage));
+    let start = Format {
+        italic: extra.name.is_some(),
+        ..Format::default()
+    };
+    let mut title = Line::coded(&name, (rgb(base), start));
+    if advanced && !title.text.is_empty() {
+        let suffix = if has_subtypes(stack.item) {
+            format!(" (#{:04}/{})", stack.item, stack.damage)
         } else {
-            title.push_str(&format!(" (#{:04})", stack.item));
-        }
+            format!(" (#{:04})", stack.item)
+        };
+        title.append(suffix, rgb(WHITE));
     }
-    let mut out = vec![Line {
-        color: rgb(code_color(&name, base)),
-        text: title,
-    }];
+    let mut out = vec![title];
     let enchants = if stack.item == ENCHANTED_BOOK && extra.hide_flags & 32 == 0 {
         extra.stored_enchantments.as_slice()
     } else if extra.hide_flags & 1 == 0 {
@@ -482,10 +498,10 @@ pub fn lines_with(stack: &ItemStack, lang: &Translations, advanced: bool) -> Vec
         &[]
     };
     for e in enchants {
-        out.push(Line {
-            text: enchantment_name(lang, e.id, e.level),
-            color: rgb(GRAY),
-        });
+        out.push(Line::plain(
+            enchantment_name(lang, e.id, e.level),
+            rgb(GRAY),
+        ));
     }
     if stack.item == POTION && extra.hide_flags & HIDE_ADDITIONAL == 0 {
         let custom = tag.as_ref().map(custom_effects).unwrap_or_default();
@@ -495,10 +511,7 @@ pub fn lines_with(stack: &ItemStack, lang: &Translations, advanced: bool) -> Vec
             custom
         };
         if effects.is_empty() && meta != 0 {
-            out.push(Line {
-                text: translate(lang, "potion.empty"),
-                color: rgb(GRAY),
-            });
+            out.push(Line::plain(translate(lang, "potion.empty"), rgb(GRAY)));
         }
         out.extend(effects.iter().map(|effect| effect_line(lang, effect)));
     }
@@ -509,34 +522,35 @@ pub fn lines_with(stack: &ItemStack, lang: &Translations, advanced: bool) -> Vec
         out.extend(banner_lines(lang, tag));
     }
     for lore in &extra.lore {
-        out.push(Line {
-            color: rgb(code_color(lore, DARK_PURPLE)),
-            text: strip_codes(lore),
-        });
+        let italic = Format {
+            italic: true,
+            ..Format::default()
+        };
+        out.push(Line::coded(lore, (rgb(DARK_PURPLE), italic)));
     }
     if advanced {
         let max = max_damage(stack.item);
         if max > 0 && stack.damage > 0 {
-            out.push(Line {
-                text: format!(
+            out.push(Line::plain(
+                format!(
                     "Durability: {} / {max}",
                     i32::from(max) - i32::from(stack.damage)
                 ),
-                color: rgb(GRAY),
-            });
+                rgb(GRAY),
+            ));
         }
-        out.push(Line {
-            text: crate::chat_item::registry_name(stack.item).map_or_else(
+        out.push(Line::plain(
+            crate::chat_item::registry_name(stack.item).map_or_else(
                 || format!("minecraft:{}", stack.item),
                 |name| format!("minecraft:{name}"),
             ),
-            color: rgb(DARK_GRAY),
-        });
+            rgb(DARK_GRAY),
+        ));
         if let Some(Nbt::Compound(tags)) = &tag {
-            out.push(Line {
-                text: format!("NBT: {} tag(s)", tags.len()),
-                color: rgb(DARK_GRAY),
-            });
+            out.push(Line::plain(
+                format!("NBT: {} tag(s)", tags.len()),
+                rgb(DARK_GRAY),
+            ));
         }
     }
     out
@@ -546,7 +560,7 @@ pub fn draw_lines(ui: &mut Ui, font: &BitmapFont, lines: &[Line], x: f32, y: f32
     let (w, h) = ui.size();
     let width = lines
         .iter()
-        .map(|l| font.width(&l.text))
+        .map(|l| spans_width(font, &l.spans))
         .fold(0.0, f32::max);
     let height = 8.0 + (lines.len().saturating_sub(1)) as f32 * 10.0 + 2.0;
     let mut left = x + 12.0;
@@ -581,7 +595,7 @@ pub fn draw_lines(ui: &mut Ui, font: &BitmapFont, lines: &[Line], x: f32, y: f32
     );
     let mut at = top;
     for (i, line) in lines.iter().enumerate() {
-        font.draw(ui, left, at, &line.text, line.color);
+        draw_spans(font, ui, (left, at), &line.spans, 1.0, true);
         at += if i == 0 { 12.0 } else { 10.0 };
     }
 }
@@ -658,6 +672,59 @@ mod tests {
         assert_eq!(out[1].color, rgb(0x5555ff));
         assert_eq!(out[2].text, "second");
         assert_eq!(out[2].color, rgb(DARK_PURPLE));
+    }
+
+    #[test]
+    fn custom_names_and_lore_are_italic_and_plain_names_are_not() {
+        let mut raw = vec![10];
+        name(&mut raw, "");
+        raw.push(10);
+        name(&mut raw, "display");
+        raw.push(8);
+        name(&mut raw, "Name");
+        name(&mut raw, "Blade");
+        raw.push(9);
+        name(&mut raw, "Lore");
+        raw.push(8);
+        raw.extend(1i32.to_be_bytes());
+        name(&mut raw, "\u{a7}9first");
+        raw.extend([0, 0]);
+        let mut stack = sword();
+        stack.tag_hash = 1;
+        stack.raw_tag = Some(raw.into_boxed_slice());
+        let out = lines(&stack, &lang());
+        assert!(out[0].spans[0].format.italic);
+        assert!(!out[1].spans[0].format.italic);
+        assert!(!lines(&sword(), &lang())[0].spans[0].format.italic);
+        let lore = &lines(&item_with_lore("plain"), &lang())[1];
+        assert!(lore.spans[0].format.italic);
+    }
+
+    fn item_with_lore(text: &str) -> ItemStack {
+        let mut raw = vec![10];
+        name(&mut raw, "");
+        raw.push(10);
+        name(&mut raw, "display");
+        raw.push(9);
+        name(&mut raw, "Lore");
+        raw.push(8);
+        raw.extend(1i32.to_be_bytes());
+        name(&mut raw, text);
+        raw.extend([0, 0]);
+        let mut stack = sword();
+        stack.tag_hash = 1;
+        stack.raw_tag = Some(raw.into_boxed_slice());
+        stack
+    }
+
+    #[test]
+    fn advanced_suffix_is_white_even_for_coloured_names() {
+        let mut stack = sword();
+        stack.enchantments.push(Enchantment { id: 16, level: 1 });
+        let out = lines_with(&stack, &lang(), true);
+        assert_eq!(out[0].spans[0].color, rgb(AQUA));
+        assert_eq!(out[0].spans[1].color, rgb(WHITE));
+        assert!(!out[0].spans[1].format.italic);
     }
 
     #[test]

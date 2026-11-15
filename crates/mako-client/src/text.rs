@@ -3,7 +3,7 @@ use std::ops::Range;
 use mako_render::{Color, Ui};
 
 use crate::chat::{Span, Styled};
-use crate::font::BitmapFont;
+use crate::font::{BitmapFont, Format};
 
 const MAX_WRAPPED_CHARS: usize = 8192;
 
@@ -12,7 +12,10 @@ pub fn with_alpha(color: Color, alpha: f32) -> Color {
 }
 
 pub fn spans_width(font: &BitmapFont, spans: &[Span]) -> f32 {
-    spans.iter().map(|s| font.width(&s.text)).sum()
+    spans
+        .iter()
+        .map(|s| font.width_styled(&s.text, s.format.bold))
+        .sum()
 }
 
 pub fn draw_spans(
@@ -44,7 +47,7 @@ pub fn draw_spans_scaled(
             with_alpha(span.color, alpha),
             scale,
             shadow,
-            span.italic,
+            span.format,
         );
     }
     pen - x
@@ -58,16 +61,22 @@ pub fn colored_glyphs<'a>(
         .iter()
         .scan(0.0f32, move |offset, span| {
             let start = *offset;
-            *offset += font.width(&span.text);
+            *offset += font.width_styled(&span.text, span.format.bold);
             Some((start, span))
         })
         .flat_map(move |(start, span)| {
-            font.glyph_positions(&span.text)
+            font.glyph_positions_styled(&span.text, span.format)
                 .map(move |(code, x)| (code, start + x, span.color))
         })
 }
 
-fn wrap_ranges(font: &BitmapFont, chars: &[char], max: f32, indent: f32) -> Vec<Range<usize>> {
+fn wrap_ranges(
+    font: &BitmapFont,
+    chars: &[char],
+    bold: &[bool],
+    max: f32,
+    indent: f32,
+) -> Vec<Range<usize>> {
     let mut lines = Vec::new();
     let (mut start, mut i, mut width) = (0, 0, 0.0f32);
     let mut last_space = None;
@@ -81,7 +90,7 @@ fn wrap_ranges(font: &BitmapFont, chars: &[char], max: f32, indent: f32) -> Vec<
             last_space = None;
             continue;
         }
-        let advance = font.char_advance(c);
+        let advance = font.char_advance_styled(c, bold[i]);
         if width + advance > max && i > start {
             match last_space.take().filter(|_| c != ' ') {
                 Some(space) => {
@@ -126,7 +135,11 @@ pub fn wrap_styled(
             owner.push(index);
         }
     }
-    wrap_ranges(font, &chars, max, indent)
+    let bold: Vec<bool> = owner
+        .iter()
+        .map(|&index| pieces[index].span.format.bold)
+        .collect();
+    wrap_ranges(font, &chars, &bold, max, indent)
         .into_iter()
         .enumerate()
         .map(|(number, range)| {
@@ -136,7 +149,7 @@ pub fn wrap_styled(
                     span: Span {
                         text: " ".into(),
                         color: mako_render::rgb(0xffffff),
-                        italic: false,
+                        format: Format::default(),
                     },
                     click: None,
                     hover: None,
@@ -147,7 +160,7 @@ pub fn wrap_styled(
                 match line.last_mut() {
                     Some(last)
                         if last.span.color == piece.span.color
-                            && last.span.italic == piece.span.italic
+                            && last.span.format == piece.span.format
                             && last.click == piece.click
                             && last.hover == piece.hover =>
                     {
@@ -157,7 +170,7 @@ pub fn wrap_styled(
                         span: Span {
                             text: chars[k].to_string(),
                             color: piece.span.color,
-                            italic: piece.span.italic,
+                            format: piece.span.format,
                         },
                         click: piece.click.clone(),
                         hover: piece.hover.clone(),
@@ -200,7 +213,7 @@ mod tests {
         Span {
             text: text.into(),
             color: rgb(hex),
-            italic: false,
+            format: Format::default(),
         }
     }
 

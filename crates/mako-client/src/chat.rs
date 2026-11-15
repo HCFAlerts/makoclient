@@ -3,6 +3,8 @@ use std::sync::Arc;
 
 use mako_render::{Color, rgb};
 use mako_world::ItemStack;
+
+pub use crate::font::Format;
 use serde_json::Value;
 
 const MAX_DEPTH: usize = 32;
@@ -32,7 +34,7 @@ const NAMED: [(&str, char, u32); 16] = [
 pub struct Span {
     pub text: String,
     pub color: Color,
-    pub italic: bool,
+    pub format: Format,
 }
 
 #[derive(Debug, Default)]
@@ -147,7 +149,7 @@ pub struct Styled {
 #[derive(Clone)]
 struct Style {
     color: Color,
-    italic: bool,
+    format: Format,
     click: Option<Arc<Click>>,
     hover: Option<Arc<Hover>>,
 }
@@ -164,7 +166,7 @@ pub fn parse_styled(json: &str, lang: &Translations) -> Vec<Styled> {
     let mut spans = Vec::new();
     let base = Style {
         color: rgb(WHITE),
-        italic: false,
+        format: Format::default(),
         click: None,
         hover: None,
     };
@@ -176,12 +178,24 @@ pub fn parse_styled(json: &str, lang: &Translations) -> Vec<Styled> {
 pub fn legacy(text: &str, base: Color) -> Vec<Span> {
     let style = Style {
         color: base,
-        italic: false,
+        format: Format::default(),
         click: None,
         hover: None,
     };
     let mut out = Vec::new();
     push_legacy(text, &style, &mut out);
+    out.into_iter().map(|styled| styled.span).collect()
+}
+
+pub fn legacy_from(text: &str, start: (Color, Format), reset: Color) -> Vec<Span> {
+    let style = Style {
+        color: reset,
+        format: Format::default(),
+        click: None,
+        hover: None,
+    };
+    let mut out = Vec::new();
+    push_legacy_from(text, start, &style, &mut out);
     out.into_iter().map(|styled| styled.span).collect()
 }
 
@@ -219,7 +233,7 @@ pub fn linkify(pieces: &[Styled]) -> Vec<Styled> {
                 span: Span {
                     text: url.to_string(),
                     color: piece.span.color,
-                    italic: piece.span.italic,
+                    format: piece.span.format,
                 },
                 click: Some(Arc::new(Click::OpenUrl(url.to_string()))),
                 hover: piece.hover.clone(),
@@ -238,7 +252,7 @@ fn push_plain(text: &str, piece: &Styled, out: &mut Vec<Styled>) {
         Some(last)
             if last.click.is_none()
                 && last.span.color == piece.span.color
-                && last.span.italic == piece.span.italic
+                && last.span.format == piece.span.format
                 && last.hover == piece.hover =>
         {
             last.span.text.push_str(text);
@@ -247,7 +261,7 @@ fn push_plain(text: &str, piece: &Styled, out: &mut Vec<Styled>) {
             span: Span {
                 text: text.to_string(),
                 color: piece.span.color,
-                italic: piece.span.italic,
+                format: piece.span.format,
             },
             click: None,
             hover: piece.hover.clone(),
@@ -363,7 +377,7 @@ fn hover_event(
     let mut inner = Vec::new();
     let base = Style {
         color: rgb(WHITE),
-        italic: false,
+        format: Format::default(),
         click: None,
         hover: None,
     };
@@ -396,10 +410,13 @@ fn walk(
                     .and_then(Value::as_str)
                     .and_then(named)
                     .unwrap_or(inherited.color),
-                italic: map
-                    .get("italic")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(inherited.italic),
+                format: Format {
+                    italic: flag(map, "italic", inherited.format.italic),
+                    bold: flag(map, "bold", inherited.format.bold),
+                    underline: flag(map, "underlined", inherited.format.underline),
+                    strike: flag(map, "strikethrough", inherited.format.strike),
+                    obfuscated: flag(map, "obfuscated", inherited.format.obfuscated),
+                },
                 click: click_event(map).or_else(|| inherited.click.clone()),
                 hover: hover_event(map, lang, depth).or_else(|| inherited.hover.clone()),
             };
@@ -440,9 +457,42 @@ fn named(name: &str) -> Option<Color> {
         .map(|(_, _, c)| rgb(*c))
 }
 
+fn flag(map: &serde_json::Map<String, Value>, key: &str, inherited: bool) -> bool {
+    map.get(key).and_then(Value::as_bool).unwrap_or(inherited)
+}
+
+pub fn apply_code(
+    code: char,
+    (color, format): (Color, Format),
+    base: (Color, Format),
+) -> (Color, Format) {
+    let code = code.to_ascii_lowercase();
+    if let Some((_, _, hex)) = NAMED.iter().find(|(_, k, _)| *k == code) {
+        return (rgb(*hex), Format::default());
+    }
+    let with = |apply: fn(&mut Format)| {
+        let mut format = format;
+        apply(&mut format);
+        (color, format)
+    };
+    match code {
+        'k' => with(|f| f.obfuscated = true),
+        'l' => with(|f| f.bold = true),
+        'm' => with(|f| f.strike = true),
+        'n' => with(|f| f.underline = true),
+        'o' => with(|f| f.italic = true),
+        'r' => base,
+        _ => (color, format),
+    }
+}
+
 fn push_legacy(text: &str, base: &Style, out: &mut Vec<Styled>) {
-    let mut color = base.color;
-    let mut italic = base.italic;
+    push_legacy_from(text, (base.color, base.format), base, out);
+}
+
+fn push_legacy_from(text: &str, start: (Color, Format), base: &Style, out: &mut Vec<Styled>) {
+    let base_state = (base.color, base.format);
+    let mut state = start;
     let mut current = String::new();
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
@@ -451,28 +501,20 @@ fn push_legacy(text: &str, base: &Style, out: &mut Vec<Styled>) {
             continue;
         }
         let Some(code) = chars.next() else { break };
-        let code = code.to_ascii_lowercase();
-        if let Some((_, _, hex)) = NAMED.iter().find(|(_, k, _)| *k == code) {
-            flush(&mut current, (color, italic), base, out);
-            color = rgb(*hex);
-            italic = false;
-        } else if code == 'o' {
-            flush(&mut current, (color, italic), base, out);
-            italic = true;
-        } else if code == 'r' {
-            flush(&mut current, (color, italic), base, out);
-            color = base.color;
-            italic = base.italic;
+        let next = apply_code(code, state, base_state);
+        if next != state {
+            flush(&mut current, state, base, out);
+            state = next;
         }
     }
-    flush(&mut current, (color, italic), base, out);
+    flush(&mut current, state, base, out);
 }
 
 fn append_argument(arg: &[Styled], out: &mut Vec<Styled>) {
     for piece in arg {
         if let Some(last) = out.last_mut()
             && last.span.color == piece.span.color
-            && last.span.italic == piece.span.italic
+            && last.span.format == piece.span.format
             && last.click == piece.click
             && last.hover == piece.hover
         {
@@ -485,7 +527,7 @@ fn append_argument(arg: &[Styled], out: &mut Vec<Styled>) {
 
 fn flush(
     current: &mut String,
-    (color, italic): (Color, bool),
+    (color, format): (Color, Format),
     style: &Style,
     out: &mut Vec<Styled>,
 ) {
@@ -496,7 +538,7 @@ fn flush(
     match out.last_mut() {
         Some(last)
             if last.span.color == color
-                && last.span.italic == italic
+                && last.span.format == format
                 && last.click == style.click
                 && last.hover == style.hover =>
         {
@@ -506,7 +548,7 @@ fn flush(
             span: Span {
                 text: std::mem::take(current),
                 color,
-                italic,
+                format,
             },
             click: style.click.clone(),
             hover: style.hover.clone(),
@@ -543,11 +585,47 @@ mod tests {
             r#"{"text":"a ","italic":true,"extra":[{"text":"b"},{"text":"c","italic":false}]}"#,
             &lang(),
         );
-        let flags: Vec<bool> = spans.iter().map(|s| s.italic).collect();
+        let flags: Vec<bool> = spans.iter().map(|s| s.format.italic).collect();
         assert_eq!(flags, [true, false]);
         let spans = legacy("x§oy§cz§oq§rw", rgb(WHITE));
-        let flags: Vec<bool> = spans.iter().map(|s| s.italic).collect();
+        let flags: Vec<bool> = spans.iter().map(|s| s.format.italic).collect();
         assert_eq!(flags, [false, true, false, true, false]);
+    }
+
+    #[test]
+    fn style_codes_set_flags_and_colors_reset_them() {
+        let spans = legacy("§lb§nu§mm§kk§cc§rr", rgb(WHITE));
+        let flags: Vec<[bool; 4]> = spans
+            .iter()
+            .map(|s| {
+                let f = s.format;
+                [f.bold, f.underline, f.strike, f.obfuscated]
+            })
+            .collect();
+        assert_eq!(
+            flags,
+            [
+                [true, false, false, false],
+                [true, true, false, false],
+                [true, true, true, false],
+                [true, true, true, true],
+                [false; 4],
+                [false; 4],
+            ]
+        );
+        assert_eq!(spans[4].color, rgb(0xff5555));
+        assert_eq!(spans[5].color, rgb(WHITE));
+    }
+
+    #[test]
+    fn style_flags_come_from_json_and_inherit() {
+        let spans = parse(
+            r#"{"text":"a","bold":true,"underlined":true,"extra":[{"text":"b","obfuscated":true},{"text":"c","bold":false,"strikethrough":true}]}"#,
+            &lang(),
+        );
+        assert!(spans[0].format.bold && spans[0].format.underline);
+        assert!(spans[1].format.bold && spans[1].format.obfuscated);
+        assert!(!spans[2].format.bold && spans[2].format.underline && spans[2].format.strike);
     }
 
     #[test]

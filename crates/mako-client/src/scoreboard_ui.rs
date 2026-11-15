@@ -4,7 +4,7 @@ use mako_render::{Ui, rgb, rgba};
 use mako_world::scoreboard::{ObjectiveKind, SLOT_LIST, SLOT_SIDEBAR, SLOT_TEAM_FIRST, Scoreboard};
 use mako_world::{PlayerInfo, PlayerList, SkinModel};
 
-use crate::chat::{self, Span};
+use crate::chat::{self, Format, Span};
 use crate::font::{BitmapFont, LINE};
 use crate::heads;
 use crate::hud::icon;
@@ -123,7 +123,7 @@ impl Sidebar {
             let score = [Span {
                 text: line.score.clone(),
                 color: rgb(RED),
-                italic: false,
+                format: Format::default(),
             }];
             draw_spans(font, ui, (right - line.score_width, y), &score, 1.0, false);
             if index + 1 == count {
@@ -399,7 +399,7 @@ impl TabList {
                 let text = [Span {
                     text: format!("{}", score as f32 / 2.0),
                     color: white(),
-                    italic: false,
+                    format: Format::default(),
                 }];
                 let tw = spans_width(font, &text);
                 draw_spans(font, ui, (x2 - tw, y), &text, 1.0, true);
@@ -408,7 +408,7 @@ impl TabList {
             let text = [Span {
                 text: score.to_string(),
                 color: rgb(YELLOW),
-                italic: false,
+                format: Format::default(),
             }];
             let tw = spans_width(font, &text);
             draw_spans(font, ui, (x2 - tw, y), &text, 1.0, true);
