@@ -1227,7 +1227,7 @@ impl Renderer {
     fn encode_frame(&mut self, camera: &Camera, view: &wgpu::TextureView) -> wgpu::CommandEncoder {
         let t_prepare = Instant::now();
         let full_blur = self.blur_background;
-        let blur = if full_blur || self.blur_regions {
+        let blur = if full_blur || (self.blur_regions && self.ui.has_blur()) {
             let size = self.size();
             if self
                 .background_blur

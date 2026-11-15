@@ -102,6 +102,7 @@ pub struct Ui {
     cells: HashMap<u64, u32>,
     cells_full: bool,
     cell_uploads: Vec<(u32, Box<[u8; mako_assets::GLYPH_CELL_BYTES]>)>,
+    blurs: bool,
 }
 
 impl Ui {
@@ -132,6 +133,7 @@ impl Ui {
             cells: HashMap::new(),
             cells_full: false,
             cell_uploads: Vec::new(),
+            blurs: false,
         }
     }
 
@@ -150,6 +152,7 @@ impl Ui {
     pub fn begin(&mut self, width_px: u32, height_px: u32, scale: f32) {
         self.vertices.clear();
         self.indices.clear();
+        self.blurs = false;
         self.model_split = None;
         if self.cells_full {
             self.cells_full = false;
@@ -162,6 +165,10 @@ impl Ui {
         };
         self.width = width_px.max(1) as f32;
         self.height = height_px.max(1) as f32;
+    }
+
+    pub fn has_blur(&self) -> bool {
+        self.blurs
     }
 
     pub fn size(&self) -> (f32, f32) {
@@ -292,6 +299,7 @@ impl Ui {
         if w <= 0.0 || h <= 0.0 {
             return;
         }
+        self.blurs = true;
         let s = self.scale;
         let (x, y, w, h) = (x * s, y * s, w * s, h * s);
         let half = [w / 2.0, h / 2.0];
@@ -1504,6 +1512,19 @@ mod tests {
         assert_eq!(ui.vertices.len(), 4);
         ui.stroke(0.0, 0.0, 10.0, 10.0, rgb(0), 2.0, 1.5);
         assert_eq!(ui.vertices[4].shape, [2.0, -1.5]);
+    }
+
+    #[test]
+    fn only_drawn_blur_rects_need_the_blurred_backdrop() {
+        let mut ui = Ui::new();
+        ui.begin(100, 100, 1.0);
+        ui.rect(0.0, 0.0, 10.0, 10.0, rgb(0), 2.0);
+        ui.blur_rect(0.0, 0.0, 0.0, 10.0, rgb(0), 2.0);
+        assert!(!ui.has_blur());
+        ui.blur_rect(0.0, 0.0, 10.0, 10.0, rgb(0), 2.0);
+        assert!(ui.has_blur());
+        ui.begin(100, 100, 1.0);
+        assert!(!ui.has_blur());
     }
 
     #[test]
