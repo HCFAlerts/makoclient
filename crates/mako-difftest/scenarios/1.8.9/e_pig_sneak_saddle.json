@@ -1,0 +1,1 @@
+{"name":"e_pig_sneak_saddle","start":{"x":0.5,"y":4,"z":0.5,"yaw":-0.0,"pitch":40.9144},"settle":10,"hotbar":[{"slot":0,"item":329,"count":1,"damage":0}],"blocks":[{"from":[-8,3,-8],"to":[8,3,9],"id":1,"meta":0}],"probe":[],"steps":[{"ticks":3,"keys":"N"},{"ticks":1,"keys":"NV"},{"ticks":3,"keys":"N"}],"entities":[{"type":"pig","x":0.5,"y":4.0,"z":2.0}]}

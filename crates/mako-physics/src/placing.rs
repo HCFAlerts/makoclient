@@ -20,6 +20,7 @@ const REDSTONE_WIRE: u16 = 55;
 const FARMLAND: u16 = 60;
 const SOUL_SAND: u16 = 88;
 const SUGAR_CANE: u16 = 83;
+const FLOWER_POT: u16 = 140;
 const WORLD_TOP: i32 = 256;
 const FLINT_AND_STEEL: u16 = 259;
 const FLINT_AND_STEEL_DURABILITY: i16 = 64;
@@ -88,6 +89,7 @@ const CACTUS: u16 = 81;
 const DOUBLE_PLANT: u16 = 175;
 const DOUBLE_PLANT_UPPER: u8 = 10;
 const SNOW_MAX_META: u8 = 7;
+const HUGE_MUSHROOM_ALL_OVER: u8 = 14;
 const MUSHROOM_MAX_LIGHT: u8 = 13;
 const SIGN: u16 = 323;
 const BED: u16 = 355;
@@ -598,6 +600,7 @@ fn placed_state(
         32 | 37 | 39 | 40 | 111 | CACTUS | SNOW_LAYER => BlockState::new(item, 0),
         106 => BlockState::new(item, vine_meta(face)),
         131 => BlockState::new(item, horizontal_index(face)),
+        99 | 100 => BlockState::new(item, HUGE_MUSHROOM_ALL_OVER),
         END_PORTAL_FRAME => BlockState::new(item, ((facing + 2) & 3) as u8),
         HOPPER => BlockState::new(item, hopper_meta(face)),
         id if has_meta_zero(id) => BlockState::new(id, 0),
@@ -1070,7 +1073,7 @@ impl Context<'_> {
         let below = down(at);
         let supported = match block_id {
             92 => is_solid_material(self.world, below),
-            93 | 149 => has_solid_top(self.world, below),
+            93 | 149 | FLOWER_POT => has_solid_top(self.world, below),
             SUGAR_CANE => {
                 let base = block_at(self.world, below).id();
                 base == SUGAR_CANE
@@ -1084,12 +1087,14 @@ impl Context<'_> {
             }
             _ => true,
         };
+        if !(0..WORLD_TOP).contains(&at[1]) {
+            return Placement::Swing;
+        }
         if !supported
-            || !(0..WORLD_TOP).contains(&at[1])
             || is_blocked(self.world, at, block_id, self.player_box, self.blockers)
             || !is_replaceable(block_at(self.world, at))
         {
-            return Placement::Swing;
+            return Placement::Declined;
         }
         let facing = usize::from(horizontal_facing(self.view.yaw));
         let meta = match block_id {
@@ -1412,7 +1417,7 @@ mod tests {
     }
 
     #[test]
-    fn reed_items_swing_when_they_cannot_stand() {
+    fn reed_items_decline_when_they_cannot_stand() {
         let mut w = world();
         let v = view(180.0);
         let (first, _) = placed(put(&w, 356, 0, top(), 1, &v));
@@ -1423,7 +1428,7 @@ mod tests {
         assert_eq!(first, ([6, FLOOR + 1, 5], BlockState::new(154, 4)));
         let (first, _) = placed(put(&w, 154, 0, post(), 1, &v));
         assert_eq!(first.1, BlockState::new(154, 0));
-        assert_eq!(put(&w, 338, 0, top(), 1, &v), Placement::Swing);
+        assert_eq!(put(&w, 338, 0, top(), 1, &v), Placement::Declined);
         w.set_block(3, FLOOR, 2, BlockState::new(9, 0));
         w.set_block(2, FLOOR, 2, BlockState::new(12, 0));
         let (first, _) = placed(put(&w, 338, 0, top(), 1, &v));
