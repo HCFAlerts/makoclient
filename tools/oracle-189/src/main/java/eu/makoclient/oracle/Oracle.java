@@ -213,6 +213,7 @@ public final class Oracle {
 		}
 		switch (phase) {
 			case WAIT_SETUP:
+				clearServerEntities(mc);
 				if (++waited > MAX_WAIT_TICKS) {
 					fail(mc, "scenario setup did not reach the client");
 				} else if (setupVisible(mc)) {
@@ -226,7 +227,11 @@ public final class Oracle {
 				}
 				break;
 			case SETTLE:
-				if (++settled >= scenario.settle) {
+				clearServerEntities(mc);
+				if (removeStrayClientEntities(mc)) {
+					log("a late entity reached the client during setup of " + scenario.name + ", setting up again");
+					setup(mc);
+				} else if (++settled >= scenario.settle) {
 					trace = new ArrayList<>();
 					Map<String, Object> initial = snapshot(mc.player, -1, scenario.fall);
 					Box bounds = mc.player.getBoundingBox();
@@ -595,7 +600,7 @@ public final class Oracle {
 				player.playerScreenHandler.getSlot(i).setStack(null);
 			}
 			world.setBlockState(CONTAINER_AT, Block.getById(0).getDefaultState());
-			for (Entity entity : new ArrayList<>(world.entities)) {
+			for (Entity entity : new ArrayList<>(world.loadedEntities)) {
 				if (!(entity instanceof PlayerEntity)) {
 					entity.remove();
 				}
@@ -773,7 +778,7 @@ public final class Oracle {
 		log("held item does not match " + target.name + ", clearing again");
 		server.submit(() -> {
 			ServerWorld world = server.getWorld(0);
-			for (Entity entity : new ArrayList<>(world.entities)) {
+			for (Entity entity : new ArrayList<>(world.loadedEntities)) {
 				if (entity instanceof ItemEntity) {
 					entity.remove();
 				}
@@ -787,6 +792,17 @@ public final class Oracle {
 				player.inventory.armor[stack.slot] = stack(stack);
 			}
 			player.playerScreenHandler.sendContentUpdates();
+		});
+	}
+
+	private void clearServerEntities(MinecraftClient mc) {
+		IntegratedServer server = mc.getServer();
+		server.submit(() -> {
+			for (Entity entity : new ArrayList<>(server.getWorld(0).loadedEntities)) {
+				if (!(entity instanceof PlayerEntity)) {
+					entity.remove();
+				}
+			}
 		});
 	}
 
@@ -921,7 +937,7 @@ public final class Oracle {
 
 	private static boolean removeStrayClientEntities(MinecraftClient mc) {
 		boolean removed = false;
-		for (Entity entity : new ArrayList<>(mc.world.entities)) {
+		for (Entity entity : new ArrayList<>(mc.world.loadedEntities)) {
 			if (!(entity instanceof PlayerEntity) && entity.getEntityId() < FIRST_ENTITY_ID) {
 				mc.world.removeEntity(entity.getEntityId());
 				removed = true;
