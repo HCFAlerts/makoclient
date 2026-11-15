@@ -1,8 +1,10 @@
 mod clock;
 mod drops;
+mod experience;
 mod field;
 mod food;
 mod inhabited;
+mod orbs;
 mod persist;
 pub(crate) mod rng;
 pub(crate) mod special;
@@ -22,9 +24,11 @@ use mako_world::{BlockState, ColumnPos, ItemStack, Medium, SectionPos, World};
 
 use clock::TickClock;
 use drops::{Loot, block_drops};
+use experience::Experience;
 use field::{DEATH_PICKUP_DELAY, DropField, PICKUP_DELAY};
 use food::meal_of;
 use inhabited::Inhabited;
+use orbs::OrbField;
 pub(crate) use rng::Rng;
 pub use tiles::LocalTiles;
 pub use vitals::{Damage, Vitals};
@@ -40,6 +44,7 @@ const JUMP_SPEED: f64 = 0.3;
 const LAVA: [u16; 2] = [10, 11];
 const FIRE: [u16; 1] = [51];
 const BLAST_TOOL: u16 = 278;
+const ENCHANT_SILK_TOUCH: i16 = 33;
 const TOSS_SPEED: f64 = 0.3;
 const TOSS_LIFT: f64 = 0.1;
 const TOSS_WOBBLE: f64 = 0.02;
@@ -69,6 +74,9 @@ pub struct Survival {
     track: Track,
     spawn: [f64; 3],
     tiles: LocalTiles,
+    xp: Experience,
+    orbs: OrbField,
+    orb_sounds: u32,
     dirty: Vec<SectionPos>,
 }
 
@@ -84,6 +92,9 @@ impl Survival {
             track: Track::default(),
             spawn,
             tiles: LocalTiles::default(),
+            xp: Experience::default(),
+            orbs: OrbField::default(),
+            orb_sounds: 0,
             dirty: Vec::new(),
         }
     }
@@ -150,6 +161,7 @@ impl Survival {
             spawn: Some(self.spawn),
             drops: self.drops.saved(&world.entities, near),
             mobs: None,
+            experience: (!dead).then(|| self.xp.saved()),
         }
     }
 
@@ -166,6 +178,38 @@ impl Survival {
         if let Some(saved) = &data.vitals {
             self.vitals = Vitals::restored(saved);
         }
+        if let Some(saved) = &data.experience {
+            self.xp = Experience::restored(saved);
+        }
+    }
+
+    pub fn experience(&self) -> (f32, i32) {
+        (self.xp.bar(), self.xp.level())
+    }
+
+    pub fn take_orb_sounds(&mut self) -> u32 {
+        std::mem::take(&mut self.orb_sounds)
+    }
+
+    pub fn award_experience(&mut self, world: &mut World, at: [f64; 3], amount: i32) {
+        for value in orbs::split(amount) {
+            let motion = [
+                (self.rng.unit() * 0.2 - 0.1) * 2.0,
+                self.rng.unit() * 0.4,
+                (self.rng.unit() * 0.2 - 0.1) * 2.0,
+            ];
+            self.orbs.spawn(&mut world.entities, value, at, motion);
+        }
+    }
+
+    pub fn award_fraction(&mut self, world: &mut World, at: [f64; 3], amount: f32) {
+        if !amount.is_finite() || amount <= 0.0 {
+            return;
+        }
+        let whole = amount.floor();
+        let extra = f64::from(amount - whole);
+        let bonus = i32::from(extra > 0.0 && self.rng.unit() < extra);
+        self.award_experience(world, at, whole as i32 + bonus);
     }
 
     pub fn set_paused(&mut self, paused: bool) {
@@ -193,12 +237,20 @@ impl Survival {
             self.die(world, player);
             return 0;
         }
-        self.drops.tick(
+        let picked = self.drops.tick(
             &mut world.entities,
             &mut world.inventory,
             &player.bb,
-            position_of,
-        )
+            &position_of,
+        );
+        if let Some(value) = self
+            .orbs
+            .tick(&mut world.entities, &player.bb, &position_of)
+        {
+            self.xp.add(value);
+            self.orb_sounds += 1;
+        }
+        picked
     }
 
     pub fn finish_meal(&mut self, world: &mut World, clicker: &mut Clicker) -> bool {
@@ -257,6 +309,9 @@ impl Survival {
 
     fn die(&mut self, world: &mut World, player: &Player) {
         let at = [player.x, player.y + DEATH_HEIGHT, player.z];
+        let owed = self.xp.death_drop();
+        self.xp = Experience::default();
+        self.award_experience(world, at, owed);
         for slot in 0..PLAYER_WINDOW_SLOTS {
             let Some(stack) = world.inventory.slot(slot).cloned() else {
                 continue;
@@ -296,6 +351,11 @@ impl Survival {
         if self.is_survival() {
             let loot = block_drops(state, tool, &mut self.rng);
             self.drop_loot(world, at, loot);
+            if !holds_silk_touch(world) {
+                let owed = ore_experience(state.id(), &mut self.rng);
+                let centre = at.map(|axis| f64::from(axis) + 0.5);
+                self.award_experience(world, centre, owed);
+            }
             wear_tool(world, state.id());
             self.vitals.exert(Exertion::BreakBlock);
         }
@@ -554,6 +614,26 @@ fn wear_held(world: &mut World, wear: i16) {
     }
 }
 
+fn holds_silk_touch(world: &World) -> bool {
+    world
+        .inventory
+        .held()
+        .is_some_and(|stack| stack.enchantment_level(ENCHANT_SILK_TOUCH) > 0)
+}
+
+fn ore_experience(block: u16, rng: &mut Rng) -> i32 {
+    let (low, high) = match block {
+        16 => (0, 2),
+        56 | 129 => (3, 7),
+        21 => (2, 5),
+        73 | 74 => (1, 5),
+        153 => (2, 5),
+        52 => (15, 43),
+        _ => return 0,
+    };
+    rng.between(low, high) as i32
+}
+
 fn rests_on_below(state: BlockState) -> bool {
     let meta = state.meta();
     match state.id() {
@@ -663,6 +743,106 @@ mod tests {
         let mut survival = Survival::new(Mode::Survival, SPAWN, None);
         broken(&mut survival, &mut world, [3, 70, 3], BlockState::new(1, 0));
         assert_eq!(dropped_items(&world), vec![(4, 1)]);
+    }
+
+    fn orb_value(world: &World) -> i32 {
+        world
+            .entities
+            .iter()
+            .filter_map(|(_, e)| match e.kind {
+                mako_world::EntityKind::XpOrb { count } => Some(i32::from(count)),
+                _ => None,
+            })
+            .sum()
+    }
+
+    #[test]
+    fn mining_diamond_ore_leaves_orbs_worth_three_to_seven() {
+        let mut world = world();
+        hold(&mut world, 257, 1);
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
+        broken(
+            &mut survival,
+            &mut world,
+            [3, 70, 3],
+            BlockState::new(56, 0),
+        );
+        assert!((3..=7).contains(&orb_value(&world)));
+    }
+
+    #[test]
+    fn plain_stone_gives_no_experience_and_silk_touch_gives_none_for_ore() {
+        let mut world = world();
+        hold(&mut world, 257, 1);
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
+        broken(&mut survival, &mut world, [3, 70, 3], BlockState::new(1, 0));
+        assert_eq!(orb_value(&world), 0);
+        let mut silk = ItemStack::new(257, 1, 0);
+        silk.enchantments = vec![mako_world::inventory::Enchantment { id: 33, level: 1 }];
+        world.inventory.set_slot(HOTBAR_START, Some(silk));
+        broken(
+            &mut survival,
+            &mut world,
+            [3, 70, 3],
+            BlockState::new(56, 0),
+        );
+        assert_eq!(orb_value(&world), 0);
+    }
+
+    #[test]
+    fn creative_mining_gives_no_experience() {
+        let mut world = world();
+        let mut survival = Survival::new(Mode::Creative, SPAWN, None);
+        broken(
+            &mut survival,
+            &mut world,
+            [3, 70, 3],
+            BlockState::new(56, 0),
+        );
+        assert_eq!(orb_value(&world), 0);
+    }
+
+    #[test]
+    fn walking_into_an_orb_pays_its_points_and_a_level_follows() {
+        let mut world = world();
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
+        let mut player = standing(70.0);
+        survival.award_experience(&mut world, [0.5, 70.0, 0.5], 9);
+        assert_eq!(orb_value(&world), 9);
+        for _ in 0..12 {
+            survival.tick(&mut world, &mut player, |_| Some([0.5, 70.0, 0.5]));
+        }
+        assert_eq!(orb_value(&world), 0);
+        let (bar, level) = survival.experience();
+        assert_eq!(level, 1);
+        assert!((bar - 2.0 / 9.0).abs() < 1e-5);
+        assert!(survival.take_orb_sounds() >= 1);
+    }
+
+    #[test]
+    fn dying_drops_orbs_and_resets_the_levels() {
+        let mut world = world();
+        let mut survival = Survival::new(Mode::Survival, SPAWN, None);
+        survival.xp.add(100);
+        let level = survival.xp.level();
+        let mut player = standing(70.0);
+        fall_onto(&mut survival, &mut world, &mut player, 40.0);
+        assert!(survival.vitals().is_dead());
+        assert_eq!(orb_value(&world), (level * 7).min(100));
+        assert_eq!(survival.experience(), (0.0, 0));
+    }
+
+    #[test]
+    fn experience_survives_a_save_and_load() {
+        let mut world = world();
+        let mut survival = lived_in(&mut world);
+        survival.xp.add(321);
+        let data = survival.snapshot(&world, SPAWN);
+        let text = serde_json::to_string(&data).expect("json");
+        let data: PlayerData = serde_json::from_str(&text).expect("parse");
+        let mut fresh = Survival::new(Mode::Survival, SPAWN, None);
+        fresh.restore(&mut world, &data);
+        assert_eq!(fresh.experience(), survival.experience());
     }
 
     #[test]

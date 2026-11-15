@@ -552,6 +552,40 @@ fn killing_a_mob_plays_the_death_and_leaves_its_drops() {
     assert!(rig.world.entities.get(id).is_none());
 }
 
+fn orb_value(rig: &Rig) -> i32 {
+    rig.world
+        .entities
+        .iter()
+        .filter_map(|(_, e)| match e.kind {
+            EntityKind::XpOrb { count } => Some(i32::from(count)),
+            _ => None,
+        })
+        .sum()
+}
+
+#[test]
+fn a_mob_killed_by_the_player_leaves_experience_but_a_fall_does_not() {
+    let mut rig = Rig::new(flat(0), NOON);
+    let zombie = rig.add(Species::Zombie, 4.5, 64.0, 4.5);
+    let pig = rig.add(Species::Pig, 8.5, 64.0, 8.5);
+    rig.run(1);
+    assert!(rig.mobs.attack(zombie, 40.0, [3.5, 64.0, 4.5], 0.0, false));
+    assert!(rig.mobs.attack(pig, 40.0, [7.5, 64.0, 8.5], 0.0, false));
+    rig.run(1);
+    let value = orb_value(&rig);
+    assert!((6..=8).contains(&value), "{value}");
+
+    let mut rig = Rig::new(flat(0), NOON);
+    let lone = rig.add(Species::Pig, 4.5, 64.0, 4.5);
+    rig.run(1);
+    let mut list = std::mem::take(&mut rig.mobs.list);
+    let mob = list.iter_mut().find(|m| m.id == lone).expect("pig");
+    rig.mobs.hurt_mob(mob, 40.0);
+    rig.mobs.list = list;
+    rig.run(1);
+    assert_eq!(orb_value(&rig), 0);
+}
+
 #[test]
 fn burning_animals_drop_cooked_meat_and_sheep_drop_their_wool() {
     let mut rig = Rig::new(flat(0), NOON);

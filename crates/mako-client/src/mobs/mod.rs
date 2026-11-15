@@ -37,6 +37,9 @@ const MAX_COORD: f64 = 3.0e7;
 const FIXED_SCALE: f64 = 32.0;
 const OBJECT_ARROW: u8 = 60;
 const HURT_RESIST: i32 = 20;
+const PLAYER_HIT_TICKS: u32 = 100;
+const HOSTILE_EXPERIENCE: i32 = 5;
+const PASSIVE_EXPERIENCE_SPAN: u32 = 3;
 const HURT_HALF: i32 = 10;
 const DEATH_TICKS: u32 = 40;
 const WANDER_ODDS: u32 = 120;
@@ -102,6 +105,7 @@ struct Mob {
     cooldown: u32,
     fuse: i32,
     stuck: u32,
+    player_hit: u32,
     synced: Option<(FixedPos, i8, bool, i32, u8)>,
 }
 
@@ -132,6 +136,7 @@ impl Mob {
             cooldown: 0,
             fuse: 0,
             stuck: 0,
+            player_hit: 0,
             synced: None,
         }
     }
@@ -177,6 +182,7 @@ struct Death {
     colour: u8,
     at: [f64; 3],
     burning: bool,
+    by_player: bool,
 }
 
 struct Arrow {
@@ -376,6 +382,7 @@ impl Mobs {
     fn update(&mut self, mob: &mut Mob, world: &World, target: &Target, time: u64, darkness: u8) {
         mob.age += 1;
         mob.resist = (mob.resist - 1).max(0);
+        mob.player_hit = mob.player_hit.saturating_sub(1);
         mob.cooldown = mob.cooldown.saturating_sub(1);
         if mob.gone {
             return;
@@ -482,6 +489,7 @@ impl Mobs {
             colour: mob.colour,
             at: [mob.body.pos[0], mob.body.pos[1] + 0.3, mob.body.pos[2]],
             burning: mob.burning > 0,
+            by_player: mob.player_hit > 0,
         });
     }
 
@@ -721,6 +729,7 @@ impl Mobs {
             mob.resist = HURT_RESIST;
             amount
         };
+        mob.player_hit = PLAYER_HIT_TICKS;
         let (velocity, _) = knockback_189(mob.body.vel, mob.body.pos, from, yaw, sprint);
         mob.body.vel = velocity;
         mob.body.on_ground = false;
@@ -750,6 +759,14 @@ impl Mobs {
                 };
                 let stack = ItemStack::new(item, count as u8, drop.damage);
                 survival.drop_stack(world, stack, death.at);
+            }
+            if death.by_player {
+                let amount = if death.species.is_hostile() {
+                    HOSTILE_EXPERIENCE
+                } else {
+                    1 + self.rng.below(PASSIVE_EXPERIENCE_SPAN) as i32
+                };
+                survival.award_experience(world, death.at, amount);
             }
         }
         self.gone.clear();

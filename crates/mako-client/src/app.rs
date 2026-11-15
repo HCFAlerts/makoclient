@@ -122,6 +122,8 @@ const BURP_VOLUME: f32 = 0.5;
 const BURP_PITCH: f32 = 1.0;
 const POP_VOLUME: f32 = 0.2;
 const POP_PITCH: f32 = 1.4;
+const ORB_VOLUME: f32 = 0.1;
+const ORB_PITCH: f32 = 0.9;
 const EFFECT_WATER_BREATHING: u8 = 13;
 const INVISIBILITY: u8 = 14;
 const OWN_FLAG_INVISIBLE: u8 = 0x20;
@@ -1978,6 +1980,9 @@ impl App {
             self.view_hurt.hurt();
         }
         self.health = Some(vitals.health());
+        let experience = survival.experience();
+        self.experience = Some(experience);
+        self.containers.set_level(experience.1);
         self.saturation = vitals.saturation();
         self.air = vitals.air() as i16;
         if self.hud.screen == Screen::Playing && !self.containers.is_open() && self.is_dead() {
@@ -2178,7 +2183,9 @@ impl App {
         input.sneak = self.sneak_input(input.sneak);
         let dead = self.has_vitals() && self.health.is_some_and(|health| health <= 0.0);
         if let Some(survival) = self.survival.as_mut() {
-            self.local_windows.sync_in(&self.containers, survival);
+            let owed = self.local_windows.sync_in(&self.containers, survival);
+            let p = &self.sim.player;
+            survival.award_fraction(&mut self.world, [p.x, p.y + 0.5, p.z], owed);
         }
         let local_use = &mut self.local_use;
         let net = &mut self.net;
@@ -2342,6 +2349,14 @@ impl App {
                                 [player.x, player.y, player.z],
                                 POP_VOLUME,
                                 POP_PITCH,
+                            );
+                        }
+                        for _ in 0..survival.take_orb_sounds() {
+                            sounds.named(
+                                "random.orb",
+                                [player.x, player.y, player.z],
+                                ORB_VOLUME,
+                                ORB_PITCH,
                             );
                         }
                         let mut blasted = Vec::new();
@@ -2609,12 +2624,14 @@ impl App {
                 }
             }
             self.local_windows.sync_out(&mut self.containers, survival);
-            self.local_windows.settle(
+            let owed = self.local_windows.settle(
                 &mut self.containers,
                 &mut self.world,
                 survival,
                 &self.sim.player,
             );
+            let p = &self.sim.player;
+            survival.award_fraction(&mut self.world, [p.x, p.y + 0.5, p.z], owed);
             self.sync_container_grab();
         }
         if let Some(at) = placed_sign {
@@ -4953,7 +4970,7 @@ impl App {
             entities: self.world.entities.len(),
             health: self.has_vitals().then_some(self.health).flatten(),
             max_health: Some(self.max_health),
-            experience: self.net.as_ref().and(self.experience),
+            experience: self.has_vitals().then_some(self.experience).flatten(),
             survival: self.has_vitals() && (self.gamemode == 0 || self.gamemode == 2),
             food: self.has_vitals().then_some(player.food_level),
             mount: self.mount_vitals(),

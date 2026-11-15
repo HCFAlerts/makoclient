@@ -28,9 +28,9 @@ pub use physics::{MoveQuery, body_box, move_body, reach_to_box, sprint_horizonta
 pub use save::{
     ChunkStore, FORMAT_VERSION, GameMode, MAX_NAME_CHARS, PlayerData, PlayerState, SECTION_BLOCKS,
     SECTIONS_PER_CHUNK, SaveError, SavedChunk, SavedContainer, SavedDrop, SavedEnchantment,
-    SavedFurnace, SavedMob, SavedMobs, SavedSign, SavedSlot, SavedStack, SavedTiles, SavedVitals,
-    Saves, WorldEntry, WorldMeta, now_ms, random_seed, read_meta, read_player, read_tiles,
-    seed_from_text, write_chunks, write_meta, write_player, write_tiles,
+    SavedExperience, SavedFurnace, SavedMob, SavedMobs, SavedSign, SavedSlot, SavedStack,
+    SavedTiles, SavedVitals, Saves, WorldEntry, WorldMeta, now_ms, random_seed, read_meta,
+    read_player, read_tiles, seed_from_text, write_chunks, write_meta, write_player, write_tiles,
 };
 pub use server::IntegratedServerHandle;
 pub use worldgen::trees::{AXIS_Y, TreePart, TreeShape, build as grow_tree};
