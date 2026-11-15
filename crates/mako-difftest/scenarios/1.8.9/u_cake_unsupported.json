@@ -1,0 +1,1 @@
+{"name":"u_cake_unsupported","start":{"x":0.5,"y":4,"z":0.5,"yaw":-0.0,"pitch":2.7481},"settle":10,"hotbar":[{"slot":0,"item":354,"count":3,"damage":0}],"blocks":[{"from":[-8,3,-8],"to":[8,3,9],"id":1,"meta":0},{"from":[0,5,3],"to":[0,5,3],"id":1,"meta":0}],"probe":[[0,5,2]],"steps":[{"ticks":3,"keys":""},{"ticks":1,"keys":"V"},{"ticks":4,"keys":""}]}
