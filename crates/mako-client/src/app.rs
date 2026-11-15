@@ -6236,6 +6236,7 @@ fn finish_benchmark(
         fullscreen,
         render_distance,
         summary,
+        world: renderer.world().stats(),
     };
     let path = match crate::benchmark::save(&run) {
         Ok(path) => Some(path),

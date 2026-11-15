@@ -86,6 +86,7 @@ pub struct Run<'a> {
     pub fullscreen: bool,
     pub render_distance: u8,
     pub summary: &'a Summary,
+    pub world: mako_render::world_renderer::WorldStats,
 }
 
 pub fn report(run: &Run<'_>) -> serde_json::Value {
@@ -117,6 +118,14 @@ pub fn report(run: &Run<'_>) -> serde_json::Value {
         "present_mode": format!("{:?}", run.present_mode),
         "resolution": format!("{}x{}", run.size.0, run.size.1),
         "window": if run.fullscreen { "borderless fullscreen" } else { "window" },
+        "world": {
+            "sections": run.world.sections,
+            "visible_sections": run.world.visible_sections,
+            "culled_sections": run.world.culled_sections,
+            "occluded_sections": run.world.occluded_sections,
+            "draw_calls": run.world.draw_calls,
+            "drawn_quads": run.world.drawn_quads,
+        },
         "result": run.summary,
     })
 }
@@ -159,6 +168,14 @@ pub fn print(run: &Run<'_>, path: Option<&Path>) {
         },
         run.present_mode,
         run.render_distance
+    );
+    println!(
+        "terrain: {} sections, {} visible, {} occluded, {} quads in {} draw calls",
+        run.world.sections,
+        run.world.visible_sections,
+        run.world.occluded_sections,
+        run.world.drawn_quads,
+        run.world.draw_calls
     );
     println!(
         "average {:.0} FPS, 1 % low {:.0} FPS, 0.1 % low {:.0} FPS, p99 frame {:.3} ms, {:.0} presents per second",
