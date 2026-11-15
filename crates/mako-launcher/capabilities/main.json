@@ -13,6 +13,7 @@
     "allow-save-preferences",
     "allow-launch-client",
     "allow-launch-singleplayer",
+    "allow-launch-benchmark",
     "allow-sign-in",
     "allow-cancel-sign-in",
     "allow-sign-out",

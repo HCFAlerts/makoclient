@@ -148,7 +148,7 @@ fn main() -> Result<()> {
             Ok(backends)
         })
         .transpose()?;
-    if session.is_none() && !OFFLINE_ALLOWED && benchmark.is_none() {
+    if session.is_none() && !OFFLINE_ALLOWED {
         bail!(
             "Start Mako Client from the launcher and sign in with a Microsoft account that owns Minecraft: Java Edition."
         );

@@ -21,7 +21,7 @@ let polling = false;
 let updateNotice = null;
 let sessionNotice = null;
 let launchAfterSignIn = false;
-let singleplayerAfterSignIn = false;
+let startAfterSignIn = "launch_client";
 
 const defaults = {
   player_name: "MakoDev",
@@ -225,10 +225,12 @@ function updateSession() {
   $("#servers-launch").disabled = launch.disabled;
   $("#launch-status").hidden = !session.running;
   $("#session-status").textContent = `Running • ${state.preferences.game_version}`;
-  const singleplayer = $("#singleplayer");
-  if (singleplayer) {
-    singleplayer.hidden = false;
-    singleplayer.disabled = launch.disabled;
+  for (const id of ["#singleplayer", "#benchmark"]) {
+    const button = $(id);
+    if (button) {
+      button.hidden = false;
+      button.disabled = launch.disabled;
+    }
   }
   $("#stop").disabled = busy;
   $("#game-version").disabled = busy || session.running;
@@ -599,10 +601,10 @@ function resumeLaunch(current) {
   if (!launchAfterSignIn || pending !== null) return;
   if (current.phase === "signed_in") {
     launchAfterSignIn = false;
-    const singleplayer = singleplayerAfterSignIn;
-    singleplayerAfterSignIn = false;
+    const start = startAfterSignIn;
+    startAfterSignIn = "launch_client";
     if (accountDrawer.open) accountDrawer.close();
-    setTimeout(() => launch(singleplayer));
+    setTimeout(() => launch(start));
   } else if (["signed_out", "failed"].includes(current.phase)) {
     launchAfterSignIn = false;
   }
@@ -814,11 +816,11 @@ async function save(preferences) {
   if (!state.warning && !preview) notice(null);
 }
 
-async function launch(singleplayer = false) {
+async function launch(start = "launch_client") {
   if (state.session.running) return;
   if (needsSignIn()) {
     launchAfterSignIn = true;
-    singleplayerAfterSignIn = singleplayer;
+    startAfterSignIn = start;
     openAccountDrawer();
     updateSession();
     if (["signed_out", "failed"].includes(account().phase))
@@ -833,15 +835,16 @@ async function launch(singleplayer = false) {
   }
   await run(
     "launch",
-    singleplayer ? "launch_singleplayer" : "launch_client",
+    start,
     undefined,
     () => notice(null),
   );
 }
 
-$("#launch").addEventListener("click", () => launch(false));
-$("#servers-launch").addEventListener("click", () => launch(false));
-$("#singleplayer").addEventListener("click", () => launch(true));
+$("#launch").addEventListener("click", () => launch("launch_client"));
+$("#servers-launch").addEventListener("click", () => launch("launch_client"));
+$("#singleplayer").addEventListener("click", () => launch("launch_singleplayer"));
+$("#benchmark").addEventListener("click", () => launch("launch_benchmark"));
 
 $("#stop").addEventListener("click", async () => {
   if (preview) {
