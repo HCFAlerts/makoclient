@@ -19,6 +19,7 @@ use crate::entities::{EntityMesh, EntityRenderer};
 use crate::first_person::{camera_bob, hand_bob_correction, hand_projection, view_roll};
 use crate::frame_arena::FrameArena;
 use crate::frame_uniforms::FrameUniforms;
+use crate::gpu_timing::{GpuTimer, GpuTimings, Readback, Section, TimingMode};
 use crate::lod::{LodRenderer, LodStats};
 use crate::lod_layout::{LodConfig, lod_cull_projection, lod_projection};
 use crate::lod_mesh::SurfaceSource;
@@ -132,6 +133,7 @@ pub struct Renderer {
     hit_colour: ([f32; 3], f32),
     frame_uniforms: FrameUniforms,
     frame_arena: FrameArena,
+    gpu_timer: GpuTimer,
     gate: Arc<Gate>,
     worker: Option<Worker>,
     presented: u64,
@@ -154,6 +156,7 @@ struct Job {
     limit_in_flight: bool,
     track: bool,
     inputs: Vec<Instant>,
+    readback: Option<Readback>,
 }
 
 struct Encoded {
@@ -163,6 +166,7 @@ struct Encoded {
     limit_in_flight: bool,
     track: bool,
     inputs: Vec<Instant>,
+    readback: Option<Readback>,
 }
 
 #[derive(Default)]
@@ -299,6 +303,7 @@ fn run_encoder(
             limit_in_flight: job.limit_in_flight,
             track: job.track,
             inputs: job.inputs,
+            readback: job.readback,
         });
         if sent.is_err() {
             return;
@@ -328,6 +333,9 @@ fn run_worker(
         let _ = replies.spares.send(job.writes);
         let submission = queue.submit(Some(job.commands));
         let submitted = Instant::now();
+        if let Some(readback) = job.readback {
+            readback.map();
+        }
         let mut present = Duration::ZERO;
         if let Some(frame) = job.frame {
             if job.track {
@@ -452,7 +460,8 @@ fn multi_draw_supported(adapter: &wgpu::Adapter) -> bool {
 }
 
 async fn open_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
-    let optional = wgpu::Features::INDIRECT_FIRST_INSTANCE & adapter.features();
+    let optional =
+        (wgpu::Features::INDIRECT_FIRST_INSTANCE | TimingMode::features()) & adapter.features();
     Ok(adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("mako"),
@@ -586,6 +595,7 @@ impl Renderer {
             adapter_info,
             multi_draw,
         } = gpu;
+        let gpu_timer = GpuTimer::new(&device, queue.get_timestamp_period());
         let gate = Arc::new(Gate::default());
         let queue = GatedQueue::new(queue, gate.clone());
         let frame_uniforms = FrameUniforms::new(&device);
@@ -690,6 +700,7 @@ impl Renderer {
             hit_colour: ([1.0, 0.0, 0.0], VANILLA_HURT_FLASH),
             frame_uniforms,
             frame_arena,
+            gpu_timer,
             gate,
             worker: None,
             presented: 0,
@@ -797,6 +808,22 @@ impl Renderer {
         self.world.set_terrain_settings(settings);
         self.particles
             .set_atlas(&self.device, self.world.atlas_view());
+    }
+
+    pub fn set_gpu_timing(&mut self, enabled: bool) {
+        self.gpu_timer.set_enabled(&self.device, enabled);
+    }
+
+    pub fn gpu_timing_mode(&self) -> TimingMode {
+        self.gpu_timer.mode()
+    }
+
+    pub fn gpu_timings(&self) -> GpuTimings {
+        self.gpu_timer.timings()
+    }
+
+    pub fn reset_gpu_timings(&mut self) {
+        self.gpu_timer.reset();
     }
 
     pub fn present_mode(&self) -> wgpu::PresentMode {
@@ -1181,7 +1208,18 @@ impl Renderer {
         }
     }
 
-    fn draw_frame(&mut self, camera: &Camera, view: &wgpu::TextureView) -> wgpu::CommandEncoder {
+    fn draw_frame(
+        &mut self,
+        camera: &Camera,
+        view: &wgpu::TextureView,
+    ) -> (wgpu::CommandEncoder, Option<Readback>) {
+        self.gpu_timer.begin_frame();
+        let mut encoder = self.encode_frame(camera, view);
+        let readback = self.gpu_timer.finish(&mut encoder);
+        (encoder, readback)
+    }
+
+    fn encode_frame(&mut self, camera: &Camera, view: &wgpu::TextureView) -> wgpu::CommandEncoder {
         let t_prepare = Instant::now();
         let full_blur = self.blur_background;
         let blur = if full_blur || self.blur_regions {
@@ -1379,6 +1417,8 @@ impl Renderer {
 
         self.last_timings.prepare = t_prepare.elapsed();
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        let timer = &self.gpu_timer;
+        timer.start(&mut encoder);
         let clear = wgpu::Color {
             r: f64::from(environment.fog[0]),
             g: f64::from(environment.fog[1]),
@@ -1405,35 +1445,52 @@ impl Renderer {
                     }),
                     stencil_ops: None,
                 }),
+                timestamp_writes: timer.pass_writes(Section::World),
                 ..Default::default()
             });
-            self.sky.draw(&mut pass);
             if lod_draw {
+                self.sky.draw(&mut pass);
+                timer.mark(&mut pass, Section::Sky);
                 self.lod.draw(&mut pass);
                 self.entity_renderer.reset_depth(&mut pass);
+                timer.mark(&mut pass, Section::FarTerrain);
             }
-            self.world.draw_solid(&mut pass);
+            self.world.draw_opaque(&mut pass);
+            timer.mark(&mut pass, Section::TerrainOpaque);
+            self.world.draw_cutout(&mut pass);
+            timer.mark(&mut pass, Section::TerrainCutout);
+            if !lod_draw {
+                self.sky.draw_behind(&mut pass);
+                timer.mark(&mut pass, Section::Sky);
+            }
             self.box_renderer.draw(&mut pass);
             if self.entity_shadows {
                 self.shadow_renderer.draw(&mut pass);
             }
             self.entity_renderer.draw(&mut pass);
+            timer.mark(&mut pass, Section::Entities);
             self.tiles.draw_opaque(&mut pass);
             if let Some(cracks) = &self.cracks {
                 cracks.draw(&mut pass);
             }
             self.outline.draw(&mut pass);
+            timer.mark(&mut pass, Section::BlockEntities);
             self.world.draw_translucent(&mut pass);
+            timer.mark(&mut pass, Section::Translucent);
             self.weather_renderer.draw(&mut pass);
+            timer.mark(&mut pass, Section::Weather);
             self.clouds.draw(&mut pass);
+            timer.mark(&mut pass, Section::Clouds);
             self.particles.draw(&mut pass);
             self.tiles.draw_beams(&mut pass);
+            timer.mark(&mut pass, Section::Particles);
             if merge_overlay {
                 if self.entity_renderer.has_hand() {
                     self.entity_renderer.reset_depth(&mut pass);
                     self.entity_renderer.draw_hand(&mut pass);
                 }
                 self.water_overlay.draw(&mut pass);
+                timer.mark(&mut pass, Section::Hand);
                 if self.entity_renderer.has_gui() {
                     self.ui_renderer.draw_before_models_in_depth_pass(&mut pass);
                     self.entity_renderer.reset_depth(&mut pass);
@@ -1442,6 +1499,7 @@ impl Renderer {
                 } else {
                     self.ui_renderer.draw_in_depth_pass(&mut pass);
                 }
+                timer.mark(&mut pass, Section::Hud);
             }
         }
         if merge_overlay {
@@ -1467,13 +1525,16 @@ impl Renderer {
                     }),
                     stencil_ops: None,
                 }),
+                timestamp_writes: timer.pass_writes(Section::Hand),
                 ..Default::default()
             });
             if self.entity_renderer.has_hand() {
                 self.entity_renderer.draw_hand(&mut pass);
             }
             self.water_overlay.draw(&mut pass);
+            timer.mark(&mut pass, Section::Hand);
         }
+        let post = motion.is_some() || self.panorama_active || blur.is_some();
         if let (Some(motion), Some(weight)) = (&mut self.motion_blur, motion) {
             motion.draw(&mut encoder, &self.queue, view, weight);
         }
@@ -1488,6 +1549,10 @@ impl Renderer {
         if let Some(blur) = blur {
             blur.draw(&mut encoder, view, full_blur);
         }
+        let timer = &self.gpu_timer;
+        if post {
+            timer.mark_encoder(&mut encoder, Section::Post);
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ui"),
@@ -1500,6 +1565,7 @@ impl Renderer {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                timestamp_writes: timer.pass_writes(Section::Hud),
                 ..Default::default()
             });
             if self.entity_renderer.has_gui() {
@@ -1507,6 +1573,7 @@ impl Renderer {
             } else {
                 self.ui_renderer.draw(&mut pass);
             }
+            timer.mark(&mut pass, Section::Hud);
         }
         if self.entity_renderer.has_gui() {
             {
@@ -1529,9 +1596,11 @@ impl Renderer {
                         }),
                         stencil_ops: None,
                     }),
+                    timestamp_writes: timer.pass_writes(Section::Hud),
                     ..Default::default()
                 });
                 self.entity_renderer.draw_gui(&mut pass);
+                timer.mark(&mut pass, Section::Hud);
             }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ui over models"),
@@ -1544,9 +1613,11 @@ impl Renderer {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                timestamp_writes: timer.pass_writes(Section::Hud),
                 ..Default::default()
             });
             self.ui_renderer.draw_after_models(&mut pass);
+            timer.mark(&mut pass, Section::Hud);
         }
         encoder
     }
@@ -1589,7 +1660,7 @@ impl Renderer {
         };
         let t1 = Instant::now();
         self.last_timings.acquire = t1 - t0;
-        let encoder = self.draw_frame(camera, &view);
+        let (encoder, readback) = self.draw_frame(camera, &view);
         let t2 = Instant::now();
         self.last_timings.encode = (t2 - t1).saturating_sub(self.last_timings.prepare);
         let capture = frame.is_some() && self.capture_requested;
@@ -1614,6 +1685,7 @@ impl Renderer {
                 limit_in_flight: self.pacing.is_some(),
                 track: self.track_presents,
                 inputs,
+                readback,
             };
             if !worker.send(&self.gate, job) {
                 log::error!("the render thread stopped");
@@ -1640,6 +1712,9 @@ impl Renderer {
         self.gate.wait_idle();
         self.queue.flush_deferred();
         let submission = self.queue.submit(Some(commands));
+        if let Some(readback) = readback {
+            readback.map();
+        }
         let t3 = Instant::now();
         self.last_timings.submit = t3 - t2;
         self.last_timings.present = Duration::ZERO;
@@ -1694,7 +1769,7 @@ impl Renderer {
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());
-        let mut encoder = self.draw_frame(camera, &view);
+        let (mut encoder, readback) = self.draw_frame(camera, &view);
         let row = width * 4;
         let padded =
             row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -1717,7 +1792,11 @@ impl Renderer {
             extent,
         );
         self.queue.submit(Some(encoder.finish()));
+        if let Some(readback) = readback {
+            readback.map();
+        }
         let slice = buffer.slice(..);
+
         let (sender, receiver) = std::sync::mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |result| {
             let _ = sender.send(result);

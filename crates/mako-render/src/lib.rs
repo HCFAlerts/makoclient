@@ -15,6 +15,7 @@ pub mod frame_arena;
 pub mod frame_uniforms;
 pub mod frustum;
 pub mod gpu;
+pub mod gpu_timing;
 pub mod lod;
 pub mod lod_cache;
 pub mod lod_layout;
@@ -57,6 +58,7 @@ pub use frustum::Frustum;
 pub use gpu::{
     RenderError, RenderTimings, Renderer, Screenshot, backend_candidates, instance_flags,
 };
+pub use gpu_timing::{GpuTimings, SectionTiming, TimingMode};
 pub use lod::LodStats;
 pub use lod_layout::LodConfig;
 pub use lod_mesh::{SurfaceSample, SurfaceSource};

@@ -953,6 +953,32 @@ impl WorldRenderer {
         self.visible
             .sort_unstable_by(|a, b| a.dist.total_cmp(&b.dist));
 
+        let (draw_calls, quads) = if self.multi_draw {
+            let groups = self.build_indirect(arena);
+            let quads = self
+                .indirect
+                .iter()
+                .map(|draw| u64::from(draw.index_count / 6))
+                .sum();
+            (groups, quads)
+        } else {
+            self.count_direct_draws()
+        };
+        self.stats = WorldStats {
+            sections,
+            resident_vertices: resident,
+            pages: self.pages.len() as u32,
+            gpu_bytes: self.pages.len() as u64 * u64::from(self.page_vertices) * VERTEX_SIZE,
+            visible_sections: self.visible.len() as u32,
+            culled_sections: sections - self.visible.len() as u32 - occluded,
+            occluded_sections: occluded,
+            occlusion_active,
+            draw_calls,
+            drawn_quads: quads,
+        };
+    }
+
+    fn count_direct_draws(&self) -> (u32, u64) {
         let mut draw_calls = 0;
         let mut quads = 0u64;
         for v in &self.visible {
@@ -966,21 +992,7 @@ impl WorldRenderer {
                 }
             }
         }
-        if self.multi_draw {
-            draw_calls = self.build_indirect(arena);
-        }
-        self.stats = WorldStats {
-            sections,
-            resident_vertices: resident,
-            pages: self.pages.len() as u32,
-            gpu_bytes: self.pages.len() as u64 * u64::from(self.page_vertices) * VERTEX_SIZE,
-            visible_sections: self.visible.len() as u32,
-            culled_sections: sections - self.visible.len() as u32 - occluded,
-            occluded_sections: occluded,
-            occlusion_active,
-            draw_calls,
-            drawn_quads: quads,
-        };
+        (draw_calls, quads)
     }
 
     fn push_section_draws(&mut self, kind: usize, v: &Visible) {
@@ -1046,9 +1058,14 @@ impl WorldRenderer {
         self.draw_groups.iter().map(|g| g.len() as u32).sum()
     }
 
-    pub fn draw_solid(&self, pass: &mut wgpu::RenderPass<'_>) {
-        profiling::scope!("world draw solid");
-        self.draw_kinds(pass, 0..2);
+    pub fn draw_opaque(&self, pass: &mut wgpu::RenderPass<'_>) {
+        profiling::scope!("world draw opaque");
+        self.draw_kinds(pass, 0..1);
+    }
+
+    pub fn draw_cutout(&self, pass: &mut wgpu::RenderPass<'_>) {
+        profiling::scope!("world draw cutout");
+        self.draw_kinds(pass, 1..2);
     }
 
     pub fn draw_translucent(&self, pass: &mut wgpu::RenderPass<'_>) {
