@@ -121,6 +121,7 @@ mob_textures! {
     WitherArmor => "entity/wither/wither_armor.png", 64, 32;
     WitherInvulnerable => "entity/wither/wither_invulnerable.png", 64, 32;
     LeashKnot => "entity/lead_knot.png", 32, 32;
+    EnchantBook => "entity/enchanting_table_book.png", 64, 32;
     Arrow => "entity/arrow.png", 32, 32;
 }
 

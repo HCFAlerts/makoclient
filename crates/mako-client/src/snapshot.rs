@@ -760,7 +760,11 @@ fn tile_blocks(world: &mut World) {
     }
     place(world, 7, 61, 176, 8);
     place(world, 9, 61, 138, 0);
-    place(world, 9, 60, 133, 0);
+    for x in 8..=10 {
+        for z in row - 1..=row + 1 {
+            world.set_block(x, 60, z, BlockState::new(133, 0));
+        }
+    }
     place(world, 11, 61, 116, 0);
     place(world, 13, 61, 52, 0);
     place(world, 15, 61, 119, 0);
@@ -1103,6 +1107,7 @@ fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: 
             damage: 1,
             ..Worn::plain(425)
         }),
+        "hand-banner-pattern" => Some(banner_showcase()[0]),
         _ => None,
     };
     let Some(worn) = worn else {
@@ -1122,6 +1127,62 @@ fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: 
             pose.item() * first_person_display_matrix(&held.model.first_person, held.model.block),
             &held,
         );
+    }
+}
+
+fn patterned_banner(damage: i16, layers: &[(&str, u8)]) -> Worn {
+    let mut look = mako_world::BannerLook {
+        base: (damage & 15) as u8,
+        count: 0,
+        layers: [[0; 4]; mako_world::MAX_BANNER_LAYERS],
+    };
+    for (code, color) in layers {
+        let mut entry = [0u8; 4];
+        entry[..code.len()].copy_from_slice(code.as_bytes());
+        entry[3] = *color;
+        look.layers[usize::from(look.count)] = entry;
+        look.count += 1;
+    }
+    Worn {
+        damage,
+        banner: Some(look),
+        ..Worn::plain(425)
+    }
+}
+
+fn banner_showcase() -> [Worn; 4] {
+    [
+        patterned_banner(1, &[("cr", 15), ("bo", 0)]),
+        patterned_banner(11, &[("mc", 15), ("flo", 14)]),
+        patterned_banner(4, &[("sku", 15), ("bri", 0)]),
+        patterned_banner(2, &[("gru", 8), ("tt", 15), ("bs", 1)]),
+    ]
+}
+
+fn warm_banners(icons: &ItemIcons, atlas: &mako_assets::BlockAtlas, renderer: &Renderer) {
+    for worn in banner_showcase() {
+        icons.held(&worn);
+    }
+    let view = crate::tile_view::TileView::load(atlas, renderer);
+    view.pump_banners(&icons.banners(), renderer);
+}
+
+fn banner_players_scene(renderer: &mut Renderer, icons: &ItemIcons, textured: bool) {
+    let (x, y, z) = (SPAWN.0 as f32, SPAWN.1 as f32, SPAWN.2 as f32);
+    let mesh = renderer.entities_mut();
+    mesh.clear();
+    for (index, worn) in banner_showcase().into_iter().enumerate() {
+        let dx = 1.4 * (index as f32 - 1.5);
+        let mut player = snapshot_player(
+            Vec3::new(x + dx, y, z + 3.2),
+            165.0 + 10.0 * index as f32,
+            SkinModel::Classic,
+            (None, None),
+            textured,
+        );
+        player.pose.arm = gear::arm_pose(Some(&worn), false);
+        let held = icons.held(&worn);
+        mesh.player_held(&player, held.as_ref());
     }
 }
 
@@ -2393,11 +2454,32 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     if scene.name == Some("players-armour") {
         armour_scene(&mut renderer, &icons, textured);
     }
+    if matches!(scene.name, Some("players-banner" | "hand-banner-pattern")) {
+        warm_banners(&icons, &atlas, &renderer);
+    }
+    if scene.name == Some("players-banner") {
+        banner_players_scene(&mut renderer, &icons, textured);
+    }
     if let Some(
-        name @ ("hand-empty" | "hand-sword" | "hand-block" | "hand-chest" | "hand-skull"
-        | "hand-banner" | "hand-night" | "hand-cave" | "hand-torch" | "hand-glint"
-        | "hand-map" | "hand-glint-green" | "hand-block-old" | "hand-block-new"
-        | "hand-bow-old" | "hand-bow-new" | "hand-eat-old" | "hand-eat-new"),
+        name @ ("hand-empty"
+        | "hand-sword"
+        | "hand-block"
+        | "hand-chest"
+        | "hand-skull"
+        | "hand-banner"
+        | "hand-banner-pattern"
+        | "hand-night"
+        | "hand-cave"
+        | "hand-torch"
+        | "hand-glint"
+        | "hand-map"
+        | "hand-glint-green"
+        | "hand-block-old"
+        | "hand-block-new"
+        | "hand-bow-old"
+        | "hand-bow-new"
+        | "hand-eat-old"
+        | "hand-eat-new"),
     ) = scene.name
     {
         hand_scene(&mut renderer, &icons, name, textured);
@@ -2606,6 +2688,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     if matches!(scene.name, Some("item-glint" | "item-glint-green")) {
         icons.set_needles(0.25, 0.5);
     }
+    containers.settle_book(7);
     let preview = containers.draw(ui, &font, &inventory, &icons, &lang, &effects);
     #[cfg(feature = "dev")]
     if let Some(menu) = pack_menu {
@@ -2660,6 +2743,11 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             &Arc::new(Translations::default()),
         );
         title.pump_icons(&renderer);
+    }
+    if let Some((anchor, pose)) = containers.book() {
+        renderer
+            .gui_entities_mut()
+            .gui_book(anchor, crate::app::ENCHANT_BOOK_SCALE, &pose);
     }
     if let Some(preview) = preview {
         let mut own = snapshot_player(Vec3::ZERO, 0.0, SkinModel::Classic, custom, textured);

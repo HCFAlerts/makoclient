@@ -35,10 +35,12 @@ pub struct StaticMesh {
     pub beams: Vec<TileVertex>,
     pub books: Vec<[i32; 3]>,
     pub spawners: Vec<([i32; 3], u8)>,
+    pub beacons: usize,
 }
 
 impl StaticMesh {
     pub fn clear(&mut self) {
+        self.beacons = 0;
         self.opaque.clear();
         self.beams.clear();
         self.books.clear();
@@ -184,6 +186,28 @@ pub struct BeamSegment {
     pub from: i32,
     pub to: i32,
     pub color: [f32; 3],
+}
+
+const BEACON_BASE_BLOCKS: [u16; 4] = [41, 42, 57, 133];
+const BEACON_MAX_LEVELS: i32 = 4;
+
+pub fn beacon_levels(world: &World, at: [i32; 3]) -> u8 {
+    let mut levels = 0;
+    for level in 1..=BEACON_MAX_LEVELS {
+        let y = at[1] - level;
+        if y < 0 {
+            break;
+        }
+        let complete = (at[0] - level..=at[0] + level).all(|x| {
+            (at[2] - level..=at[2] + level)
+                .all(|z| BEACON_BASE_BLOCKS.contains(&world.block(x, y, z).id()))
+        });
+        if !complete {
+            break;
+        }
+        levels = level;
+    }
+    levels as u8
 }
 
 pub fn beam_segments(world: &World, at: [i32; 3]) -> Vec<BeamSegment> {
@@ -513,9 +537,8 @@ impl TileBuilder {
                     self.banner(at, tile.block, base, patterns, light, &mut mesh.opaque);
                 }
                 TileKind::Beacon => {
-                    if let TileData::Beacon { levels } = &tile.data
-                        && *levels > 0
-                    {
+                    mesh.beacons += 1;
+                    if beacon_levels(world, at) > 0 {
                         self.beam(world, at, &mut mesh.beams);
                     }
                 }
@@ -1219,6 +1242,45 @@ mod tests {
         assert_eq!((open[0].from, open[0].to), (11, BEAM_TOP));
         world.set_block(1, 40, 1, BlockState::new(1, 0));
         assert!(beam_segments(&world, [1, 10, 1]).is_empty());
+    }
+
+    fn pyramid(world: &mut World, at: [i32; 3], layers: i32, block: u16) {
+        for level in 1..=layers {
+            for x in at[0] - level..=at[0] + level {
+                for z in at[2] - level..=at[2] + level {
+                    world.set_block(x, at[1] - level, z, BlockState::new(block, 0));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_levels_come_from_the_pyramid_in_the_world() {
+        let mut world = world_with_column();
+        let at = [8, 10, 8];
+        world.set_block(at[0], at[1], at[2], BlockState::new(138, 0));
+        assert_eq!(beacon_levels(&world, at), 0);
+        pyramid(&mut world, at, 1, 42);
+        assert_eq!(beacon_levels(&world, at), 1);
+        pyramid(&mut world, at, 3, 57);
+        assert_eq!(beacon_levels(&world, at), 3);
+        pyramid(&mut world, at, 4, 133);
+        assert_eq!(beacon_levels(&world, at), 4);
+        world.set_block(at[0] + 4, at[1] - 4, at[2] - 4, BlockState::new(1, 0));
+        assert_eq!(beacon_levels(&world, at), 3);
+        world.set_block(at[0], at[1] - 2, at[2], BlockState::new(41, 0));
+        world.set_block(at[0] + 1, at[1] - 2, at[2], BlockState::new(20, 0));
+        assert_eq!(beacon_levels(&world, at), 1);
+    }
+
+    #[test]
+    fn a_pyramid_near_the_bottom_of_the_world_stops_at_y_zero() {
+        let mut world = world_with_column();
+        let at = [8, 2, 8];
+        pyramid(&mut world, at, 2, 41);
+        assert_eq!(beacon_levels(&world, at), 2);
+        assert_eq!(beacon_levels(&world, [8, 1, 8]), 1);
+        assert_eq!(beacon_levels(&world, [8, 0, 8]), 0);
     }
 
     #[test]

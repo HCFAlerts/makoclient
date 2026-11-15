@@ -1,5 +1,6 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
+pub mod banner_look;
 pub mod biome;
 pub mod blocks;
 pub mod border;
@@ -20,6 +21,7 @@ pub mod smoothing;
 pub mod sound_type;
 pub mod tiles;
 
+pub use banner_look::{BannerLook, MAX_BANNER_LAYERS};
 pub use border::{Border, BorderMotion};
 pub use breaks::BlockBreaks;
 pub use dragon::{DragonTrail, MOB_ENDER_DRAGON};

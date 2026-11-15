@@ -9,6 +9,7 @@ use crate::banner_tex::BannerSlots;
 
 const REBUILD_INTERVAL: Duration = Duration::from_millis(250);
 const MOVE_REBUILD: f32 = 32.0;
+const BEACON_INTERVAL: Duration = Duration::from_secs(4);
 
 pub struct TileView {
     started: Instant,
@@ -99,7 +100,16 @@ impl TileView {
         let ticks = self.started.elapsed().as_secs_f32() * 20.0;
         let version = (world.tiles.version(), world.tiles.len());
         let now = Instant::now();
-        if needs_rebuild(self.built_at, self.version != Some(version), now, eye) {
+        let beacon_due = self.mesh.beacons > 0
+            && self
+                .built_at
+                .is_some_and(|(at, _)| now.duration_since(at) >= BEACON_INTERVAL);
+        if needs_rebuild(
+            self.built_at,
+            self.version != Some(version) || beacon_due,
+            now,
+            eye,
+        ) {
             builder.build_static(world, &mut self.mesh, eye);
             renderer.set_tiles_static(&self.mesh.opaque, &self.mesh.beams);
             self.version = Some(version);

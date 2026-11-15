@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use mako_assets::{BANNER_CELL, BANNER_SLOTS, Image, TileSheet};
 use mako_protocol::nbt::{Nbt, read_root};
 use mako_render::tile_mesh::{dye_color, pattern_file};
-use mako_world::ItemStack;
+use mako_world::{BannerLook, ItemStack};
 
 const MAX_LAYERS: usize = 16;
 const BASE_MASK: &str = "base";
@@ -38,6 +38,22 @@ impl BannerSpec {
             .int("Base")
             .map_or((stack.damage & 15) as u8, |base| (base & 15) as u8);
         Some(Self { base, layers })
+    }
+
+    pub fn from_look(look: &BannerLook) -> Option<Self> {
+        let layers: Vec<(&'static str, u8)> = (0..usize::from(look.count))
+            .filter_map(|index| {
+                let file = pattern_file(look.layer_code(index)?)?;
+                Some((file, look.layer_color(index)))
+            })
+            .collect();
+        if layers.is_empty() {
+            return None;
+        }
+        Some(Self {
+            base: look.base,
+            layers,
+        })
     }
 
     pub fn key(&self) -> u64 {
@@ -189,6 +205,13 @@ mod tests {
         assert_eq!(spec.layers.len(), 2);
         let spec = BannerSpec::from_stack(&tagged(&[("bs", 1)], None)).expect("patterns");
         assert_eq!(spec.base, 4);
+    }
+
+    #[test]
+    fn a_worn_banner_gives_the_same_spec_as_the_stack() {
+        let stack = tagged(&[("bs", 1), ("zz", 2), ("cr", 7)], Some(9));
+        let look = mako_world::Worn::from_stack(&stack).banner.expect("look");
+        assert_eq!(BannerSpec::from_look(&look), BannerSpec::from_stack(&stack));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use rustc_hash::FxHashMap;
 
+use crate::banner_look::BannerLook;
 use crate::dragon::{DragonTrail, MOB_ENDER_DRAGON, wrap_degrees_f32};
 use crate::inventory::ItemStack;
 use crate::smoothing::Smoothed;
@@ -78,6 +79,7 @@ pub struct Worn {
     pub damage: i16,
     pub dye: Option<u32>,
     pub enchanted: bool,
+    pub banner: Option<BannerLook>,
 }
 
 impl Worn {
@@ -87,6 +89,7 @@ impl Worn {
             damage: stack.damage,
             dye: stack.dye,
             enchanted: stack.glints(),
+            banner: BannerLook::from_item(stack.item, stack.damage, stack.raw_tag.as_deref()),
         }
     }
 
@@ -96,6 +99,7 @@ impl Worn {
             damage: 0,
             dye: None,
             enchanted: false,
+            banner: None,
         }
     }
 }

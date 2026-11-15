@@ -11,11 +11,12 @@ use mako_inventory::text_edit::{Clipboard, EditKey};
 use mako_inventory::{Kind, Session, TABS};
 use mako_protocol::play::ClientPacket;
 use mako_protocol::play::serverbound::EnchantItem;
-use mako_render::{Ui, rgb, rgba};
+use mako_render::{BookPose, Ui, rgb, rgba};
 use mako_world::{Effect, Effects, Inventory, ItemStack};
 
 use crate::anvil::AnvilField;
 use crate::chat::{self, Translations};
+use crate::enchant_book::BookAnim;
 use crate::enchant_ui::{self, Hint, NameParts};
 use crate::font::BitmapFont;
 use crate::items::ItemIcons;
@@ -43,6 +44,14 @@ const ANVIL_FIELD_SHEET_V: f32 = 166.0;
 const ANVIL_DISABLED: u32 = 0x707070;
 const ANVIL_NAME_UNITS: usize = 40;
 const KNOB_U: f32 = 232.0;
+const BOOK_ANCHOR: (f32, f32) = (30.0, 18.0);
+
+fn seed_from_clock() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as i64)
+}
+
 const ENCHANT_NAME_X: f32 = 62.0;
 const ENCHANT_NAME_WIDTH: f32 = 86.0;
 const ENCHANT_TEXT: u32 = 0x685e4a;
@@ -70,6 +79,8 @@ pub struct ContainerUi {
     shift: bool,
     ctrl: bool,
     started: Instant,
+    book: BookAnim,
+    book_anchor: Option<(f32, f32)>,
     dragging: bool,
     anvil: AnvilField,
     search_view: FieldView,
@@ -102,10 +113,21 @@ impl ContainerUi {
             shift: false,
             ctrl: false,
             started: Instant::now(),
+            book: BookAnim::new(seed_from_clock()),
+            book_anchor: None,
             dragging: false,
             anvil: AnvilField::new(),
             search_view: FieldView::default(),
         }
+    }
+
+    pub fn settle_book(&mut self, ticks: u32) {
+        let offers = (0..3).any(|row| self.session.property(row) != 0);
+        self.book.settle(None, offers, ticks);
+    }
+
+    pub fn book(&self) -> Option<((f32, f32), BookPose)> {
+        self.book_anchor.map(|anchor| (anchor, self.book.pose()))
     }
 
     pub fn is_open(&self) -> bool {
@@ -538,6 +560,16 @@ impl ContainerUi {
                 let label = translate(lang, "container.inventory");
                 font.draw_flat(ui, ox + 8.0, oy + gh - 94.0, &label, rgb(TEXT));
             }
+        }
+        self.book_anchor = None;
+        if window.layout.kind == Kind::Enchanting {
+            ui.split_for_models();
+            let item = window.stack(inv, 0).map(|stack| (stack.item, stack.damage));
+            let offers = (0..3).any(|row| self.session.property(row) != 0);
+            self.book.update(Instant::now(), item, offers);
+            self.book_anchor = Some((ox + BOOK_ANCHOR.0, oy + BOOK_ANCHOR.1));
+        } else {
+            self.book.reset();
         }
         self.draw_progress(ui, font, inv, lang, (ox, oy), (gw, gh), (sx, sy));
         if window.layout.kind == Kind::Anvil {

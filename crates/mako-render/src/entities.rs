@@ -96,8 +96,8 @@ const PLAIN_COLOR: Color = [0.03, 0.45, 1.0, 1.0];
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct EntityVertex {
-    pos: [f32; 3],
+pub(crate) struct EntityVertex {
+    pub(crate) pos: [f32; 3],
     uv: [f32; 2],
     color: Color,
     extra: [f32; 2],
@@ -120,9 +120,9 @@ const GLINT_VANILLA_TINT: [f32; 3] = [0.5, 0.25, 0.8];
 const GLINT_SCROLL: [f32; 2] = [0.07, 0.025];
 
 #[derive(Debug, Default)]
-struct Batch {
-    vertices: Vec<EntityVertex>,
-    indices: Vec<u32>,
+pub(crate) struct Batch {
+    pub(crate) vertices: Vec<EntityVertex>,
+    pub(crate) indices: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -236,7 +236,7 @@ pub struct PlayerInstance {
 
 #[derive(Debug)]
 pub struct EntityMesh {
-    batches: [Batch; LAYERS],
+    pub(crate) batches: [Batch; LAYERS],
     lamp: [f32; 3],
     glint_on: bool,
     glint_time: f32,

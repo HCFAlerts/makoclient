@@ -192,18 +192,23 @@ impl ItemIcons {
 
     pub fn held_named(&self, name: &str, worn: &Worn) -> Option<HeldItem<'_>> {
         let model = self.models.held(name)?;
+        let banner_shift = self.worn_banner_shift(worn);
         let mut tints = [[1.0; 4]; 5];
         for (layer, tint) in tints.iter_mut().enumerate() {
-            let color = self.tint_for(worn.item, worn.damage, worn.dye, layer as u8);
+            let color = if banner_shift.is_some() {
+                WHITE
+            } else {
+                self.tint_for(worn.item, worn.damage, worn.dye, layer as u8)
+            };
             *tint = shaded(color, 1.0);
         }
-        let uv_shift = match self.models.get(name) {
+        let uv_shift = banner_shift.unwrap_or_else(|| match self.models.get(name) {
             Some(ItemModel::Flat(layers)) => layers.first().map_or([0.0; 2], |layer| {
                 let icon = self.needle_icon(worn.item, layer.icon);
                 [icon[0] - layer.icon[0], icon[1] - layer.icon[1]]
             }),
             _ => [0.0; 2],
-        };
+        });
         Some(HeldItem {
             model,
             enchanted: worn.enchanted || self.shiny(worn.item),
@@ -242,8 +247,18 @@ impl ItemIcons {
         if stack.item != ITEM_BANNER {
             return None;
         }
-        let spec = BannerSpec::from_stack(stack)?;
-        let slot = self.banners.lock().ok()?.lookup(&spec)?;
+        self.spec_shift(&BannerSpec::from_stack(stack)?)
+    }
+
+    fn worn_banner_shift(&self, worn: &Worn) -> Option<[f32; 2]> {
+        if worn.item != ITEM_BANNER {
+            return None;
+        }
+        self.spec_shift(&BannerSpec::from_look(worn.banner.as_ref()?)?)
+    }
+
+    fn spec_shift(&self, spec: &BannerSpec) -> Option<[f32; 2]> {
+        let slot = self.banners.lock().ok()?.lookup(spec)?;
         let (x, y) = banner_slot_origin(slot)?;
         Some([
             x as f32 - BANNER_TEXTURE_AT.0 as f32,
