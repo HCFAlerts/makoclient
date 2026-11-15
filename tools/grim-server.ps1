@@ -56,9 +56,11 @@ function Get-ModrinthPick($slug, $mc) {
   [pscustomobject]@{ slug = $slug; version = $pick.version_number; filename = $file.filename; url = $file.url; sha512 = $file.hashes.sha512 }
 }
 
+$wantedMc = if ($McVersion) { $McVersion } else { "1.8.8" }
 $lock = $null
-if ((Test-Path $lockFile) -and -not $Update -and -not $McVersion) {
+if ((Test-Path $lockFile) -and -not $Update) {
   $lock = Get-Content $lockFile -Raw | ConvertFrom-Json
+  if ($lock.minecraft -ne $wantedMc) { $lock = $null }
 }
 
 if (-not $lock) {
@@ -71,8 +73,8 @@ if (-not $lock) {
   $candidates = @()
   foreach ($group in $paperProject.versions.PSObject.Properties) { $candidates += $group.Value }
   $candidates = $candidates | Where-Object { $_ -notmatch "-" }
-  if ($McVersion) {
-    $mc = $McVersion
+  if ($wantedMc -ne "latest") {
+    $mc = $wantedMc
     if ($grimRel.game_versions -notcontains $mc) { throw "GrimAC $($grimRel.version_number) does not list Minecraft $mc" }
   } else {
     $mc = $candidates | Where-Object { $grimRel.game_versions -contains $_ } | Select-Object -First 1
@@ -81,15 +83,11 @@ if (-not $lock) {
   $build = Invoke-RestMethod "https://fill.papermc.io/v3/projects/paper/versions/$mc/builds/latest" -Headers $headers
   if ($build.channel -ne "STABLE") { throw "latest Paper $mc build $($build.id) is $($build.channel), not STABLE" }
   $dl = $build.downloads."server:default"
+  $slugs = if ($mc -like "1.8.*") { @("grimac") } else { @("grimac", "viaversion", "viabackwards", "viarewind") }
   $lock = [pscustomobject]@{
     minecraft = $mc
     paper = [pscustomobject]@{ build = $build.id; filename = $dl.name; url = $dl.url; sha256 = $dl.checksums.sha256 }
-    plugins = @(
-      (Get-ModrinthPick "grimac" $mc),
-      (Get-ModrinthPick "viaversion" $mc),
-      (Get-ModrinthPick "viabackwards" $mc),
-      (Get-ModrinthPick "viarewind" $mc)
-    )
+    plugins = @($slugs | ForEach-Object { Get-ModrinthPick $_ $mc })
   }
 }
 
@@ -117,6 +115,8 @@ foreach ($pl in $lock.plugins) {
   $prefix = ($pl.filename -replace "-\d.*$", "")
   Get-ChildItem $plugins -Filter "$prefix-*.jar" | Where-Object { $_.Name -ne $pl.filename } | Remove-Item -Force
 }
+$keep = @($lock.plugins | ForEach-Object { $_.filename })
+Get-ChildItem $plugins -Filter "*.jar" | Where-Object { $keep -notcontains $_.Name } | Remove-Item -Force
 $lock | ConvertTo-Json -Depth 5 | Set-Content $lockFile
 
 $eula = Join-Path $dir "eula.txt"
@@ -143,7 +143,6 @@ $wanted = [ordered]@{
   "online-mode" = "false"
   "allow-flight" = "false"
   "spawn-protection" = "0"
-  "level-type" = "minecraft:flat"
   "generate-structures" = "false"
   "view-distance" = "6"
   "simulation-distance" = "6"
@@ -159,7 +158,15 @@ $wanted = [ordered]@{
   "motd" = "Mako Grim test server"
 }
 foreach ($k in $wanted.Keys) { Set-Property $props $k $wanted[$k] }
-$flatSettings = '{"biome":"minecraft:plains","features":false,"lakes":false,"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:stone","height":127},{"block":"minecraft:dirt","height":2},{"block":"minecraft:grass_block","height":1}],"structure_overrides":[]}'
+$legacy = $lock.minecraft -like "1.8.*"
+if ($legacy) {
+  Set-Property $props "level-type" "FLAT"
+  Set-Property $props "use-native-transport" "false"
+  $flatSettings = '3;minecraft:bedrock,127*minecraft:stone,2*minecraft:dirt,minecraft:grass;1;'
+} else {
+  Set-Property $props "level-type" "minecraft:flat"
+  $flatSettings = '{"biome":"minecraft:plains","features":false,"lakes":false,"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:stone","height":127},{"block":"minecraft:dirt","height":2},{"block":"minecraft:grass_block","height":1}],"structure_overrides":[]}'
+}
 Set-Property $props "generator-settings" $flatSettings
 $worldTag = Join-Path $dir "world.profile"
 if (-not ((Test-Path $worldTag) -and (Get-Content $worldTag -Raw).Trim() -eq $flatSettings)) {
@@ -170,7 +177,9 @@ if (-not ((Test-Path $worldTag) -and (Get-Content $worldTag -Raw).Trim() -eq $fl
   Set-Content $worldTag $flatSettings
 }
 
-$javaArgs = @("-Xms512M", "-Xmx1G", "-jar", "server.jar", "nogui")
+$javaArgs = @("-Xms512M", "-Xmx1G")
+if ($legacy) { $javaArgs += @("--add-opens", "java.base/java.nio=ALL-UNNAMED", "--add-opens", "java.base/java.lang=ALL-UNNAMED") }
+$javaArgs += @("-jar", "server.jar", "nogui")
 $log = Join-Path $dir "logs\latest.log"
 
 function Start-GrimJava {

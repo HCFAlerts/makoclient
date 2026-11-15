@@ -790,10 +790,10 @@ impl ReadLoop {
             ClientboundPacket::KeepAlive(p) => self.queue(&serverbound::KeepAlive { id: p.id })?,
             ClientboundPacket::JoinGame(p) => {
                 self.dimension = i32::from(p.dimension);
-                self.queue(&brand_message()?)?;
                 self.shared.joined.store(true, Ordering::SeqCst);
                 let settings = self.shared.settings().clone();
                 self.queue(&ClientSettings::from(settings))?;
+                self.queue(&brand_message()?)?;
                 self.emit(ServerEvent::Joined {
                     entity_id: p.entity_id,
                     gamemode: p.gamemode,
@@ -878,6 +878,13 @@ impl ReadLoop {
                 effect: p.effect_id,
             })?,
             ClientboundPacket::ConfirmTransaction(p) => {
+                if p.window_id == 0 && !p.accepted {
+                    self.queue(&serverbound::ConfirmTransaction {
+                        window_id: 0,
+                        action: p.action,
+                        accepted: true,
+                    })?;
+                }
                 self.emit(ServerEvent::Transaction {
                     window_id: p.window_id,
                     action: p.action,
@@ -1449,8 +1456,8 @@ mod tests {
                 level_type: "default".into(),
                 reduced_debug_info: false,
             });
-            let _brand = s.read();
             let first = ClientSettings::decode(&s.read()).unwrap();
+            let _brand = s.read();
             let second = ClientSettings::decode(&s.read()).unwrap();
             s.finish();
             (first, second)
@@ -1494,8 +1501,8 @@ mod tests {
                 fly_speed: 0.1,
                 walk_speed: 0.2,
             });
-            let _brand = s.read();
             let _settings = s.read();
+            let _brand = s.read();
             let sent = s.read();
             s.finish();
             sent
@@ -1530,6 +1537,59 @@ mod tests {
     }
 
     #[test]
+    fn inventory_transactions_and_teleports_are_answered_in_arrival_order() {
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login_with_compression();
+            s.send(&join_game());
+            let transaction = |action, accepted| cb::ConfirmTransaction {
+                window_id: 0,
+                action,
+                accepted,
+            };
+            s.send(&transaction(0, false));
+            s.send(&transaction(-1, true));
+            s.send(&cb::PlayerPositionAndLook {
+                x: 0.5,
+                y: 64.0,
+                z: 0.5,
+                yaw: 90.0,
+                pitch: 0.0,
+                flags: 0,
+            });
+            s.send(&transaction(-2, false));
+            s.send(&cb::ConfirmTransaction {
+                window_id: 3,
+                action: 7,
+                accepted: false,
+            });
+            let sent: Vec<Vec<u8>> = (0..5).map(|_| s.read()).collect();
+            s.expect_silence();
+            s.finish();
+            sent
+        });
+        let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        let sent = server.join().unwrap();
+        drop(conn);
+        assert_eq!(sent[0][0], 0x15);
+        assert_eq!(sent[1][0], 0x17);
+        let reply = |action| {
+            serverbound::ConfirmTransaction {
+                window_id: 0,
+                action,
+                accepted: true,
+            }
+            .encode()
+            .unwrap()
+        };
+        assert_eq!(sent[2], reply(0));
+        let teleport = PlayerPositionAndLook::decode(&sent[3]).unwrap();
+        assert!(!teleport.on_ground && teleport.yaw == 90.0);
+        assert_eq!(sent[4], reply(-2));
+    }
+
+    #[test]
     fn client_settings_configured_before_join_are_sent_once() {
         let (listener, port) = listener();
         let server = std::thread::spawn(move || {
@@ -1541,8 +1601,8 @@ mod tests {
             });
             s.expect_silence();
             s.send(&join_game());
-            let _brand = s.read();
             let settings = ClientSettings::decode(&s.read()).unwrap();
+            let _brand = s.read();
             s.finish();
             settings
         });
@@ -1586,8 +1646,8 @@ mod tests {
             let mut s = ServerSide::accept(&listener);
             s.login_with_compression();
             s.send(&join_game());
-            let _brand = s.read();
             let first = ClientSettings::decode(&s.read()).unwrap();
+            let _brand = s.read();
             s.expect_silence();
             s.send(&cb::ChatMessage {
                 json: "step1".into(),
@@ -1654,8 +1714,8 @@ mod tests {
             let mut s = ServerSide::accept(&listener);
             s.login_with_compression();
             s.send(&join_game());
-            let _brand = s.read();
             let _first = ClientSettings::decode(&s.read()).unwrap();
+            let _brand = s.read();
             let second = ClientSettings::decode(&s.read()).unwrap();
             s.finish();
             second
@@ -1868,10 +1928,10 @@ mod tests {
         assert_eq!(reason, "{\"text\":\"done\"}");
 
         let received = server.join().unwrap();
-        let brand = serverbound::PluginMessage::decode(&received[0]).unwrap();
+        let brand = serverbound::PluginMessage::decode(&received[1]).unwrap();
         assert_eq!(brand.channel, "MC|Brand");
         assert_eq!(read_string(&mut &brand.data[..], 255).unwrap(), "mako");
-        let settings = ClientSettings::decode(&received[1]).unwrap();
+        let settings = ClientSettings::decode(&received[0]).unwrap();
         assert_eq!(
             settings,
             ClientSettings {
@@ -2559,8 +2619,8 @@ mod tests {
                     reduced_debug_info: false,
                 });
                 s.send(&cb::KeepAlive { id: 77 });
-                let brand = s.read();
                 let _settings = s.read();
+                let brand = s.read();
                 let keep_alive = serverbound::KeepAlive::decode(&s.read()).unwrap();
                 s.send(&cb::Disconnect { reason: "x".into() });
                 s.finish();
@@ -2845,8 +2905,8 @@ mod tests {
                 reduced_debug_info: false,
             });
             s.send(&sent);
-            let _brand = s.read();
             let _settings = s.read();
+            let _brand = s.read();
             let first = ResourcePackStatus::decode(&s.read()).unwrap();
             let second = ResourcePackStatus::decode(&s.read()).unwrap();
             (first, second)
