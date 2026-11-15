@@ -37,6 +37,7 @@ use crate::ui::{ICON_SIZE, Ui, UiRenderer};
 use crate::water_overlay::{WaterOverlay, WaterView};
 use crate::weather::{Bolt, RainColumn, WeatherRenderer};
 use crate::world_renderer::WorldRenderer;
+use mako_sysmem::threads::{self, FrameThread};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const QUEUED_FRAMES: u32 = 3;
@@ -271,7 +272,8 @@ impl Drop for Worker {
     }
 }
 
-fn next<T>(receiver: &mpsc::Receiver<T>) -> Option<T> {
+fn next<T>(receiver: &mpsc::Receiver<T>, thread: FrameThread) -> Option<T> {
+    threads::sample(thread);
     let waiting = Instant::now();
     loop {
         match receiver.try_recv() {
@@ -280,7 +282,10 @@ fn next<T>(receiver: &mpsc::Receiver<T>) -> Option<T> {
             Err(mpsc::TryRecvError::Empty) if waiting.elapsed() < SPIN => {
                 std::hint::spin_loop();
             }
-            Err(mpsc::TryRecvError::Empty) => return receiver.recv().ok(),
+            Err(mpsc::TryRecvError::Empty) => {
+                threads::slept(thread);
+                return receiver.recv().ok();
+            }
         }
     }
 }
@@ -290,7 +295,7 @@ fn run_encoder(
     receiver: &mpsc::Receiver<Job>,
     encoded: &mpsc::Sender<Encoded>,
 ) {
-    while let Some(job) = next(receiver) {
+    while let Some(job) = next(receiver, FrameThread::Encode) {
         let started = Instant::now();
         let commands = job.encoder.finish();
         stats
@@ -327,7 +332,7 @@ fn run_worker(
 ) {
     let mut in_flight = InFlight::new(MAX_FRAMES_IN_FLIGHT);
     let mut limited = false;
-    while let Some(mut job) = next(receiver) {
+    while let Some(mut job) = next(receiver, FrameThread::Render) {
         let started = Instant::now();
         job.writes.apply(queue);
         let _ = replies.spares.send(job.writes);
@@ -1624,6 +1629,7 @@ impl Renderer {
 
     pub fn render(&mut self, camera: &Camera) -> bool {
         profiling::scope!("render");
+        threads::sample(FrameThread::Main);
         if self.suspended {
             return false;
         }
@@ -1639,9 +1645,12 @@ impl Renderer {
         let (frame, suboptimal) = if skip_present {
             (None, false)
         } else {
-            match &self.worker {
+            let slept = match &self.worker {
                 Some(worker) => worker.presenting.wait_idle(),
                 None => self.gate.wait_idle(),
+            };
+            if slept {
+                threads::slept(FrameThread::Main);
             }
             match surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(frame) => (Some(frame), false),
@@ -1676,7 +1685,9 @@ impl Renderer {
                     pacing.pacer.presented(now);
                 }
             }
-            self.gate.wait_below(QUEUED_FRAMES);
+            if self.gate.wait_below(QUEUED_FRAMES) {
+                threads::slept(FrameThread::Main);
+            }
             let spare = worker.spares.try_recv().unwrap_or_default();
             let job = Job {
                 encoder,

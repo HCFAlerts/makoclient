@@ -24,20 +24,20 @@ impl Gate {
         self.idle.notify_all();
     }
 
-    pub fn wait_idle(&self) {
-        self.wait_below(1);
+    pub fn wait_idle(&self) -> bool {
+        self.wait_below(1)
     }
 
-    pub fn wait_below(&self, limit: u32) {
+    pub fn wait_below(&self, limit: u32) -> bool {
         if self.pending.load(Ordering::Acquire) < limit {
-            return;
+            return false;
         }
         let start = Instant::now();
         while start.elapsed() < SPIN {
             if self.pending.load(Ordering::Acquire) < limit {
                 self.blocked_ns
                     .fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                return;
+                return false;
             }
             std::hint::spin_loop();
         }
@@ -51,6 +51,7 @@ impl Gate {
         drop(guard);
         self.blocked_ns
             .fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        true
     }
 
     pub fn take_blocked(&self) -> Duration {

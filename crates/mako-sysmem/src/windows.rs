@@ -4,7 +4,7 @@ use std::mem::size_of;
 
 use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-use windows_sys::Win32::System::Threading::GetCurrentProcess;
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessorNumber};
 
 pub fn process_memory() -> Option<u64> {
     let size = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
@@ -24,6 +24,11 @@ pub fn process_memory() -> Option<u64> {
     // struct whose `cb` field holds its exact size, and the call only writes into it.
     let ok = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size) };
     (ok != 0).then_some(counters.WorkingSetSize as u64)
+}
+
+pub fn current_cpu() -> u32 {
+    // SAFETY: GetCurrentProcessorNumber takes no arguments and only reads the current CPU.
+    unsafe { GetCurrentProcessorNumber() }
 }
 
 pub fn total_memory() -> Option<u64> {

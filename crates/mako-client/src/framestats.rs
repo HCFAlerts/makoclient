@@ -135,6 +135,7 @@ pub struct Summary {
     pub histogram: Vec<(String, usize)>,
     pub frames_per_second: Vec<usize>,
     pub gpu: Option<GpuSummary>,
+    pub threads: Vec<ThreadSummary>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -153,6 +154,45 @@ pub struct GpuSection {
     pub avg_ms: f64,
     pub max_ms: f64,
     pub share_percent: f64,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ThreadSummary {
+    pub name: &'static str,
+    pub samples: u64,
+    pub moves: u64,
+    pub sleeps: u64,
+    pub cpus: Vec<(u32, u64)>,
+}
+
+fn thread_summaries() -> Vec<ThreadSummary> {
+    use mako_sysmem::threads::{FrameThread, usage};
+    FrameThread::ALL
+        .into_iter()
+        .map(|thread| {
+            let used = usage(thread);
+            let cpus = used
+                .cpus
+                .iter()
+                .map(|&(cpu, count)| format!("{cpu}:{count}"))
+                .collect::<Vec<_>>();
+            eprintln!(
+                "thread {}: cpus {} ({} samples), {} moves, {} sleeps",
+                thread.name(),
+                cpus.join(" "),
+                used.samples,
+                used.moves,
+                used.sleeps,
+            );
+            ThreadSummary {
+                name: thread.name(),
+                samples: used.samples,
+                moves: used.moves,
+                sleeps: used.sleeps,
+                cpus: used.cpus,
+            }
+        })
+        .collect()
 }
 
 impl GpuSummary {
@@ -363,6 +403,9 @@ impl FrameStats {
     pub fn begin(&mut self, now: Instant) {
         let was_recording = self.recording;
         self.recording = now.duration_since(self.started) >= self.warmup;
+        if self.recording && !was_recording {
+            mako_sysmem::threads::reset();
+        }
         if was_recording {
             if let Some(last) = self.last_begin {
                 self.intervals
@@ -461,6 +504,7 @@ impl FrameStats {
             histogram: buckets,
             frames_per_second: per_second,
             gpu: None,
+            threads: thread_summaries(),
         });
         let (shown_p99, shown_worst, shown_over) = self.report_shown();
         self.input_delays.sort_by(f32::total_cmp);
