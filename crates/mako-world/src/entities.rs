@@ -151,7 +151,7 @@ impl Entity {
             looks: 0,
             teleports: 0,
             bed: None,
-            smooth: Smoothed::at(pos, yaw),
+            smooth: Smoothed::at(pos, yaw, pitch),
         }
     }
 
@@ -263,7 +263,7 @@ impl Entities {
         if self.by_id.len() >= MAX_ENTITIES && !self.by_id.contains_key(&id) {
             return false;
         }
-        entity.smooth = Smoothed::at(entity.pos, entity.yaw);
+        entity.smooth = Smoothed::at(entity.pos, entity.yaw, entity.pitch);
         entity.smooth.driven = self.driven == Some(id);
         self.trails.remove(&id);
         self.names.remove(&id);
@@ -328,7 +328,7 @@ impl Entities {
             e.pitch = pitch;
             e.on_ground = on_ground;
             e.looks = e.looks.wrapping_add(1);
-            e.server_move(Some(yaw));
+            e.server_move(Some([yaw, pitch]));
         }
     }
 
@@ -339,7 +339,7 @@ impl Entities {
             e.pitch = pitch;
             e.on_ground = on_ground;
             e.teleports = e.teleports.wrapping_add(1);
-            e.server_teleport(yaw);
+            e.server_teleport([yaw, pitch]);
         }
     }
 

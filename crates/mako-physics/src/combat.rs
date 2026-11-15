@@ -842,7 +842,7 @@ impl Clicker {
             return false;
         }
         if !self.name_tag(world, id, env) {
-            self.turn = Some([entity.smooth.yaw, entity.pitch_degrees()]);
+            self.turn = Some([entity.smooth.yaw, entity.smooth.pitch]);
         }
         true
     }

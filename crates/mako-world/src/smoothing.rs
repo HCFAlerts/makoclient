@@ -18,8 +18,10 @@ const DRIVEN_IGNORE_SQ: f64 = 1.0;
 pub struct Smoothed {
     pub pos: [f64; 3],
     pub yaw: f32,
+    pub pitch: f32,
     target: [f64; 3],
     target_yaw: f64,
+    target_pitch: f64,
     steps: u8,
     velocity: [f64; 3],
     pub motion: [f64; 3],
@@ -27,14 +29,17 @@ pub struct Smoothed {
 }
 
 impl Smoothed {
-    pub fn at(pos: FixedPos, yaw: i8) -> Self {
+    pub fn at(pos: FixedPos, yaw: i8, pitch: i8) -> Self {
         let (x, y, z) = pos.to_blocks();
         let yaw = angle_degrees(yaw);
+        let pitch = angle_degrees(pitch);
         Self {
             pos: [x, y, z],
             yaw,
+            pitch,
             target: [x, y, z],
             target_yaw: f64::from(yaw),
+            target_pitch: f64::from(pitch),
             steps: 0,
             velocity: [0.0; 3],
             motion: [0.0; 3],
@@ -89,15 +94,23 @@ impl Entity {
         (x, y, z)
     }
 
-    pub(crate) fn server_update(&mut self, target: [f64; 3], yaw: Option<i8>, teleport: bool) {
+    pub(crate) fn server_update(
+        &mut self,
+        target: [f64; 3],
+        look: Option<[i8; 2]>,
+        teleport: bool,
+    ) {
         let s = &mut self.smooth;
-        let target_yaw = yaw.map_or(f64::from(s.yaw), |y| f64::from(angle_degrees(y)));
+        let target_yaw = look.map_or(f64::from(s.yaw), |l| f64::from(angle_degrees(l[0])));
+        let target_pitch = look.map_or(f64::from(s.pitch), |l| f64::from(angle_degrees(l[1])));
         if s.driven {
             if teleport {
                 s.pos = target;
                 s.target = target;
                 s.yaw = target_yaw as f32;
                 s.target_yaw = target_yaw;
+                s.pitch = target_pitch as f32;
+                s.target_pitch = target_pitch;
                 s.steps = 0;
                 s.velocity = [0.0; 3];
                 s.motion = [0.0; 3];
@@ -109,6 +122,7 @@ impl Entity {
             }
             s.target = target;
             s.target_yaw = target_yaw;
+            s.target_pitch = target_pitch;
             s.steps = DRIVEN_STEPS;
             s.motion = s.velocity;
             return;
@@ -119,11 +133,14 @@ impl Entity {
             s.target = target;
             s.yaw = target_yaw as f32;
             s.target_yaw = target_yaw;
+            s.pitch = target_pitch as f32;
+            s.target_pitch = target_pitch;
             s.steps = 0;
             return;
         }
         s.target = target;
         s.target_yaw = target_yaw;
+        s.target_pitch = target_pitch;
         s.steps = steps;
         if is_boat(self.kind)
             || matches!(
@@ -138,19 +155,19 @@ impl Entity {
         }
     }
 
-    pub(crate) fn server_move(&mut self, yaw: Option<i8>) {
+    pub(crate) fn server_move(&mut self, look: Option<[i8; 2]>) {
         let (x, y, z) = self.pos.to_blocks();
-        self.server_update([x, y, z], yaw, false);
+        self.server_update([x, y, z], look, false);
     }
 
-    pub(crate) fn server_teleport(&mut self, yaw: i8) {
+    pub(crate) fn server_teleport(&mut self, look: [i8; 2]) {
         let (x, y, z) = self.pos.to_blocks();
         let target = [x, y + TELEPORT_LIFT, z];
         let current = self.smooth.pos;
         let close = (current[0] - target[0]).abs() < TELEPORT_KEEP_XZ
             && (current[1] - target[1]).abs() < TELEPORT_KEEP_Y
             && (current[2] - target[2]).abs() < TELEPORT_KEEP_XZ;
-        self.server_update(if close { current } else { target }, Some(yaw), true);
+        self.server_update(if close { current } else { target }, Some(look), true);
     }
 
     pub(crate) fn server_velocity(&mut self, velocity: [i16; 3]) {
@@ -171,6 +188,7 @@ impl Entity {
             }
             let turn = wrap_degrees(s.target_yaw - f64::from(s.yaw));
             s.yaw = (f64::from(s.yaw) + turn / n) as f32;
+            s.pitch = (f64::from(s.pitch) + (s.target_pitch - f64::from(s.pitch)) / n) as f32;
             s.steps -= 1;
         } else if is_boat(self.kind) {
             for (p, m) in s.pos.iter_mut().zip(s.motion) {
@@ -210,6 +228,19 @@ mod tests {
         assert_eq!(at(&entities).0, 3.0);
         entities.tick_smoothing();
         assert_eq!(at(&entities).0, 3.0);
+    }
+
+    #[test]
+    fn pitch_closes_a_third_of_the_gap_each_tick_like_yaw() {
+        let mut entities = Entities::default();
+        spawn(&mut entities, EntityKind::Mob { kind: 54 });
+        entities.look(1, 0, 64, true);
+        assert_eq!(entities.get(1).unwrap().smooth.pitch, 0.0);
+        entities.tick_smoothing();
+        assert_eq!(entities.get(1).unwrap().smooth.pitch, 30.0);
+        entities.tick_smoothing();
+        entities.tick_smoothing();
+        assert_eq!(entities.get(1).unwrap().smooth.pitch, 90.0);
     }
 
     #[test]
