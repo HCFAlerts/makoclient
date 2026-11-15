@@ -116,11 +116,64 @@ pub struct FrameStats {
     pub fps_limit: Option<u32>,
     world: Option<String>,
     entered: bool,
+    pub benchmark: bool,
+    summary: Option<Summary>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Summary {
+    pub frames: usize,
+    pub seconds: f64,
+    pub fps: f64,
+    pub presented_per_second: f64,
+    pub low_1_percent_fps: f64,
+    pub low_01_percent_fps: f64,
+    pub average_ms: f64,
+    pub p99_ms: f64,
+    pub worst_ms: f64,
+    pub histogram: Vec<(String, usize)>,
+    pub frames_per_second: Vec<usize>,
+}
+
+const HISTOGRAM_MS: [f32; 9] = [0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 50.0];
+
+fn histogram(intervals: &[f32]) -> Vec<(String, usize)> {
+    let mut counts = vec![0usize; HISTOGRAM_MS.len() + 1];
+    for &ms in intervals {
+        let bucket = HISTOGRAM_MS.iter().position(|&edge| ms < edge);
+        counts[bucket.unwrap_or(HISTOGRAM_MS.len())] += 1;
+    }
+    let mut lower = 0.0;
+    let mut rows = Vec::with_capacity(counts.len());
+    for (index, count) in counts.into_iter().enumerate() {
+        let label = match HISTOGRAM_MS.get(index) {
+            Some(&upper) => format!("{lower}-{upper} ms"),
+            None => format!("{lower} ms and more"),
+        };
+        if let Some(&upper) = HISTOGRAM_MS.get(index) {
+            lower = upper;
+        }
+        rows.push((label, count));
+    }
+    rows
+}
+
+fn frames_per_second(begins: &[f32], warmup: f32) -> Vec<usize> {
+    let mut seconds = Vec::new();
+    for &at in begins {
+        let second = (at - warmup).max(0.0) as usize;
+        if seconds.len() <= second {
+            seconds.resize(second + 1, 0);
+        }
+        seconds[second] += 1;
+    }
+    seconds
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Entry {
     Demo,
+    Benchmark,
     World(String),
 }
 
@@ -173,7 +226,34 @@ impl FrameStats {
             fps_limit: var("MAKO_FRAME_STATS_FPS_LIMIT").and_then(|v| v.parse().ok()),
             world,
             entered: false,
+            benchmark: false,
+            summary: None,
         })
+    }
+
+    pub fn benchmark(
+        warmup: u64,
+        seconds: u64,
+        window: Option<(u32, u32)>,
+        fullscreen: bool,
+    ) -> Self {
+        let warmup = warmup.to_string();
+        let seconds = seconds.to_string();
+        let mut stats = Self::from_vars(|key| match key {
+            "MAKO_FRAME_STATS" | "MAKO_FRAME_STATS_DEMO" => Some("1".into()),
+            "MAKO_FRAME_STATS_WARMUP" => Some(warmup.clone()),
+            "MAKO_FRAME_STATS_SECONDS" => Some(seconds.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| unreachable!("the frame stats switch is set"));
+        stats.window = window;
+        stats.fullscreen = fullscreen;
+        stats.benchmark = true;
+        stats
+    }
+
+    pub fn summary(&self) -> Option<&Summary> {
+        self.summary.as_ref()
     }
 
     pub fn entry(&mut self) -> Option<Entry> {
@@ -181,6 +261,9 @@ impl FrameStats {
             return None;
         }
         self.entered = true;
+        if self.benchmark {
+            return Some(Entry::Benchmark);
+        }
         Some(self.world.clone().map_or(Entry::Demo, Entry::World))
     }
 
@@ -268,6 +351,8 @@ impl FrameStats {
             .filter(|&&ms| f64::from(ms) > average * 2.0)
             .count();
         self.report_worst();
+        let per_second = frames_per_second(&self.begins, self.warmup.as_secs_f32());
+        let buckets = histogram(&self.intervals);
         self.intervals.sort_by(|a, b| b.total_cmp(a));
         let low = |share: usize| {
             let worst = &self.intervals[..frames.div_ceil(share)];
@@ -287,6 +372,19 @@ impl FrameStats {
             "frame time: avg {average:.4} ms, 1% low {low_1:.0} fps, 0.1% low {low_01:.0} fps, worst frame {:.3} ms, {stutters} frames over 2x the average",
             self.intervals[0],
         );
+        self.summary = Some(Summary {
+            frames,
+            seconds: total / 1000.0,
+            fps: drawn,
+            presented_per_second: shown,
+            low_1_percent_fps: low_1,
+            low_01_percent_fps: low_01,
+            average_ms: average,
+            p99_ms: f64::from(self.intervals[frames / 100]),
+            worst_ms: f64::from(self.intervals[0]),
+            histogram: buckets,
+            frames_per_second: per_second,
+        });
         let (shown_p99, shown_worst, shown_over) = self.report_shown();
         self.input_delays.sort_by(f32::total_cmp);
         let (input_avg, input_p99) = if self.input_delays.is_empty() {
@@ -465,6 +563,35 @@ mod tests {
         let mut empty =
             stats(&[("MAKO_FRAME_STATS", "1"), ("MAKO_FRAME_STATS_WORLD", "")]).unwrap();
         assert_eq!(empty.entry(), None);
+    }
+
+    #[test]
+    fn the_histogram_puts_each_frame_in_one_bucket() {
+        let rows = histogram(&[0.01, 0.07, 0.07, 0.3, 60.0]);
+        assert_eq!(rows.len(), HISTOGRAM_MS.len() + 1);
+        assert_eq!(rows[0], ("0-0.05 ms".to_string(), 1));
+        assert_eq!(rows[1].1, 2);
+        assert_eq!(rows[3].1, 1);
+        assert_eq!(rows.last().map(|row| row.1), Some(1));
+        assert_eq!(rows.iter().map(|row| row.1).sum::<usize>(), 5);
+    }
+
+    #[test]
+    fn frames_are_counted_per_second_after_the_warmup() {
+        assert_eq!(
+            frames_per_second(&[4.1, 4.5, 5.2, 6.9, 6.95], 4.0),
+            vec![2, 1, 2]
+        );
+    }
+
+    #[test]
+    fn a_benchmark_enters_its_own_world_once() {
+        let mut stats = FrameStats::benchmark(10, 60, Some((1280, 720)), false);
+        assert!(stats.benchmark);
+        assert_eq!(stats.scene, Scene::Still);
+        assert_eq!(stats.window, Some((1280, 720)));
+        assert_eq!(stats.entry(), Some(Entry::Benchmark));
+        assert_eq!(stats.entry(), None);
     }
 
     #[test]

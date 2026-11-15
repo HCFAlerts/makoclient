@@ -799,6 +799,10 @@ impl Renderer {
             .set_atlas(&self.device, self.world.atlas_view());
     }
 
+    pub fn present_mode(&self) -> wgpu::PresentMode {
+        self.config.present_mode
+    }
+
     pub fn adapter_info(&self) -> &wgpu::AdapterInfo {
         &self.adapter_info
     }

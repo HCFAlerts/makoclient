@@ -183,6 +183,8 @@ pub struct Options {
     pub name: String,
     pub capture: Option<Capture>,
     pub session: Option<mako_auth::GameSession>,
+    pub benchmark: Option<crate::benchmark::Settings>,
+    pub backends: Option<wgpu::Backends>,
 }
 
 struct Gfx {
@@ -1034,7 +1036,18 @@ impl App {
             pack_requests: VecDeque::new(),
             game_options,
             limiter: FrameLimiter::default(),
-            frame_stats: crate::framestats::FrameStats::from_env(),
+            frame_stats: options
+                .benchmark
+                .as_ref()
+                .map(|b| {
+                    crate::framestats::FrameStats::benchmark(
+                        b.warmup,
+                        b.seconds,
+                        Some(b.size),
+                        b.fullscreen,
+                    )
+                })
+                .or_else(crate::framestats::FrameStats::from_env),
             world_start: None,
             difficulty: None,
             server_reduced_debug: false,
@@ -1114,7 +1127,11 @@ impl App {
         let size = window.inner_size();
         let mut failure = None;
         let mut opened = None;
-        for backends in backend_candidates() {
+        let candidates = self
+            .options
+            .backends
+            .map_or_else(backend_candidates, |backends| vec![backends]);
+        for backends in candidates {
             let instance = wgpu::Instance::new(
                 wgpu::InstanceDescriptor {
                     backends,
@@ -1462,9 +1479,19 @@ impl App {
         log::info!("entered the demo world");
     }
 
+    fn enter_benchmark(&mut self) {
+        match crate::benchmark::fresh_world() {
+            Ok((saves, folder)) => self.enter_world_in(&saves, &folder),
+            Err(error) => log::warn!("cannot prepare the benchmark world: {error:#}"),
+        }
+    }
+
     fn enter_world(&mut self, folder: &str) {
+        self.enter_world_in(&Saves::new(singleplayer_dir()), folder);
+    }
+
+    fn enter_world_in(&mut self, saves: &Saves, folder: &str) {
         let started = Instant::now();
-        let saves = Saves::new(singleplayer_dir());
         let opened = saves.open(folder).and_then(|(meta, store)| {
             let dir = saves.dir(folder)?;
             Ok((meta, store, dir))
@@ -3305,6 +3332,7 @@ impl App {
             && self.hud.screen == Screen::Playing
             && !self.mod_menu.is_open()
             && !self.options_menu.is_open()
+            && !self.frame_stats.as_ref().is_some_and(|s| s.benchmark)
         {
             self.open_screen(Screen::Paused);
         } else {
@@ -5300,6 +5328,7 @@ impl App {
         {
             match entry {
                 crate::framestats::Entry::Demo => self.enter_demo(),
+                crate::framestats::Entry::Benchmark => self.enter_benchmark(),
                 crate::framestats::Entry::World(folder) => self.enter_world(&folder),
             }
         }
@@ -5766,6 +5795,15 @@ impl App {
         if let Some(s) = &mut self.frame_stats {
             s.phase(10, t_phase.elapsed());
             if s.end(Instant::now(), gfx.renderer.presented_frames()) {
+                if s.benchmark {
+                    finish_benchmark(
+                        self.options.benchmark.as_ref(),
+                        s,
+                        &gfx.renderer,
+                        gfx.window.fullscreen().is_some(),
+                        self.game_options.render_distance,
+                    );
+                }
                 event_loop.exit();
             }
         }
@@ -6145,11 +6183,11 @@ impl ApplicationHandler for App {
             .flatten();
         #[cfg(not(feature = "frame-log"))]
         let limit = self.game_options.fps_limit();
-        let limit = self
-            .frame_stats
-            .as_ref()
-            .and_then(|s| s.fps_limit)
-            .or(limit);
+        let limit = match &self.frame_stats {
+            Some(stats) if stats.benchmark => None,
+            Some(stats) => stats.fps_limit.or(limit),
+            None => limit,
+        };
         let limit = effective_limit(limit, !self.in_game && self.frame_stats.is_none());
         let now = Instant::now();
         match self.limiter.wait_until(now, limit) {
@@ -6167,6 +6205,36 @@ impl ApplicationHandler for App {
             }
         }
     }
+}
+
+fn finish_benchmark(
+    settings: Option<&crate::benchmark::Settings>,
+    stats: &crate::framestats::FrameStats,
+    renderer: &Renderer,
+    fullscreen: bool,
+    render_distance: u8,
+) {
+    let (Some(settings), Some(summary)) = (settings, stats.summary()) else {
+        println!("the benchmark recorded no frames");
+        return;
+    };
+    let run = crate::benchmark::Run {
+        settings,
+        adapter: renderer.adapter_info(),
+        present_mode: renderer.present_mode(),
+        size: renderer.size(),
+        fullscreen,
+        render_distance,
+        summary,
+    };
+    let path = match crate::benchmark::save(&run) {
+        Ok(path) => Some(path),
+        Err(error) => {
+            log::warn!("{error:#}");
+            None
+        }
+    };
+    crate::benchmark::print(&run, path.as_deref());
 }
 
 fn change_dimension(
@@ -6428,6 +6496,8 @@ mod tests {
             name: "ZoomTest".to_string(),
             capture: None,
             session: None,
+            benchmark: None,
+            backends: None,
         });
         app.game_options = GameOptions::default();
         app.mods = Mods::new(ModConfig::default(), None);

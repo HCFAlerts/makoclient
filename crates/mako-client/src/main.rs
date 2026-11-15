@@ -4,6 +4,7 @@ mod animation;
 mod anvil;
 mod app;
 mod banner_tex;
+mod benchmark;
 mod block_properties;
 mod block_ticks;
 mod book;
@@ -130,7 +131,24 @@ fn main() -> Result<()> {
     } else {
         None
     };
-    if session.is_none() && !OFFLINE_ALLOWED {
+    let benchmark = has("--benchmark")
+        .then(|| benchmark::Settings::parse(|flag| value(flag).map(String::from), has))
+        .transpose()?;
+    let backend = value("--backend").map(String::from).or_else(|| {
+        benchmark
+            .as_ref()
+            .and_then(|settings| settings.backend.clone())
+    });
+    let backends = backend
+        .map(|name| {
+            let backends = wgpu::Backends::from_comma_list(&name);
+            if backends.is_empty() {
+                bail!("unknown --backend {name}; use dx12, vulkan, metal or gl");
+            }
+            Ok(backends)
+        })
+        .transpose()?;
+    if session.is_none() && !OFFLINE_ALLOWED && benchmark.is_none() {
         bail!(
             "Start Mako Client from the launcher and sign in with a Microsoft account that owns Minecraft: Java Edition."
         );
@@ -202,12 +220,14 @@ fn main() -> Result<()> {
     let options = Options {
         smoke: has("--smoke"),
         checker: has("--checker"),
-        vsync: !has("--no-vsync"),
+        vsync: !has("--no-vsync") && benchmark.is_none(),
         singleplayer: has("--singleplayer") && (OFFLINE_ALLOWED || session.is_some()),
         connect,
         name: name.to_string(),
         capture,
         session,
+        benchmark,
+        backends,
     };
 
     let event_loop = EventLoop::new()?;
