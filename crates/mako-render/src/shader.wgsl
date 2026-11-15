@@ -38,7 +38,7 @@ fn apply_fog(rgb: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
 }
 
 fn palette_tint(section: u32, index: u32) -> vec3<f32> {
-    let packed = palettes[section * 16u + index];
+    let packed = palettes[section * 128u + index];
     return vec3<f32>(
         f32((packed >> 16u) & 0xFFu),
         f32((packed >> 8u) & 0xFFu),
@@ -138,6 +138,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     let sky = f32(w2 & 0xFFu) * (1.0 / 16.0);
     let block = f32((w2 >> 8u) & 0xFFu) * (1.0 / 16.0);
     let occlusion = 1.0 - 0.2 * f32((w2 >> 16u) & 7u);
+    let tint_top = (w2 >> 31u) << 6u;
 
     var local: vec3<f32>;
     var tile: u32;
@@ -158,7 +159,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
         ) * 0.125;
         local = (whole + fraction - vec3<f32>(16.0)) * (1.0 / 16.0);
         tile = w1 & 0xFFFu;
-        tint_index = (w1 >> 26u) & 0xFu;
+        tint_index = ((w1 >> 26u) & 0xFu) | (((w1 >> 30u) & 3u) << 4u) | tint_top;
         cuv = vec2<f32>(f32((w1 >> 12u) & 0x7Fu), f32((w1 >> 19u) & 0x7Fu)) * (1.0 / 64.0);
         shade_face = (w2 >> 28u) & 7u;
     } else {
@@ -170,7 +171,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
         let corner = (w0 >> 27u) & 3u;
         tile = w1 & 0xFFFu;
         overlay_tile = (w1 >> 12u) & 0xFFFu;
-        tint_index = (w1 >> 24u) & 0xFu;
+        tint_index = ((w1 >> 24u) & 0xFu) | (((w1 >> 30u) & 3u) << 4u) | tint_top;
         let rotation = (w1 >> 28u) & 3u;
         cuv = rotate_uv(corner_uv(face, corner), rotation);
     }

@@ -229,8 +229,14 @@ impl Cells<'_> {
     }
 }
 
-pub const PALETTE_SIZE: usize = 16;
+pub const PALETTE_SIZE: usize = crate::vertex::TINT_SLOTS;
 const WHITE_TINT: u32 = 0xFF_FFFF;
+const LOOKUP_BITS: u32 = 9;
+const LOOKUP_SIZE: usize = 1 << LOOKUP_BITS;
+
+fn lookup_start(color: u32) -> usize {
+    (color.wrapping_mul(0x9E37_79B1) >> (32 - LOOKUP_BITS)) as usize
+}
 const BIOME_PAD: usize = SECTION_SIZE + 2;
 const COLUMNS: usize = SECTION_SIZE * SECTION_SIZE;
 
@@ -259,6 +265,7 @@ struct Tinter {
     origin: [i32; 3],
     colors: Option<&'static BiomeColors>,
     palette: [u32; PALETTE_SIZE],
+    lookup: [u8; LOOKUP_SIZE],
     len: usize,
 }
 
@@ -278,8 +285,15 @@ impl Tinter {
             origin: [0; 3],
             colors: None,
             palette: [WHITE_TINT; PALETTE_SIZE],
+            lookup: Self::empty_lookup(),
             len: 1,
         }
+    }
+
+    fn empty_lookup() -> [u8; LOOKUP_SIZE] {
+        let mut lookup = [0; LOOKUP_SIZE];
+        lookup[lookup_start(WHITE_TINT)] = 1;
+        lookup
     }
 
     fn begin(&mut self, biomes: &[u8; BIOME_PAD * BIOME_PAD], pos: SectionPos) {
@@ -292,6 +306,7 @@ impl Tinter {
         self.ready = 0;
         self.noise_ready = false;
         self.palette = [WHITE_TINT; PALETTE_SIZE];
+        self.lookup = Self::empty_lookup();
         self.len = 1;
     }
 
@@ -344,12 +359,16 @@ impl Tinter {
         self.ready |= 1 << layer;
     }
     fn intern(&mut self, color: u32) -> u32 {
-        let used = &self.palette[..self.len];
-        if let Some(slot) = used.iter().position(|c| *c == color) {
-            return slot as u32;
+        let mut probe = lookup_start(color);
+        while let Some(slot) = self.lookup[probe].checked_sub(1) {
+            if self.palette[usize::from(slot)] == color {
+                return u32::from(slot);
+            }
+            probe = (probe + 1) & (LOOKUP_SIZE - 1);
         }
         if self.len < PALETTE_SIZE {
             self.palette[self.len] = color;
+            self.lookup[probe] = (self.len + 1) as u8;
             self.len += 1;
             return (self.len - 1) as u32;
         }
@@ -1566,12 +1585,39 @@ mod tests {
     fn a_full_palette_falls_back_to_the_nearest_colour() {
         let mut tinter = Tinter::new();
         for i in 1..PALETTE_SIZE as u32 {
-            assert_eq!(tinter.intern(i * 0x10_0000), i);
+            assert_eq!(tinter.intern(i * 0x04_0000), i);
         }
-        let near = tinter.intern(0x30_0001);
+        for i in 1..PALETTE_SIZE as u32 {
+            assert_eq!(tinter.intern(i * 0x04_0000), i);
+        }
+        let near = tinter.intern(0x0C_0001);
         assert_eq!(near, 3);
         assert_eq!(tinter.intern(0xFF_FFFF), 0);
         assert_eq!(tinter.len, PALETTE_SIZE);
+    }
+
+    #[test]
+    fn high_ground_keeps_more_than_fifteen_exact_colours() {
+        const BIOMES: [u8; 4] = [1, 2, 6, 21];
+        let mut w = world();
+        set_biomes(&mut w, ColumnPos { x: 0, z: 0 }, |x, _| BIOMES[x / 4]);
+        for x in 0..16 {
+            for z in 0..16 {
+                w.set_block(x, 80 + z, z, GRASS);
+            }
+        }
+        let mut mesher = Mesher::new().with_biome_colors(colors());
+        let m = mesher.mesh_section(&w, SectionPos { x: 0, y: 5, z: 0 });
+        let used: std::collections::BTreeSet<u32> = fields(&m)
+            .into_iter()
+            .filter(|f| f.face == 0)
+            .map(|f| f.tint)
+            .collect();
+        assert!(used.len() > 15, "{} colours", used.len());
+        assert!(mesher.tinter.len < PALETTE_SIZE, "palette overflowed");
+        let colours: std::collections::BTreeSet<u32> =
+            used.iter().map(|slot| m.tints[*slot as usize]).collect();
+        assert_eq!(colours.len(), used.len());
     }
 
     #[test]
