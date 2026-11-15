@@ -22,6 +22,7 @@ const GLOW_TINT: f32 = 0.35;
 const RAIN_GREY: f32 = 0.6;
 const THUNDER_GREY: f32 = 0.35;
 const INITIAL_VERTICES: usize = 4096;
+const NEAR_MARGIN: f32 = 0.1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CloudSettings {
@@ -120,6 +121,10 @@ fn push_quad(out: &mut Vec<CloudVertex>, p: [[f32; 3]; 4], shade: f32) {
     out.extend_from_slice(&[v(0), v(1), v(2), v(0), v(2), v(3)]);
 }
 
+fn flipped([a, b, c, d]: [[f32; 3]; 4]) -> [[f32; 3]; 4] {
+    [a, d, c, b]
+}
+
 fn runs(
     range: std::ops::Range<i32>,
     mut keep: impl FnMut(i32) -> bool,
@@ -159,11 +164,8 @@ pub fn build_mesh(
             |a, b| {
                 let x0 = a as f32 * CELL;
                 let x1 = b as f32 * CELL;
-                push_quad(
-                    out,
-                    [[x0, top, z0], [x1, top, z0], [x1, top, z1], [x0, top, z1]],
-                    SHADE_TOP,
-                );
+                let quad = [[x0, top, z0], [x1, top, z0], [x1, top, z1], [x0, top, z1]];
+                push_quad(out, if fancy { flipped(quad) } else { quad }, SHADE_TOP);
                 if !fancy {
                     return;
                 }
@@ -172,13 +174,12 @@ pub fn build_mesh(
                     [[x0, 0.0, z0], [x1, 0.0, z0], [x1, 0.0, z1], [x0, 0.0, z1]],
                     SHADE_BOTTOM,
                 );
-                for (x, open) in [(x0, !filled(a - 1, j)), (x1, !filled(b, j))] {
+                for (x, open, outward) in
+                    [(x0, !filled(a - 1, j), false), (x1, !filled(b, j), true)]
+                {
                     if open {
-                        push_quad(
-                            out,
-                            [[x, 0.0, z0], [x, top, z0], [x, top, z1], [x, 0.0, z1]],
-                            SHADE_X,
-                        );
+                        let quad = [[x, 0.0, z0], [x, top, z0], [x, top, z1], [x, 0.0, z1]];
+                        push_quad(out, if outward { quad } else { flipped(quad) }, SHADE_X);
                     }
                 }
             },
@@ -193,15 +194,24 @@ pub fn build_mesh(
                 |a, b| {
                     let x0 = a as f32 * CELL;
                     let x1 = b as f32 * CELL;
-                    push_quad(
-                        out,
-                        [[x0, 0.0, z], [x1, 0.0, z], [x1, top, z], [x0, top, z]],
-                        SHADE_Z,
-                    );
+                    let quad = [[x0, 0.0, z], [x1, 0.0, z], [x1, top, z], [x0, top, z]];
+                    push_quad(out, if dj > 0 { quad } else { flipped(quad) }, SHADE_Z);
                 },
             );
         }
     }
+}
+
+pub fn eye_inside_cloud(mask: &CloudMask, center: (i64, i64), eye: Vec3, fancy: bool) -> bool {
+    let top = if fancy { THICKNESS } else { 0.0 };
+    if eye.y < -NEAR_MARGIN || eye.y > top + NEAR_MARGIN {
+        return false;
+    }
+    let cell = |v: f32| (v / CELL).floor() as i64;
+    let xs = [cell(eye.x - NEAR_MARGIN), cell(eye.x + NEAR_MARGIN)];
+    let zs = [cell(eye.z - NEAR_MARGIN), cell(eye.z + NEAR_MARGIN)];
+    xs.iter()
+        .any(|&i| zs.iter().any(|&j| mask.get(center.0 + i, center.1 + j)))
 }
 
 #[repr(C)]
@@ -233,8 +243,11 @@ pub struct CloudRenderer {
     mask: Option<CloudMask>,
     depth_pipeline: wgpu::RenderPipeline,
     color_pipeline: wgpu::RenderPipeline,
+    culled_depth_pipeline: wgpu::RenderPipeline,
+    culled_color_pipeline: wgpu::RenderPipeline,
     active: bool,
     fancy: bool,
+    cull: bool,
 }
 
 impl CloudRenderer {
@@ -286,7 +299,7 @@ impl CloudRenderer {
         };
         let visible = targets(wgpu::ColorWrites::ALL);
         let hidden = targets(wgpu::ColorWrites::empty());
-        let make = |label, with_color: bool| {
+        let make = |label, with_color: bool, cull: Option<wgpu::Face>| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&pipeline_layout),
@@ -300,7 +313,10 @@ impl CloudRenderer {
                         attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32],
                     })],
                 },
-                primitive: Default::default(),
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: cull,
+                    ..Default::default()
+                },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: depth_format,
                     depth_write_enabled: Some(!with_color),
@@ -311,7 +327,7 @@ impl CloudRenderer {
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
-                    entry_point: Some("fs_main"),
+                    entry_point: Some(if with_color { "fs_main" } else { "fs_depth" }),
                     compilation_options: Default::default(),
                     targets: if with_color { &visible } else { &hidden },
                 }),
@@ -322,8 +338,10 @@ impl CloudRenderer {
         Self {
             device: device.clone(),
             queue: queue.clone(),
-            depth_pipeline: make("cloud depth", false),
-            color_pipeline: make("clouds", true),
+            depth_pipeline: make("cloud depth", false, None),
+            color_pipeline: make("clouds", true, None),
+            culled_depth_pipeline: make("cloud depth culled", false, Some(wgpu::Face::Back)),
+            culled_color_pipeline: make("clouds culled", true, Some(wgpu::Face::Back)),
             vertices: Self::buffer(device, INITIAL_VERTICES),
             capacity: INITIAL_VERTICES,
             uniform,
@@ -334,6 +352,7 @@ impl CloudRenderer {
             mask: None,
             active: false,
             fancy: true,
+            cull: false,
         }
     }
 
@@ -402,6 +421,7 @@ impl CloudRenderer {
             (HEIGHT + LAYER_OFFSET - f64::from(eye.y)) as f32,
             (key.center.1 as f64 * f64::from(CELL) - f64::from(eye.z)) as f32,
         );
+        self.cull = settings.fancy && !eye_inside_cloud(mask, key.center, -origin, true);
         let uniform = CloudUniform {
             view_proj: (*view_proj * Mat4::from_translation(eye)).to_cols_array_2d(),
             color: [color[0], color[1], color[2], ALPHA],
@@ -422,11 +442,16 @@ impl CloudRenderer {
             self.vertices
                 .slice(..u64::from(self.vertex_count) * VERTEX_SIZE),
         );
+        let (depth, color) = if self.cull {
+            (&self.culled_depth_pipeline, &self.culled_color_pipeline)
+        } else {
+            (&self.depth_pipeline, &self.color_pipeline)
+        };
         if self.fancy {
-            pass.set_pipeline(&self.depth_pipeline);
+            pass.set_pipeline(depth);
             pass.draw(0..self.vertex_count, 0..1);
         }
-        pass.set_pipeline(&self.color_pipeline);
+        pass.set_pipeline(color);
         pass.draw(0..self.vertex_count, 0..1);
     }
 }
@@ -612,6 +637,46 @@ mod tests {
                 assert!(v.pos[2] >= low && v.pos[2] <= high);
             }
         }
+    }
+
+    #[test]
+    fn fancy_faces_wind_counter_clockwise_seen_from_outside() {
+        let mut cells = Vec::new();
+        for x in 0..GRID {
+            for z in 0..GRID {
+                if (x * 7 + z * 13) % 3 == 0 || (x + z) % 5 == 0 {
+                    cells.push((x, z));
+                }
+            }
+        }
+        let mask = mask_from(&cells);
+        let mesh = mesh(&mask, (40, 90), 6, true);
+        assert!(!mesh.is_empty());
+        for tri in mesh.chunks(3) {
+            let [a, b, c] = [tri[0].pos, tri[1].pos, tri[2].pos].map(Vec3::from);
+            let normal = (b - a).cross(c - a);
+            let mid = (a + b + c) / 3.0;
+            let inside = mid - normal.normalize() * 0.01;
+            let cell = (
+                40 + (inside.x / CELL).floor() as i64,
+                90 + (inside.z / CELL).floor() as i64,
+            );
+            let within = (0.0..=THICKNESS).contains(&inside.y) && mask.get(cell.0, cell.1);
+            assert!(within, "face at {mid:?} points into the cloud");
+        }
+    }
+
+    #[test]
+    fn the_eye_counts_as_inside_only_within_a_filled_cell() {
+        let mask = mask_from(&[(0, 0)]);
+        let inside = |x, y, z| eye_inside_cloud(&mask, (0, 0), Vec3::new(x, y, z), true);
+        assert!(inside(6.0, 2.0, 6.0));
+        assert!(inside(6.0, THICKNESS + 0.05, 6.0));
+        assert!(inside(-0.05, 2.0, 6.0));
+        assert!(!inside(6.0, THICKNESS + 1.0, 6.0));
+        assert!(!inside(-1.0, 2.0, 6.0));
+        assert!(!inside(18.0, 2.0, 6.0));
+        assert!(!inside(6.0, -1.0, 6.0));
     }
 
     #[test]
