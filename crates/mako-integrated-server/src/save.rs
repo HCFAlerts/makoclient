@@ -17,8 +17,10 @@ const META_FILE: &str = "world.json";
 const CHUNK_FILE: &str = "chunks.bin";
 const MAGIC: &[u8; 4] = b"MSVC";
 const PLAYER_FILE: &str = "player.json";
+const TILES_FILE: &str = "tiles.json";
 const MAX_META_BYTES: u64 = 64 * 1024;
 const MAX_PLAYER_BYTES: u64 = 1024 * 1024;
+const MAX_TILES_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_CHUNK_COUNT: usize = 70_000;
 const MAX_WORLDS: usize = 256;
 const MAX_COORD: f64 = 3.0e7;
@@ -187,6 +189,47 @@ pub struct SavedMobs {
     pub mobs: Vec<SavedMob>,
     #[serde(default)]
     pub populated: Vec<[i32; 2]>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SavedContainer {
+    pub position: [i32; 3],
+    #[serde(default)]
+    pub slots: Vec<SavedSlot>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SavedFurnace {
+    pub position: [i32; 3],
+    #[serde(default)]
+    pub slots: Vec<SavedSlot>,
+    #[serde(default)]
+    pub burn_left: i64,
+    #[serde(default)]
+    pub burn_total: i64,
+    #[serde(default)]
+    pub cook: i64,
+    #[serde(default)]
+    pub experience: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedSign {
+    pub position: [i32; 3],
+    #[serde(default)]
+    pub lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SavedTiles {
+    #[serde(default)]
+    pub chests: Vec<SavedContainer>,
+    #[serde(default)]
+    pub furnaces: Vec<SavedFurnace>,
+    #[serde(default)]
+    pub signs: Vec<SavedSign>,
+    #[serde(default)]
+    pub ender: Vec<SavedSlot>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -665,6 +708,38 @@ pub fn write_player(dir: &Path, player: &PlayerData) -> Result<(), SaveError> {
     write_atomic(&dir.join(PLAYER_FILE), &bytes, "player file")
 }
 
+pub fn read_tiles(dir: &Path) -> Result<SavedTiles, SaveError> {
+    const WHAT: &str = "tile file";
+    let file = match fs::File::open(dir.join(TILES_FILE)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(SavedTiles::default()),
+        Err(error) => return Err(SaveError::io(WHAT)(error)),
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_TILES_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(SaveError::io(WHAT))?;
+    if bytes.len() as u64 > MAX_TILES_BYTES {
+        return Err(SaveError::damaged(WHAT, "it is too large"));
+    }
+    serde_json::from_slice(&bytes).map_err(|_| SaveError::damaged(WHAT, "it cannot be read"))
+}
+
+pub fn write_tiles(dir: &Path, tiles: &SavedTiles) -> Result<(), SaveError> {
+    let path = dir.join(TILES_FILE);
+    if *tiles == SavedTiles::default() {
+        return match fs::remove_file(&path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                Err(SaveError::io("tile file")(error))
+            }
+            _ => Ok(()),
+        };
+    }
+    let bytes = serde_json::to_vec(tiles)
+        .map_err(|_| SaveError::damaged("tile file", "it cannot be written"))?;
+    write_atomic(&path, &bytes, "tile file")
+}
+
 pub fn read_chunks(dir: &Path) -> Result<ChunkStore, SaveError> {
     let path = dir.join(CHUNK_FILE);
     match fs::read(&path) {
@@ -964,6 +1039,42 @@ mod tests {
         assert_eq!(seed_from_text("hello"), Some(99_162_322));
         assert_eq!(seed_from_text("Mako Client"), Some(1_897_513_715));
         assert_eq!(seed_from_text("a"), Some(97));
+    }
+
+    #[test]
+    fn the_tile_file_round_trips_may_be_missing_and_may_be_broken() {
+        let (_guard, saves) = saves();
+        let (folder, _) = saves
+            .create("Hero", 1, GameMode::Survival, 5)
+            .expect("create");
+        let dir = saves.dir(&folder).expect("dir");
+        assert_eq!(read_tiles(&dir).expect("missing"), SavedTiles::default());
+        let tiles = SavedTiles {
+            chests: vec![SavedContainer {
+                position: [1, 2, 3],
+                slots: vec![SavedSlot {
+                    slot: 4,
+                    stack: SavedStack {
+                        item: 1,
+                        count: 3,
+                        ..SavedStack::default()
+                    },
+                }],
+            }],
+            signs: vec![SavedSign {
+                position: [9, 9, 9],
+                lines: vec!["hi".into()],
+            }],
+            ..SavedTiles::default()
+        };
+        write_tiles(&dir, &tiles).expect("write");
+        assert_eq!(read_tiles(&dir).expect("read"), tiles);
+        write_tiles(&dir, &SavedTiles::default()).expect("clear");
+        assert!(!dir.join("tiles.json").exists());
+        fs::write(dir.join("tiles.json"), b"{\"chests\": [").expect("write");
+        assert!(read_tiles(&dir).is_err());
+        fs::write(dir.join("tiles.json"), b"{\"furnaces\": []}").expect("write");
+        assert_eq!(read_tiles(&dir).expect("sparse"), SavedTiles::default());
     }
 
     #[test]

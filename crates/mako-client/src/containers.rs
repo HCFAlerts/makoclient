@@ -220,6 +220,68 @@ impl ContainerUi {
         out
     }
 
+    pub fn set_local(&mut self, local: bool) {
+        self.session.set_local(local);
+    }
+
+    pub fn open_local(
+        &mut self,
+        inv: &mut Inventory,
+        id: u8,
+        kind: &str,
+        title: &str,
+        contents: Vec<Option<ItemStack>>,
+        lang: &Translations,
+    ) -> bool {
+        if self.is_open() {
+            return false;
+        }
+        self.dragging = false;
+        let opened = self.session.server_open(inv, id, kind, contents.len());
+        if !opened {
+            return false;
+        }
+        self.title = chat::plain(&chat::parse(title, lang));
+        if let Some(window) = self.session.container_mut() {
+            for (slot, stack) in window.container.iter_mut().zip(contents) {
+                *slot = stack;
+            }
+        }
+        true
+    }
+
+    pub fn local_window(&self) -> Option<&mako_inventory::Window> {
+        self.session
+            .is_open()
+            .then(|| self.session.window())
+            .filter(|window| window.id != 0)
+    }
+
+    pub fn local_window_mut(&mut self) -> Option<&mut mako_inventory::Window> {
+        self.session.container_mut()
+    }
+
+    pub fn set_window_property(&mut self, window_id: u8, property: i16, value: i16) {
+        self.session.server_property(window_id, property, value);
+    }
+
+    pub fn take_dropped(&mut self) -> Vec<ItemStack> {
+        self.session.take_dropped()
+    }
+
+    pub fn take_returned(&mut self) -> Vec<ItemStack> {
+        self.session.take_returned()
+    }
+
+    pub fn take_closed(&mut self) -> Option<mako_inventory::Window> {
+        self.session.take_closed()
+    }
+
+    pub fn close_local(&mut self, inv: &mut Inventory) {
+        self.creative.server_close();
+        self.session.server_close(inv);
+    }
+
     pub fn open_inventory(&mut self, inv: &Inventory) -> Vec<ClientPacket> {
         if self.is_open() {
             return Vec::new();

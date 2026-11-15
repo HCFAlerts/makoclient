@@ -50,6 +50,10 @@ pub struct Session {
     screen: (i32, i32),
     effects_shown: bool,
     properties: [i16; MAX_PROPERTIES],
+    local: bool,
+    dropped: Vec<ItemStack>,
+    returned: Vec<ItemStack>,
+    closed: Option<Window>,
 }
 
 impl Default for Session {
@@ -74,6 +78,10 @@ impl Session {
             screen: (427, 240),
             effects_shown: false,
             properties: [0; MAX_PROPERTIES],
+            local: false,
+            dropped: Vec::new(),
+            returned: Vec::new(),
+            closed: None,
         };
         session.place();
         session
@@ -81,6 +89,31 @@ impl Session {
 
     pub fn set_creative(&mut self, creative: bool) {
         self.creative = creative;
+    }
+
+    pub fn set_local(&mut self, local: bool) {
+        self.local = local;
+        if !local {
+            self.dropped.clear();
+            self.returned.clear();
+            self.closed = None;
+        }
+    }
+
+    pub fn container_mut(&mut self) -> Option<&mut Window> {
+        self.container.as_mut()
+    }
+
+    pub fn take_dropped(&mut self) -> Vec<ItemStack> {
+        std::mem::take(&mut self.dropped)
+    }
+
+    pub fn take_returned(&mut self) -> Vec<ItemStack> {
+        std::mem::take(&mut self.returned)
+    }
+
+    pub fn take_closed(&mut self) -> Option<Window> {
+        self.closed.take()
     }
 
     pub fn set_screen_size(&mut self, width: i32, height: i32) {
@@ -131,9 +164,11 @@ impl Session {
 
     pub fn reset(&mut self) {
         let creative = self.creative;
+        let local = self.local;
         let screen = self.screen;
         *self = Self::new();
         self.creative = creative;
+        self.local = local;
         self.set_screen_size(screen.0, screen.1);
     }
 
@@ -164,6 +199,9 @@ impl Session {
     }
 
     pub fn server_close(&mut self, inv: &mut Inventory) {
+        if self.local && self.open {
+            self.keep_leftovers(inv);
+        }
         self.cursor = None;
         if self.open && self.container.is_none() {
             self.clear_crafting(inv);
@@ -172,6 +210,29 @@ impl Session {
         self.open = false;
         self.gui = Gui::default();
         self.player.reset_drag();
+    }
+
+    fn keep_leftovers(&mut self, inv: &Inventory) {
+        self.returned.extend(self.cursor.take());
+        match &self.container {
+            None => {
+                for slot in 1..5 {
+                    self.returned.extend(inv.slot(slot).cloned());
+                }
+            }
+            Some(window) => {
+                let grid = match window.layout.kind {
+                    Kind::Crafting => 1..10,
+                    Kind::Anvil | Kind::Enchanting => 0..2,
+                    _ => 0..0,
+                };
+                for slot in grid {
+                    self.returned
+                        .extend(window.container.get(slot).cloned().flatten());
+                }
+                self.closed = Some(window.clone());
+            }
+        }
     }
 
     fn clear_crafting(&mut self, inv: &mut Inventory) {
@@ -305,8 +366,12 @@ impl Session {
         let window = self.container.as_mut().unwrap_or(&mut self.player);
         let action = window.next_action();
         let clicked = window.slot_click(inv, &mut cursor, slot, button, mode, creative);
+        let dropped = std::mem::take(&mut window.dropped);
         let id = window.id;
         self.cursor = cursor;
+        if self.local {
+            self.dropped.extend(dropped);
+        }
         out.push(ClientPacket::ClickWindow(ClickWindow {
             window_id: id,
             slot: slot as i16,
@@ -653,5 +718,84 @@ mod tests {
         session.server_set_slot(&mut inv, 9, 1, Some(ItemStack::new(17, 1, 0)));
         session.server_set_slot(&mut inv, 0, 36, Some(ItemStack::new(3, 1, 0)));
         assert_eq!(result(&session, &inv), Some(ItemStack::new(5, 4, 0)));
+    }
+
+    #[test]
+    fn a_local_session_keeps_what_the_server_would_have_dropped() {
+        let (mut session, mut inv) = open_player();
+        session.set_local(true);
+        session.cursor = Some(ItemStack::new(4, 5, 0));
+        let mut out = Vec::new();
+        session.click(&mut inv, OUTSIDE, 0, 0, &mut out);
+        assert_eq!(session.cursor, None);
+        assert_eq!(session.take_dropped(), vec![ItemStack::new(4, 5, 0)]);
+        session.cursor = Some(ItemStack::new(4, 5, 0));
+        session.click(&mut inv, OUTSIDE, 1, 0, &mut out);
+        assert_eq!(session.take_dropped(), vec![ItemStack::new(4, 1, 0)]);
+        assert_eq!(session.cursor, Some(ItemStack::new(4, 4, 0)));
+        session.cursor = None;
+        inv.set_slot(36, Some(ItemStack::new(3, 8, 0)));
+        let slot = session
+            .window()
+            .layout
+            .slots
+            .iter()
+            .position(|s| matches!(s.store, crate::window::Store::Player(36)))
+            .expect("hotbar slot");
+        session.click(&mut inv, slot as i32, 0, 4, &mut out);
+        assert_eq!(session.take_dropped(), vec![ItemStack::new(3, 1, 0)]);
+        session.click(&mut inv, slot as i32, 1, 4, &mut out);
+        assert_eq!(session.take_dropped(), vec![ItemStack::new(3, 7, 0)]);
+    }
+
+    #[test]
+    fn a_networked_session_records_no_drops() {
+        let (mut session, mut inv) = open_player();
+        session.cursor = Some(ItemStack::new(4, 5, 0));
+        let mut out = Vec::new();
+        session.click(&mut inv, OUTSIDE, 0, 0, &mut out);
+        assert!(session.take_dropped().is_empty());
+    }
+
+    #[test]
+    fn closing_a_local_window_returns_the_grid_and_the_cursor() {
+        let (mut session, mut inv) = open_player();
+        session.set_local(true);
+        session.server_set_slot(&mut inv, 0, 1, Some(ItemStack::new(17, 1, 0)));
+        session.cursor = Some(ItemStack::new(3, 2, 0));
+        session.close(&mut inv);
+        assert_eq!(
+            session.take_returned(),
+            vec![ItemStack::new(3, 2, 0), ItemStack::new(17, 1, 0)]
+        );
+        assert_eq!(inv.slot(1), None);
+        assert!(session.take_closed().is_none());
+    }
+
+    #[test]
+    fn closing_a_local_table_returns_the_grid_and_keeps_the_window() {
+        let (mut session, mut inv) = open_player();
+        session.set_local(true);
+        session.close(&mut inv);
+        assert!(session.server_open(&mut inv, 2, "minecraft:crafting_table", 10));
+        let window = session.container_mut().expect("table");
+        window.container[0] = Some(ItemStack::new(5, 4, 0));
+        window.container[3] = Some(ItemStack::new(17, 1, 0));
+        session.close(&mut inv);
+        assert_eq!(session.take_returned(), vec![ItemStack::new(17, 1, 0)]);
+        let closed = session.take_closed().expect("window");
+        assert_eq!(closed.id, 2);
+    }
+
+    #[test]
+    fn closing_a_local_chest_returns_only_the_cursor() {
+        let (mut session, mut inv) = open_player();
+        session.set_local(true);
+        assert!(session.server_open(&mut inv, 2, "minecraft:chest", 27));
+        session.container_mut().expect("chest").container[0] = Some(ItemStack::new(1, 1, 0));
+        session.close(&mut inv);
+        assert!(session.take_returned().is_empty());
+        let closed = session.take_closed().expect("window");
+        assert_eq!(closed.container[0], Some(ItemStack::new(1, 1, 0)));
     }
 }
