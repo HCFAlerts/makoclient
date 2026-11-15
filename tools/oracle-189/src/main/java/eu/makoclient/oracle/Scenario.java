@@ -10,6 +10,8 @@ final class Scenario {
 	int settle = 20;
 	boolean creative;
 	boolean adventure;
+	boolean spectator;
+	boolean wire;
 	boolean sounds;
 	boolean fall;
 	@SerializedName("hit_particles")
@@ -26,6 +28,7 @@ final class Scenario {
 	List<Box> blocks = new ArrayList<>();
 	List<Step> steps = new ArrayList<>();
 	List<Target> entities = new ArrayList<>();
+	Mount mount;
 
 	static final class Start {
 		double x;
@@ -59,6 +62,15 @@ final class Scenario {
 		Integer heldSlot;
 		@SerializedName("client_effect")
 		Effect clientEffect;
+		Effect effect;
+		@SerializedName("raw_effect")
+		Effect rawEffect;
+		@SerializedName("remove_effect")
+		Integer removeEffect;
+		Abilities abilities;
+		Attribute attribute;
+		String gamemode;
+		Boolean mount;
 		Ui ui;
 		Window open;
 		Stack set;
@@ -69,6 +81,24 @@ final class Scenario {
 		Integer hitAnimation;
 		@SerializedName("falling_hit")
 		Boolean fallingHit;
+	}
+
+	static final class Abilities {
+		Boolean allow;
+		Boolean flying;
+		@SerializedName("fly_speed")
+		Float flySpeed;
+		@SerializedName("walk_speed")
+		Float walkSpeed;
+		Boolean invulnerable;
+	}
+
+	static final class Attribute {
+		String name;
+		String uuid;
+		double amount;
+		int operation;
+		boolean remove;
 	}
 
 	static final class Spawn {
@@ -106,6 +136,17 @@ final class Scenario {
 		int[] to;
 		int id;
 		int meta;
+	}
+
+	static final class Mount {
+		String type = "object";
+		int id;
+		String name;
+		double x;
+		double y;
+		double z;
+		float yaw;
+		boolean saddled;
 	}
 
 	static final class Target {

@@ -38,11 +38,18 @@ import net.minecraft.client.particle.Particle;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityType;
 import net.minecraft.entity.ItemEntity;
+import net.minecraft.entity.attribute.AttributeModifier;
+import net.minecraft.entity.attribute.EntityAttribute;
+import net.minecraft.entity.attribute.EntityAttributeInstance;
+import net.minecraft.entity.attribute.EntityAttributes;
 import net.minecraft.entity.effect.StatusEffect;
 import net.minecraft.entity.effect.StatusEffectInstance;
+import net.minecraft.entity.passive.HorseBaseEntity;
+import net.minecraft.entity.vehicle.BoatEntity;
 import net.minecraft.entity.passive.PigEntity;
 import net.minecraft.entity.player.ClientPlayerEntity;
 import net.minecraft.entity.player.OtherClientPlayerEntity;
+import net.minecraft.entity.player.PlayerAbilities;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.entity.player.ServerPlayerEntity;
 import net.minecraft.inventory.Inventory;
@@ -63,13 +70,16 @@ import net.minecraft.network.packet.c2s.play.PlayerActionC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerInteractBlockC2SPacket;
 import net.minecraft.util.PacketByteBuf;
 import net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket;
+import net.minecraft.network.packet.c2s.play.PlayerInputC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket;
+import net.minecraft.network.packet.c2s.play.UpdatePlayerAbilitiesC2SPacket;
 import net.minecraft.network.packet.s2c.play.BlockUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.ChatMessageS2CPacket;
 import net.minecraft.network.packet.s2c.play.ChunkDeltaUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.CloseScreenS2CPacket;
 import net.minecraft.network.packet.s2c.play.ConfirmGuiActionS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntitySpawnS2CPacket;
+import net.minecraft.network.packet.s2c.play.EntityStatusEffectS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityStatusS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityVelocityUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityAnimationS2CPacket;
@@ -121,11 +131,14 @@ public final class Oracle {
 	private List<Map<String, Object>> packets = new ArrayList<>();
 	private boolean capturing;
 	private final List<Entity> targets = new ArrayList<>();
+	private Entity mounted;
 	private final List<Integer> spawnedEntities = new ArrayList<>();
 	private List<Map<String, Object>> boxes;
 	private boolean combat;
 	private boolean focused;
 	private LevelInfo.GameMode modeNow = LevelInfo.GameMode.SURVIVAL;
+	private boolean abilitiesTouched;
+	private final List<Object[]> modifiersAdded = new ArrayList<>();
 	private ItemStack lastHeld;
 	private Thread tickThread;
 	private List<Map<String, Object>> received = new ArrayList<>();
@@ -171,6 +184,13 @@ public final class Oracle {
 				break;
 			case WAIT_WORLD:
 				if (mc.player != null && mc.world != null && serverPlayer(mc) != null) {
+					IntegratedServer world = mc.getServer();
+					world.submit(() -> {
+						ServerWorld overworld = world.getWorld(0);
+						overworld.getGameRules().setGameRule("doMobSpawning", "false");
+						overworld.getGameRules().setGameRule("doDaylightCycle", "false");
+						overworld.setTimeOfDay(6000L);
+					});
 					ChatItemProbe.record(mc);
 					if (outlineOut != null) {
 						OutlineProbe.record(mc, outlineOut);
@@ -223,6 +243,7 @@ public final class Oracle {
 					pitch = scenario.start.pitch;
 					pinRotation(mc);
 					spawnTargets(mc);
+					spawnMount(mc);
 				}
 				break;
 			case SETTLE:
@@ -243,6 +264,13 @@ public final class Oracle {
 					last.put("sprinting", sent.makoLastSprinting());
 					last.put("sneaking", sent.makoLastSneaking());
 					initial.put("last_sent", last);
+					initial.put("entity_id", mc.player.getEntityId());
+					if (mounted != null) {
+						initial.put("vehicle", vehicleState(mounted));
+					}
+					initial.put("effects", effectsState(mc.player));
+					initial.put("attributes", attributesState(mc.player, false));
+					initial.put("abilities", abilitiesState(mc.player));
 					if (scenario.windows()) {
 						initial.put("ui", uiState(mc));
 					}
@@ -312,6 +340,18 @@ public final class Oracle {
 					state.put("received", received);
 					received = new ArrayList<>();
 				}
+				if (mounted != null) {
+					state.put("vehicle", vehicleState(mounted));
+				}
+				if (scenario.wire) {
+					state.put("effects", effectsState(mc.player));
+					state.put("attributes", attributesState(mc.player, true));
+					state.put("abilities", abilitiesState(mc.player));
+				}
+				if (scenario.wire && !scenario.windows() && !scenario.usesItems() && !scenario.projectiles) {
+					state.put("received", received);
+					received = new ArrayList<>();
+				}
 				if (scenario.projectiles) {
 					state.put("projectiles", projectiles(mc));
 					if (!scenario.usesItems()) {
@@ -358,6 +398,7 @@ public final class Oracle {
 					}
 					mc.focused = focused;
 					removeTargets(mc);
+					removeMount(mc);
 					write();
 					next(mc);
 				}
@@ -554,6 +595,9 @@ public final class Oracle {
 			mc.player.closeHandledScreen();
 		}
 		mc.player.inventory.setCursorStack(null);
+		for (StatusEffectInstance effect : new ArrayList<>(mc.player.getStatusEffectInstances())) {
+			mc.player.removeEffect(effect.getEffectId());
+		}
 		if (target.fall) {
 			mc.player.fallDistance = 0.0F;
 		}
@@ -575,6 +619,9 @@ public final class Oracle {
 				fill(world, box, Block.getById(box.id).stateFromData(box.meta));
 			}
 			ServerPlayerEntity player = server.getPlayerManager().getPlayers().get(0);
+			if (player.vehicle != null) {
+				player.startRiding(null);
+			}
 			player.getHungerManager().setFoodLevel(target.food);
 			player.setHealth(20.0F);
 			if (target.fall) {
@@ -582,6 +629,11 @@ public final class Oracle {
 			}
 			player.extinguish();
 			player.clearStatusEffects();
+			for (Object[] added : modifiersAdded) {
+				EntityAttributeInstance instance = player.getAttributeContainer().get((EntityAttribute) added[0]);
+				instance.method_6193((AttributeModifier) added[1]);
+			}
+			modifiersAdded.clear();
 			player.addStatusEffect(new StatusEffectInstance(StatusEffect.FIRE_RESISTANCE.getId(), 1000000, 0, false, false));
 			for (Scenario.Effect effect : target.effects) {
 				player.addStatusEffect(new StatusEffectInstance(effect.id, effect.duration, effect.amplifier, false, false));
@@ -610,12 +662,16 @@ public final class Oracle {
 				player.inventory.armor[stack.slot] = stack(stack);
 			}
 			LevelInfo.GameMode mode = target.adventure ? LevelInfo.GameMode.ADVENTURE
+					: target.spectator ? LevelInfo.GameMode.SPECTATOR
 					: target.creative ? LevelInfo.GameMode.CREATIVE : LevelInfo.GameMode.SURVIVAL;
-			if (mode != modeNow) {
+			if (mode != modeNow || abilitiesTouched) {
 				player.interactionManager.setGameMode(mode);
+				player.abilities.setFlySpeed(0.05F);
+				player.abilities.setWalkSpeed(0.1F);
 				player.networkHandler.sendPacket(new GameStateChangeS2CPacket(3, (float) mode.getId()));
 				player.networkHandler.sendPacket(new PlayerAbilitiesS2CPacket(player.abilities));
 				modeNow = mode;
+				abilitiesTouched = false;
 			}
 			player.networkHandler.requestTeleport(target.start.x, target.start.y, target.start.z,
 					target.start.yaw, target.start.pitch);
@@ -682,6 +738,82 @@ public final class Oracle {
 					spawned.add(particle);
 					births.add(ParticleProbe.state(particle, true));
 				}
+			}
+			if (event.effect != null) {
+				Scenario.Effect effect = event.effect;
+				server.submit(() -> serverPlayer(mc).addStatusEffect(
+						new StatusEffectInstance(effect.id, effect.duration, effect.amplifier, false, false)));
+			}
+			if (event.rawEffect != null) {
+				Scenario.Effect effect = event.rawEffect;
+				server.submit(() -> {
+					ServerPlayerEntity player = serverPlayer(mc);
+					player.networkHandler.sendPacket(new EntityStatusEffectS2CPacket(player.getEntityId(),
+							new StatusEffectInstance(effect.id, effect.duration, effect.amplifier, false, false)));
+				});
+			}
+			if (event.removeEffect != null) {
+				int id = event.removeEffect;
+				server.submit(() -> serverPlayer(mc).removeEffect(id));
+			}
+			if (event.abilities != null) {
+				Scenario.Abilities spec = event.abilities;
+				abilitiesTouched = true;
+				server.submit(() -> {
+					ServerPlayerEntity player = serverPlayer(mc);
+					PlayerAbilities abilities = player.abilities;
+					if (spec.allow != null) {
+						abilities.allowFlying = spec.allow;
+					}
+					if (spec.flying != null) {
+						abilities.flying = spec.flying;
+					}
+					if (spec.flySpeed != null) {
+						abilities.setFlySpeed(spec.flySpeed);
+					}
+					if (spec.walkSpeed != null) {
+						abilities.setWalkSpeed(spec.walkSpeed);
+					}
+					if (spec.invulnerable != null) {
+						abilities.invulnerable = spec.invulnerable;
+					}
+					player.networkHandler.sendPacket(new PlayerAbilitiesS2CPacket(abilities));
+				});
+			}
+			if (event.attribute != null) {
+				Scenario.Attribute spec = event.attribute;
+				EntityAttribute attribute = "health".equals(spec.name) ? EntityAttributes.GENERIC_MAX_HEALTH
+						: EntityAttributes.GENERIC_MOVEMENT_SPEED;
+				AttributeModifier modifier = new AttributeModifier(UUID.fromString(spec.uuid), "oracle", spec.amount,
+						spec.operation);
+				server.submit(() -> {
+					EntityAttributeInstance instance = serverPlayer(mc).getAttributeContainer().get(attribute);
+					if (spec.remove) {
+						instance.method_6193(modifier);
+					} else {
+						instance.addModifier(modifier);
+						modifiersAdded.add(new Object[] {attribute, modifier});
+					}
+				});
+			}
+			if (event.mount != null) {
+				server.submit(() -> {
+					ServerPlayerEntity player = serverPlayer(mc);
+					BoatEntity boat = new BoatEntity(player.world, player.x, player.y - 0.2, player.z);
+					player.world.spawnEntity(boat);
+					player.startRiding(boat);
+				});
+			}
+			if (event.gamemode != null) {
+				LevelInfo.GameMode mode = LevelInfo.GameMode.byName(event.gamemode);
+				abilitiesTouched = true;
+				modeNow = mode;
+				server.submit(() -> {
+					ServerPlayerEntity player = serverPlayer(mc);
+					player.interactionManager.setGameMode(mode);
+					player.networkHandler.sendPacket(new GameStateChangeS2CPacket(3, (float) mode.getId()));
+					player.networkHandler.sendPacket(new PlayerAbilitiesS2CPacket(player.abilities));
+				});
 			}
 			if (event.clientEffect != null) {
 				Scenario.Effect effect = event.clientEffect;
@@ -919,6 +1051,50 @@ public final class Oracle {
 		}
 	}
 
+	private void spawnMount(MinecraftClient mc) {
+		Scenario.Mount m = scenario.mount;
+		if (m == null) {
+			return;
+		}
+		Entity entity = "mob".equals(m.type) ? EntityType.createInstanceFromRawId(m.id, mc.world)
+				: EntityType.createInstanceFromName(m.name, mc.world);
+		if (entity == null) {
+			throw new IllegalStateException("cannot create mount " + m.type + " " + m.id + " " + m.name);
+		}
+		entity.refreshPositionAndAngles(m.x, m.y, m.z, m.yaw, 0.0F);
+		if (entity instanceof HorseBaseEntity && m.saddled) {
+			((HorseBaseEntity) entity).setSaddled(true);
+		}
+		mc.world.addEntity(FIRST_ENTITY_ID + 50, entity);
+		if (entity instanceof BoatEntity) {
+			((BoatEntity) entity).method_3052(false);
+		}
+		mc.player.startRiding(entity);
+		mounted = entity;
+	}
+
+	private void removeMount(MinecraftClient mc) {
+		if (mounted != null) {
+			mc.player.startRiding(null);
+			mc.world.removeEntity(FIRST_ENTITY_ID + 50);
+			mounted = null;
+		}
+	}
+
+	private static Map<String, Object> vehicleState(Entity e) {
+		Map<String, Object> v = new LinkedHashMap<>();
+		v.put("x", bits(e.x));
+		v.put("y", bits(e.y));
+		v.put("z", bits(e.z));
+		v.put("motion_x", bits(e.velocityX));
+		v.put("motion_y", bits(e.velocityY));
+		v.put("motion_z", bits(e.velocityZ));
+		v.put("yaw", Integer.toHexString(Float.floatToRawIntBits(e.yaw)));
+		v.put("pitch", Integer.toHexString(Float.floatToRawIntBits(e.pitch)));
+		v.put("on_ground", e.onGround);
+		return v;
+	}
+
 	private static boolean removeStrayClientEntities(MinecraftClient mc) {
 		boolean removed = false;
 		for (Entity entity : new ArrayList<>(mc.world.entities)) {
@@ -1001,6 +1177,17 @@ public final class Oracle {
 			spawnedEntities.add(((EntitySpawnS2CPacket) packet).getId());
 		}
 		r.put("type", "entity");
+		r.put("id", id);
+		r.put("wire", packetWire(packet));
+		received.add(r);
+	}
+
+	public void receivedWire(int id, Packet<?> packet) {
+		if (!receiving() || !scenario.wire) {
+			return;
+		}
+		Map<String, Object> r = new LinkedHashMap<>();
+		r.put("type", "wire");
 		r.put("id", id);
 		r.put("wire", packetWire(packet));
 		received.add(r);
@@ -1229,7 +1416,11 @@ public final class Oracle {
 			p.put("on_ground", move.isOnGround());
 		} else if (packet instanceof ClientCommandC2SPacket) {
 			p.put("type", "action");
-			p.put("action", ((ClientCommandC2SPacket) packet).getMode().name());
+			ClientCommandC2SPacket command = (ClientCommandC2SPacket) packet;
+			p.put("action", command.getMode().name());
+			if (command.getMode() == ClientCommandC2SPacket.Mode.RIDING_JUMP) {
+				p.put("jump", command.getMountJumpHeight());
+			}
 		} else if (packet instanceof PlayerActionC2SPacket) {
 			PlayerActionC2SPacket action = (PlayerActionC2SPacket) packet;
 			p.put("type", "dig");
@@ -1267,6 +1458,12 @@ public final class Oracle {
 		} else if (packet instanceof UpdateSelectedSlotC2SPacket) {
 			p.put("type", "held_item");
 			p.put("slot", ((UpdateSelectedSlotC2SPacket) packet).getSelectedSlot());
+		} else if (packet instanceof UpdatePlayerAbilitiesC2SPacket) {
+			p.put("type", "abilities");
+			p.put("wire", packetWire(packet));
+		} else if (packet instanceof PlayerInputC2SPacket) {
+			p.put("type", "steer");
+			p.put("wire", packetWire(packet));
 		} else if (packet instanceof HandSwingC2SPacket) {
 			p.put("type", "swing");
 		} else if (packet instanceof PlayerInteractEntityC2SPacket) {
@@ -1284,6 +1481,57 @@ public final class Oracle {
 			return;
 		}
 		packets.add(p);
+	}
+
+	private static final String SPRINT_MODIFIER = "662a6b8d-da3e-4c1c-8813-96ea6097278d";
+
+	private static List<Map<String, Object>> effectsState(ClientPlayerEntity p) {
+		List<Map<String, Object>> out = new ArrayList<>();
+		for (StatusEffectInstance effect : p.getStatusEffectInstances()) {
+			Map<String, Object> e = new LinkedHashMap<>();
+			e.put("id", effect.getEffectId());
+			e.put("amplifier", effect.getAmplifier());
+			e.put("duration", effect.getDuration());
+			out.add(e);
+		}
+		return out;
+	}
+
+	private static Map<String, Object> attributesState(ClientPlayerEntity p, boolean sprint) {
+		Map<String, Object> out = new LinkedHashMap<>();
+		for (EntityAttribute attribute : new EntityAttribute[] {EntityAttributes.GENERIC_MOVEMENT_SPEED,
+				EntityAttributes.GENERIC_MAX_HEALTH}) {
+			EntityAttributeInstance instance = p.getAttributeContainer().get(attribute);
+			Map<String, Object> a = new LinkedHashMap<>();
+			a.put("base", bits(instance.getBaseValue()));
+			a.put("value", bits(instance.getValue()));
+			List<Map<String, Object>> modifiers = new ArrayList<>();
+			for (AttributeModifier modifier : instance.getModifiers()) {
+				if (!sprint && SPRINT_MODIFIER.equals(modifier.getId().toString())) {
+					continue;
+				}
+				Map<String, Object> m = new LinkedHashMap<>();
+				m.put("uuid", modifier.getId().toString());
+				m.put("amount", bits(modifier.getAmount()));
+				m.put("operation", modifier.getOperation());
+				modifiers.add(m);
+			}
+			a.put("modifiers", modifiers);
+			out.put(attribute == EntityAttributes.GENERIC_MAX_HEALTH ? "max_health" : "movement_speed", a);
+		}
+		out.put("max_health_float", Integer.toHexString(Float.floatToRawIntBits(p.getMaxHealth())));
+		return out;
+	}
+
+	private static Map<String, Object> abilitiesState(ClientPlayerEntity p) {
+		Map<String, Object> a = new LinkedHashMap<>();
+		a.put("flying", p.abilities.flying);
+		a.put("allow_flying", p.abilities.allowFlying);
+		a.put("invulnerable", p.abilities.invulnerable);
+		a.put("creative_mode", p.abilities.creativeMode);
+		a.put("fly_speed", Integer.toHexString(Float.floatToRawIntBits(p.abilities.getFlySpeed())));
+		a.put("walk_speed", Integer.toHexString(Float.floatToRawIntBits(p.abilities.getWalkSpeed())));
+		return a;
 	}
 
 	private static Map<String, Object> snapshot(ClientPlayerEntity p, int tick, boolean fall) {
