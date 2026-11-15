@@ -1377,6 +1377,7 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
                     ClickAction::ReleaseUse => {
                         ours.push("dig RELEASE_USE_ITEM 0,0,0 face 0".to_string());
                     }
+                    ClickAction::Turn { yaw, pitch } => player.set_rotation(*yaw, *pitch),
                 }
             }
         }

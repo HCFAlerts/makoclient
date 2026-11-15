@@ -21,7 +21,9 @@ struct Slot {
     rows: u32,
 }
 
-const SLOTS: [Slot; 9] = [
+pub const SIGN_TEXTURE_AT: (u32, u32) = (0, 448);
+
+const SLOTS: [Slot; 10] = [
     Slot {
         key: "tile_chest",
         path: "entity/chest/normal.png",
@@ -76,22 +78,31 @@ const SLOTS: [Slot; 9] = [
         at: (192, 304),
         rows: COPY_ROWS,
     },
+    Slot {
+        key: "tile_sign",
+        path: "entity/sign.png",
+        at: SIGN_TEXTURE_AT,
+        rows: COPY_ROWS,
+    },
 ];
 
 fn paste(rgba: &mut [u8], image: &Image, slot: Slot) -> bool {
     let size = GUI_ATLAS_SIZE as usize;
+    let scale = image.width / 64;
     if rgba.len() != size * GUI_ATLAS_HEIGHT as usize * 4
-        || image.width != 64
-        || image.height < slot.rows
+        || scale == 0
+        || image.width != 64 * scale
+        || image.height < slot.rows * scale
         || image.rgba.len() != (image.width * image.height * 4) as usize
     {
         return false;
     }
     for y in 0..slot.rows {
-        let src = (y * image.width * 4) as usize;
-        let dst = (((slot.at.1 + y) * GUI_ATLAS_SIZE + slot.at.0) * 4) as usize;
-        let len = (image.width * 4) as usize;
-        rgba[dst..dst + len].copy_from_slice(&image.rgba[src..src + len]);
+        for x in 0..64 {
+            let src = (((y * scale) * image.width + x * scale) * 4) as usize;
+            let dst = (((slot.at.1 + y) * GUI_ATLAS_SIZE + slot.at.0 + x) * 4) as usize;
+            rgba[dst..dst + 4].copy_from_slice(&image.rgba[src..src + 4]);
+        }
     }
     true
 }
@@ -342,6 +353,31 @@ mod tests {
         let human = bake(&skull_parts("tile_char", true), &block_display(), &icons()).unwrap();
         assert_eq!(plain.1.quads.len(), 6);
         assert_eq!(human.1.quads.len(), 12);
+    }
+
+    #[test]
+    fn larger_textures_are_sampled_down_into_the_sign_slot() {
+        let slot = SLOTS[9];
+        assert_eq!(slot.at, SIGN_TEXTURE_AT);
+        let mut atlas = vec![0u8; (GUI_ATLAS_SIZE * GUI_ATLAS_HEIGHT * 4) as usize];
+        let mut rgba = vec![0u8; 128 * 64 * 4];
+        rgba[(2 * 128 + 4) * 4] = 5;
+        rgba[(2 * 128 + 5) * 4] = 99;
+        let big = Image {
+            width: 128,
+            height: 64,
+            rgba,
+        };
+        assert!(paste(&mut atlas, &big, slot));
+        let at = (((slot.at.1 + 1) * GUI_ATLAS_SIZE + slot.at.0 + 2) * 4) as usize;
+        assert_eq!(atlas[at], 5);
+        assert_eq!(atlas[at + 4], 0);
+        let tall = Image {
+            width: 128,
+            height: 32,
+            rgba: vec![0; 128 * 32 * 4],
+        };
+        assert!(!paste(&mut atlas, &tall, slot));
     }
 
     #[test]

@@ -2386,6 +2386,10 @@ mod tests {
             panic!("expected BossData");
         };
         assert_eq!((id, name.as_deref(), health), (9, Some("Hi"), None));
+        assert!(matches!(
+            expect_event(&conn),
+            ServerEvent::EntityMeta { id: 9, .. }
+        ));
         assert!(matches!(expect_event(&conn), ServerEvent::Disconnected(_)));
         server.join().unwrap();
     }

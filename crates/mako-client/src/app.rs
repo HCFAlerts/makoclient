@@ -32,6 +32,7 @@ use mako_render::{
     name_tag_anchor, rgb, rgba,
 };
 use mako_world::blocks::{RenderKind, block_def};
+use mako_world::entities::META_ALWAYS_NAME;
 use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START};
 use mako_world::tiles::STANDING_SIGN;
 use mako_world::{
@@ -2509,6 +2510,7 @@ impl App {
                                     net.send_release_use()?;
                                 }
                             }
+                            ClickAction::Turn { yaw, pitch } => player.set_rotation(yaw, pitch),
                         }
                     }
                     Ok(())
@@ -3853,6 +3855,13 @@ impl App {
             instance.shake = sample.shake;
             instance.light = light;
             mesh.mob(&instance);
+            self.push_mob_label(
+                mesh,
+                *id,
+                entity,
+                sample.position + Vec3::Y * height,
+                camera,
+            );
             if kind == MobKind::Guardian
                 && let Some(&ticks) = self.use_draw.get(id)
                 && let Some((target, target_height)) = self.beam_target(entity, t)
@@ -3873,6 +3882,47 @@ impl App {
                 }
             }
         }
+    }
+
+    fn push_mob_label(
+        &self,
+        mesh: &mut EntityMesh,
+        id: i32,
+        entity: &Entity,
+        top: Vec3,
+        camera: &Camera,
+    ) {
+        if self.hud.hidden
+            || entity.meta_int(META_ALWAYS_NAME) == 0
+            || entity.is_invisible()
+            || self.world.entities.rider_of(id).is_some()
+        {
+            return;
+        }
+        let Some(name) = self.world.entities.custom_name(id) else {
+            return;
+        };
+        let viewer = if self.sim.is_active() {
+            let p = &self.sim.player;
+            Vec3::new(p.x as f32, p.y as f32, p.z as f32)
+        } else {
+            camera.position
+        };
+        if top.distance_squared(viewer) >= NAME_TAG_RANGE * NAME_TAG_RANGE {
+            return;
+        }
+        let forward = camera.forward();
+        let right = forward.cross(Vec3::Y).normalize_or_zero();
+        let up = right.cross(forward).normalize_or_zero();
+        let spans = crate::chat::legacy(name, rgb(0xffffff));
+        mesh.label_colored(
+            top + Vec3::Y * mako_render::player_model::NAME_TAG_LIFT,
+            right,
+            up,
+            spans_width(&self.font, &spans),
+            colored_glyphs(&self.font, &spans),
+            false,
+        );
     }
 
     fn beam_target(&self, guardian: &Entity, t: f32) -> Option<(Vec3, f32)> {
@@ -4563,15 +4613,15 @@ impl App {
         };
         if worn.item == ITEM_FILLED_MAP {
             let look = self.own_look();
-            mesh.hand_arm(
-                pose.arm(),
-                &HandArm {
-                    model: look.model,
-                    skin: look.skin,
-                    textured: self.skins_loaded,
-                    sleeve: true,
-                },
-            );
+            let arm = HandArm {
+                model: look.model,
+                skin: look.skin,
+                textured: self.skins_loaded,
+                sleeve: true,
+            };
+            let arms = pose.map_arms();
+            mesh.hand_arm(arms.right, &arm);
+            mesh.hand_left_arm(arms.left, &arm);
             self.push_map_card(mesh, i32::from(worn.damage), pose.map());
             return;
         }

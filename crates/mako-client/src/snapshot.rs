@@ -1054,15 +1054,15 @@ fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: 
                 .collect();
             let mesh = renderer.hand_entities_mut();
             mesh.clear();
-            mesh.hand_arm(
-                pose.arm(),
-                &HandArm {
-                    model: SkinModel::Classic,
-                    skin: None,
-                    textured,
-                    sleeve: true,
-                },
-            );
+            let arm = HandArm {
+                model: SkinModel::Classic,
+                skin: None,
+                textured,
+                sleeve: true,
+            };
+            let arms = pose.map_arms();
+            mesh.hand_arm(arms.right, &arm);
+            mesh.hand_left_arm(arms.left, &arm);
             let card = mako_render::MapCard {
                 slot: 0,
                 icons: &card_icons,

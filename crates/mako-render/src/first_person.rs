@@ -46,6 +46,12 @@ pub struct HandPose {
     pub pitch: f32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MapArms {
+    pub right: Mat4,
+    pub left: Mat4,
+}
+
 pub fn hand_projection(aspect: f32) -> Mat4 {
     Mat4::perspective_rh(
         HAND_FOV_DEGREES.to_radians(),
@@ -213,7 +219,7 @@ impl HandPose {
             * shift(5.6, 0.0, 0.0)
     }
 
-    pub fn map(&self) -> Mat4 {
+    fn map_frame(&self) -> Mat4 {
         let (_, arc, wave) = swing_terms(self.swing);
         let tilt = map_tilt(self.pitch);
         self.bob()
@@ -222,8 +228,24 @@ impl HandPose {
             * shift(0.0, self.lowered * -1.2, 0.0)
             * shift(0.0, tilt * -0.5, 0.0)
             * rot_x(tilt * -85.0)
+    }
+
+    pub fn map(&self) -> Mat4 {
+        let (curve, arc, _) = swing_terms(self.swing);
+        self.map_frame()
+            * rot_y(curve * -20.0)
+            * rot_z(arc * -20.0)
+            * rot_x(arc * -80.0)
             * Mat4::from_scale(Vec3::splat(MAP_SCALE / 64.0))
             * shift(-64.0, -64.0, 0.0)
+    }
+
+    pub fn map_arms(&self) -> MapArms {
+        let frame = self.map_frame() * rot_y(90.0);
+        MapArms {
+            right: frame * rot_y(54.0) * rot_x(64.0) * rot_z(-62.0) * shift(0.25, -0.85, 0.75),
+            left: frame * rot_y(92.0) * rot_x(45.0) * rot_z(41.0) * shift(-0.3, -1.1, 0.45),
+        }
     }
 
     pub fn item(&self) -> Mat4 {
@@ -306,6 +328,26 @@ mod tests {
         let centre_ahead = at(ahead, Vec3::new(64.0, 64.0, 0.0));
         let centre_down = at(down, Vec3::new(64.0, 64.0, 0.0));
         assert!((centre_ahead.y - centre_down.y + 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_map_is_held_with_both_arms_in_front_of_the_camera() {
+        let rest = HandPose::default();
+        let arms = rest.map_arms();
+        let right = at(arms.right, Vec3::ZERO);
+        let left = at(arms.left, Vec3::ZERO);
+        assert!(right.z < 0.0 && left.z < 0.0, "{right} {left}");
+        assert!((right - left).length() > 0.1, "{right} {left}");
+    }
+
+    #[test]
+    fn the_card_tips_with_the_swing_and_ends_at_rest() {
+        let rest = HandPose::default();
+        let card = |pose: HandPose| at(pose.map(), Vec3::new(64.0, 64.0, 0.0));
+        let swung = HandPose { swing: 0.5, ..rest };
+        assert!((card(swung) - card(rest)).length() > 0.01);
+        let done = HandPose { swing: 1.0, ..rest };
+        assert!((card(done) - card(rest)).length() < 1e-4);
     }
 
     #[test]

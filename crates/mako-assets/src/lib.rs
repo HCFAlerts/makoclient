@@ -36,6 +36,7 @@ pub use skin::{
     player_skin,
 };
 pub use store::AssetStore;
+pub use tile_items::SIGN_TEXTURE_AT;
 pub use tiles::{
     BANNER_PATTERNS, SheetRect, TILE_SHEET_HEIGHT, TILE_SHEET_WIDTH, TileSheet, font_widths,
     pack_sheet,

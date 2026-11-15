@@ -20,6 +20,8 @@ pub const SKIN_PARTS_ALL: u8 = 0x7f;
 
 pub const META_SLOTS: usize = 24;
 pub const META_HEALTH: usize = 6;
+pub const META_CUSTOM_NAME: usize = 2;
+pub const META_ALWAYS_NAME: usize = 3;
 pub const STAND_PARTS: usize = 6;
 pub const OBJECT_ITEM: u8 = 2;
 pub const OBJECT_ARMOR_STAND: u8 = 78;
@@ -40,6 +42,7 @@ pub enum MetaValue {
     Float(f32),
     Slot(Option<ItemStack>),
     Triple([f32; 3]),
+    Text(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +112,7 @@ pub struct Entity {
     pub equipment: [Option<Worn>; EQUIPMENT_SLOTS],
     pub count: u8,
     pub leash: Option<i32>,
+    pub vehicle: Option<i32>,
     pub meta: [i32; META_SLOTS],
     pub max_health: Option<f32>,
     pub reported_health: Option<f32>,
@@ -136,6 +140,7 @@ impl Entity {
             equipment: [None; EQUIPMENT_SLOTS],
             count: 1,
             leash: None,
+            vehicle: None,
             meta: default_meta(),
             max_health: None,
             reported_health: None,
@@ -249,6 +254,7 @@ pub fn angle_degrees(angle: i8) -> f32 {
 pub struct Entities {
     by_id: FxHashMap<i32, Entity>,
     trails: FxHashMap<i32, DragonTrail>,
+    names: FxHashMap<i32, String>,
     driven: Option<i32>,
 }
 
@@ -260,23 +266,37 @@ impl Entities {
         entity.smooth = Smoothed::at(entity.pos, entity.yaw);
         entity.smooth.driven = self.driven == Some(id);
         self.trails.remove(&id);
+        self.names.remove(&id);
         self.by_id.insert(id, entity);
         true
     }
 
     pub fn remove(&mut self, id: i32) -> Option<Entity> {
         self.trails.remove(&id);
+        self.names.remove(&id);
         self.by_id.remove(&id)
     }
 
     pub fn clear(&mut self) {
         self.trails.clear();
+        self.names.clear();
         self.by_id.clear();
         self.driven = None;
     }
 
     pub fn get(&self, id: i32) -> Option<&Entity> {
         self.by_id.get(&id)
+    }
+
+    pub fn custom_name(&self, id: i32) -> Option<&str> {
+        self.names.get(&id).map(String::as_str)
+    }
+
+    pub fn rider_of(&self, vehicle: i32) -> Option<(i32, &Entity)> {
+        self.by_id
+            .iter()
+            .find(|(_, e)| e.vehicle == Some(vehicle))
+            .map(|(id, e)| (*id, e))
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&i32, &Entity)> {
@@ -420,6 +440,15 @@ impl Entities {
                     e.count = stack.as_ref().map_or(1, |s| s.count.max(1));
                 }
             }
+            MetaValue::Text(text) => {
+                if index == META_CUSTOM_NAME && self.by_id.contains_key(&id) {
+                    if text.is_empty() {
+                        self.names.remove(&id);
+                    } else {
+                        self.names.insert(id, text);
+                    }
+                }
+            }
             MetaValue::Triple(angles) => {
                 let part = index.wrapping_sub(11);
                 let stand = matches!(
@@ -439,6 +468,12 @@ impl Entities {
     pub fn attach(&mut self, id: i32, holder: i32, leash: bool) {
         if let Some(e) = self.by_id.get_mut(&id) {
             e.leash = (leash && holder >= 0).then_some(holder);
+        }
+    }
+
+    pub fn set_vehicle(&mut self, id: i32, vehicle: i32) {
+        if let Some(e) = self.by_id.get_mut(&id) {
+            e.vehicle = (vehicle >= 0).then_some(vehicle);
         }
     }
 
@@ -728,6 +763,34 @@ mod meta_tests {
         assert_eq!(entities.get(1).unwrap().leash, None);
         entities.attach(1, 7, false);
         assert_eq!(entities.get(1).unwrap().leash, None);
+    }
+
+    #[test]
+    fn riders_are_found_by_their_vehicle() {
+        let mut entities = Entities::default();
+        entities.spawn(1, at(EntityKind::Mob { kind: 54 }));
+        entities.spawn(2, at(EntityKind::Object { kind: 10, data: 0 }));
+        assert!(entities.rider_of(2).is_none());
+        entities.set_vehicle(1, 2);
+        assert_eq!(entities.rider_of(2).map(|(id, _)| id), Some(1));
+        entities.set_vehicle(1, -1);
+        assert!(entities.rider_of(2).is_none());
+    }
+
+    #[test]
+    fn custom_names_follow_the_name_entry_and_the_entity() {
+        let mut entities = Entities::default();
+        entities.spawn(1, at(EntityKind::Mob { kind: 90 }));
+        entities.apply_meta(1, 2, MetaValue::Text("Bob".into()));
+        entities.apply_meta(1, 5, MetaValue::Text("other".into()));
+        entities.apply_meta(9, 2, MetaValue::Text("ghost".into()));
+        assert_eq!(entities.custom_name(1), Some("Bob"));
+        assert_eq!(entities.custom_name(9), None);
+        entities.apply_meta(1, 2, MetaValue::Text(String::new()));
+        assert_eq!(entities.custom_name(1), None);
+        entities.apply_meta(1, 2, MetaValue::Text("Bob".into()));
+        entities.remove(1);
+        assert_eq!(entities.custom_name(1), None);
     }
 
     #[test]

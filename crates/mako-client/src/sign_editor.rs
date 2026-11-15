@@ -10,16 +10,18 @@ use crate::widgets::{BUTTON_H, Rect};
 
 pub const MAX_LINE_WIDTH: f32 = 90.0;
 const LINES: usize = 4;
-const BOARD_W: f32 = 140.0;
-const BOARD_H: f32 = 70.0;
-const BOARD_TOP: f32 = 66.0;
-const POST_W: f32 = 12.0;
-const POST_H: f32 = 70.0;
+const BOARD_W: f32 = 93.75;
+const BOARD_H: f32 = 46.875;
+const BOARD_TOP: f32 = 68.359_375;
+const POST_W: f32 = 7.8125;
+const POST_H: f32 = 54.6875;
 const LINE_SPACING: f32 = 10.0;
+const TEXT_ORIGIN: f32 = 91.796_875;
+const TEXT_SCALE: f32 = 1.041_666_7;
 const BLINK_MILLIS: u128 = 300;
-const BOARD: u32 = 0x9c7b4e;
-const BOARD_EDGE: u32 = 0x6b5434;
-const POST: u32 = 0x7a5f3b;
+const BOARD_FRONT: [f32; 4] = [2.0, 2.0, 24.0, 12.0];
+const POST_FRONT: [f32; 4] = [2.0, 16.0, 2.0, 14.0];
+const WHITE: [f32; 4] = [1.0; 4];
 const SECTION_SIGN: char = '\u{a7}';
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,28 +92,36 @@ impl SignEdit {
 
     pub fn draw(&self, ui: &mut Ui, font: &BitmapFont, size: (f32, f32), now: Instant) {
         let cx = (size.0 / 2.0).floor();
-        let left = cx - BOARD_W / 2.0;
+        let (sheet_x, sheet_y) = mako_assets::SIGN_TEXTURE_AT;
+        let at = |part: [f32; 4]| {
+            [
+                sheet_x as f32 + part[0],
+                sheet_y as f32 + part[1],
+                part[2],
+                part[3],
+            ]
+        };
         if self.standing {
-            ui.rect(
+            ui.sprite(
                 cx - POST_W / 2.0,
                 BOARD_TOP + BOARD_H,
                 POST_W,
                 POST_H,
-                rgb(POST),
-                0.0,
+                at(POST_FRONT),
+                WHITE,
             );
         }
-        ui.rect(left, BOARD_TOP, BOARD_W, BOARD_H, rgb(BOARD_EDGE), 0.0);
-        ui.rect(
-            left + 2.0,
-            BOARD_TOP + 2.0,
-            BOARD_W - 4.0,
-            BOARD_H - 4.0,
-            rgb(BOARD),
-            0.0,
+        ui.sprite(
+            cx - BOARD_W / 2.0,
+            BOARD_TOP,
+            BOARD_W,
+            BOARD_H,
+            at(BOARD_FRONT),
+            WHITE,
         );
-        let first = BOARD_TOP + (BOARD_H - LINE_SPACING * LINES as f32) / 2.0 + 1.0;
+        let first = TEXT_ORIGIN - LINE_SPACING * LINES as f32 / 2.0;
         let cursor = self.cursor_on(now);
+        let start = ui.vertex_count();
         for (index, text) in self.lines.iter().enumerate() {
             let y = first + index as f32 * LINE_SPACING;
             let shown = if index == self.line && cursor {
@@ -122,6 +132,7 @@ impl SignEdit {
             let x = cx - (font.width(&shown) / 2.0).floor();
             font.draw_flat(ui, x, y, &shown, rgb(0));
         }
+        ui.scale_since(start, (cx, TEXT_ORIGIN), (TEXT_SCALE, TEXT_SCALE));
     }
 }
 
@@ -162,6 +173,20 @@ mod tests {
 
     fn font() -> BitmapFont {
         BitmapFont::from_atlas(&[])
+    }
+
+    #[test]
+    fn a_standing_sign_draws_one_more_quad_for_its_post() {
+        let now = Instant::now();
+        let vertices = |standing: bool| {
+            let mut sign = edit();
+            sign.standing = standing;
+            let mut ui = Ui::new();
+            ui.begin(640, 480, 1.0);
+            sign.draw(&mut ui, &font(), (320.0, 240.0), now);
+            ui.vertex_count()
+        };
+        assert_eq!(vertices(true), vertices(false) + 4);
     }
 
     #[test]
