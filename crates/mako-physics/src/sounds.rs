@@ -219,12 +219,7 @@ impl Walker {
         }
     }
 
-    fn splash(
-        &mut self,
-        end: &TickEnd,
-        roll: &mut dyn FnMut() -> f32,
-        out: &mut Vec<Cue>,
-    ) {
+    fn splash(&mut self, end: &TickEnd, roll: &mut dyn FnMut() -> f32, out: &mut Vec<Cue>) {
         if !self.started {
             self.started = true;
             self.was_in_water = end.in_water;
