@@ -649,6 +649,9 @@ impl NetSession {
                 leash,
             } => {
                 world.entities.attach(id, holder, leash);
+                if !leash {
+                    world.entities.set_vehicle(id, holder);
+                }
             }
             ServerEvent::EntityMeta { id, entries } => {
                 if self.joined && id == self.entity_id {

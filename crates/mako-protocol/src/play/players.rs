@@ -356,10 +356,7 @@ pub fn metadata_entries(mut data: &[u8]) -> Result<Vec<(u8, MetaValue)>> {
             KIND_SHORT => MetaValue::Int(i32::from(read_i16(r)?)),
             KIND_INT => MetaValue::Int(read_i32(r)?),
             KIND_FLOAT => MetaValue::Float(read_f32(r)?),
-            KIND_STRING => {
-                read_string(r, MAX_STRING_CHARS)?;
-                continue;
-            }
+            KIND_STRING => MetaValue::Text(read_string(r, MAX_STRING_CHARS)?),
             METADATA_SLOT => MetaValue::Slot(read_slot(r)?),
             KIND_POSITION => {
                 read_i32(r)?;
@@ -756,6 +753,15 @@ mod entry_tests {
         assert_eq!(entries[2], (6, MetaValue::Float(7.5)));
         assert!(matches!(&entries[3], (10, MetaValue::Slot(Some(s))) if s.item == 1));
         assert_eq!(entries[4], (10, MetaValue::Triple([10.0, 20.0, 30.0])));
+    }
+
+    #[test]
+    fn metadata_entries_keep_strings() {
+        let data = [0x82, 3, b'B', b'o', b'b', 0x03, 1, 0x7f];
+        let entries = metadata_entries(&data).unwrap();
+        assert_eq!(entries[0], (2, MetaValue::Text("Bob".into())));
+        assert_eq!(entries[1], (3, MetaValue::Int(1)));
+        assert!(metadata_entries(&[0x82, 9, b'B']).is_err());
     }
 
     #[test]

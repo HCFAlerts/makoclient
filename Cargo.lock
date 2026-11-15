@@ -3317,6 +3317,7 @@ name = "mako-physics"
 version = "0.1.0"
 dependencies = [
  "divan",
+ "mako-protocol",
  "mako-world",
 ]
 

@@ -1,3 +1,5 @@
+use mako_protocol::nbt::read_root;
+use mako_world::entities::{META_ALWAYS_NAME, META_CUSTOM_NAME};
 use mako_world::inventory::{HOTBAR_SIZE, HOTBAR_START, MAIN_START};
 use mako_world::item_data::max_damage;
 use mako_world::{
@@ -110,6 +112,25 @@ const SHEEP_SHEARED: i32 = 0x10;
 const WOLF_META: usize = 16;
 const WOLF_ANGRY: i32 = 0x02;
 const WOLF_TAMED: i32 = 0x04;
+const WOLF_COLLAR_META: usize = 20;
+const ITEM_NAME_TAG: u16 = 421;
+const ITEM_SUGAR: u16 = 353;
+const ITEM_APPLE: u16 = 260;
+const ITEM_GOLDEN_APPLE: u16 = 322;
+const ITEM_HAY_BLOCK: u16 = 170;
+const ITEM_CHEST: u16 = 54;
+const HORSE_ARMOURS: &[u16] = &[417, 418, 419];
+const HORSE_FLAGS_META: usize = 16;
+const HORSE_TYPE_META: usize = 19;
+const HORSE_TAMED: i32 = 0x02;
+const HORSE_SADDLED: i32 = 0x04;
+const HORSE_CHESTED: i32 = 0x08;
+const HORSE_PLAIN: i32 = 0;
+const HORSE_DONKEY: i32 = 1;
+const HORSE_MULE: i32 = 2;
+const HORSE_ZOMBIE: i32 = 3;
+const HORSE_SKELETON: i32 = 4;
+const MINECART_EMPTY: i32 = 0;
 const OBJECT_BOAT: u8 = 1;
 const OBJECT_MINECART: u8 = 10;
 
@@ -196,6 +217,10 @@ pub enum ClickAction {
         stack: Option<ItemStack>,
     },
     ReleaseUse,
+    Turn {
+        yaw: f32,
+        pitch: f32,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -271,6 +296,7 @@ pub struct Clicker {
     destroyed: Vec<([i32; 3], BlockState)>,
     next_map_id: i16,
     love: Vec<(i32, i32)>,
+    turn: Option<[f32; 2]>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -305,6 +331,7 @@ impl Default for Clicker {
             destroyed: Vec::new(),
             next_map_id: 0,
             love: Vec::new(),
+            turn: None,
         }
     }
 }
@@ -483,6 +510,9 @@ impl Clicker {
                 }
                 if entity.is_some_and(|entity| self.interact(world, id, &entity, env)) {
                     use_item = false;
+                }
+                if let Some([yaw, pitch]) = self.turn.take() {
+                    out.push(ClickAction::Turn { yaw, pitch });
                 }
             }
             Pick::Block { pos, block, face } => {
@@ -692,19 +722,129 @@ impl Clicker {
                 if data == MINECART_FURNACE && held == Some(ITEM_COAL) && !env.creative {
                     self.take_one(world);
                 }
-                !MINECARTS_WITHOUT_USE.contains(&data)
+                if MINECARTS_WITHOUT_USE.contains(&data) {
+                    return false;
+                }
+                data != MINECART_EMPTY
+                    || world
+                        .entities
+                        .rider_of(id)
+                        .is_none_or(|(_, rider)| matches!(rider.kind, EntityKind::Player { .. }))
             }
             EntityKind::Mob { kind }
                 if held == Some(ITEM_SPAWN_EGG) && AGEABLE_MOBS.contains(&kind) =>
             {
                 true
             }
-            EntityKind::Mob { kind: MOB_VILLAGER } => {
-                held != Some(ITEM_SPAWN_EGG) && !entity.is_baby() && !env.sneaking
+            EntityKind::Mob { kind } => {
+                let absorbed = match kind {
+                    MOB_VILLAGER => !entity.is_baby() && !env.sneaking,
+                    MOB_HORSE => self.interact_horse(world, id, entity, held, env),
+                    _ => self.interact_mob(world, id, entity, kind, held, env),
+                };
+                absorbed || self.name_tag(world, id, env)
             }
-            EntityKind::Mob { kind } => self.interact_mob(world, id, entity, kind, held, env),
             _ => false,
         }
+    }
+
+    fn name_tag(&mut self, world: &mut World, id: i32, env: &ClickEnv) -> bool {
+        let Some(name) = world
+            .inventory
+            .held()
+            .filter(|stack| stack.item == ITEM_NAME_TAG)
+            .and_then(display_name)
+        else {
+            return false;
+        };
+        world
+            .entities
+            .apply_meta(id, META_CUSTOM_NAME as u8, MetaValue::Text(name));
+        world
+            .entities
+            .apply_meta(id, META_ALWAYS_NAME as u8, MetaValue::Int(1));
+        if !env.creative {
+            self.take_one(world);
+        }
+        true
+    }
+
+    fn interact_horse(
+        &mut self,
+        world: &mut World,
+        id: i32,
+        entity: &Entity,
+        held: Option<u16>,
+        env: &ClickEnv,
+    ) -> bool {
+        let flags = entity.meta_int(HORSE_FLAGS_META);
+        let variant = entity.meta_int(HORSE_TYPE_META);
+        let tame = flags & HORSE_TAMED != 0;
+        let undead = matches!(variant, HORSE_ZOMBIE | HORSE_SKELETON);
+        let adult = !entity.is_baby();
+        if !tame && undead {
+            return false;
+        }
+        if tame && adult && env.sneaking {
+            return true;
+        }
+        if adult && world.entities.rider_of(id).is_some() {
+            return false;
+        }
+        if let Some(item) = held {
+            if variant == HORSE_PLAIN && HORSE_ARMOURS.contains(&item) {
+                return true;
+            }
+            let mut consumed = false;
+            if !undead {
+                let (heal, growth, temper) = horse_food(item);
+                if tame
+                    && entity.meta_int(AGE_META) == 0
+                    && matches!(item, ITEM_GOLDEN_CARROT | ITEM_GOLDEN_APPLE)
+                {
+                    consumed = true;
+                    if !self.in_love(id) {
+                        self.love.push((id, LOVE_TICKS));
+                    }
+                }
+                if heal > 0.0 && entity.max_health.is_some_and(|max| entity.health() < max) {
+                    consumed = true;
+                }
+                if !adult && growth > 0 {
+                    consumed = true;
+                }
+                if temper > 0 && (consumed || !tame) {
+                    consumed = true;
+                }
+            }
+            if !tame && !consumed {
+                self.name_tag(world, id, env);
+                return true;
+            }
+            if !consumed
+                && matches!(variant, HORSE_DONKEY | HORSE_MULE)
+                && flags & HORSE_CHESTED == 0
+                && item == ITEM_CHEST
+            {
+                consumed = true;
+            }
+            if !consumed && adult && flags & HORSE_SADDLED == 0 && item == ITEM_SADDLE {
+                return true;
+            }
+            if consumed {
+                if !env.creative {
+                    self.take_one(world);
+                }
+                return true;
+            }
+        }
+        if !adult {
+            return false;
+        }
+        if !self.name_tag(world, id, env) {
+            self.turn = Some([entity.smooth.yaw, entity.pitch_degrees()]);
+        }
+        true
     }
 
     fn interact_mob(
@@ -730,6 +870,13 @@ impl Clicker {
             Some(ITEM_DYE) if kind == MOB_SHEEP => self.dye_sheep(world, id, entity, env),
             Some(ITEM_SHEARS) if kind == MOB_SHEEP => self.shear_sheep(world, entity, env),
             Some(ITEM_SADDLE) if kind == MOB_PIG => self.saddle_pig(world, id, entity, env),
+            Some(ITEM_SHEARS) if kind == MOB_MOOSHROOM && entity.meta_int(AGE_META) >= 0 => {
+                world.entities.remove(id);
+                true
+            }
+            Some(item) if kind == MOB_WOLF && entity.meta_int(WOLF_META) & WOLF_TAMED != 0 => {
+                self.tamed_wolf(world, id, entity, item, env)
+            }
             Some(ITEM_BONE) if kind == MOB_WOLF => self.tame_wolf(world, entity, env),
             _ => self.breed(world, id, entity, kind, held, env),
         }
@@ -747,12 +894,16 @@ impl Clicker {
         let Some(item) = held else {
             return false;
         };
-        if entity.is_baby()
-            || entity.meta_int(AGE_META) != 0
-            || (kind == MOB_WOLF && entity.meta_int(WOLF_META) & WOLF_TAMED != 0)
-            || self.in_love(id)
-            || !breeding_food(kind).contains(&item)
-        {
+        if !breeding_food(kind).contains(&item) {
+            return false;
+        }
+        if entity.is_baby() {
+            if !env.creative {
+                self.take_one(world);
+            }
+            return true;
+        }
+        if entity.meta_int(AGE_META) != 0 || self.in_love(id) {
             return false;
         }
         self.love.push((id, LOVE_TICKS));
@@ -838,6 +989,41 @@ impl Clicker {
         if entity.meta_int(WOLF_META) & (WOLF_TAMED | WOLF_ANGRY) != 0 {
             return false;
         }
+        if !env.creative {
+            self.take_one(world);
+        }
+        true
+    }
+
+    fn tamed_wolf(
+        &mut self,
+        world: &mut World,
+        id: i32,
+        entity: &Entity,
+        item: u16,
+        env: &ClickEnv,
+    ) -> bool {
+        if WOLF_FOODS.contains(&item) {
+            if !env.creative {
+                self.take_one(world);
+            }
+            return true;
+        }
+        if item != ITEM_DYE {
+            return false;
+        }
+        let dye = world
+            .inventory
+            .held()
+            .map_or(0, |stack| i32::from(stack.damage));
+        let dye = if (0..=15).contains(&dye) { dye } else { 0 };
+        let current = entity.meta_int(WOLF_COLLAR_META) & 15;
+        if dye == current {
+            return false;
+        }
+        world
+            .entities
+            .apply_meta(id, WOLF_COLLAR_META as u8, MetaValue::Int(dye));
         if !env.creative {
             self.take_one(world);
         }
@@ -1379,6 +1565,24 @@ enum TraceMode {
     Blocks,
     Liquids,
     Solid,
+}
+
+fn horse_food(item: u16) -> (f32, i32, i32) {
+    match item {
+        ITEM_WHEAT => (2.0, 20, 3),
+        ITEM_SUGAR => (1.0, 30, 3),
+        ITEM_HAY_BLOCK => (20.0, 180, 0),
+        ITEM_APPLE => (3.0, 60, 3),
+        ITEM_GOLDEN_CARROT => (4.0, 60, 5),
+        ITEM_GOLDEN_APPLE => (10.0, 240, 10),
+        _ => (0.0, 0, 0),
+    }
+}
+
+fn display_name(stack: &ItemStack) -> Option<String> {
+    let mut raw = stack.raw_tag.as_deref()?;
+    let tag = read_root(&mut raw).ok().flatten()?;
+    tag.get("display")?.str("Name").map(str::to_owned)
 }
 
 fn breeding_food(kind: u8) -> &'static [u16] {
@@ -2671,7 +2875,7 @@ mod interaction_tests {
     }
 
     #[test]
-    fn breeding_food_is_kept_for_creative_babies_and_wrong_food() {
+    fn breeding_food_is_kept_for_creative_and_wrong_food_and_eaten_by_babies() {
         let mut world = world_with(1, ItemStack::new(296, 3, 0));
         spawn(&mut world, EntityKind::Mob { kind: 92 });
         let creative = ClickEnv {
@@ -2688,8 +2892,9 @@ mod interaction_tests {
         let mut world = world_with(1, ItemStack::new(296, 3, 0));
         spawn(&mut world, EntityKind::Mob { kind: 92 });
         world.entities.apply_meta(7, 12, MetaValue::Int(-24000));
-        click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
-        assert_eq!(held_count(&world), Some(3));
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(!sent_use(&out));
+        assert_eq!(held_count(&world), Some(2));
         let mut world = world_with(1, ItemStack::new(391, 2, 0));
         spawn(&mut world, EntityKind::Mob { kind: 92 });
         let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
@@ -2909,5 +3114,192 @@ mod interaction_tests {
                 damage: 0,
                 count: 5
             }));
+    }
+
+    fn named_tag(name: &str) -> ItemStack {
+        let mut stack = ItemStack::new(421, 2, 0);
+        let nbt = mako_protocol::nbt::Nbt::Compound(vec![(
+            "display".into(),
+            mako_protocol::nbt::Nbt::Compound(vec![(
+                "Name".into(),
+                mako_protocol::nbt::Nbt::String(name.into()),
+            )]),
+        )]);
+        let mut raw = Vec::new();
+        mako_protocol::nbt::write_root(&mut raw, Some(&nbt));
+        stack.raw_tag = Some(raw.into_boxed_slice());
+        stack
+    }
+
+    #[test]
+    fn a_named_name_tag_names_the_mob_and_is_used_up() {
+        let mut world = world_with(1, named_tag("Bob"));
+        spawn(&mut world, EntityKind::Mob { kind: 92 });
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(!sent_use(&out));
+        assert_eq!(held_count(&world), Some(1));
+        assert_eq!(world.entities.custom_name(7), Some("Bob"));
+        assert_eq!(world.entities.get(7).map(|e| e.meta_int(3)), Some(1));
+        let mut world = world_with(1, named_tag("Bob"));
+        spawn(&mut world, EntityKind::Mob { kind: 54 });
+        let creative = ClickEnv {
+            creative: true,
+            ..env()
+        };
+        click(
+            &mut world,
+            &mut Clicker::default(),
+            &entity_pick(),
+            &creative,
+        );
+        assert_eq!(held_count(&world), Some(2));
+        assert_eq!(world.entities.custom_name(7), Some("Bob"));
+    }
+
+    #[test]
+    fn a_blank_name_tag_and_armour_stands_ignore_the_name() {
+        let mut world = world_with(1, ItemStack::new(421, 2, 0));
+        spawn(&mut world, EntityKind::Mob { kind: 54 });
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(sent_use(&out));
+        assert_eq!(world.entities.custom_name(7), None);
+        let mut world = world_with(1, named_tag("Bob"));
+        spawn(
+            &mut world,
+            EntityKind::Object {
+                kind: OBJECT_ARMOR_STAND,
+                data: 0,
+            },
+        );
+        click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert_eq!(world.entities.custom_name(7), None);
+        assert_eq!(held_count(&world), Some(2));
+    }
+
+    #[test]
+    fn tamed_wolves_eat_meat_and_take_collar_dye() {
+        let mut world = world_with(1, ItemStack::new(319, 2, 0));
+        spawn(&mut world, EntityKind::Mob { kind: 95 });
+        world.entities.apply_meta(7, 16, MetaValue::Int(0x04));
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(!sent_use(&out));
+        assert_eq!(held_count(&world), Some(1));
+        let mut world = world_with(1, ItemStack::new(351, 2, 4));
+        spawn(&mut world, EntityKind::Mob { kind: 95 });
+        world.entities.apply_meta(7, 16, MetaValue::Int(0x04));
+        world.entities.apply_meta(7, 20, MetaValue::Int(1));
+        let mut clicker = Clicker::default();
+        let out = click(&mut world, &mut clicker, &entity_pick(), &env());
+        assert!(!sent_use(&out));
+        assert_eq!(held_count(&world), Some(1));
+        assert_eq!(world.entities.get(7).map(|e| e.meta_int(20)), Some(4));
+        settle(&mut world, &mut clicker, &env());
+        let out = click(&mut world, &mut clicker, &entity_pick(), &env());
+        assert!(sent_use(&out));
+        assert_eq!(held_count(&world), Some(1));
+    }
+
+    #[test]
+    fn shears_on_an_adult_mooshroom_take_the_click_and_remove_it() {
+        let mut world = world_with(1, ItemStack::new(359, 1, 0));
+        spawn(&mut world, EntityKind::Mob { kind: 96 });
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(!sent_use(&out));
+        assert_eq!(world.inventory.held().map(|s| s.damage), Some(0));
+        assert!(world.entities.get(7).is_none());
+        let mut world = world_with(1, ItemStack::new(359, 1, 0));
+        spawn(&mut world, EntityKind::Mob { kind: 96 });
+        world.entities.apply_meta(7, 12, MetaValue::Int(-24000));
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(sent_use(&out));
+        assert!(world.entities.get(7).is_some());
+    }
+
+    fn horse(world: &mut World, flags: i32, variant: i32) {
+        spawn(world, EntityKind::Mob { kind: 100 });
+        world.entities.apply_meta(7, 16, MetaValue::Int(flags));
+        world.entities.apply_meta(7, 19, MetaValue::Int(variant));
+    }
+
+    #[test]
+    fn an_empty_hand_mounts_a_horse_and_turns_the_player_to_it() {
+        let mut world = world_with(1, ItemStack::new(280, 1, 0));
+        world.inventory.clear_held();
+        horse(&mut world, 0, 0);
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(out.contains(&ClickAction::Turn {
+            yaw: 0.0,
+            pitch: 0.0
+        }));
+        assert!(!sent_use(&out));
+    }
+
+    #[test]
+    fn untamed_horses_rear_up_on_anything_and_only_food_is_eaten() {
+        let mut world = world_with(1, ItemStack::new(280, 2, 0));
+        horse(&mut world, 0, 0);
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(!sent_use(&out));
+        assert!(!out.iter().any(|a| matches!(a, ClickAction::Turn { .. })));
+        assert_eq!(held_count(&world), Some(2));
+        let mut world = world_with(1, ItemStack::new(296, 2, 0));
+        horse(&mut world, 0, 0);
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(!sent_use(&out));
+        assert_eq!(held_count(&world), Some(1));
+        let mut world = world_with(1, ItemStack::new(280, 2, 0));
+        horse(&mut world, 0, 3);
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(sent_use(&out));
+    }
+
+    #[test]
+    fn tamed_horses_open_the_inventory_for_saddles_and_armour_and_eat_when_hurt() {
+        for item in [329, 417] {
+            let mut world = world_with(1, ItemStack::new(item, 1, 0));
+            horse(&mut world, 0x02, 0);
+            let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+            assert!(!sent_use(&out));
+            assert_eq!(held_count(&world), Some(1));
+        }
+        let mut world = world_with(1, ItemStack::new(296, 2, 0));
+        horse(&mut world, 0x02, 0);
+        world.entities.set_max_health(7, 30.0);
+        world.entities.apply_meta(7, 6, MetaValue::Float(10.0));
+        click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert_eq!(held_count(&world), Some(1));
+        let mut world = world_with(1, ItemStack::new(296, 2, 0));
+        horse(&mut world, 0x02, 0);
+        world.entities.set_max_health(7, 20.0);
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert_eq!(held_count(&world), Some(2));
+        assert!(out.iter().any(|a| matches!(a, ClickAction::Turn { .. })));
+    }
+
+    #[test]
+    fn minecarts_with_a_mob_rider_do_not_take_the_click() {
+        let mut world = world_with(1, ItemStack::new(280, 1, 0));
+        spawn(
+            &mut world,
+            EntityKind::Object {
+                kind: OBJECT_MINECART,
+                data: 0,
+            },
+        );
+        let pos = FixedPos { x: 0, y: 0, z: 0 };
+        assert!(
+            world
+                .entities
+                .spawn(8, Entity::new(EntityKind::Mob { kind: 54 }, pos, 0, 0))
+        );
+        world.entities.set_vehicle(8, 7);
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(sent_use(&out));
+        world.entities.remove(8);
+        let rider = EntityKind::Player { uuid: 1 };
+        assert!(world.entities.spawn(8, Entity::new(rider, pos, 0, 0)));
+        world.entities.set_vehicle(8, 7);
+        let out = click(&mut world, &mut Clicker::default(), &entity_pick(), &env());
+        assert!(!sent_use(&out));
     }
 }

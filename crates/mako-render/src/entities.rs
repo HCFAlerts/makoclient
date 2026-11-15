@@ -649,6 +649,14 @@ impl EntityMesh {
     }
 
     pub fn hand_arm(&mut self, matrix: Mat4, arm: &HandArm) {
+        self.arm_part(matrix, arm, PartKind::RightArm);
+    }
+
+    pub fn hand_left_arm(&mut self, matrix: Mat4, arm: &HandArm) {
+        self.arm_part(matrix, arm, PartKind::LeftArm);
+    }
+
+    fn arm_part(&mut self, matrix: Mat4, arm: &HandArm, part: PartKind) {
         let origin = match (arm.skin, arm.model) {
             (Some(slot), _) => slot_origin(slot),
             (None, SkinModel::Classic) => STEVE_ORIGIN,
@@ -658,9 +666,9 @@ impl EntityMesh {
         let extra = [if textured { 1.0 } else { 0.0 }, 0.0];
         let base = if textured { [1.0; 4] } else { PLAIN_COLOR };
         let skeleton = PlayerPose::default().skeleton(arm.model);
-        let m = matrix * skeleton.joint(PartKind::RightArm).matrix();
+        let m = matrix * skeleton.joint(part).matrix();
         for b in skin_boxes(arm.model) {
-            if b.part != PartKind::RightArm || (b.outer && !(textured && arm.sleeve)) {
+            if b.part != part || (b.outer && !(textured && arm.sleeve)) {
                 continue;
             }
             self.skin_box(&b, m, Mat3::IDENTITY, origin, base, extra);
