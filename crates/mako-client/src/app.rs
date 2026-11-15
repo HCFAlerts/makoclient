@@ -5259,12 +5259,15 @@ impl App {
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
-        if self.frame_stats.as_ref().is_some_and(|s| s.auto_demo())
-            && self.options.connect.is_none()
+        if self.options.connect.is_none()
             && !self.in_game
             && self.gfx.is_some()
+            && let Some(entry) = self.frame_stats.as_mut().and_then(|s| s.entry())
         {
-            self.enter_demo();
+            match entry {
+                crate::framestats::Entry::Demo => self.enter_demo(),
+                crate::framestats::Entry::World(folder) => self.enter_world(&folder),
+            }
         }
         if let Some(s) = &mut self.frame_stats {
             s.begin(now);

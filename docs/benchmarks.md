@@ -351,7 +351,7 @@ The client meshes on worker threads, so the parallel number is the one players f
 
 ## Frame time, input delay and frames on screen (2026-11-14)
 
-Tool: `MAKO_FRAME_STATS=1` with `MAKO_FRAME_STATS_SCENE=still|turn|heavy` (also `_WINDOW=WxH`, `_FULLSCREEN`, `_SECONDS`, `_WARMUP`, `_FPS_LIMIT`, `_NOHUD`). A run prints FPS (every drawn frame, the main figure, as in the window title, F3 and the FPS mod) and, as a labelled second value, presented frames per second (present calls), frame time lows, the spacing of shown frames, the input delay (input event to the present call of the first shown frame that uses it) and the worst frames with their slow stages.
+Tool: `MAKO_FRAME_STATS=1` with `MAKO_FRAME_STATS_SCENE=still|turn|heavy` (also `_WINDOW=WxH`, `_FULLSCREEN`, `_SECONDS`, `_WARMUP`, `_FPS_LIMIT`, `_NOHUD`). `MAKO_FRAME_STATS_WORLD=<folder>` opens that singleplayer save (a folder in the `singleplayer` directory of the config dir) instead of the demo world, once, in the still scene; give it a longer `_WARMUP` so the chunks around the player are generated before recording. Point `MAKO_CONFIG_DIR` at a copy of the config so the run does not move the player in the real save. A run prints FPS (every drawn frame, the main figure, as in the window title, F3 and the FPS mod) and, as a labelled second value, presented frames per second (present calls), frame time lows, the spacing of shown frames, the input delay (input event to the present call of the first shown frame that uses it) and the worst frames with their slow stages.
 
 Turn scene, RX 6650 XT, Dx12, Immediate, release, medians of 3 (full table and every A/B in draft PR #43):
 
@@ -432,3 +432,28 @@ The client log said `renderer ready, format Rgba16Float`. Mesa's Wayland WSI lis
 - `world.prepare` at radius 32 (0.4-1 ms CPU): iterate chunk columns instead of every section slot; matters on fast GPUs only.
 - Culling sections wholly beyond the fog end is not pixel-identical (distant terrain above the horizon is currently drawn as a fog-coloured silhouette), so it was not done.
 - Wayland without `wp_tearing_control`: only about half of the drawn frames are presented; the rest is GPU work nobody sees.
+
+## Demo world vs singleplayer world (2026-11-15, Linux laptop)
+
+Issue #169: the founder saw about 11,000 FPS in the old demo world on the Windows PC and at most 5,000 now. Machine: Ryzen 5 PRO 5650U, Radeon Vega iGPU, RADV, GNOME Wayland (Mailbox with the 1 ms pacer), on mains power, release with `dev`, 1280x720, `--no-vsync`, `maxFps:260`.
+
+Same scene, old and new client (`MAKO_FRAME_STATS_DEMO=1`, still, 8 s after 4 s, interleaved, 3 pairs). Old = `1b221f8` (2026-11-13, the first commit with the frame stats tool and before #98, #99, #110, #141, #142 and #161):
+
+| client | avg FPS (3 runs) | 1 % low |
+| --- | --- | --- |
+| old `1b221f8` | 1533, 1498, 1505 | 641, 535, 555 |
+| main `7f8c538` | 1833, 1769, 1765 | 408, 405, 393 |
+
+So the demo scene did not get slower on this machine: the average is about 18 % higher. The 1 % low is lower because main presents every 1 ms (about 840 presents per second instead of about 240) and more presents wait in `acquire` on Mutter; see the 1 ms pacer above.
+
+Demo world vs a singleplayer save (`New World-2`, default video settings: render distance 12, far terrain off; `MAKO_FRAME_STATS_WORLD`, 8 s after 8 s, main with this change):
+
+| scene | avg FPS (2 runs) | 1 % low (quiet run) |
+| --- | --- | --- |
+| demo world | 1880, 1773 | 348-901 |
+| singleplayer world | 939, 1226 | 366 |
+
+The first world run still generated chunks in the recording window (frames of 330-740 ms in `acquire`), so the second run is the one to compare: about 30 % slower than the demo. The stage table puts the difference in `build: hud` (0.27 ms instead of 0.02 ms). Temporary timers (not committed) split it: `push_objects` 0.19 ms and `push_mobs` 0.055 ms per frame. The save had 94 mobs and 36 dropped item stacks; every item was built into the entity mesh each frame (all its model quads, up to five copies for a big stack), whether it was in view or not, while mobs and players were already culled to the view frustum.
+
+Reading for #169: the drop the founder saw is most likely the scene (the title screen button now opens a singleplayer world with mobs, items and terrain v2 instead of the small demo arena), not a slower renderer. Measure both scenes on the Windows PC with this tool before changing the present path.
+
