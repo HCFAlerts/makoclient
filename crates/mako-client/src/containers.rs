@@ -200,6 +200,7 @@ impl ContainerUi {
                     property,
                     value,
                 } => self.session.server_property(window_id, property, value),
+                WindowUpdate::Confirm { window_id: 0, .. } => {}
                 WindowUpdate::Confirm {
                     window_id,
                     action,
