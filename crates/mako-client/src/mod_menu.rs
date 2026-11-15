@@ -170,13 +170,15 @@ fn rgba_color(rgba: u32) -> Color {
 enum Filter {
     All,
     Favorites,
+    Enabled,
     Category(Category),
     Server,
 }
 
-const FILTERS: [(Filter, &str); 5] = [
+const FILTERS: [(Filter, &str); 6] = [
     (Filter::All, "All"),
     (Filter::Favorites, "Favorites"),
+    (Filter::Enabled, "Enabled"),
     (Filter::Category(Category::PvpHud), "HUD"),
     (Filter::Category(Category::Visual), "Visual"),
     (Filter::Server, "Server"),
@@ -444,6 +446,7 @@ fn matches(info: &ModInfo, filter: Filter, search: &str, mods: &Mods) -> bool {
         Filter::All => true,
         Filter::Category(category) => info.category == category,
         Filter::Favorites => mods.config.favorite(info.id),
+        Filter::Enabled => mods.config.enabled(info.id),
         Filter::Server => mods.reason(info.id).is_some(),
     };
     if !wanted {
@@ -2571,6 +2574,7 @@ impl ModMenu {
             let text = match filter {
                 Filter::Server => "No mod is limited by this server.",
                 Filter::Favorites => "Click the heart on a mod to add it here.",
+                Filter::Enabled => "Turn a mod on to see it here.",
                 _ => "No mods match your search.",
             };
             centered_text(ui, grid, text, 6.0, Weight::Regular, self.palette.muted);
@@ -4019,6 +4023,37 @@ mod tests {
             filter_hit(Filter::Favorites),
         );
         assert_eq!(menu.visible, vec![armor]);
+    }
+
+    #[test]
+    fn enabled_filter_lists_only_the_mods_that_are_on() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Mods);
+        draw(&mut menu, &mods, &fixture);
+        let enabled = filter_hit(Filter::Enabled);
+        click(&mut menu, &mut mods, &fixture, enabled);
+        draw(&mut menu, &mods, &fixture);
+        let on: Vec<usize> = BUILTIN
+            .iter()
+            .enumerate()
+            .filter(|(_, info)| mods.config.enabled(info.id))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(menu.visible, on);
+
+        mods.toggle(mako_mods::ZOOM);
+        mods.toggle(mako_mods::FPS);
+        draw(&mut menu, &mods, &fixture);
+        let position = |id: &str| BUILTIN.iter().position(|m| m.id == id).unwrap();
+        assert!(menu.visible.contains(&position(mako_mods::ZOOM)));
+        assert!(menu.visible.contains(&position(mako_mods::FPS)));
+        let fps = position(mako_mods::FPS);
+        click(&mut menu, &mut mods, &fixture, Hit::Toggle(fps));
+        draw(&mut menu, &mods, &fixture);
+        assert!(!menu.visible.contains(&fps));
+        assert!(menu.visible.contains(&position(mako_mods::ZOOM)));
     }
 
     #[test]
