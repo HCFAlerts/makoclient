@@ -17,6 +17,7 @@ final class Scenario {
 	boolean projectiles;
 	@SerializedName("held_state")
 	boolean heldState;
+	boolean loose;
 	int selected;
 	int food = 20;
 	int[][] probe = new int[0][];
