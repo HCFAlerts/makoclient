@@ -1,7 +1,7 @@
 use mako_world::inventory::{HOTBAR_START, MAIN_START};
 use mako_world::{Inventory, ItemStack};
 
-use crate::items::armor_slot;
+use crate::items::{armor_slot, max_stack};
 use crate::rules::{is_fuel, is_potion_ingredient};
 
 pub const OUTSIDE: i32 = -999;
@@ -294,6 +294,7 @@ pub struct Window {
     pub origin: (i32, i32),
     pub(crate) drag: Drag,
     action: i16,
+    pub(crate) merge: Option<std::ops::Range<usize>>,
 }
 
 impl Window {
@@ -305,6 +306,7 @@ impl Window {
             origin: (0, 0),
             drag: Drag::default(),
             action: 0,
+            merge: None,
         }
     }
 
@@ -317,7 +319,12 @@ impl Window {
             origin: (0, 0),
             drag: Drag::default(),
             action: 0,
+            merge: None,
         }
+    }
+
+    pub fn restrict_merge(&mut self, slots: std::ops::Range<usize>) {
+        self.merge = Some(slots);
     }
 
     pub fn next_action(&mut self) -> i16 {
@@ -394,6 +401,19 @@ impl Window {
             Rule::Potion => stack.item == 373 || stack.item == 374,
             Rule::Ingredient => is_potion_ingredient(stack),
         }
+    }
+
+    pub(crate) fn can_drag_into(&self, inv: &Inventory, index: usize, held: &ItemStack) -> bool {
+        let room = match self.stack(inv, index) {
+            None => true,
+            Some(there) => {
+                there.item == held.item
+                    && there.damage == held.damage
+                    && there.tag_hash == held.tag_hash
+                    && u32::from(there.count) <= u32::from(max_stack(held.item))
+            }
+        };
+        room && self.valid(index, held)
     }
 
     pub fn limit(&self, index: usize, stack: &ItemStack) -> u8 {

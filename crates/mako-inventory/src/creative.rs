@@ -55,6 +55,10 @@ const MODE_SWAP: i32 = 2;
 const MODE_CLONE: i32 = 3;
 const MODE_THROW: i32 = 4;
 const MIDDLE: i32 = 2;
+const MODE_DRAG: i32 = 5;
+const MODE_PICKUP_ALL: i32 = 6;
+const OUTSIDE_WINDOW: i32 = -999;
+const DOUBLE_CLICK_MS: u64 = 250;
 
 pub trait Tooltips {
     fn lines(&self, stack: &ItemStack) -> Vec<String>;
@@ -95,6 +99,10 @@ pub fn entry_stack(entry: &Entry) -> ItemStack {
         .ok()
         .flatten()
         .unwrap_or_else(|| ItemStack::new(entry.item, 1, entry.damage))
+}
+
+fn drag_code(stage: i32, limit: i32) -> i32 {
+    (stage & 3) | ((limit & 3) << 2)
 }
 
 pub fn tab_rect(index: usize) -> (i32, i32, i32, i32) {
@@ -159,6 +167,19 @@ pub struct Creative {
     pointer_down: bool,
     tracked: Vec<Option<ItemStack>>,
     player: Window,
+    gui: Gui,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Gui {
+    drag_splitting: bool,
+    drag_button: i32,
+    drag_limit: i32,
+    drag_slots: Vec<usize>,
+    double_click: bool,
+    last_slot: Option<usize>,
+    last_time: Option<u64>,
+    last_button: i32,
 }
 
 impl Default for Creative {
@@ -169,6 +190,8 @@ impl Default for Creative {
 
 impl Creative {
     pub fn new() -> Self {
+        let mut player = Window::player();
+        player.restrict_merge(HOTBAR_START..HOTBAR_START + usize::from(HOTBAR_SIZE));
         Self {
             tab: 0,
             scroll: 0.0,
@@ -181,7 +204,8 @@ impl Creative {
             scrolling: false,
             pointer_down: false,
             tracked: vec![None; PLAYER_WINDOW_SLOTS],
-            player: Window::player(),
+            player,
+            gui: Gui::default(),
         }
     }
 
@@ -269,6 +293,8 @@ impl Creative {
         self.open = false;
         self.cursor = None;
         self.scrolling = false;
+        self.gui = Gui::default();
+        self.player.reset_drag();
     }
 
     pub fn slot_count(&self) -> usize {
@@ -653,6 +679,29 @@ impl Creative {
         self.handle_click(inv, slot, button, mode, out);
     }
 
+    fn window_slot(&self, slot: usize) -> Option<usize> {
+        if self.tab == INVENTORY_TAB {
+            (slot < PLAYER_WINDOW_SLOTS).then_some(slot)
+        } else {
+            slot.checked_sub(GRID_SLOTS)
+                .filter(|&i| i < usize::from(HOTBAR_SIZE))
+                .map(|i| HOTBAR_START + i)
+        }
+    }
+
+    fn window_click(
+        &mut self,
+        inv: &mut Inventory,
+        slot: i32,
+        button: i32,
+        mode: i32,
+        out: &mut Vec<ClientPacket>,
+    ) {
+        self.player
+            .slot_click(inv, &mut self.cursor, slot, button, mode, true);
+        self.detect(inv, out);
+    }
+
     pub fn mouse_press(
         &mut self,
         inv: &mut Inventory,
@@ -660,6 +709,7 @@ impl Creative {
         y: i32,
         button: i32,
         shift: bool,
+        now_ms: u64,
     ) -> Vec<ClientPacket> {
         let mut out = Vec::new();
         if !self.open {
@@ -668,12 +718,48 @@ impl Creative {
         if button == 0 && self.tab_at(x, y).is_some() {
             return out;
         }
+        let outside = self.outside(x, y);
+        let slot = if outside { None } else { self.slot_at(x, y) };
+        self.gui.double_click = self.gui.last_slot == slot
+            && self
+                .gui
+                .last_time
+                .is_some_and(|t| now_ms.wrapping_sub(t) < DOUBLE_CLICK_MS)
+            && self.gui.last_button == button;
         self.ignore_release = false;
-        if self.cursor.is_none() {
-            self.mouse_click(inv, x, y, button, shift, &mut out);
-            self.ignore_release = true;
+        if matches!(button, 0..=MIDDLE) && (outside || slot.is_some()) && !self.gui.drag_splitting {
+            if self.cursor.is_none() {
+                self.mouse_click(inv, x, y, button, shift, &mut out);
+                self.ignore_release = true;
+            } else {
+                self.gui.drag_splitting = true;
+                self.gui.drag_button = button;
+                self.gui.drag_slots.clear();
+                self.gui.drag_limit = button.min(2);
+            }
         }
+        self.gui.last_slot = slot;
+        self.gui.last_time = Some(now_ms);
+        self.gui.last_button = button;
         out
+    }
+
+    pub fn mouse_drag(&mut self, inv: &Inventory, x: i32, y: i32) {
+        if !self.open || !self.gui.drag_splitting {
+            return;
+        }
+        let Some(index) = self.slot_at(x, y).and_then(|s| self.window_slot(s)) else {
+            return;
+        };
+        let Some(held) = self.cursor.as_ref() else {
+            return;
+        };
+        if usize::from(held.count) > self.gui.drag_slots.len()
+            && !self.gui.drag_slots.contains(&index)
+            && self.player.can_drag_into(inv, index, held)
+        {
+            self.gui.drag_slots.push(index);
+        }
     }
 
     pub fn mouse_release(
@@ -694,16 +780,55 @@ impl Creative {
             self.switch_tab(tab);
             return out;
         }
-        if self.ignore_release {
+        let outside = self.outside(x, y);
+        let slot = if outside { None } else { self.slot_at(x, y) };
+        let merge = slot
+            .and_then(|s| self.window_slot(s))
+            .filter(|w| (HOTBAR_START..HOTBAR_START + usize::from(HOTBAR_SIZE)).contains(w));
+        if self.gui.double_click
+            && button == 0
+            && let Some(window) = merge
+        {
+            self.window_click(inv, window as i32, button, MODE_PICKUP_ALL, &mut out);
+            self.gui.double_click = false;
+            self.gui.last_time = None;
+        } else if self.gui.drag_splitting && self.gui.drag_button != button {
+            self.gui.drag_splitting = false;
+            self.gui.drag_slots.clear();
+            self.ignore_release = true;
+            return out;
+        } else if self.ignore_release {
             self.ignore_release = false;
             return out;
-        }
-        if self.cursor.is_some() {
+        } else if self.gui.drag_splitting && !self.gui.drag_slots.is_empty() {
+            let limit = self.gui.drag_limit;
+            let slots = std::mem::take(&mut self.gui.drag_slots);
+            self.window_click(
+                inv,
+                OUTSIDE_WINDOW,
+                drag_code(0, limit),
+                MODE_DRAG,
+                &mut out,
+            );
+            for slot in slots {
+                self.window_click(inv, slot as i32, drag_code(1, limit), MODE_DRAG, &mut out);
+            }
+            self.window_click(
+                inv,
+                OUTSIDE_WINDOW,
+                drag_code(2, limit),
+                MODE_DRAG,
+                &mut out,
+            );
+        } else if self.cursor.is_some() {
             self.mouse_click(inv, x, y, button, shift, &mut out);
         }
+        if self.cursor.is_none() {
+            self.gui.last_time = None;
+        }
+        self.gui.drag_splitting = false;
         out
     }
-
     fn hotbar_key(
         &mut self,
         inv: &mut Inventory,
@@ -818,6 +943,8 @@ pub fn pick_block(
 mod tests {
     use super::*;
 
+    static CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
     struct FakeTooltips;
 
     impl Tooltips for FakeTooltips {
@@ -850,7 +977,8 @@ mod tests {
         button: i32,
         shift: bool,
     ) -> Vec<ClientPacket> {
-        let mut out = creative.mouse_press(inv, x, y, button, shift);
+        let now = CLOCK.fetch_add(1000, std::sync::atomic::Ordering::Relaxed);
+        let mut out = creative.mouse_press(inv, x, y, button, shift, now);
         out.extend(creative.mouse_release(inv, x, y, button, shift));
         out
     }
@@ -1037,13 +1165,13 @@ mod tests {
     fn grid_click_copies_one_shift_and_middle_give_full() {
         let (mut creative, mut inv) = opened();
         let at = point(0, 0);
-        creative.mouse_press(&mut inv, at.0, at.1, 0, false);
+        creative.mouse_press(&mut inv, at.0, at.1, 0, false, 0);
         assert_eq!(creative.cursor().map(|s| s.count), Some(1));
         creative.set_cursor(None);
-        creative.mouse_press(&mut inv, at.0, at.1, 0, true);
+        creative.mouse_press(&mut inv, at.0, at.1, 0, true, 0);
         assert_eq!(creative.cursor().map(|s| s.count), Some(64));
         creative.set_cursor(None);
-        creative.mouse_press(&mut inv, at.0, at.1, 2, false);
+        creative.mouse_press(&mut inv, at.0, at.1, 2, false, 0);
         assert_eq!(creative.cursor().map(|s| s.count), Some(64));
     }
 
@@ -1080,6 +1208,110 @@ mod tests {
         let packets = click(&mut creative, &mut inv, at, 0, false);
         assert_eq!(actions(&packets), vec![(36, Some(ItemStack::new(1, 5, 0)))]);
         assert!(creative.cursor().is_none());
+    }
+
+    fn hold(creative: &mut Creative, inv: &mut Inventory, at: (i32, i32), now: u64) {
+        creative.mouse_press(inv, at.0, at.1, 0, false, now);
+    }
+
+    #[test]
+    fn dragging_over_hotbar_slots_splits_the_cursor() {
+        let (mut creative, mut inv) = opened();
+        creative.set_cursor(Some(ItemStack::new(1, 9, 0)));
+        let (a, b, c) = (point(0, 45), point(0, 46), point(0, 47));
+        hold(&mut creative, &mut inv, a, 0);
+        for at in [a, b, c] {
+            creative.mouse_drag(&inv, at.0, at.1);
+        }
+        let packets = creative.mouse_release(&mut inv, c.0, c.1, 0, false);
+        assert_eq!(
+            actions(&packets),
+            vec![
+                (36, Some(ItemStack::new(1, 3, 0))),
+                (37, Some(ItemStack::new(1, 3, 0))),
+                (38, Some(ItemStack::new(1, 3, 0))),
+            ]
+        );
+        assert!(creative.cursor().is_none());
+    }
+
+    #[test]
+    fn dragging_with_the_right_button_places_one_each() {
+        let (mut creative, mut inv) = opened();
+        creative.set_cursor(Some(ItemStack::new(1, 9, 0)));
+        let (a, b) = (point(0, 45), point(0, 46));
+        creative.mouse_press(&mut inv, a.0, a.1, 1, false, 0);
+        creative.mouse_drag(&inv, a.0, a.1);
+        creative.mouse_drag(&inv, b.0, b.1);
+        creative.mouse_release(&mut inv, b.0, b.1, 1, false);
+        assert_eq!(inv.slot(36).map(|s| s.count), Some(1));
+        assert_eq!(inv.slot(37).map(|s| s.count), Some(1));
+        assert_eq!(creative.cursor().map(|s| s.count), Some(7));
+    }
+
+    #[test]
+    fn dragging_never_enters_the_item_grid() {
+        let (mut creative, mut inv) = opened();
+        creative.set_cursor(Some(ItemStack::new(1, 9, 0)));
+        let (grid, hotbar) = (point(0, 0), point(0, 45));
+        hold(&mut creative, &mut inv, hotbar, 0);
+        creative.mouse_drag(&inv, grid.0, grid.1);
+        creative.mouse_drag(&inv, hotbar.0, hotbar.1);
+        creative.mouse_release(&mut inv, hotbar.0, hotbar.1, 0, false);
+        assert_eq!(inv.slot(36).map(|s| s.count), Some(9));
+        assert!(creative.cursor().is_none());
+    }
+
+    #[test]
+    fn a_plain_click_with_a_cursor_still_places_it() {
+        let (mut creative, mut inv) = opened();
+        creative.set_cursor(Some(ItemStack::new(1, 5, 0)));
+        let at = point(0, 45);
+        hold(&mut creative, &mut inv, at, 0);
+        creative.mouse_drag(&inv, at.0, at.1);
+        let packets = creative.mouse_release(&mut inv, at.0, at.1, 0, false);
+        assert_eq!(actions(&packets), vec![(36, Some(ItemStack::new(1, 5, 0)))]);
+    }
+
+    #[test]
+    fn double_click_on_a_hotbar_slot_gathers_only_from_the_hotbar() {
+        let (mut creative, mut inv) = opened();
+        creative.switch_tab(INVENTORY_TAB);
+        inv.set_slot(9, Some(ItemStack::new(1, 10, 0)));
+        inv.set_slot(36, Some(ItemStack::new(1, 5, 0)));
+        inv.set_slot(40, Some(ItemStack::new(1, 7, 0)));
+        creative.set_tracked(
+            (0..PLAYER_WINDOW_SLOTS)
+                .map(|i| inv.slot(i).cloned())
+                .collect(),
+        );
+        let at = point(INVENTORY_TAB, 36);
+        creative.mouse_press(&mut inv, at.0, at.1, 0, false, 1000);
+        creative.mouse_release(&mut inv, at.0, at.1, 0, false);
+        creative.mouse_press(&mut inv, at.0, at.1, 0, false, 1100);
+        let packets = creative.mouse_release(&mut inv, at.0, at.1, 0, false);
+        assert_eq!(creative.cursor().map(|s| s.count), Some(12));
+        assert_eq!(inv.slot(9).map(|s| s.count), Some(10));
+        assert!(inv.slot(40).is_none());
+        assert_eq!(actions(&packets), vec![(40, None)]);
+    }
+
+    #[test]
+    fn slow_second_click_is_not_a_double_click() {
+        let (mut creative, mut inv) = opened();
+        inv.set_slot(36, Some(ItemStack::new(1, 5, 0)));
+        inv.set_slot(40, Some(ItemStack::new(1, 7, 0)));
+        creative.set_tracked(
+            (0..PLAYER_WINDOW_SLOTS)
+                .map(|i| inv.slot(i).cloned())
+                .collect(),
+        );
+        let at = point(0, 45);
+        creative.mouse_press(&mut inv, at.0, at.1, 0, false, 1000);
+        creative.mouse_release(&mut inv, at.0, at.1, 0, false);
+        creative.mouse_press(&mut inv, at.0, at.1, 0, false, 1300);
+        creative.mouse_release(&mut inv, at.0, at.1, 0, false);
+        assert_eq!(inv.slot(40).map(|s| s.count), Some(7));
     }
 
     #[test]
@@ -1183,7 +1415,7 @@ mod tests {
                 .collect(),
         );
         let at = point(INVENTORY_TAB, 9);
-        let packets = creative.mouse_press(&mut inv, at.0, at.1, 0, false);
+        let packets = creative.mouse_press(&mut inv, at.0, at.1, 0, false, 0);
         assert_eq!(actions(&packets), vec![(9, None)]);
         assert_eq!(creative.cursor().map(|s| s.count), Some(32));
         creative.mouse_release(&mut inv, at.0, at.1, 0, false);
@@ -1191,7 +1423,7 @@ mod tests {
         let packets = click(&mut creative, &mut inv, destroy, 0, false);
         assert!(actions(&packets).is_empty());
         assert!(creative.cursor().is_none());
-        let packets = creative.mouse_press(&mut inv, destroy.0, destroy.1, 0, true);
+        let packets = creative.mouse_press(&mut inv, destroy.0, destroy.1, 0, true, 0);
         assert_eq!(actions(&packets).len(), PLAYER_WINDOW_SLOTS);
     }
 

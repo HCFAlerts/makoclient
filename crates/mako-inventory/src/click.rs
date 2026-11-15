@@ -64,7 +64,11 @@ impl Window {
 
     fn can_merge_slot(&self, index: usize) -> bool {
         let output = self.layout.slots.get(index).map(|s| s.rule) == Some(Rule::Output);
-        !(output && matches!(self.layout.kind, Kind::Player | Kind::Crafting))
+        let allowed = self
+            .merge
+            .as_ref()
+            .is_none_or(|slots| slots.contains(&index));
+        allowed && !(output && matches!(self.layout.kind, Kind::Player | Kind::Crafting))
     }
 
     fn take_from_slot(

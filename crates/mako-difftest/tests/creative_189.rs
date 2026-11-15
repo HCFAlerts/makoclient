@@ -20,6 +20,8 @@ const KEY_DROP: i64 = 16;
 const KEY_CHAT: i64 = 20;
 const KEY_HOTBAR_FIRST: i64 = 2;
 
+const TICK_MS: u64 = 50;
+
 fn dir(kind: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(kind)
@@ -165,6 +167,7 @@ fn ui_event(
     ui: &Value,
     out: &mut Vec<ClientPacket>,
     tooltips: &dyn Tooltips,
+    now_ms: u64,
 ) -> Result {
     let shift = ui["shift"].as_bool().unwrap_or(false);
     let slot = ui.get("slot").and_then(Value::as_i64);
@@ -175,7 +178,7 @@ fn ui_event(
         };
         let button = i32::try_from(ui.get("button").and_then(Value::as_i64).unwrap_or(0))?;
         match action {
-            "press" => out.extend(creative.mouse_press(inv, x, y, button, shift)),
+            "press" => out.extend(creative.mouse_press(inv, x, y, button, shift, now_ms)),
             "release" => out.extend(creative.mouse_release(inv, x, y, button, shift)),
             other => return Err(format!("unknown mouse action {other}").into()),
         }
@@ -369,7 +372,14 @@ fn replay(
             if ui.get("open").and_then(Value::as_str) == Some("inventory") {
                 ours.extend(creative.open(&inv));
             } else if creative.is_open() {
-                ui_event(&mut creative, &mut inv, ui, &mut ours, &tooltips)?;
+                ui_event(
+                    &mut creative,
+                    &mut inv,
+                    ui,
+                    &mut ours,
+                    &tooltips,
+                    u64::try_from(tick)? * TICK_MS,
+                )?;
             }
         }
         for &(key_tick, ch) in keys.iter().filter(|(t, _)| *t == tick) {
@@ -425,13 +435,24 @@ fn creative_matches_vanilla_1_8_9_tick_for_tick() -> Result {
         tracked = ending;
         if !problems.is_empty() {
             failures.push(format!(
-                "{}:\n  {}",
+                "{}:
+  {}",
                 path.file_name().and_then(|n| n.to_str()).unwrap_or("?"),
-                problems.join("\n  ")
+                problems.join(
+                    "
+  "
+                )
             ));
         }
     }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "{}",
+        failures.join(
+            "
+"
+        )
+    );
     Ok(())
 }
 
