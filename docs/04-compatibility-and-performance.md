@@ -75,13 +75,15 @@ Feed the same input to real Java and to our client. Compare the result. The best
 
 **Anticheat test server (works today):**
 - Files: `tools/grim-server`, `tools/grim-report`, `tools/anticheat-test` (`.ps1` on Windows, `.sh` on Linux; the Linux scripts need `curl`, `jq` and `java`).
-- Downloads into `.local/grim-server/` (git-ignored): newest stable Paper that the newest GrimAC release supports, GrimAC, ViaVersion, ViaBackwards, ViaRewind. Only from the PaperMC and Modrinth APIs; SHA-256 (Paper) and SHA-512 (plugins) are checked. The pinned versions are in `.local/grim-server/versions.json`; add `-Update` (`--update`) to re-resolve.
-- Offline mode, port 25571, peaceful, view distance 6. The flat world is 131 layers high, so the floor is at y=67. A 1.8.9 client cannot see below y=0, and the default 26.x flat world is at y=-60.
+- Downloads into `.local/grim-server/` (git-ignored): stable Paper 1.8.8 and the newest GrimAC release. The client joins natively, with no ViaVersion in between, like most 1.8 PvP servers. `-McVersion latest` (`--mc-version latest`) or a version number instead picks a newer Paper and adds ViaVersion, ViaBackwards and ViaRewind; GrimAC itself says it does not support ViaBackwards on 1.21.2+ servers. Only from the PaperMC and Modrinth APIs; SHA-256 (Paper) and SHA-512 (plugins) are checked. The pinned versions are in `.local/grim-server/versions.json`; add `-Update` (`--update`) to re-resolve. Plugin jars that are not in the lock file are removed.
+- Offline mode, port 25571, peaceful, view distance 6. The flat world is 131 layers high: on 1.8.8 the floor is at y=131, on newer versions at y=67 (a 1.8.9 client cannot see below y=0 there).
+- Paper 1.8.8 runs on current Java (tested with Java 25) with native transport off and `java.nio` and `java.lang` opened; the scripts set both. The 1.8.9 oracle client needs `useNativeTransport:false` in `tools/oracle-189/run/options.txt` for the same reason when it joins a real server.
 - Grim is set to log every flag and never kick or ban: all alert thresholds are 1, verbose output is on, Simulation setbacks are off, the packet-spam kick is off. The scripts patch these keys every start.
 - Start (hidden, low priority): `tools/grim-server.ps1 -AcceptEula -Background` or `MAKO_ACCEPT_EULA=1 tools/grim-server.sh --background`. Stop: `-Stop` / `--stop`. Log: `.local/grim-server/logs/latest.log`.
 - Run all bot scenarios: `tools/anticheat-test.ps1` or `tools/anticheat-test.sh`. It starts the server if needed, runs each `--bot` scenario, prints a table, and stops the server it started (`-KeepRunning` / `--keep-running` keeps it). Per-scenario client logs and reports go to `.local/grim-server/runs/`. Exit code: 0 clean, 1 flagged, 2 client error.
 - Read a log yourself: `tools/grim-report.ps1 [-LogFile f] [-FromLine n] [-Since HH:mm:ss] [-Player Bot]`. It prints flags per check, the max and average Simulation offset (blocks between Grim's predicted and the real movement) and the first 10 flag lines. Exit code 0 means no flags, 1 means flags.
 - How to read it: `Simulation` means our movement differs from what vanilla physics allows. Offsets above 0.001 are flagged by Grim; our goal is zero flags in every scenario. `GroundSpoof` means our `on_ground` flag is wrong. Any flag in a scenario is a bug in our client or in the test setup until proven otherwise.
+- Last run (2026-11-15, Paper 1.8.8, GrimAC 2.3.74): all 8 scenarios clean. A real 1.8.9 client idling on the same server is also clean.
 
 **4. Real servers:**
 - Only after steps 1–3.
