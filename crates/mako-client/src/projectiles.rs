@@ -6,6 +6,7 @@ use mako_world::{Entities, Entity, EntityKind, OBJECT_ITEM, World};
 use crate::sim::TICK_SECONDS;
 
 const MAX_CATCH_UP_TICKS: u32 = 10;
+const MAX_IMPACTS: usize = 256;
 const PLAYER_HALF_EYE: f64 = 0.81;
 
 fn simulated_kind(entity: &Entity) -> Option<u8> {
@@ -154,13 +155,19 @@ pub struct Projectiles {
     by_id: HashMap<i32, Tracked>,
     drops: HashMap<i32, TrackedDrop>,
     scratch: Vec<Aabb>,
+    impacts: Vec<(u8, [f64; 3])>,
 }
 
 impl Projectiles {
     pub fn clear(&mut self) {
         self.by_id.clear();
         self.drops.clear();
+        self.impacts.clear();
         self.accumulator = 0.0;
+    }
+
+    pub fn drain_impacts(&mut self) -> std::vec::Drain<'_, (u8, [f64; 3])> {
+        self.impacts.drain(..)
     }
 
     pub fn sync(&mut self, entities: &Entities) {
@@ -206,6 +213,11 @@ impl Projectiles {
             }
             for tracked in self.by_id.values_mut() {
                 tracked.projectile.tick(world, &mut self.scratch);
+                if let Some(at) = tracked.projectile.take_impact()
+                    && self.impacts.len() < MAX_IMPACTS
+                {
+                    self.impacts.push((tracked.object, at));
+                }
             }
             for tracked in self.drops.values_mut() {
                 let pull = tracked
@@ -306,6 +318,30 @@ mod tests {
         );
         projectiles.sync(&entities);
         assert_eq!(projectiles.get(1).unwrap().position()[0], 3.0);
+    }
+
+    #[test]
+    fn thrown_objects_report_block_impacts_without_changing_their_flight() {
+        let mut world = World::default();
+        world.insert_column(
+            mako_world::ColumnPos { x: 0, z: 0 },
+            mako_world::Column::empty(),
+        );
+        world.set_block(3, 80, 0, mako_world::BlockState::new(1, 0));
+        assert_eq!(world.block(3, 80, 0).id(), 1);
+        let mut entities = Entities::default();
+        entities.spawn(1, object(OBJECT_EGG, 0, [0.5, 80.2, 0.5], [0; 3]));
+        let mut projectiles = Projectiles::default();
+        projectiles.sync(&entities);
+        entities.set_velocity(1, [8000, 0, 0]);
+        projectiles.sync(&entities);
+        projectiles.advance(TICK_SECONDS as f32, &world, None);
+        assert!(projectiles.drain_impacts().next().is_none());
+        projectiles.advance(TICK_SECONDS as f32, &world, None);
+        projectiles.advance(TICK_SECONDS as f32, &world, None);
+        let impacts: Vec<_> = projectiles.drain_impacts().collect();
+        assert_eq!(impacts.first().map(|(kind, _)| *kind), Some(OBJECT_EGG));
+        assert!(projectiles.get(1).unwrap().position()[0] > 3.0);
     }
 
     #[test]

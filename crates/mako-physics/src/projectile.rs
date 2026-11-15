@@ -1,7 +1,7 @@
 use mako_world::{BlockState, World};
 
 use crate::aabb::Aabb;
-use crate::combat::{Point, trace_block_hit};
+use crate::combat::{Point, trace_any_block_hit, trace_block_hit};
 use crate::math::floor_double;
 use crate::shapes::is_water;
 
@@ -80,6 +80,7 @@ pub struct Projectile {
     stuck: Option<([i32; 3], BlockState)>,
     shake: i32,
     glide: Option<Glide>,
+    impact: Option<Point>,
 }
 
 fn motion_angles(m: Point) -> (f32, f32) {
@@ -150,6 +151,7 @@ impl Projectile {
             stuck: None,
             shake: 0,
             glide: None,
+            impact: None,
         };
         if let Some(velocity) = velocity {
             projectile.set_velocity(velocity);
@@ -186,6 +188,10 @@ impl Projectile {
 
     pub fn rotation(&self) -> (f32, f32) {
         (self.yaw, self.pitch)
+    }
+
+    pub fn take_impact(&mut self) -> Option<Point> {
+        self.impact.take()
     }
 
     pub fn is_stuck(&self) -> bool {
@@ -235,6 +241,10 @@ impl Projectile {
         match self.kind {
             ProjectileKind::Arrow => self.tick_arrow(world, scratch),
             ProjectileKind::Thrown { gravity } => {
+                let end = [0, 1, 2].map(|i| self.pos[i] + self.motion[i]);
+                if trace_any_block_hit(world, self.pos, end, scratch) {
+                    self.impact = Some(self.pos);
+                }
                 self.advance();
                 self.follow_motion();
                 let drag = if self.in_water(world) {

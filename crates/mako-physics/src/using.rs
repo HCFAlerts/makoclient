@@ -25,6 +25,14 @@ pub(crate) const FOOD_FULL: i32 = 20;
 const BOW_MIN_POWER: f32 = 0.1;
 const BOW_FULL_TICKS: f32 = 20.0;
 
+pub fn is_food(item: u16) -> bool {
+    matches!(use_kind(item, 0), UseKind::Food { .. })
+}
+
+pub fn food_use_ticks() -> i32 {
+    FINITE_USE
+}
+
 pub(crate) fn use_kind(item: u16, damage: i16) -> UseKind {
     match item {
         267 | 268 | 272 | 276 | 283 => UseKind::Sword,

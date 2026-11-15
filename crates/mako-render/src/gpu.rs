@@ -538,6 +538,7 @@ impl Renderer {
         let shadow_renderer = ShadowRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
         let mut particles = ParticleRenderer::new(&device, config.format, DEPTH_FORMAT);
         particles.set_atlas(&device, world.atlas_view());
+        particles.set_items(&device, &entity_renderer.sheet_view());
         let tiles = TileRenderer::new(&device, config.format, DEPTH_FORMAT);
         let lod = LodRenderer::new(&device, config.format, DEPTH_FORMAT);
         let panorama = PanoramaRenderer::new(&device, &queue, config.format);
@@ -924,6 +925,11 @@ impl Renderer {
 
     pub fn set_particle_sheet(&mut self, image: &Image) -> bool {
         self.particles.set_sheet(&self.device, &self.queue, image)
+    }
+
+    pub fn set_footprint_texture(&mut self, image: &Image) -> bool {
+        self.particles
+            .set_footprint(&self.device, &self.queue, image)
     }
 
     pub fn particle_batch_mut(&mut self) -> &mut ParticleBatch {

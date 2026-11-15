@@ -57,7 +57,10 @@ fn vs_main(
 ) -> VertexOut {
     let cx = select(-1.0, 1.0, (corner & 1u) == 1u);
     let cy = select(-1.0, 1.0, (corner & 2u) == 2u);
-    let world = position + (frame.right.xyz * cx + frame.up.xyz * cy) * half_size;
+    let flat = light.w > 0.5;
+    let across = select(frame.right.xyz, vec3<f32>(1.0, 0.0, 0.0), flat);
+    let along = select(frame.up.xyz, vec3<f32>(0.0, 0.0, 1.0), flat);
+    let world = position + (across * cx + along * cy) * half_size;
     var out: VertexOut;
     out.clip = frame.view_proj * vec4<f32>(world, 1.0);
     out.uv = vec2<f32>(

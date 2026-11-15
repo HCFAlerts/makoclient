@@ -4,7 +4,7 @@ use mako_physics::Aabb;
 use mako_world::biome::{Precipitation, precipitation};
 
 use crate::spawn::{self, make};
-use crate::{ParticleSystem, Rng, Setting};
+use crate::{ParticleSystem, Rng, Setting, Sprite};
 
 const RANDOM_TICKS: usize = 1000;
 const RANDOM_RADIUS: i32 = 16;
@@ -14,13 +14,98 @@ fn add(
     id: i32,
     pos: [f64; 3],
     vel: [f64; 3],
-    texture: Option<[f32; 4]>,
+    texture: Option<Sprite>,
 ) {
     if !system.allowed() {
         return;
     }
     if let Some(p) = make(id, pos, vel, texture, &mut system.rng) {
         system.push(p);
+    }
+}
+
+fn block_sprite(texture: Option<[f32; 4]>) -> Option<Sprite> {
+    texture.map(|rect| Sprite::Block { rect })
+}
+
+fn rotate(v: [f64; 3], pitch: f32, yaw: f32) -> [f64; 3] {
+    let pitch = -pitch * std::f32::consts::PI / 180.0;
+    let (c, s) = (
+        f64::from(mako_physics::cos(pitch)),
+        f64::from(mako_physics::sin(pitch)),
+    );
+    let v = [v[0], v[1] * c + v[2] * s, v[2] * c - v[1] * s];
+    let yaw = -yaw * std::f32::consts::PI / 180.0;
+    let (c, s) = (
+        f64::from(mako_physics::cos(yaw)),
+        f64::from(mako_physics::sin(yaw)),
+    );
+    [v[0] * c + v[2] * s, v[1], v[2] * c - v[0] * s]
+}
+
+pub fn item_crack(
+    system: &mut ParticleSystem,
+    eye: [f64; 3],
+    yaw: f32,
+    pitch: f32,
+    count: usize,
+    texture: Sprite,
+) {
+    for _ in 0..count {
+        let rng = &mut system.rng;
+        let vel = [(rng.unit() - 0.5) * 0.1, rng.unit() * 0.1 + 0.1, 0.0];
+        let vel = rotate(vel, pitch, yaw);
+        let down = -rng.unit() * 0.6 - 0.3;
+        let offset = rotate([(rng.unit() - 0.5) * 0.3, down, 0.6], pitch, yaw);
+        let pos = [eye[0] + offset[0], eye[1] + offset[1], eye[2] + offset[2]];
+        add(
+            system,
+            spawn::ITEM_CRACK,
+            pos,
+            [vel[0], vel[1] + 0.05, vel[2]],
+            Some(texture),
+        );
+    }
+}
+
+const OBJECT_SNOWBALL: u8 = 61;
+const OBJECT_EGG: u8 = 62;
+const OBJECT_ENDER_PEARL: u8 = 65;
+const THROWN_PARTICLES: usize = 8;
+const PEARL_PARTICLES: usize = 32;
+
+pub fn thrown_impact(
+    system: &mut ParticleSystem,
+    object: u8,
+    pos: [f64; 3],
+    texture: Option<Sprite>,
+) {
+    match object {
+        OBJECT_SNOWBALL => {
+            for _ in 0..THROWN_PARTICLES {
+                add(system, spawn::SNOWBALL, pos, [0.0; 3], texture);
+            }
+        }
+        OBJECT_EGG => {
+            for _ in 0..THROWN_PARTICLES {
+                let rng = &mut system.rng;
+                let vel = [
+                    (rng.unit() - 0.5) * 0.08,
+                    (rng.unit() - 0.5) * 0.08,
+                    (rng.unit() - 0.5) * 0.08,
+                ];
+                add(system, spawn::ITEM_CRACK, pos, vel, texture);
+            }
+        }
+        OBJECT_ENDER_PEARL => {
+            for _ in 0..PEARL_PARTICLES {
+                let rng = &mut system.rng;
+                let at = [pos[0], pos[1] + rng.unit() * 2.0, pos[2]];
+                let vel = [rng.gaussian(), 0.0, rng.gaussian()];
+                add(system, spawn::PORTAL, at, vel, None);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -177,7 +262,7 @@ pub fn break_block(system: &mut ParticleSystem, block: [i32; 3], texture: Option
                     f64::from(block[2]) + off[2],
                 ];
                 let vel = [off[0] - 0.5, off[1] - 0.5, off[2] - 0.5];
-                add(system, spawn::BLOCK_CRACK, pos, vel, texture);
+                add(system, spawn::BLOCK_CRACK, pos, vel, block_sprite(texture));
             }
         }
     }
@@ -206,7 +291,13 @@ pub fn hit_block(
     if !system.allowed() {
         return;
     }
-    if let Some(mut p) = make(spawn::BLOCK_CRACK, pos, [0.0; 3], texture, &mut system.rng) {
+    if let Some(mut p) = make(
+        spawn::BLOCK_CRACK,
+        pos,
+        [0.0; 3],
+        block_sprite(texture),
+        &mut system.rng,
+    ) {
         for v in &mut p.vel {
             *v *= 0.2;
         }
@@ -225,7 +316,7 @@ pub fn sprint_dust(
     let (dx, dz) = (jitter(&mut system.rng), jitter(&mut system.rng));
     let pos = [feet[0] + dx, feet[1] + 0.1, feet[2] + dz];
     let vel = [-motion[0] * 4.0, 1.5, -motion[2] * 4.0];
-    add(system, spawn::BLOCK_CRACK, pos, vel, texture);
+    add(system, spawn::BLOCK_CRACK, pos, vel, block_sprite(texture));
 }
 
 pub fn critical_wave(

@@ -1,10 +1,15 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
-use mako_particles::{ParticleSystem, Setting};
+use mako_particles::spawn::{BLOCK_CRACK, BLOCK_DUST, ITEM_CRACK, SLIME, SNOWBALL};
+use mako_particles::{ParticleSystem, Setting, Sprite};
 use mako_physics::Player;
 use mako_protocol::play::particle::Particle as ParticlePacket;
 use mako_render::BlockTiles;
-use mako_world::{BlockState, EntityKind, World, mob_size, object_size};
+use mako_world::inventory::Effects;
+use mako_world::{BlockState, EntityKind, SLOT_HELD, World, mob_size, object_size};
+
+use crate::items::{ItemIcons, ParticleIcon};
 
 const ANIMATION_CRITICAL: u8 = 4;
 const ANIMATION_MAGIC_CRITICAL: u8 = 5;
@@ -40,13 +45,124 @@ const PLAYER_WIDTH: f32 = 0.6;
 const PLAYER_EYE: f64 = 1.62;
 const VELOCITY_SCALE: f64 = 8000.0;
 const WATER_PROBE: f64 = 0.4;
+const PLAYER_HEIGHT: f32 = 1.8;
+const SNEAK_EYE_DROP: f64 = 0.08;
+const FLAG_SNEAKING: u8 = 0x02;
+const ITEM_SNOWBALL: u16 = 332;
+const ITEM_SLIME_BALL: u16 = 341;
+const ITEM_EGG: u16 = 344;
+const OBJECT_EGG: u8 = 62;
+const EAT_CRACKS: usize = 5;
+const EAT_TICKS: i32 = 25;
+const EAT_INTERVAL: i32 = 4;
+
+const POTION_COLOURS: [(u8, i32); 23] = [
+    (1, 0x7cafc6),
+    (2, 0x5a6c81),
+    (3, 0xd9c043),
+    (4, 0x4a4217),
+    (5, 0x932423),
+    (6, 0xf82423),
+    (7, 0x430a09),
+    (8, 0x786297),
+    (9, 0x551d4a),
+    (10, 0xcd5cab),
+    (11, 0x99453a),
+    (12, 0xe49a3a),
+    (13, 0x2e5299),
+    (14, 0x7f8392),
+    (15, 0x1f1f23),
+    (16, 0x1f1fa1),
+    (17, 0x587653),
+    (18, 0x484d48),
+    (19, 0x4e9331),
+    (20, 0x352a27),
+    (21, 0xf87d23),
+    (22, 0x2552a5),
+    (23, 0xf82423),
+];
+
+pub fn potion_colour(effects: &Effects) -> i32 {
+    let (mut sum, mut count) = ([0.0f32; 3], 0.0f32);
+    for effect in effects.iter().filter(|effect| effect.duration > 0) {
+        let Some(&(_, colour)) = POTION_COLOURS.iter().find(|(id, _)| *id == effect.id) else {
+            continue;
+        };
+        for _ in 0..=i32::from(effect.amplifier.max(0)) {
+            sum[0] += ((colour >> 16) & 0xff) as f32 / 255.0;
+            sum[1] += ((colour >> 8) & 0xff) as f32 / 255.0;
+            sum[2] += (colour & 0xff) as f32 / 255.0;
+            count += 1.0;
+        }
+    }
+    if count == 0.0 {
+        return 0;
+    }
+    let channel = |v: f32| (v / count * 255.0) as i32;
+    (channel(sum[0]) << 16) | (channel(sum[1]) << 8) | channel(sum[2])
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OwnPotion {
+    pub colour: i32,
+    pub ambient: bool,
+    pub invisible: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Eating {
+    item: (u16, i16),
+    count: Option<i32>,
+}
 
 pub struct Particles {
     pub system: ParticleSystem,
+    pub own_potion: OwnPotion,
     tiles: Option<BlockTiles>,
+    items: Arc<ItemIcons>,
     critical_hits: Vec<CriticalHit>,
     own_wet: Option<bool>,
     wet: HashMap<i32, bool>,
+    eating: HashMap<i32, Eating>,
+}
+
+fn item_sprite(
+    tiles: Option<&BlockTiles>,
+    items: &ItemIcons,
+    item: u16,
+    damage: i16,
+) -> Option<Sprite> {
+    match items.particle_icon(item, damage)? {
+        ParticleIcon::Icon(icon) => Some(Sprite::Item {
+            rect: mako_render::item_icon_uv(icon),
+        }),
+        ParticleIcon::Block => {
+            let state = BlockState::new(item, (damage & 15) as u8);
+            tiles?.rect(state).map(|rect| Sprite::Block { rect })
+        }
+    }
+}
+
+fn packet_sprite(
+    tiles: Option<&BlockTiles>,
+    items: &ItemIcons,
+    id: i32,
+    data: [i32; 2],
+) -> Option<Sprite> {
+    match id {
+        BLOCK_CRACK | BLOCK_DUST => tiles?
+            .rect(state_from_data(data[0]))
+            .map(|rect| Sprite::Block { rect }),
+        ITEM_CRACK => item_sprite(
+            tiles,
+            items,
+            u16::try_from(data[0]).ok()?,
+            i16::try_from(data[1]).ok()?,
+        ),
+        SNOWBALL => item_sprite(tiles, items, ITEM_SNOWBALL, 0),
+        SLIME => item_sprite(tiles, items, ITEM_SLIME_BALL, 0),
+        _ => None,
+    }
 }
 
 fn water_at(world: &World, x: f64, y: f64, z: f64) -> bool {
@@ -102,10 +218,119 @@ impl Particles {
     pub fn new() -> Self {
         Self {
             system: ParticleSystem::new(0x4d41_4b4f),
+            own_potion: OwnPotion::default(),
             tiles: None,
+            items: Arc::default(),
             critical_hits: Vec::new(),
             own_wet: None,
             wet: HashMap::new(),
+            eating: HashMap::new(),
+        }
+    }
+
+    pub fn set_items(&mut self, items: Arc<ItemIcons>) {
+        self.items = items;
+    }
+
+    fn item_sprite(&self, item: u16, damage: i16) -> Option<Sprite> {
+        item_sprite(self.tiles.as_ref(), &self.items, item, damage)
+    }
+
+    pub fn item_crack(
+        &mut self,
+        eye: [f64; 3],
+        (yaw, pitch): (f32, f32),
+        (item, damage): (u16, i16),
+        count: usize,
+    ) {
+        if let Some(texture) = self.item_sprite(item, damage) {
+            mako_particles::item_crack(&mut self.system, eye, yaw, pitch, count, texture);
+        }
+    }
+
+    pub fn thrown_impact(&mut self, viewer: [f64; 3], object: u8, at: [f64; 3]) {
+        if !ParticleSystem::in_range(viewer, at, false) {
+            return;
+        }
+        let texture = if object == OBJECT_EGG {
+            self.item_sprite(ITEM_EGG, 0)
+        } else {
+            self.item_sprite(ITEM_SNOWBALL, 0)
+        };
+        mako_particles::thrown_impact(&mut self.system, object, at, texture);
+    }
+
+    fn swirl(
+        &mut self,
+        feet: [f64; 3],
+        size: (f32, f32),
+        colour: i32,
+        ambient: bool,
+        invisible: bool,
+    ) {
+        let rng = &mut self.system.rng;
+        let mut show = if invisible {
+            rng.below(15) == 0
+        } else {
+            rng.below(2) == 0
+        };
+        if ambient {
+            show &= rng.below(5) == 0;
+        }
+        if show {
+            mako_particles::potion_swirl(&mut self.system, feet, size, colour, ambient);
+        }
+    }
+
+    fn other_eating(&mut self, world: &World, eye: [f64; 3]) {
+        self.eating.retain(|id, _| {
+            world
+                .entities
+                .get(*id)
+                .is_some_and(|entity| entity.is_using_item())
+        });
+        for (&id, entity) in world.entities.iter() {
+            if !matches!(entity.kind, EntityKind::Player { .. }) || !entity.is_using_item() {
+                continue;
+            }
+            let held = entity.equipment[SLOT_HELD].map(|worn| (worn.item, worn.damage));
+            let state = self.eating.entry(id).or_insert(Eating {
+                item: held.unwrap_or_default(),
+                count: held
+                    .filter(|(item, _)| mako_physics::is_food(*item))
+                    .map(|_| mako_physics::food_use_ticks()),
+            });
+            if held != Some(state.item) {
+                state.count = None;
+            }
+            let Some(count) = state.count else {
+                continue;
+            };
+            state.count = Some(count - 1);
+            if count > EAT_TICKS || count % EAT_INTERVAL != 0 {
+                continue;
+            }
+            let (x, y, z) = entity.pos.to_blocks();
+            if !ParticleSystem::in_range(eye, [x, y, z], false) {
+                continue;
+            }
+            let sneak = if entity.flags & FLAG_SNEAKING != 0 {
+                SNEAK_EYE_DROP
+            } else {
+                0.0
+            };
+            let item = state.item;
+            let damage = if matches!(item.0, 322 | 349 | 350) {
+                item.1
+            } else {
+                0
+            };
+            self.item_crack(
+                [x, y + PLAYER_EYE - sneak, z],
+                (entity.yaw_degrees(), entity.pitch_degrees()),
+                (item.0, damage),
+                EAT_CRACKS,
+            );
         }
     }
 
@@ -121,7 +346,18 @@ impl Particles {
             );
         }
         self.own_wet = Some(own_wet);
+        let own = self.own_potion;
+        if own.colour > 0 {
+            self.swirl(
+                [player.x, player.y, player.z],
+                (PLAYER_WIDTH, PLAYER_HEIGHT),
+                own.colour,
+                own.ambient,
+                own.invisible,
+            );
+        }
         let eye = [player.x, player.y + PLAYER_EYE, player.z];
+        self.other_eating(world, eye);
         self.wet.retain(|id, _| world.entities.get(*id).is_some());
         for (&id, entity) in world.entities.iter() {
             if !matches!(
@@ -142,18 +378,8 @@ impl Particles {
                 continue;
             }
             let ambient = entity.meta_int(META_POTION_AMBIENT) & 0xff != 0;
-            let rng = &mut self.system.rng;
-            let mut show = if entity.flags & FLAG_INVISIBLE == 0 {
-                rng.below(2) == 0
-            } else {
-                rng.below(15) == 0
-            };
-            if ambient {
-                show &= rng.below(5) == 0;
-            }
-            if show {
-                mako_particles::potion_swirl(&mut self.system, [x, y, z], size, colour, ambient);
-            }
+            let invisible = entity.flags & FLAG_INVISIBLE != 0;
+            self.swirl([x, y, z], size, colour, ambient, invisible);
         }
     }
 
@@ -170,6 +396,8 @@ impl Particles {
         self.critical_hits.clear();
         self.own_wet = None;
         self.wet.clear();
+        self.eating.clear();
+        self.own_potion = OwnPotion::default();
     }
 
     pub fn tick(&mut self, world: &World) {
@@ -244,8 +472,9 @@ impl Particles {
             match event {
                 ParticleEvent::Packet(packet) => {
                     let tiles = self.tiles.as_ref();
-                    mako_particles::from_packet(&mut self.system, packet, eye, |data| {
-                        tiles?.rect(state_from_data(data))
+                    let items = &self.items;
+                    mako_particles::from_packet(&mut self.system, packet, eye, |id, data| {
+                        packet_sprite(tiles, items, id, data)
                     });
                 }
                 ParticleEvent::World { id, position, data } => {
@@ -388,6 +617,50 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn potion_colour_mixes_effects_by_amplifier_like_vanilla() {
+        let mut effects = Effects::default();
+        assert_eq!(potion_colour(&effects), 0);
+        effects.apply(mako_world::inventory::Effect {
+            id: 1,
+            amplifier: 0,
+            duration: 100,
+        });
+        assert_eq!(potion_colour(&effects), 0x7cafc6);
+        effects.apply(mako_world::inventory::Effect {
+            id: 5,
+            amplifier: 1,
+            duration: 100,
+        });
+        let mixed = potion_colour(&effects);
+        let red = |c: i32| (c >> 16) & 0xff;
+        assert_eq!(red(mixed), ((0x7c as f32 + 2.0 * 0x93 as f32) / 3.0) as i32);
+    }
+
+    #[test]
+    fn own_potion_swirls_show_about_every_second_tick() {
+        let mut particles = Particles::new();
+        let world = World::new();
+        let player = Player::new(0.5, 4.0, 0.5, 0.0, 0.0);
+        particles.entity_effects(&world, &player);
+        assert!(particles.system.is_empty());
+        particles.own_potion.colour = 0x7cafc6;
+        for _ in 0..40 {
+            particles.entity_effects(&world, &player);
+        }
+        assert!((10..=30).contains(&particles.system.len()));
+        particles.clear();
+        particles.own_potion = OwnPotion {
+            colour: 0x7cafc6,
+            ambient: false,
+            invisible: true,
+        };
+        for _ in 0..40 {
+            particles.entity_effects(&world, &player);
+        }
+        assert!(particles.system.len() < 10);
     }
 
     #[test]

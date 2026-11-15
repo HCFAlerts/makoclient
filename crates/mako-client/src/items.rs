@@ -125,7 +125,20 @@ fn potion_color(damage: i16) -> u32 {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ParticleIcon {
+    Icon([f32; 2]),
+    Block,
+}
+
 impl ItemIcons {
+    pub fn particle_icon(&self, item: u16, damage: i16) -> Option<ParticleIcon> {
+        match self.models.get(item_model(item, damage)?)? {
+            ItemModel::Flat(layers) => layers.first().map(|layer| ParticleIcon::Icon(layer.icon)),
+            ItemModel::Block(_) => Some(ParticleIcon::Block),
+        }
+    }
+
     pub fn new(models: ItemModels, atlas: &GuiAtlas) -> Self {
         Self {
             models,

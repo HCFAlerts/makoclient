@@ -1011,6 +1011,10 @@ pub struct EntityRenderer {
 const VERTEX_SIZE: usize = std::mem::size_of::<EntityVertex>();
 
 impl EntityRenderer {
+    pub(crate) fn sheet_view(&self) -> wgpu::TextureView {
+        self.sheet.create_view(&Default::default())
+    }
+
     pub fn new(
         device: &wgpu::Device,
         uniforms: &FrameUniforms,

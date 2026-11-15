@@ -64,7 +64,7 @@ pub use objects::{
     wobble_degrees, xp_icon,
 };
 pub use occlusion::Connectivity;
-pub use particles::{BlockTiles, MAX_PARTICLES, ParticleBatch, ParticleInstance};
+pub use particles::{BlockTiles, MAX_PARTICLES, ParticleBatch, ParticleInstance, item_icon_uv};
 pub use player_model::{
     ARMOUR_SLOTS, ArmPose, CapeSwing, INVENTORY_MODEL_SCALE, PlayerPose, name_tag_anchor,
 };
