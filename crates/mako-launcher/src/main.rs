@@ -134,9 +134,6 @@ async fn launch_singleplayer(
     app: tauri::AppHandle,
     state: State<'_, Mutex<Launcher>>,
 ) -> CommandResult {
-    if !account::DEV_BUILD {
-        return Err("Singleplayer is only in the Dev build.".into());
-    }
     start_client(app, state, true).await
 }
 

@@ -201,7 +201,7 @@ fn main() -> Result<()> {
         smoke: has("--smoke"),
         checker: has("--checker"),
         vsync: !has("--no-vsync"),
-        singleplayer: has("--singleplayer") && OFFLINE_ALLOWED,
+        singleplayer: has("--singleplayer") && (OFFLINE_ALLOWED || session.is_some()),
         connect,
         name: name.to_string(),
         capture,

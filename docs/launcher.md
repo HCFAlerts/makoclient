@@ -263,7 +263,7 @@ Validation: browser preview (`node tools/serve.mjs launcher <port>`) in headless
 For testing while Mojang has not approved the app. Cargo feature `dev` on `mako-launcher` and `mako-client`; normal and release builds do not have it, so the gate always applies there.
 
 - Starts the game without sign-in, with the offline player name, like before.
-- The Play page has a **Singleplayer** button next to Launch. It starts the client with `--singleplayer`. The client builds an in-memory Rust overworld. There is no Java runtime and no official server jar. Release builds hide the button and reject the command. The in-game Singleplayer button opens the same world.
+- The Play page has a **Singleplayer** button next to Launch (see "Singleplayer in normal builds" below). It starts the client with `--singleplayer`. The client builds an in-memory Rust overworld. There is no Java runtime and no official server jar. The in-game Singleplayer button opens the same world.
 - Shows a **DEV** mark in the top bar. Sign-in still works there.
 - Updater off.
 - Own product name **Mako Launcher Dev** and identifier `eu.makomc.launcher.dev`: its own install folder, Start Menu entry, data folder, settings and single-instance lock, so it installs next to the normal app.
@@ -326,3 +326,7 @@ Validation: headless Edge screenshots of the browser preview at 1024x640 and 192
 - Signed out, the account control shows the Microsoft logo and "Sign in". Signed in, it shows the player's own head (cut from their skin, fetched at runtime and cached by texture hash) and the name; without a skin it shows only the name.
 - With at least one account the control opens a menu: every account (click to make it active, the cross removes it) and "Add account". Adding opens the usual sign-in panel; cancelling it returns to the active account.
 - Each account has its own keychain item keyed by the Minecraft profile UUID. `accounts.json` next to `preferences.json` keeps only UUID, name and the active account. Launch uses the active account. Up to 8 accounts. The old single stored token is migrated on the next start, so an existing sign-in stays.
+
+### Singleplayer in normal builds
+
+The **Singleplayer** button is on the Play page in every build. It starts the client with `--singleplayer`, which opens the in-memory Rust overworld (no Java, no official server). In a normal build the button needs a signed-in Microsoft account that owns Minecraft: Java Edition, the same rule as Launch: signed out, it opens the sign-in panel and starts Singleplayer after the sign-in succeeds. The client only honours `--singleplayer` in a normal build when the launcher passed it a session on stdin. The Dev build still starts it offline.
