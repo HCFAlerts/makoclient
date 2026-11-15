@@ -39,7 +39,9 @@ use mako_world::inventory::HOTBAR_SIZE;
 use mako_world::{
     BlockState, Column, ColumnPos, Effect, Inventory, SECTIONS_PER_COLUMN, SectionPos, World,
 };
-use mako_world::{Border, EntityKind, ItemStack, MapIcon, MapPatch, TileData, TileKind, Worn};
+use mako_world::{
+    Border, EntityKind, ItemStack, MapIcon, MapPatch, MetaValue, TileData, TileKind, Worn,
+};
 
 const MAX_EVENTS_PER_POLL: usize = 4096;
 const MAX_CHAT_CHARS: usize = mako_protocol::play::serverbound::MAX_CHAT_CHARS;
@@ -229,6 +231,9 @@ pub struct Changes {
     pub dimension: Option<i32>,
     pub respawned: bool,
     pub finished_use: bool,
+    pub own_potion: Option<i32>,
+    pub own_potion_ambient: Option<bool>,
+    pub own_flags: Option<u8>,
     pub entity_events: Vec<(i32, EntityEvent)>,
     pub sounds: Vec<NetSound>,
     pub ui: Vec<UiEvent>,
@@ -632,7 +637,12 @@ impl NetSession {
                 on_ground,
             } => world.entities.teleport(id, pos, yaw, pitch, on_ground),
             ServerEvent::EntityHeadLook { id, head_yaw } => world.entities.head_look(id, head_yaw),
-            ServerEvent::EntityFlags { id, flags } => world.entities.set_flags(id, flags),
+            ServerEvent::EntityFlags { id, flags } => {
+                if self.joined && id == self.entity_id {
+                    changes.own_flags = Some(flags);
+                }
+                world.entities.set_flags(id, flags)
+            }
             ServerEvent::EntityAttached {
                 id,
                 vehicle: holder,
@@ -641,6 +651,17 @@ impl NetSession {
                 world.entities.attach(id, holder, leash);
             }
             ServerEvent::EntityMeta { id, entries } => {
+                if self.joined && id == self.entity_id {
+                    for (index, value) in &entries {
+                        match (index, value) {
+                            (7, MetaValue::Int(colour)) => changes.own_potion = Some(*colour),
+                            (8, MetaValue::Int(ambient)) => {
+                                changes.own_potion_ambient = Some(ambient & 0xff != 0)
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 for (index, value) in entries {
                     world.entities.apply_meta(id, index, value);
                 }

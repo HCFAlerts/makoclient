@@ -5,11 +5,25 @@ use mako_world::BlockState;
 use mako_world::blocks::render_tables;
 
 use crate::daylight::FogUniform;
+use crate::entities::{GUI_TOP, SHEET_HEIGHT, SHEET_WIDTH};
 use crate::queue_gate::GatedQueue;
 use crate::world_renderer::MAX_TILES;
 
 pub const MAX_PARTICLES: usize = 4096;
 const INSTANCE_SIZE: u64 = std::mem::size_of::<ParticleInstance>() as u64;
+const LAYERS: usize = 4;
+const ICON_PIXELS: f32 = mako_assets::ICON as f32;
+
+pub fn item_icon_uv(icon: [f32; 2]) -> [f32; 4] {
+    let (w, h) = (SHEET_WIDTH as f32, SHEET_HEIGHT as f32);
+    let y = GUI_TOP as f32 + icon[1];
+    [
+        icon[0] / w,
+        y / h,
+        (icon[0] + ICON_PIXELS) / w,
+        (y + ICON_PIXELS) / h,
+    ]
+}
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
@@ -27,26 +41,39 @@ impl ParticleInstance {
     }
 
     pub const FULL_BRIGHT: [u8; 4] = [255, 255, 255, 0];
+
+    pub fn flat(mut light: [u8; 4]) -> [u8; 4] {
+        light[3] = 255;
+        light
+    }
 }
 
 #[derive(Debug, Default)]
 pub struct ParticleBatch {
     pub sheet: Vec<ParticleInstance>,
     pub blocks: Vec<ParticleInstance>,
+    pub items: Vec<ParticleInstance>,
+    pub footprints: Vec<ParticleInstance>,
 }
 
 impl ParticleBatch {
     pub fn clear(&mut self) {
         self.sheet.clear();
         self.blocks.clear();
+        self.items.clear();
+        self.footprints.clear();
     }
 
     pub fn len(&self) -> usize {
-        self.sheet.len() + self.blocks.len()
+        self.sheet.len() + self.blocks.len() + self.items.len() + self.footprints.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.sheet.is_empty() && self.blocks.is_empty()
+        self.len() == 0
+    }
+
+    fn layers(&self) -> [&[ParticleInstance]; LAYERS] {
+        [&self.sheet, &self.blocks, &self.items, &self.footprints]
     }
 }
 
@@ -95,10 +122,14 @@ pub struct ParticleRenderer {
     sampler: wgpu::Sampler,
     uniform: wgpu::Buffer,
     instances: wgpu::Buffer,
-    sheet_group: Option<wgpu::BindGroup>,
-    atlas_group: Option<wgpu::BindGroup>,
-    counts: [u32; 2],
+    groups: [Option<wgpu::BindGroup>; LAYERS],
+    counts: [u32; LAYERS],
 }
+
+const SHEET: usize = 0;
+const ATLAS: usize = 1;
+const ITEMS: usize = 2;
+const FOOTPRINT: usize = 3;
 
 impl ParticleRenderer {
     pub fn new(
@@ -203,7 +234,7 @@ impl ParticleRenderer {
         });
         let instances = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("particle instances"),
-            size: 2 * MAX_PARTICLES as u64 * INSTANCE_SIZE,
+            size: LAYERS as u64 * MAX_PARTICLES as u64 * INSTANCE_SIZE,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -213,9 +244,8 @@ impl ParticleRenderer {
             sampler,
             uniform,
             instances,
-            sheet_group: None,
-            atlas_group: None,
-            counts: [0; 2],
+            groups: [None, None, None, None],
+            counts: [0; LAYERS],
         }
     }
 
@@ -241,10 +271,33 @@ impl ParticleRenderer {
     }
 
     pub fn set_atlas(&mut self, device: &wgpu::Device, atlas_view: &wgpu::TextureView) {
-        self.atlas_group = Some(self.group(device, atlas_view));
+        self.groups[ATLAS] = Some(self.group(device, atlas_view));
+    }
+
+    pub fn set_items(&mut self, device: &wgpu::Device, sheet_view: &wgpu::TextureView) {
+        self.groups[ITEMS] = Some(self.group(device, sheet_view));
     }
 
     pub fn set_sheet(&mut self, device: &wgpu::Device, queue: &GatedQueue, image: &Image) -> bool {
+        self.upload(device, queue, image, SHEET)
+    }
+
+    pub fn set_footprint(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &GatedQueue,
+        image: &Image,
+    ) -> bool {
+        self.upload(device, queue, image, FOOTPRINT)
+    }
+
+    fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &GatedQueue,
+        image: &Image,
+        layer: usize,
+    ) -> bool {
         let expected = image.width as usize * image.height as usize * 4;
         if image.width == 0 || image.height == 0 || image.rgba.len() != expected {
             return false;
@@ -274,7 +327,7 @@ impl ParticleRenderer {
             },
             extent,
         );
-        self.sheet_group = Some(self.group(device, &texture.create_view(&Default::default())));
+        self.groups[layer] = Some(self.group(device, &texture.create_view(&Default::default())));
         true
     }
 
@@ -288,10 +341,11 @@ impl ParticleRenderer {
         batch: &ParticleBatch,
     ) {
         profiling::scope!("particles prepare");
-        let sheet = &batch.sheet[..batch.sheet.len().min(MAX_PARTICLES)];
-        let blocks = &batch.blocks[..batch.blocks.len().min(MAX_PARTICLES)];
-        self.counts = [sheet.len() as u32, blocks.len() as u32];
-        if sheet.is_empty() && blocks.is_empty() {
+        let layers = batch
+            .layers()
+            .map(|layer| &layer[..layer.len().min(MAX_PARTICLES)]);
+        self.counts = layers.map(|layer| layer.len() as u32);
+        if layers.iter().all(|layer| layer.is_empty()) {
             return;
         }
         let rotation = Mat3::from_rotation_y(camera.yaw) * Mat3::from_rotation_x(camera.pitch);
@@ -306,30 +360,22 @@ impl ParticleRenderer {
             extra,
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
-        if !sheet.is_empty() {
-            queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(sheet));
-        }
-        if !blocks.is_empty() {
-            queue.write_buffer(
-                &self.instances,
-                MAX_PARTICLES as u64 * INSTANCE_SIZE,
-                bytemuck::cast_slice(blocks),
-            );
+        for (index, layer) in layers.into_iter().enumerate() {
+            if !layer.is_empty() {
+                queue.write_buffer(
+                    &self.instances,
+                    index as u64 * MAX_PARTICLES as u64 * INSTANCE_SIZE,
+                    bytemuck::cast_slice(layer),
+                );
+            }
         }
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        let ranges = [
-            (&self.sheet_group, 0u64, self.counts[0]),
-            (
-                &self.atlas_group,
-                MAX_PARTICLES as u64 * INSTANCE_SIZE,
-                self.counts[1],
-            ),
-        ];
         let mut bound = false;
-        for (group, offset, count) in ranges {
+        for (index, (group, &count)) in self.groups.iter().zip(&self.counts).enumerate() {
             let Some(group) = group else { continue };
+            let offset = index as u64 * MAX_PARTICLES as u64 * INSTANCE_SIZE;
             if count == 0 {
                 continue;
             }
@@ -361,5 +407,14 @@ mod tests {
     fn light_bytes_cover_the_full_range() {
         assert_eq!(ParticleInstance::lit(15, 0), [255, 0, 0, 0]);
         assert_eq!(ParticleInstance::lit(99, 3), [255, 51, 0, 0]);
+        assert_eq!(ParticleInstance::flat([1, 2, 0, 0]), [1, 2, 0, 255]);
+    }
+
+    #[test]
+    fn item_icons_map_into_the_gui_part_of_the_entity_sheet() {
+        let uv = item_icon_uv([17.0, 769.0]);
+        assert_eq!(uv[0] * SHEET_WIDTH as f32, 17.0);
+        assert_eq!(uv[1] * SHEET_HEIGHT as f32, (GUI_TOP + 769) as f32);
+        assert_eq!((uv[2] - uv[0]) * SHEET_WIDTH as f32, 16.0);
     }
 }

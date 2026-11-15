@@ -8,8 +8,8 @@ use mako_render::{ParticleBatch, ParticleInstance};
 use mako_world::World;
 
 pub use effects::{
-    ambient, break_block, critical_wave, death_puff, explosion, hit_block, potion_swirl,
-    rain_splashes, sprint_dust, water_entry, world_effect,
+    ambient, break_block, critical_wave, death_puff, explosion, hit_block, item_crack,
+    potion_swirl, rain_splashes, sprint_dust, thrown_impact, water_entry, world_effect,
 };
 pub use rng::Rng;
 pub use spawn::{from_packet, make};
@@ -18,7 +18,34 @@ pub use spec::{Behaviour, Sprite, sheet_uv};
 pub const CAP: usize = 4000;
 const MAX_PER_PACKET: i32 = 1000;
 const NEAR_SQUARED: f64 = 256.0;
+const FOOTPRINT_UV: [f32; 4] = [0.0, 1.0, 1.0, 0.0];
 const FAR_SQUARED: f64 = 65536.0;
+
+#[cfg(test)]
+mod fill_tests {
+    use super::*;
+
+    #[test]
+    fn footprints_go_flat_into_their_own_layer_and_fade_out() {
+        let mut system = ParticleSystem::new(1);
+        let mut rng = Rng::new(1);
+        let p = make(spawn::FOOTSTEP, [0.0; 3], [0.0; 3], None, &mut rng).unwrap();
+        system.push(p);
+        let mut batch = ParticleBatch::default();
+        system.fill(&mut batch, 0.0);
+        assert_eq!(batch.footprints.len(), 1);
+        let step = batch.footprints[0];
+        assert_eq!(step.light[3], 255);
+        assert!((step.half_size - 0.125).abs() < 1e-6);
+        assert_eq!(step.color[3], (0.2f32 * 255.0) as u8);
+        let mut old = p;
+        old.behaviour = Behaviour::Fixed {
+            frame: 190,
+            frames: 200,
+        };
+        assert!(footprint_alpha(&old, 0.0) < 0.2 * 0.2);
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Particle {
@@ -247,16 +274,23 @@ impl ParticleSystem {
                 (p.prev[1] + (p.pos[1] - p.prev[1]) * t) as f32,
                 (p.prev[2] + (p.pos[2] - p.prev[2]) * t) as f32,
             ];
-            let light = if p.full_bright {
+            let mut light = if p.full_bright {
                 ParticleInstance::FULL_BRIGHT
             } else {
                 ParticleInstance::lit(p.light[0], p.light[1])
             };
-            let (uv, sheet) = match p.sprite {
-                Sprite::Sheet { cell } => (sheet_uv(cell), true),
-                Sprite::Block { rect } => (rect, false),
+            let mut alpha = p.alpha;
+            let (uv, layer) = match p.sprite {
+                Sprite::Sheet { cell } => (sheet_uv(cell), &mut batch.sheet),
+                Sprite::Block { rect } => (rect, &mut batch.blocks),
+                Sprite::Item { rect } => (rect, &mut batch.items),
+                Sprite::Footprint => {
+                    light = ParticleInstance::flat(light);
+                    alpha = footprint_alpha(p, t);
+                    (FOOTPRINT_UV, &mut batch.footprints)
+                }
             };
-            let instance = ParticleInstance {
+            layer.push(ParticleInstance {
                 position,
                 half_size: 0.1 * p.scale,
                 uv,
@@ -264,17 +298,21 @@ impl ParticleSystem {
                     (p.colour[0].clamp(0.0, 1.0) * 255.0) as u8,
                     (p.colour[1].clamp(0.0, 1.0) * 255.0) as u8,
                     (p.colour[2].clamp(0.0, 1.0) * 255.0) as u8,
-                    (p.alpha.clamp(0.0, 1.0) * 255.0) as u8,
+                    (alpha.clamp(0.0, 1.0) * 255.0) as u8,
                 ],
                 light,
-            };
-            if sheet {
-                batch.sheet.push(instance);
-            } else {
-                batch.blocks.push(instance);
-            }
+            });
         }
     }
+}
+
+fn footprint_alpha(p: &Particle, partial: f64) -> f32 {
+    let Behaviour::Fixed { frame, frames } = p.behaviour else {
+        return p.alpha;
+    };
+    let f = (frame as f32 + partial as f32) / frames.max(1) as f32;
+    let f = f * f;
+    (2.0 - f * 2.0).min(1.0) * 0.2
 }
 
 pub fn step(p: &mut Particle, world: &World, boxes: &mut Vec<Aabb>, rng: &mut Rng) -> bool {

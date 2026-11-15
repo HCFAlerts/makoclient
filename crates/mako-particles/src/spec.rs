@@ -7,6 +7,8 @@ use crate::{Particle, Rng, move_by};
 pub enum Sprite {
     Sheet { cell: [i32; 2] },
     Block { rect: [f32; 4] },
+    Item { rect: [f32; 4] },
+    Footprint,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

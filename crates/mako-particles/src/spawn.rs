@@ -38,6 +38,7 @@ pub const SNOW_SHOVEL: i32 = 32;
 pub const SLIME: i32 = 33;
 pub const HEART: i32 = 34;
 pub const BARRIER: i32 = 35;
+pub const ITEM_CRACK: i32 = 36;
 pub const BLOCK_CRACK: i32 = 37;
 pub const BLOCK_DUST: i32 = 38;
 pub const DROPLET: i32 = 39;
@@ -80,19 +81,40 @@ fn drift(drag: f32, animate: bool, lift: bool) -> Behaviour {
     }
 }
 
-fn block_rect(rect: [f32; 4], rng: &mut Rng) -> [f32; 4] {
+fn quarter(rect: [f32; 4], rng: &mut Rng) -> [f32; 4] {
     let w = (rect[2] - rect[0]) / 4.0;
     let h = (rect[3] - rect[1]) / 4.0;
-    let u = rect[0] + w * rng.below(3) as f32;
-    let v = rect[1] + h * rng.below(3) as f32;
+    let u = rect[0] + w * rng.unit() as f32 * 3.0;
+    let v = rect[1] + h * rng.unit() as f32 * 3.0;
     [u, v, u + w, v + h]
+}
+
+fn quarter_sprite(texture: Sprite, rng: &mut Rng) -> Option<Sprite> {
+    match texture {
+        Sprite::Block { rect } => Some(Sprite::Block {
+            rect: quarter(rect, rng),
+        }),
+        Sprite::Item { rect } => Some(Sprite::Item {
+            rect: quarter(rect, rng),
+        }),
+        Sprite::Sheet { .. } | Sprite::Footprint => None,
+    }
+}
+
+fn breaking(pos: [f64; 3], texture: Option<Sprite>, rng: &mut Rng) -> Option<Particle> {
+    let texture = texture?;
+    let mut p = base(pos, [0.0; 3], rng, Behaviour::Falling);
+    p.sprite = quarter_sprite(texture, rng)?;
+    p.gravity = 1.0;
+    p.scale /= 2.0;
+    Some(p)
 }
 
 pub fn make(
     id: i32,
     pos: [f64; 3],
     vel: [f64; 3],
-    block_texture: Option<[f32; 4]>,
+    texture: Option<Sprite>,
     rng: &mut Rng,
 ) -> Option<Particle> {
     let mut p = match id {
@@ -329,7 +351,8 @@ pub fn make(
                 },
             );
             p.collides = false;
-            p.set_index(224);
+            p.scale = 1.25;
+            p.sprite = Sprite::Footprint;
             p
         }
         CLOUD => {
@@ -357,12 +380,12 @@ pub fn make(
             p.set_index(64);
             p
         }
-        SNOWBALL | SLIME => {
-            let mut p = base(pos, [0.0; 3], rng, Behaviour::Falling);
-            p.vel = jitter(rng, vel, 1.0, 0.1);
-            p.gravity = 1.0;
-            p.set_index(if id == SNOWBALL { 80 } else { 30 });
-            p.max_age = 5 + rng.below(8) as i32;
+        SNOWBALL | SLIME => breaking(pos, texture, rng)?,
+        ITEM_CRACK => {
+            let mut p = breaking(pos, texture, rng)?;
+            for (v, add) in p.vel.iter_mut().zip(vel) {
+                *v = *v * 0.1 + add;
+            }
             p
         }
         SNOW_SHOVEL => {
@@ -388,7 +411,9 @@ pub fn make(
             p
         }
         BLOCK_CRACK | BLOCK_DUST => {
-            let rect = block_texture?;
+            let Some(Sprite::Block { rect }) = texture else {
+                return None;
+            };
             let mut p = base(pos, [0.0; 3], rng, Behaviour::Falling);
             p.gravity = 1.0;
             if id == BLOCK_DUST {
@@ -399,7 +424,7 @@ pub fn make(
             p.colour = [0.6; 3];
             p.max_age = (4.0 / (rng.unit() * 0.9 + 0.1)) as i32;
             p.sprite = Sprite::Block {
-                rect: block_rect(rect, rng),
+                rect: quarter(rect, rng),
             };
             p
         }
@@ -413,13 +438,13 @@ pub fn from_packet(
     system: &mut ParticleSystem,
     packet: &Packet,
     eye: [f64; 3],
-    block_texture: impl Fn(i32) -> Option<[f32; 4]>,
+    texture: impl Fn(i32, [i32; 2]) -> Option<Sprite>,
 ) {
     let at = packet.position.map(f64::from);
     if !ParticleSystem::in_range(eye, at, packet.long_distance) {
         return;
     }
-    let texture = block_texture(packet.data[0]);
+    let texture = texture(packet.id, packet.data);
     if packet.id == EXPLOSION_HUGE {
         system.huge_explosion(at);
         return;
@@ -473,7 +498,10 @@ mod tests {
     #[test]
     fn every_plain_id_makes_a_live_particle() {
         let mut rng = Rng::new(5);
-        for id in (0..=35).chain([39]) {
+        for id in (0..=35)
+            .filter(|id| ![SNOWBALL, SLIME].contains(id))
+            .chain([39])
+        {
             let p = make(id, [0.0; 3], [0.1, 0.1, 0.1], None, &mut rng);
             assert!(p.is_some_and(|p| p.max_age >= 1), "id {id}");
         }
@@ -487,7 +515,9 @@ mod tests {
             BLOCK_DUST,
             [0.0; 3],
             [0.0; 3],
-            Some([0.0, 0.0, 0.4, 0.4]),
+            Some(Sprite::Block {
+                rect: [0.0, 0.0, 0.4, 0.4],
+            }),
             &mut rng,
         )
         .unwrap();
@@ -504,7 +534,7 @@ mod tests {
             &mut system,
             &packet(EXPLOSION_HUGE, 1),
             [1.0, 2.0, 3.0],
-            |_| None,
+            |_, _| None,
         );
         assert!(system.is_empty());
         assert_eq!(system.emitter_count(), 1);
@@ -520,23 +550,62 @@ mod tests {
     fn unknown_ids_make_nothing() {
         let mut rng = Rng::new(5);
         assert!(make(99, [0.0; 3], [0.0; 3], None, &mut rng).is_none());
-        assert!(make(36, [0.0; 3], [0.0; 3], None, &mut rng).is_none());
+        assert!(make(ITEM_CRACK, [0.0; 3], [0.0; 3], None, &mut rng).is_none());
+    }
+
+    #[test]
+    fn item_cracks_use_a_quarter_of_the_item_icon_and_fall() {
+        let mut rng = Rng::new(9);
+        let icon = Sprite::Item {
+            rect: [0.5, 0.5, 0.6, 0.7],
+        };
+        for id in [ITEM_CRACK, SNOWBALL, SLIME] {
+            let p = make(id, [0.0; 3], [0.0, 0.2, 0.0], Some(icon), &mut rng).unwrap();
+            let Sprite::Item { rect } = p.sprite else {
+                panic!("not an item sprite")
+            };
+            assert!((rect[2] - rect[0] - 0.025).abs() < 1e-6);
+            assert!((rect[3] - rect[1] - 0.05).abs() < 1e-6);
+            assert!(rect[0] >= 0.5 && rect[2] <= 0.6 + 1e-6);
+            assert_eq!(p.gravity, 1.0);
+            assert_eq!(p.colour, [1.0; 3]);
+            assert!(p.scale <= 1.0);
+            if id == ITEM_CRACK {
+                assert!(p.vel[1] > 0.2 - 0.03);
+            }
+        }
+    }
+
+    #[test]
+    fn item_crack_packets_ask_for_the_item_and_its_damage() {
+        let mut system = ParticleSystem::new(1);
+        let mut item = packet(ITEM_CRACK, 3);
+        item.data = [344, 2];
+        from_packet(&mut system, &item, [1.0, 2.0, 3.0], |id, data| {
+            assert_eq!((id, data), (ITEM_CRACK, [344, 2]));
+            Some(Sprite::Item {
+                rect: [0.0, 0.0, 0.1, 0.1],
+            })
+        });
+        assert_eq!(system.len(), 3);
     }
 
     #[test]
     fn count_zero_spawns_one_particle() {
         let mut system = ParticleSystem::new(1);
-        from_packet(&mut system, &packet(CLOUD, 0), [1.0, 2.0, 3.0], |_| None);
+        from_packet(&mut system, &packet(CLOUD, 0), [1.0, 2.0, 3.0], |_, _| None);
         assert_eq!(system.len(), 1);
     }
 
     #[test]
     fn count_spawns_that_many_and_range_limits_them() {
         let mut system = ParticleSystem::new(1);
-        from_packet(&mut system, &packet(CLOUD, 25), [1.0, 2.0, 3.0], |_| None);
+        from_packet(&mut system, &packet(CLOUD, 25), [1.0, 2.0, 3.0], |_, _| {
+            None
+        });
         assert_eq!(system.len(), 25);
         let mut far = ParticleSystem::new(1);
-        from_packet(&mut far, &packet(CLOUD, 25), [500.0, 2.0, 3.0], |_| None);
+        from_packet(&mut far, &packet(CLOUD, 25), [500.0, 2.0, 3.0], |_, _| None);
         assert_eq!(far.len(), 0);
     }
 
@@ -544,7 +613,9 @@ mod tests {
     fn minimal_setting_spawns_nothing() {
         let mut system = ParticleSystem::new(1);
         system.setting = crate::Setting::Minimal;
-        from_packet(&mut system, &packet(CLOUD, 25), [1.0, 2.0, 3.0], |_| None);
+        from_packet(&mut system, &packet(CLOUD, 25), [1.0, 2.0, 3.0], |_, _| {
+            None
+        });
         assert!(system.is_empty());
     }
 }

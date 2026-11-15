@@ -202,6 +202,19 @@ pub enum ClickAction {
 pub enum ClickParticle {
     Hit { block: [i32; 3], face: u8 },
     Broke { block: [i32; 3], state: BlockState },
+    ItemCrack { item: u16, damage: i16, count: u8 },
+}
+
+const USE_CRACKS: u8 = 5;
+const FINISH_CRACKS: u8 = 16;
+const BREAK_CRACKS: u8 = 5;
+
+fn crack_damage(item: u16, damage: i16) -> i16 {
+    if matches!(item, 322 | 349 | 350) {
+        damage
+    } else {
+        0
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -853,9 +866,15 @@ impl Clicker {
             return;
         };
         let (item, kind) = (stack.item, use_kind(stack.item, stack.damage));
+        let damage = stack.damage;
         let slot = HOTBAR_START + usize::from(world.inventory.selected());
         match kind {
             UseKind::Food { .. } => {
+                self.particles.push(ClickParticle::ItemCrack {
+                    item,
+                    damage: crack_damage(item, damage),
+                    count: FINISH_CRACKS,
+                });
                 self.take_one(world);
                 if matches!(item, ITEM_MUSHROOM_STEW | ITEM_RABBIT_STEW) {
                     world
@@ -1014,6 +1033,7 @@ impl Clicker {
     }
 
     fn wear_held_by(&mut self, world: &mut World, durability: i16, amount: i16) {
+        let mut cracked = None;
         let broke = world.inventory.held_mut().is_some_and(|stack| {
             if stack.enchantment_level(ENCHANTMENT_UNBREAKING) > 0 {
                 return false;
@@ -1022,10 +1042,18 @@ impl Clicker {
             if stack.damage <= durability {
                 return false;
             }
+            cracked = Some(stack.item);
             stack.count = stack.count.saturating_sub(1);
             stack.damage = 0;
             stack.count == 0
         });
+        if let Some(item) = cracked {
+            self.particles.push(ClickParticle::ItemCrack {
+                item,
+                damage: 0,
+                count: BREAK_CRACKS,
+            });
+        }
         if broke {
             world.inventory.clear_held();
         }
@@ -1084,10 +1112,17 @@ impl Clicker {
                 match world
                     .inventory
                     .held()
-                    .map(|stack| use_kind(stack.item, stack.damage))
+                    .map(|stack| (stack.item, stack.damage, use_kind(stack.item, stack.damage)))
                 {
-                    Some(UseKind::Food { .. }) => self.sounds.push(ClickSound::Eat),
-                    Some(UseKind::Drink) => self.sounds.push(ClickSound::Drink),
+                    Some((item, damage, UseKind::Food { .. })) => {
+                        self.sounds.push(ClickSound::Eat);
+                        self.particles.push(ClickParticle::ItemCrack {
+                            item,
+                            damage: crack_damage(item, damage),
+                            count: USE_CRACKS,
+                        });
+                    }
+                    Some((_, _, UseKind::Drink)) => self.sounds.push(ClickSound::Drink),
                     _ => {}
                 }
             }
@@ -1613,6 +1648,17 @@ fn trace_blocks(
     trace
 }
 
+pub(crate) fn trace_any_block_hit(
+    world: &World,
+    from: Point,
+    to: Point,
+    scratch: &mut Vec<Aabb>,
+) -> bool {
+    trace_blocks(world, from, to, TraceMode::Blocks, scratch)
+        .hit
+        .is_some()
+}
+
 pub(crate) fn trace_block_hit(
     world: &World,
     from: Point,
@@ -1978,7 +2024,48 @@ mod sound_tests {
             assert!(heard.iter().all(|(_, sound)| *sound == expected));
             assert_eq!(heard.len(), 7, "{heard:?}");
             assert!(heard.windows(2).all(|w| w[1].0 - w[0].0 == 4));
+            let cracks: Vec<_> = clicker.drain_particles().collect();
+            if item == 260 {
+                assert_eq!(cracks.len(), 7);
+                assert!(cracks.iter().all(|c| *c
+                    == ClickParticle::ItemCrack {
+                        item: 260,
+                        damage: 0,
+                        count: 5
+                    }));
+            } else {
+                assert!(cracks.is_empty());
+            }
         }
+    }
+
+    #[test]
+    fn a_finished_meal_throws_sixteen_crumbs() {
+        let mut world = world_with(DIRT);
+        assert!(
+            world
+                .inventory
+                .set_slot(36, Some(ItemStack::new(322, 1, 1)))
+        );
+        let mut clicker = Clicker::default();
+        let mut env = env(false);
+        env.food = 10;
+        let input = ClickInput {
+            use_held: true,
+            use_clicks: 1,
+            ..ClickInput::default()
+        };
+        clicker.tick(&mut world, &Pick::None, input, &env, &mut Vec::new());
+        clicker.drain_particles().for_each(drop);
+        clicker.complete_use(&mut world, false);
+        assert_eq!(
+            clicker.drain_particles().collect::<Vec<_>>(),
+            [ClickParticle::ItemCrack {
+                item: 322,
+                damage: 1,
+                count: 16
+            }]
+        );
     }
 
     fn held_stack(world: &World) -> Option<(u16, u8, i16)> {
@@ -2816,5 +2903,11 @@ mod interaction_tests {
         clicker.tick(&mut world, &Pick::None, release, &env(), &mut Vec::new());
         assert!(world.inventory.held().is_none());
         assert_eq!(world.inventory.slot(37).map(|s| s.count), Some(1));
+        assert!(clicker.drain_particles().any(|p| p
+            == ClickParticle::ItemCrack {
+                item: 261,
+                damage: 0,
+                count: 5
+            }));
     }
 }

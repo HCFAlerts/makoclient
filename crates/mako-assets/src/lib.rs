@@ -46,6 +46,7 @@ pub use unicode_font::{
 };
 
 const PARTICLE_TEXTURE: &str = "assets/minecraft/textures/particle/particles.png";
+const FOOTPRINT_TEXTURE: &str = "assets/minecraft/textures/particle/footprint.png";
 pub const MAX_IMAGE_SIZE: u32 = 4096;
 const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
 const BLOCK_TEXTURE_DIRS: [&str; 2] = [
@@ -569,6 +570,10 @@ impl VersionJar {
 
     pub fn particle_sheet(&mut self) -> Result<Image> {
         decode_png(&self.read(PARTICLE_TEXTURE)?)
+    }
+
+    pub fn footprint_texture(&mut self) -> Result<Image> {
+        decode_png(&self.read(FOOTPRINT_TEXTURE)?)
     }
 }
 

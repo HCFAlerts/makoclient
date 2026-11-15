@@ -121,6 +121,8 @@ const BURP_PITCH: f32 = 1.0;
 const POP_VOLUME: f32 = 0.2;
 const POP_PITCH: f32 = 1.4;
 const EFFECT_WATER_BREATHING: u8 = 13;
+const INVISIBILITY: u8 = 14;
+const OWN_FLAG_INVISIBLE: u8 = 0x20;
 const EFFECT_BLINDNESS: u8 = 15;
 const EFFECT_NIGHT_VISION: u8 = 16;
 const ENCHANTMENT_RESPIRATION: i16 = 5;
@@ -534,19 +536,32 @@ pub fn load_cloud_texture(renderer: &mut Renderer) -> bool {
 pub fn load_particle_assets(renderer: &mut Renderer, atlas: &BlockAtlas) {
     let load = || -> Result<_> {
         let mut jar = MinecraftDir::locate()?.version("1.8.9")?;
-        Ok((jar.particle_sheet()?, jar.block_animations(atlas)))
+        Ok((
+            jar.particle_sheet()?,
+            jar.block_animations(atlas),
+            jar.footprint_texture().ok(),
+        ))
     };
     match load() {
-        Ok((sheet, animations)) => {
+        Ok((sheet, animations, footprint)) => {
             if !renderer.set_particle_sheet(&sheet) {
                 log::warn!("the particle sheet has an invalid size, particles are hidden");
             }
+            set_footprint(renderer, footprint.as_ref());
             log::info!("{} animated block textures", animations.len());
             renderer.set_block_animations(mako_assets::Animator::new(animations));
         }
         Err(error) => {
             log::warn!("cannot load 1.8.9 particle and animation data: {error}");
         }
+    }
+}
+
+fn set_footprint(renderer: &mut Renderer, footprint: Option<&Image>) {
+    if let Some(footprint) = footprint
+        && !renderer.set_footprint_texture(footprint)
+    {
+        log::warn!("the footprint texture has an invalid size, footsteps are hidden");
     }
 }
 
@@ -583,6 +598,7 @@ struct ClientAssets {
     cloud: Option<Image>,
     underwater: Option<Image>,
     particles: Option<(Image, Vec<mako_assets::TileAnimation>)>,
+    footprint: Option<Image>,
 }
 
 impl ClientAssets {
@@ -626,6 +642,13 @@ impl ClientAssets {
                 .map_err(|e| log::warn!("cannot load 1.8.9 particle and animation data: {e}"))
                 .ok()
         };
+        let footprint = if checker {
+            None
+        } else {
+            jar.footprint_texture()
+                .map_err(|e| log::warn!("cannot load the 1.8.9 footprint texture: {e}"))
+                .ok()
+        };
         Ok(Self {
             atlas,
             gui,
@@ -639,6 +662,7 @@ impl ClientAssets {
             cloud,
             underwater,
             particles,
+            footprint,
         })
     }
 
@@ -670,6 +694,7 @@ impl ClientAssets {
             log::info!("{} animated block textures", animations.len());
             renderer.set_block_animations(mako_assets::Animator::new(animations));
         }
+        set_footprint(renderer, self.footprint.as_ref());
         (
             BitmapFont::from_atlas(&self.gui).with_unicode(self.unicode),
             Arc::new(self.icons),
@@ -1138,6 +1163,7 @@ impl App {
                     self.font = BitmapFont::from_atlas(&gui)
                         .with_unicode(crate::unicode_font::UnicodeFont::open(Vec::new()));
                     self.item_icons = Arc::new(icons);
+                    self.particles.set_items(self.item_icons.clone());
                     self.hud = self.new_hud();
                     self.hud.local = self.sandbox.is_some();
                 }
@@ -1178,6 +1204,7 @@ impl App {
 
     fn apply_assets(&mut self, assets: ClientAssets, renderer: &mut Renderer) {
         (self.font, self.item_icons, self.lang, self.skins_loaded) = assets.apply(renderer);
+        self.particles.set_items(self.item_icons.clone());
         self.hud.set_font(self.font.clone());
         self.hud.items = self.item_icons.clone();
         self.hud.set_lang(self.lang.clone());
@@ -1774,6 +1801,15 @@ impl App {
         if let Some(score) = changes.score {
             self.score = score;
         }
+        if let Some(colour) = changes.own_potion {
+            self.particles.own_potion.colour = colour;
+        }
+        if let Some(ambient) = changes.own_potion_ambient {
+            self.particles.own_potion.ambient = ambient;
+        }
+        if let Some(flags) = changes.own_flags {
+            self.particles.own_potion.invisible = flags & OWN_FLAG_INVISIBLE != 0;
+        }
         if changes.finished_use {
             self.clicker
                 .complete_use(&mut self.world, self.gamemode == 1);
@@ -2205,6 +2241,13 @@ impl App {
                     });
                     world.breaks.tick();
                     particles.tick(world);
+                    if local {
+                        particles.own_potion = crate::particles::OwnPotion {
+                            colour: crate::particles::potion_colour(&world.effects),
+                            ambient: false,
+                            invisible: world.effects.get(INVISIBILITY).is_some(),
+                        };
+                    }
                     particles.entity_effects(world, player);
                     mako_particles::ambient(&mut particles.system, world, eye_cell(player));
                     if in_game && overworld {
@@ -2363,6 +2406,16 @@ impl App {
                             mako_physics::ClickParticle::Broke { block, state } => {
                                 particles.broke(block, state)
                             }
+                            mako_physics::ClickParticle::ItemCrack {
+                                item,
+                                damage,
+                                count,
+                            } => particles.item_crack(
+                                player.eye_position(),
+                                (player.yaw, player.pitch),
+                                (item, damage),
+                                usize::from(count),
+                            ),
                         }
                     }
                     for sound in clicker.drain_sounds() {
@@ -5166,6 +5219,10 @@ impl App {
             [p.x, p.y + f64::from(p.eye_height()) / 2.0, p.z]
         });
         self.projectiles.advance(dt, &self.world, own_pull);
+        let viewer = [self.sim.player.x, self.sim.player.y, self.sim.player.z];
+        for (object, at) in self.projectiles.drain_impacts() {
+            self.particles.thrown_impact(viewer, object, at);
+        }
         if self.is_dead() {
             self.own_death = (self.own_death + dt * 20.0 / OWN_DEATH_TICKS).min(1.0);
         } else {
