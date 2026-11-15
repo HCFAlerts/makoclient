@@ -581,6 +581,7 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
         )),
         "mods-general" | "mods-general-sakura" | "themes-title" => Some(ModPage::Settings),
         "hud-editor"
+        | "hud-editor-empty"
         | "hud-editor-resize"
         | "inventory-hud-editor"
         | "hud-editor-sakura"
@@ -620,6 +621,7 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
             )
         } else {
             info.hud.is_some()
+                && name != "hud-editor-empty"
                 && (!matches!(
                     name,
                     "inventory-hud" | "inventory-hud-editor" | "hud-editor-sakura"

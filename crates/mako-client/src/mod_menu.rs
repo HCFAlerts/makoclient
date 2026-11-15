@@ -2056,6 +2056,7 @@ impl ModMenu {
             Page::HudEditor => {
                 let opacity = self.hub_fade();
                 let start = ui.vertex_count();
+                self.editor_layout(view, mods, frame);
                 self.draw_editor_hub(ui, size);
                 ui.fade_since(start, opacity);
                 ui.set_scale(view.gui());
@@ -3389,13 +3390,11 @@ impl ModMenu {
     }
 
     fn draw_editor(&mut self, ui: &mut Ui, view: Viewport, mods: &Mods, frame: &HudFrame) {
-        let (w, h) = ui.size();
         let thin = 1.0 / view.gui();
         let editing = HudFrame {
             sample: true,
             ..*frame
         };
-        self.editor_layout(view, mods, frame);
         if mods.config.hud_editor.guides
             && let Some(drag) = self.drag
             && let Some(&(_, rect, _)) = self.elements.iter().find(|(id, ..)| *id == drag.id)
@@ -3465,21 +3464,10 @@ impl ModMenu {
                 );
             }
         }
-        if self.elements.is_empty() {
-            centered_text(
-                ui,
-                Rect::new(0.0, h / 2.0 + 10.0, w, 12.0),
-                "Turn on a HUD mod in the mod menu to place it here.",
-                6.0,
-                Weight::Regular,
-                rgb(TEXT),
-            );
-        }
     }
 
     fn draw_editor_hub(&mut self, ui: &mut Ui, (w, h): (f32, f32)) {
-        const HINT: &str =
-            "Drag to move. Scroll to resize. Right click resets. The gear opens settings.";
+        const EMPTY: &str = "Turn on a HUD mod in the mod menu to place it here.";
         const BUTTON: f32 = 24.0;
         const MAIN_W: f32 = 88.0;
         let glass = |amount: f32| rgba(0x0c0d10, amount);
@@ -3534,8 +3522,10 @@ impl ModMenu {
         }
         let hint = if self.is_hovered(Hit::Shop) || self.is_hovered(Hit::Cosmetics) {
             "Coming soon."
+        } else if self.elements.is_empty() {
+            EMPTY
         } else {
-            HINT
+            return;
         };
         let line = Rect::new(0.0, row + BUTTON + 9.0, w, 8.0);
         centered_text(
