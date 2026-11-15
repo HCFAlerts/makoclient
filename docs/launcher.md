@@ -330,3 +330,13 @@ Validation: headless Edge screenshots of the browser preview at 1024x640 and 192
 ### Singleplayer in normal builds
 
 The **Singleplayer** button is on the Play page in every build. It starts the client with `--singleplayer`, which opens the in-memory Rust overworld (no Java, no official server). In a normal build the button needs a signed-in Microsoft account that owns Minecraft: Java Edition, the same rule as Launch: signed out, it opens the sign-in panel and starts Singleplayer after the sign-in succeeds. The client only honours `--singleplayer` in a normal build when the launcher passed it a session on stdin. The Dev build still starts it offline.
+
+## Animated night scene and Play button: 2026-11-15
+
+The founder found the hero flat and the centre button plain.
+
+- **More detail in the art.** `tools/render-launcher-art.mjs` now adds a dithered Milky Way band with extra stars, a hazy third mountain layer, a lighthouse on a rock at the left (lamp at art pixel 98,115) and a sailing boat on the horizon (x 214). The shark fin is no longer baked into `ocean.png`; the scene layer draws it.
+- **Scene layer.** `launcher/scene.js` draws a transparent 480x270 canvas over the banner, on the same art-pixel grid (`app.js` sizes and moves it together with the background in `fitArt`). It animates twinkling stars, three drifting moonlit cloud streaks, a shooting star every 5–12 s, glints on the moon path, the lighthouse beam sweeping across the sea, the boat's blinking lamp and the shark fin swimming across with a wake. It draws at most 24 frames per second into one `ImageData`, stops while the Play page or the window is hidden, and shows one still frame with `prefers-reduced-motion`. The coordinates in `scene.js` must match the generator.
+- **Play button.** "Launch Mako" became a 5 rem "PLAY" block with stepped pixel corners, a bevel, a slow glow and a light sweep, with the selected version under the label (`#launch-version`). Hover lifts it, press pushes it down. "Launching..." shows moving stripes; "Running" is dark. Singleplayer and the version picker sit side by side under it as smaller glass blocks with the same corners; the version list opens under the picker, right-aligned, 24 rem wide.
+
+Validation: browser preview at 1024x640 and 1180x780 (idle, hover, version list open, launching, running; canvas content changes between frames). Native `tools/test-launcher.py --backend wayland` in a Dev build passes the Play, Mods, settings and launch steps; it then times out on the client-log screenshot while the window is hidden for the running game, which is the hide-while-running behaviour, not the new UI.
