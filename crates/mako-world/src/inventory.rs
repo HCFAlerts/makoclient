@@ -197,7 +197,14 @@ pub struct Effects {
 impl Effects {
     pub fn apply(&mut self, effect: Effect) {
         match self.list.iter_mut().find(|e| e.id == effect.id) {
-            Some(existing) => *existing = effect,
+            Some(existing) if effect.amplifier > existing.amplifier => *existing = effect,
+            Some(existing)
+                if effect.amplifier == existing.amplifier
+                    && effect.duration > existing.duration =>
+            {
+                existing.duration = effect.duration;
+            }
+            Some(_) => {}
             None => self.list.push(effect),
         }
     }
@@ -232,6 +239,25 @@ impl Effects {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_weaker_effect_packet_does_not_replace_a_stronger_one() {
+        let effect = |amplifier, duration| Effect {
+            id: 8,
+            amplifier,
+            duration,
+        };
+        let mut effects = Effects::default();
+        effects.apply(effect(1, 100));
+        effects.apply(effect(0, 500));
+        assert_eq!(effects.get(8), Some(effect(1, 100)));
+        effects.apply(effect(1, 400));
+        assert_eq!(effects.get(8), Some(effect(1, 400)));
+        effects.apply(effect(1, 200));
+        assert_eq!(effects.get(8), Some(effect(1, 400)));
+        effects.apply(effect(2, 50));
+        assert_eq!(effects.get(8), Some(effect(2, 50)));
+    }
 
     #[test]
     fn glints_follow_enchantments_and_special_items() {

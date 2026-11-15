@@ -1,8 +1,9 @@
-use crate::player::{MovePacket, Player, TickOutput};
+use mako_world::World;
+
+use crate::player::{Effects, MovePacket, Player, TickOutput};
 use crate::rules::Ruleset;
 
 const PASSENGER_OFFSET: f64 = -0.35;
-const SNEAK_INPUT_SCALE: f32 = 0.3;
 const JUMP_COOLDOWN: i32 = -10;
 const JUMP_RAMP_TICKS: i32 = 10;
 const JUMP_RAMP_STEP: f32 = 0.1;
@@ -61,9 +62,11 @@ pub struct Steer {
 
 pub fn mounted_offset(object_kind: Option<u8>, mob_kind: Option<u8>) -> f64 {
     match (object_kind, mob_kind) {
-        (Some(1), _) => -0.30000001192092896,
+        (Some(1), _) => -0.3,
         (Some(10), _) => 0.0,
-        (_, Some(100)) => 0.95,
+        (_, Some(kind)) => {
+            mako_world::mob_size(kind).map_or(0.0, |size| f64::from(size.height) * 0.75)
+        }
         _ => 0.0,
     }
 }
@@ -71,47 +74,33 @@ pub fn mounted_offset(object_kind: Option<u8>, mob_kind: Option<u8>) -> f64 {
 impl<R: Ruleset> Player<R> {
     pub fn ride(
         &mut self,
+        world: &World,
         input: &crate::Input,
         anchor: [f64; 3],
         offset: f64,
         horse: bool,
     ) -> TickOutput {
         let was_jumping = self.jump_input;
-        self.jump_input = input.jump;
+        self.effects = Effects::of(&world.effects);
+        self.motion_x = 0.0;
+        self.motion_y = 0.0;
+        self.motion_z = 0.0;
+        if self.spectator {
+            self.on_ground = false;
+        }
+        self.head_yaw = self.yaw;
+        self.prev_x = self.x;
+        self.prev_y = self.y;
+        self.prev_z = self.z;
+        self.handle_water_movement(world);
+        self.living_update(world, input);
         let horse_jump = if horse {
             self.horse_jump.tick(was_jumping, input.jump)
         } else {
             self.horse_jump.dismount();
             None
         };
-        self.head_yaw = self.yaw;
-        self.prev_x = self.x;
-        self.prev_y = self.y;
-        self.prev_z = self.z;
-        self.motion_x = 0.0;
-        self.motion_y = 0.0;
-        self.motion_z = 0.0;
         self.set_position(anchor[0], anchor[1] + offset + PASSENGER_OFFSET, anchor[2]);
-        let mut sideways = 0.0f32;
-        let mut forward = 0.0f32;
-        if input.forward {
-            forward += 1.0;
-        }
-        if input.back {
-            forward -= 1.0;
-        }
-        if input.left {
-            sideways += 1.0;
-        }
-        if input.right {
-            sideways -= 1.0;
-        }
-        if input.sneak {
-            sideways *= SNEAK_INPUT_SCALE;
-            forward *= SNEAK_INPUT_SCALE;
-        }
-        self.sneaking = input.sneak;
-        self.set_sprinting(false);
         self.fall_distance = 0.0;
         TickOutput {
             abilities: None,
@@ -124,8 +113,8 @@ impl<R: Ruleset> Player<R> {
                 on_ground: self.on_ground,
             },
             steer: Some(Steer {
-                sideways,
-                forward,
+                sideways: self.move_strafe * 0.98f32,
+                forward: self.move_forward * 0.98f32,
                 jump: input.jump,
                 sneak: input.sneak,
             }),

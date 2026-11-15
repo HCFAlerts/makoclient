@@ -1,0 +1,118 @@
+{
+ "name": "spectator_sprint_double_jump",
+ "start": {
+  "x": 0.5,
+  "y": 4.0,
+  "z": 0.5,
+  "yaw": 0.0,
+  "pitch": 0.0
+ },
+ "wire": true,
+ "blocks": [
+  {
+   "from": [
+    -12,
+    3,
+    -12
+   ],
+   "to": [
+    12,
+    3,
+    110
+   ],
+   "id": 1,
+   "meta": 0
+  },
+  {
+   "from": [
+    -3,
+    4,
+    20
+   ],
+   "to": [
+    3,
+    9,
+    22
+   ],
+   "id": 1,
+   "meta": 0
+  },
+  {
+   "from": [
+    -3,
+    9,
+    -3
+   ],
+   "to": [
+    3,
+    9,
+    3
+   ],
+   "id": 1,
+   "meta": 0
+  },
+  {
+   "from": [
+    0,
+    4,
+    19
+   ],
+   "to": [
+    0,
+    9,
+    19
+   ],
+   "id": 1,
+   "meta": 0
+  },
+  {
+   "from": [
+    0,
+    4,
+    18
+   ],
+   "to": [
+    0,
+    9,
+    18
+   ],
+   "id": 65,
+   "meta": 2
+  }
+ ],
+ "steps": [
+  {
+   "ticks": 10,
+   "keys": ""
+  },
+  {
+   "ticks": 1,
+   "keys": "J"
+  },
+  {
+   "ticks": 2,
+   "keys": ""
+  },
+  {
+   "ticks": 1,
+   "keys": "J"
+  },
+  {
+   "ticks": 20,
+   "keys": "J"
+  },
+  {
+   "ticks": 30,
+   "keys": "WR"
+  },
+  {
+   "ticks": 30,
+   "keys": "WRN"
+  },
+  {
+   "ticks": 10,
+   "keys": ""
+  }
+ ],
+ "spectator": true
+}

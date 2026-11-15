@@ -28,7 +28,7 @@ pub struct Sim {
     pub ride: Option<Mount>,
     pub cleared: Vec<[i32; 3]>,
     boat: Option<(i32, Boat)>,
-    paddling: bool,
+    paddle: f32,
     boat_boxes: Vec<Aabb>,
     accumulator: f64,
     active: bool,
@@ -49,7 +49,7 @@ impl Sim {
             ride: None,
             cleared: Vec::new(),
             boat: None,
-            paddling: false,
+            paddle: 0.0,
             boat_boxes: Vec::new(),
             accumulator: 0.0,
             active: false,
@@ -103,10 +103,7 @@ impl Sim {
     }
 
     pub fn set_gamemode(&mut self, gamemode: u8) {
-        let mode = gamemode & 7;
-        self.player.spectator = mode == 3;
-        self.player.abilities.allow_flying = mode == 1 || mode == 3;
-        self.player.abilities.flying = mode == 3;
+        self.player.set_gamemode(gamemode);
     }
 
     pub fn place_feet_at(&mut self, position: Vec3) {
@@ -161,11 +158,11 @@ impl Sim {
                 }
                 let output = match anchor {
                     Some((anchor, offset, horse)) => {
-                        self.player.ride(&tick_input, anchor, offset, horse)
+                        self.player.ride(world, &tick_input, anchor, offset, horse)
                     }
                     None => self.player.tick(world, &tick_input),
                 };
-                self.paddling = output.steer.is_some_and(|steer| steer.forward > 0.0);
+                self.paddle = output.steer.map_or(0.0, |steer| steer.forward);
                 each(Phase::After(&output, &self.player, world))?;
             }
         }
@@ -185,12 +182,14 @@ impl Sim {
                 boat
             }
         };
-        boat.pos = smooth.pos;
+        if boat.pos != smooth.pos {
+            boat.set_position(smooth.pos);
+        }
         boat.motion = smooth.motion;
         boat.yaw = smooth.yaw;
         boat.tick(
             world,
-            self.paddling,
+            self.paddle,
             self.player.yaw,
             &mut self.boat_boxes,
             &mut self.cleared,

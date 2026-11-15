@@ -1,6 +1,9 @@
 use mako_world::{BlockState, Column, ColumnPos, World};
 
-use crate::{Aabb, Abilities, EntityAction, Input, MovePacket, Player, collision_boxes};
+use crate::{
+    Aabb, Abilities, EntityAction, Input, Modifier, MovePacket, OP_MULTIPLY, Player,
+    SLOWNESS_POTION_UUID, SPEED_POTION_UUID, collision_boxes,
+};
 
 const STONE: BlockState = BlockState::new(1, 0);
 const FLOOR_Y: i32 = 63;
@@ -775,55 +778,61 @@ fn with_effect(world: &mut World, id: u8, amplifier: i8) {
     });
 }
 
+fn potion_modifier(player: &mut Player, uuid: u128, per_level: f64, levels: f64) {
+    player.movement_speed.apply(Modifier {
+        uuid,
+        amount: per_level * levels,
+        operation: OP_MULTIPLY,
+    });
+}
+
 #[test]
-fn speed_effect_raises_the_walk_speed_by_twenty_percent_per_level() {
-    let mut world = flat_world();
-    with_effect(&mut world, 1, 1);
+fn speed_modifier_raises_the_walk_speed_by_twenty_percent_per_level() {
+    let world = flat_world();
     let mut p = settled(&world);
+    potion_modifier(&mut p, SPEED_POTION_UUID, 0.20000000298023224, 2.0);
     p.tick(&world, &walk());
     let expected = f64::from(0.1f32) * (1.0 + 0.20000000298023224 * 2.0);
     assert!((f64::from(p.ai_move_speed()) - expected).abs() < 1e-7);
-    let plain_world = flat_world();
-    let mut plain = settled(&plain_world);
+    let mut plain = settled(&world);
     run(&mut p, &world, &walk(), 29);
-    run(&mut plain, &plain_world, &walk(), 30);
+    run(&mut plain, &world, &walk(), 30);
     assert!(p.z - 0.5 > (plain.z - 0.5) * 1.35);
 }
 
 #[test]
-fn slowness_effect_cuts_fifteen_percent_per_level_and_stops_at_zero() {
-    let mut world = flat_world();
-    with_effect(&mut world, 2, 0);
+fn slowness_modifier_cuts_fifteen_percent_per_level_and_stops_at_zero() {
+    let world = flat_world();
     let mut p = settled(&world);
+    potion_modifier(&mut p, SLOWNESS_POTION_UUID, -0.15000000596046448, 1.0);
     p.tick(&world, &walk());
     let expected = f64::from(0.1f32) * (1.0 - 0.15000000596046448);
     assert!((f64::from(p.ai_move_speed()) - expected).abs() < 1e-7);
-    let mut frozen = flat_world();
-    with_effect(&mut frozen, 2, 6);
-    let mut q = settled(&frozen);
-    run(&mut q, &frozen, &walk(), 20);
+    let mut q = settled(&world);
+    potion_modifier(&mut q, SLOWNESS_POTION_UUID, -0.15000000596046448, 7.0);
+    run(&mut q, &world, &walk(), 20);
     assert_eq!(q.ai_move_speed(), 0.0);
     assert!((q.z - 0.5).abs() < 1e-9);
 }
 
 #[test]
-fn effect_amplifier_of_minus_one_changes_nothing() {
+fn a_speed_or_slowness_effect_without_an_attribute_update_changes_nothing() {
     let mut world = flat_world();
-    with_effect(&mut world, 1, -1);
-    with_effect(&mut world, 2, -1);
+    with_effect(&mut world, 1, 1);
+    with_effect(&mut world, 2, 3);
     let mut p = settled(&world);
     p.tick(&world, &walk());
     assert_eq!(p.ai_move_speed(), 0.1f32);
 }
 
 #[test]
-fn removing_an_effect_restores_the_speed() {
-    let mut world = flat_world();
-    with_effect(&mut world, 1, 0);
+fn removing_the_speed_modifier_restores_the_speed() {
+    let world = flat_world();
     let mut p = settled(&world);
+    potion_modifier(&mut p, SPEED_POTION_UUID, 0.20000000298023224, 1.0);
     p.tick(&world, &walk());
     assert!(p.ai_move_speed() > 0.11);
-    world.effects.remove(1);
+    p.movement_speed.remove(SPEED_POTION_UUID);
     p.tick(&world, &walk());
     assert_eq!(p.ai_move_speed(), 0.1f32);
 }
@@ -998,57 +1007,62 @@ fn riding_follows_the_vehicle_and_sends_look_and_steer_input() {
         ..Input::default()
     };
     let out = p.ride(
+        &world,
         &input,
         [10.0, 64.0, 5.0],
         crate::mounted_offset(Some(1), None),
         false,
     );
     assert_eq!((p.x, p.z), (10.0, 5.0));
-    assert!((p.y - (64.0 - 0.30000001192092896 - 0.35)).abs() < 1e-12);
+    assert!((p.y - (64.0 - 0.3 - 0.35)).abs() < 1e-12);
     assert!(matches!(out.packet, MovePacket::Look { .. }));
     let steer = out.steer.unwrap();
-    assert!((steer.forward - 0.3).abs() < 1e-6 && (steer.sideways - 0.3).abs() < 1e-6);
+    assert!(
+        (steer.forward - 0.3 * 0.98).abs() < 1e-6 && (steer.sideways - 0.3 * 0.98).abs() < 1e-6
+    );
     assert!(steer.jump && steer.sneak);
     assert!(p.tick(&world, &Input::default()).steer.is_none());
 }
 
 #[test]
-fn riding_clears_motion_and_fall_distance() {
+fn riding_restarts_the_motion_and_clears_fall_distance() {
     let world = flat_world();
     let mut p = settled(&world);
+    p.motion_x = 1.0;
     p.motion_y = -2.0;
     p.fall_distance = 9.0;
-    p.ride(&Input::default(), [0.0, 70.0, 0.0], 0.0, false);
+    p.ride(&world, &Input::default(), [0.0, 70.0, 0.0], 0.0, false);
     assert_eq!(
         (p.motion_x, p.motion_y, p.motion_z, p.fall_distance),
-        (0.0, 0.0, 0.0, 0.0)
+        (0.0, -0.0784000015258789, 0.0, 0.0)
     );
 }
 
-fn ride_horse(p: &mut Player, jump: bool) -> Option<i32> {
+fn ride_horse(p: &mut Player, world: &World, jump: bool) -> Option<i32> {
     let input = Input {
         jump,
         ..Input::default()
     };
-    p.ride(&input, [0.0, 70.0, 0.0], 0.95, true).horse_jump
+    p.ride(world, &input, [0.0, 70.0, 0.0], 0.95, true)
+        .horse_jump
 }
 
 #[test]
 fn holding_jump_on_a_horse_charges_the_bar_and_release_sends_the_boost() {
     let world = flat_world();
     let mut p = settled(&world);
-    assert_eq!(ride_horse(&mut p, true), None);
+    assert_eq!(ride_horse(&mut p, &world, true), None);
     assert_eq!(p.horse_jump.power(), 0.0);
     for _ in 0..4 {
-        assert_eq!(ride_horse(&mut p, true), None);
+        assert_eq!(ride_horse(&mut p, &world, true), None);
     }
     assert_eq!(p.horse_jump.power(), 4.0 * 0.1);
-    assert_eq!(ride_horse(&mut p, false), Some(40));
+    assert_eq!(ride_horse(&mut p, &world, false), Some(40));
     for _ in 0..9 {
-        ride_horse(&mut p, false);
+        ride_horse(&mut p, &world, false);
         assert_eq!(p.horse_jump.power(), 4.0 * 0.1);
     }
-    ride_horse(&mut p, false);
+    ride_horse(&mut p, &world, false);
     assert_eq!(p.horse_jump.power(), 0.0);
 }
 
@@ -1056,18 +1070,18 @@ fn holding_jump_on_a_horse_charges_the_bar_and_release_sends_the_boost() {
 fn the_horse_jump_bar_peaks_at_ten_ticks_then_fades() {
     let world = flat_world();
     let mut p = settled(&world);
-    ride_horse(&mut p, true);
+    ride_horse(&mut p, &world, true);
     for _ in 0..10 {
-        ride_horse(&mut p, true);
+        ride_horse(&mut p, &world, true);
     }
     assert_eq!(p.horse_jump.power(), 0.8 + 2.0 / 1.0 * 0.1);
-    ride_horse(&mut p, true);
+    ride_horse(&mut p, &world, true);
     assert_eq!(p.horse_jump.power(), 0.8 + 2.0 / 2.0 * 0.1);
     for _ in 0..18 {
-        ride_horse(&mut p, true);
+        ride_horse(&mut p, &world, true);
     }
     assert_eq!(p.horse_jump.power(), 0.8 + 2.0 / 20.0 * 0.1);
-    assert_eq!(ride_horse(&mut p, false), Some(81));
+    assert_eq!(ride_horse(&mut p, &world, false), Some(81));
 }
 
 #[test]
@@ -1080,13 +1094,13 @@ fn only_a_saddled_horse_charges_a_jump() {
     };
     for _ in 0..5 {
         assert!(
-            p.ride(&jump, [0.0, 70.0, 0.0], 0.0, false)
+            p.ride(&world, &jump, [0.0, 70.0, 0.0], 0.0, false)
                 .horse_jump
                 .is_none()
         );
     }
     assert!(
-        p.ride(&Input::default(), [0.0, 70.0, 0.0], 0.0, false)
+        p.ride(&world, &Input::default(), [0.0, 70.0, 0.0], 0.0, false)
             .horse_jump
             .is_none()
     );
@@ -1096,7 +1110,14 @@ fn only_a_saddled_horse_charges_a_jump() {
 #[test]
 fn mount_offsets_by_vehicle() {
     assert_eq!(crate::mounted_offset(Some(10), None), 0.0);
-    assert_eq!(crate::mounted_offset(None, Some(100)), 0.95);
+    assert_eq!(
+        crate::mounted_offset(None, Some(100)),
+        f64::from(1.6f32) * 0.75
+    );
+    assert_eq!(
+        crate::mounted_offset(None, Some(90)),
+        f64::from(0.9f32) * 0.75
+    );
 }
 
 #[test]
@@ -1156,17 +1177,23 @@ fn sprint_modifier_follows_the_sprint_flag() {
 
 #[test]
 fn a_server_snapshot_replaces_the_sprint_and_potion_modifiers() {
-    let mut world = flat_world();
-    with_effect(&mut world, 1, 0);
+    let world = flat_world();
     let mut p = settled(&world);
+    potion_modifier(&mut p, SPEED_POTION_UUID, 0.20000000298023224, 1.0);
     run(&mut p, &world, &sprint(), 3);
     assert!(p.sprinting);
     p.movement_speed.replace(0.10000000149011612, []);
     run(&mut p, &world, &sprint(), 1);
     assert!(p.sprinting);
     assert_eq!(p.ai_move_speed(), 0.1f32);
-    world.effects.remove(1);
-    with_effect(&mut world, 1, 1);
+    p.movement_speed.replace(
+        0.10000000149011612,
+        [Modifier {
+            uuid: SPEED_POTION_UUID,
+            amount: 0.20000000298023224 * 2.0,
+            operation: OP_MULTIPLY,
+        }],
+    );
     run(&mut p, &world, &sprint(), 1);
     let expected = (0.10000000149011612 * (1.0 + 0.20000000298023224 * 2.0)) as f32;
     assert_eq!(p.ai_move_speed(), expected);

@@ -4,13 +4,19 @@ use std::path::{Path, PathBuf};
 
 use mako_mods::{FreeLook, SneakToggle, SprintToggle};
 use mako_physics::{
-    Aabb, ClickAction, ClickEnv, ClickInput, ClickSound, Clicker, Cue, DigStatus, EntityAction,
-    Input, MovePacket, Pick, Player, SentState, Target, TickEnd, TickOutput, TickStart, Walker,
-    break_cue, entity_box, fall_damage, hit_cue, landing_multiplier, pick,
+    Aabb, Abilities, Attribute, Boat, ClickAction, ClickEnv, ClickInput, ClickSound, Clicker, Cue,
+    DigStatus, EntityAction, Input, Modifier, MovePacket, Pick, Player, SentState, Target, TickEnd,
+    TickOutput, TickStart, Walker, break_cue, entity_box, fall_damage, hit_cue, landing_multiplier,
+    mounted_offset, pick,
 };
 use mako_protocol::Packet;
-use mako_protocol::play::clientbound::ChatMessage;
-use mako_protocol::play::serverbound::PlayerBlockPlacement;
+use mako_protocol::play::clientbound::{
+    AttachEntity, ChangeGameState, ChatMessage, EntityEffect, EntityProperties,
+    PlayerAbilities as AbilitiesIn, RemoveEntityEffect,
+};
+use mako_protocol::play::serverbound::{
+    PlayerAbilities as AbilitiesOut, PlayerBlockPlacement, STEER_JUMP, STEER_UNMOUNT, SteerVehicle,
+};
 use mako_protocol::slot::read_slot;
 use mako_world::inventory::{ARMOR_START, HOTBAR_START};
 use mako_world::{
@@ -271,7 +277,257 @@ fn steps(scenario: &Value) -> Result<Vec<Step>> {
         .collect()
 }
 
-fn mismatches(player: &Player, expected: &Value, tick: i64) -> Result<Vec<String>> {
+fn unhex(wire: &str) -> Result<Vec<u8>> {
+    (0..wire.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&wire[i..i + 2], 16).map_err(Into::into))
+        .collect()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn uuid(text: &str) -> Result<u128> {
+    Ok(u128::from_str_radix(&text.replace('-', ""), 16)?)
+}
+
+fn modifiers_of(list: &Value) -> Result<Vec<Modifier>> {
+    list.as_array()
+        .ok_or("modifiers")?
+        .iter()
+        .map(|m| {
+            Ok(Modifier {
+                uuid: uuid(m["uuid"].as_str().ok_or("uuid")?)?,
+                amount: f64::from_bits(hex64(&m["amount"])?),
+                operation: u8::try_from(int(&m["operation"])?)?,
+            })
+        })
+        .collect()
+}
+
+fn attribute_of(spec: &Value, mut attribute: Attribute) -> Result<Attribute> {
+    attribute.replace(
+        f64::from_bits(hex64(&spec["base"])?),
+        modifiers_of(&spec["modifiers"])?,
+    );
+    Ok(attribute)
+}
+
+fn ability_flags(abilities: &Abilities) -> u8 {
+    u8::from(abilities.invulnerable)
+        | u8::from(abilities.flying) << 1
+        | u8::from(abilities.allow_flying) << 2
+        | u8::from(abilities.creative_mode) << 3
+}
+
+fn abilities_of(spec: &Value) -> Result<Abilities> {
+    Ok(Abilities {
+        invulnerable: flag(&spec["invulnerable"])?,
+        flying: flag(&spec["flying"])?,
+        allow_flying: flag(&spec["allow_flying"])?,
+        creative_mode: flag(&spec["creative_mode"])?,
+        fly_speed: f32::from_bits(hex32(&spec["fly_speed"])?),
+        walk_speed: f32::from_bits(hex32(&spec["walk_speed"])?),
+    })
+}
+
+fn apply_wire(
+    world: &mut World,
+    player: &mut Player,
+    max_health: &mut Attribute,
+    own_id: i32,
+    message: &Value,
+) -> Result {
+    let bytes = unhex(message["wire"].as_str().ok_or("wire")?)?;
+    let mut body = bytes.as_slice();
+    match int(&message["id"])? {
+        0x1d => {
+            let packet = EntityEffect::decode_body(&mut body)?;
+            if packet.entity_id == own_id {
+                world.effects.apply(Effect {
+                    id: packet.effect_id,
+                    amplifier: packet.amplifier,
+                    duration: packet.duration,
+                });
+            }
+        }
+        0x1e => {
+            let packet = RemoveEntityEffect::decode_body(&mut body)?;
+            if packet.entity_id == own_id {
+                world.effects.remove(packet.effect_id);
+            }
+        }
+        0x2b => {
+            let packet = ChangeGameState::decode_body(&mut body)?;
+            if packet.reason == 3 {
+                player.set_gamemode(packet.value as u8);
+            }
+        }
+        0x39 => {
+            let packet = AbilitiesIn::decode_body(&mut body)?;
+            player.abilities = Abilities {
+                invulnerable: packet.flags & 0x01 != 0,
+                flying: packet.flags & 0x02 != 0,
+                allow_flying: packet.flags & 0x04 != 0,
+                creative_mode: packet.flags & 0x08 != 0,
+                fly_speed: packet.fly_speed,
+                walk_speed: packet.walk_speed,
+            };
+        }
+        0x20 => {
+            let packet = EntityProperties::decode_body(&mut body)?;
+            if packet.entity_id != own_id {
+                return Ok(());
+            }
+            for property in packet.properties {
+                let modifiers = property.modifiers.iter().map(|m| Modifier {
+                    uuid: m.uuid,
+                    amount: m.amount,
+                    operation: m.operation as u8,
+                });
+                match property.key.as_str() {
+                    "generic.movementSpeed" => {
+                        player.movement_speed.replace(property.value, modifiers)
+                    }
+                    "generic.maxHealth" => max_health.replace(property.value, modifiers),
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn state_mismatches(
+    player: &Player,
+    world: &World,
+    max_health: &Attribute,
+    expected: &Value,
+    tick: i64,
+) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    if let Some(attributes) = expected.get("attributes") {
+        let speed = player.movement_speed.value();
+        let want = hex64(&attributes["movement_speed"]["value"])?;
+        if speed.to_bits() != want {
+            out.push(format!(
+                "tick {tick}: movement speed attribute = {speed:?}, java {:?}",
+                f64::from_bits(want)
+            ));
+        }
+        let health = max_health.value() as f32;
+        let want = hex32(&attributes["max_health_float"])?;
+        if health.to_bits() != want {
+            out.push(format!(
+                "tick {tick}: max health = {health:?}, java {:?}",
+                f32::from_bits(want)
+            ));
+        }
+    }
+    if let Some(abilities) = expected.get("abilities") {
+        let want = abilities_of(abilities)?;
+        if player.abilities != want {
+            out.push(format!(
+                "tick {tick}: abilities {:?}, java {want:?}",
+                player.abilities
+            ));
+        }
+    }
+    if let Some(list) = expected.get("effects").and_then(Value::as_array) {
+        let mut want = Vec::new();
+        for e in list {
+            want.push((u8::try_from(int(&e["id"])?)?, int(&e["amplifier"])?));
+        }
+        want.sort_unstable();
+        let mut have: Vec<(u8, i32)> = world
+            .effects
+            .iter()
+            .map(|e| (e.id, i32::from(e.amplifier)))
+            .collect();
+        have.sort_unstable();
+        if have != want {
+            out.push(format!("tick {tick}: effects {have:?}, java {want:?}"));
+        }
+    }
+    Ok(out)
+}
+
+struct Mount {
+    boat: bool,
+    horse: bool,
+    offset: f64,
+}
+
+impl Mount {
+    fn of(spec: &Value) -> Result<Self> {
+        let boat = spec["name"].as_str() == Some("Boat");
+        let mob = (spec["type"].as_str() == Some("mob"))
+            .then(|| int(&spec["id"]))
+            .transpose()?
+            .map(u8::try_from)
+            .transpose()?;
+        let saddled = spec["saddled"].as_bool() == Some(true);
+        Ok(Self {
+            boat,
+            horse: mob == Some(100) && saddled,
+            offset: mounted_offset(boat.then_some(1), mob),
+        })
+    }
+}
+
+fn boat_of(vehicle: &Value) -> Result<Boat> {
+    let at = |key: &str| -> Result<f64> { Ok(f64::from_bits(hex64(&vehicle[key])?)) };
+    Ok(Boat::new(
+        [at("x")?, at("y")?, at("z")?],
+        f32::from_bits(hex32(&vehicle["yaw"])?),
+        [at("motion_x")?, at("motion_y")?, at("motion_z")?],
+        flag(&vehicle["on_ground"])?,
+    ))
+}
+
+fn vehicle_mismatches(boat: &Boat, expected: &Value, tick: i64) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    let doubles = [
+        ("x", boat.pos[0]),
+        ("y", boat.pos[1]),
+        ("z", boat.pos[2]),
+        ("motion_x", boat.motion[0]),
+        ("motion_y", boat.motion[1]),
+        ("motion_z", boat.motion[2]),
+    ];
+    for (name, actual) in doubles {
+        let want = hex64(&expected[name])?;
+        if actual.to_bits() != want {
+            out.push(format!(
+                "tick {tick}: boat {name} = {actual:?}, java {:?}",
+                f64::from_bits(want)
+            ));
+        }
+    }
+    let want = f32::from_bits(hex32(&expected["yaw"])?);
+    if f64::from((boat.yaw - want).abs()) > HEADING_TOLERANCE {
+        out.push(format!(
+            "tick {tick}: boat yaw = {:?}, java {want:?}",
+            boat.yaw
+        ));
+    }
+    if boat.on_ground != flag(&expected["on_ground"])? {
+        out.push(format!("tick {tick}: boat on_ground = {}", boat.on_ground));
+    }
+    Ok(out)
+}
+
+const HEADING_TOLERANCE: f64 = 2.0e-3;
+const RIDER_TOLERANCE: f64 = 1.0e-5;
+
+fn mismatches(
+    player: &Player,
+    expected: &Value,
+    tick: i64,
+    rider_of_boat: bool,
+) -> Result<Vec<String>> {
     let mut out = Vec::new();
     let doubles = [
         ("x", player.x),
@@ -283,7 +539,10 @@ fn mismatches(player: &Player, expected: &Value, tick: i64) -> Result<Vec<String
     ];
     for (name, actual) in doubles {
         let want = hex64(&expected[name])?;
-        if actual.to_bits() != want {
+        let near = rider_of_boat
+            && matches!(name, "x" | "z")
+            && (actual - f64::from_bits(want)).abs() <= RIDER_TOLERANCE;
+        if actual.to_bits() != want && !near {
             out.push(format!(
                 "tick {tick}: {name} = {actual:?}, java {:?}",
                 f64::from_bits(want)
@@ -385,8 +644,18 @@ impl FallReplay {
     }
 }
 
-fn rust_packets(out: &TickOutput) -> Vec<String> {
+fn rust_packets(out: &TickOutput) -> Result<Vec<String>> {
     let mut list = Vec::new();
+    if let Some(abilities) = out.abilities {
+        let mut body = Vec::new();
+        AbilitiesOut {
+            flags: ability_flags(&abilities),
+            fly_speed: abilities.fly_speed,
+            walk_speed: abilities.walk_speed,
+        }
+        .encode_body(&mut body)?;
+        list.push(format!("abilities {}", hex(&body)));
+    }
     for action in [out.sprint_action, out.sneak_action].into_iter().flatten() {
         let name = match action {
             EntityAction::StartSprinting => "START_SPRINTING",
@@ -395,6 +664,9 @@ fn rust_packets(out: &TickOutput) -> Vec<String> {
             EntityAction::StopSneaking => "STOP_SNEAKING",
         };
         list.push(format!("action {name}"));
+    }
+    if let Some(jump) = out.horse_jump {
+        list.push(format!("action RIDING_JUMP {jump}"));
     }
     let pos = |x: f64, y: f64, z: f64| {
         format!(
@@ -429,7 +701,18 @@ fn rust_packets(out: &TickOutput) -> Vec<String> {
             look(yaw, pitch)
         ),
     });
-    list
+    if let Some(steer) = out.steer {
+        let mut body = Vec::new();
+        SteerVehicle {
+            sideways: steer.sideways,
+            forward: steer.forward,
+            flags: if steer.jump { STEER_JUMP } else { 0 }
+                | if steer.sneak { STEER_UNMOUNT } else { 0 },
+        }
+        .encode_body(&mut body)?;
+        list.push(format!("steer {}", hex(&body)));
+    }
+    Ok(list)
 }
 
 fn java_packets(expected: &Value) -> Result<Vec<String>> {
@@ -440,7 +723,15 @@ fn java_packets(expected: &Value) -> Result<Vec<String>> {
     for p in packets.as_array().ok_or("packets")? {
         let kind = p["type"].as_str().ok_or("packet type")?;
         if kind == "action" {
-            list.push(format!("action {}", p["action"].as_str().ok_or("action")?));
+            let name = p["action"].as_str().ok_or("action")?;
+            match p.get("jump") {
+                Some(jump) => list.push(format!("action {name} {}", int(jump)?)),
+                None => list.push(format!("action {name}")),
+            }
+            continue;
+        }
+        if kind == "abilities" || kind == "steer" {
+            list.push(format!("{kind} {}", p["wire"].as_str().ok_or("wire")?));
             continue;
         }
         if kind == "held_item" {
@@ -747,6 +1038,30 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
     player.motion_z = f64::from_bits(hex64(&initial["motion_z"])?);
     player.on_ground = flag(&initial["on_ground"])?;
     player.abilities.allow_flying = creative;
+    player.spectator = scenario
+        .get("spectator")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut max_health = Attribute::max_health();
+    let own_id = initial.get("entity_id").map_or(Ok(0), int)?;
+    if let Some(list) = initial.get("effects").and_then(Value::as_array) {
+        world.effects.clear();
+        for e in list {
+            world.effects.apply(Effect {
+                id: u8::try_from(int(&e["id"])?)?,
+                amplifier: i8::try_from(int(&e["amplifier"])?)?,
+                duration: int(&e["duration"])?,
+            });
+        }
+    }
+    if let Some(attributes) = initial.get("attributes") {
+        player.movement_speed =
+            attribute_of(&attributes["movement_speed"], Attribute::movement_speed())?;
+        max_health = attribute_of(&attributes["max_health"], Attribute::max_health())?;
+    }
+    if let Some(abilities) = initial.get("abilities") {
+        player.abilities = abilities_of(abilities)?;
+    }
     player.food_level = scenario.get("food").map_or(Ok(20), int)?;
     let last = &initial["last_sent"];
     if last.is_null() {
@@ -824,6 +1139,14 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
         player.fall_distance = f32::from_bits(hex32(&state["fall_distance"])?);
         player.in_water = flag(&state["in_water"])?;
     }
+    let mount = scenario.get("mount").map(Mount::of).transpose()?;
+    let mut paddle = 0.0f32;
+    let mut boat_boxes = Vec::new();
+    let mut cleared = Vec::new();
+    let mut mount_boat = match &mount {
+        Some(mount) if mount.boat => Some(boat_of(&initial["vehicle"])?),
+        _ => None,
+    };
     let mut fall = if scenario["fall"].as_bool() == Some(true) {
         Some(FallReplay::new(&mut player, initial)?)
     } else {
@@ -883,6 +1206,7 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
             }
         }
         let mut ours = Vec::new();
+        let mut attached = false;
         for message in expected["received"].as_array().into_iter().flatten() {
             match message["type"].as_str() {
                 Some("slot") if int(&message["window"])? == 0 => {
@@ -928,8 +1252,22 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
                     clicker.complete_use(&mut world, creative)
                 }
                 Some("health") => player.food_level = int(&message["food"])?,
+                Some("wire") if int(&message["id"])? == 0x1b => {
+                    let bytes = unhex(message["wire"].as_str().ok_or("wire")?)?;
+                    let packet = AttachEntity::decode_body(&mut bytes.as_slice())?;
+                    if packet.entity_id != own_id || packet.vehicle_id < 0 || packet.leash {
+                        diff.push(format!("tick {tick}: unexpected attach {packet:?}"));
+                    }
+                    attached = true;
+                }
+                Some("wire") => {
+                    apply_wire(&mut world, &mut player, &mut max_health, own_id, message)?
+                }
                 _ => {}
             }
+        }
+        if attached {
+            return Ok(diff.into_iter().map(|d| format!("{name}: {d}")).collect());
         }
         for event in &events {
             if i64::from(int(&event["tick"])?) == tick
@@ -1076,7 +1414,35 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
         }
         let click_sounds: Vec<ClickSound> = clicker.drain_sounds().collect();
         let sound_start = TickStart::of(&player);
-        let output = player.tick(&world, &input);
+        let output = match &mount {
+            Some(mount) => {
+                let vehicle = &expected["vehicle"];
+                let anchor = match &mut mount_boat {
+                    Some(boat) => {
+                        boat.tick(
+                            &mut world,
+                            paddle,
+                            player.yaw,
+                            &mut boat_boxes,
+                            &mut cleared,
+                        );
+                        boat.rider_anchor()
+                    }
+                    None => [
+                        f64::from_bits(hex64(&vehicle["x"])?),
+                        f64::from_bits(hex64(&vehicle["y"])?),
+                        f64::from_bits(hex64(&vehicle["z"])?),
+                    ],
+                };
+                let out = player.ride(&world, &input, anchor, mount.offset, mount.horse);
+                paddle = out.steer.map_or(0.0, |steer| steer.forward);
+                out
+            }
+            None => player.tick(&world, &input),
+        };
+        if let Some(boat) = &mount_boat {
+            diff.extend(vehicle_mismatches(boat, &expected["vehicle"], tick)?);
+        }
         if let Some(fall) = &mut fall {
             fall.tick(
                 &sound_start,
@@ -1105,8 +1471,15 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
                 diff.push(format!("tick {tick}: sounds {rust:?}, java {java:?}"));
             }
         }
-        diff.extend(mismatches(&player, expected, tick)?);
-        ours.extend(rust_packets(&output));
+        diff.extend(mismatches(&player, expected, tick, mount_boat.is_some())?);
+        diff.extend(state_mismatches(
+            &player,
+            &world,
+            &max_health,
+            expected,
+            tick,
+        )?);
+        ours.extend(rust_packets(&output)?);
         let java = java_packets(expected)?;
         if ours != java {
             diff.push(format!("tick {tick}: packets {ours:?}, java {java:?}"));

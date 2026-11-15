@@ -1,0 +1,74 @@
+{
+ "name": "ride_boat_strafe_and_sneak_keys",
+ "start": {
+  "x": 0.5,
+  "y": 4.0,
+  "z": 0.5,
+  "yaw": 0.0,
+  "pitch": 0.0
+ },
+ "wire": true,
+ "blocks": [
+  {
+   "from": [
+    -8,
+    2,
+    -8
+   ],
+   "to": [
+    8,
+    2,
+    60
+   ],
+   "id": 3,
+   "meta": 0
+  },
+  {
+   "from": [
+    -8,
+    3,
+    -8
+   ],
+   "to": [
+    8,
+    3,
+    60
+   ],
+   "id": 9,
+   "meta": 0
+  }
+ ],
+ "steps": [
+  {
+   "ticks": 10,
+   "keys": ""
+  },
+  {
+   "ticks": 10,
+   "keys": "A"
+  },
+  {
+   "ticks": 10,
+   "keys": "D"
+  },
+  {
+   "ticks": 10,
+   "keys": "WN"
+  },
+  {
+   "ticks": 10,
+   "keys": "SN"
+  },
+  {
+   "ticks": 10,
+   "keys": "WJ"
+  }
+ ],
+ "mount": {
+  "type": "object",
+  "name": "Boat",
+  "x": 0.5,
+  "y": 3.8,
+  "z": 0.5
+ }
+}

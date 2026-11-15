@@ -1,0 +1,81 @@
+{
+ "name": "effect_blindness_speed",
+ "start": {
+  "x": 0.5,
+  "y": 4.0,
+  "z": 0.5,
+  "yaw": 0.0,
+  "pitch": 0.0
+ },
+ "wire": true,
+ "blocks": [
+  {
+   "from": [
+    -12,
+    3,
+    -12
+   ],
+   "to": [
+    12,
+    3,
+    110
+   ],
+   "id": 1,
+   "meta": 0
+  }
+ ],
+ "steps": [
+  {
+   "ticks": 4,
+   "keys": ""
+  },
+  {
+   "ticks": 25,
+   "keys": "W"
+  },
+  {
+   "ticks": 25,
+   "keys": "WR"
+  },
+  {
+   "ticks": 40,
+   "keys": "WRJ"
+  },
+  {
+   "ticks": 8,
+   "keys": ""
+  },
+  {
+   "ticks": 30,
+   "keys": "J"
+  },
+  {
+   "ticks": 10,
+   "keys": "S"
+  },
+  {
+   "ticks": 20,
+   "keys": "WDJ",
+   "yaw": 90
+  },
+  {
+   "ticks": 20,
+   "keys": "WR",
+   "yaw": 0
+  },
+  {
+   "ticks": 10,
+   "keys": ""
+  }
+ ],
+ "effects": [
+  {
+   "id": 15,
+   "amplifier": 0
+  },
+  {
+   "id": 1,
+   "amplifier": 1
+  }
+ ]
+}

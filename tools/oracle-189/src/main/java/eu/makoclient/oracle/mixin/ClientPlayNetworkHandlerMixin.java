@@ -9,7 +9,13 @@ import net.minecraft.network.packet.s2c.play.ChunkDeltaUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.CloseScreenS2CPacket;
 import net.minecraft.network.packet.s2c.play.ConfirmGuiActionS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntitiesDestroyS2CPacket;
+import net.minecraft.network.packet.s2c.play.EntityAttachS2CPacket;
+import net.minecraft.network.packet.s2c.play.EntityAttributesS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityPositionS2CPacket;
+import net.minecraft.network.packet.s2c.play.EntityStatusEffectS2CPacket;
+import net.minecraft.network.packet.s2c.play.GameStateChangeS2CPacket;
+import net.minecraft.network.packet.s2c.play.PlayerAbilitiesS2CPacket;
+import net.minecraft.network.packet.s2c.play.RemoveEntityStatusEffectS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntitySpawnS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityStatusS2CPacket;
@@ -129,5 +135,35 @@ public abstract class ClientPlayNetworkHandlerMixin {
 	@Inject(method = "onEntityPosition", at = @At("HEAD"))
 	private void makoOracleEntityPosition(EntityPositionS2CPacket packet, CallbackInfo ci) {
 		Oracle.get().receivedEntity(0x18, packet);
+	}
+
+	@Inject(method = "onEntityPotionEffect", at = @At("HEAD"))
+	private void makoOracleEffect(EntityStatusEffectS2CPacket packet, CallbackInfo ci) {
+		Oracle.get().receivedWire(0x1D, packet);
+	}
+
+	@Inject(method = "onRemoveEntityEffect", at = @At("HEAD"))
+	private void makoOracleRemoveEffect(RemoveEntityStatusEffectS2CPacket packet, CallbackInfo ci) {
+		Oracle.get().receivedWire(0x1E, packet);
+	}
+
+	@Inject(method = "onPlayerAbilities", at = @At("HEAD"))
+	private void makoOracleAbilities(PlayerAbilitiesS2CPacket packet, CallbackInfo ci) {
+		Oracle.get().receivedWire(0x39, packet);
+	}
+
+	@Inject(method = "onEntityAttributes", at = @At("HEAD"))
+	private void makoOracleAttributes(EntityAttributesS2CPacket packet, CallbackInfo ci) {
+		Oracle.get().receivedWire(0x20, packet);
+	}
+
+	@Inject(method = "onEntityAttach", at = @At("HEAD"))
+	private void makoOracleAttach(EntityAttachS2CPacket packet, CallbackInfo ci) {
+		Oracle.get().receivedWire(0x1B, packet);
+	}
+
+	@Inject(method = "onGameStateChange", at = @At("HEAD"))
+	private void makoOracleGameState(GameStateChangeS2CPacket packet, CallbackInfo ci) {
+		Oracle.get().receivedWire(0x2B, packet);
 	}
 }

@@ -11,14 +11,15 @@ const WIDTH: f32 = 1.5;
 const HEIGHT: f32 = 0.6;
 const WATER_SLICES: i32 = 5;
 const SLICE_DROP: f64 = 0.125;
-const BUOYANCY: f64 = 0.04;
-const SUBMERGED_LIFT: f64 = 0.007;
-const PADDLE: f64 = 0.05;
+const BUOYANCY: f64 = 0.03999999910593033;
+const SUBMERGED_LIFT: f64 = 0.007000000216066837;
+const PADDLE: f64 = 0.05000000074505806;
 const MAX_SPEED: f64 = 0.35;
 const MIN_MULTIPLIER: f64 = 0.07;
+const MULTIPLIER_DIVISOR: f64 = 35.0;
 const GROUND_DRAG: f64 = 0.5;
-const DRAG_XZ: f64 = 0.99;
-const DRAG_Y: f64 = 0.95;
+const DRAG_XZ: f64 = 0.9900000095367432;
+const DRAG_Y: f64 = 0.949999988079071;
 const CRASH_SPEED: f64 = 0.2;
 const TURN_THRESHOLD: f64 = 0.001;
 const MAX_TURN: f64 = 20.0;
@@ -36,6 +37,7 @@ pub struct Boat {
     pub yaw: f32,
     pub on_ground: bool,
     speed: f64,
+    bb: Aabb,
 }
 
 fn wrap_degrees(angle: f64) -> f64 {
@@ -92,11 +94,17 @@ impl Boat {
             yaw,
             on_ground,
             speed: MIN_MULTIPLIER,
+            bb: entity_box(pos[0], pos[1], pos[2], WIDTH, HEIGHT),
         }
     }
 
+    pub fn set_position(&mut self, pos: Point) {
+        self.pos = pos;
+        self.bb = entity_box(pos[0], pos[1], pos[2], WIDTH, HEIGHT);
+    }
+
     fn bounds(&self) -> Aabb {
-        entity_box(self.pos[0], self.pos[1], self.pos[2], WIDTH, HEIGHT)
+        self.bb
     }
 
     pub fn rider_anchor(&self) -> Point {
@@ -156,6 +164,7 @@ impl Boat {
             vz = b.calculate_z_offset(&bb, vz);
         }
         bb = bb.offset(0.0, 0.0, vz);
+        self.bb = bb;
         self.pos = [
             (bb.min_x + bb.max_x) / 2.0,
             bb.min_y,
@@ -186,7 +195,7 @@ impl Boat {
     pub fn tick(
         &mut self,
         world: &mut World,
-        paddling: bool,
+        rider_forward: f32,
         rider_yaw: f32,
         scratch: &mut Vec<Aabb>,
         cleared: &mut Vec<[i32; 3]>,
@@ -203,10 +212,11 @@ impl Boat {
             }
             self.motion[1] += SUBMERGED_LIFT;
         }
-        if paddling {
+        if rider_forward != 0.0 {
             let facing = f64::from(rider_yaw * std::f32::consts::PI / 180.0);
-            self.motion[0] += -facing.sin() * self.speed * PADDLE;
-            self.motion[2] += facing.cos() * self.speed * PADDLE;
+            let power = f64::from(rider_forward);
+            self.motion[0] += -facing.sin() * self.speed * power * PADDLE;
+            self.motion[2] += facing.cos() * self.speed * power * PADDLE;
         }
         let mut speed = (self.motion[0] * self.motion[0] + self.motion[2] * self.motion[2]).sqrt();
         if speed > MAX_SPEED {
@@ -216,12 +226,12 @@ impl Boat {
             speed = MAX_SPEED;
         }
         if speed > old_speed && self.speed < MAX_SPEED {
-            self.speed += (MAX_SPEED - self.speed) / MAX_SPEED;
+            self.speed += (MAX_SPEED - self.speed) / MULTIPLIER_DIVISOR;
             if self.speed > MAX_SPEED {
                 self.speed = MAX_SPEED;
             }
         } else {
-            self.speed -= (self.speed - MIN_MULTIPLIER) / MAX_SPEED;
+            self.speed -= (self.speed - MIN_MULTIPLIER) / MULTIPLIER_DIVISOR;
             if self.speed < MIN_MULTIPLIER {
                 self.speed = MIN_MULTIPLIER;
             }
@@ -266,10 +276,11 @@ mod tests {
     }
 
     fn run(boat: &mut Boat, world: &mut World, paddling: bool, ticks: usize) {
+        let forward = if paddling { 1.0 } else { 0.0 };
         let mut scratch = Vec::new();
         let mut cleared = Vec::new();
         for _ in 0..ticks {
-            boat.tick(world, paddling, 0.0, &mut scratch, &mut cleared);
+            boat.tick(world, forward, 0.0, &mut scratch, &mut cleared);
         }
     }
 
@@ -297,13 +308,16 @@ mod tests {
     }
 
     #[test]
-    fn the_multiplier_jumps_between_its_limits() {
+    fn the_multiplier_creeps_between_its_limits() {
         let mut world = lake();
         let mut boat = Boat::new([8.0, 61.8, 8.0], 0.0, [0.0; 3], false);
         run(&mut boat, &mut world, true, 1);
-        assert_eq!(boat.speed, MAX_SPEED);
-        run(&mut boat, &mut world, false, 1);
-        assert_eq!(boat.speed, MIN_MULTIPLIER);
+        assert_eq!(
+            boat.speed,
+            MIN_MULTIPLIER + (MAX_SPEED - MIN_MULTIPLIER) / 35.0
+        );
+        run(&mut boat, &mut world, false, 400);
+        assert!((boat.speed - MIN_MULTIPLIER).abs() < 1e-3);
     }
 
     #[test]
@@ -331,7 +345,7 @@ mod tests {
         world.set_block(8, 62, 8, BlockState::new(111, 0));
         let mut boat = Boat::new([8.2, 61.8, 8.2], 0.0, [0.0; 3], false);
         let mut cleared = Vec::new();
-        boat.tick(&mut world, false, 0.0, &mut Vec::new(), &mut cleared);
+        boat.tick(&mut world, 0.0, 0.0, &mut Vec::new(), &mut cleared);
         assert_eq!(world.block(8, 62, 8).id(), 0);
         assert_eq!(cleared, [[8, 62, 8]]);
     }
