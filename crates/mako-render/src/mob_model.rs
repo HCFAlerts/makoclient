@@ -1245,8 +1245,8 @@ mod tests {
         let p = instance(MobKind::Pig);
         let mut rig = Rig::new(&PIG);
         animate(&mut rig, &p);
-        for i in QUAD_LEGS..QUAD_LEGS + 4 {
-            assert_eq!(rig.joints[i].angles.x, 0.0);
+        for joint in &rig.joints[QUAD_LEGS..QUAD_LEGS + 4] {
+            assert_eq!(joint.angles.x, 0.0);
         }
     }
 
