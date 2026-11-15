@@ -168,9 +168,11 @@ fn spawn_targets(world: &mut World, scenario: &Value) -> Result {
             y: (num(&spec["y"])? * 32.0) as i32,
             z: (num(&spec["z"])? * 32.0) as i32,
         };
-        world
-            .entities
-            .spawn(i32::try_from(i)?, Entity::new(kind, at, 0, 0));
+        let mut entity = Entity::new(kind, at, 0, 0);
+        if spec["saddled"].as_bool() == Some(true) {
+            entity.meta[16] |= 4;
+        }
+        world.entities.spawn(i32::try_from(i)?, entity);
     }
     Ok(())
 }
@@ -912,7 +914,7 @@ const RANDOM_PITCH: [&str; 3] = [
 ];
 
 fn sound_key(name: &str, volume: f32, pitch: f32, at: [f64; 3]) -> String {
-    let volume = if name == "random.eat" || name.starts_with("game.player.swim") {
+    let volume = if name == "random.eat" {
         "random".to_string()
     } else {
         format!("{:08x}", volume.to_bits())
@@ -953,6 +955,32 @@ fn rust_sounds(cues: &[Cue], clicks: &[ClickSound], own: [f64; 3]) -> Vec<String
     }
     keys.sort();
     keys
+}
+
+fn random_sound_ranges(expected: &Value, tick: i64) -> Result<Vec<String>> {
+    let mut problems = Vec::new();
+    for sound in expected["sounds"].as_array().into_iter().flatten() {
+        if sound["from_server"].as_bool() == Some(true) {
+            continue;
+        }
+        let name = sound["name"].as_str().ok_or("sound name")?;
+        let volume = f32::from_bits(hex32(&sound["volume"])?);
+        let pitch = f32::from_bits(hex32(&sound["pitch"])?);
+        let (pitch_range, volume_ok) = match name {
+            "random.eat" => (0.8..=1.2, volume == 0.5 || volume == 1.0),
+            "random.drink" => (0.8..=1.2, volume == 0.5),
+            "game.player.swim" | "game.player.swim.splash" => {
+                (0.6..=1.4, (0.0..=1.0).contains(&volume))
+            }
+            _ => continue,
+        };
+        if !pitch_range.contains(&pitch) || !volume_ok {
+            problems.push(format!(
+                "tick {tick}: {name} volume {volume} pitch {pitch} is outside the vanilla range"
+            ));
+        }
+    }
+    Ok(problems)
 }
 
 fn java_sounds(expected: &Value) -> Result<Vec<String>> {
@@ -1013,6 +1041,10 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
     spawn_targets(&mut world, &scenario)?;
     let creative = scenario
         .get("creative")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let adventure = scenario
+        .get("adventure")
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let x = f64::from_bits(hex64(&initial["x"])?);
@@ -1330,7 +1362,7 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
                 sneaking: player.sneaking,
                 yaw: player.yaw,
                 pitch: player.pitch,
-                adventure: false,
+                adventure,
                 local: false,
                 own_id: Some(1_000_000),
                 own_uuid: None,
@@ -1472,6 +1504,7 @@ fn replay(scenario_path: &Path, mode: Mode) -> Result<Vec<String>> {
             if rust != java {
                 diff.push(format!("tick {tick}: sounds {rust:?}, java {java:?}"));
             }
+            diff.extend(random_sound_ranges(expected, tick)?);
         }
         diff.extend(mismatches(&player, expected, tick, mount_boat.is_some())?);
         diff.extend(state_mismatches(

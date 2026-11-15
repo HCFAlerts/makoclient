@@ -180,6 +180,8 @@ pub struct Player<R: Ruleset = V189> {
     server_sneak: bool,
     boxes: Vec<Aabb>,
     scratch: Vec<Aabb>,
+    pub move_entry_motion: [f64; 3],
+    pub move_step_motion: [f64; 3],
     rules: PhantomData<R>,
 }
 
@@ -268,6 +270,8 @@ impl<R: Ruleset> Player<R> {
             server_sneak: false,
             boxes: Vec::new(),
             scratch: Vec::new(),
+            move_entry_motion: [0.0; 3],
+            move_step_motion: [0.0; 3],
             rules: PhantomData,
         };
         p.set_position(x, y, z);
@@ -751,6 +755,7 @@ impl<R: Ruleset> Player<R> {
             self.motion_y = 0.0;
             self.motion_z = 0.0;
         }
+        self.move_entry_motion = [self.motion_x, self.motion_y, self.motion_z];
         let mut d6 = vx;
         let d7 = vy;
         let mut d8 = vz;
@@ -904,6 +909,7 @@ impl<R: Ruleset> Player<R> {
                 self.motion_y = 0.0;
             }
         }
+        self.move_step_motion = [self.motion_x, self.motion_y, self.motion_z];
         if !edge_protect && self.on_ground && R::block_effect(below) == BlockEffect::Slime {
             self.block_effect(BlockEffect::Slime);
         }
