@@ -23,17 +23,28 @@ const VELOCITY_SCALE: f64 = 8000.0;
 const ITEM_SIZE: f64 = 0.25;
 const GRAB_WIDTH: f64 = 1.0;
 const GRAB_HEIGHT: f64 = 0.5;
+const MERGE_STILL: u32 = 40;
+const MERGE_MOVING: u32 = 2;
+const MERGE_REACH: f64 = 0.75;
 
 struct Dropped {
     stack: ItemStack,
     age: u32,
     delay: u32,
+    cell: Option<[i32; 3]>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Pickup {
+    Item { at: [f64; 3], worn: Worn, count: u8 },
+    Orb { at: [f64; 3], value: i16 },
 }
 
 #[derive(Default)]
 pub struct DropField {
     by_id: HashMap<i32, Dropped>,
     next: i32,
+    pickups: Vec<Pickup>,
 }
 
 fn fixed(value: f64) -> i32 {
@@ -119,6 +130,7 @@ impl DropField {
                 stack,
                 age: 0,
                 delay,
+                cell: None,
             },
         );
         true
@@ -184,6 +196,7 @@ impl DropField {
         let grab = player.expand(GRAB_WIDTH, GRAB_HEIGHT, GRAB_WIDTH);
         let mut picked = 0;
         let mut gone = Vec::new();
+        let mut flights = Vec::new();
         for (id, item) in &mut self.by_id {
             item.age += 1;
             item.delay = item.delay.saturating_sub(1);
@@ -209,7 +222,14 @@ impl DropField {
             }
             let before = item.stack.count;
             match store(inventory, item.stack.clone()) {
-                None => gone.push(*id),
+                None => {
+                    gone.push(*id);
+                    flights.push(Pickup::Item {
+                        at,
+                        worn: Worn::from_stack(&item.stack),
+                        count: before,
+                    });
+                }
                 Some(rest) if rest.count < before => {
                     item.stack = rest;
                     entities.apply_meta(*id, HELD_META, MetaValue::Slot(Some(item.stack.clone())));
@@ -222,7 +242,76 @@ impl DropField {
             self.by_id.remove(&id);
             entities.remove(id);
         }
+        self.pickups.extend(flights);
+        self.merge(entities, &position_of);
         picked
+    }
+
+    pub fn take_pickups(&mut self) -> Vec<Pickup> {
+        std::mem::take(&mut self.pickups)
+    }
+
+    fn merge(&mut self, entities: &mut Entities, position_of: &impl Fn(i32) -> Option<[f64; 3]>) {
+        let mut ids: Vec<i32> = self.by_id.keys().copied().collect();
+        ids.sort_unstable();
+        let places: HashMap<i32, [f64; 3]> = ids
+            .iter()
+            .filter_map(|id| {
+                let at = position_of(*id).or_else(|| entity_position(entities, *id))?;
+                Some((*id, at))
+            })
+            .collect();
+        for id in &ids {
+            let Some(at) = places.get(id).copied() else {
+                continue;
+            };
+            let Some(item) = self.by_id.get_mut(id) else {
+                continue;
+            };
+            let cell = at.map(|v| v.floor() as i32);
+            let interval = if item.cell == Some(cell) {
+                MERGE_STILL
+            } else {
+                MERGE_MOVING
+            };
+            item.cell = Some(cell);
+            let room = item.stack.count < max_stack(item.stack.item);
+            if !room || !item.age.is_multiple_of(interval) {
+                continue;
+            }
+            let found = ids.iter().copied().find(|other| {
+                other != id
+                    && places.get(other).is_some_and(|there| {
+                        (there[0] - at[0]).abs() < MERGE_REACH
+                            && (there[2] - at[2]).abs() < MERGE_REACH
+                            && (there[1] - at[1]).abs() < ITEM_SIZE
+                    })
+                    && self.by_id.get(other).is_some_and(|candidate| {
+                        let this = &self.by_id[id];
+                        mergeable(&candidate.stack, &this.stack)
+                            && u32::from(candidate.stack.count) + u32::from(this.stack.count)
+                                <= u32::from(max_stack(this.stack.item))
+                    })
+            });
+            let Some(other) = found else {
+                continue;
+            };
+            let (keep, lose) = if self.by_id[&other].stack.count < self.by_id[id].stack.count {
+                (*id, other)
+            } else {
+                (other, *id)
+            };
+            let Some(lost) = self.by_id.remove(&lose) else {
+                continue;
+            };
+            entities.remove(lose);
+            if let Some(kept) = self.by_id.get_mut(&keep) {
+                kept.stack.count += lost.stack.count;
+                kept.delay = kept.delay.max(lost.delay);
+                kept.age = kept.age.min(lost.age);
+                entities.apply_meta(keep, HELD_META, MetaValue::Slot(Some(kept.stack.clone())));
+            }
+        }
     }
 }
 
@@ -418,5 +507,81 @@ mod tests {
         );
         assert_eq!(entities.len(), 1);
         assert_eq!(entities.iter().next().expect("drop").1.count, 64);
+    }
+
+    fn settle(field: &mut DropField, entities: &mut Entities, ticks: u32) {
+        let mut inventory = Inventory::default();
+        let away = near([500.0, 70.0, 500.0]);
+        for _ in 0..ticks {
+            field.tick(entities, &mut inventory, &away, |_| None);
+        }
+    }
+
+    fn counts(entities: &Entities) -> Vec<u8> {
+        let mut found: Vec<_> = entities.iter().map(|(_, e)| e.count).collect();
+        found.sort_unstable();
+        found
+    }
+
+    #[test]
+    fn close_stacks_of_one_item_merge_into_the_bigger_one() {
+        let mut field = DropField::default();
+        let mut entities = Entities::default();
+        field.spawn(&mut entities, stack(4, 3), [10.5, 70.0, 10.5], [0.0; 3], 10);
+        field.spawn(&mut entities, stack(4, 5), [10.9, 70.0, 10.5], [0.0; 3], 20);
+        settle(&mut field, &mut entities, 40);
+        assert_eq!(counts(&entities), vec![8]);
+        let kept = field.by_id.values().next().expect("one stack");
+        assert_eq!(kept.stack.count, 8);
+    }
+
+    #[test]
+    fn stacks_that_differ_are_too_far_or_would_overflow_stay_apart() {
+        let mut field = DropField::default();
+        let mut entities = Entities::default();
+        field.spawn(&mut entities, stack(4, 3), [10.5, 70.0, 10.5], [0.0; 3], 10);
+        field.spawn(&mut entities, stack(3, 3), [10.5, 70.0, 10.5], [0.0; 3], 10);
+        field.spawn(&mut entities, stack(4, 3), [14.5, 70.0, 10.5], [0.0; 3], 10);
+        field.spawn(
+            &mut entities,
+            stack(4, 63),
+            [20.5, 70.0, 10.5],
+            [0.0; 3],
+            10,
+        );
+        field.spawn(&mut entities, stack(4, 5), [20.7, 70.0, 10.5], [0.0; 3], 10);
+        settle(&mut field, &mut entities, 80);
+        assert_eq!(counts(&entities), vec![3, 3, 3, 5, 63]);
+    }
+
+    #[test]
+    fn a_still_stack_looks_for_company_every_forty_ticks() {
+        let mut field = DropField::default();
+        let mut entities = Entities::default();
+        field.spawn(&mut entities, stack(4, 3), [10.5, 70.0, 10.5], [0.0; 3], 10);
+        settle(&mut field, &mut entities, 5);
+        field.spawn(&mut entities, stack(4, 5), [10.7, 70.0, 10.5], [0.0; 3], 10);
+        settle(&mut field, &mut entities, 1);
+        assert_eq!(entities.len(), 2);
+        settle(&mut field, &mut entities, 70);
+        assert_eq!(counts(&entities), vec![8]);
+    }
+
+    #[test]
+    fn a_taken_stack_leaves_a_flight_for_the_pickup_animation() {
+        let mut field = DropField::default();
+        let mut entities = Entities::default();
+        let mut inventory = Inventory::default();
+        field.spawn(&mut entities, stack(4, 3), [10.5, 70.0, 10.5], [0.0; 3], 1);
+        field.tick(
+            &mut entities,
+            &mut inventory,
+            &near([10.5, 70.0, 10.5]),
+            |_| None,
+        );
+        let flights = field.take_pickups();
+        assert_eq!(flights.len(), 1);
+        assert!(matches!(flights[0], Pickup::Item { count: 3, .. }));
+        assert!(field.take_pickups().is_empty());
     }
 }

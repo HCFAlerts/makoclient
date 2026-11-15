@@ -89,6 +89,7 @@ use crate::options_menu::OptionsMenu;
 use crate::pack_menu::{PACK_ICON_X, PACK_ICON_Y, PackAction, PackEntry, PackMenu, PackPrompt};
 use crate::packs;
 use crate::particles::Particles;
+use crate::pickup::Flights;
 use crate::projectiles::{Projectiles, shaken_pitch};
 use crate::sandbox::{self, Practice};
 use crate::saves::{PlayerSample, WorldSave};
@@ -268,6 +269,7 @@ pub struct App {
     font: BitmapFont,
     containers: ContainerUi,
     local_windows: LocalWindows,
+    flights: Flights,
     local_use: Option<([i32; 3], u8, bool)>,
     clipboard: crate::clipboard::SystemClipboard,
     container_shown: bool,
@@ -957,6 +959,7 @@ impl App {
             font: BitmapFont::from_atlas(&[]),
             containers: ContainerUi::new(),
             local_windows: LocalWindows::default(),
+            flights: Flights::default(),
             local_use: None,
             container_shown: false,
             clipboard: crate::clipboard::SystemClipboard::new(),
@@ -1644,6 +1647,7 @@ impl App {
         }
         self.survival = None;
         self.local_windows.reset();
+        self.flights.clear();
         self.containers.set_local(false);
         self.mobs.clear();
         self.block_ticks = None;
@@ -2188,6 +2192,7 @@ impl App {
             survival.award_fraction(&mut self.world, [p.x, p.y + 0.5, p.z], owed);
         }
         let local_use = &mut self.local_use;
+        let flights = &mut self.flights;
         let net = &mut self.net;
         let clicker = &mut self.clicker;
         let clicks = &mut self.clicks;
@@ -2343,6 +2348,7 @@ impl App {
                             projectiles.sample(id).map(|sample| sample.position)
                         });
                         broken.extend(survival.take_dirty());
+                        flights.add(survival.take_pickups());
                         if picked > 0 {
                             sounds.named(
                                 "random.pop",
@@ -4228,6 +4234,22 @@ impl App {
                 _ => {}
             }
         }
+        if self.flights.is_empty() || !self.sim.is_active() {
+            return;
+        }
+        let player = &self.sim.player;
+        for frame in self.flights.frames([player.x, player.y, player.z]) {
+            let pos = Vec3::new(frame.at[0] as f32, frame.at[1] as f32, frame.at[2] as f32);
+            if let Some(value) = frame.orb {
+                let lamp = lighting.at(&self.world, pos + Vec3::Y * 0.2);
+                mesh.xp_orb(pos, value, frame.age, right, up, lamp);
+            } else if let Some((worn, count)) = frame.item
+                && let Some(held) = self.item_icons.held(&worn)
+            {
+                let lamp = lighting.at(&self.world, pos + Vec3::Y * 0.3);
+                mesh.item_entity(pos, frame.age / 20.0, 0.0, count, &held, lamp);
+            }
+        }
     }
 
     fn owner_hand(&self, owner: i32) -> Option<Vec3> {
@@ -5375,6 +5397,7 @@ impl App {
             [p.x, p.y + f64::from(p.eye_height()) / 2.0, p.z]
         });
         self.projectiles.advance(dt, &self.world, own_pull);
+        self.flights.advance(dt);
         let viewer = [self.sim.player.x, self.sim.player.y, self.sim.player.z];
         for (object, at) in self.projectiles.drain_impacts() {
             self.particles.thrown_impact(viewer, object, at);

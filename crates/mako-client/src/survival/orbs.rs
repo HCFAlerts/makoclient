@@ -90,7 +90,7 @@ impl OrbField {
         entities: &mut Entities,
         player: &Aabb,
         position_of: impl Fn(i32) -> Option<[f64; 3]>,
-    ) -> Option<i32> {
+    ) -> Option<(i32, [f64; 3])> {
         self.cooldown = self.cooldown.saturating_sub(1);
         let grab = player.expand(GRAB_WIDTH, GRAB_HEIGHT, GRAB_WIDTH);
         let mut gone = Vec::new();
@@ -123,7 +123,7 @@ impl OrbField {
                 at[2] + half,
             );
             if grab.intersects(&bounds) {
-                taken = Some(orb.value);
+                taken = Some((orb.value, at));
                 gone.push(id);
             }
         }
@@ -146,6 +146,12 @@ fn entity_position(entities: &Entities, id: i32) -> Option<[f64; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn taken(field: &mut OrbField, entities: &mut Entities, player: &Aabb) -> Option<i32> {
+        field
+            .tick(entities, player, |_| None)
+            .map(|(value, _)| value)
+    }
 
     fn near(at: [f64; 3]) -> Aabb {
         Aabb::new(
@@ -173,10 +179,10 @@ mod tests {
         let mut entities = Entities::default();
         assert!(field.spawn(&mut entities, 7, [5.0, 64.0, 5.0], [0.0; 3]));
         let far = near([0.0, 64.0, 0.0]);
-        assert_eq!(field.tick(&mut entities, &far, |_| None), None);
+        assert_eq!(taken(&mut field, &mut entities, &far), None);
         assert_eq!(field.len(), 1);
         let close = near([5.2, 64.0, 5.2]);
-        assert_eq!(field.tick(&mut entities, &close, |_| None), Some(7));
+        assert_eq!(taken(&mut field, &mut entities, &close), Some(7));
         assert_eq!(field.len(), 0);
         assert!(entities.is_empty());
     }
@@ -189,9 +195,9 @@ mod tests {
             field.spawn(&mut entities, 1, [5.0, 64.0, 5.0], [0.0; 3]);
         }
         let close = near([5.0, 64.0, 5.0]);
-        assert_eq!(field.tick(&mut entities, &close, |_| None), Some(1));
-        assert_eq!(field.tick(&mut entities, &close, |_| None), None);
-        assert_eq!(field.tick(&mut entities, &close, |_| None), Some(1));
+        assert_eq!(taken(&mut field, &mut entities, &close), Some(1));
+        assert_eq!(taken(&mut field, &mut entities, &close), None);
+        assert_eq!(taken(&mut field, &mut entities, &close), Some(1));
         assert_eq!(field.len(), 1);
     }
 
@@ -217,9 +223,7 @@ mod tests {
         let mut entities = Entities::default();
         field.spawn(&mut entities, 3, [50.0, 64.0, 50.0], [0.0; 3]);
         let close = near([5.0, 64.0, 5.0]);
-        assert_eq!(
-            field.tick(&mut entities, &close, |_| Some([5.1, 64.0, 5.0])),
-            Some(3)
-        );
+        let hit = field.tick(&mut entities, &close, |_| Some([5.1, 64.0, 5.0]));
+        assert_eq!(hit, Some((3, [5.1, 64.0, 5.0])));
     }
 }

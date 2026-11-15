@@ -25,6 +25,7 @@ use mako_world::{BlockState, ColumnPos, ItemStack, Medium, SectionPos, World};
 use clock::TickClock;
 use drops::{Loot, block_drops};
 use experience::Experience;
+pub use field::Pickup;
 use field::{DEATH_PICKUP_DELAY, DropField, PICKUP_DELAY};
 use food::meal_of;
 use inhabited::Inhabited;
@@ -77,6 +78,7 @@ pub struct Survival {
     xp: Experience,
     orbs: OrbField,
     orb_sounds: u32,
+    orb_flights: Vec<Pickup>,
     dirty: Vec<SectionPos>,
 }
 
@@ -95,6 +97,7 @@ impl Survival {
             xp: Experience::default(),
             orbs: OrbField::default(),
             orb_sounds: 0,
+            orb_flights: Vec::new(),
             dirty: Vec::new(),
         }
     }
@@ -243,14 +246,24 @@ impl Survival {
             &player.bb,
             &position_of,
         );
-        if let Some(value) = self
+        if let Some((value, at)) = self
             .orbs
             .tick(&mut world.entities, &player.bb, &position_of)
         {
             self.xp.add(value);
             self.orb_sounds += 1;
+            self.orb_flights.push(Pickup::Orb {
+                at,
+                value: value.min(i32::from(i16::MAX)) as i16,
+            });
         }
         picked
+    }
+
+    pub fn take_pickups(&mut self) -> Vec<Pickup> {
+        let mut flights = self.drops.take_pickups();
+        flights.append(&mut self.orb_flights);
+        flights
     }
 
     pub fn finish_meal(&mut self, world: &mut World, clicker: &mut Clicker) -> bool {

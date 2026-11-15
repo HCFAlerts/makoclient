@@ -57,6 +57,7 @@ mod options_menu;
 mod pack_menu;
 mod packs;
 mod particles;
+mod pickup;
 mod plugin_channels;
 mod projectiles;
 mod sandbox;
