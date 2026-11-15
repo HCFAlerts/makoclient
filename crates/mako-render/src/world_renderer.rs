@@ -149,6 +149,8 @@ pub struct WorldRenderer {
     indirect: Vec<DrawIndexedIndirect>,
     draw_groups: [Vec<DrawGroup>; 3],
     stats: WorldStats,
+    generation: u64,
+    prepared: Option<(Mat4, Vec3, u64)>,
 }
 
 pub fn within_render_distance(pos: SectionPos, eye: Vec3, chunks: Option<u32>) -> bool {
@@ -586,6 +588,8 @@ impl WorldRenderer {
             indirect: Vec::new(),
             draw_groups: [Vec::new(), Vec::new(), Vec::new()],
             stats: WorldStats::default(),
+            generation: 0,
+            prepared: None,
         }
     }
 
@@ -654,6 +658,7 @@ impl WorldRenderer {
 
     pub fn update_section(&mut self, pos: SectionPos, mesh: SectionMesh) {
         profiling::scope!("update_section");
+        self.generation += 1;
         self.occlusion.record(pos, mesh.connectivity);
         if mesh.is_empty() || mesh.quad_count() > MAX_QUADS_PER_SECTION as usize {
             self.drop_resident(pos);
@@ -724,7 +729,10 @@ impl WorldRenderer {
     }
 
     pub fn set_occlusion_culling(&mut self, enabled: bool) {
-        self.occlusion_enabled = enabled;
+        if self.occlusion_enabled != enabled {
+            self.occlusion_enabled = enabled;
+            self.generation += 1;
+        }
     }
 
     pub fn set_fog(&self, fog: &FogUniform) {
@@ -733,7 +741,10 @@ impl WorldRenderer {
     }
 
     pub fn set_render_distance(&mut self, chunks: Option<u32>) {
-        self.render_distance = chunks;
+        if self.render_distance != chunks {
+            self.render_distance = chunks;
+            self.generation += 1;
+        }
     }
 
     pub fn set_sun_brightness(&mut self, brightness: f32) {
@@ -851,6 +862,7 @@ impl WorldRenderer {
     }
 
     pub fn clear(&mut self) {
+        self.generation += 1;
         self.occlusion.clear();
         let resident: Vec<SectionPos> = self.resident_positions().collect();
         for pos in resident {
@@ -859,6 +871,7 @@ impl WorldRenderer {
     }
 
     pub fn remove_section(&mut self, pos: SectionPos) {
+        self.generation += 1;
         self.occlusion.forget(pos);
         self.drop_resident(pos);
     }
@@ -918,6 +931,12 @@ impl WorldRenderer {
             extra: self.light_extra(),
         };
         uniforms.set(Slot::World, bytemuck::bytes_of(&uniform));
+        let key = (*view_proj, eye, self.generation);
+        if self.prepared == Some(key) {
+            self.reupload_indirect(arena);
+            return;
+        }
+        self.prepared = Some(key);
         let frustum = Frustum::from_view_proj(view_proj);
         self.visible.clear();
         let reached = if self.occlusion_enabled {
@@ -976,6 +995,16 @@ impl WorldRenderer {
             draw_calls,
             drawn_quads: quads,
         };
+    }
+
+    fn reupload_indirect(&mut self, arena: &mut FrameArena) {
+        if !self.multi_draw || self.indirect.is_empty() {
+            return;
+        }
+        self.indirect_slice = arena.upload(bytemuck::cast_slice(&self.indirect));
+        if self.indirect_slice.is_none() {
+            self.prepared = None;
+        }
     }
 
     fn count_direct_draws(&self) -> (u32, u64) {
@@ -1050,11 +1079,13 @@ impl WorldRenderer {
         if !self.indirect.is_empty() {
             self.indirect_slice = arena.upload(bytemuck::cast_slice(&self.indirect));
             if self.indirect_slice.is_none() {
+                self.prepared = None;
                 for groups in &mut self.draw_groups {
                     groups.clear();
                 }
             }
         }
+
         self.draw_groups.iter().map(|g| g.len() as u32).sum()
     }
 
