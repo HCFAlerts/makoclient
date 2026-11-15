@@ -221,6 +221,8 @@ const PLAYER_CULL_ABOVE: Vec3 = Vec3::new(2.0, 3.5, 2.0);
 const MOB_CULL_MIN: f32 = 3.0;
 const MOB_CULL_SCALE: f32 = 2.0;
 const MOB_CULL_BELOW: f32 = 2.0;
+const OBJECT_CULL: f32 = 2.5;
+const PAINTING_CULL: f32 = 3.5;
 
 pub struct App {
     options: Options,
@@ -4104,6 +4106,7 @@ impl App {
         let forward = camera.forward();
         let right = forward.cross(Vec3::Y).normalize_or_zero();
         let up = right.cross(forward).normalize_or_zero();
+        let frustum = self.view_frustum(camera);
         for (id, entity) in self.world.entities.iter() {
             if matches!(
                 entity.kind,
@@ -4115,15 +4118,28 @@ impl App {
                 continue;
             };
             let sample = motion.sample(t);
-            let lamp_at = |at: Vec3| lighting.at(&self.world, at);
             let (bx, by, bz) = entity.pos.to_blocks();
             let block = Vec3::new(bx.floor() as f32, by.floor() as f32, bz.floor() as f32);
-            let held = entity.equipment[SLOT_HELD].and_then(|worn| self.item_icons.held(&worn));
             let simulated = self.projectiles.sample(*id);
             let pos = simulated.map_or(sample.position, |s| {
                 let [x, y, z] = s.position;
                 Vec3::new(x as f32, y as f32, z as f32)
             });
+            let reach = match entity.kind {
+                EntityKind::Object {
+                    kind: OBJECT_BOBBER,
+                    ..
+                } => None,
+                EntityKind::Painting { .. } => Some(PAINTING_CULL),
+                _ => Some(OBJECT_CULL),
+            };
+            if let Some(reach) = reach
+                && !frustum.intersects_aabb(pos - Vec3::splat(reach), pos + Vec3::splat(reach))
+            {
+                continue;
+            }
+            let lamp_at = |at: Vec3| lighting.at(&self.world, at);
+            let held = entity.equipment[SLOT_HELD].and_then(|worn| self.item_icons.held(&worn));
             let age = sample.age;
             let yaw = entity.yaw_degrees();
             let hurt = sample.hurt;
@@ -6698,6 +6714,47 @@ mod tests {
         app.self_model.update(0.0, &app.sim.player);
         app.push_hand(&mut mesh, Lighting::FULL, 0.0);
         !mesh.is_empty()
+    }
+
+    #[test]
+    fn objects_outside_the_view_are_not_built() {
+        let mut app = zoom_app();
+        app.world = demo_world();
+        app.mobs_loaded = true;
+        let camera = app.render_camera(0.0);
+        let place = |distance: f32| {
+            let at = camera.position + camera.forward() * distance;
+            mako_world::FixedPos {
+                x: (at.x * 32.0) as i32,
+                y: (at.y * 32.0) as i32,
+                z: (at.z * 32.0) as i32,
+            }
+        };
+        let built = |app: &mut App| {
+            app.animator.track(&app.world.entities);
+            let mut mesh = EntityMesh::default();
+            app.push_objects(&mut mesh, Lighting::FULL, &camera, &[]);
+            mesh.quad_count()
+        };
+        let orb = EntityKind::XpOrb { count: 10 };
+        app.world
+            .entities
+            .spawn(1, Entity::new(orb, place(4.0), 0, 0));
+        let ahead = built(&mut app);
+        assert!(ahead > 0);
+        app.world
+            .entities
+            .spawn(2, Entity::new(orb, place(-6.0), 0, 0));
+        assert_eq!(built(&mut app), ahead);
+
+        let bobber = EntityKind::Object {
+            kind: OBJECT_BOBBER,
+            data: 0,
+        };
+        app.world
+            .entities
+            .spawn(3, Entity::new(bobber, place(-6.0), 0, 0));
+        assert!(built(&mut app) > ahead);
     }
 
     #[test]
