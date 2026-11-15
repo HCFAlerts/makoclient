@@ -793,6 +793,10 @@ pub fn selection_boxes(
             max_z: f64::from(z) + b[5],
         });
     };
+    if for_ray && kind(id) == Kind::Cactus {
+        put([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+        return true;
+    }
     match OUTLINE.get(usize::from(id)).copied().unwrap_or(0) {
         BUSH => {
             let f = 0.4f32;
@@ -895,6 +899,7 @@ pub fn selection_boxes(
         FLAT => {
             let height = match id {
                 111 => 0.015625,
+                132 if meta & 2 == 0 => 0.09375,
                 132 => 0.15625,
                 _ => 0.0625,
             };
@@ -938,6 +943,8 @@ pub fn selection_boxes(
         Kind::Stairs if for_ray => stair_ray_boxes(meta, &mut put),
         Kind::Stairs => put([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
         Kind::Full => put([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+        Kind::Farmland => put([0.0, 0.0, 0.0, 1.0, 0.9375, 1.0]),
+        Kind::SoulSand | Kind::Cauldron | Kind::EndPortalFrame => put([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
         Kind::Slab => {
             if meta & 8 != 0 {
                 put([0.0, 0.5, 0.0, 1.0, 1.0, 1.0]);
