@@ -40,6 +40,7 @@ pub const SEARCH_TAB: usize = 5;
 pub const INVENTORY_TAB: usize = 11;
 pub const GRID_COLUMNS: usize = 9;
 pub const GRID_ROWS: usize = 5;
+const PLAYER_CRAFT_SLOTS: usize = 5;
 pub const GRID_SLOTS: usize = GRID_COLUMNS * GRID_ROWS;
 pub const DESTROY_SLOT: usize = PLAYER_WINDOW_SLOTS;
 pub const SEARCH_FIELD: (i32, i32, i32) = (82, 6, 89);
@@ -180,6 +181,7 @@ struct Gui {
     last_slot: Option<usize>,
     last_time: Option<u64>,
     last_button: i32,
+    shift_clicked: Option<ItemStack>,
 }
 
 impl Default for Creative {
@@ -702,6 +704,41 @@ impl Creative {
         self.detect(inv, out);
     }
 
+    fn shift_similar(
+        &mut self,
+        inv: &mut Inventory,
+        shifted: &ItemStack,
+        button: i32,
+        out: &mut Vec<ClientPacket>,
+    ) {
+        let inventory_tab = self.tab == INVENTORY_TAB;
+        let same_store = |other: usize| {
+            if inventory_tab {
+                other >= PLAYER_CRAFT_SLOTS
+            } else {
+                other >= HOTBAR_START
+            }
+        };
+        for i in 0..PLAYER_WINDOW_SLOTS {
+            let equal = same_store(i)
+                && inv.slot(i).is_some_and(|there| {
+                    there.item == shifted.item
+                        && there.damage == shifted.damage
+                        && there.tag_hash == shifted.tag_hash
+                        && u32::from(there.count) <= u32::from(max_stack(shifted.item))
+                });
+            if !equal {
+                continue;
+            }
+            let slot = if inventory_tab {
+                i
+            } else {
+                GRID_SLOTS + i - HOTBAR_START
+            };
+            self.handle_click(inv, Some(slot), button, MODE_SHIFT, out);
+        }
+    }
+
     pub fn mouse_press(
         &mut self,
         inv: &mut Inventory,
@@ -729,6 +766,11 @@ impl Creative {
         self.ignore_release = false;
         if matches!(button, 0..=MIDDLE) && (outside || slot.is_some()) && !self.gui.drag_splitting {
             if self.cursor.is_none() {
+                if shift && button != MIDDLE && !outside {
+                    self.gui.shift_clicked = slot
+                        .and_then(|s| self.slots(inv).into_iter().nth(s))
+                        .flatten();
+                }
                 self.mouse_click(inv, x, y, button, shift, &mut out);
                 self.ignore_release = true;
             } else {
@@ -789,7 +831,13 @@ impl Creative {
             && button == 0
             && let Some(window) = merge
         {
-            self.window_click(inv, window as i32, button, MODE_PICKUP_ALL, &mut out);
+            if shift {
+                if let Some(shifted) = self.gui.shift_clicked.clone() {
+                    self.shift_similar(inv, &shifted, button, &mut out);
+                }
+            } else {
+                self.window_click(inv, window as i32, button, MODE_PICKUP_ALL, &mut out);
+            }
             self.gui.double_click = false;
             self.gui.last_time = None;
         } else if self.gui.drag_splitting && self.gui.drag_button != button {
@@ -1294,6 +1342,51 @@ mod tests {
         assert_eq!(inv.slot(9).map(|s| s.count), Some(10));
         assert!(inv.slot(40).is_none());
         assert_eq!(actions(&packets), vec![(40, None)]);
+    }
+
+    #[test]
+    fn shift_double_click_shift_clicks_every_equal_stack_when_the_first_click_leaves_a_rest() {
+        let (mut creative, mut inv) = opened();
+        creative.switch_tab(INVENTORY_TAB);
+        inv.set_slot(9, Some(ItemStack::new(1, 62, 0)));
+        for i in 10..36 {
+            inv.set_slot(i, Some(ItemStack::new(3, 64, 0)));
+        }
+        inv.set_slot(36, Some(ItemStack::new(1, 5, 0)));
+        inv.set_slot(40, Some(ItemStack::new(1, 7, 0)));
+        creative.set_tracked(
+            (0..PLAYER_WINDOW_SLOTS)
+                .map(|i| inv.slot(i).cloned())
+                .collect(),
+        );
+        let at = point(INVENTORY_TAB, 36);
+        creative.mouse_press(&mut inv, at.0, at.1, 0, true, 1000);
+        creative.mouse_release(&mut inv, at.0, at.1, 0, true);
+        assert_eq!(inv.slot(36).map(|s| s.count), Some(3));
+        assert_eq!(inv.slot(9).map(|s| s.count), Some(64));
+        creative.mouse_press(&mut inv, at.0, at.1, 0, true, 1100);
+        creative.mouse_release(&mut inv, at.0, at.1, 0, true);
+        assert_eq!(inv.slot(40).map(|s| s.count), Some(10));
+        assert!(inv.slot(36).is_none());
+    }
+
+    #[test]
+    fn shift_double_click_without_a_remaining_stack_does_nothing_more() {
+        let (mut creative, mut inv) = opened();
+        inv.set_slot(36, Some(ItemStack::new(1, 5, 0)));
+        inv.set_slot(40, Some(ItemStack::new(1, 7, 0)));
+        creative.set_tracked(
+            (0..PLAYER_WINDOW_SLOTS)
+                .map(|i| inv.slot(i).cloned())
+                .collect(),
+        );
+        let at = point(0, GRID_SLOTS);
+        creative.mouse_press(&mut inv, at.0, at.1, 0, true, 1000);
+        creative.mouse_release(&mut inv, at.0, at.1, 0, true);
+        creative.mouse_press(&mut inv, at.0, at.1, 0, true, 1100);
+        creative.mouse_release(&mut inv, at.0, at.1, 0, true);
+        assert!(inv.slot(36).is_none());
+        assert_eq!(inv.slot(40).map(|s| s.count), Some(7));
     }
 
     #[test]
