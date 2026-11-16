@@ -39,6 +39,8 @@ const TAB_SECONDS: f32 = 0.18;
 const HELP_DELAY: f32 = 0.35;
 const HELP_W: f32 = 176.0;
 const HELP_TEXT: f32 = 5.4;
+const RESET_SIZE: f32 = 14.0;
+const RESET_GAP: f32 = 7.0;
 const SIDE_ROW_H: f32 = 26.0;
 const SEARCH_H: f32 = 22.0;
 const GEAR_BUTTON: f32 = 16.0;
@@ -721,6 +723,15 @@ fn split_line<'a>(ui: &mut Ui, text: &'a str, size: f32, max: f32) -> (&'a str, 
         }
     }
     (&text[..end], &text[end..])
+}
+
+fn reset_button_rect(label_end: f32, middle: f32) -> Rect {
+    Rect::new(
+        (label_end + RESET_GAP).round(),
+        (middle - RESET_SIZE / 2.0).round(),
+        RESET_SIZE,
+        RESET_SIZE,
+    )
 }
 
 fn reset_icon(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, color: Color) {
@@ -4039,29 +4050,25 @@ impl ModMenu {
         if !changed {
             return;
         }
-        let button = Rect::new(end + 4.0, middle - 5.5, 11.0, 11.0);
+        let button = reset_button_rect(end, middle);
         let hit = Hit::Reset(target);
         let hovered = self.is_hovered(hit);
-        if hovered {
-            ui.rect(
-                button.x,
-                button.y,
-                button.w,
-                button.h,
-                self.palette.control_hover,
-                3.0,
-            );
-        }
+        let fill = if hovered {
+            alpha(self.palette.accent, 0.9)
+        } else {
+            self.palette.control
+        };
+        ui.rect(button.x, button.y, button.w, button.h, fill, 4.0);
         if self.is_focused(hit) {
-            outline(ui, button, self.palette.accent, 3.0);
+            outline(ui, button, self.palette.accent, 4.0);
         }
         let color = if hovered {
             rgb(TEXT)
         } else {
-            self.palette.accent
+            self.palette.accent_text
         };
         let center = (button.x + button.w / 2.0, button.y + button.h / 2.0);
-        reset_icon(ui, center, 3.2, color);
+        reset_icon(ui, center, RESET_SIZE * 0.3, color);
         self.push(button, hit);
     }
 
@@ -6301,6 +6308,17 @@ mod tests {
         );
         draw(&mut menu, &mods, &fixture);
         assert_eq!(resets(&menu), 1);
+        let button = menu
+            .hits
+            .iter()
+            .find(|(_, hit)| *hit == Hit::Reset(Help::Setting(fps, text)))
+            .map(|(rect, _)| *rect)
+            .unwrap();
+        assert_eq!((button.w, button.h), (RESET_SIZE, RESET_SIZE));
+        assert_eq!(
+            reset_button_rect(100.4, 50.0),
+            Rect::new(107.0, 43.0, RESET_SIZE, RESET_SIZE)
+        );
         click(
             &mut menu,
             &mut mods,
