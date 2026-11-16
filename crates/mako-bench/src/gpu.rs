@@ -123,7 +123,7 @@ impl Run<'_> {
         for backends in backend_candidates() {
             let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
                 backends,
-                flags: mako_render::instance_flags(),
+                flags: mako_render::instance_flags(backends),
                 ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window.clone()))
             });
             let surface = instance
