@@ -84,19 +84,33 @@ pub struct BlockTiles {
 impl BlockTiles {
     pub fn new(atlas: &BlockAtlas) -> Self {
         let tables = render_tables();
-        let mut rects = vec![[0.0; 4]; tables.texture_names().len().min(MAX_TILES)];
-        for (i, name) in tables.texture_names().iter().enumerate().take(rects.len()) {
-            if let Some(r) = atlas.tiles.get(name) {
-                rects[i] = [r.u0, r.v0, r.u1, r.v1];
+        let (first_extra, extras) = crate::block_models::installed().map_or((0, &[][..]), |set| {
+            (set.first_extra_tile(), set.extra_textures())
+        });
+        let named = tables.texture_names().iter().enumerate().chain(
+            extras
+                .iter()
+                .enumerate()
+                .map(|(i, name)| (first_extra + i, name)),
+        );
+        let total = tables.texture_names().len().max(first_extra + extras.len());
+        let mut rects = vec![[0.0; 4]; total.min(MAX_TILES)];
+        for (i, name) in named {
+            if let (Some(r), Some(slot)) = (atlas.tiles.get(name), rects.get_mut(i)) {
+                *slot = [r.u0, r.v0, r.u1, r.v1];
             }
         }
         Self { rects }
     }
 
     pub fn rect(&self, state: BlockState) -> Option<[f32; 4]> {
-        let tex = render_tables().state(state).tex;
-        let id = usize::from(if tex[2] != 0 { tex[2] } else { tex[0] });
-        self.rects.get(id).copied().filter(|r| r[2] > r[0])
+        let tile = crate::block_models::installed()
+            .and_then(|set| set.particle_tile(state))
+            .unwrap_or_else(|| render_tables().state(state).particle);
+        self.rects
+            .get(usize::from(tile))
+            .copied()
+            .filter(|r| r[2] > r[0])
     }
 
     pub fn named(&self, name: &str) -> Option<[f32; 4]> {
@@ -397,6 +411,28 @@ impl ParticleRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn block_tiles_give_each_block_its_own_particle_tile() {
+        let atlas = crate::checker_atlas();
+        let tiles = BlockTiles::new(&atlas);
+        let rect = |name: &str| {
+            let r = atlas.tiles[name];
+            Some([r.u0, r.v0, r.u1, r.v1])
+        };
+        for (id, meta, name) in [
+            (1, 0, "stone"),
+            (2, 0, "dirt"),
+            (12, 0, "sand"),
+            (17, 0, "log_oak"),
+            (18, 0, "leaves_oak"),
+            (20, 0, "glass"),
+            (16, 0, "coal_ore"),
+        ] {
+            assert_eq!(tiles.rect(BlockState::new(id, meta)), rect(name), "{name}");
+        }
+        assert_eq!(tiles.rect(BlockState::AIR), None);
+    }
 
     #[test]
     fn instance_is_forty_bytes() {
