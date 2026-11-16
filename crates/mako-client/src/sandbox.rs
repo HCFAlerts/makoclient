@@ -9,7 +9,8 @@ use rustc_hash::FxHashSet;
 
 use crate::saves::column_from_saved;
 
-const VIEW: i32 = 5;
+const MIN_VIEW: i32 = 2;
+const MAX_VIEW: i32 = 64;
 const BAKED: i32 = 3;
 const WORLD_LIMIT: i32 = 32;
 const CHUNK_BUDGET: usize = 2;
@@ -33,6 +34,14 @@ pub struct Practice {
 impl Practice {
     pub fn spawn(&self) -> [f64; 3] {
         self.terrain.spawn_pos()
+    }
+
+    pub fn set_view(&mut self, chunks: u8) {
+        let view = i32::from(chunks).clamp(MIN_VIEW, MAX_VIEW);
+        if view != self.view {
+            self.view = view;
+            self.queue.clear();
+        }
     }
 
     pub fn lod_near_chunks(&self) -> u32 {
@@ -69,7 +78,7 @@ pub fn open(
         saved,
         origin,
         center: near,
-        view: VIEW,
+        view: 12,
         loaded,
         queue: VecDeque::new(),
         requests,
@@ -318,5 +327,34 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(moved.len() >= CHUNK_BUDGET);
+    }
+
+    #[test]
+    fn a_view_of_64_queues_every_column_of_the_world_nearest_first() {
+        let (mut session, _world, _spawn) = open(Terrain::new(0), ChunkStore::default(), None);
+        session.set_view(64);
+        assert_eq!(session.view, 64);
+        session.refill();
+        let side = (WORLD_LIMIT * 2 + 1) as usize;
+        let baked = (BAKED * 2 + 1) as usize;
+        assert_eq!(session.queue.len(), side * side - baked * baked);
+        let (cx, cz) = session.center;
+        let rings: Vec<i32> = session
+            .queue
+            .iter()
+            .map(|(x, z)| (x - cx).abs().max((z - cz).abs()))
+            .collect();
+        assert!(rings.windows(2).all(|pair| pair[0] <= pair[1]));
+        assert_eq!(rings[0], BAKED + 1);
+    }
+
+    #[test]
+    fn a_small_view_queues_only_the_square_around_the_player() {
+        let (mut session, _world, _spawn) = open(Terrain::new(0), ChunkStore::default(), None);
+        session.set_view(8);
+        session.refill();
+        let side = 8 * 2 + 1;
+        let baked = (BAKED * 2 + 1) as usize;
+        assert_eq!(session.queue.len(), side * side - baked * baked);
     }
 }

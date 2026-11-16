@@ -1326,7 +1326,7 @@ impl App {
         let options = &self.game_options;
         ClientSettingsConfig {
             locale: options.locale().to_string(),
-            view_distance: i8::try_from(options.render_distance).unwrap_or(i8::MAX),
+            view_distance: crate::net::protocol_view_distance(options.render_distance),
             chat_mode: options.chat_mode(),
             chat_colors: options.chat_colors,
             skin_parts: options.skin_parts_byte(),
@@ -2689,10 +2689,14 @@ impl App {
     fn poll_practice(&mut self) {
         let x = self.sim.player.x;
         let z = self.sim.player.z;
+        let view = self.game_options.render_distance;
         let added = self
             .sandbox
             .as_mut()
-            .map(|session| session.grow(x, z))
+            .map(|session| {
+                session.set_view(view);
+                session.grow(x, z)
+            })
             .unwrap_or_default();
         let time = self.survival.as_ref().map_or(0, Survival::time_of_day);
         for (cx, cz, column) in added {
@@ -6830,6 +6834,8 @@ mod tests {
         let settings = app.client_settings();
         assert_eq!(settings.locale, "cs_CZ");
         assert_eq!(settings.view_distance, 9);
+        app.game_options.render_distance = 64;
+        assert_eq!(app.client_settings().view_distance, 32);
         assert_eq!(settings.chat_mode, 1);
         assert!(!settings.chat_colors);
         assert_eq!(settings.skin_parts, 0x7f & !0x40);
