@@ -2699,6 +2699,10 @@ impl App {
             for (id, event) in self.mobs.drain_events() {
                 self.animator.event(id, event);
             }
+            for sound in self.mobs.drain_sounds() {
+                self.sounds
+                    .named(sound.event, sound.at, sound.volume, sound.pitch);
+            }
             self.animator.track(&self.world.entities);
             self.projectiles.sync(&self.world.entities);
             self.sync_local_vitals();
