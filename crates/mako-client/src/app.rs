@@ -94,6 +94,7 @@ use crate::projectiles::{Projectiles, shaken_pitch};
 use crate::sandbox::{self, Practice};
 use crate::saves::{PlayerSample, WorldSave};
 use crate::screenshot;
+use crate::screenshot_panel::{Outcome, ScreenshotPanel};
 use crate::server_ui::{invisible_to_viewer, name_tag_visible};
 use crate::settings::Settings;
 use crate::sign_editor::SignEdit;
@@ -314,6 +315,7 @@ pub struct App {
     player_name: String,
     game_frames: u32,
     capture_requested: bool,
+    screenshot_panel: ScreenshotPanel,
     wallpaper: crate::wallpaper::Loader,
     panorama_loaded: bool,
     fps: u32,
@@ -1004,6 +1006,7 @@ impl App {
             player_name: options.name.clone(),
             game_frames: 0,
             capture_requested: false,
+            screenshot_panel: ScreenshotPanel::system(),
             wallpaper: crate::wallpaper::Loader::default(),
             panorama_loaded: false,
             fps: 0,
@@ -5171,11 +5174,25 @@ impl App {
             event_loop.exit();
             return;
         }
-        let saved = screenshots_dir()
-            .and_then(|dir| screenshot::save(&dir, &shot, std::time::SystemTime::now()));
-        let now = Instant::now();
-        match saved {
-            Ok(path) => {
+        let taken = std::time::SystemTime::now();
+        self.screenshot_panel.begin(
+            shot,
+            move |shot| screenshots_dir().and_then(|dir| screenshot::save(&dir, shot, taken)),
+            Instant::now(),
+        );
+    }
+
+    fn update_screenshot_panel(&mut self, now: Instant) {
+        if self.screenshot_panel.is_idle() {
+            return;
+        }
+        let size = self
+            .gfx
+            .as_mut()
+            .filter(|_| !self.grabbed)
+            .map(|gfx| gfx.renderer.ui_mut().size());
+        match self.screenshot_panel.update(now, size) {
+            Some(Outcome::Saved(path)) => {
                 let name = path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -5189,12 +5206,36 @@ impl App {
                 self.hud.push_chat(spans, 1, now);
                 log::info!("saved screenshot {}", path.display());
             }
-            Err(error) => {
-                let text = format!("\u{a7}cFailed to save screenshot: {error:#}");
+            Some(Outcome::Failed(error)) => {
+                let text = format!("\u{a7}cFailed to save screenshot: {error}");
                 self.hud
                     .push_chat(chat::legacy(&text, mako_render::rgb(0xffffff)), 1, now);
             }
+            None => {}
         }
+    }
+
+    fn screenshot_panel_click(&mut self, event: &WindowEvent) -> bool {
+        if !matches!(
+            event,
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            }
+        ) || !self.screenshot_panel.is_shown()
+        {
+            return false;
+        }
+        let Some(gfx) = &mut self.gfx else {
+            return false;
+        };
+        let size = gfx.renderer.ui_mut().size();
+        let consumed = self.screenshot_panel.click(size, Instant::now());
+        if consumed {
+            self.sounds.ui_click();
+        }
+        consumed
     }
 
     fn mark_input(&mut self, at: Instant) {
@@ -5650,6 +5691,13 @@ impl App {
                     &self.lang,
                     &self.world.effects,
                 );
+                self.screenshot_panel.draw(
+                    ui,
+                    &self.font,
+                    self.mods.config.accent,
+                    now,
+                    !self.grabbed,
+                );
             }
         } else {
             self.menu
@@ -5753,6 +5801,7 @@ impl App {
                 event_loop.exit();
             }
         }
+        self.update_screenshot_panel(Instant::now());
         self.finish_screenshot(event_loop);
         if self.options.smoke && self.frames >= SMOKE_FRAMES {
             event_loop.exit();
@@ -5813,6 +5862,9 @@ impl ApplicationHandler for App {
         if self.in_game && self.containers.is_open() && self.container_event(&event) {
             return;
         }
+        if self.in_game && !self.grabbed && self.screenshot_panel_click(&event) {
+            return;
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
@@ -5834,6 +5886,7 @@ impl ApplicationHandler for App {
                     let (x, y) = ((position.x / scale) as f32, (position.y / scale) as f32);
                     let size = (width as f32 / scale as f32, height as f32 / scale as f32);
                     self.hud.set_cursor(x, y);
+                    self.screenshot_panel.set_cursor(x, y);
                     self.menu.set_cursor(x, y);
                     self.menu.drag_move(size);
                 }
