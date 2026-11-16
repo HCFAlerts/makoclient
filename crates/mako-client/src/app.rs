@@ -1135,7 +1135,7 @@ impl App {
             let instance = wgpu::Instance::new(
                 wgpu::InstanceDescriptor {
                     backends,
-                    flags: mako_render::instance_flags(),
+                    flags: mako_render::instance_flags(backends),
                     ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window.clone()))
                 }
                 .with_env(),
