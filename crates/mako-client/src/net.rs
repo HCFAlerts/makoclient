@@ -83,10 +83,14 @@ impl Target {
     }
 }
 
+pub fn protocol_view_distance(chunks: u8) -> i8 {
+    chunks.min(crate::game_options::MAX_VANILLA_RENDER_DISTANCE) as i8
+}
+
 fn open(target: &Target) -> Result<Connection> {
     let mut config = ClientConfig::default();
     if let Some(chunks) = target.view_distance {
-        config.view_distance = i8::try_from(chunks).unwrap_or(i8::MAX);
+        config.view_distance = protocol_view_distance(chunks);
     }
     let Some(session) = &target.session else {
         return Ok(connect_offline_with(

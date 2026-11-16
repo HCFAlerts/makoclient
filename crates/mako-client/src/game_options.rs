@@ -28,7 +28,7 @@ impl Slider {
     fn range(self) -> (f32, f32, f32) {
         match self {
             Self::Fov => (30.0, 110.0, 1.0),
-            Self::RenderDistance => (2.0, 32.0, 1.0),
+            Self::RenderDistance => (2.0, 64.0, 1.0),
             Self::MaxFps => (10.0, UNLIMITED_FPS as f32, 10.0),
             Self::Mipmap => (0.0, 4.0, 1.0),
             Self::Gamma
@@ -302,6 +302,8 @@ impl SkinPart {
     }
 }
 
+pub const MAX_VANILLA_RENDER_DISTANCE: u8 = 32;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct GameOptions {
     pub fov: f32,
@@ -467,6 +469,9 @@ impl GameOptions {
             Slider::Fov if self.fov == 70.0 => "FOV: Normal".into(),
             Slider::Fov if self.fov == 110.0 => "FOV: Quake Pro".into(),
             Slider::Fov => format!("FOV: {}", self.fov as i32),
+            Slider::RenderDistance if self.render_distance > MAX_VANILLA_RENDER_DISTANCE => {
+                format!("Render Distance: {} chunks (far)", self.render_distance)
+            }
             Slider::RenderDistance => format!("Render Distance: {} chunks", self.render_distance),
             Slider::MaxFps if self.max_fps >= UNLIMITED_FPS => "Max Framerate: Unlimited".into(),
             Slider::MaxFps => format!("Max Framerate: {} fps", self.max_fps),
@@ -566,8 +571,8 @@ impl GameOptions {
 
     pub fn far_distance_label(&self) -> String {
         match self.far_distance {
-            0 => "Far Distance: Off".into(),
-            chunks => format!("Far Distance: {chunks} chunks"),
+            0 => "Far Terrain: Off".into(),
+            chunks => format!("Far Terrain: {chunks} chunks"),
         }
     }
 
@@ -1179,9 +1184,9 @@ mod tests {
     fn far_distance_is_off_by_default_cycles_and_survives_a_save() {
         let mut options = GameOptions::default();
         assert_eq!(options.far_chunks(), None);
-        assert_eq!(options.far_distance_label(), "Far Distance: Off");
+        assert_eq!(options.far_distance_label(), "Far Terrain: Off");
         options.cycle_far_distance();
-        assert_eq!(options.far_distance_label(), "Far Distance: 64 chunks");
+        assert_eq!(options.far_distance_label(), "Far Terrain: 64 chunks");
         for _ in 0..7 {
             options.cycle_far_distance();
         }
@@ -1205,12 +1210,21 @@ mod tests {
             options.label(Slider::RenderDistance),
             "Render Distance: 12 chunks"
         );
-        assert_eq!(Slider::RenderDistance.normalize(12.0), 1.0 / 3.0);
+        assert_eq!(Slider::RenderDistance.normalize(12.0), 10.0 / 62.0);
         options.set(
             Slider::RenderDistance,
             Slider::RenderDistance.denormalize(1.0),
         );
-        assert_eq!(options.render_distance, 32);
+        assert_eq!(options.render_distance, 64);
+        assert_eq!(
+            options.label(Slider::RenderDistance),
+            "Render Distance: 64 chunks (far)"
+        );
+        options.set(Slider::RenderDistance, 32.0);
+        assert_eq!(
+            options.label(Slider::RenderDistance),
+            "Render Distance: 32 chunks"
+        );
         options.set(
             Slider::RenderDistance,
             Slider::RenderDistance.denormalize(0.0),
