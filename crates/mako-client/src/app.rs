@@ -2520,10 +2520,10 @@ impl App {
                         match effect {
                             mako_physics::ClickParticle::Hit { block, face } => {
                                 let state = world.block(block[0], block[1], block[2]);
-                                particles.hit(block, state, face);
+                                particles.hit(world, block, state, face);
                             }
                             mako_physics::ClickParticle::Broke { block, state } => {
-                                particles.broke(block, state)
+                                particles.broke(world, block, state)
                             }
                             mako_physics::ClickParticle::ItemCrack {
                                 item,
@@ -2645,6 +2645,7 @@ impl App {
                             player.z.floor() as i32,
                         );
                         particles.sprint(
+                            world,
                             [player.x, player.y, player.z],
                             [player.motion_x, player.motion_y, player.motion_z],
                             below,

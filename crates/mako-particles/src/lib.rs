@@ -13,7 +13,7 @@ pub use effects::{
 };
 pub use rng::Rng;
 pub use spawn::{from_packet, make};
-pub use spec::{Behaviour, Sprite, sheet_uv};
+pub use spec::{Behaviour, BlockTexture, Sprite, sheet_uv};
 
 pub const CAP: usize = 4000;
 const MAX_PER_PACKET: i32 = 1000;
@@ -282,7 +282,7 @@ impl ParticleSystem {
             let mut alpha = p.alpha;
             let (uv, layer) = match p.sprite {
                 Sprite::Sheet { cell } => (sheet_uv(cell), &mut batch.sheet),
-                Sprite::Block { rect } => (rect, &mut batch.blocks),
+                Sprite::Block { rect, .. } => (rect, &mut batch.blocks),
                 Sprite::Item { rect } => (rect, &mut batch.items),
                 Sprite::Footprint => {
                     light = ParticleInstance::flat(light);

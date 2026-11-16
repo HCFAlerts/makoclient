@@ -91,8 +91,9 @@ fn quarter(rect: [f32; 4], rng: &mut Rng) -> [f32; 4] {
 
 fn quarter_sprite(texture: Sprite, rng: &mut Rng) -> Option<Sprite> {
     match texture {
-        Sprite::Block { rect } => Some(Sprite::Block {
+        Sprite::Block { rect, tint } => Some(Sprite::Block {
             rect: quarter(rect, rng),
+            tint,
         }),
         Sprite::Item { rect } => Some(Sprite::Item {
             rect: quarter(rect, rng),
@@ -411,7 +412,7 @@ pub fn make(
             p
         }
         BLOCK_CRACK | BLOCK_DUST => {
-            let Some(Sprite::Block { rect }) = texture else {
+            let Some(Sprite::Block { rect, tint }) = texture else {
                 return None;
             };
             let mut p = base(pos, [0.0; 3], rng, Behaviour::Falling);
@@ -421,10 +422,11 @@ pub fn make(
                 p.vel[1] = vel[1] + 0.1;
             }
             p.scale *= 0.5;
-            p.colour = [0.6; 3];
+            p.colour = tint.map(|channel| 0.6 * channel);
             p.max_age = (4.0 / (rng.unit() * 0.9 + 0.1)) as i32;
             p.sprite = Sprite::Block {
                 rect: quarter(rect, rng),
+                tint,
             };
             p
         }
@@ -517,14 +519,17 @@ mod tests {
             [0.0; 3],
             Some(Sprite::Block {
                 rect: [0.0, 0.0, 0.4, 0.4],
+                tint: [1.0, 0.5, 0.0],
             }),
             &mut rng,
         )
         .unwrap();
-        let Sprite::Block { rect } = p.sprite else {
+        let Sprite::Block { rect, tint } = p.sprite else {
             panic!("not a block sprite")
         };
         assert!((rect[2] - rect[0] - 0.1).abs() < 1e-6);
+        assert_eq!(tint, [1.0, 0.5, 0.0]);
+        assert_eq!(p.colour, [0.6, 0.3, 0.0]);
     }
 
     #[test]
