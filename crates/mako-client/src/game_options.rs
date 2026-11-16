@@ -139,6 +139,43 @@ impl Clouds {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FullscreenMode {
+    Borderless,
+    Exclusive,
+}
+
+impl FullscreenMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Borderless => Self::Exclusive,
+            Self::Exclusive => Self::Borderless,
+        }
+    }
+
+    fn from_str(value: &str) -> Option<Self> {
+        match value {
+            "borderless" => Some(Self::Borderless),
+            "exclusive" => Some(Self::Exclusive),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Borderless => "borderless",
+            Self::Exclusive => "exclusive",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Borderless => "Borderless",
+            Self::Exclusive => "Exclusive",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Particles {
     All = 0,
     Decreased = 1,
@@ -274,6 +311,7 @@ pub struct GameOptions {
     pub vsync: bool,
     pub gui_scale: u8,
     pub fullscreen: bool,
+    pub fullscreen_mode: FullscreenMode,
     pub gamma: f32,
     pub sensitivity: f32,
     pub invert_mouse: bool,
@@ -314,6 +352,7 @@ impl Default for GameOptions {
             vsync: true,
             gui_scale: 0,
             fullscreen: false,
+            fullscreen_mode: FullscreenMode::Borderless,
             gamma: 0.0,
             sensitivity: 0.5,
             invert_mouse: false,
@@ -515,6 +554,14 @@ impl GameOptions {
 
     pub fn clouds_label(&self) -> String {
         format!("Clouds: {}", self.clouds.label())
+    }
+
+    pub fn fullscreen_mode_label(&self) -> String {
+        format!("Fullscreen Mode: {}", self.fullscreen_mode.label())
+    }
+
+    pub fn cycle_fullscreen_mode(&mut self) {
+        self.fullscreen_mode = self.fullscreen_mode.next();
     }
 
     pub fn far_distance_label(&self) -> String {
@@ -746,6 +793,11 @@ impl GameOptions {
                     self.view_bobbing = v;
                 }
             }
+            "fullscreenMode" => {
+                if let Some(v) = FullscreenMode::from_str(value.trim()) {
+                    self.fullscreen_mode = v;
+                }
+            }
             "renderClouds" => {
                 if let Some(v) = Clouds::from_str(value.trim()) {
                     self.clouds = v;
@@ -877,6 +929,7 @@ impl GameOptions {
         line("enableVsync", self.vsync.to_string());
         line("guiScale", self.gui_scale.to_string());
         line("fullscreen", self.fullscreen.to_string());
+        line("fullscreenMode", self.fullscreen_mode.as_str().to_string());
         line("gamma", format!("{}", self.gamma));
         line("mouseSensitivity", format!("{}", self.sensitivity));
         line("invertYMouse", self.invert_mouse.to_string());
@@ -1506,7 +1559,7 @@ mod tests {
 
 #[cfg(test)]
 mod resource_pack_tests {
-    use super::GameOptions;
+    use super::{FullscreenMode, GameOptions};
 
     #[test]
     fn resource_pack_order_and_special_characters_survive_save() {
@@ -1521,5 +1574,30 @@ mod resource_pack_tests {
                 .resource_packs
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn fullscreen_mode_defaults_to_borderless_and_round_trips() {
+        let mut options = GameOptions::default();
+        assert_eq!(options.fullscreen_mode, FullscreenMode::Borderless);
+        assert_eq!(
+            options.fullscreen_mode_label(),
+            "Fullscreen Mode: Borderless"
+        );
+        options.cycle_fullscreen_mode();
+        assert_eq!(
+            options.fullscreen_mode_label(),
+            "Fullscreen Mode: Exclusive"
+        );
+        let text = options.to_text();
+        assert!(text.contains("fullscreenMode:exclusive\n"));
+        assert_eq!(
+            GameOptions::parse(&text).fullscreen_mode,
+            FullscreenMode::Exclusive
+        );
+        let bad = GameOptions::parse("fullscreenMode:windowed");
+        assert_eq!(bad.fullscreen_mode, FullscreenMode::Borderless);
+        options.cycle_fullscreen_mode();
+        assert_eq!(options.fullscreen_mode, FullscreenMode::Borderless);
     }
 }
