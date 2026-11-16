@@ -3,8 +3,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use mako_integrated_server::{BlockPos, BlockSink, ChunkColumn, ChunkStore, Terrain};
 use mako_physics::floor_double;
-use mako_world::light::light_tables;
-use mako_world::{BlockState, Column, ColumnPos, LightData, Section, World};
+use mako_world::light::light_alone;
+use mako_world::{BlockState, Column, ColumnPos, Section, World};
 use rustc_hash::FxHashSet;
 
 use crate::saves::column_from_saved;
@@ -94,9 +94,7 @@ fn column_at(terrain: &Terrain, saved: &ChunkStore, cx: i32, cz: i32) -> Column 
 }
 
 fn lit_column(terrain: &Terrain, saved: &ChunkStore, cx: i32, cz: i32) -> Column {
-    let mut column = column_at(terrain, saved, cx, cz);
-    paint_sky(&mut column);
-    column
+    light_alone(column_at(terrain, saved, cx, cz))
 }
 
 type Delivery = (i32, i32, Column);
@@ -202,55 +200,6 @@ pub fn world_from_arena(arena: &mako_integrated_server::PrewarmedArena) -> World
     world
 }
 
-fn paint_sky(column: &mut Column) {
-    let tables = light_tables();
-    let mut levels = vec![0u8; 16 * 256 * 16];
-    for lz in 0..16 {
-        for lx in 0..16 {
-            let mut level = 15u8;
-            for y in (0..256).rev() {
-                let state = block_in(column, lx, y, lz);
-                let cost = if level == 15 {
-                    tables.opacity(state)
-                } else {
-                    tables.opacity(state).max(1)
-                };
-                level = level.saturating_sub(cost);
-                levels[y as usize * 256 + lz * 16 + lx] = level;
-                if level == 0 {
-                    break;
-                }
-            }
-        }
-    }
-    for (sy, slot) in column.sections.iter_mut().enumerate() {
-        let Some(section) = slot else {
-            continue;
-        };
-        let mut sky = LightData::Uniform(15);
-        let base = sy * 16;
-        for ly in 0..16 {
-            for lz in 0..16 {
-                for lx in 0..16 {
-                    let level = levels[(base + ly) * 256 + lz * 16 + lx];
-                    if level != 15 {
-                        sky.set(Section::index(lx, ly, lz), level);
-                    }
-                }
-            }
-        }
-        let block_light = section.block_light().clone();
-        section.set_light(block_light, sky);
-    }
-}
-
-fn block_in(column: &Column, lx: usize, y: i32, lz: usize) -> BlockState {
-    let Some(section) = column.sections[(y >> 4) as usize].as_ref() else {
-        return BlockState::AIR;
-    };
-    section.blocks()[Section::index(lx, (y & 15) as usize, lz)]
-}
-
 struct ColumnSink<'a> {
     column: &'a mut Column,
 }
@@ -318,5 +267,98 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(moved.len() >= CHUNK_BUDGET);
+    }
+
+    fn deliver_all(session: &mut Practice, world: &mut World, at: [f64; 3]) {
+        let mut idle = 0;
+        while idle < 200 {
+            let added = session.grow(at[0], at[2]);
+            if added.is_empty() && session.queue.is_empty() && session.in_flight == 0 {
+                break;
+            }
+            if added.is_empty() {
+                idle += 1;
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            for (cx, cz, column) in added {
+                let mut dirty = Vec::new();
+                world.insert_lit_column(ColumnPos { x: cx, z: cz }, column, &mut dirty);
+            }
+        }
+    }
+
+    fn assert_matches_full_relight(world: &World) {
+        let mut fresh = World::new();
+        for (pos, column) in world.columns() {
+            fresh.insert_column(*pos, column.clone());
+        }
+        fresh.compute_light();
+        let mut wrong = 0;
+        let mut first = None;
+        for (pos, _) in world.columns() {
+            for lx in 0..16 {
+                for lz in 0..16 {
+                    let (x, z) = (pos.x * 16 + lx, pos.z * 16 + lz);
+                    for y in 0..256 {
+                        let got = (world.sky_light_at(x, y, z), world.block_light_at(x, y, z));
+                        let want = (fresh.sky_light_at(x, y, z), fresh.block_light_at(x, y, z));
+                        if got != want {
+                            wrong += 1;
+                            first.get_or_insert(([x, y, z], got, want));
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(wrong, 0, "first wrong cell (pos, got, want): {first:?}");
+    }
+
+    #[test]
+    fn delivered_columns_light_like_a_full_relight() {
+        let (mut session, mut world, spawn) = open(Terrain::new(0), ChunkStore::default(), None);
+        let away = [spawn[0] + 48.0, spawn[1], spawn[2] + 32.0];
+        deliver_all(&mut session, &mut world, away);
+        assert!(world.columns().count() > 49);
+        assert_matches_full_relight(&world);
+    }
+
+    #[test]
+    fn saved_columns_light_like_generated_ones() {
+        let terrain = Terrain::new(7);
+        let spawn = terrain.spawn_pos();
+        let (cx, cz) = (chunk_of(spawn[0]) + 4, chunk_of(spawn[2]));
+        let mut store = ChunkStore::default();
+        let mut column = column_at(&terrain, &ChunkStore::default(), cx, cz);
+        let top = (0..16)
+            .rev()
+            .find(|&sy| column.sections[sy].is_some())
+            .unwrap_or(0);
+        column.sections[top + 1]
+            .get_or_insert_with(Section::empty)
+            .set(8, 0, 8, BlockState::new(89, 0));
+        store.insert(cx, cz, crate::saves::saved_chunk(&column));
+        let (mut session, mut world, _) = open(terrain, store, None);
+        deliver_all(&mut session, &mut world, spawn);
+        assert!(world.column(ColumnPos { x: cx, z: cz }).is_some());
+        assert_matches_full_relight(&world);
+    }
+
+    #[test]
+    fn a_hole_dug_in_a_delivered_column_is_lit_by_the_sky() {
+        let (mut session, mut world, spawn) = open(Terrain::new(0), ChunkStore::default(), None);
+        let away = [spawn[0] + 64.0, spawn[1], spawn[2]];
+        deliver_all(&mut session, &mut world, away);
+        let x = floor_double(away[0]);
+        let z = floor_double(away[2]);
+        let top = (0..256)
+            .rev()
+            .find(|&y| !world.block(x, y, z).is_air())
+            .unwrap_or(0);
+        let mut dirty = Vec::new();
+        for y in [top, top - 1] {
+            world.set_block_lit(x, y, z, BlockState::AIR, &mut dirty);
+        }
+        assert_eq!(world.sky_light_at(x, top - 1, z), 15);
+        assert_matches_full_relight(&world);
     }
 }

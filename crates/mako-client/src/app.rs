@@ -2695,13 +2695,19 @@ impl App {
             .map(|session| session.grow(x, z))
             .unwrap_or_default();
         let time = self.survival.as_ref().map_or(0, Survival::time_of_day);
+        let mut relit = Vec::new();
         for (cx, cz, column) in added {
-            self.world
-                .insert_column(mako_world::ColumnPos { x: cx, z: cz }, column);
+            self.world.insert_lit_column(
+                mako_world::ColumnPos { x: cx, z: cz },
+                column,
+                &mut relit,
+            );
             if let Some(survival) = &self.survival {
                 survival.tiles().restore_signs(&mut self.world, (cx, cz));
             }
             self.queue_column(cx, cz);
+            self.mesh_queue.push(&relit);
+            relit.clear();
             self.mobs.populate(&self.world, (cx, cz), time);
         }
     }
