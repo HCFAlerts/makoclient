@@ -558,11 +558,15 @@ const SERVER_RULES: &[u8] = br#"{"v":1,"type":"disable","mods":[{"id":"freelook"
 
 fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     let name = scene.name?;
+    let (name, help) = match name.strip_suffix("-help") {
+        Some(base) => (base, true),
+        None => (name, false),
+    };
     let page = match name {
         "mods-hud" | "inventory-hud" | "mods-glass" => None,
-        "mods-hub" | "mods-menu" | "mods-mixed" | "mods-server" | "mods-sakura" => {
-            Some(ModPage::Mods)
-        }
+        "mods-hub" | "mods-menu" | "mods-mixed" | "mods-server" | "mods-sakura"
+        | "mods-sidebar" => Some(ModPage::Mods),
+        section if section.starts_with("settings-") => Some(ModPage::Settings),
         "crosshair-editor" => Some(ModPage::Mod(
             mako_mods::BUILTIN
                 .iter()
@@ -670,6 +674,13 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
             menu.open_themes();
         } else {
             menu.open(page);
+        }
+        menu.pin_sidebar(name == "mods-sidebar");
+        if help {
+            menu.show_help_now();
+        }
+        if let Some(section) = name.strip_prefix("settings-") {
+            menu.show_section(section);
         }
         menu
     });

@@ -23,6 +23,7 @@ struct VertexIn {
     @location(3) local: vec2<f32>,
     @location(4) half_size: vec2<f32>,
     @location(5) shape: vec2<f32>,
+    @location(6) bounds: vec4<f32>,
 };
 
 struct VertexOut {
@@ -32,6 +33,7 @@ struct VertexOut {
     @location(2) local: vec2<f32>,
     @location(3) half_size: vec2<f32>,
     @location(4) shape: vec2<f32>,
+    @location(5) @interpolate(flat) bounds: vec4<f32>,
 };
 
 @vertex
@@ -44,6 +46,7 @@ fn vs_main(v: VertexIn) -> VertexOut {
     out.local = v.local;
     out.half_size = v.half_size;
     out.shape = v.shape;
+    out.bounds = v.bounds;
     return out;
 }
 
@@ -73,6 +76,9 @@ fn glint_color(v: VertexOut) -> vec3<f32> {
 
 @fragment
 fn fs_main(v: VertexOut) -> @location(0) vec4<f32> {
+    if (any(v.clip.xy < v.bounds.xy) || any(v.clip.xy > v.bounds.zw)) {
+        discard;
+    }
     if (v.shape.y > 5.5) {
         let mask = textureSampleLevel(gui, glyph_sampler, v.uv, 0.0).a;
         if (mask < 0.1) {
