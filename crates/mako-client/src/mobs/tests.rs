@@ -771,3 +771,39 @@ fn restored_chunks_are_not_populated_again() {
     }
     assert_eq!(mobs.len(), 0);
 }
+
+#[test]
+fn hitting_a_mob_plays_its_hurt_sound_at_its_position_and_the_killing_hit_plays_the_death() {
+    let mut rig = Rig::new(flat(0), NOON);
+    let id = rig.add(Species::Pig, 4.5, 64.0, 4.5);
+    rig.run(1);
+    assert!(rig.mobs.attack(id, 1.0, [3.5, 64.0, 4.5], 0.0, false));
+    let sounds: Vec<_> = rig.mobs.drain_sounds().collect();
+    assert_eq!(sounds.len(), 1, "{sounds:?}");
+    let at = rig.mob(id).body.pos;
+    assert_eq!(sounds[0].event, "mob.pig.say");
+    assert_eq!(sounds[0].at, at);
+    assert_eq!(sounds[0].volume, 1.0);
+    assert!(
+        (0.8..=1.2).contains(&sounds[0].pitch),
+        "{}",
+        sounds[0].pitch
+    );
+
+    rig.run(30);
+    assert!(rig.mobs.attack(id, 20.0, [3.5, 64.0, 4.5], 0.0, false));
+    let sounds: Vec<_> = rig.mobs.drain_sounds().collect();
+    assert_eq!(sounds.len(), 1, "{sounds:?}");
+    assert_eq!(sounds[0].event, "mob.pig.death");
+}
+
+#[test]
+fn a_blocked_hit_inside_the_hurt_window_plays_nothing() {
+    let mut rig = Rig::new(flat(0), NOON);
+    let id = rig.add(Species::Cow, 4.5, 64.0, 4.5);
+    rig.run(1);
+    assert!(rig.mobs.attack(id, 5.0, [3.5, 64.0, 4.5], 0.0, false));
+    assert_eq!(rig.mobs.drain_sounds().count(), 1);
+    assert!(!rig.mobs.attack(id, 5.0, [3.5, 64.0, 4.5], 0.0, false));
+    assert_eq!(rig.mobs.drain_sounds().count(), 0);
+}

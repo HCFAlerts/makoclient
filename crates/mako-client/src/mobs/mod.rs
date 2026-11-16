@@ -1,5 +1,6 @@
 mod combat;
 mod explosion;
+mod sounds;
 mod spawn;
 mod species;
 #[cfg(test)]
@@ -15,6 +16,7 @@ use rustc_hash::FxHashSet;
 
 pub use combat::{attack_wear, is_critical, player_damage};
 use explosion::{CREEPER_POWER, blast_cells, impact};
+pub use sounds::MobSound;
 use spawn::{
     FAR_DESPAWN, HOSTILE_CAP, NEAR_DESPAWN, NEAR_DESPAWN_AGE, NEAR_DESPAWN_ODDS, PASSIVE_CAP,
     PASSIVE_CYCLE, SPAWN_RING, cap, chunk_pack, hostile_pack, is_day, light_at, passive_pack,
@@ -204,6 +206,7 @@ pub struct Mobs {
     actions: Vec<Action>,
     deaths: Vec<Death>,
     events: Vec<(i32, EntityEvent)>,
+    sounds: Vec<MobSound>,
     gone: Vec<i32>,
 }
 
@@ -256,6 +259,7 @@ impl Mobs {
             actions: Vec::new(),
             deaths: Vec::new(),
             events: Vec::new(),
+            sounds: Vec::new(),
             gone: Vec::new(),
         }
     }
@@ -271,6 +275,10 @@ impl Mobs {
 
     pub fn drain_events(&mut self) -> impl Iterator<Item = (i32, EntityEvent)> + '_ {
         self.events.drain(..)
+    }
+
+    pub fn drain_sounds(&mut self) -> impl Iterator<Item = MobSound> + '_ {
+        self.sounds.drain(..)
     }
 
     fn count(&self, hostile: bool) -> usize {
@@ -474,6 +482,14 @@ impl Mobs {
         }
         mob.health -= amount;
         self.events.push((mob.id, EntityEvent::Hurt));
+        let event = if mob.health <= 0.0 {
+            sounds::death_event(mob.species)
+        } else {
+            sounds::hurt_event(mob.species)
+        };
+        let (first, second) = (self.rng.unit() as f32, self.rng.unit() as f32);
+        self.sounds
+            .push(sounds::sound(event, mob.body.pos, false, first, second));
         if mob.health <= 0.0 {
             self.kill(mob);
         }
