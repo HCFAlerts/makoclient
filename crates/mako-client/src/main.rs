@@ -42,6 +42,8 @@ mod items;
 mod keybinds;
 mod lan;
 mod language;
+#[cfg(feature = "frame-log")]
+mod latency;
 mod limiter;
 mod links;
 mod local_windows;

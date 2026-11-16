@@ -782,3 +782,26 @@ The founder was using the PC, so these changes are checked only by unit tests an
 - Fewer buffer writes per frame. Every `queue.write_buffer` makes wgpu create a staging buffer, and the render thread applies the deferred writes before submit. The UI screen uniform (written every frame because of the glint clock), the cloud, tile entity, entity shadow and particle uniforms now live in the shared frame uniform buffer (one write), and shadow vertices and particle instances go into the frame arena (one write). A still frame with clouds now has 2 buffer writes instead of 4; with shadows, particles and tile entities, 2 instead of up to 12.
 - Entity shadows used the raw queue, so their writes skipped the deferred write list and could reach the GPU before the previous frame was submitted. They now go through the frame buffers like the rest.
 - GPU timing in benchmark and frame stats runs times one frame in eight (see GPU timing above).
+
+## Input latency log (2026-11-16, issue #169): not measured yet
+
+Tool only; no numbers have been recorded with it yet.
+
+Build with the dev-only `frame-log` feature and set `MAKO_LATENCY_OUT=<file.csv>`. The run keeps VSync and Max Framerate from the options (unlike `MAKO_BENCH_OUT`), starts counting at the first in-game frame and closes the client after `MAKO_LATENCY_SECONDS` (default 20) following `MAKO_LATENCY_WARMUP` (default 0) seconds. Example in PowerShell: `$env:MAKO_LATENCY_OUT='latency.csv'; cargo run --release -p mako-client --features dev,frame-log -- --no-vsync`, then join a world, move the mouse and load chunks. It can run together with `MAKO_FRAME_STATS=1`, which adds the GPU time per section.
+
+One CSV row per frame that was shown (present call returned on the render thread):
+
+- `frame_ms`: time since the previous shown frame.
+- `input_to_present_ms`: first input event (mouse motion, key or mouse button) the frame used, to present returning. Input from frames that were drawn but not shown counts for the next shown frame. Empty when the frame had no new input.
+- `input_age_ms`: that input event to the camera read.
+- `camera_to_present_ms`: camera read to present returning.
+- `pump_ms`: mesh queue time since the previous shown frame (it now runs after the frame is handed to the render thread).
+- `acquire_ms`, `draw_ms`, `wait_ms`: main thread: surface acquire, uploads plus encoding, time blocked on the frame threads.
+- `submit_ms`: hand-off to the frame threads until submit returned (encode thread `finish`, queueing, deferred writes, submit).
+- `present_ms`: the present call.
+- `unshown_frames`: frames drawn but not shown since the previous shown frame (present pacer).
+- `mesh_pending`: mesh queue length.
+
+The header has the adapter, backend, present mode, VSync, the frame cap and summaries (count, mean, median, p99, max) for all, loading (mesh queue not empty) and idle frames.
+
+This is not input to photon. The OS input stack, the compositor, frames queued in the driver and scanout are outside it; measure those with PresentMon or a camera.

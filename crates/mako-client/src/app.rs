@@ -269,6 +269,8 @@ pub struct App {
     mesh_queue: MeshQueue,
     #[cfg(feature = "frame-log")]
     frame_log: Option<crate::framelog::FrameLog>,
+    #[cfg(feature = "frame-log")]
+    latency_log: Option<crate::latency::LatencyLog>,
     hud: Hud,
     tab_completion: TabCompletion,
     font: BitmapFont,
@@ -960,6 +962,8 @@ impl App {
             mesh_queue: MeshQueue::default(),
             #[cfg(feature = "frame-log")]
             frame_log: crate::framelog::FrameLog::from_env(),
+            #[cfg(feature = "frame-log")]
+            latency_log: crate::latency::LatencyLog::from_env(),
             hud: Hud::new(BitmapFont::from_atlas(&[])),
             tab_completion: TabCompletion::default(),
             font: BitmapFont::from_atlas(&[]),
@@ -1175,6 +1179,10 @@ impl App {
             renderer.track_presents();
             renderer.set_gpu_timing(std::env::var_os("MAKO_GPU_TIMING").is_none_or(|v| v != "0"));
             log::info!("gpu timing: {}", renderer.gpu_timing_mode().name());
+        }
+        #[cfg(feature = "frame-log")]
+        if self.latency_log.is_some() {
+            renderer.track_presents();
         }
         let info = renderer.adapter_info();
         log::info!(
@@ -5494,6 +5502,8 @@ impl App {
         self.hud.advance(dt, &info);
         self.hud.border_warning = self.border_warning(now);
         let render_camera = self.render_camera(dt);
+        #[cfg(feature = "frame-log")]
+        let camera_read = Instant::now();
         let cps = (
             self.mods.left_clicks.rate(now),
             self.mods.right_clicks.rate(now),
@@ -5746,20 +5756,80 @@ impl App {
         self.menu.pump_icons(&gfx.renderer);
         self.tile_view
             .pump_banners(&self.item_icons.banners(), &gfx.renderer);
+        #[cfg(feature = "frame-log")]
+        let timed = self.frame_stats.is_some() || self.latency_log.is_some();
+        #[cfg(not(feature = "frame-log"))]
+        let timed = self.frame_stats.is_some();
+        let before_render = if timed {
+            t_phase.elapsed()
+        } else {
+            Duration::ZERO
+        };
+        #[cfg(feature = "frame-log")]
+        let presented_before = gfx.renderer.presented_frames();
+        let rendered = gfx.renderer.render(&render_camera);
+        let sent = timed.then(Instant::now);
+        #[cfg(feature = "frame-log")]
+        let mesh_pending = self.mesh_queue.len();
         self.chunk_updates = self.mesh_queue.pump(
             &self.world,
             gfx.renderer.world_mut(),
             self.camera.position,
             MESH_BUDGET,
         );
-        if let Some(s) = &mut self.frame_stats {
-            s.phase(3, t_phase.elapsed());
-            t_phase = Instant::now();
-        }
-        if !gfx.renderer.render(&render_camera) {
+        let pumped = sent.map_or(Duration::ZERO, |sent| sent.elapsed());
+        if !rendered {
             return;
         }
+        #[cfg(feature = "frame-log")]
+        if let (Some(log), Some(sent)) = (&mut self.latency_log, sent) {
+            if !log.has_header() {
+                let info = gfx.renderer.adapter_info();
+                log.set_header(format!(
+                    "# adapter={} backend={:?} driver={} {} present_mode={:?} vsync={} fps_limit={:?}",
+                    info.name,
+                    info.backend,
+                    info.driver,
+                    info.driver_info,
+                    gfx.renderer.present_mode(),
+                    gfx.renderer.vsync(),
+                    self.game_options.fps_limit(),
+                ));
+            }
+            let done = log.frame(
+                crate::latency::Stamps {
+                    camera: camera_read,
+                    sent,
+                },
+                self.in_game,
+                gfx.renderer.presented_frames() != presented_before,
+                gfx.renderer.last_timings(),
+                mesh_pending,
+            );
+            if mesh_pending > 0 {
+                log.pumped(pumped);
+            }
+            if done {
+                log.write();
+                event_loop.exit();
+            }
+        }
+        #[cfg(feature = "frame-log")]
+        let latency_log = &mut self.latency_log;
+        let frame_stats = &mut self.frame_stats;
+        if timed {
+            gfx.renderer.take_presents(|shown| {
+                if let Some(s) = frame_stats.as_mut() {
+                    s.presented(shown.submitted, &shown.inputs);
+                }
+                #[cfg(feature = "frame-log")]
+                if let Some(log) = latency_log.as_mut() {
+                    log.presented(shown);
+                }
+            });
+        }
         if let Some(s) = &mut self.frame_stats {
+            s.phase(3, before_render + pumped);
             let t = gfx.renderer.last_timings();
             s.phase(4, t.acquire);
             s.phase(5, t.prepare);
@@ -5768,8 +5838,6 @@ impl App {
             s.phase(8, t.present);
             s.phase(9, t.wait);
             s.phase(12, t.finish);
-            gfx.renderer
-                .take_presents(|at, inputs| s.presented(at, inputs));
             if !s.recording() {
                 gfx.renderer.reset_gpu_timings();
             }

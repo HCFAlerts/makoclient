@@ -141,12 +141,27 @@ pub struct Renderer {
     last_timings: RenderTimings,
     input_stamps: Vec<Instant>,
     track_presents: bool,
-    presents: Vec<(Instant, Vec<Instant>)>,
+    presents: Vec<Presented>,
 }
 
 impl Drop for Renderer {
     fn drop(&mut self) {
         self.worker = None;
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Presented {
+    pub submitted: Instant,
+    pub returned: Instant,
+    pub inputs: Vec<Instant>,
+}
+
+fn take_inputs(stamps: &mut Vec<Instant>, presents: bool) -> Vec<Instant> {
+    if presents {
+        std::mem::take(stamps)
+    } else {
+        Vec::new()
     }
 }
 
@@ -192,7 +207,7 @@ struct Worker {
     sender: Option<mpsc::Sender<Job>>,
     handles: Vec<thread::JoinHandle<()>>,
     stats: Arc<WorkerStats>,
-    delays: mpsc::Receiver<(Instant, Vec<Instant>)>,
+    delays: mpsc::Receiver<Presented>,
     spares: mpsc::Receiver<Writes>,
     presenting: Arc<Gate>,
 }
@@ -317,7 +332,7 @@ fn run_encoder(
 }
 
 struct Replies {
-    delays: mpsc::Sender<(Instant, Vec<Instant>)>,
+    delays: mpsc::Sender<Presented>,
     spares: mpsc::Sender<Writes>,
 }
 
@@ -343,12 +358,17 @@ fn run_worker(
         }
         let mut present = Duration::ZERO;
         if let Some(frame) = job.frame {
-            if job.track {
-                let _ = replies.delays.send((submitted, job.inputs));
-            }
             queue.present(frame);
-            present = submitted.elapsed();
+            let returned = Instant::now();
+            present = returned - submitted;
             presenting.finish();
+            if job.track {
+                let _ = replies.delays.send(Presented {
+                    submitted,
+                    returned,
+                    inputs: job.inputs,
+                });
+            }
         }
         stats
             .submit_ns
@@ -813,14 +833,14 @@ impl Renderer {
         }
     }
 
-    pub fn take_presents(&mut self, mut each: impl FnMut(Instant, &[Instant])) {
+    pub fn take_presents(&mut self, mut each: impl FnMut(&Presented)) {
         if let Some(worker) = &self.worker {
-            while let Ok((presented, inputs)) = worker.delays.try_recv() {
-                each(presented, &inputs);
+            while let Ok(presented) = worker.delays.try_recv() {
+                each(&presented);
             }
         }
-        for (presented, inputs) in self.presents.drain(..) {
-            each(presented, &inputs);
+        for presented in self.presents.drain(..) {
+            each(&presented);
         }
     }
 
@@ -1703,11 +1723,7 @@ impl Renderer {
         let t2 = Instant::now();
         self.last_timings.encode = (t2 - t1).saturating_sub(self.last_timings.prepare);
         let capture = frame.is_some() && self.capture_requested;
-        let inputs = if frame.is_some() {
-            std::mem::take(&mut self.input_stamps)
-        } else {
-            Vec::new()
-        };
+        let inputs = take_inputs(&mut self.input_stamps, frame.is_some());
         if let (Some(worker), false) = (&self.worker, capture) {
             if frame.is_some() {
                 self.presented += 1;
@@ -1764,12 +1780,17 @@ impl Renderer {
             if std::mem::take(&mut self.capture_requested) {
                 self.screenshot = self.read_frame(&frame.texture);
             }
-            if self.track_presents {
-                self.presents.push((Instant::now(), inputs));
-            }
             self.queue.present(frame);
+            let returned = Instant::now();
+            if self.track_presents {
+                self.presents.push(Presented {
+                    submitted: t3,
+                    returned,
+                    inputs,
+                });
+            }
             self.presented += 1;
-            self.last_timings.present = t3.elapsed();
+            self.last_timings.present = returned - t3;
             if let Some(pacing) = &mut self.pacing {
                 pacing.pacer.presented(now);
             }
@@ -2016,6 +2037,17 @@ mod tests {
     fn an_empty_list_falls_back_to_fifo() {
         assert_eq!(choose_present_mode(&[], false), Fifo);
         assert_eq!(choose_present_mode(&[], true), Fifo);
+    }
+
+    #[test]
+    fn input_stamps_wait_for_a_frame_that_is_presented() {
+        let first = Instant::now();
+        let second = first + Duration::from_millis(1);
+        let mut stamps = vec![first];
+        assert!(take_inputs(&mut stamps, false).is_empty());
+        stamps.push(second);
+        assert_eq!(take_inputs(&mut stamps, true), [first, second]);
+        assert!(stamps.is_empty());
     }
 
     #[test]
