@@ -1,4 +1,5 @@
 import { decorate } from "./icons.js";
+import { startScene } from "./scene.js";
 
 const $ = (selector) => document.querySelector(selector);
 const invoke = window.__TAURI__?.core?.invoke;
@@ -53,6 +54,7 @@ const previewCatalogue = {
 };
 
 decorate();
+startScene(document.getElementById("scene"));
 
 const ART = {
   ocean: [480, 270],
@@ -85,14 +87,18 @@ function fitArt(element) {
         ),
       ) * ratio,
     ) / ratio;
-  element.style.setProperty(
-    "background-size",
-    `${width * pixel}px ${height * pixel}px`,
-  );
-  element.style.setProperty(
-    "background-position",
-    `${place(box.width, width, fx)}px ${place(box.height, height, fy, top)}px`,
-  );
+  const artWidth = width * pixel;
+  const artHeight = height * pixel;
+  const left = place(box.width, width, fx);
+  const artTop = place(box.height, height, fy, top);
+  element.style.setProperty("background-size", `${artWidth}px ${artHeight}px`);
+  element.style.setProperty("background-position", `${left}px ${artTop}px`);
+  const scene = element.querySelector(":scope > .scene-clip > canvas");
+  if (scene) {
+    scene.style.width = `${artWidth}px`;
+    scene.style.height = `${artHeight}px`;
+    scene.style.transform = `translate(${left}px, ${artTop}px)`;
+  }
 }
 
 const artObserver = new ResizeObserver((entries) => {
@@ -209,7 +215,7 @@ function launchLabel(session) {
   if (session.running) return ["running", "Running"];
   if (pending === "launch" || launchAfterSignIn)
     return ["starting", "Launching..."];
-  return ["idle", "Launch Mako"];
+  return ["idle", "Play"];
 }
 
 function updateSession() {
@@ -472,6 +478,7 @@ function renderVersions() {
   const name = currentVersion()?.name ?? `Minecraft ${selected}`;
   $("#game-version").dataset.value = selected;
   $("#version-name").textContent = name;
+  $("#launch-version").textContent = name;
   $("#instance-version").textContent = name;
   $("#about-game").textContent = selected;
 }

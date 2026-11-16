@@ -101,6 +101,8 @@ function ocean() {
   const HORIZON = 151;
   const SEA = H - HORIZON;
   const MOON = { x: 374, y: 62, r: 21 };
+  const LIGHTHOUSE = { x: 98, base: 131 };
+  const BOAT_X = 214;
 
   const SKY = inks([
     "#02060f",
@@ -142,8 +144,8 @@ function ocean() {
     reflectFar: ink("#0b2550"),
     reflectNear: ink("#071a36"),
     trough: ink("#05112a"),
-    fin: ink("#030812"),
-    finShade: ink("#0a1a33"),
+    haze: ink("#0d2346"),
+    hazeRim: ink("#1a3d70"),
   };
 
   function drawSky() {
@@ -378,46 +380,89 @@ function ocean() {
     }
   }
 
-  function drawFin(fx, fy) {
-    const rows = [
-      [-1, -1],
-      [-1, 0],
-      [0, 1],
-      [0, 2],
-      [0, 3],
-      [0, 3],
-      [0, 4],
-      [0, 5],
-      [0, 5],
-      [0, 6],
-      [0, 6],
-      [-1, 7],
-      [-2, 7],
-      [-4, 8],
-    ];
-    for (let y = 1; y <= 3; y++) {
-      span(fx - 6 + y, fx + 8 - y * 2, fy + y, C.trough);
+  function drawMilkyWay() {
+    for (let y = 0; y < HORIZON - 12; y++) {
+      const v = y / HORIZON;
+      for (let x = 0; x < W; x++) {
+        const center = 122 - x * 0.36 + (noise(x / 38, 0.5, 77) - 0.5) * 18;
+        const off = Math.abs(y - center) / 24;
+        if (off > 1.3) continue;
+        const moon = distance(x, y, MOON.x, MOON.y) / (MOON.r * 3.2);
+        if (moon < 1) continue;
+        const fade = Math.min(1, (340 - x) / 80) * Math.min(1, moon - 1 + 0.4);
+        if (fade <= 0) continue;
+        const cloud = noise(x / 16, y / 9, 501) * 0.6 + noise(x / 5, y / 4, 913) * 0.4;
+        const dust = noise(x / 9, y / 5, 377);
+        const k = (1 - off / 1.3) * cloud * fade;
+        const lane = dust > 0.68 && off < 0.5 ? 0.1 : 0;
+        if (k < 0.12) continue;
+        const glow = Math.max(0, 1 - distance(x, y, MOON.x, MOON.y) / 130);
+        const base = v * (0.62 + 0.38 * v) + glow * glow * 0.16;
+        put(x, y, band(SKY, base + k * 0.42 - lane, x, y));
+      }
     }
-    rows.forEach(([a, b], i) => {
-      const y = fy - rows.length + i;
-      span(fx + a, fx + b, y, C.fin);
-      if (i > 2) put(fx + a, y, C.finShade);
-      put(fx + b, y, i < 4 ? C.blueLight : C.blue);
-    });
-    span(fx - 4, fx + 7, fy, C.blueLight);
-    span(fx + 8, fx + 10, fy, C.white);
-    span(fx - 8, fx - 6, fy, C.white);
-    span(fx - 13, fx - 10, fy, C.blueLight);
-    span(fx - 19, fx - 15, fy + 1, C.blueLight);
-    span(fx - 26, fx - 22, fy + 1, C.halo);
-    span(fx - 33, fx - 30, fy + 2, C.halo);
-    span(fx + 10, fx + 12, fy + 1, C.blueLight);
-    span(fx + 13, fx + 15, fy + 2, C.halo);
+    for (let i = 0; i < 260; i++) {
+      const x = Math.floor(random() * 340);
+      const center = 122 - x * 0.36 + (noise(x / 38, 0.5, 77) - 0.5) * 18;
+      const y = Math.round(center + (random() + random() - 1) * 22);
+      if (y < 0 || y > HORIZON - 16) continue;
+      put(x, y, STAR[random() < 0.2 ? 1 : 2]);
+    }
+  }
+
+  function drawLighthouse() {
+    const { x: cx, base } = LIGHTHOUSE;
+    const LIT = ["#b4c6de", "#21436f"];
+    const SHADE = ["#6c84a6", "#142c50"];
+    const lit = inks(LIT);
+    const shade = inks(SHADE);
+    for (let y = base; y >= base - 13; y--) {
+      const half = y > base - 7 ? 3 : 2;
+      const stripe = Math.floor((base - y) / 4) % 2;
+      for (let x = cx - half; x <= cx + half; x++) {
+        put(x, y, x >= cx ? lit[stripe] : shade[stripe]);
+      }
+    }
+    const frame = ink("#0a1830");
+    const lamp = ink("#ffe3a3");
+    span(cx - 3, cx + 3, base - 14, frame);
+    for (let y = base - 17; y <= base - 15; y++) {
+      put(cx - 2, y, frame);
+      put(cx + 2, y, frame);
+      span(cx - 1, cx + 1, y, lamp);
+    }
+    span(cx - 2, cx + 2, base - 18, frame);
+    span(cx - 1, cx + 1, base - 19, frame);
+    put(cx, base - 20, frame);
+    put(cx + 1, base - 19, C.farRim);
+    span(cx - 6, cx + 6, base + 1, C.near);
+  }
+
+  function drawBoat(bx) {
+    const hull = ink("#040b18");
+    const sail = ink("#0b1a34");
+    const lamp = ink("#ffd98a");
+    span(bx - 4, bx + 4, HORIZON - 1, hull);
+    span(bx - 3, bx + 3, HORIZON - 2, hull);
+    for (let y = HORIZON - 10; y <= HORIZON - 3; y++) put(bx, y, hull);
+    for (let y = HORIZON - 9; y <= HORIZON - 4; y++) {
+      span(bx - Math.round((y - HORIZON + 10) * 0.55), bx - 1, y, sail);
+      span(bx + 1, bx + Math.round((y - HORIZON + 10) * 0.3), y, sail);
+    }
+    put(bx, HORIZON - 11, lamp);
+    put(bx, HORIZON + 3, C.reflectFar);
+    put(bx, HORIZON + 5, C.halo);
   }
 
   drawSky();
+  drawMilkyWay();
   drawStars();
   drawMoon();
+  const haze = ridge([
+    [196, 72, 11, 0.5],
+    [300, 58, 8, 0.4],
+    [404, 52, 15, 0.6],
+  ]);
   const far = ridge([
     [66, 76, 36, 0.25],
     [140, 46, 18, 0.6],
@@ -427,17 +472,24 @@ function ocean() {
   const near = ridge([
     [26, 44, 21, 0.45],
     [112, 24, 9, 0.5],
+    [100, 22, 17, 0.5],
     [476, 30, 13, 0.6],
   ]);
+  for (let x = LIGHTHOUSE.x - 6; x <= LIGHTHOUSE.x + 6; x++) {
+    near[x] = LIGHTHOUSE.base + 1;
+  }
+  drawRidge(haze, C.haze, C.hazeRim);
   drawRidge(far, C.far, C.farRim);
   drawRidge(near, C.near, C.nearRim);
+  drawLighthouse();
   drawWater();
+  drawBoat(BOAT_X);
+  drawReflection(haze, C.reflectFar);
   drawReflection(far, C.reflectFar);
   drawReflection(near, C.reflectNear);
   drawWaves();
   drawMoonPath();
   drawSparkles();
-  drawFin(368, 172);
   return art;
 }
 
