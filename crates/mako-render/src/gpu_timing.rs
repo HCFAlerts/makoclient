@@ -100,6 +100,7 @@ impl TimingMode {
 }
 
 const MAX_MARKS: usize = 32;
+const SAMPLE_EVERY: u64 = 8;
 const SLOTS: usize = 8;
 const SLOT_BYTES: u64 = MAX_MARKS as u64 * 8;
 const FREE: u8 = 0;
@@ -171,6 +172,11 @@ pub struct GpuTimer {
     next: Cell<usize>,
     labels: [Cell<Option<Section>>; MAX_MARKS],
     totals: Totals,
+    frame: u64,
+}
+
+fn sampled(frame: u64) -> bool {
+    frame.is_multiple_of(SAMPLE_EVERY)
 }
 
 impl GpuTimer {
@@ -183,6 +189,7 @@ impl GpuTimer {
             next: Cell::new(0),
             labels: std::array::from_fn(|_| Cell::new(None)),
             totals: Totals::default(),
+            frame: 0,
         }
     }
 
@@ -241,6 +248,10 @@ impl GpuTimer {
             return;
         }
         self.collect();
+        self.frame = self.frame.wrapping_add(1);
+        if !sampled(self.frame) {
+            return;
+        }
         let Some(queries) = &self.queries else {
             return;
         };
@@ -429,6 +440,14 @@ impl Totals {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_frame_in_every_eight_is_timed() {
+        let timed = (1..=64).filter(|&frame| sampled(frame)).count();
+        assert_eq!(timed, 8);
+        assert!(sampled(SAMPLE_EVERY));
+        assert!(!sampled(SAMPLE_EVERY + 1));
+    }
 
     #[test]
     fn sections_are_listed_in_order() {

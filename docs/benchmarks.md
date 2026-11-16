@@ -548,6 +548,7 @@ Every frame stats run (`MAKO_FRAME_STATS=1 ...`) and every `--benchmark` run now
 - Mode `per pass` (timestamps only at pass begin and end): only `world pass`, `hand` and `hud and text`.
 - Mode `unsupported`: no GPU table.
 - Results are read back 1 to 8 frames late from a ring of 8 readback buffers that are mapped on the render thread after submit, so nothing waits for the GPU. Frames without a free buffer count as `frames not measured`.
+- Since 2026-11-16 only one frame in eight is timed (averages stay valid; `frames` counts the timed frames, and the max is the worst timed frame). This cuts the timestamp, resolve and readback work from the other seven frames, so benchmark FPS is closer to normal play, which never times the GPU. Results before this date carry the full per-frame cost.
 - Output: a `gpu section` table after the CPU stage table (mean ms per frame, max ms, share of the GPU frame), the same in the benchmark stdout summary, and `result.gpu` in the benchmark JSON (`mode`, `frames`, `skipped_frames`, `avg_frame_ms`, `max_frame_ms`, `sections[]` with `name`, `avg_ms`, `max_ms`, `share_percent`).
 - Timestamps inside a pass are a guide, not exact: the GPU overlaps work, so a section can look cheaper or dearer than it is. Compare sections between runs, and check a cut by FPS too.
 
@@ -772,3 +773,12 @@ The founder's FPS counter has `blur: true` and `background: false`. With any HUD
 One run in eight (`AB-B1`, 3902 FPS) was GPU-bound: GPU frame 0.194 ms instead of 0.045 ms, all of it terrain (`terrain cutout` 0.127 ms instead of 0.0086 ms, `terrain opaque` 0.054 instead of 0.0195 ms), while sky, clouds and HUD were as fast as usual. So it is not the GPU clock (that would slow every section). It held for the whole run. Before the fix the same happens: cutout 0.030-0.034 ms in `AB-A1` and `AB-A2`, 0.0085 in `AB-A3` and `AB-A4`, and earlier runs showed cutout at 18-48 % of the GPU frame. In the terrain-stats series, 5 of 6 runs ended with 88 visible and about 148 occluded sections (68,000 quads, cutout 0.0086 ms) and one ended with 76 visible and 20 occluded sections (cutout 0.0198 ms), so the visibility (cave culling) result or the terrain itself (trees across chunk borders) differs between runs. The `terrain:` line in the benchmark now records this per run; the next step is to log it per second and compare a slow and a fast run.
 
 The last four runs of that series (`T3` to `T6`) lost the foreground (22, 32, 0 and 0 of 57 samples) because the PC was in use, so measuring stopped there.
+
+## CPU frame cuts without measurement (2026-11-16, issue #169)
+
+The founder was using the PC, so these changes are checked only by unit tests and by byte-identical offscreen screenshots (`--screenshot` before and after for `mobs`, `mobs-farm`, `particles`, `clouds-fancy`, `clouds-sunset`, `weather-rain`, `weather-thunder`, `lighting`, `hand-block-new`, `inventory-hud`, `mods-hud`; `tiles` differs between two runs of the same build because the beacon beam animates with wall time, and looks the same). **Not measured yet:** run interleaved benchmarks (`--benchmark --no-mobs`, at least 4 runs each, foreground only) before and after each change.
+
+- `--no-mobs` benchmark option: no animals or monsters spawn in the benchmark world, to measure the engine alone.
+- Fewer buffer writes per frame. Every `queue.write_buffer` makes wgpu create a staging buffer, and the render thread applies the deferred writes before submit. The UI screen uniform (written every frame because of the glint clock), the cloud, tile entity, entity shadow and particle uniforms now live in the shared frame uniform buffer (one write), and shadow vertices and particle instances go into the frame arena (one write). A still frame with clouds now has 2 buffer writes instead of 4; with shadows, particles and tile entities, 2 instead of up to 12.
+- Entity shadows used the raw queue, so their writes skipped the deferred write list and could reach the GPU before the previous frame was submitted. They now go through the frame buffers like the rest.
+- GPU timing in benchmark and frame stats runs times one frame in eight (see GPU timing above).
