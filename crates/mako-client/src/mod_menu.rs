@@ -3375,7 +3375,7 @@ impl ModMenu {
             rgba(0, 0.35),
             6.0,
         );
-        ui.rect(panel.x, panel.y, panel.w, panel.h, rgba(0x0c0d10, 0.9), 6.0);
+        ui.rect(panel.x, panel.y, panel.w, panel.h, rgb(0x0c0d10), 6.0);
         self.palette.panel(ui, panel, 6.0);
         let x = panel.x + 8.0;
         let mut y = panel.y + 8.0;
