@@ -5,8 +5,8 @@ use mako_audio::{Category as Sound, Volumes};
 use mako_inventory::text_edit::{Clipboard, EditKey, TextEdit};
 use mako_mods::{
     BUILTIN, CROSSHAIR_GRID, CUSTOM_CROSSHAIR, Capture, Category, CrosshairPixels, KeyBind,
-    KeyCapture, MAX_NICK_CHARS, MenuTheme, ModInfo, NICK_HIDER, Placement, STYLE_KEYS, SettingKind,
-    SettingValue, Wallpaper, codes_to_ampersand,
+    KeyCapture, MAX_NICK_CHARS, MenuTheme, ModConfig, ModInfo, NICK_HIDER, Placement, STYLE_KEYS,
+    SettingKind, SettingValue, Wallpaper, codes_to_ampersand,
 };
 use mako_render::{Color, Ui, Weight, rgb, rgba};
 use winit::event::{MouseButton, MouseScrollDelta};
@@ -36,6 +36,9 @@ const HEADER_H: f32 = 42.0;
 const TAB_H: f32 = 26.0;
 const TAB_PAD: f32 = 12.0;
 const TAB_SECONDS: f32 = 0.18;
+const HELP_DELAY: f32 = 0.35;
+const HELP_W: f32 = 176.0;
+const HELP_TEXT: f32 = 5.4;
 const SIDE_ROW_H: f32 = 26.0;
 const SEARCH_H: f32 = 22.0;
 const GEAR_BUTTON: f32 = 16.0;
@@ -337,6 +340,30 @@ enum Cycle {
 }
 
 impl Cycle {
+    fn same(self, a: &GameOptions, b: &GameOptions) -> bool {
+        match self {
+            Self::GuiScale => a.gui_scale == b.gui_scale,
+            Self::Graphics => a.fancy_graphics == b.fancy_graphics,
+            Self::SmoothLighting => a.smooth_lighting == b.smooth_lighting,
+            Self::Clouds => a.clouds == b.clouds,
+            Self::Particles => a.particles == b.particles,
+            Self::FarDistance => a.far_distance == b.far_distance,
+            Self::ChatVisibility => a.chat_visibility == b.chat_visibility,
+        }
+    }
+
+    fn copy(self, from: &GameOptions, to: &mut GameOptions) {
+        match self {
+            Self::GuiScale => to.gui_scale = from.gui_scale,
+            Self::Graphics => to.fancy_graphics = from.fancy_graphics,
+            Self::SmoothLighting => to.smooth_lighting = from.smooth_lighting,
+            Self::Clouds => to.clouds = from.clouds,
+            Self::Particles => to.particles = from.particles,
+            Self::FarDistance => to.far_distance = from.far_distance,
+            Self::ChatVisibility => to.chat_visibility = from.chat_visibility,
+        }
+    }
+
     fn next(self, options: &mut GameOptions) {
         match self {
             Self::GuiScale => options.cycle_gui_scale(),
@@ -400,6 +427,57 @@ enum Row {
 }
 
 impl Row {
+    fn help(self) -> &'static str {
+        match self {
+            Self::Theme => "Picks the picture behind the Mako menus and the title screen.",
+            Self::Wallpaper => {
+                "Shows the theme picture, the spinning title panorama or no picture."
+            }
+            Self::Accent => "The color of switches, sliders and highlights in the Mako menus.",
+            Self::PanelOpacity => "How dark the menu window is. Lower shows more of the picture.",
+            Self::Blur => "Softens the game behind open menus so the text is easier to read.",
+            Self::Guides => "Shows lines while you drag a HUD mod, to line it up.",
+            Self::Snap => "HUD mods jump to the screen center, the edges and other mods.",
+            Self::ResetLayout => "Moves every HUD mod back to where it started.",
+            Self::Slider(slider) => match slider {
+                Slider::Fov => "How much of the world you see. 70 is normal.",
+                Slider::Gamma => "Makes dark places lighter. It does not change the sky.",
+                Slider::RenderDistance => "How many chunks are drawn. Lower gives more frames.",
+                Slider::MaxFps => {
+                    "Frame limit when VSync is off. Unlimited draws as fast as it can."
+                }
+                Slider::Mipmap => "Smooths far textures. 0 keeps them sharp.",
+                Slider::Sensitivity => "How far the camera turns when you move the mouse.",
+                Slider::ChatOpacity => "How strong the chat text and its background are.",
+                Slider::ChatScale => "Size of the chat text.",
+                Slider::ChatWidth => "How wide the chat box is.",
+                Slider::ChatHeightFocused => "How many lines show while you type.",
+                Slider::ChatHeightUnfocused => "How many lines show while you play.",
+            },
+            Self::Flag(flag) => match flag {
+                Flag::Fullscreen => "Fills the whole screen without window borders.",
+                Flag::Vsync => "Waits for the monitor so the picture does not tear.",
+                Flag::ViewBobbing => "The camera moves up and down while you walk.",
+                Flag::EntityShadows => "Draws round shadows under mobs and players.",
+                Flag::InvertMouse => "Moving the mouse up looks down.",
+                Flag::ChatColors => "Shows the colors that servers use in chat.",
+                Flag::ChatLinks => "Lets you click web links in chat.",
+                Flag::ChatLinksPrompt => "Asks before a clicked link opens in your browser.",
+                Flag::ReducedDebug => "Hides your position and other details on the F3 screen.",
+            },
+            Self::Cycle(cycle) => match cycle {
+                Cycle::GuiScale => "Size of the game screens and the HUD. Auto picks one.",
+                Cycle::Graphics => "Fancy draws see-through leaves. Fast is quicker.",
+                Cycle::SmoothLighting => "Soft shadows in corners. Off is quicker.",
+                Cycle::Clouds => "Fancy 3D clouds, flat clouds or none.",
+                Cycle::Particles => "How many particles, like smoke and hits, are drawn.",
+                Cycle::FarDistance => "Draws simple land past the normal render distance.",
+                Cycle::ChatVisibility => "Shows all chat, only commands, or nothing.",
+            },
+            Self::Volume(_) => "How loud this group of sounds is.",
+        }
+    }
+
     fn text(self) -> (&'static str, &'static str) {
         match self {
             Self::Theme => ("Theme", "Picks the menu picture"),
@@ -553,6 +631,104 @@ enum Hit {
     Section(usize),
     SidebarPin,
     Drawer,
+    Help(Help),
+    Reset(Help),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Help {
+    Mod(usize),
+    Setting(usize, usize),
+    Row(Row),
+}
+
+fn help_target(hit: Hit) -> Option<Help> {
+    match hit {
+        Hit::Card(i) | Hit::Toggle(i) | Hit::Gear(i) | Hit::Favorite(i) if i != usize::MAX => {
+            Some(Help::Mod(i))
+        }
+        Hit::Help(help) | Hit::Reset(help) => Some(help),
+        Hit::Setting(i, slot, _)
+        | Hit::KeyChip(i, slot)
+        | Hit::Slider(SliderTarget::Range(i, slot))
+        | Hit::Swatch(ColorTarget::Mod(i, slot)) => Some(Help::Setting(i, slot)),
+        Hit::Flag(flag) => Some(Help::Row(Row::Flag(flag))),
+        Hit::Cycle(cycle, _) => Some(Help::Row(Row::Cycle(cycle))),
+        Hit::Slider(SliderTarget::Game(slider)) => Some(Help::Row(Row::Slider(slider))),
+        Hit::Slider(SliderTarget::Volume(n)) => Some(Help::Row(Row::Volume(n))),
+        Hit::Slider(SliderTarget::PanelOpacity) => Some(Help::Row(Row::PanelOpacity)),
+        Hit::Theme(_) => Some(Help::Row(Row::Theme)),
+        Hit::WallpaperMode(_) => Some(Help::Row(Row::Wallpaper)),
+        Hit::Preset(ColorTarget::Accent, _) | Hit::Swatch(ColorTarget::Accent) => {
+            Some(Help::Row(Row::Accent))
+        }
+        Hit::EditorBlur => Some(Help::Row(Row::Blur)),
+        Hit::EditorGuides => Some(Help::Row(Row::Guides)),
+        Hit::EditorSnap => Some(Help::Row(Row::Snap)),
+        Hit::ResetLayout => Some(Help::Row(Row::ResetLayout)),
+        _ => None,
+    }
+}
+
+fn default_value(kind: SettingKind) -> SettingValue {
+    match kind {
+        SettingKind::Toggle { default } => SettingValue::Bool(default),
+        SettingKind::Range { default, .. } => SettingValue::Number(default),
+        SettingKind::Choice { default, .. } => SettingValue::Choice(default),
+        SettingKind::Key { default } => SettingValue::Key(default),
+        SettingKind::Color { default, .. } => SettingValue::Color(default),
+    }
+}
+
+fn setting_is_default(info: &ModInfo, slot: usize, mods: &Mods) -> bool {
+    let def = &info.settings[slot];
+    mods.config
+        .value(info.id, def.key)
+        .is_none_or(|value| value == default_value(def.kind))
+}
+
+fn place_beside(anchor: Rect, (w, h): (f32, f32), bounds: Rect) -> Rect {
+    let gap = 6.0;
+    let right = anchor.x + anchor.w + gap;
+    let left = anchor.x - gap - w;
+    let (x, y) = if right + w <= bounds.x + bounds.w {
+        (right, anchor.y)
+    } else if left >= bounds.x {
+        (left, anchor.y)
+    } else if anchor.y + anchor.h + gap + h <= bounds.y + bounds.h {
+        (anchor.x + 8.0, anchor.y + anchor.h + gap)
+    } else {
+        (anchor.x + 8.0, anchor.y - gap - h)
+    };
+    Rect::new(
+        x.clamp(bounds.x, (bounds.x + bounds.w - w).max(bounds.x)),
+        y.clamp(bounds.y, (bounds.y + bounds.h - h).max(bounds.y)),
+        w,
+        h,
+    )
+}
+
+fn split_line<'a>(ui: &mut Ui, text: &'a str, size: f32, max: f32) -> (&'a str, &'a str) {
+    let text = text.trim_start();
+    let mut end = 0;
+    for (at, _) in text.match_indices(' ').chain([(text.len(), "")]) {
+        if end > 0 && ui.text_width(&text[..at], size, Weight::Regular) > max {
+            break;
+        }
+        end = at;
+        if at == text.len() {
+            break;
+        }
+    }
+    (&text[..end], &text[end..])
+}
+
+fn reset_icon(ui: &mut Ui, (cx, cy): (f32, f32), r: f32, color: Color) {
+    let w = (r * 0.3).max(0.9);
+    ring(ui, (cx, cy), r, w, -PI * 0.5, PI * 1.25, color);
+    let tip = (cx, cy - r);
+    ui.line(tip, (tip.0 + r * 0.7, tip.1 - r * 0.55), w, color);
+    ui.line(tip, (tip.0 + r * 0.7, tip.1 + r * 0.55), w, color);
 }
 
 impl Hit {
@@ -582,6 +758,7 @@ impl Hit {
                 | Self::Flag(_)
                 | Self::Cycle(..)
                 | Self::Section(_)
+                | Self::Reset(_)
         )
     }
 }
@@ -768,6 +945,13 @@ pub struct ModMenu {
     clip: Option<Rect>,
     center_cursor: bool,
     game: GameOptions,
+    game_defaults: GameOptions,
+    config_defaults: ModConfig,
+    volume_defaults: [f32; 9],
+    help: Option<Help>,
+    help_time: f32,
+    help_now: bool,
+    frame_rect: Rect,
     volumes: [f32; 9],
     game_changed: bool,
     volumes_changed: bool,
@@ -1540,6 +1724,13 @@ impl ModMenu {
             clip: None,
             center_cursor: false,
             game: GameOptions::default(),
+            game_defaults: GameOptions::default(),
+            config_defaults: ModConfig::default(),
+            volume_defaults: Sound::ALL.map(|sound| Volumes::default().get(sound)),
+            help: None,
+            help_time: 0.0,
+            help_now: false,
+            frame_rect: Rect::new(0.0, 0.0, 0.0, 0.0),
             volumes: [1.0; 9],
             game_changed: false,
             volumes_changed: false,
@@ -1619,6 +1810,66 @@ impl ModMenu {
     fn select_section(&mut self, section: usize) {
         self.section = section.min(SECTIONS.len() - 1);
         self.list_scroll.reset();
+    }
+
+    fn row_is_default(&self, row: Row, mods: &Mods) -> bool {
+        let (config, defaults) = (&mods.config, &self.config_defaults);
+        match row {
+            Row::Theme => config.menu_theme == defaults.menu_theme,
+            Row::Wallpaper => config.wallpaper == defaults.wallpaper,
+            Row::Accent => config.accent == defaults.accent,
+            Row::PanelOpacity => config.panel_opacity == defaults.panel_opacity,
+            Row::Blur => config.hud_editor.blur == defaults.hud_editor.blur,
+            Row::Guides => config.hud_editor.guides == defaults.hud_editor.guides,
+            Row::Snap => config.hud_editor.snap == defaults.hud_editor.snap,
+            Row::ResetLayout => true,
+            Row::Slider(slider) => self.game.get(slider) == self.game_defaults.get(slider),
+            Row::Flag(flag) => flag.get(&self.game) == flag.get(&self.game_defaults),
+            Row::Cycle(cycle) => cycle.same(&self.game, &self.game_defaults),
+            Row::Volume(n) => self.volumes.get(n) == self.volume_defaults.get(n),
+        }
+    }
+
+    fn reset_row(&mut self, row: Row, mods: &mut Mods) {
+        let defaults = &self.config_defaults;
+        let config = &mut mods.config;
+        match row {
+            Row::Theme => config.menu_theme = defaults.menu_theme,
+            Row::Wallpaper => config.wallpaper = defaults.wallpaper,
+            Row::Accent => config.accent = defaults.accent,
+            Row::PanelOpacity => config.panel_opacity = defaults.panel_opacity,
+            Row::Blur => config.hud_editor.blur = defaults.hud_editor.blur,
+            Row::Guides => config.hud_editor.guides = defaults.hud_editor.guides,
+            Row::Snap => config.hud_editor.snap = defaults.hud_editor.snap,
+            Row::ResetLayout => {}
+            Row::Slider(slider) => {
+                self.game.set(slider, self.game_defaults.get(slider));
+                self.game_changed = true;
+            }
+            Row::Flag(flag) => {
+                if flag.get(&self.game) != flag.get(&self.game_defaults) {
+                    flag.flip(&mut self.game);
+                }
+                self.game_changed = true;
+            }
+            Row::Cycle(cycle) => {
+                cycle.copy(&self.game_defaults, &mut self.game);
+                self.game_changed = true;
+            }
+            Row::Volume(n) => {
+                if let (Some(volume), Some(&default)) =
+                    (self.volumes.get_mut(n), self.volume_defaults.get(n))
+                {
+                    *volume = default;
+                    self.volumes_changed = true;
+                }
+            }
+        }
+        if self.game_changed || self.volumes_changed {
+            self.pending_save = true;
+        } else {
+            mods.save();
+        }
     }
 
     pub fn pin_sidebar(&mut self, pinned: bool) {
@@ -1946,7 +2197,22 @@ impl ModMenu {
         self.advance(dt);
     }
 
+    pub fn show_help_now(&mut self) {
+        self.help_now = true;
+    }
+
+    fn help_visible(&self) -> bool {
+        self.help.is_some() && self.help_time >= HELP_DELAY
+    }
+
     fn advance(&mut self, dt: Option<f32>) {
+        let target = self.hovered.and_then(help_target);
+        if target != self.help {
+            self.help = target;
+            self.help_time = if self.help_now { HELP_DELAY } else { 0.0 };
+        } else if let Some(dt) = dt.filter(|_| target.is_some()) {
+            self.help_time += dt;
+        }
         let target = if self.drawer_pinned || self.drawer_hover {
             1.0
         } else {
@@ -2340,6 +2606,17 @@ impl ModMenu {
             }
             return Outcome::default();
         }
+        if button == MouseButton::Right
+            && let Some(Help::Mod(index)) = hit.and_then(help_target)
+            && self.page == Page::Mods
+        {
+            self.focus = None;
+            self.show(Page::Mod(index));
+            return Outcome {
+                click: true,
+                ..Outcome::default()
+            };
+        }
         if button != MouseButton::Left {
             return Outcome::default();
         }
@@ -2604,7 +2881,17 @@ impl ModMenu {
             | Hit::Cosmetics
             | Hit::Picker
             | Hit::Drawer
+            | Hit::Help(_)
             | Hit::Slider(_) => outcome.click = false,
+            Hit::Reset(Help::Row(row)) => self.reset_row(row, mods),
+            Hit::Reset(Help::Setting(i, slot)) => {
+                let info = &BUILTIN[i];
+                let def = &info.settings[slot];
+                mods.config
+                    .set_value(info.id, def.key, default_value(def.kind));
+                mods.changed();
+            }
+            Hit::Reset(Help::Mod(_)) => outcome.click = false,
             Hit::SidebarPin => self.drawer_pinned = !self.drawer_pinned,
             Hit::Section(n) => {
                 if self.page != Page::Settings {
@@ -3022,8 +3309,91 @@ impl ModMenu {
         if sidebar {
             self.draw_sidebar(ui, p, mods);
         }
-        if let Some(picker) = self.picker {
-            self.draw_picker(ui, picker, (w, h));
+        self.frame_rect = p;
+        match self.picker {
+            Some(picker) => self.draw_picker(ui, picker, (w, h)),
+            None if self.help_visible() => self.draw_help(ui, mods, frame),
+            None => {}
+        }
+    }
+
+    fn help_anchor(&self, help: Help) -> Option<Rect> {
+        let wanted = match help {
+            Help::Mod(i) => Hit::Card(i),
+            other => Hit::Help(other),
+        };
+        self.hits
+            .iter()
+            .find(|(_, hit)| *hit == wanted)
+            .map(|(rect, _)| *rect)
+    }
+
+    fn draw_help(&mut self, ui: &mut Ui, mods: &Mods, frame: &HudFrame) {
+        let Some(help) = self.help else {
+            return;
+        };
+        let Some(anchor) = self.help_anchor(help) else {
+            return;
+        };
+        let (title, text, preview) = match help {
+            Help::Mod(i) => {
+                let info = &BUILTIN[i];
+                let text = mods.reason(info.id).unwrap_or(info.description);
+                let preview = info.hud.is_some().then_some(info.id);
+                (info.name, text, preview)
+            }
+            Help::Setting(i, slot) => {
+                let info = &BUILTIN[i];
+                let def = &info.settings[slot];
+                let looks = info.hud.is_some() && !matches!(def.kind, SettingKind::Key { .. });
+                (def.label, def.help, looks.then_some(info.id))
+            }
+            Help::Row(row) => (row.text().0, row.help(), None),
+        };
+        let sample = HudFrame {
+            sample: true,
+            ..*frame
+        };
+        let size = preview.and_then(|id| hud_mods::element_size(id, &mods.config, &sample));
+        let inner = HELP_W - 16.0;
+        let text_line = ui.line_height(HELP_TEXT);
+        let title_h = ui.line_height(6.4);
+        let mut lines = 0;
+        let mut rest = text;
+        while !rest.trim().is_empty() {
+            rest = split_line(ui, rest, HELP_TEXT, inner).1;
+            lines += 1;
+        }
+        let well_h = size.map_or(0.0, |(w, h)| (inner * h / w).clamp(28.0, 110.0) + 6.0);
+        let height = 8.0 + title_h + 2.0 + lines as f32 * text_line + well_h + 8.0;
+        let panel = place_beside(anchor, (HELP_W, height), self.frame_rect);
+        ui.rect(
+            panel.x + 1.0,
+            panel.y + 2.0,
+            panel.w,
+            panel.h,
+            rgba(0, 0.35),
+            6.0,
+        );
+        ui.rect(panel.x, panel.y, panel.w, panel.h, rgba(0x0c0d10, 0.9), 6.0);
+        self.palette.panel(ui, panel, 6.0);
+        let x = panel.x + 8.0;
+        let mut y = panel.y + 8.0;
+        ui.text(x, y, title, 6.4, Weight::SemiBold, rgb(TEXT));
+        y += title_h + 2.0;
+        let mut rest = text;
+        while !rest.trim().is_empty() {
+            let (line, next) = split_line(ui, rest, HELP_TEXT, inner);
+            ui.text(x, y, line, HELP_TEXT, Weight::Regular, self.palette.muted);
+            y += text_line;
+            rest = next;
+        }
+        if let (Some(id), Some(size)) = (preview, size) {
+            let well = Rect::new(x, y + 6.0, inner, well_h - 6.0);
+            ui.rect(well.x, well.y, well.w, well.h, self.palette.well, 4.0);
+            fitted(ui, well, size, 2.5, |ui, origin| {
+                hud_mods::paint(ui, id, &mods.config, &sample, origin, size);
+            });
         }
     }
 
@@ -3397,7 +3767,6 @@ impl ModMenu {
         let offset = self.grid_scroll.offset();
         let first_row = (offset / step).floor() as usize;
         let last_row = (((offset + grid.h) / step).ceil() as usize).min(total_rows);
-        let mut tooltip = None;
         self.set_clip(ui, Some(grid));
         for row in first_row..last_row {
             for col in 0..self.columns {
@@ -3410,9 +3779,7 @@ impl ModMenu {
                     card_w,
                     CARD_H,
                 );
-                if let Some(reason) = self.draw_card(ui, card, index, mods) {
-                    tooltip = Some(reason);
-                }
+                self.draw_card(ui, card, index, mods);
             }
         }
         self.set_clip(ui, None);
@@ -3422,9 +3789,6 @@ impl ModMenu {
             self.grid_scroll,
             content,
         );
-        if let Some(reason) = tooltip {
-            self.tooltip(ui, &reason);
-        }
     }
 
     fn scrollbar(&self, ui: &mut Ui, track: Rect, scroll: SmoothScroll, content: f32) {
@@ -3444,7 +3808,7 @@ impl ModMenu {
         );
     }
 
-    fn draw_card(&mut self, ui: &mut Ui, card: Rect, index: usize, mods: &Mods) -> Option<String> {
+    fn draw_card(&mut self, ui: &mut Ui, card: Rect, index: usize, mods: &Mods) {
         let info = &BUILTIN[index];
         let locked = mods.reason(info.id);
         let hovered = self.hovered.is_some_and(|h| {
@@ -3532,12 +3896,6 @@ impl ModMenu {
                 heart_icon(ui, center, 4.6, color, false);
             }
         });
-
-        match locked {
-            Some(reason) if hovered => Some(format!("{}: {reason}", info.name)),
-            None if self.is_hovered(Hit::Card(index)) => Some(info.description.to_string()),
-            _ => None,
-        }
     }
 
     fn icon_button(
@@ -3626,33 +3984,6 @@ impl ModMenu {
         self.push(rect, hit);
     }
 
-    fn tooltip(&mut self, ui: &mut Ui, text: &str) {
-        let (w, h) = ui.size();
-        let lines = wrap(ui, text, 5.5, 150.0);
-        let width = lines
-            .iter()
-            .map(|l| ui.text_width(l, 5.5, Weight::Regular))
-            .fold(0.0, f32::max)
-            + 12.0;
-        let line = ui.line_height(5.5);
-        let height = lines.len() as f32 * line + 8.0;
-        let s = ui.scale();
-        let (cx, cy) = (self.cursor.0 / s, self.cursor.1 / s);
-        let x = (cx + 8.0).min(w - width - 4.0);
-        let y = (cy + 10.0).min(h - height - 4.0);
-        self.palette.panel(ui, Rect::new(x, y, width, height), 5.0);
-        for (i, l) in lines.iter().enumerate() {
-            ui.text(
-                x + 6.0,
-                y + 4.0 + i as f32 * line,
-                l,
-                5.5,
-                Weight::Regular,
-                rgb(TEXT),
-            );
-        }
-    }
-
     fn section(&mut self, ui: &mut Ui, (x, y): (f32, f32), w: f32, title: &str) {
         let width = SECTION.draw(ui, (x + 2.0, y + 2.0), title, self.palette.muted);
         let line_x = x + width + 8.0;
@@ -3660,7 +3991,13 @@ impl ModMenu {
         ui.rect(line_x, y + 6.0, line_w, 0.5, self.palette.divider, 0.0);
     }
 
-    fn setting_row(&mut self, ui: &mut Ui, rect: Rect, label: &str, hint: Option<&str>) {
+    fn setting_row(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        label: &str,
+        hint: Option<&str>,
+    ) -> (f32, f32) {
         let Rect { x, y, w, h } = rect;
         ui.rect(x, y, w, h, self.palette.card, 5.0);
         let size = 6.0;
@@ -3668,11 +4005,12 @@ impl ModMenu {
         match hint {
             None => {
                 let ty = y + (h - ui.line_height(size)) / 2.0;
-                ui.text(x + 10.0, ty, label, size, Weight::Regular, rgb(TEXT));
+                let end = ui.text(x + 10.0, ty, label, size, Weight::Regular, rgb(TEXT));
+                (x + 10.0 + end, ty + ui.line_height(size) / 2.0)
             }
             Some(hint) => {
                 let top = y + (h - ui.line_height(size) - ui.line_height(small) + 1.0) / 2.0;
-                ui.text(x + 10.0, top, label, size, Weight::Regular, rgb(TEXT));
+                let end = ui.text(x + 10.0, top, label, size, Weight::Regular, rgb(TEXT));
                 let hint = fit(ui, hint, small, Weight::Regular, w * 0.55);
                 let below = top + ui.line_height(size) - 1.0;
                 ui.text(
@@ -3683,8 +4021,48 @@ impl ModMenu {
                     Weight::Regular,
                     self.palette.muted,
                 );
+                (x + 10.0 + end, top + ui.line_height(size) / 2.0)
             }
         }
+    }
+
+    fn help_row(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        (label, hint): (&str, Option<&str>),
+        target: Help,
+        changed: bool,
+    ) {
+        let (end, middle) = self.setting_row(ui, rect, label, hint);
+        self.push(rect, Hit::Help(target));
+        if !changed {
+            return;
+        }
+        let button = Rect::new(end + 4.0, middle - 5.5, 11.0, 11.0);
+        let hit = Hit::Reset(target);
+        let hovered = self.is_hovered(hit);
+        if hovered {
+            ui.rect(
+                button.x,
+                button.y,
+                button.w,
+                button.h,
+                self.palette.control_hover,
+                3.0,
+            );
+        }
+        if self.is_focused(hit) {
+            outline(ui, button, self.palette.accent, 3.0);
+        }
+        let color = if hovered {
+            rgb(TEXT)
+        } else {
+            self.palette.accent
+        };
+        let center = (button.x + button.w / 2.0, button.y + button.h / 2.0);
+        reset_icon(ui, center, 3.2, color);
+        self.push(button, hit);
     }
 
     fn right_control(row: Rect, width: f32, height: f32) -> Rect {
@@ -3901,7 +4279,9 @@ impl ModMenu {
 
     fn draw_row(&mut self, ui: &mut Ui, rect: Rect, row: Row, mods: &Mods) {
         let (label, hint) = row.text();
-        self.setting_row(ui, rect, label, (!hint.is_empty()).then_some(hint));
+        let changed = !self.row_is_default(row, mods);
+        let text = (label, (!hint.is_empty()).then_some(hint));
+        self.help_row(ui, rect, text, Help::Row(row), changed);
         let editor = mods.config.hud_editor;
         match row {
             Row::Theme => {
@@ -4190,7 +4570,14 @@ impl ModMenu {
     fn draw_setting(&mut self, ui: &mut Ui, row: Rect, index: usize, slot: usize, mods: &Mods) {
         let info = &BUILTIN[index];
         let def = &info.settings[slot];
-        self.setting_row(ui, row, def.label, None);
+        let changed = !setting_is_default(info, slot, mods);
+        self.help_row(
+            ui,
+            row,
+            (def.label, None),
+            Help::Setting(index, slot),
+            changed,
+        );
         match def.kind {
             SettingKind::Toggle { .. } => {
                 let on = mods.config.flag(info.id, def.key);
@@ -5813,6 +6200,160 @@ mod tests {
         assert_eq!(tab_width(10.0, 1.0), TAB_H + 10.0 + TAB_PAD);
         let half = tab_width(10.0, 0.5);
         assert!(half > TAB_H && half < TAB_H + 10.0 + TAB_PAD);
+    }
+
+    fn vertices(menu: &mut ModMenu, mods: &Mods, fixture: &Fixture) -> usize {
+        let mut ui = Ui::new();
+        ui.begin(VIEW.width, VIEW.height, 3.0);
+        menu.anim_tick = Some(Instant::now());
+        menu.draw(&mut ui, VIEW, mods, &fixture.frame());
+        ui.vertex_count()
+    }
+
+    #[test]
+    fn hover_help_waits_and_costs_nothing_without_hover() {
+        let fixture = Fixture::new();
+        let frame = fixture.frame();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Mods);
+        draw(&mut menu, &mods, &fixture);
+        menu.cursor(1.0, 1.0, VIEW, &mut mods, &frame);
+        let idle = vertices(&mut menu, &mods, &fixture);
+        let hits = menu.hits.clone();
+        menu.advance(Some(5.0));
+        assert_eq!(menu.help, None);
+        assert_eq!(vertices(&mut menu, &mods, &fixture), idle);
+        assert_eq!(menu.hits, hits);
+
+        let (x, y) = center_of(&menu, Hit::Card(0));
+        menu.cursor(x, y, VIEW, &mut mods, &frame);
+        let hovered = vertices(&mut menu, &mods, &fixture);
+        assert_eq!(menu.help, Some(Help::Mod(0)));
+        menu.advance(Some(HELP_DELAY * 0.5));
+        assert!(!menu.help_visible());
+        assert_eq!(vertices(&mut menu, &mods, &fixture), hovered);
+        menu.advance(Some(HELP_DELAY * 0.6));
+        assert!(menu.help_visible());
+        assert!(vertices(&mut menu, &mods, &fixture) > hovered);
+
+        let (x, y) = center_of(&menu, Hit::Card(1));
+        menu.cursor(x, y, VIEW, &mut mods, &frame);
+        vertices(&mut menu, &mods, &fixture);
+        assert_eq!(menu.help, Some(Help::Mod(1)));
+        assert!(!menu.help_visible(), "a new card waits again");
+        menu.cursor(1.0, 1.0, VIEW, &mut mods, &frame);
+        vertices(&mut menu, &mods, &fixture);
+        assert_eq!(menu.help, None);
+    }
+
+    #[test]
+    fn help_panels_stay_inside_and_flip_near_edges() {
+        let bounds = Rect::new(0.0, 0.0, 400.0, 200.0);
+        let size = (100.0, 50.0);
+        let beside = place_beside(Rect::new(20.0, 20.0, 60.0, 40.0), size, bounds);
+        assert_eq!((beside.x, beside.y), (86.0, 20.0));
+        let flipped = place_beside(Rect::new(280.0, 20.0, 60.0, 40.0), size, bounds);
+        assert_eq!((flipped.x, flipped.y), (174.0, 20.0));
+        let below = place_beside(Rect::new(10.0, 20.0, 380.0, 30.0), size, bounds);
+        assert_eq!((below.x, below.y), (18.0, 56.0));
+        let above = place_beside(Rect::new(10.0, 170.0, 380.0, 25.0), size, bounds);
+        assert_eq!((above.x, above.y), (18.0, 114.0));
+        let low = place_beside(Rect::new(20.0, 180.0, 60.0, 15.0), size, bounds);
+        assert_eq!((low.x, low.y), (86.0, 150.0));
+
+        let mut ui = Ui::new();
+        ui.begin(1280, 720, 1.0);
+        let text = "Draws a dark box behind the text so it is easy to read.";
+        let mut rest = text;
+        let mut lines = 0;
+        while !rest.trim().is_empty() {
+            let (line, next) = split_line(&mut ui, rest, HELP_TEXT, 60.0);
+            assert!(!line.is_empty());
+            assert!(ui.text_width(line, HELP_TEXT, Weight::Regular) <= 60.0 || !line.contains(' '));
+            rest = next;
+            lines += 1;
+        }
+        assert!(lines > 1);
+    }
+
+    #[test]
+    fn reset_buttons_show_only_for_changed_settings() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        let fps = BUILTIN.iter().position(|m| m.id == mako_mods::FPS).unwrap();
+        let (text, _) = BUILTIN[fps].setting("text_color").unwrap();
+        menu.open(Page::Mods);
+        menu.show(Page::Mod(fps));
+        draw(&mut menu, &mods, &fixture);
+        let resets = |menu: &ModMenu| {
+            menu.hits
+                .iter()
+                .filter(|(_, hit)| matches!(hit, Hit::Reset(_)))
+                .count()
+        };
+        assert_eq!(resets(&menu), 0);
+        mods.config.set_value(
+            mako_mods::FPS,
+            "text_color",
+            SettingValue::Color(0x7dd3fcff),
+        );
+        draw(&mut menu, &mods, &fixture);
+        assert_eq!(resets(&menu), 1);
+        click(
+            &mut menu,
+            &mut mods,
+            &fixture,
+            Hit::Reset(Help::Setting(fps, text)),
+        );
+        assert_eq!(mods.config.color(mako_mods::FPS, "text_color"), 0xffffffff);
+        assert_eq!(resets(&menu), 0);
+
+        menu.show(Page::Settings);
+        menu.show_section("video");
+        menu.set_options(&GameOptions::default(), &Volumes::default());
+        draw(&mut menu, &mods, &fixture);
+        assert_eq!(resets(&menu), 0);
+        click(&mut menu, &mut mods, &fixture, Hit::Flag(Flag::ViewBobbing));
+        assert!(!menu.take_options().unwrap().view_bobbing);
+        let reset = Hit::Reset(Help::Row(Row::Flag(Flag::ViewBobbing)));
+        assert_eq!(resets(&menu), 1);
+        click(&mut menu, &mut mods, &fixture, reset);
+        assert!(menu.take_options().unwrap().view_bobbing);
+        assert!(menu.take_save());
+        assert_eq!(resets(&menu), 0);
+    }
+
+    #[test]
+    fn right_click_on_a_card_opens_its_settings() {
+        let fixture = Fixture::new();
+        let frame = fixture.frame();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Mods);
+        draw(&mut menu, &mods, &fixture);
+        let fps = BUILTIN.iter().position(|m| m.id == mako_mods::FPS).unwrap();
+        for hit in [Hit::Card(fps), Hit::Toggle(fps), Hit::Favorite(fps)] {
+            menu.show(Page::Mods);
+            draw(&mut menu, &mods, &fixture);
+            let (x, y) = center_of(&menu, hit);
+            menu.cursor(x, y, VIEW, &mut mods, &frame);
+            let outcome = menu.press(MouseButton::Right, VIEW, &mut mods, &frame);
+            assert!(outcome.click);
+            assert_eq!(menu.page, Page::Mod(fps));
+            assert!(!mods.config.enabled(mako_mods::FPS));
+            assert!(!mods.config.favorite(mako_mods::FPS));
+        }
+        draw(&mut menu, &mods, &fixture);
+        let (x, y) = center_of(&menu, Hit::Back);
+        menu.cursor(x, y, VIEW, &mut mods, &frame);
+        assert!(
+            !menu
+                .press(MouseButton::Right, VIEW, &mut mods, &frame)
+                .click
+        );
+        assert_eq!(menu.page, Page::Mod(fps));
     }
 
     #[test]
