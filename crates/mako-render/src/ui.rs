@@ -4,6 +4,7 @@ use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
 use crate::frame_arena::{ArenaSlice, FrameArena};
+use crate::frame_uniforms::{FrameUniforms, Slot, slot_binding};
 use crate::queue_gate::GatedQueue;
 
 const ATLAS_SIZE: u32 = 1024;
@@ -737,8 +738,6 @@ pub struct UiRenderer {
     repeat: wgpu::Sampler,
     index_count: u32,
     split: u32,
-    screen_size: [f32; 2],
-    glint_time: f32,
 }
 
 fn cover(target: f32, image: f32) -> (f32, f32) {
@@ -769,6 +768,7 @@ impl UiRenderer {
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        uniforms: &FrameUniforms,
         color_format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,
     ) -> Self {
@@ -866,14 +866,7 @@ impl UiRenderer {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let screen = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("ui screen"),
-            contents: bytemuck::bytes_of(&ScreenUniform {
-                size: [1.0, 1.0],
-                pad: [0.0, 0.0],
-            }),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
+        let screen = uniforms.buffer().clone();
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ui"),
             entries: &[
@@ -990,7 +983,6 @@ impl UiRenderer {
             layout,
             bind_group,
             screen,
-            screen_size: [1.0, 1.0],
             atlas,
             atlas_view: view,
             gui,
@@ -1006,7 +998,6 @@ impl UiRenderer {
             glint,
             glint_view,
             repeat,
-            glint_time: 0.0,
             index_count: 0,
             split: 0,
         }
@@ -1072,7 +1063,11 @@ impl UiRenderer {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: screen.as_entire_binding(),
+                    resource: slot_binding(
+                        screen,
+                        Slot::Screen,
+                        std::mem::size_of::<ScreenUniform>() as u64,
+                    ),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -1280,19 +1275,20 @@ impl UiRenderer {
         true
     }
 
-    pub fn prepare(&mut self, queue: &GatedQueue, arena: &mut FrameArena, ui: &mut Ui) {
-        if self.screen_size != [ui.width, ui.height] || self.glint_time != ui.glint_time {
-            self.screen_size = [ui.width, ui.height];
-            self.glint_time = ui.glint_time;
-            queue.write_buffer(
-                &self.screen,
-                0,
-                bytemuck::bytes_of(&ScreenUniform {
-                    size: self.screen_size,
-                    pad: [self.glint_time, 0.0],
-                }),
-            );
-        }
+    pub fn prepare(
+        &mut self,
+        queue: &GatedQueue,
+        uniforms: &mut FrameUniforms,
+        arena: &mut FrameArena,
+        ui: &mut Ui,
+    ) {
+        uniforms.set(
+            Slot::Screen,
+            bytemuck::bytes_of(&ScreenUniform {
+                size: [ui.width, ui.height],
+                pad: [ui.glint_time, 0.0],
+            }),
+        );
         if let Some(dirty) = ui.dirty.take() {
             let start = (dirty.min_y * ATLAS_SIZE) as usize;
             let end = (dirty.max_y.min(ATLAS_SIZE) * ATLAS_SIZE) as usize;

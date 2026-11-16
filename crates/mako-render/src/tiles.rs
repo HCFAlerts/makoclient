@@ -3,6 +3,7 @@ use glam::Mat4;
 use mako_assets::{Image, TILE_SHEET_HEIGHT, TILE_SHEET_WIDTH};
 
 use crate::daylight::FogUniform;
+use crate::frame_uniforms::{FrameUniforms, Slot};
 use crate::queue_gate::GatedQueue;
 use crate::tile_mesh::TileVertex;
 
@@ -73,7 +74,6 @@ pub struct TileRenderer {
     beam_pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
     sheet: wgpu::Texture,
-    frame: wgpu::Buffer,
     fog: wgpu::Buffer,
     statics: Stream,
     dynamics: Stream,
@@ -83,6 +83,7 @@ pub struct TileRenderer {
 impl TileRenderer {
     pub fn new(
         device: &wgpu::Device,
+        uniforms: &FrameUniforms,
         color_format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,
     ) -> Self {
@@ -106,12 +107,6 @@ impl TileRenderer {
             mag_filter: wgpu::FilterMode::Nearest,
             min_filter: wgpu::FilterMode::Nearest,
             ..Default::default()
-        });
-        let frame = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("tile frame"),
-            size: std::mem::size_of::<FrameUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
         });
         let fog = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("tile fog"),
@@ -158,7 +153,8 @@ impl TileRenderer {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: frame.as_entire_binding(),
+                    resource: uniforms
+                        .binding(Slot::Tiles, std::mem::size_of::<FrameUniform>() as u64),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -231,7 +227,6 @@ impl TileRenderer {
             beam_pipeline,
             bind_group,
             sheet,
-            frame,
             fog,
             statics: Stream::new(),
             dynamics: Stream::new(),
@@ -293,7 +288,13 @@ impl TileRenderer {
             .upload(device, queue, "animated tile entities", vertices);
     }
 
-    pub fn prepare(&self, queue: &GatedQueue, view_proj: &Mat4, light: [f32; 4], extra: [f32; 4]) {
+    pub fn prepare(
+        &self,
+        uniforms: &mut FrameUniforms,
+        view_proj: &Mat4,
+        light: [f32; 4],
+        extra: [f32; 4],
+    ) {
         if self.statics.count == 0 && self.dynamics.count == 0 && self.beams.count == 0 {
             return;
         }
@@ -302,7 +303,7 @@ impl TileRenderer {
             light,
             extra,
         };
-        queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(&uniform));
+        uniforms.set(Slot::Tiles, bytemuck::bytes_of(&uniform));
     }
 
     pub fn draw_opaque(&self, pass: &mut wgpu::RenderPass<'_>) {

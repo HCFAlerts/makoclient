@@ -3,6 +3,7 @@ use glam::{Mat4, Vec3};
 use mako_assets::Image;
 
 use crate::daylight::{Dimension, Environment, FOG_START_FRACTION, brightness, horizon_glow};
+use crate::frame_uniforms::{FrameUniforms, Slot};
 use crate::queue_gate::GatedQueue;
 
 pub const GRID: usize = 256;
@@ -233,7 +234,6 @@ struct MeshKey {
 pub struct CloudRenderer {
     device: wgpu::Device,
     queue: GatedQueue,
-    uniform: wgpu::Buffer,
     group: wgpu::BindGroup,
     vertices: wgpu::Buffer,
     capacity: usize,
@@ -254,15 +254,10 @@ impl CloudRenderer {
     pub fn new(
         device: &wgpu::Device,
         queue: &GatedQueue,
+        uniforms: &FrameUniforms,
         color_format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,
     ) -> Self {
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("cloud uniform"),
-            size: std::mem::size_of::<CloudUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("clouds"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -281,7 +276,8 @@ impl CloudRenderer {
             layout: &layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
-                resource: uniform.as_entire_binding(),
+                resource: uniforms
+                    .binding(Slot::Clouds, std::mem::size_of::<CloudUniform>() as u64),
             }],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -344,7 +340,6 @@ impl CloudRenderer {
             culled_color_pipeline: make("clouds culled", true, Some(wgpu::Face::Back)),
             vertices: Self::buffer(device, INITIAL_VERTICES),
             capacity: INITIAL_VERTICES,
-            uniform,
             group,
             scratch: Vec::new(),
             built: None,
@@ -376,8 +371,10 @@ impl CloudRenderer {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn prepare(
         &mut self,
+        uniforms: &mut FrameUniforms,
         view_proj: &Mat4,
         eye: Vec3,
         env: &Environment,
@@ -428,8 +425,7 @@ impl CloudRenderer {
             fog: [env.fog[0], env.fog[1], env.fog[2], env.far],
             offset: [origin.x, origin.y, origin.z, env.far * FOG_START_FRACTION],
         };
-        self.queue
-            .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
+        uniforms.set(Slot::Clouds, bytemuck::bytes_of(&uniform));
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {

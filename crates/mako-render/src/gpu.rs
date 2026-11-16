@@ -614,7 +614,13 @@ impl Renderer {
             adapter_info.device_type,
             multi_draw,
         );
-        let ui_renderer = UiRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
+        let ui_renderer = UiRenderer::new(
+            &device,
+            &queue,
+            &frame_uniforms,
+            config.format,
+            DEPTH_FORMAT,
+        );
         let box_renderer = BoxRenderer::new(&device, &frame_uniforms, config.format, DEPTH_FORMAT);
         let entity_renderer =
             EntityRenderer::new(&device, &frame_uniforms, config.format, DEPTH_FORMAT);
@@ -636,12 +642,25 @@ impl Renderer {
             DEPTH_FORMAT,
         );
         let weather_renderer = WeatherRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
-        let clouds = CloudRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
-        let shadow_renderer = ShadowRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
-        let mut particles = ParticleRenderer::new(&device, config.format, DEPTH_FORMAT);
+        let clouds = CloudRenderer::new(
+            &device,
+            &queue,
+            &frame_uniforms,
+            config.format,
+            DEPTH_FORMAT,
+        );
+        let shadow_renderer = ShadowRenderer::new(
+            &device,
+            &queue,
+            &frame_uniforms,
+            config.format,
+            DEPTH_FORMAT,
+        );
+        let mut particles =
+            ParticleRenderer::new(&device, &frame_uniforms, config.format, DEPTH_FORMAT);
         particles.set_atlas(&device, world.atlas_view());
         particles.set_items(&device, &entity_renderer.sheet_view());
-        let tiles = TileRenderer::new(&device, config.format, DEPTH_FORMAT);
+        let tiles = TileRenderer::new(&device, &frame_uniforms, config.format, DEPTH_FORMAT);
         let lod = LodRenderer::new(&device, config.format, DEPTH_FORMAT);
         let panorama = PanoramaRenderer::new(&device, &queue, config.format);
         let depth_view = create_depth_view(&device, config.width, config.height);
@@ -1304,7 +1323,7 @@ impl Renderer {
         let [lit, gamma, ambient, _] = self.world.light_params();
         self.water_overlay.prepare(&self.queue);
         self.tiles.prepare(
-            &self.queue,
+            &mut self.frame_uniforms,
             &view_proj,
             [lit, gamma, ambient, self.started.elapsed().as_secs_f32()],
             self.world.light_extra(),
@@ -1316,6 +1335,7 @@ impl Renderer {
             self.sky_state.time,
         );
         self.clouds.prepare(
+            &mut self.frame_uniforms,
             &view_proj,
             camera.position,
             &environment,
@@ -1331,7 +1351,12 @@ impl Renderer {
             self.sky_state.dimension == Dimension::Overworld,
         );
         if self.entity_shadows {
-            self.shadow_renderer.prepare(&view_proj, &self.shadows);
+            self.shadow_renderer.prepare(
+                &mut self.frame_uniforms,
+                &mut self.frame_arena,
+                &view_proj,
+                &self.shadows,
+            );
         }
         self.world.prepare(
             &mut self.frame_uniforms,
@@ -1368,7 +1393,8 @@ impl Renderer {
             &self.entities,
         );
         self.particles.prepare(
-            &self.queue,
+            &mut self.frame_uniforms,
+            &mut self.frame_arena,
             camera,
             &view_proj,
             [self.world.light_params(), self.world.light_extra()],
@@ -1415,8 +1441,12 @@ impl Renderer {
         let merge_overlay = blur.is_none()
             && motion.is_none()
             && !(self.panorama_active && self.entity_renderer.has_gui());
-        self.ui_renderer
-            .prepare(&self.queue, &mut self.frame_arena, &mut self.ui);
+        self.ui_renderer.prepare(
+            &self.queue,
+            &mut self.frame_uniforms,
+            &mut self.frame_arena,
+            &mut self.ui,
+        );
         self.frame_uniforms.flush(&self.queue);
         self.frame_arena.flush(&self.device, &self.queue);
 

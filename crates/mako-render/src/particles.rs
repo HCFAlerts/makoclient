@@ -6,6 +6,8 @@ use mako_world::blocks::render_tables;
 
 use crate::daylight::FogUniform;
 use crate::entities::{GUI_TOP, SHEET_HEIGHT, SHEET_WIDTH};
+use crate::frame_arena::{ArenaSlice, FrameArena};
+use crate::frame_uniforms::{FrameUniforms, Slot, slot_binding};
 use crate::queue_gate::GatedQueue;
 use crate::world_renderer::MAX_TILES;
 
@@ -121,7 +123,7 @@ pub struct ParticleRenderer {
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     uniform: wgpu::Buffer,
-    instances: wgpu::Buffer,
+    instances: [Option<ArenaSlice>; LAYERS],
     groups: [Option<wgpu::BindGroup>; LAYERS],
     counts: [u32; LAYERS],
 }
@@ -134,6 +136,7 @@ const FOOTPRINT: usize = 3;
 impl ParticleRenderer {
     pub fn new(
         device: &wgpu::Device,
+        uniforms: &FrameUniforms,
         color_format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,
     ) -> Self {
@@ -226,24 +229,12 @@ impl ParticleRenderer {
             min_filter: wgpu::FilterMode::Nearest,
             ..Default::default()
         });
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("particle frame"),
-            size: std::mem::size_of::<FrameUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let instances = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("particle instances"),
-            size: LAYERS as u64 * MAX_PARTICLES as u64 * INSTANCE_SIZE,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         Self {
             pipeline,
             layout,
             sampler,
-            uniform,
-            instances,
+            uniform: uniforms.buffer().clone(),
+            instances: [None, None, None, None],
             groups: [None, None, None, None],
             counts: [0; LAYERS],
         }
@@ -256,7 +247,11 @@ impl ParticleRenderer {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: self.uniform.as_entire_binding(),
+                    resource: slot_binding(
+                        &self.uniform,
+                        Slot::Particles,
+                        std::mem::size_of::<FrameUniform>() as u64,
+                    ),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -331,9 +326,11 @@ impl ParticleRenderer {
         true
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn prepare(
         &mut self,
-        queue: &GatedQueue,
+        uniforms: &mut FrameUniforms,
+        arena: &mut FrameArena,
         camera: &crate::Camera,
         view_proj: &Mat4,
         [light, extra]: [[f32; 4]; 2],
@@ -344,7 +341,8 @@ impl ParticleRenderer {
         let layers = batch
             .layers()
             .map(|layer| &layer[..layer.len().min(MAX_PARTICLES)]);
-        self.counts = layers.map(|layer| layer.len() as u32);
+        self.counts = [0; LAYERS];
+        self.instances = [None, None, None, None];
         if layers.iter().all(|layer| layer.is_empty()) {
             return;
         }
@@ -359,23 +357,26 @@ impl ParticleRenderer {
             fog: *fog,
             extra,
         };
-        queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
+        uniforms.set(Slot::Particles, bytemuck::bytes_of(&uniform));
         for (index, layer) in layers.into_iter().enumerate() {
-            if !layer.is_empty() {
-                queue.write_buffer(
-                    &self.instances,
-                    index as u64 * MAX_PARTICLES as u64 * INSTANCE_SIZE,
-                    bytemuck::cast_slice(layer),
-                );
+            if layer.is_empty() {
+                continue;
+            }
+            self.instances[index] = arena.upload(bytemuck::cast_slice(layer));
+            if self.instances[index].is_some() {
+                self.counts[index] = layer.len() as u32;
             }
         }
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
         let mut bound = false;
-        for (index, (group, &count)) in self.groups.iter().zip(&self.counts).enumerate() {
-            let Some(group) = group else { continue };
-            let offset = index as u64 * MAX_PARTICLES as u64 * INSTANCE_SIZE;
+        for ((group, instances), &count) in
+            self.groups.iter().zip(&self.instances).zip(&self.counts)
+        {
+            let (Some(group), Some(instances)) = (group, instances) else {
+                continue;
+            };
             if count == 0 {
                 continue;
             }
@@ -384,11 +385,7 @@ impl ParticleRenderer {
                 bound = true;
             }
             pass.set_bind_group(0, group, &[]);
-            pass.set_vertex_buffer(
-                0,
-                self.instances
-                    .slice(offset..offset + u64::from(count) * INSTANCE_SIZE),
-            );
+            pass.set_vertex_buffer(0, instances.slice());
             pass.draw(0..4, 0..count);
         }
     }
