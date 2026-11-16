@@ -26,6 +26,7 @@ const BRAND_TTF: &[u8] = include_bytes!("../assets/fonts/Tektur-SemiBold.ttf");
 pub type Color = [f32; 4];
 
 const VANILLA_GLINT_TINT: Color = [0.5, 0.25, 0.8, 1.0];
+const NO_CLIP: [f32; 4] = [f32::MIN, f32::MIN, f32::MAX, f32::MAX];
 
 pub const fn rgb(hex: u32) -> Color {
     rgba(hex, 1.0)
@@ -56,6 +57,7 @@ struct UiVertex {
     local: [f32; 2],
     half: [f32; 2],
     shape: [f32; 2],
+    clip: [f32; 4],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -97,6 +99,7 @@ pub struct Ui {
     scale: f32,
     width: f32,
     height: f32,
+    clip: [f32; 4],
     glint_time: f32,
     glint_tint: Color,
     cells: HashMap<u64, u32>,
@@ -127,6 +130,7 @@ impl Ui {
             scale: 1.0,
             width: 1.0,
             height: 1.0,
+            clip: NO_CLIP,
             glint_time: 0.0,
             glint_tint: VANILLA_GLINT_TINT,
             cells: HashMap::new(),
@@ -151,6 +155,7 @@ impl Ui {
         self.vertices.clear();
         self.indices.clear();
         self.model_split = None;
+        self.clip = NO_CLIP;
         if self.cells_full {
             self.cells_full = false;
             self.cells.clear();
@@ -176,6 +181,14 @@ impl Ui {
         if scale.is_finite() && scale > 0.0 {
             self.scale = scale;
         }
+    }
+
+    pub fn set_clip(&mut self, rect: Option<(f32, f32, f32, f32)>) {
+        let s = self.scale;
+        self.clip = match rect {
+            Some((x, y, w, h)) => [x * s, y * s, (x + w) * s, (y + h) * s],
+            None => NO_CLIP,
+        };
     }
 
     pub fn line(&mut self, from: (f32, f32), to: (f32, f32), width: f32, color: Color) {
@@ -208,6 +221,7 @@ impl Ui {
                 local,
                 half,
                 shape: [radius, 0.0],
+                clip: self.clip,
             });
         }
         self.push_quad(base);
@@ -283,6 +297,7 @@ impl Ui {
                 local: [px - center.0, py - center.1],
                 half,
                 shape: [radius, -stroke * s],
+                clip: self.clip,
             });
         }
         self.push_quad(base);
@@ -312,6 +327,7 @@ impl Ui {
                 local: [px - center.0, py - center.1],
                 half,
                 shape: [radius, 3.0],
+                clip: self.clip,
             });
         }
         self.push_quad(base);
@@ -356,6 +372,7 @@ impl Ui {
                 local: [px - center.0, py - center.1],
                 half: [half[0] + 0.5, half[1] + 0.5],
                 shape: [radius, 4.0],
+                clip: self.clip,
             });
         }
         self.push_quad(base);
@@ -389,6 +406,7 @@ impl Ui {
                 local: [0.0, 0.0],
                 half: [0.0, 0.0],
                 shape: [0.0, 2.0],
+                clip: self.clip,
             });
         }
         self.push_quad(base);
@@ -447,6 +465,7 @@ impl Ui {
                 local: [0.0, 0.0],
                 half: [0.0, 0.0],
                 shape: [0.0, 5.0],
+                clip: self.clip,
             });
         }
         self.push_quad(base);
@@ -468,6 +487,7 @@ impl Ui {
                 local: [0.0, 0.0],
                 half: [0.0, 0.0],
                 shape: [0.0, 2.0],
+                clip: self.clip,
             });
         }
         self.push_quad(base);
@@ -500,6 +520,7 @@ impl Ui {
                 local: [lx, ly],
                 half: [0.0, 0.0],
                 shape: [0.0, 6.0],
+                clip: self.clip,
             });
         }
         self.push_quad(base);
@@ -518,6 +539,7 @@ impl Ui {
                 local: *p,
                 half: [0.0, 0.0],
                 shape: [0.0, 6.0],
+                clip: self.clip,
             });
         }
         self.push_quad(base);
@@ -581,6 +603,7 @@ impl Ui {
                         local: [0.0, 0.0],
                         half: [0.0, 0.0],
                         shape: [0.0, 1.0],
+                        clip: self.clip,
                     });
                 }
                 self.push_quad(base);
@@ -947,7 +970,8 @@ impl UiRenderer {
                         step_mode: wgpu::VertexStepMode::Vertex,
                         attributes: &wgpu::vertex_attr_array![
                             0 => Float32x2, 1 => Float32x2, 2 => Float32x4,
-                            3 => Float32x2, 4 => Float32x2, 5 => Float32x2
+                            3 => Float32x2, 4 => Float32x2, 5 => Float32x2,
+                            6 => Float32x4
                         ],
                     })],
                 },

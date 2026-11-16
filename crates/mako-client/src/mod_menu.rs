@@ -6,27 +6,35 @@ use mako_mods::{
     KeyCapture, MAX_NICK_CHARS, MenuTheme, ModInfo, NICK_HIDER, Placement, STYLE_KEYS, SettingKind,
     SettingValue, Wallpaper, codes_to_ampersand,
 };
+use mako_audio::{Category as Sound, Volumes};
+use mako_inventory::text_edit::{Clipboard, EditKey, TextEdit};
 use mako_render::{Color, Ui, Weight, rgb, rgba};
-use winit::event::MouseButton;
+use winit::event::{MouseButton, MouseScrollDelta};
 use winit::keyboard::KeyCode;
 
 use crate::brand;
 use crate::crosshair::Crosshair;
+use crate::game_options::{GameOptions, Slider};
 use crate::hud_mods::{self, HudFrame};
 use crate::keybinds::{RESERVED_CODE, bind_label, code_label};
 use crate::menu_theme::Palette;
 use crate::mod_preview;
 use crate::mods::Mods;
+use crate::smooth_scroll::{SmoothScroll, wheel_lines};
 use crate::widgets::{Field, Rect};
 
 const MENU_HEIGHT: f32 = 405.0;
 const TEXT: u32 = 0xffffff;
 const DANGER: u32 = 0xe5484d;
 const MAX_SEARCH_CHARS: usize = 32;
-const CARD_H: f32 = 80.0;
-const CARD_MIN_W: f32 = 78.0;
-const SIDEBAR_W: f32 = 92.0;
-const HEADER_H: f32 = 32.0;
+const CARD_H: f32 = 92.0;
+const CARD_MIN_W: f32 = 110.0;
+const RAIL_W: f32 = 36.0;
+const DRAWER_W: f32 = 122.0;
+const DRAWER_SECONDS: f32 = 0.16;
+const HEADER_H: f32 = 42.0;
+const PAD: f32 = 14.0;
+const LINE_STEP: f32 = 36.0;
 const BRAND_SIZE: f32 = 9.0;
 const EDITOR_BRAND: f32 = 30.0;
 const HUB_WHILE_DRAGGING: f32 = 0.4;
@@ -34,13 +42,13 @@ const HUB_FADE_SECONDS: f32 = 0.16;
 const SNAP_GAP: f32 = 2.0;
 const CARD_RADIUS: f32 = 6.0;
 const CARD_FOCUS: isize = 3;
-const GAP: f32 = 6.0;
+const GAP: f32 = 10.0;
 const HANDLE: f32 = 4.0;
-const PANEL_RADIUS: f32 = 8.0;
-const ROW_H: f32 = 18.0;
-const ROW_GAP: f32 = 3.0;
-const SECTION_H: f32 = 13.0;
-const EDITOR_GEAR: f32 = 6.0;
+const PANEL_RADIUS: f32 = 10.0;
+const ROW_H: f32 = 24.0;
+const ROW_GAP: f32 = 5.0;
+const SECTION_H: f32 = 20.0;
+const EDITOR_GEAR: f32 = 7.5;
 const PICKER_W: f32 = 128.0;
 const ACCENTS: [u32; 8] = [
     mako_mods::DEFAULT_ACCENT,
@@ -103,6 +111,8 @@ impl ColorTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SliderTarget {
     PanelOpacity,
+    Game(Slider),
+    Volume(usize),
     Range(usize, usize),
     Scale(usize),
     Hue,
@@ -175,14 +185,312 @@ enum Filter {
     Server,
 }
 
-const FILTERS: [(Filter, &str); 6] = [
-    (Filter::All, "All"),
-    (Filter::Favorites, "Favorites"),
-    (Filter::Enabled, "Enabled"),
-    (Filter::Category(Category::PvpHud), "HUD"),
-    (Filter::Category(Category::Visual), "Visual"),
-    (Filter::Server, "Server"),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Glyph {
+    All,
+    Heart,
+    Check,
+    Hud,
+    Eye,
+    Server,
+    Sliders,
+    Monitor,
+    Gauge,
+    Mouse,
+    Speaker,
+    Chat,
+    Shield,
+}
+
+const FILTERS: [(Filter, &str, Glyph); 6] = [
+    (Filter::All, "All", Glyph::All),
+    (Filter::Favorites, "Favorites", Glyph::Heart),
+    (Filter::Enabled, "Enabled", Glyph::Check),
+    (Filter::Category(Category::PvpHud), "HUD", Glyph::Hud),
+    (Filter::Category(Category::Visual), "Visual", Glyph::Eye),
+    (Filter::Server, "Server", Glyph::Server),
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Section {
+    General,
+    Video,
+    Performance,
+    Controls,
+    Sound,
+    Chat,
+    Hud,
+    Privacy,
+}
+
+const SECTIONS: [(Section, &str, &str, Glyph); 8] = [
+    (
+        Section::General,
+        "General",
+        "How the Mako menus look",
+        Glyph::Sliders,
+    ),
+    (
+        Section::Video,
+        "Video",
+        "Window, picture and camera",
+        Glyph::Monitor,
+    ),
+    (
+        Section::Performance,
+        "Performance",
+        "Frame rate and view distance",
+        Glyph::Gauge,
+    ),
+    (
+        Section::Controls,
+        "Controls",
+        "Mouse input. Key binds are in Options, Controls.",
+        Glyph::Mouse,
+    ),
+    (
+        Section::Sound,
+        "Sound",
+        "Volume for each group of sounds",
+        Glyph::Speaker,
+    ),
+    (Section::Chat, "Chat", "How the chat looks", Glyph::Chat),
+    (
+        Section::Hud,
+        "HUD",
+        "The HUD editor and the layout",
+        Glyph::Hud,
+    ),
+    (
+        Section::Privacy,
+        "Privacy",
+        "Links and debug information",
+        Glyph::Shield,
+    ),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Flag {
+    Fullscreen,
+    Vsync,
+    ViewBobbing,
+    EntityShadows,
+    InvertMouse,
+    ChatColors,
+    ChatLinks,
+    ChatLinksPrompt,
+    ReducedDebug,
+}
+
+impl Flag {
+    fn get(self, options: &GameOptions) -> bool {
+        match self {
+            Self::Fullscreen => options.fullscreen,
+            Self::Vsync => options.vsync,
+            Self::ViewBobbing => options.view_bobbing,
+            Self::EntityShadows => options.entity_shadows,
+            Self::InvertMouse => options.invert_mouse,
+            Self::ChatColors => options.chat_colors,
+            Self::ChatLinks => options.chat_links,
+            Self::ChatLinksPrompt => options.chat_links_prompt,
+            Self::ReducedDebug => options.reduced_debug_info,
+        }
+    }
+
+    fn flip(self, options: &mut GameOptions) {
+        let value = match self {
+            Self::Fullscreen => &mut options.fullscreen,
+            Self::Vsync => &mut options.vsync,
+            Self::ViewBobbing => &mut options.view_bobbing,
+            Self::EntityShadows => &mut options.entity_shadows,
+            Self::InvertMouse => &mut options.invert_mouse,
+            Self::ChatColors => &mut options.chat_colors,
+            Self::ChatLinks => &mut options.chat_links,
+            Self::ChatLinksPrompt => &mut options.chat_links_prompt,
+            Self::ReducedDebug => &mut options.reduced_debug_info,
+        };
+        *value = !*value;
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cycle {
+    GuiScale,
+    Graphics,
+    SmoothLighting,
+    Clouds,
+    Particles,
+    FarDistance,
+    ChatVisibility,
+}
+
+impl Cycle {
+    fn next(self, options: &mut GameOptions) {
+        match self {
+            Self::GuiScale => options.cycle_gui_scale(),
+            Self::Graphics => options.cycle_graphics(),
+            Self::SmoothLighting => options.cycle_smooth_lighting(),
+            Self::Clouds => options.cycle_clouds(),
+            Self::Particles => options.cycle_particles(),
+            Self::FarDistance => options.cycle_far_distance(),
+            Self::ChatVisibility => options.cycle_chat_visibility(),
+        }
+    }
+
+    fn previous(self, options: &mut GameOptions) {
+        let start = options.clone();
+        let mut previous = options.clone();
+        for _ in 0..16 {
+            self.next(options);
+            if *options == start {
+                *options = previous;
+                return;
+            }
+            previous = options.clone();
+        }
+    }
+
+    fn value(self, options: &GameOptions) -> String {
+        let label = match self {
+            Self::GuiScale => options.gui_scale_label(),
+            Self::Graphics => options.graphics_label(),
+            Self::SmoothLighting => options.smooth_lighting_label(),
+            Self::Clouds => options.clouds_label(),
+            Self::Particles => options.particles_label(),
+            Self::FarDistance => options.far_distance_label(),
+            Self::ChatVisibility => options.chat_visibility_label(),
+        };
+        label_value(label)
+    }
+}
+
+fn label_value(label: String) -> String {
+    match label.split_once(": ") {
+        Some((_, value)) => value.to_string(),
+        None => label,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Row {
+    Theme,
+    Wallpaper,
+    Accent,
+    PanelOpacity,
+    Blur,
+    Guides,
+    Snap,
+    ResetLayout,
+    Slider(Slider),
+    Flag(Flag),
+    Cycle(Cycle),
+    Volume(usize),
+}
+
+impl Row {
+    fn text(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Theme => ("Theme", "Picks the menu picture"),
+            Self::Wallpaper => ("Wallpaper", "Blurred picture, or the title panorama"),
+            Self::Accent => ("Accent color", "Color of switches and highlights"),
+            Self::PanelOpacity => ("Panel opacity", "0 % shows only the picture"),
+            Self::Blur => ("Blur behind menus", "Blur the game while a menu is open"),
+            Self::Guides => ("Alignment guides", "Lines while you drag a HUD mod"),
+            Self::Snap => ("Snap while dragging", "Snap to the screen and other mods"),
+            Self::ResetLayout => ("Reset HUD layout", "Every HUD mod back to its place"),
+            Self::Slider(slider) => match slider {
+                Slider::Fov => ("Field of view", "How wide the camera sees"),
+                Slider::Gamma => ("Brightness", "Lighter dark areas"),
+                Slider::RenderDistance => ("Render distance", "Chunks drawn around you"),
+                Slider::MaxFps => ("Max framerate", "Frame limit when VSync is off"),
+                Slider::Mipmap => ("Mipmap levels", "Smoother far textures"),
+                Slider::Sensitivity => ("Mouse sensitivity", "How fast the camera turns"),
+                Slider::ChatOpacity => ("Chat opacity", "Text and background strength"),
+                Slider::ChatScale => ("Chat scale", "Size of the chat text"),
+                Slider::ChatWidth => ("Chat width", "Width of the chat box"),
+                Slider::ChatHeightFocused => ("Height while open", "Chat height while typing"),
+                Slider::ChatHeightUnfocused => ("Height while closed", "Chat height in game"),
+            },
+            Self::Flag(flag) => match flag {
+                Flag::Fullscreen => ("Fullscreen", "Fill the whole screen"),
+                Flag::Vsync => ("VSync", "Match the monitor refresh rate"),
+                Flag::ViewBobbing => ("View bobbing", "Camera sways while walking"),
+                Flag::EntityShadows => ("Entity shadows", "Round shadows under mobs"),
+                Flag::InvertMouse => ("Invert mouse", "Up and down are swapped"),
+                Flag::ChatColors => ("Chat colors", "Show colored chat text"),
+                Flag::ChatLinks => ("Web links", "Links in chat can be clicked"),
+                Flag::ChatLinksPrompt => ("Ask before links", "Confirm before a link opens"),
+                Flag::ReducedDebug => ("Reduced debug info", "Shorter F3 screen"),
+            },
+            Self::Cycle(cycle) => match cycle {
+                Cycle::GuiScale => ("GUI scale", "Size of the game interface"),
+                Cycle::Graphics => ("Graphics", "Fancy or fast leaves and glass"),
+                Cycle::SmoothLighting => ("Smooth lighting", "Soft light between blocks"),
+                Cycle::Clouds => ("Clouds", "Cloud style"),
+                Cycle::Particles => ("Particles", "How many particles are drawn"),
+                Cycle::FarDistance => ("Far distance", "Low-detail land past the chunks"),
+                Cycle::ChatVisibility => ("Chat", "Which messages are shown"),
+            },
+            Self::Volume(n) => (
+                Sound::ALL.get(n).map_or("Volume", |sound| sound.label()),
+                "",
+            ),
+        }
+    }
+}
+
+const GENERAL_ROWS: [Row; 5] = [
+    Row::Theme,
+    Row::Wallpaper,
+    Row::Accent,
+    Row::PanelOpacity,
+    Row::Blur,
+];
+
+fn section_rows(section: Section) -> Vec<Row> {
+    match section {
+        Section::General => GENERAL_ROWS.to_vec(),
+        Section::Video => vec![
+            Row::Cycle(Cycle::GuiScale),
+            Row::Flag(Flag::Fullscreen),
+            Row::Flag(Flag::Vsync),
+            Row::Slider(Slider::Fov),
+            Row::Slider(Slider::Gamma),
+            Row::Cycle(Cycle::Graphics),
+            Row::Cycle(Cycle::SmoothLighting),
+            Row::Cycle(Cycle::Clouds),
+            Row::Flag(Flag::ViewBobbing),
+        ],
+        Section::Performance => vec![
+            Row::Slider(Slider::RenderDistance),
+            Row::Cycle(Cycle::FarDistance),
+            Row::Slider(Slider::MaxFps),
+            Row::Cycle(Cycle::Particles),
+            Row::Flag(Flag::EntityShadows),
+            Row::Slider(Slider::Mipmap),
+        ],
+        Section::Controls => vec![
+            Row::Slider(Slider::Sensitivity),
+            Row::Flag(Flag::InvertMouse),
+        ],
+        Section::Sound => (0..Sound::ALL.len()).map(Row::Volume).collect(),
+        Section::Chat => vec![
+            Row::Cycle(Cycle::ChatVisibility),
+            Row::Flag(Flag::ChatColors),
+            Row::Slider(Slider::ChatOpacity),
+            Row::Slider(Slider::ChatScale),
+            Row::Slider(Slider::ChatWidth),
+            Row::Slider(Slider::ChatHeightFocused),
+            Row::Slider(Slider::ChatHeightUnfocused),
+        ],
+        Section::Hud => vec![Row::Guides, Row::Snap, Row::ResetLayout],
+        Section::Privacy => vec![
+            Row::Flag(Flag::ChatLinks),
+            Row::Flag(Flag::ChatLinksPrompt),
+            Row::Flag(Flag::ReducedDebug),
+        ],
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Hit {
@@ -217,6 +525,11 @@ enum Hit {
     ClearCrosshair,
     ResetCrosshair,
     NickField,
+    Flag(Flag),
+    Cycle(Cycle, i8),
+    Section(usize),
+    SidebarPin,
+    Drawer,
 }
 
 impl Hit {
@@ -243,6 +556,9 @@ impl Hit {
                 | Self::ClearCrosshair
                 | Self::ResetCrosshair
                 | Self::NickField
+                | Self::Flag(_)
+                | Self::Cycle(..)
+                | Self::Section(_)
         )
     }
 }
@@ -412,10 +728,25 @@ pub struct ModMenu {
     wallpaper: Option<(f32, f32)>,
     page: Page,
     filter: usize,
-    search: String,
-    first_row: usize,
+    section: usize,
+    search: TextEdit,
+    grid_scroll: SmoothScroll,
+    grid_view: f32,
+    list_scroll: SmoothScroll,
+    wheel_rest: f32,
+    anim_tick: Option<Instant>,
+    drawer: f32,
+    drawer_pinned: bool,
+    drawer_hover: bool,
+    rail: Rect,
+    clip: Option<Rect>,
+    center_cursor: bool,
+    game: GameOptions,
+    volumes: [f32; 9],
+    game_changed: bool,
+    volumes_changed: bool,
+    pending_save: bool,
     columns: usize,
-    rows: usize,
     visible: Vec<usize>,
     cursor: (f32, f32),
     focus: Option<usize>,
@@ -436,8 +767,6 @@ pub struct ModMenu {
     slider: Option<(SliderTarget, Rect)>,
     capture: Option<(usize, usize, KeyCapture)>,
     nick_edit: Option<Field>,
-    mod_scroll: usize,
-    mod_scroll_max: usize,
     from_editor: bool,
 }
 
@@ -1031,10 +1360,25 @@ impl ModMenu {
             wallpaper: None,
             page: Page::Mods,
             filter: 0,
-            search: String::new(),
-            first_row: 0,
+            section: 0,
+            search: TextEdit::new(MAX_SEARCH_CHARS),
+            grid_scroll: SmoothScroll::default(),
+            grid_view: 0.0,
+            list_scroll: SmoothScroll::default(),
+            wheel_rest: 0.0,
+            anim_tick: None,
+            drawer: 0.0,
+            drawer_pinned: false,
+            drawer_hover: false,
+            rail: Rect::new(0.0, 0.0, 0.0, 0.0),
+            clip: None,
+            center_cursor: false,
+            game: GameOptions::default(),
+            volumes: [1.0; 9],
+            game_changed: false,
+            volumes_changed: false,
+            pending_save: false,
             columns: 4,
-            rows: 2,
             visible: Vec::new(),
             cursor: (-1.0, -1.0),
             focus: None,
@@ -1055,10 +1399,41 @@ impl ModMenu {
             slider: None,
             capture: None,
             nick_edit: None,
-            mod_scroll: 0,
-            mod_scroll_max: 0,
             from_editor: false,
         }
+    }
+
+    pub fn set_options(&mut self, game: &GameOptions, volumes: &Volumes) {
+        self.game.clone_from(game);
+        self.volumes = Sound::ALL.map(|sound| volumes.get(sound));
+        self.game_changed = false;
+        self.volumes_changed = false;
+    }
+
+    pub fn take_options(&mut self) -> Option<GameOptions> {
+        std::mem::take(&mut self.game_changed).then(|| self.game.clone())
+    }
+
+    pub fn take_volumes(&mut self) -> Option<[(Sound, f32); 9]> {
+        std::mem::take(&mut self.volumes_changed)
+            .then(|| std::array::from_fn(|n| (Sound::ALL[n], self.volumes[n])))
+    }
+
+    pub fn take_save(&mut self) -> bool {
+        self.slider.is_none() && std::mem::take(&mut self.pending_save)
+    }
+
+    pub fn take_cursor_request(&mut self) -> bool {
+        std::mem::take(&mut self.center_cursor)
+    }
+
+    pub fn show_section(&mut self, section: usize) {
+        self.section = section.min(SECTIONS.len() - 1);
+        self.list_scroll.reset();
+    }
+
+    pub fn pin_sidebar(&mut self, pinned: bool) {
+        self.drawer_pinned = pinned;
     }
 
     fn remember(&mut self, id: &'static str, before: Option<Placement>) {
@@ -1186,6 +1561,8 @@ impl ModMenu {
         let fraction = |v: f32, min: f32, max: f32| ((v - min) / (max - min)).clamp(0.0, 1.0);
         match target {
             SliderTarget::PanelOpacity => mods.config.panel_opacity,
+            SliderTarget::Game(slider) => slider.normalize(self.game.get(slider)),
+            SliderTarget::Volume(n) => self.volumes.get(n).copied().unwrap_or(0.0),
             SliderTarget::Range(i, slot) => {
                 let info = &BUILTIN[i];
                 let def = &info.settings[slot];
@@ -1210,6 +1587,26 @@ impl ModMenu {
         let t = t.clamp(0.0, 1.0);
         match target {
             SliderTarget::PanelOpacity => mods.config.panel_opacity = (t * 20.0).round() / 20.0,
+            SliderTarget::Game(slider) => {
+                let value = slider.denormalize(t);
+                if self.game.get(slider) != value {
+                    self.game.set(slider, value);
+                    self.game_changed = true;
+                    self.pending_save = true;
+                }
+                return;
+            }
+            SliderTarget::Volume(n) => {
+                if let Some(volume) = self.volumes.get_mut(n) {
+                    let value = (t * 100.0).round() / 100.0;
+                    if *volume != value {
+                        *volume = value;
+                        self.volumes_changed = true;
+                        self.pending_save = true;
+                    }
+                }
+                return;
+            }
             SliderTarget::Range(i, slot) => {
                 let info = &BUILTIN[i];
                 let def = &info.settings[slot];
@@ -1326,8 +1723,13 @@ impl ModMenu {
         self.open = true;
         self.themes_only = false;
         self.search.clear();
-        self.first_row = 0;
+        self.grid_scroll.reset();
         self.filter = 0;
+        self.section = 0;
+        self.drawer = 0.0;
+        self.drawer_hover = false;
+        self.anim_tick = None;
+        self.center_cursor = true;
         self.show(page);
     }
 
@@ -1338,10 +1740,47 @@ impl ModMenu {
     pub fn open_themes(&mut self) {
         self.open(Page::Settings);
         self.themes_only = true;
+        self.center_cursor = false;
     }
 
     pub fn skip_animation(&mut self) {
         self.hub_tick = None;
+        self.anim_tick = None;
+    }
+
+    fn animate(&mut self) {
+        let now = Instant::now();
+        let dt = self
+            .anim_tick
+            .map(|last| now.saturating_duration_since(last).as_secs_f32());
+        self.anim_tick = Some(now);
+        let target = if self.drawer_pinned || self.drawer_hover {
+            1.0
+        } else {
+            0.0
+        };
+        match dt {
+            Some(dt) => {
+                self.grid_scroll.step(dt);
+                self.list_scroll.step(dt);
+                let step = dt / DRAWER_SECONDS;
+                self.drawer = if self.drawer < target {
+                    (self.drawer + step).min(target)
+                } else {
+                    (self.drawer - step).max(target)
+                };
+            }
+            None => {
+                self.grid_scroll.finish();
+                self.list_scroll.finish();
+                self.drawer = target;
+            }
+        }
+    }
+
+    fn drawer_amount(&self) -> f32 {
+        let t = self.drawer.clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
     }
 
     fn hub_fade(&mut self) -> f32 {
@@ -1378,7 +1817,7 @@ impl ModMenu {
         self.picker = None;
         self.slider = None;
         self.capture = None;
-        self.mod_scroll = 0;
+        self.list_scroll.reset();
         self.hits.clear();
         self.hovered = None;
     }
@@ -1393,6 +1832,7 @@ impl ModMenu {
         self.capture = None;
         self.nick_edit = None;
         self.from_editor = false;
+        self.center_cursor = false;
         self.hits.clear();
     }
 
@@ -1733,33 +2173,33 @@ impl ModMenu {
         }
     }
 
-    pub fn wheel(
+    pub fn scroll(
         &mut self,
-        notches: i32,
+        delta: MouseScrollDelta,
         fast: bool,
         view: Viewport,
         mods: &mut Mods,
         frame: &HudFrame,
     ) {
+        let amount = match delta {
+            MouseScrollDelta::LineDelta(_, y) => y * LINE_STEP,
+            MouseScrollDelta::PixelDelta(p) => p.y as f32 / view.menu_scale(),
+        };
         match self.page {
-            Page::Mods => {
-                let total_rows = self.visible.len().div_ceil(self.columns.max(1));
-                let max = total_rows.saturating_sub(self.rows);
-                self.first_row = if notches > 0 {
-                    self.first_row.saturating_sub(1)
-                } else if notches < 0 {
-                    (self.first_row + 1).min(max)
-                } else {
-                    self.first_row
-                };
-            }
+            Page::Mods => self.grid_scroll.by(-amount),
             Page::HudEditor => {
+                self.wheel_rest += wheel_lines(delta);
+                let notches = self.wheel_rest.trunc();
+                if notches == 0.0 {
+                    return;
+                }
+                self.wheel_rest -= notches;
                 let Some((id, _, scale)) = self.element_at(view, mods, frame) else {
                     return;
                 };
                 let step = if fast { 0.10 } else { 0.01 };
                 let (min, max) = scale_bounds(view.gui());
-                let wanted = scale + step * notches.signum() as f32;
+                let wanted = scale + step * notches.signum();
                 let next = hud_mods::snapped_scale(wanted, view.gui()).clamp(min, max);
                 if (next - scale).abs() < f32::EPSILON {
                     return;
@@ -1779,18 +2219,10 @@ impl ModMenu {
                 }
                 mods.save();
             }
-            Page::Mod(_) => {
-                let max = self.mod_scroll_max;
-                self.mod_scroll = if notches > 0 {
-                    self.mod_scroll.saturating_sub(1)
-                } else if notches < 0 {
-                    (self.mod_scroll + 1).min(max)
-                } else {
-                    self.mod_scroll
-                };
+            Page::Mod(_) | Page::Settings => {
+                self.list_scroll.by(-amount);
                 self.picker = None;
             }
-            Page::Settings => {}
         }
     }
 
@@ -1808,7 +2240,7 @@ impl ModMenu {
         match self.page {
             Page::Mods if !self.search.is_empty() => {
                 self.search.clear();
-                self.first_row = 0;
+                self.grid_scroll.reset();
             }
             Page::HudEditor | Page::Mods => {
                 self.close();
@@ -1910,21 +2342,18 @@ impl ModMenu {
                 return outcome;
             }
             KeyCode::Backspace if self.page == Page::Mods => {
-                self.search.pop();
-                self.first_row = 0;
+                if self.search.backspace(false) {
+                    self.grid_scroll.reset();
+                }
                 self.focus = None;
             }
             KeyCode::Backspace if matches!(self.page, Page::Mod(_)) => return self.back(),
             _ => {
                 if self.page == Page::Mods
                     && let Some(text) = text
+                    && self.search.insert(text)
                 {
-                    for c in text.chars().filter(|c| !c.is_control()) {
-                        if self.search.chars().count() < MAX_SEARCH_CHARS {
-                            self.search.push(c);
-                        }
-                    }
-                    self.first_row = 0;
+                    self.grid_scroll.reset();
                     self.focus = None;
                 }
             }
@@ -1933,14 +2362,32 @@ impl ModMenu {
             self.focus.and_then(|f| focusable.get(f).copied())
             && let Some(position) = self.visible.iter().position(|&v| v == i)
         {
-            let row = position / self.columns.max(1);
-            if row < self.first_row {
-                self.first_row = row;
-            } else if row >= self.first_row + self.rows {
-                self.first_row = row + 1 - self.rows;
-            }
+            let top = (position / self.columns.max(1)) as f32 * (CARD_H + GAP);
+            self.grid_scroll.reveal(top, top + CARD_H, self.grid_view);
         }
         Outcome::default()
+    }
+
+    pub fn edit_search(
+        &mut self,
+        key: EditKey,
+        word: bool,
+        select: bool,
+        clipboard: &mut dyn Clipboard,
+    ) -> bool {
+        if self.page != Page::Mods || self.nick_edit.is_some() || self.capture.is_some() {
+            return false;
+        }
+        if matches!(key, EditKey::Left | EditKey::Right) && !word && !select {
+            return false;
+        }
+        let before = self.search.text();
+        self.search.apply(key, word, select, clipboard);
+        if self.search.text() != before {
+            self.grid_scroll.reset();
+            self.focus = None;
+        }
+        true
     }
 
     fn activate(&mut self, hit: Hit, delta: i8, mods: &mut Mods) -> Outcome {
@@ -1955,7 +2402,29 @@ impl ModMenu {
             | Hit::Shop
             | Hit::Cosmetics
             | Hit::Picker
+            | Hit::Drawer
             | Hit::Slider(_) => outcome.click = false,
+            Hit::SidebarPin => self.drawer_pinned = !self.drawer_pinned,
+            Hit::Section(n) => {
+                if self.page != Page::Settings {
+                    self.show(Page::Settings);
+                }
+                self.show_section(n);
+            }
+            Hit::Flag(flag) => {
+                flag.flip(&mut self.game);
+                self.game_changed = true;
+                self.pending_save = true;
+            }
+            Hit::Cycle(cycle, direction) => {
+                if direction * delta < 0 {
+                    cycle.previous(&mut self.game);
+                } else {
+                    cycle.next(&mut self.game);
+                }
+                self.game_changed = true;
+                self.pending_save = true;
+            }
             Hit::WallpaperMode(mode) => {
                 mods.config.wallpaper = mode;
                 mods.save();
@@ -2010,7 +2479,10 @@ impl ModMenu {
             }
             Hit::Filter(i) => {
                 self.filter = i;
-                self.first_row = 0;
+                self.grid_scroll.reset();
+                if self.page != Page::Mods {
+                    self.show(Page::Mods);
+                }
             }
             Hit::Toggle(i) => {
                 outcome.click = mods.toggle(BUILTIN[i].id);
@@ -2071,7 +2543,25 @@ impl ModMenu {
     }
 
     fn push(&mut self, rect: Rect, hit: Hit) {
+        let rect = match self.clip {
+            Some(clip) => {
+                let x = rect.x.max(clip.x);
+                let y = rect.y.max(clip.y);
+                let w = (rect.x + rect.w).min(clip.x + clip.w) - x;
+                let h = (rect.y + rect.h).min(clip.y + clip.h) - y;
+                if w <= 0.0 || h <= 0.0 {
+                    return;
+                }
+                Rect::new(x, y, w, h)
+            }
+            None => rect,
+        };
         self.hits.push((rect, hit));
+    }
+
+    fn set_clip(&mut self, ui: &mut Ui, clip: Option<Rect>) {
+        self.clip = clip;
+        ui.set_clip(clip.map(|r| (r.x, r.y, r.w, r.h)));
     }
 
     fn is_hovered(&self, hit: Hit) -> bool {
@@ -2156,7 +2646,11 @@ impl ModMenu {
                 ui.set_scale(view.gui());
                 self.draw_editor(ui, view, mods, frame);
             }
-            Page::Mods | Page::Settings | Page::Mod(_) => self.draw_panel(ui, size, mods, frame),
+            Page::Mods | Page::Settings | Page::Mod(_) => {
+                self.animate();
+                self.draw_panel(ui, size, mods, frame);
+                self.set_clip(ui, None);
+            }
         }
         self.restore_focus(previous_focus);
         ui.set_scale(base);
@@ -2188,9 +2682,8 @@ impl ModMenu {
 
     fn draw_panel(&mut self, ui: &mut Ui, (w, h): (f32, f32), mods: &Mods, frame: &HudFrame) {
         self.push(Rect::new(0.0, 0.0, w, h), Hit::Backdrop);
-        let pw = (w - 40.0).clamp(240.0, 480.0);
-        let max_height = 262.0;
-        let ph = (h - 40.0).clamp(170.0, max_height);
+        let pw = (w - 48.0).clamp(300.0, 600.0);
+        let ph = (h - 44.0).clamp(200.0, 340.0);
         let p = Rect::new(((w - pw) / 2.0).round(), ((h - ph) / 2.0).round(), pw, ph);
         if self.themes_only {
             self.palette.backdrop(ui);
@@ -2213,15 +2706,19 @@ impl ModMenu {
         ui.stroke(p.x, p.y, p.w, p.h, self.palette.border, PANEL_RADIUS, 0.7);
         self.push(p, Hit::Card(usize::MAX));
 
-        let (_, brand_h) = brand::lockup_size(ui, BRAND_SIZE, true);
-        let mut x = p.x + 12.0;
-        x += brand::lockup(
-            ui,
-            (x, p.y + (HEADER_H - brand_h) / 2.0),
-            BRAND_SIZE,
-            true,
-            self.palette.brand,
-        ) + 16.0;
+        let sidebar = !self.themes_only;
+        let left = if sidebar { p.x + RAIL_W } else { p.x };
+        let mut x = left + PAD;
+        if !sidebar {
+            let (_, brand_h) = brand::lockup_size(ui, BRAND_SIZE, true);
+            x += brand::lockup(
+                ui,
+                (x, p.y + (HEADER_H - brand_h) / 2.0),
+                BRAND_SIZE,
+                true,
+                self.palette.brand,
+            ) + 16.0;
+        }
         for (hit, label, active) in [
             (
                 Hit::TabMods,
@@ -2233,21 +2730,37 @@ impl ModMenu {
             if self.themes_only && hit != Hit::TabSettings {
                 continue;
             }
-            let rect = Rect::new(x, p.y + 9.0, TAB.width(ui, label) + 14.0, 14.0);
+            let rect = Rect::new(
+                x,
+                p.y + (HEADER_H - 24.0) / 2.0,
+                TAB.width(ui, label) + 28.0,
+                24.0,
+            );
             let hovered = self.is_hovered(hit);
             if active {
-                ui.rect(rect.x, rect.y, rect.w, rect.h, self.palette.control, 3.0);
+                ui.rect(rect.x, rect.y, rect.w, rect.h, self.palette.control, 5.0);
+                ui.stroke(
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    self.palette.border,
+                    5.0,
+                    0.6,
+                );
+                ui.rect(
+                    rect.x + 10.0,
+                    rect.y + rect.h - 3.0,
+                    rect.w - 20.0,
+                    1.4,
+                    self.palette.accent,
+                    0.7,
+                );
             } else if hovered {
-                ui.rect(rect.x, rect.y, rect.w, rect.h, self.palette.card, 3.0);
+                ui.rect(rect.x, rect.y, rect.w, rect.h, self.palette.card, 5.0);
             }
-            let edge = if active {
-                self.palette.border
-            } else {
-                self.palette.divider
-            };
-            ui.stroke(rect.x, rect.y, rect.w, rect.h, edge, 3.0, 0.6);
             if self.is_focused(hit) {
-                outline(ui, rect, self.palette.accent, 3.0);
+                outline(ui, rect, self.palette.accent, 5.0);
             }
             let color = if active || hovered {
                 rgb(TEXT)
@@ -2256,61 +2769,48 @@ impl ModMenu {
             };
             TAB.centered(ui, rect, label, color);
             self.push(rect, hit);
-            x += rect.w + 4.0;
+            x += rect.w + 6.0;
         }
 
-        let close = Rect::new(p.x + p.w - 28.0, p.y + 8.0, 16.0, 16.0);
+        let close = Rect::new(
+            p.x + p.w - PAD - 22.0,
+            p.y + (HEADER_H - 22.0) / 2.0,
+            22.0,
+            22.0,
+        );
         let color = if self.is_hovered(Hit::Close) {
-            ui.rect(close.x, close.y, close.w, close.h, rgb(DANGER), 3.0);
+            ui.rect(close.x, close.y, close.w, close.h, rgb(DANGER), 5.0);
             rgb(TEXT)
         } else {
-            ui.stroke(
-                close.x,
-                close.y,
-                close.w,
-                close.h,
-                self.palette.divider,
-                3.0,
-                0.6,
-            );
             self.palette.muted
         };
-        close_icon(ui, (close.x + 8.0, close.y + 8.0), 2.6, color);
+        close_icon(ui, (close.x + 11.0, close.y + 11.0), 3.4, color);
         self.push(close, Hit::Close);
         ui.rect(
-            p.x + 1.0,
+            left + 1.0,
             p.y + HEADER_H,
-            p.w - 2.0,
+            p.x + p.w - left - 2.0,
             0.6,
             self.palette.divider,
             0.0,
         );
 
-        let inner = Rect::new(
-            p.x + 12.0,
-            p.y + HEADER_H + 10.0,
-            p.w - 24.0,
-            p.h - HEADER_H - 20.0,
+        let top = p.y + HEADER_H + 12.0;
+        let body = Rect::new(
+            left + PAD,
+            top,
+            p.x + p.w - PAD - (left + PAD),
+            p.y + p.h - PAD - top,
         );
-        let sidebar = !self.themes_only && self.page == Page::Mods;
-        let body = if sidebar {
-            Rect::new(
-                inner.x + SIDEBAR_W + 10.0,
-                inner.y,
-                inner.w - SIDEBAR_W - 10.0,
-                inner.h,
-            )
-        } else {
-            inner
-        };
         match self.page {
             Page::Mods => self.draw_mods(ui, body, mods),
             Page::Settings => self.draw_settings(ui, body, mods),
             Page::Mod(i) => self.draw_mod(ui, body, i, mods, frame),
             Page::HudEditor => {}
         }
+        self.set_clip(ui, None);
         if sidebar {
-            self.draw_sidebar(ui, Rect::new(inner.x, inner.y, SIDEBAR_W, inner.h), mods);
+            self.draw_sidebar(ui, p, mods);
         }
         if let Some(picker) = self.picker {
             self.draw_picker(ui, picker, (w, h));
