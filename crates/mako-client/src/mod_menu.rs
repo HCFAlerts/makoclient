@@ -34,6 +34,8 @@ const DRAWER_W: f32 = 122.0;
 const DRAWER_SECONDS: f32 = 0.16;
 const HEADER_H: f32 = 42.0;
 const TAB_H: f32 = 26.0;
+const TAB_PAD: f32 = 12.0;
+const TAB_SECONDS: f32 = 0.18;
 const SIDE_ROW_H: f32 = 26.0;
 const SEARCH_H: f32 = 22.0;
 const GEAR_BUTTON: f32 = 16.0;
@@ -209,6 +211,7 @@ enum Glyph {
     Speaker,
     Chat,
     Shield,
+    Gear,
 }
 
 const FILTERS: [(Filter, &str, Glyph); 6] = [
@@ -758,6 +761,7 @@ pub struct ModMenu {
     wheel_rest: f32,
     anim_tick: Option<Instant>,
     drawer: f32,
+    tab_anim: f32,
     drawer_pinned: bool,
     drawer_hover: bool,
     rail: Rect,
@@ -792,6 +796,15 @@ pub struct ModMenu {
     from_editor: bool,
 }
 
+fn smoothstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn tab_width(label_w: f32, open: f32) -> f32 {
+    TAB_H + (label_w + TAB_PAD) * open.clamp(0.0, 1.0)
+}
+
 fn count_text(count: usize, buf: &mut [u8; 4]) -> &str {
     let mut rest = count.min(9999);
     let mut start = buf.len();
@@ -804,6 +817,14 @@ fn count_text(count: usize, buf: &mut [u8; 4]) -> &str {
         }
     }
     std::str::from_utf8(&buf[start..]).unwrap_or("")
+}
+
+fn approach(value: f32, target: f32, step: f32) -> f32 {
+    if value < target {
+        (value + step).min(target)
+    } else {
+        (value - step).max(target)
+    }
 }
 
 fn search_query(text: &str) -> String {
@@ -1182,6 +1203,7 @@ fn glyph_icon(ui: &mut Ui, glyph: Glyph, (cx, cy): (f32, f32), r: f32, color: Co
     };
     match glyph {
         Glyph::All => mods_icon(ui, (cx, cy), r * 0.9, color),
+        Glyph::Gear => gear_icon(ui, (cx, cy), r * 1.05, color),
         Glyph::Heart => heart_icon(ui, (cx, cy + r * 0.05), r * 0.9, color, false),
         Glyph::Check => {
             ui.line(p(-0.8, 0.05), p(-0.25, 0.6), w * 1.2, color);
@@ -1511,6 +1533,7 @@ impl ModMenu {
             wheel_rest: 0.0,
             anim_tick: None,
             drawer: 0.0,
+            tab_anim: 0.0,
             drawer_pinned: false,
             drawer_hover: false,
             rail: Rect::new(0.0, 0.0, 0.0, 0.0),
@@ -1929,21 +1952,23 @@ impl ModMenu {
         } else {
             0.0
         };
+        let tab = if self.page == Page::Settings {
+            1.0
+        } else {
+            0.0
+        };
         match dt {
             Some(dt) => {
                 self.grid_scroll.step(dt);
                 self.list_scroll.step(dt);
-                let step = dt / DRAWER_SECONDS;
-                self.drawer = if self.drawer < target {
-                    (self.drawer + step).min(target)
-                } else {
-                    (self.drawer - step).max(target)
-                };
+                self.drawer = approach(self.drawer, target, dt / DRAWER_SECONDS);
+                self.tab_anim = approach(self.tab_anim, tab, dt / TAB_SECONDS);
             }
             None => {
                 self.grid_scroll.finish();
                 self.list_scroll.finish();
                 self.drawer = target;
+                self.tab_anim = tab;
             }
         }
     }
@@ -1953,8 +1978,7 @@ impl ModMenu {
     }
 
     fn drawer_amount(&self) -> f32 {
-        let t = self.drawer.clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
+        smoothstep(self.drawer)
     }
 
     fn hub_fade(&mut self) -> f32 {
@@ -2900,27 +2924,40 @@ impl ModMenu {
                 self.palette.brand,
             ) + 16.0;
         }
-        for (hit, label, active) in [
+        let settings = smoothstep(self.tab_anim);
+        for (hit, label, glyph, active, open) in [
             (
                 Hit::TabMods,
                 "Mods",
+                Glyph::All,
                 matches!(self.page, Page::Mods | Page::Mod(_)),
+                1.0 - settings,
             ),
-            (Hit::TabSettings, "Settings", self.page == Page::Settings),
+            (
+                Hit::TabSettings,
+                "Settings",
+                Glyph::Gear,
+                self.page == Page::Settings,
+                settings,
+            ),
         ] {
             if self.themes_only && hit != Hit::TabSettings {
                 continue;
             }
+            let open = if self.themes_only { 1.0 } else { open };
+            let label_w = TAB.width(ui, label);
             let rect = Rect::new(
                 x,
                 p.y + (HEADER_H - TAB_H) / 2.0,
-                TAB.width(ui, label) + 32.0,
+                tab_width(label_w, open),
                 TAB_H,
             );
             let hovered = self.is_hovered(hit);
-            if active {
-                ui.rect(rect.x, rect.y, rect.w, rect.h, self.palette.control, 5.0);
-            } else if hovered {
+            if open > 0.0 {
+                let fill = alpha(self.palette.control, open);
+                ui.rect(rect.x, rect.y, rect.w, rect.h, fill, 5.0);
+            }
+            if hovered && !active {
                 ui.rect(rect.x, rect.y, rect.w, rect.h, self.palette.card_hover, 5.0);
             }
             if self.is_focused(hit) {
@@ -2931,7 +2968,16 @@ impl ModMenu {
             } else {
                 self.palette.muted
             };
-            TAB.centered(ui, rect, label, color);
+            let center = (rect.x + TAB_H / 2.0, rect.y + TAB_H / 2.0);
+            glyph_icon(ui, glyph, center, 5.4, color);
+            if open > 0.0 {
+                self.set_clip(ui, Some(rect));
+                let start = ui.vertex_count();
+                let top = rect.y + (TAB_H - ui.line_height(TAB.size)) / 2.0;
+                TAB.draw(ui, (rect.x + TAB_H - 2.0, top), label, rgb(TEXT));
+                ui.fade_since(start, open);
+                self.set_clip(ui, None);
+            }
             self.push(rect, hit);
             x += rect.w + 8.0;
         }
@@ -5718,6 +5764,55 @@ mod tests {
         assert!((volumes[0].1 - 0.5).abs() < 0.011, "{}", volumes[0].1);
         assert!(menu.take_save());
         assert_eq!(menu.take_volumes(), None);
+    }
+
+    #[test]
+    fn top_tabs_show_the_label_only_on_the_selected_tab() {
+        let fixture = Fixture::new();
+        let mut mods = Mods::new(ModConfig::default(), None);
+        let mut menu = ModMenu::new();
+        menu.open(Page::Mods);
+        draw(&mut menu, &mods, &fixture);
+        let rect = |menu: &ModMenu, hit: Hit| {
+            menu.hits
+                .iter()
+                .find(|(_, h)| *h == hit)
+                .map(|(r, _)| *r)
+                .unwrap()
+        };
+        let check_hits = |menu: &ModMenu| {
+            for hit in [Hit::TabMods, Hit::TabSettings] {
+                let r = rect(menu, hit);
+                for point in [(r.x + 0.5, r.y + 0.5), (r.x + r.w - 0.5, r.y + r.h - 0.5)] {
+                    assert_eq!(menu.hit_at(point), Some(hit));
+                }
+            }
+        };
+        let (mods_tab, settings_tab) = (rect(&menu, Hit::TabMods), rect(&menu, Hit::TabSettings));
+        assert_eq!(settings_tab.w, TAB_H);
+        assert!(mods_tab.w > 2.0 * TAB_H, "{}", mods_tab.w);
+        assert!((settings_tab.x - (mods_tab.x + mods_tab.w + 8.0)).abs() < 1.0);
+        check_hits(&menu);
+
+        click(&mut menu, &mut mods, &fixture, Hit::TabSettings);
+        let mut settings_w = rect(&menu, Hit::TabSettings).w;
+        let mut mods_w = rect(&menu, Hit::TabMods).w;
+        for _ in 0..12 {
+            menu.advance(Some(TAB_SECONDS / 10.0));
+            draw(&mut menu, &mods, &fixture);
+            let (m, s) = (rect(&menu, Hit::TabMods), rect(&menu, Hit::TabSettings));
+            assert!(s.w >= settings_w && m.w <= mods_w, "{} {}", m.w, s.w);
+            assert!((s.x - (m.x + m.w + 8.0)).abs() < 1.0);
+            check_hits(&menu);
+            (settings_w, mods_w) = (s.w, m.w);
+        }
+        assert_eq!(mods_w, TAB_H);
+        assert!(settings_w > 2.0 * TAB_H, "{settings_w}");
+
+        assert_eq!(tab_width(10.0, 0.0), TAB_H);
+        assert_eq!(tab_width(10.0, 1.0), TAB_H + 10.0 + TAB_PAD);
+        let half = tab_width(10.0, 0.5);
+        assert!(half > TAB_H && half < TAB_H + 10.0 + TAB_PAD);
     }
 
     #[test]
