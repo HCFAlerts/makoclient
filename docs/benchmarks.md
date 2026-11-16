@@ -805,3 +805,20 @@ One CSV row per frame that was shown (present call returned on the render thread
 The header has the adapter, backend, present mode, VSync, the frame cap and summaries (count, mean, median, p99, max) for all, loading (mesh queue not empty) and idle frames.
 
 This is not input to photon. The OS input stack, the compositor, frames queued in the driver and scanout are outside it; measure those with PresentMon or a camera.
+## One-chunk terrain and the FPS numbers since 2026-11-15 (issue #169)
+
+Every release build since 4ecbf2e turned off wgpu's indirect draw validation. On D3D12 wgpu only gives `@builtin(instance_index)` the `first_instance` of an indirect draw when that pass runs (see the `VALIDATION_INDIRECT_CALL` docs in wgpu-types). The terrain shader reads the section origin by instance index, so every section used slot 0's origin and all terrain was drawn on top of one chunk. The stats still counted the sections as drawn. Fixed in 0c10b0f: validation stays on whenever the instance can pick D3D12 (it is off only for Vulkan-only instances).
+
+So every release FPS number after 4ecbf2e, on this branch and on `test/dev-2026-11-16`, is from a frame without real terrain, including the 9-11k FPS runs. The three runs of 2026-11-16 11:57-11:58 (8696, 9275, 9169 FPS) also had 0 sections: the benchmark world did not open (`cannot remove the previous benchmark world`), and the run measured the empty scene.
+
+`mako-client --benchmark --seconds 10 --warmup 8 --no-mobs`, 1280x720 window, D3D12, Immediate, RX 6650 XT, `test/dev-2026-11-16` with the fix merged, no `MAKO_*` variables, the founder's apps (Discord, Medal) running:
+
+| Build | Terrain on screen | Sections / visible / quads | FPS |
+|---|---|---|---|
+| validation off (before the fix), 5 s | no, sky only | 629 / 88 / 68042 | 14428 |
+| fix, run 1 | yes | 634 / 90 / 70228 | 2306 (outlier, 1 % low 154) |
+| fix, run 2 | yes | 629 / 87 / 68041 | 6590 |
+| fix, run 4 | yes | 683 / 95 / 67669 | 6817 |
+| fix, run 5 | yes | 795 / 92 / 46248 | 9226 |
+
+With real terrain the build runs at 6.6-6.8k FPS in the usual scene (629-683 sections). Runs 4 and 5 loaded a different set of sections, so the benchmark scene is not fixed yet: the drawn quad count is now in the result and must match before two runs are compared.
