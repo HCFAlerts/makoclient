@@ -2920,25 +2920,8 @@ impl ModMenu {
             let hovered = self.is_hovered(hit);
             if active {
                 ui.rect(rect.x, rect.y, rect.w, rect.h, self.palette.control, 5.0);
-                ui.stroke(
-                    rect.x,
-                    rect.y,
-                    rect.w,
-                    rect.h,
-                    self.palette.border,
-                    5.0,
-                    0.6,
-                );
-                ui.rect(
-                    rect.x + 10.0,
-                    rect.y + rect.h - 3.0,
-                    rect.w - 20.0,
-                    1.4,
-                    self.palette.accent,
-                    0.7,
-                );
             } else if hovered {
-                ui.rect(rect.x, rect.y, rect.w, rect.h, self.palette.card, 5.0);
+                ui.rect(rect.x, rect.y, rect.w, rect.h, self.palette.card_hover, 5.0);
             }
             if self.is_focused(hit) {
                 outline(ui, rect, self.palette.accent, 5.0);
