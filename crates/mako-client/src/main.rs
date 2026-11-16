@@ -71,6 +71,7 @@ mod settings;
 mod sign_editor;
 mod sim;
 mod skins;
+mod smooth_scroll;
 mod snapshot;
 mod sound;
 mod statistics;

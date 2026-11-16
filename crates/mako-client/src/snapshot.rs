@@ -560,9 +560,9 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     let name = scene.name?;
     let page = match name {
         "mods-hud" | "inventory-hud" | "mods-glass" => None,
-        "mods-hub" | "mods-menu" | "mods-mixed" | "mods-server" | "mods-sakura" => {
-            Some(ModPage::Mods)
-        }
+        "mods-hub" | "mods-menu" | "mods-mixed" | "mods-server" | "mods-sakura"
+        | "mods-sidebar" => Some(ModPage::Mods),
+        section if section.starts_with("settings-") => Some(ModPage::Settings),
         "crosshair-editor" => Some(ModPage::Mod(
             mako_mods::BUILTIN
                 .iter()
@@ -670,6 +670,10 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
             menu.open_themes();
         } else {
             menu.open(page);
+        }
+        menu.pin_sidebar(name == "mods-sidebar");
+        if let Some(section) = name.strip_prefix("settings-") {
+            menu.show_section(section);
         }
         menu
     });

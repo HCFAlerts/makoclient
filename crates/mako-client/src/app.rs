@@ -99,6 +99,7 @@ use crate::settings::Settings;
 use crate::sign_editor::SignEdit;
 use crate::sim::{Mount, Phase, Sim, TICK_SECONDS, camera_pitch, camera_yaw};
 use crate::skins::{Kind, Look, Skins, cache_dir};
+use crate::smooth_scroll::wheel_lines;
 use crate::sound::Sounds;
 use crate::survival::{self, Survival};
 use crate::tab_complete::TabCompletion;
@@ -380,13 +381,6 @@ fn settings_path() -> Option<std::path::PathBuf> {
 
 fn options_path() -> Option<std::path::PathBuf> {
     config_dir().map(|dir| dir.join("options.txt"))
-}
-
-fn wheel_lines(delta: MouseScrollDelta) -> f32 {
-    match delta {
-        MouseScrollDelta::LineDelta(_, y) => y,
-        MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
-    }
 }
 
 fn edit_key(code: KeyCode, ctrl: bool) -> Option<EditKey> {
@@ -3522,7 +3516,10 @@ impl App {
 
     fn open_mod_menu(&mut self) {
         self.mod_menu.open(crate::mod_menu::Page::HudEditor);
+        self.mod_menu
+            .set_options(&self.game_options, self.sounds.volumes());
         self.hud.server_ui.set_tab_down(false);
+        self.center_mod_menu_cursor();
         self.set_grab(false);
     }
 
@@ -3640,6 +3637,8 @@ impl App {
         };
         let (width, height) = gfx.renderer.size();
         let view = Viewport::new(width, height, self.gui_scale(width, height));
+        self.mod_menu
+            .set_options(&self.game_options, self.sounds.volumes());
         let info = self.hud_info();
         let ping = self.hud_ping();
         let keys = self.input.hud_keys(self.attack_held, self.use_held);
@@ -3694,6 +3693,7 @@ impl App {
             WindowEvent::CursorMoved { position, .. } => {
                 let (x, y) = (position.x as f32, position.y as f32);
                 self.mod_menu.cursor(x, y, view, &mut self.mods, &frame);
+                self.apply_mod_menu_options();
                 return true;
             }
             WindowEvent::MouseInput {
@@ -3707,16 +3707,12 @@ impl App {
                 ..
             } => {
                 self.mod_menu.release(*button, &mut self.mods);
+                self.apply_mod_menu_options();
                 return true;
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                self.mod_menu.wheel(
-                    wheel_notches(*delta),
-                    self.shift,
-                    view,
-                    &mut self.mods,
-                    &frame,
-                );
+                self.mod_menu
+                    .scroll(*delta, self.shift, view, &mut self.mods, &frame);
                 return true;
             }
             WindowEvent::KeyboardInput { event, .. } => {
@@ -3731,6 +3727,17 @@ impl App {
                 if self.ctrl && code == KeyCode::KeyZ && self.mod_menu.undo(&mut self.mods) {
                     return true;
                 }
+                let edit = match code {
+                    KeyCode::Backspace => Some(EditKey::Backspace),
+                    _ => edit_key(code, self.ctrl),
+                };
+                if let Some(edit) = edit
+                    && self
+                        .mod_menu
+                        .edit_search(edit, self.ctrl, self.shift, &mut self.clipboard)
+                {
+                    return true;
+                }
                 self.mod_menu
                     .key(code, event.text.as_deref(), self.shift, &mut self.mods)
             }
@@ -3739,10 +3746,44 @@ impl App {
         if outcome.click {
             self.sounds.ui_click();
         }
+        self.apply_mod_menu_options();
         if outcome.closed && self.in_game && self.game_focused() {
             self.set_grab(true);
         }
         true
+    }
+
+    fn apply_mod_menu_options(&mut self) {
+        if let Some(options) = self.mod_menu.take_options() {
+            self.game_options = options;
+            self.apply_options();
+            self.hud
+                .set_chat_settings(ChatSettings::from_options(&self.game_options));
+        }
+        if let Some(volumes) = self.mod_menu.take_volumes() {
+            for (sound, volume) in volumes {
+                self.sounds.volumes().set(sound, volume);
+            }
+        }
+        if self.mod_menu.take_save() {
+            self.save_options();
+            self.save_settings();
+        }
+    }
+
+    fn center_mod_menu_cursor(&mut self) {
+        let Some(gfx) = &self.gfx else {
+            return;
+        };
+        let (width, height) = gfx.renderer.size();
+        let view = Viewport::new(width, height, self.gui_scale(width, height));
+        let Some((x, y)) = self.mod_menu.take_cursor_request(view) else {
+            return;
+        };
+        let center = winit::dpi::PhysicalPosition::new(f64::from(x), f64::from(y));
+        if let Err(error) = gfx.window.set_cursor_position(center) {
+            log::debug!("cannot move the cursor to the centre: {error}");
+        }
     }
 
     fn view_frustum(&self, camera: &Camera) -> Frustum {

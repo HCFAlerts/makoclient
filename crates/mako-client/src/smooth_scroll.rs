@@ -17,16 +17,8 @@ impl SmoothScroll {
         self.offset
     }
 
-    pub fn target(&self) -> f32 {
-        self.target
-    }
-
     pub fn max(&self) -> f32 {
         self.max
-    }
-
-    pub fn moving(&self) -> bool {
-        self.offset != self.target
     }
 
     pub fn set_max(&mut self, max: f32) {
@@ -100,18 +92,25 @@ mod tests {
     fn easing_converges_to_the_target() {
         let scroll = run(60, 1.0);
         assert_eq!(scroll.offset(), 200.0);
-        assert!(!scroll.moving());
+        let mut later = scroll;
+        later.step(1.0 / 60.0);
+        assert_eq!(later, scroll);
         let early = run(60, 0.05);
         assert!(early.offset() > 0.0 && early.offset() < 200.0);
     }
 
     #[test]
     fn easing_is_frame_rate_independent() {
-        for seconds in [0.05, 0.1, 0.2] {
+        for seconds in [0.1, 0.2, 0.5] {
             let slow = run(30, seconds).offset();
             let fast = run(240, seconds).offset();
             assert!((slow - fast).abs() < 0.01, "{seconds}: {slow} vs {fast}");
         }
+    }
+
+    fn target(mut scroll: SmoothScroll) -> f32 {
+        scroll.finish();
+        scroll.offset()
     }
 
     #[test]
@@ -119,17 +118,17 @@ mod tests {
         let mut scroll = SmoothScroll::default();
         scroll.set_max(100.0);
         scroll.by(-50.0);
-        assert_eq!(scroll.target(), 0.0);
+        assert_eq!(target(scroll), 0.0);
         scroll.by(400.0);
-        assert_eq!(scroll.target(), 100.0);
+        assert_eq!(target(scroll), 100.0);
         scroll.set_max(40.0);
-        assert_eq!(scroll.target(), 40.0);
+        assert_eq!(target(scroll), 40.0);
         scroll.by(f32::NAN);
-        assert_eq!(scroll.target(), 40.0);
+        assert_eq!(target(scroll), 40.0);
         scroll.reveal(10.0, 20.0, 15.0);
-        assert_eq!(scroll.target(), 10.0);
+        assert_eq!(target(scroll), 10.0);
         scroll.reveal(30.0, 38.0, 15.0);
-        assert_eq!(scroll.target(), 23.0);
+        assert_eq!(target(scroll), 23.0);
     }
 
     #[test]

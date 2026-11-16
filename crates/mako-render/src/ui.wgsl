@@ -33,7 +33,7 @@ struct VertexOut {
     @location(2) local: vec2<f32>,
     @location(3) half_size: vec2<f32>,
     @location(4) shape: vec2<f32>,
-    @location(5) bounds: vec4<f32>,
+    @location(5) @interpolate(flat) bounds: vec4<f32>,
 };
 
 @vertex

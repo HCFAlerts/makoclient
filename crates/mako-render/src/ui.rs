@@ -1482,6 +1482,28 @@ mod tests {
     }
 
     #[test]
+    fn clip_rects_are_scaled_and_reset_every_frame() {
+        let mut ui = Ui::new();
+        ui.begin(200, 200, 2.0);
+        ui.rect(0.0, 0.0, 10.0, 10.0, rgb(0), 0.0);
+        ui.set_clip(Some((5.0, 10.0, 20.0, 30.0)));
+        ui.rect(0.0, 0.0, 10.0, 10.0, rgb(0), 0.0);
+        ui.set_clip(None);
+        ui.rect(0.0, 0.0, 10.0, 10.0, rgb(0), 0.0);
+        assert!(ui.vertices[..4].iter().all(|v| v.clip == NO_CLIP));
+        assert!(
+            ui.vertices[4..8]
+                .iter()
+                .all(|v| v.clip == [10.0, 20.0, 50.0, 80.0])
+        );
+        assert!(ui.vertices[8..].iter().all(|v| v.clip == NO_CLIP));
+        ui.set_clip(Some((0.0, 0.0, 1.0, 1.0)));
+        ui.begin(200, 200, 2.0);
+        ui.rect(0.0, 0.0, 10.0, 10.0, rgb(0), 0.0);
+        assert!(ui.vertices.iter().all(|v| v.clip == NO_CLIP));
+    }
+
+    #[test]
     fn colors_from_hex() {
         assert_eq!(rgb(0xff0000), [1.0, 0.0, 0.0, 1.0]);
         assert_eq!(rgba(0x0772fe, 0.5)[3], 0.5);
