@@ -24,6 +24,10 @@ impl Gate {
         self.idle.notify_all();
     }
 
+    pub fn busy(&self) -> bool {
+        self.pending.load(Ordering::Acquire) > 0
+    }
+
     pub fn wait_idle(&self) -> bool {
         self.wait_below(1)
     }
@@ -225,8 +229,10 @@ mod tests {
     #[test]
     fn wait_below_returns_once_enough_jobs_finish() {
         let gate = Arc::new(Gate::default());
+        assert!(!gate.busy());
         gate.begin();
         gate.begin();
+        assert!(gate.busy());
         gate.wait_below(3);
         let worker = Arc::clone(&gate);
         let handle = std::thread::spawn(move || {
@@ -238,5 +244,6 @@ mod tests {
         handle.join().unwrap();
         gate.finish();
         gate.wait_idle();
+        assert!(!gate.busy());
     }
 }
