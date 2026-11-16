@@ -4777,6 +4777,7 @@ impl App {
             .set_look(self.sim.player.yaw, self.sim.player.pitch);
         self.hand.advance(dt, carried);
         if self.view_perspective().is_third()
+            || self.mods.freelook.is_active()
             || self.hud.hidden
             || self.free_fly
             || self.camera_entity.is_some()
@@ -6720,6 +6721,87 @@ mod tests {
         assert!(!app.mods.freelook.is_active());
         assert_eq!(app.view_perspective(), Perspective::First);
         assert_eq!((app.sim.player.yaw, app.sim.player.pitch), angles);
+    }
+
+    fn hold_freelook_app() -> (App, LookTrigger) {
+        let mut app = zoom_app();
+        app.world = demo_world();
+        app.mods.toggle(mako_mods::FREELOOK);
+        assert!(app.mods.config.set_value(
+            mako_mods::FREELOOK,
+            "key",
+            SettingValue::Key(back_button())
+        ));
+        (app, LookTrigger::Mouse(MouseButton::Back))
+    }
+
+    fn sent_look(app: &mut App) -> Option<(f32, f32)> {
+        let input = app.input.physics();
+        match app.sim.tick(&app.world, &input)?.packet {
+            mako_physics::MovePacket::Look { yaw, pitch, .. }
+            | mako_physics::MovePacket::PositionLook { yaw, pitch, .. } => Some((yaw, pitch)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn freelook_does_not_change_the_look_sent_to_the_server() {
+        let (mut app, key) = hold_freelook_app();
+        app.mouse_motion((50.0, 10.0));
+        let sent = sent_look(&mut app);
+        assert!(sent.is_some());
+        let angles = (app.sim.player.yaw, app.sim.player.pitch);
+
+        assert!(app.playing_bind(key, true, false, false));
+        for delta in [(120.0, -40.0), (-300.0, 900.0), (15.0, 3.0)] {
+            app.mouse_motion(delta);
+            assert_eq!(sent_look(&mut app), None);
+        }
+        assert_eq!((app.sim.player.yaw, app.sim.player.pitch), angles);
+        assert!(app.playing_bind(key, false, false, false));
+        assert_eq!(sent_look(&mut app), None);
+
+        app.mouse_motion((120.0, -40.0));
+        assert_ne!(sent_look(&mut app), sent);
+    }
+
+    #[test]
+    fn releasing_freelook_restores_the_view_mode_and_angles() {
+        let (mut app, key) = hold_freelook_app();
+        for perspective in [Perspective::First, Perspective::Front] {
+            app.perspective = perspective;
+            let camera = app.render_camera(0.0);
+            let (yaw, pitch) = (camera.yaw, camera.pitch);
+
+            assert!(app.playing_bind(key, true, false, false));
+            assert!(app.view_perspective().is_third());
+            app.mouse_motion((200.0, 80.0));
+            let held = app.render_camera(0.0);
+            assert_ne!((held.yaw, held.pitch), (yaw, pitch));
+
+            assert!(app.playing_bind(key, false, false, false));
+            assert!(!app.mods.freelook.is_active());
+            assert_eq!(app.view_perspective(), perspective);
+            let released = app.render_camera(0.0);
+            assert_eq!((released.yaw, released.pitch), (yaw, pitch));
+        }
+    }
+
+    #[test]
+    fn held_freelook_hides_the_hand_in_both_view_settings() {
+        let (mut app, key) = hold_freelook_app();
+        for third_person in [true, false] {
+            assert!(app.mods.config.set_value(
+                mako_mods::FREELOOK,
+                "third_person",
+                SettingValue::Bool(third_person)
+            ));
+            assert!(hand_is_drawn(&mut app));
+            assert!(app.playing_bind(key, true, false, false));
+            assert!(!hand_is_drawn(&mut app));
+            assert!(app.playing_bind(key, false, false, false));
+            assert!(hand_is_drawn(&mut app));
+        }
     }
 
     fn hand_is_drawn(app: &mut App) -> bool {
