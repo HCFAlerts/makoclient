@@ -1352,7 +1352,9 @@ fn particle_scene(
         }
     }
     let [bx, by, bz] = at(0.0, -1.0).map(|v| v.floor() as i32);
-    let stone = particles.texture(mako_world::BlockState::new(1, 0));
+    let stone = particles
+        .texture(mako_world::BlockState::new(1, 0))
+        .map(mako_particles::BlockTexture::plain);
     mako_particles::break_block(&mut particles.system, [bx, by, bz], stone);
     mako_particles::explosion(
         &mut particles.system,

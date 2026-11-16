@@ -281,6 +281,25 @@ impl BiomeColors {
         self.maps[kind as usize][y * MAP_SIDE + x]
     }
 
+    pub fn blended(
+        &self,
+        kind: Kind,
+        [x, y, z]: [i32; 3],
+        biome_at: impl Fn(i32, i32) -> u8,
+    ) -> [u8; 3] {
+        let mut sum = [0u32; 3];
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let (cx, cz) = (x + dx, z + dz);
+                let color = self.color_at(kind, biome_at(cx, cz), y, self.column_noise(cx, cz));
+                for (total, channel) in sum.iter_mut().zip(color) {
+                    *total += u32::from(channel);
+                }
+            }
+        }
+        sum.map(|total| (total / 9) as u8)
+    }
+
     pub fn color_at(&self, kind: Kind, biome: u8, y: i32, noise: ColumnNoise) -> [u8; 3] {
         if kind == Kind::Water || MESA.contains(&biome) {
             return self.color(kind, biome);
@@ -363,6 +382,19 @@ mod tests {
         let c = colors();
         assert_eq!(c.color(Kind::Grass, 1), [50, 173, 1]);
         assert_eq!(c.color(Kind::Foliage, 1), [50, 173, 2]);
+    }
+
+    #[test]
+    fn blended_colour_averages_the_nine_surrounding_columns() {
+        let c = colors();
+        let plains = c.color(Kind::Foliage, 1);
+        assert_eq!(c.blended(Kind::Foliage, [5, 64, 5], |_, _| 1), plains);
+        let desert = c.color(Kind::Foliage, 2);
+        let mixed = c.blended(Kind::Foliage, [5, 64, 5], |x, _| if x < 5 { 2 } else { 1 });
+        for channel in 0..3 {
+            let expected = (3 * u32::from(desert[channel]) + 6 * u32::from(plains[channel])) / 9;
+            assert_eq!(u32::from(mixed[channel]), expected);
+        }
     }
 
     #[test]

@@ -6,9 +6,24 @@ use crate::{Particle, Rng, move_by};
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Sprite {
     Sheet { cell: [i32; 2] },
-    Block { rect: [f32; 4] },
+    Block { rect: [f32; 4], tint: [f32; 3] },
     Item { rect: [f32; 4] },
     Footprint,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BlockTexture {
+    pub rect: [f32; 4],
+    pub tint: [f32; 3],
+}
+
+impl BlockTexture {
+    pub const fn plain(rect: [f32; 4]) -> Self {
+        Self {
+            rect,
+            tint: [1.0; 3],
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
