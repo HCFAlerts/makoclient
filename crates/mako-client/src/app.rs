@@ -64,7 +64,7 @@ use crate::demo::{SPAWN, demo_world, section_positions};
 use crate::font::BitmapFont;
 use crate::fov::{self, FovEase};
 use crate::framestats::{MOUSE_COUNTS_PER_EVENT, Scene, spawn_heavy, tick_heavy};
-use crate::game_options::{Clouds, GameOptions};
+use crate::game_options::{Clouds, FullscreenMode, GameOptions};
 use crate::gear;
 use crate::hand::{self, Carried, HandState};
 use crate::heads;
@@ -475,7 +475,7 @@ pub fn cloud_settings(options: &GameOptions) -> CloudSettings {
     }
 }
 
-fn fullscreen_mode(window: &Window) -> Fullscreen {
+fn fullscreen_mode(window: &Window, mode: FullscreenMode) -> Fullscreen {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let wayland = window
         .window_handle()
@@ -486,6 +486,9 @@ fn fullscreen_mode(window: &Window) -> Fullscreen {
     let Some(monitor) = window.current_monitor() else {
         return Fullscreen::Borderless(None);
     };
+    if mode == FullscreenMode::Borderless {
+        return Fullscreen::Borderless(Some(monitor));
+    }
     let desktop = monitor.size();
     let key = |mode: &winit::monitor::VideoModeHandle| {
         (
@@ -499,6 +502,10 @@ fn fullscreen_mode(window: &Window) -> Fullscreen {
         Some(mode) => Fullscreen::Exclusive(mode),
         None => Fullscreen::Borderless(Some(monitor)),
     }
+}
+
+fn fullscreen_kind(fullscreen: Option<&Fullscreen>) -> Option<bool> {
+    fullscreen.map(|f| matches!(f, Fullscreen::Exclusive(_)))
 }
 
 pub fn apply_video_options(renderer: &mut Renderer, options: &GameOptions) {
@@ -1259,9 +1266,11 @@ impl App {
         gfx.renderer.set_brightness(options.gamma);
         apply_video_options(&mut gfx.renderer, options);
         let want_fs = options.fullscreen || self.frame_stats.as_ref().is_some_and(|s| s.fullscreen);
-        if !self.options.smoke && gfx.window.fullscreen().is_some() != want_fs {
-            gfx.window
-                .set_fullscreen(want_fs.then(|| fullscreen_mode(&gfx.window)));
+        let wanted = want_fs.then(|| fullscreen_mode(&gfx.window, options.fullscreen_mode));
+        let changed =
+            fullscreen_kind(gfx.window.fullscreen().as_ref()) != fullscreen_kind(wanted.as_ref());
+        if !self.options.smoke && changed {
+            gfx.window.set_fullscreen(wanted);
             if want_fs && gfx.window.fullscreen().is_none() {
                 gfx.window
                     .set_fullscreen(Some(Fullscreen::Borderless(None)));
