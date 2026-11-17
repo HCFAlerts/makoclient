@@ -409,9 +409,9 @@ pub struct RenderTimings {
     pub finish: Duration,
 }
 
-pub fn instance_flags(backends: wgpu::Backends) -> wgpu::InstanceFlags {
+pub fn instance_flags() -> wgpu::InstanceFlags {
     let flags = wgpu::InstanceFlags::from_build_config();
-    if cfg!(debug_assertions) || backends.contains(wgpu::Backends::DX12) {
+    if cfg!(debug_assertions) {
         flags
     } else {
         flags.difference(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL)
@@ -2028,18 +2028,9 @@ mod tests {
     use wgpu::PresentMode::{Fifo, FifoRelaxed, Immediate, Mailbox};
 
     #[test]
-    fn d3d12_keeps_indirect_validation_for_the_section_instance_index() {
+    fn release_builds_skip_indirect_validation_on_every_backend() {
         let indirect = wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL;
-        assert!(instance_flags(wgpu::Backends::DX12).contains(indirect));
-        assert!(instance_flags(wgpu::Backends::all()).contains(indirect));
-        for backends in backend_candidates() {
-            if backends.contains(wgpu::Backends::DX12) {
-                assert!(instance_flags(backends).contains(indirect));
-            }
-        }
-        if !cfg!(debug_assertions) {
-            assert!(!instance_flags(wgpu::Backends::VULKAN).contains(indirect));
-        }
+        assert_eq!(instance_flags().contains(indirect), cfg!(debug_assertions));
     }
 
     #[test]

@@ -30,6 +30,38 @@ const SECTION_EXTENT: f32 = 16.0;
 const INDIRECT_STRIDE: u64 = std::mem::size_of::<DrawIndexedIndirect>() as u64;
 const REGION_CHUNKS: i32 = 8;
 
+const fn id_layout(
+    attribute: &'static [wgpu::VertexAttribute; 1],
+) -> wgpu::VertexBufferLayout<'static> {
+    wgpu::VertexBufferLayout {
+        array_stride: 4,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: attribute,
+    }
+}
+
+const fn id_attribute(location: u32) -> [wgpu::VertexAttribute; 1] {
+    [wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Uint32,
+        offset: 0,
+        shader_location: location,
+    }]
+}
+
+const SECTION_ID: [wgpu::VertexAttribute; 1] = id_attribute(1);
+const TILE_ID: [wgpu::VertexAttribute; 1] = id_attribute(2);
+const SECTION_ID_LAYOUT: wgpu::VertexBufferLayout<'static> = id_layout(&SECTION_ID);
+pub(crate) const TILE_ID_LAYOUT: wgpu::VertexBufferLayout<'static> = id_layout(&TILE_ID);
+
+pub(crate) fn instance_ids(device: &wgpu::Device, count: u32) -> wgpu::Buffer {
+    let ids: Vec<u32> = (0..count).collect();
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("instance ids"),
+        contents: bytemuck::cast_slice(&ids),
+        usage: wgpu::BufferUsages::VERTEX,
+    })
+}
+
 pub fn vertex_page_len(device_type: wgpu::DeviceType, max_buffer_size: u64) -> u32 {
     let want = match device_type {
         wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::Cpu => PAGE_VERTICES_INTEGRATED,
@@ -174,6 +206,7 @@ pub struct WorldRenderer {
     origin_buffer: wgpu::Buffer,
     palette_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
+    section_ids: wgpu::Buffer,
     atlas: BlockAtlas,
     terrain: TerrainSettings,
     pages: Vec<Page>,
@@ -561,11 +594,14 @@ impl WorldRenderer {
                     module: &shader,
                     entry_point: Some("vs_main"),
                     compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: VERTEX_SIZE,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Uint32x3],
-                    })],
+                    buffers: &[
+                        Some(wgpu::VertexBufferLayout {
+                            array_stride: VERTEX_SIZE,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &wgpu::vertex_attr_array![0 => Uint32x3],
+                        }),
+                        Some(SECTION_ID_LAYOUT),
+                    ],
                 },
                 primitive: wgpu::PrimitiveState {
                     cull_mode: cull,
@@ -618,6 +654,7 @@ impl WorldRenderer {
             origin_buffer,
             palette_buffer,
             index_buffer,
+            section_ids: instance_ids(device, MAX_SECTION_SLOTS as u32),
             atlas: atlas.clone(),
             terrain,
             pages: Vec::new(),
@@ -1249,6 +1286,7 @@ impl WorldRenderer {
         }
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        pass.set_vertex_buffer(1, self.section_ids.slice(..));
         if self.multi_draw {
             let Some(indirect) = &self.indirect_buffer else {
                 return;

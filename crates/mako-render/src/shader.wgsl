@@ -48,7 +48,7 @@ fn palette_tint(base: u32, index: u32) -> vec3<f32> {
 
 struct VertexInput {
     @location(0) packed: vec3<u32>,
-    @builtin(instance_index) section: u32,
+    @location(1) section: u32,
 };
 
 struct VertexOutput {

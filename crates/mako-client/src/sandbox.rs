@@ -1248,7 +1248,7 @@ mod tests {
         let backends = mako_render::backend_candidates()[0];
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends,
-            flags: mako_render::instance_flags(backends),
+            flags: mako_render::instance_flags(),
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let mut renderer = pollster::block_on(mako_render::Renderer::offscreen(
@@ -1341,6 +1341,15 @@ mod tests {
             stats.resident_vertices as f64 / 1e6,
             stats.pages
         );
+        if let Some(path) = std::env::var_os("MAKO_LOAD_CAPTURE") {
+            let image = renderer.capture(&camera).expect("capture");
+            let shot = mako_render::Screenshot {
+                width: image.width,
+                height: image.height,
+                rgba: image.rgba,
+            };
+            crate::screenshot::write_png(std::path::Path::new(&path), &shot).expect("png");
+        }
         renderer.set_gpu_timing(true);
         for turning in [false, true] {
             for _ in 0..30 {
@@ -1369,6 +1378,29 @@ mod tests {
             }
             steady.print(if turning { "turning" } else { "still" }, &renderer);
         }
+    }
+
+    #[test]
+    #[ignore = "measurement, run with --release --ignored --nocapture"]
+    fn column_generation_cost() {
+        let terrain = Terrain::new(0);
+        let (mut generate, mut light) = (Duration::ZERO, Duration::ZERO);
+        let count = 256;
+        for i in 0..count {
+            let (cx, cz) = (i % 16 + 40, i / 16 - 30);
+            let t = Instant::now();
+            let column = column_at(&terrain, None, cx, cz);
+            generate += t.elapsed();
+            let t = Instant::now();
+            let column = light_alone(column);
+            light += t.elapsed();
+            assert!(column.sections.iter().any(Option::is_some));
+        }
+        println!(
+            "per column: generate {:.2} ms, light {:.2} ms",
+            generate.as_secs_f64() * 1e3 / f64::from(count),
+            light.as_secs_f64() * 1e3 / f64::from(count)
+        );
     }
 
     #[test]
