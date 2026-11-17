@@ -37,8 +37,8 @@ use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START};
 use mako_world::tiles::STANDING_SIGN;
 use mako_world::{
     ColumnPos, EQUIPMENT_SLOTS, Entities, Entity, EntityKind, Medium, OBJECT_ARMOR_STAND,
-    OBJECT_ITEM, OBJECT_ITEM_FRAME, SKIN_PART_CAPE, SLOT_HELD, SectionPos, TileData, TileKind,
-    World, Worn,
+    OBJECT_ITEM, OBJECT_ITEM_FRAME, PlayerInfo, PlayerListUpdate, SKIN_PART_CAPE, SLOT_HELD,
+    SectionPos, TileData, TileKind, World, Worn,
     item_data::{ITEM_BOW, is_sword},
     mob_size, object_size,
 };
@@ -114,6 +114,8 @@ const TITLE: &str = "Mako Client";
 const JOIN_STAGE_TIMEOUT: Duration = Duration::from_secs(25);
 const SMOKE_FRAMES: u32 = 120;
 const MAX_HEALTH: f32 = 20.0;
+const UNKNOWN_COMMAND: &str = "Unknown command. Try /help for a list of commands.";
+const LOCAL_PLAYER_UUID: u128 = 0;
 const OWN_DEATH_TICKS: f32 = 20.0;
 const MAX_AIR: i16 = 300;
 const MOB_HORSE: u8 = 100;
@@ -1416,6 +1418,19 @@ impl App {
         self.hud = self.new_hud();
         self.hud.set_lang(self.lang.clone());
         self.hud.server_ui.set_local_name(&self.player_name);
+        if self.net.is_none() {
+            self.world
+                .players
+                .apply(PlayerListUpdate::Add(vec![PlayerInfo {
+                    uuid: LOCAL_PLAYER_UUID,
+                    name: self.player_name.clone(),
+                    properties: Vec::new(),
+                    gamemode: 0,
+                    ping: 0,
+                    display_name: None,
+                    textures: None,
+                }]));
+        }
         self.perspective = Perspective::First;
         self.game_frames = 0;
         self.capture_requested = false;
@@ -3263,10 +3278,10 @@ impl App {
                 self.input.set(Action::Sneak, pressed);
             }
             Action::PlayerList => self.hud.server_ui.set_tab_down(pressed),
-            Action::Chat if first && self.net.is_some() => {
+            Action::Chat if first && self.in_game => {
                 self.open_screen(Screen::Chat(String::new()));
             }
-            Action::Command if first && self.net.is_some() => {
+            Action::Command if first && self.in_game => {
                 self.open_screen(Screen::Chat("/".to_string()));
             }
             Action::Inventory if first => self.open_container(),
@@ -3801,7 +3816,11 @@ impl App {
 
     fn send_typed_chat(&mut self, text: &str) {
         if self.hud.can_send_chat(text) {
-            self.send_chat(text);
+            if self.net.is_some() {
+                self.send_chat(text);
+            } else {
+                self.local_chat(text);
+            }
             return;
         }
         let message = self
@@ -3814,6 +3833,25 @@ impl App {
             1,
             Instant::now(),
         );
+    }
+
+    fn local_chat(&mut self, text: &str) {
+        let now = Instant::now();
+        let white = mako_render::rgb(0xffffff);
+        if text.starts_with('/') {
+            let message = self
+                .lang
+                .get("commands.generic.notFound")
+                .unwrap_or(UNKNOWN_COMMAND);
+            let line = format!("\u{a7}c{message}");
+            self.hud.push_chat(chat::legacy(&line, white), 0, now);
+            return;
+        }
+        if text.trim().is_empty() {
+            return;
+        }
+        let line = format!("<{}> {text}", self.player_name);
+        self.hud.push_chat(chat::legacy(&line, white), 0, now);
     }
 
     fn tab_complete_chat(&mut self, mut text: String) {
@@ -6054,7 +6092,7 @@ impl ApplicationHandler for App {
                             return;
                         }
                         match code {
-                            KeyCode::Enter if self.net.is_some() => {
+                            KeyCode::Enter if self.in_game => {
                                 self.open_screen(Screen::Chat(String::new()));
                             }
                             KeyCode::KeyF => self.toggle_free_fly(),
@@ -6421,6 +6459,42 @@ mod tests {
         app.sim.spawn(SPAWN.0, SPAWN.1, SPAWN.2, SPAWN.3, SPAWN.4);
         app.sim.sync_camera(&mut app.camera);
         app
+    }
+
+    #[test]
+    fn chat_opens_in_singleplayer_without_a_connection() {
+        let mut app = zoom_app();
+        assert!(app.net.is_none());
+        assert!(app.bind_event(Bind::Key(KeyCode::KeyT), true, false));
+        assert_eq!(app.hud.screen, Screen::Chat(String::new()));
+    }
+
+    #[test]
+    fn singleplayer_chat_echoes_the_local_name_and_rejects_commands() {
+        let mut app = zoom_app();
+        app.player_name = "Steve".to_string();
+        app.send_typed_chat("hello");
+        app.send_typed_chat("/time set day");
+        assert_eq!(
+            app.hud.chat_message_texts(),
+            vec!["<Steve> hello".to_string(), UNKNOWN_COMMAND.to_string()]
+        );
+    }
+
+    #[test]
+    fn singleplayer_tab_list_has_only_the_local_player() {
+        let mut app = zoom_app();
+        app.player_name = "Steve".to_string();
+        app.world = World::new();
+        app.enter_game();
+        assert_eq!(app.world.players.len(), 1);
+        assert_eq!(
+            app.world
+                .players
+                .get(LOCAL_PLAYER_UUID)
+                .map(|p| p.name.as_str()),
+            Some("Steve")
+        );
     }
 
     #[test]
