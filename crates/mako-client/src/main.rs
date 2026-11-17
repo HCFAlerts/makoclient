@@ -17,6 +17,7 @@ mod chat_item;
 mod chat_view;
 mod clipboard;
 mod containers;
+mod cosmetics;
 mod crash;
 mod crosshair;
 mod debug_screen;

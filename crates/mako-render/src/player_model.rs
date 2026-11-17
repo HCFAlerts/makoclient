@@ -927,6 +927,28 @@ mod tests {
     }
 
     #[test]
+    fn cape_swing_stays_in_range_for_fast_movement() {
+        let steps = [-2.0, -0.5, 0.0, 0.5, 2.0];
+        for &dx in &steps {
+            for &dy in &[-3.0, 0.0, 3.0] {
+                for &dz in &steps {
+                    for yaw in [0.0, 90.0, 180.0, 270.0, -45.0] {
+                        for bob in [0.0, 0.5, 1.0] {
+                            for sneaking in [false, true] {
+                                let swing =
+                                    CapeSwing::new([dx, dy, dz], yaw, 1234.5, bob, sneaking);
+                                assert!(swing.lift.is_finite() && swing.side.is_finite());
+                                assert!((-33.0..=237.0).contains(&swing.lift), "{swing:?}");
+                                assert!(swing.side.abs() <= 142.0, "{swing:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_inventory_model_turns_toward_the_mouse() {
         let centered = InventoryLook::new(0.0, 0.0);
         assert_eq!(centered.body_yaw, 0.0);
