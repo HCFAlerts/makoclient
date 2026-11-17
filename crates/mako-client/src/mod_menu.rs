@@ -31,16 +31,16 @@ const CARD_MIN_W: f32 = 110.0;
 const RAIL_W: f32 = 36.0;
 const DRAWER_W: f32 = 122.0;
 const DRAWER_SECONDS: f32 = 0.16;
-const HEADER_H: f32 = 42.0;
-const TAB_H: f32 = 26.0;
+const HEADER_H: f32 = 44.0;
+const TAB_H: f32 = 28.0;
 const TAB_PAD: f32 = 12.0;
 const TAB_SECONDS: f32 = 0.18;
 const HELP_DELAY: f32 = 0.35;
 const HELP_W: f32 = 176.0;
 const HELP_TEXT: f32 = 5.4;
 const SIDE_ROW_H: f32 = 26.0;
-const SEARCH_H: f32 = 22.0;
-const GEAR_BUTTON: f32 = 16.0;
+const SEARCH_H: f32 = 24.0;
+const GEAR_BUTTON: f32 = 18.0;
 const SWITCH_W: f32 = 22.0;
 const SWITCH_H: f32 = 11.0;
 const SLIDER_W: f32 = 84.0;
@@ -58,8 +58,8 @@ const CARD_FOCUS: isize = 3;
 const GAP: f32 = 10.0;
 const HANDLE: f32 = 4.0;
 const PANEL_RADIUS: f32 = 10.0;
-const ROW_H: f32 = 24.0;
-const ROW_GAP: f32 = 5.0;
+const ROW_H: f32 = 26.0;
+const ROW_GAP: f32 = 6.0;
 const SECTION_H: f32 = 20.0;
 const EDITOR_GEAR: f32 = 7.5;
 const PICKER_W: f32 = 128.0;
@@ -922,7 +922,7 @@ struct Caps {
 }
 
 const TAB: Caps = Caps {
-    size: 6.2,
+    size: 6.8,
     weight: Weight::SemiBold,
     tracking: 1.0,
 };
@@ -3008,7 +3008,7 @@ impl ModMenu {
             0.0,
         );
 
-        let top = p.y + HEADER_H + 12.0;
+        let top = p.y + HEADER_H + 14.0;
         let body = Rect::new(
             left + PAD,
             top,
@@ -3656,7 +3656,7 @@ impl ModMenu {
         };
         ui.stroke(rect.x, rect.y, rect.w, rect.h, edge, 4.0, 0.6);
         let center = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
-        gear_icon(ui, center, rect.w * 0.34, rgb(TEXT));
+        gear_icon(ui, center, rect.w * 0.37, rgb(TEXT));
         self.push(rect, hit);
     }
 
@@ -5419,6 +5419,11 @@ mod tests {
         assert!(menu.picker.is_some());
         let outcome = click(&mut menu, &mut mods, &fixture, Hit::Card(usize::MAX));
         assert!(!outcome.click && menu.picker.is_none());
+        for _ in 0..40 {
+            menu.scroll(lines(-1.0), false, VIEW, &mut mods, &fixture.frame());
+        }
+        settle(&mut menu);
+        draw(&mut menu, &mods, &fixture);
         drag_slider_to(
             &mut menu,
             &mut mods,
