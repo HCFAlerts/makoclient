@@ -8,8 +8,9 @@ use mako_physics::floor_double;
 use mako_render::MeshQueue;
 use mako_world::light::light_alone;
 use mako_world::{BlockState, Column, ColumnPos, Section, World};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::chunk_ram::{self, RamStats, RamStore};
 use crate::saves::column_from_saved;
 
 const MIN_VIEW: i32 = 2;
@@ -21,11 +22,18 @@ const MAX_WORKERS: usize = 16;
 const INTAKE_BUDGET: Duration = Duration::from_millis(2);
 
 type Delivery = (i32, i32, Column);
-type Job = (i32, i32, Option<SavedChunk>);
+type Job = (i32, i32, Option<SavedChunk>, Option<u64>);
+type Parcel = (i32, i32, u64, Box<Column>);
+
+enum Work {
+    Park(Parcel),
+    Load(Job),
+}
 
 #[derive(Default)]
 struct Board {
     jobs: Vec<Job>,
+    parcels: Vec<Parcel>,
     stopped: bool,
 }
 
@@ -34,23 +42,31 @@ struct Shared {
     board: Mutex<Board>,
     wake: Condvar,
     done: Mutex<VecDeque<Delivery>>,
+    ram: Mutex<RamStore>,
 }
 
 impl Shared {
-    fn next_job(&self) -> Option<Job> {
+    fn next_work(&self) -> Option<Work> {
         let mut board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
             if board.stopped {
                 return None;
             }
+            if let Some(parcel) = board.parcels.pop() {
+                return Some(Work::Park(parcel));
+            }
             if let Some(job) = board.jobs.pop() {
-                return Some(job);
+                return Some(Work::Load(job));
             }
             board = self
                 .wake
                 .wait(board)
                 .unwrap_or_else(PoisonError::into_inner);
         }
+    }
+
+    fn ram(&self) -> std::sync::MutexGuard<'_, RamStore> {
+        self.ram.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -67,6 +83,12 @@ pub struct Practice {
     wanted: Vec<(i32, i32)>,
     withdrawn: Vec<Job>,
     arrived: VecDeque<Delivery>,
+    parked: FxHashMap<(i32, i32), u64>,
+    parked_seq: u64,
+    ram_mib: u32,
+    ram_on: bool,
+    ram_report: bool,
+    ram_hits: u64,
     shared: Arc<Shared>,
 }
 
@@ -105,6 +127,48 @@ impl Practice {
 
     pub fn take_evicted(&mut self) -> Vec<(i32, i32, SavedChunk)> {
         std::mem::take(&mut self.evicted)
+    }
+
+    pub fn set_ram_cap(&mut self, mib: u32) {
+        if mib != self.ram_mib {
+            self.ram_mib = mib;
+            let cap = chunk_ram::cap_bytes(mib, mako_sysmem::total_memory());
+            self.ram_on = cap > 0;
+            self.shared.ram().set_cap(cap);
+        }
+    }
+
+    pub fn park(&mut self, cx: i32, cz: i32, column: Column) {
+        if !self.ram_on {
+            return;
+        }
+        self.parked_seq += 1;
+        self.parked.insert((cx, cz), self.parked_seq);
+        self.shared
+            .board
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .parcels
+            .push((cx, cz, self.parked_seq, Box::new(column)));
+        self.shared.wake.notify_one();
+    }
+
+    pub fn ram_stats(&self) -> RamStats {
+        self.shared.ram().stats()
+    }
+
+    fn log_ram(&mut self, always: bool) {
+        let stats = self.ram_stats();
+        if always || stats.hits != self.ram_hits {
+            self.ram_hits = stats.hits;
+            log::info!(
+                "chunk RAM store: {} columns, {:.1} MiB, {} hits, {} misses",
+                stats.columns,
+                stats.bytes as f64 / f64::from(1u32 << 20),
+                stats.hits,
+                stats.misses
+            );
+        }
     }
 
     fn unload_far(&mut self) -> Vec<(i32, i32)> {
@@ -152,6 +216,7 @@ impl Practice {
 
 impl Drop for Practice {
     fn drop(&mut self) {
+        self.log_ram(true);
         self.shared
             .board
             .lock()
@@ -184,6 +249,9 @@ pub fn open(
         loaded.insert((x, z));
     }
     let shared = Arc::new(Shared::default());
+    let ram_mib = chunk_ram::DEFAULT_CAP_MIB;
+    let ram_cap = chunk_ram::cap_bytes(ram_mib, mako_sysmem::total_memory());
+    shared.ram().set_cap(ram_cap);
     spawn_workers(terrain, &shared);
     let session = Practice {
         spawn,
@@ -198,6 +266,12 @@ pub fn open(
         wanted: Vec::new(),
         withdrawn: Vec::new(),
         arrived: VecDeque::new(),
+        parked: FxHashMap::default(),
+        parked_seq: 0,
+        ram_mib,
+        ram_on: ram_cap > 0,
+        ram_report: false,
+        ram_hits: 0,
         shared,
     };
     (session, world, start)
@@ -243,6 +317,24 @@ fn lit_column(terrain: &Terrain, saved: Option<&SavedChunk>, cx: i32, cz: i32) -
     light_alone(column_at(terrain, saved, cx, cz))
 }
 
+fn load_column(
+    terrain: &Terrain,
+    shared: &Shared,
+    saved: Option<&SavedChunk>,
+    seq: Option<u64>,
+    cx: i32,
+    cz: i32,
+) -> Column {
+    let packed = seq.and_then(|seq| shared.ram().take((cx, cz), seq));
+    match packed.as_deref().and_then(chunk_ram::unpack) {
+        Some(mut column) => {
+            column.biomes = terrain.biomes(cx, cz);
+            light_alone(column)
+        }
+        None => lit_column(terrain, saved, cx, cz),
+    }
+}
+
 fn spawn_workers(terrain: Terrain, shared: &Arc<Shared>) {
     for index in 0..worker_count() {
         let shared = Arc::clone(shared);
@@ -250,15 +342,25 @@ fn spawn_workers(terrain: Terrain, shared: &Arc<Shared>) {
             .name(format!("mako-terrain-{index}"))
             .spawn(move || {
                 mako_sysmem::background::lower_current_thread();
-                while let Some((cx, cz, saved)) = shared.next_job() {
+                while let Some(work) = shared.next_work() {
                     let slot = mako_sysmem::background::slot();
-                    let column = lit_column(&terrain, saved.as_ref(), cx, cz);
-                    drop(slot);
-                    shared
-                        .done
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .push_back((cx, cz, column));
+                    match work {
+                        Work::Park((cx, cz, seq, column)) => {
+                            let packed = chunk_ram::pack(&column);
+                            drop(column);
+                            shared.ram().put((cx, cz), seq, packed);
+                        }
+                        Work::Load((cx, cz, saved, seq)) => {
+                            let column =
+                                load_column(&terrain, &shared, saved.as_ref(), seq, cx, cz);
+                            drop(slot);
+                            shared
+                                .done
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .push_back((cx, cz, column));
+                        }
+                    }
                 }
             });
         if let Err(error) = spawned {
@@ -277,6 +379,7 @@ impl Practice {
             self.full_radius = (self.full_radius - moved).max(0);
             self.center = (cx, cz);
             self.stale = false;
+            self.ram_report = true;
             removed = self.unload_far();
             self.refill();
         }
@@ -291,6 +394,9 @@ impl Practice {
         self.outstanding = self.outstanding.saturating_sub(self.arrived.len() - before);
         if self.settled() {
             self.full_radius = self.view;
+            if std::mem::take(&mut self.ram_report) {
+                self.log_ram(false);
+            }
         }
         removed
     }
@@ -332,8 +438,11 @@ impl Practice {
             &mut self.withdrawn,
         );
         self.outstanding = self.outstanding.saturating_sub(self.withdrawn.len());
-        for (x, z, _) in self.withdrawn.drain(..) {
+        for (x, z, _, seq) in self.withdrawn.drain(..) {
             self.loaded.remove(&(x, z));
+            if let Some(seq) = seq {
+                self.parked.insert((x, z), seq);
+            }
         }
     }
 
@@ -360,10 +469,11 @@ impl Practice {
             return;
         }
         let saved = &self.saved;
+        let parked = &mut self.parked;
         self.withdrawn.extend(
             self.wanted
                 .drain(..)
-                .map(|(x, z)| (x, z, saved.get(x, z).cloned())),
+                .map(|(x, z)| (x, z, saved.get(x, z).cloned(), parked.remove(&(x, z)))),
         );
         std::mem::swap(
             &mut self
@@ -699,11 +809,92 @@ mod tests {
         assert!(stale.is_empty(), "stale sections: {stale:?}");
     }
 
+    fn unload(session: &mut Practice, world: &mut World, cx: i32, cz: i32) {
+        let pos = ColumnPos { x: cx, z: cz };
+        let edited = world.is_edited(pos);
+        if let Some(column) = world.remove_column(pos) {
+            if edited {
+                session.keep_edited(cx, cz, crate::saves::saved_chunk(&column));
+            }
+            session.park(cx, cz, column);
+        }
+    }
+
+    fn wait_parked(session: &Practice) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while session.ram_stats().columns < session.parked.len() {
+            assert!(
+                Instant::now() < deadline,
+                "parked columns never reached RAM"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn edit_walk_away(seed: i64) -> (Practice, World, [f64; 3], [i32; 3]) {
+        let (mut session, mut world, spawn) = open(Terrain::new(seed), ChunkStore::default(), None);
+        session.set_view(2);
+        settle(&mut session, &mut world, spawn[0], spawn[2]);
+        let at = [floor_double(spawn[0]), 200, floor_double(spawn[2])];
+        world.set_block(at[0], at[1], at[2], BlockState::new(20, 0));
+        settle(&mut session, &mut world, spawn[0] + 320.0, spawn[2]);
+        wait_parked(&session);
+        (session, world, spawn, at)
+    }
+
+    #[test]
+    fn an_edited_column_comes_back_from_ram() {
+        let (mut session, mut world, spawn, at) = edit_walk_away(0);
+        let pos = (at[0].div_euclid(16), at[2].div_euclid(16));
+        assert!(session.saved.remove(pos.0, pos.1));
+        let before = session.ram_stats();
+        settle(&mut session, &mut world, spawn[0], spawn[2]);
+        assert_eq!(world.block(at[0], at[1], at[2]), BlockState::new(20, 0));
+        let after = session.ram_stats();
+        assert!(after.hits >= before.hits + 25, "{before:?} -> {after:?}");
+    }
+
+    #[test]
+    fn an_edited_column_evicted_from_ram_comes_back_from_the_save() {
+        let (mut session, mut world, spawn, at) = edit_walk_away(3);
+        session.shared.ram().set_cap(0);
+        assert_eq!(session.ram_stats().columns, 0);
+        settle(&mut session, &mut world, spawn[0], spawn[2]);
+        assert_eq!(world.block(at[0], at[1], at[2]), BlockState::new(20, 0));
+        let stats = session.ram_stats();
+        assert_eq!(stats.hits, 0);
+        assert!(stats.misses >= 25);
+    }
+
+    #[test]
+    fn a_ram_column_matches_a_fresh_one() {
+        let terrain = Terrain::new(5);
+        let column = column_at(&terrain, None, 4, -9);
+        let shared = Shared::default();
+        shared.ram().set_cap(usize::MAX);
+        shared.ram().put((4, -9), 1, chunk_ram::pack(&column));
+        let back = load_column(&terrain, &shared, None, Some(1), 4, -9);
+        let fresh = lit_column(&terrain, None, 4, -9);
+        for y in 0..16 {
+            let parts = |c: &Column| {
+                c.sections[y].as_ref().map(|s| {
+                    (
+                        s.blocks().to_vec(),
+                        format!("{:?}", s.block_light()),
+                        format!("{:?}", s.sky_light()),
+                    )
+                })
+            };
+            assert_eq!(parts(&back), parts(&fresh), "section {y}");
+        }
+        assert_eq!(back.biomes, fresh.biomes);
+    }
+
     fn settle(session: &mut Practice, world: &mut World, x: f64, z: f64) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
         while std::time::Instant::now() < deadline {
             for (cx, cz) in session.grow(x, z) {
-                world.remove_column(ColumnPos { x: cx, z: cz });
+                unload(session, world, cx, cz);
             }
             for (cx, cz, column) in arrivals(session) {
                 world.insert_column(ColumnPos { x: cx, z: cz }, column);
@@ -925,6 +1116,74 @@ mod tests {
         assert_ne!(sink, 1);
     }
 
+    #[test]
+    #[ignore = "measurement, run with --release --ignored --nocapture"]
+    fn walk_back_frame_times() {
+        let view: u8 = std::env::var("MAKO_LOAD_VIEW")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(12);
+        let mut data = vec![1u64; 4096];
+        let mut sink = 0;
+        for ram_mib in [0, chunk_ram::DEFAULT_CAP_MIB] {
+            let (mut session, mut world, spawn) =
+                open(Terrain::new(0), ChunkStore::default(), None);
+            session.set_view(view);
+            session.set_ram_cap(ram_mib);
+            settle(&mut session, &mut world, spawn[0], spawn[2]);
+            let away = spawn[0] + f64::from(2 * i32::from(view) + 8) * 16.0;
+            settle(&mut session, &mut world, away, spawn[2]);
+            wait_parked(&session);
+            let mut renderer = noop_renderer();
+            let mut queue = MeshQueue::default();
+            let eye = glam::Vec3::new(spawn[0] as f32, spawn[1] as f32 + 1.62, spawn[2] as f32);
+            let mut frames = Vec::new();
+            let mut ready = [None, None];
+            let mut relit = Vec::new();
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(60) {
+                let frame = Instant::now();
+                for (cx, cz) in session.grow(spawn[0], spawn[2]) {
+                    unload(&mut session, &mut world, cx, cz);
+                }
+                session.deliver(|(cx, cz, column)| {
+                    world.insert_lit_column(ColumnPos { x: cx, z: cz }, column, &mut relit);
+                    queue.push(&relit);
+                    relit.clear();
+                });
+                sink ^= fake_render(&mut data);
+                queue.pump(&world, &mut renderer, eye, Duration::from_millis(2));
+                for (slot, radius) in ready.iter_mut().zip([8, i32::from(view).min(12)]) {
+                    if slot.is_none()
+                        && session.square_ready(&world, &queue, (spawn[0], spawn[2]), radius)
+                    {
+                        *slot = Some(started.elapsed());
+                    }
+                }
+                frames.push(frame.elapsed());
+                if ready[1].is_some() {
+                    break;
+                }
+            }
+            frames.sort_unstable();
+            let at = |q: f64| frames[((frames.len() - 1) as f64 * q).round() as usize];
+            let stats = session.ram_stats();
+            println!(
+                "view {view}, RAM {ram_mib} MiB: r8 {:?} r{} {:?}, {} frames, median {:.2} p99 {:.2} worst {:.2} ms, store {} columns {:.1} MiB, {} hits",
+                ready[0],
+                i32::from(view).min(12),
+                ready[1],
+                frames.len(),
+                at(0.5).as_secs_f64() * 1e3,
+                at(0.99).as_secs_f64() * 1e3,
+                at(1.0).as_secs_f64() * 1e3,
+                stats.columns,
+                stats.bytes as f64 / f64::from(1u32 << 20),
+                stats.hits
+            );
+        }
+        assert_ne!(sink, 1);
+    }
     #[test]
     fn an_edited_column_comes_back_through_the_terrain_threads() {
         let (mut session, mut world, spawn) = open(Terrain::new(0), ChunkStore::default(), None);
