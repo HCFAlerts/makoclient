@@ -6,6 +6,7 @@ use serde_json::json;
 
 use crate::framestats::Summary;
 use crate::screenshot;
+use crate::world_start::{Report, ms};
 use mako_render::Screenshot;
 
 pub const SEED: i64 = 1_808_009;
@@ -146,6 +147,7 @@ pub struct Run<'a> {
     pub summary: &'a Summary,
     pub world: mako_render::world_renderer::WorldStats,
     pub far: mako_render::LodStats,
+    pub start: Option<Report>,
 }
 
 pub fn report(run: &Run<'_>) -> serde_json::Value {
@@ -194,8 +196,37 @@ pub fn report(run: &Run<'_>) -> serde_json::Value {
             "draw_calls": run.far.draw_calls,
             "gpu_bytes": run.far.gpu_bytes,
         },
+        "world_start": start_json(run.start),
         "result": run.summary,
     })
+}
+
+fn start_json(start: Option<Report>) -> serde_json::Value {
+    let Some(start) = start else {
+        return serde_json::Value::Null;
+    };
+    let mut out = serde_json::Map::new();
+    for (radius, at) in start.near {
+        out.insert(format!("radius_{radius}_ms"), json!(at.map(ms)));
+    }
+    out.insert("terrain_ms".into(), json!(start.terrain.map(ms)));
+    serde_json::Value::Object(out)
+}
+
+fn start_line(start: &Report) -> String {
+    let mut parts: Vec<String> = start
+        .near
+        .iter()
+        .map(|&(radius, at)| match at {
+            Some(at) => format!("radius {radius} ready after {:.0} ms", ms(at)),
+            None => format!("radius {radius} not reached"),
+        })
+        .collect();
+    parts.push(match start.terrain {
+        Some(at) => format!("full view ready after {:.0} ms", ms(at)),
+        None => "full view not ready".into(),
+    });
+    format!("world start: {}", parts.join(", "))
 }
 
 pub fn save(run: &Run<'_>, shot: Option<&Screenshot>) -> Result<PathBuf> {
@@ -297,6 +328,9 @@ pub fn print(run: &Run<'_>, path: Option<&Path>) {
             run.far.gpu_bytes / 1024
         );
     }
+    if let Some(start) = &run.start {
+        println!("{}", start_line(start));
+    }
     println!(
         "average {:.0} FPS, 1 % low {:.0} FPS, 0.1 % low {:.0} FPS, p99 frame {:.3} ms, {:.0} presents per second",
         s.fps, s.low_1_percent_fps, s.low_01_percent_fps, s.p99_ms, s.presented_per_second
@@ -380,6 +414,21 @@ mod tests {
         assert_eq!(s.backend, None);
         assert!(s.mobs);
         assert_eq!(s.far, None);
+    }
+
+    #[test]
+    fn world_start_times_name_each_radius() {
+        let start = Report {
+            near: [(8, Some(std::time::Duration::from_millis(500))), (12, None)],
+            terrain: None,
+        };
+        assert_eq!(
+            start_line(&start),
+            "world start: radius 8 ready after 500 ms, radius 12 not reached, full view not ready"
+        );
+        let json = start_json(Some(start));
+        assert_eq!(json["radius_8_ms"], json!(500.0));
+        assert!(json["radius_12_ms"].is_null());
     }
 
     #[test]
