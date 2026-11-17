@@ -376,11 +376,13 @@ mod tests {
         assert_eq!(at, start);
         assert!(world.column(ColumnPos { x: cx, z: cz }).is_some());
         assert!(world.block(cx * 16 + 8, 60, cz * 16 + 8).is_air());
-        let (_, _, back) = sandbox::open(
-            terrain,
-            ChunkStore::default(),
-            Some([spawn[0] + 100_000.0, 70.0, spawn[2]]),
-        );
-        assert_eq!(back, spawn);
+        let far = [spawn[0] + 100_000.0, 70.0, spawn[2]];
+        let (_, world, back) = sandbox::open(terrain, ChunkStore::default(), Some(far));
+        assert_eq!(back, far);
+        let far_column = ColumnPos {
+            x: (far[0] as i32).div_euclid(16),
+            z: (far[2] as i32).div_euclid(16),
+        };
+        assert!(world.column(far_column).is_some());
     }
 }
