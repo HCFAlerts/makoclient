@@ -8,7 +8,7 @@ use mako_assets::{BlockAtlas, Image};
 
 use crate::blur::BackgroundBlur;
 use crate::boxes::{BoxRenderer, Boxes};
-use crate::camera::Camera;
+use crate::camera::{Camera, world_far};
 use crate::clouds::{CloudRenderer, CloudSettings, Weather};
 use crate::crack::{Crack, CrackRenderer};
 use crate::daylight::{
@@ -1307,7 +1307,8 @@ impl Renderer {
         let aspect = self.config.width as f32 / self.config.height as f32;
         let bob = view_roll(self.view_roll)
             * camera_bob(self.view_bobbing, self.view_walked, self.view_bob);
-        let view_proj = camera.view_proj_with(aspect, bob);
+        let view_proj =
+            camera.view_proj_reaching(aspect, bob, world_far(self.world.render_distance()));
         let far_chunks = (self.sky_state.dimension == Dimension::Overworld)
             .then(|| self.lod.active_chunks())
             .flatten();

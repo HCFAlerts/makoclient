@@ -47,7 +47,7 @@ pub mod world_renderer;
 pub use atlas::checker_atlas;
 pub use book_model::BookPose;
 pub use boxes::Boxes;
-pub use camera::{Camera, MoveInput};
+pub use camera::{Camera, MoveInput, world_far};
 pub use clouds::{CloudSettings, Weather};
 pub use daylight::{DayClock, Dimension, Lighting, SkyState, TorchFlicker, WeatherView};
 pub use entities::{
