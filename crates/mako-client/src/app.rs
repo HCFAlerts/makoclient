@@ -2806,9 +2806,9 @@ impl App {
             return;
         };
         session.set_view(view);
-        let grown = session.grow(x, z);
+        let removed = session.grow(x, z);
         let mut dropped = Vec::new();
-        for (cx, cz) in grown.removed {
+        for (cx, cz) in removed {
             let pos = mako_world::ColumnPos { x: cx, z: cz };
             let edited = self.world.is_edited(pos);
             if let Some(column) = self.world.remove_column(pos) {
@@ -2821,10 +2821,9 @@ impl App {
             }
         }
         self.mesh_queue.push(&dropped);
-        let added = grown.added;
         let time = self.survival.as_ref().map_or(0, Survival::time_of_day);
         let mut relit = Vec::new();
-        for (cx, cz, column) in added {
+        session.deliver(|(cx, cz, column)| {
             self.world.insert_lit_column(
                 mako_world::ColumnPos { x: cx, z: cz },
                 column,
@@ -2836,7 +2835,7 @@ impl App {
             self.mesh_queue.push(&relit);
             relit.clear();
             self.mobs.populate(&self.world, (cx, cz), time);
-        }
+        });
     }
 
     fn outline_target(&mut self) -> Option<(Vec3, Vec3)> {
