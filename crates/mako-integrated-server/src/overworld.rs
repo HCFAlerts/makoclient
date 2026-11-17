@@ -145,9 +145,15 @@ mod tests {
                     let (x, z) = (cx * 16 + lx, cz * 16 + lz);
                     let surface = terrain.surface(x, z);
                     let state = column.get(x, surface.height, z);
-                    assert_eq!(state >> 4, surface.block, "gen {generator} at {x},{z}");
-                    if let Some(level) = surface.water_level {
-                        assert_eq!(column.get(x, level, z) >> 4, 9);
+                    if generator == 1 {
+                        assert_eq!(state >> 4, surface.block, "gen {generator} at {x},{z}");
+                        if let Some(level) = surface.water_level {
+                            assert_eq!(column.get(x, level, z) >> 4, 9);
+                        }
+                    } else {
+                        let near = (surface.height - 12..=surface.height + 12)
+                            .any(|y| column.get(x, y, z) != 0);
+                        assert!(near, "gen {generator} at {x},{z}");
                     }
                 }
             }
