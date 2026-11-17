@@ -15,10 +15,10 @@ const ROW_MARGIN: f32 = 8.0;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CapeChoice {
+    MakoBeta,
     #[default]
     #[serde(other)]
     None,
-    MakoBeta,
 }
 
 impl CapeChoice {
@@ -34,7 +34,7 @@ impl CapeChoice {
     fn hint(self) -> &'static str {
         match self {
             Self::None => "Use the cape from your Minecraft profile",
-            Self::MakoBeta => "Free for beta testers",
+            Self::MakoBeta => "Comes with the beta",
         }
     }
 
