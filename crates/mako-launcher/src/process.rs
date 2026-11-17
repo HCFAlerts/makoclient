@@ -51,18 +51,7 @@ pub struct ClientProcess {
     session: Session,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Start {
-    Multiplayer,
-    Singleplayer,
-    Benchmark,
-}
-
-pub fn arguments(
-    preferences: &Preferences,
-    session: Option<&GameSession>,
-    start: Start,
-) -> Result<Vec<String>> {
+pub fn arguments(preferences: &Preferences, session: Option<&GameSession>) -> Result<Vec<String>> {
     preferences.validate()?;
     let version = versions::playable(&preferences.game_version)
         .context("Choose an available Minecraft version.")?;
@@ -81,11 +70,6 @@ pub fn arguments(
     }
     if preferences.checker && crate::account::DEV_BUILD {
         args.push("--checker".into());
-    }
-    match start {
-        Start::Multiplayer => {}
-        Start::Singleplayer => args.push("--singleplayer".into()),
-        Start::Benchmark => args.push("--benchmark".into()),
     }
     Ok(args)
 }
@@ -265,11 +249,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(client.status()?.exit_code, Some(0));
-        let args = arguments(
-            &Preferences::default(),
-            Some(&session()),
-            Start::Multiplayer,
-        )?;
+        let args = arguments(&Preferences::default(), Some(&session()))?;
         assert_eq!(
             args,
             [
@@ -308,21 +288,11 @@ mod tests {
         if crate::account::DEV_BUILD {
             expected.push("--checker");
         }
-        assert_eq!(arguments(&preferences, None, Start::Multiplayer)?, expected);
-        let mut singleplayer: Vec<String> =
-            expected.iter().map(|item| (*item).to_string()).collect();
-        singleplayer.push("--singleplayer".into());
-        assert_eq!(
-            arguments(&preferences, None, Start::Singleplayer)?,
-            singleplayer
-        );
-        let mut benchmark: Vec<String> = expected.iter().map(|item| (*item).to_string()).collect();
-        benchmark.push("--benchmark".into());
-        assert_eq!(arguments(&preferences, None, Start::Benchmark)?, benchmark);
+        assert_eq!(arguments(&preferences, None)?, expected);
         preferences.game_version = "1.21.11".into();
-        assert!(arguments(&preferences, None, Start::Multiplayer).is_err());
+        assert!(arguments(&preferences, None).is_err());
         preferences.game_version = "--headless".into();
-        assert!(arguments(&preferences, None, Start::Multiplayer).is_err());
+        assert!(arguments(&preferences, None).is_err());
         Ok(())
     }
 }
