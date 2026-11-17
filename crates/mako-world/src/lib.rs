@@ -223,6 +223,10 @@ impl World {
         self.columns.remove(&pos)
     }
 
+    pub fn is_edited(&self, pos: ColumnPos) -> bool {
+        self.edited.contains(&pos)
+    }
+
     pub fn take_edited_columns(&mut self) -> Vec<ColumnPos> {
         self.edited.drain().collect()
     }

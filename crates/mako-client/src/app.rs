@@ -9,7 +9,8 @@ use glam::{Mat4, Vec3};
 use mako_assets::{BlockAtlas, Image, MinecraftDir, ResourcePack, VersionJar};
 use mako_audio::{MusicContext, Volumes};
 use mako_integrated_server::{
-    GameMode, PlayerData, SavedTiles, Saves, Terrain, now_ms, random_seed, read_player, read_tiles,
+    ChunkStore, GameMode, PlayerData, SavedTiles, Saves, Terrain, now_ms, random_seed, read_player,
+    read_tiles,
 };
 use mako_inventory::{Key, creative::KeyPress, items::armor_points, text_edit::EditKey};
 use mako_physics::{
@@ -37,8 +38,8 @@ use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START};
 use mako_world::tiles::STANDING_SIGN;
 use mako_world::{
     ColumnPos, EQUIPMENT_SLOTS, Entities, Entity, EntityKind, Medium, OBJECT_ARMOR_STAND,
-    OBJECT_ITEM, OBJECT_ITEM_FRAME, PlayerInfo, PlayerListUpdate, SKIN_PART_CAPE, SLOT_HELD,
-    SectionPos, TileData, TileKind, World, Worn,
+    OBJECT_ITEM, OBJECT_ITEM_FRAME, PlayerInfo, PlayerListUpdate, SECTIONS_PER_COLUMN,
+    SKIN_PART_CAPE, SLOT_HELD, SectionPos, TileData, TileKind, World, Worn,
     item_data::{ITEM_BOW, is_sword},
     mob_size, object_size,
 };
@@ -114,6 +115,7 @@ use crate::widgets::Rect;
 const TITLE: &str = "Mako Client";
 const JOIN_STAGE_TIMEOUT: Duration = Duration::from_secs(25);
 const SMOKE_FRAMES: u32 = 120;
+const BENCHMARK_SHOT_FRAMES: u32 = 120;
 const MAX_HEALTH: f32 = 20.0;
 const UNKNOWN_COMMAND: &str = "Unknown command. Try /help for a list of commands.";
 const LOCAL_PLAYER_UUID: u128 = 0;
@@ -321,6 +323,7 @@ pub struct App {
     player_name: String,
     game_frames: u32,
     capture_requested: bool,
+    benchmark_shot_wait: Option<u32>,
     wallpaper: crate::wallpaper::Loader,
     panorama_loaded: bool,
     fps: u32,
@@ -1017,6 +1020,7 @@ impl App {
             player_name: options.name.clone(),
             game_frames: 0,
             capture_requested: false,
+            benchmark_shot_wait: None,
             wallpaper: crate::wallpaper::Loader::default(),
             panorama_loaded: false,
             fps: 0,
@@ -1510,11 +1514,28 @@ impl App {
         log::info!("entered the demo world");
     }
 
-    fn enter_benchmark(&mut self) {
+    fn enter_benchmark(&mut self, event_loop: &ActiveEventLoop) {
         match crate::benchmark::fresh_world() {
-            Ok((saves, folder)) => self.enter_world_in(&saves, &folder),
-            Err(error) => log::warn!("cannot prepare the benchmark world: {error:#}"),
+            Ok((saves, folder)) => {
+                self.enter_world_in(&saves, &folder);
+                if !self.in_game {
+                    self.fail_benchmark(
+                        event_loop,
+                        anyhow::anyhow!("cannot open the benchmark world"),
+                    );
+                }
+            }
+            Err(error) => self.fail_benchmark(event_loop, error),
         }
+    }
+
+    fn fail_benchmark(&mut self, event_loop: &ActiveEventLoop, error: anyhow::Error) {
+        log::error!("benchmark failed: {error:#}");
+        if let Err(write) = crate::benchmark::save_error(&format!("{error:#}")) {
+            log::warn!("{write:#}");
+        }
+        self.error = Some(error);
+        event_loop.exit();
     }
 
     fn enter_world(&mut self, folder: &str) {
@@ -1681,13 +1702,22 @@ impl App {
             .survival
             .as_ref()
             .map_or_else(SavedTiles::default, |survival| survival.saved_tiles());
+        let mut fallback = ChunkStore::default();
+        let (evicted, mirror) = match self.sandbox.as_mut() {
+            Some(session) => (session.take_evicted(), session.saved_mut()),
+            None => (Vec::new(), &mut fallback),
+        };
         save.capture(
             &mut self.world,
             sample,
             (data, tiles),
             now_ms(),
             Instant::now(),
-            force,
+            crate::saves::Carry {
+                force,
+                evicted,
+                mirror,
+            },
         );
     }
 
@@ -2768,14 +2798,26 @@ impl App {
         let x = self.sim.player.x;
         let z = self.sim.player.z;
         let view = self.game_options.render_distance;
-        let added = self
-            .sandbox
-            .as_mut()
-            .map(|session| {
-                session.set_view(view);
-                session.grow(x, z)
-            })
-            .unwrap_or_default();
+        let Some(session) = self.sandbox.as_mut() else {
+            return;
+        };
+        session.set_view(view);
+        let grown = session.grow(x, z);
+        let mut dropped = Vec::new();
+        for (cx, cz) in grown.removed {
+            let pos = mako_world::ColumnPos { x: cx, z: cz };
+            let edited = self.world.is_edited(pos);
+            if let Some(column) = self.world.remove_column(pos) {
+                if edited {
+                    session.keep_edited(cx, cz, crate::saves::saved_chunk(&column));
+                }
+                for y in 0..SECTIONS_PER_COLUMN as i32 {
+                    dropped.push(SectionPos { x: cx, y, z: cz });
+                }
+            }
+        }
+        self.mesh_queue.push(&dropped);
+        let added = grown.added;
         let time = self.survival.as_ref().map_or(0, Survival::time_of_day);
         let mut relit = Vec::new();
         for (cx, cz, column) in added {
@@ -5274,6 +5316,9 @@ impl App {
     }
 
     fn finish_screenshot(&mut self, event_loop: &ActiveEventLoop) {
+        if self.benchmark_shot_wait.is_some() {
+            return;
+        }
         if self.in_game {
             self.game_frames += 1;
             if let Some(capture) = &self.options.capture {
@@ -5426,7 +5471,7 @@ impl App {
         {
             match entry {
                 crate::framestats::Entry::Demo => self.enter_demo(),
-                crate::framestats::Entry::Benchmark => self.enter_benchmark(),
+                crate::framestats::Entry::Benchmark => self.enter_benchmark(event_loop),
                 crate::framestats::Entry::World(folder) => self.enter_world(&folder),
             }
         }
@@ -5956,19 +6001,30 @@ impl App {
         if let Some(s) = &mut self.frame_stats {
             s.phase(10, t_phase.elapsed());
             if s.end(Instant::now(), gfx.renderer.presented_frames()) {
-                s.add_gpu(&gfx.renderer.gpu_timings());
-
-                if s.benchmark {
-                    finish_benchmark(
-                        self.options.benchmark.as_ref(),
-                        s,
-                        &gfx.renderer,
-                        gfx.window.fullscreen().is_some(),
-                        self.game_options.render_distance,
-                        self.game_options.far_distance,
-                    );
+                if !s.benchmark {
+                    s.add_gpu(&gfx.renderer.gpu_timings());
+                    event_loop.exit();
+                } else if let Some(waited) = self.benchmark_shot_wait {
+                    let shot = gfx.renderer.take_screenshot();
+                    if shot.is_some() || waited >= BENCHMARK_SHOT_FRAMES {
+                        s.add_gpu(&gfx.renderer.gpu_timings());
+                        finish_benchmark(
+                            self.options.benchmark.as_ref(),
+                            s,
+                            &gfx.renderer,
+                            gfx.window.fullscreen().is_some(),
+                            self.game_options.render_distance,
+                            self.game_options.far_distance,
+                            shot.as_ref(),
+                        );
+                        event_loop.exit();
+                    } else {
+                        self.benchmark_shot_wait = Some(waited + 1);
+                    }
+                } else {
+                    gfx.renderer.request_screenshot();
+                    self.benchmark_shot_wait = Some(0);
                 }
-                event_loop.exit();
             }
         }
         self.finish_screenshot(event_loop);
@@ -6378,6 +6434,7 @@ fn finish_benchmark(
     fullscreen: bool,
     render_distance: u8,
     far_distance: u16,
+    shot: Option<&mako_render::Screenshot>,
 ) {
     let (Some(settings), Some(summary)) = (settings, stats.summary()) else {
         println!("the benchmark recorded no frames");
@@ -6395,7 +6452,7 @@ fn finish_benchmark(
         world: renderer.world().stats(),
         far: renderer.lod_stats(),
     };
-    let path = match crate::benchmark::save(&run) {
+    let path = match crate::benchmark::save(&run, shot) {
         Ok(path) => Some(path),
         Err(error) => {
             log::warn!("{error:#}");

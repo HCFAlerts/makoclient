@@ -4,8 +4,8 @@ use std::time::Instant;
 use mako_inventory::text_edit::{Clipboard, EditKey, TextEdit};
 use mako_mods::{
     BUILTIN, CROSSHAIR_GRID, CUSTOM_CROSSHAIR, Capture, Category, CrosshairPixels, KeyBind,
-    KeyCapture, MAX_NICK_CHARS, MenuTheme, ModConfig, ModInfo, NICK_HIDER, Placement, STYLE_KEYS,
-    SettingKind, SettingValue, Wallpaper, codes_to_ampersand,
+    KeyCapture, MAX_NICK_CHARS, MenuTheme, ModInfo, NICK_HIDER, Placement, STYLE_KEYS, SettingKind,
+    SettingValue, Wallpaper, codes_to_ampersand,
 };
 use mako_render::{Color, Ui, Weight, rgb, rgba};
 use winit::event::{MouseButton, MouseScrollDelta};
@@ -206,10 +206,7 @@ enum Glyph {
     Eye,
     Server,
     Sliders,
-    Monitor,
     Gauge,
-    Mouse,
-    Speaker,
     Chat,
     Shield,
     Gear,
@@ -304,20 +301,6 @@ enum Cycle {
 }
 
 impl Cycle {
-    fn same(self, a: &GameOptions, b: &GameOptions) -> bool {
-        match self {
-            Self::FarDistance => a.far_distance == b.far_distance,
-            Self::ChatVisibility => a.chat_visibility == b.chat_visibility,
-        }
-    }
-
-    fn copy(self, from: &GameOptions, to: &mut GameOptions) {
-        match self {
-            Self::FarDistance => to.far_distance = from.far_distance,
-            Self::ChatVisibility => to.chat_visibility = from.chat_visibility,
-        }
-    }
-
     fn next(self, options: &mut GameOptions) {
         match self {
             Self::FarDistance => options.cycle_far_distance(),
@@ -551,16 +534,6 @@ fn help_target(hit: Hit) -> Option<Help> {
         Hit::EditorSnap => Some(Help::Row(Row::Snap)),
         Hit::ResetLayout => Some(Help::Row(Row::ResetLayout)),
         _ => None,
-    }
-}
-
-fn default_value(kind: SettingKind) -> SettingValue {
-    match kind {
-        SettingKind::Toggle { default } => SettingValue::Bool(default),
-        SettingKind::Range { default, .. } => SettingValue::Number(default),
-        SettingKind::Choice { default, .. } => SettingValue::Choice(default),
-        SettingKind::Key { default } => SettingValue::Key(default),
-        SettingKind::Color { default, .. } => SettingValue::Color(default),
     }
 }
 
@@ -813,8 +786,6 @@ pub struct ModMenu {
     clip: Option<Rect>,
     center_cursor: bool,
     game: GameOptions,
-    game_defaults: GameOptions,
-    config_defaults: ModConfig,
     help: Option<Help>,
     help_time: f32,
     help_now: bool,
@@ -1286,36 +1257,10 @@ fn glyph_icon(ui: &mut Ui, glyph: Glyph, (cx, cy): (f32, f32), r: f32, color: Co
                 dot(ui, p(knob, y), r * 0.22);
             }
         }
-        Glyph::Monitor => {
-            let (x, y) = p(-1.0, -0.8);
-            ui.stroke(x, y, 2.0 * r, 1.3 * r, color, r * 0.15, w);
-            ui.line(p(0.0, 0.5), p(0.0, 0.85), w, color);
-            ui.line(p(-0.45, 0.85), p(0.45, 0.85), w, color);
-        }
         Glyph::Gauge => {
             ring(ui, (cx, cy + r * 0.15), r, w, PI * 0.8, PI * 2.2, color);
             ui.line((cx, cy + r * 0.15), p(0.5, -0.45), w, color);
             dot(ui, (cx, cy + r * 0.15), r * 0.15);
-        }
-        Glyph::Mouse => {
-            let (x, y) = p(-0.6, -0.95);
-            ui.stroke(x, y, 1.2 * r, 1.9 * r, color, r * 0.6, w);
-            ui.line(p(0.0, -0.95), p(0.0, -0.4), w, color);
-        }
-        Glyph::Speaker => {
-            let body = [
-                (-0.95, -0.3),
-                (-0.5, -0.3),
-                (-0.05, -0.75),
-                (-0.05, 0.75),
-                (-0.5, 0.3),
-                (-0.95, 0.3),
-            ]
-            .map(|(x, y)| p(x, y));
-            poly(ui, &body, w, color);
-            for radius in [0.45, 0.85] {
-                ring(ui, p(0.05, 0.0), r * radius, w, -0.9, 0.9, color);
-            }
         }
         Glyph::Chat => {
             let (x, y) = p(-1.0, -0.8);
@@ -1589,8 +1534,6 @@ impl ModMenu {
             clip: None,
             center_cursor: false,
             game: GameOptions::default(),
-            game_defaults: GameOptions::default(),
-            config_defaults: ModConfig::default(),
             help: None,
             help_time: 0.0,
             help_now: false,
@@ -5894,8 +5837,18 @@ mod tests {
             }
         }
 
-        click(&mut menu, &mut mods, &fixture, section_hit(Section::Performance));
-        click(&mut menu, &mut mods, &fixture, Hit::Cycle(Cycle::FarDistance, 1));
+        click(
+            &mut menu,
+            &mut mods,
+            &fixture,
+            section_hit(Section::Performance),
+        );
+        click(
+            &mut menu,
+            &mut mods,
+            &fixture,
+            Hit::Cycle(Cycle::FarDistance, 1),
+        );
         assert_eq!(menu.take_options().unwrap().far_distance, 64);
         assert!(menu.take_save());
     }
@@ -6058,10 +6011,7 @@ mod tests {
     #[test]
     fn cycles_step_back_to_the_previous_value() {
         let mut options = GameOptions::default();
-        for cycle in [
-            Cycle::FarDistance,
-            Cycle::ChatVisibility,
-        ] {
+        for cycle in [Cycle::FarDistance, Cycle::ChatVisibility] {
             let start = options.clone();
             cycle.next(&mut options);
             assert_ne!(options, start, "{cycle:?}");
