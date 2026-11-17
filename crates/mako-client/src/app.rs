@@ -911,7 +911,10 @@ impl App {
         let volumes = Arc::new(Volumes::default());
         settings.apply_sound(&volumes);
         let sounds = Sounds::new(volumes, !options.smoke, Vec::new());
-        let game_options = GameOptions::load(options_path().as_deref());
+        let mut game_options = GameOptions::load(options_path().as_deref());
+        if let Some(far) = options.benchmark.as_ref().and_then(|b| b.far) {
+            game_options.far_distance = far;
+        }
         crate::tooltip::set_advanced(game_options.advanced_item_tooltips);
         let mut camera = Camera::new(
             Vec3::new(-6.0, 66.0, 8.0),
@@ -5930,6 +5933,7 @@ impl App {
                         &gfx.renderer,
                         gfx.window.fullscreen().is_some(),
                         self.game_options.render_distance,
+                        self.game_options.far_distance,
                     );
                 }
                 event_loop.exit();
@@ -6341,6 +6345,7 @@ fn finish_benchmark(
     renderer: &Renderer,
     fullscreen: bool,
     render_distance: u8,
+    far_distance: u16,
 ) {
     let (Some(settings), Some(summary)) = (settings, stats.summary()) else {
         println!("the benchmark recorded no frames");
@@ -6353,8 +6358,10 @@ fn finish_benchmark(
         size: renderer.size(),
         fullscreen,
         render_distance,
+        far_distance,
         summary,
         world: renderer.world().stats(),
+        far: renderer.lod_stats(),
     };
     let path = match crate::benchmark::save(&run) {
         Ok(path) => Some(path),

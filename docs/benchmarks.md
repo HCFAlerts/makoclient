@@ -525,12 +525,12 @@ Change: the 7x7 chunks around the player are generated on several threads when t
 ### Benchmark mode
 
 ```
-mako-client --benchmark [--seconds 60] [--warmup 10] [--size 1280x720] [--fullscreen] [--backend dx12|vulkan|gl|metal] [--no-mobs]
+mako-client --benchmark [--seconds 60] [--warmup 10] [--size 1280x720] [--fullscreen] [--backend dx12|vulkan|gl|metal] [--no-mobs] [--far <chunks>]
 ```
 
 The launcher has a **Benchmark** button next to Singleplayer that starts the same run with the defaults. Like singleplayer it needs a signed-in account that owns Java Edition (the Dev build also runs it offline).
 
-- Scene: a fresh local world (seed 1808009, terrain v2, creative) created in `<config>/benchmark/worlds` for every run, the player at the world spawn looking straight south, the HUD on, the player's own video options (render distance, clouds, smooth lighting). VSync and the Max Framerate cap are off for the run, and the window losing focus does not pause it. Nothing is sent to any server. `--no-mobs` spawns no animals or monsters in the benchmark world, to measure the engine alone; normal play is unchanged.
+- Scene: a fresh local world (seed 1808009, terrain v2, creative) created in `<config>/benchmark/worlds` for every run, the player at the world spawn looking straight south, the HUD on, the player's own video options (render distance, clouds, smooth lighting). VSync and the Max Framerate cap are off for the run, and the window losing focus does not pause it. Nothing is sent to any server. `--no-mobs` spawns no animals or monsters in the benchmark world, to measure the engine alone; normal play is unchanged. `--far <chunks>` sets Far Terrain for this run only (0 is off, up to 10000); without it the player's own Far Terrain option is used. The JSON records `scene.far_distance` and a `far_terrain` block (resident and drawn tiles, triangles, draw calls, GPU bytes).
 - Output: a summary on stdout (in the launcher's client log) and a JSON file `<config>/benchmark/results/benchmark-<unix time>.json` (on Windows `%APPDATA%\mako-client\benchmark\results`). The file has the version, build hash (when `MAKO_BUILD_HASH` was set at build time), seed, average FPS, 1 % and 0.1 % lows, p99 and worst frame, a frame time histogram, frames for every second, presents per second, GPU name, vendor id, driver, backend, present mode, resolution, window mode, CPU name and the number of logical CPUs.
 - FPS counts every drawn frame (as the title bar and F3 do); presents per second are the frames handed to the screen.
 - Backend: on Windows try the default (D3D12) first, then `--backend vulkan`; on NVIDIA and Intel the faster one can differ from AMD, so run both. `--backend` also works without `--benchmark`.

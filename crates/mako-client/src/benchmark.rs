@@ -12,6 +12,7 @@ const DEFAULT_SECONDS: u64 = 60;
 const DEFAULT_WARMUP: u64 = 10;
 const DEFAULT_SIZE: (u32, u32) = (1280, 720);
 const CREATED_MS: i64 = 0;
+const MAX_FAR_CHUNKS: u16 = 10_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -21,6 +22,7 @@ pub struct Settings {
     pub fullscreen: bool,
     pub backend: Option<String>,
     pub mobs: bool,
+    pub far: Option<u16>,
 }
 
 impl Settings {
@@ -42,6 +44,16 @@ impl Settings {
             Some(size) => parse_size(&size).context("--size must look like 1280x720")?,
             None => DEFAULT_SIZE,
         };
+        let far = value("--far")
+            .map(|v| {
+                v.parse::<u16>()
+                    .ok()
+                    .filter(|chunks| *chunks <= MAX_FAR_CHUNKS)
+                    .with_context(|| {
+                        format!("--far must be a number of chunks from 0 to {MAX_FAR_CHUNKS}")
+                    })
+            })
+            .transpose()?;
         Ok(Self {
             seconds,
             warmup: number("--warmup", DEFAULT_WARMUP)?,
@@ -49,6 +61,7 @@ impl Settings {
             fullscreen: has("--fullscreen"),
             backend: value("--backend"),
             mobs: !has("--no-mobs"),
+            far,
         })
     }
 }
@@ -87,8 +100,10 @@ pub struct Run<'a> {
     pub size: (u32, u32),
     pub fullscreen: bool,
     pub render_distance: u8,
+    pub far_distance: u16,
     pub summary: &'a Summary,
     pub world: mako_render::world_renderer::WorldStats,
+    pub far: mako_render::LodStats,
 }
 
 pub fn report(run: &Run<'_>) -> serde_json::Value {
@@ -104,6 +119,7 @@ pub fn report(run: &Run<'_>) -> serde_json::Value {
             "generator": 2,
             "position": "world spawn, looking south, level",
             "render_distance": run.render_distance,
+            "far_distance": run.far_distance,
             "mobs": run.settings.mobs,
             "warmup_seconds": run.settings.warmup,
             "measured_seconds": run.settings.seconds,
@@ -128,6 +144,13 @@ pub fn report(run: &Run<'_>) -> serde_json::Value {
             "occluded_sections": run.world.occluded_sections,
             "draw_calls": run.world.draw_calls,
             "drawn_quads": run.world.drawn_quads,
+        },
+        "far_terrain": {
+            "resident_tiles": run.far.resident_tiles,
+            "drawn_tiles": run.far.drawn_tiles,
+            "drawn_triangles": run.far.drawn_triangles,
+            "draw_calls": run.far.draw_calls,
+            "gpu_bytes": run.far.gpu_bytes,
         },
         "result": run.summary,
     })
@@ -180,6 +203,17 @@ pub fn print(run: &Run<'_>, path: Option<&Path>) {
         run.world.drawn_quads,
         run.world.draw_calls
     );
+    if run.far_distance > 0 {
+        println!(
+            "far terrain {} chunks: {} of {} tiles, {} triangles in {} draw calls, {} KiB on the GPU",
+            run.far_distance,
+            run.far.drawn_tiles,
+            run.far.resident_tiles,
+            run.far.drawn_triangles,
+            run.far.draw_calls,
+            run.far.gpu_bytes / 1024
+        );
+    }
     println!(
         "average {:.0} FPS, 1 % low {:.0} FPS, 0.1 % low {:.0} FPS, p99 frame {:.3} ms, {:.0} presents per second",
         s.fps, s.low_1_percent_fps, s.low_01_percent_fps, s.p99_ms, s.presented_per_second
@@ -241,6 +275,15 @@ mod tests {
         assert!(!s.fullscreen);
         assert_eq!(s.backend, None);
         assert!(s.mobs);
+        assert_eq!(s.far, None);
+    }
+
+    #[test]
+    fn far_terrain_distance_can_be_set_for_a_run() {
+        assert_eq!(settings(&["--far", "1024"]).unwrap().far, Some(1024));
+        assert_eq!(settings(&["--far", "0"]).unwrap().far, Some(0));
+        assert!(settings(&["--far", "10001"]).is_err());
+        assert!(settings(&["--far", "far"]).is_err());
     }
 
     #[test]
