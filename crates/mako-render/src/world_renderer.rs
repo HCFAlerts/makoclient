@@ -107,6 +107,7 @@ struct GpuSection {
 struct Visible {
     dist: f32,
     slot: u32,
+    page: u32,
     faces: u8,
 }
 
@@ -129,6 +130,7 @@ pub struct WorldRenderer {
     free_slots: Vec<u32>,
     lookup: HashMap<SectionPos, u32>,
     visible: Vec<Visible>,
+    by_page: Vec<Visible>,
     occlusion: Occlusion,
     occlusion_enabled: bool,
     render_distance: Option<u32>,
@@ -568,6 +570,7 @@ impl WorldRenderer {
             free_slots: Vec::new(),
             lookup: HashMap::new(),
             visible: Vec::new(),
+            by_page: Vec::new(),
             occlusion: Occlusion::default(),
             occlusion_enabled: true,
             render_distance: None,
@@ -743,6 +746,7 @@ impl WorldRenderer {
     pub fn set_render_distance(&mut self, chunks: Option<u32>) {
         if self.render_distance != chunks {
             self.render_distance = chunks;
+            self.occlusion.set_view_chunks(chunks);
             self.generation += 1;
         }
     }
@@ -966,11 +970,15 @@ impl WorldRenderer {
             self.visible.push(Visible {
                 dist: (center - eye).length_squared(),
                 slot: slot as u32,
+                page: s.page,
                 faces: facing_mask(eye, s.min, s.min + Vec3::splat(SECTION_EXTENT)),
             });
         }
         self.visible
             .sort_unstable_by(|a, b| a.dist.total_cmp(&b.dist));
+        self.by_page.clear();
+        self.by_page.extend_from_slice(&self.visible);
+        self.by_page.sort_by_key(|v| v.page);
 
         let (draw_calls, quads) = if self.multi_draw {
             let groups = self.build_indirect(arena);
@@ -1069,8 +1077,8 @@ impl WorldRenderer {
                     self.push_section_draws(kind, &v);
                 }
             } else {
-                for i in 0..self.visible.len() {
-                    let v = self.visible[i];
+                for i in 0..self.by_page.len() {
+                    let v = self.by_page[i];
                     self.push_section_draws(kind, &v);
                 }
             }
@@ -1157,7 +1165,7 @@ impl WorldRenderer {
             if kind == 2 {
                 self.visible.iter().rev().for_each(&mut draw);
             } else {
-                self.visible.iter().for_each(&mut draw);
+                self.by_page.iter().for_each(&mut draw);
             }
         }
     }
@@ -1336,6 +1344,35 @@ mod tests {
         assert_eq!(r.render_distance(), Some(2));
         r.prepare(&mut uniforms, &mut arena, &view, Vec3::new(-8.0, 8.0, 8.0));
         assert_eq!(r.stats().visible_sections, 2);
+    }
+
+    #[test]
+    fn a_far_render_distance_reaches_far_sections() {
+        let mut r = renderer();
+        r.update_section(pos(0), empty(Connectivity::OPEN));
+        r.update_section(pos(60), empty(Connectivity::OPEN));
+        assert!(!reaches(&mut r, 0, 50));
+        r.set_render_distance(Some(64));
+        assert!(reaches(&mut r, 0, 50));
+    }
+
+    #[test]
+    fn solid_draws_are_grouped_by_vertex_page() {
+        let mut r = renderer();
+        r.page_vertices = 8;
+        r.multi_draw = true;
+        r.set_occlusion_culling(false);
+        for x in [0, 5, 1, 4, 2, 3] {
+            r.update_section(pos(x), quad());
+        }
+        assert_eq!(r.pages.len(), 3);
+        let mut uniforms = FrameUniforms::new(&r.device);
+        let mut arena = FrameArena::new(&r.device);
+        let view = Mat4::perspective_rh(1.2, 1.0, 0.05, 1000.0)
+            * Mat4::look_to_rh(Vec3::new(-8.0, 8.0, 8.0), Vec3::X, Vec3::Y);
+        r.prepare(&mut uniforms, &mut arena, &view, Vec3::new(-8.0, 8.0, 8.0));
+        assert_eq!(r.stats().visible_sections, 6);
+        assert_eq!(r.stats().draw_calls, 3);
     }
 
     #[test]

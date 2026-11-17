@@ -143,6 +143,7 @@ pub struct Occlusion {
     cache: Reach,
     queue: Vec<(u32, u8)>,
     recomputes: u32,
+    far: i32,
 }
 
 #[derive(Default)]
@@ -221,6 +222,16 @@ impl Occlusion {
         })
     }
 
+    pub fn set_view_chunks(&mut self, chunks: Option<u32>) {
+        let far = chunks.map_or(0, |c| {
+            i32::try_from(c).unwrap_or(i32::MAX).saturating_add(1)
+        });
+        if far != self.far {
+            self.far = far;
+            self.version += 1;
+        }
+    }
+
     pub fn recomputes(&self) -> u32 {
         self.recomputes
     }
@@ -236,15 +247,16 @@ impl Occlusion {
         self.recomputes += 1;
         let (lo, hi) = self.bounds?;
         let around = [start.x, start.y, start.z];
+        let radius = REACH_RADIUS.max(self.far);
         let mut origin = [0i32; 3];
         let mut dims = [0usize; 3];
         for a in 0..3 {
             let low = lo[a]
                 .saturating_sub(1)
-                .max(around[a].saturating_sub(REACH_RADIUS));
+                .max(around[a].saturating_sub(radius));
             let high = hi[a]
                 .saturating_add(1)
-                .min(around[a].saturating_add(REACH_RADIUS));
+                .min(around[a].saturating_add(radius));
             origin[a] = low;
             dims[a] = (i64::from(high) - i64::from(low) + 1).max(0) as usize;
         }
