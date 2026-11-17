@@ -11,7 +11,7 @@ use mako_world::{ColumnPos, SectionPos, World};
 use crate::mesher::{Mesher, SectionMesh, SectionSnapshot, TerrainSettings, snapshot_section};
 use crate::world_renderer::WorldRenderer;
 
-const IN_FLIGHT_PER_WORKER: usize = 4;
+const IN_FLIGHT_PER_WORKER: usize = 32;
 const UPLOAD_ALL: usize = 8;
 const MAX_WORKERS: usize = 8;
 const PARK_TIMEOUT: Duration = Duration::from_millis(250);

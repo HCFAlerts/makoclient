@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 
 pub mod banner_look;
@@ -86,7 +88,7 @@ pub struct SectionPos {
 
 #[derive(Debug, Clone)]
 pub struct Section {
-    blocks: Box<[BlockState; SECTION_VOLUME]>,
+    blocks: Arc<[BlockState; SECTION_VOLUME]>,
     non_air: u16,
     block_light: LightData,
     sky_light: LightData,
@@ -99,7 +101,7 @@ impl Section {
 
     pub fn empty_lit(sky_light: u8) -> Self {
         Self {
-            blocks: Box::new([BlockState::AIR; SECTION_VOLUME]),
+            blocks: Arc::new([BlockState::AIR; SECTION_VOLUME]),
             non_air: 0,
             block_light: LightData::Uniform(0),
             sky_light: LightData::Uniform(sky_light),
@@ -109,7 +111,7 @@ impl Section {
     pub fn from_states(blocks: Box<[BlockState; SECTION_VOLUME]>) -> Self {
         let non_air = blocks.iter().filter(|b| !b.is_air()).count() as u16;
         Self {
-            blocks,
+            blocks: Arc::from(blocks),
             non_air,
             block_light: LightData::Uniform(0),
             sky_light: LightData::Uniform(0),
@@ -138,7 +140,12 @@ impl Section {
     }
 
     pub fn set(&mut self, x: usize, y: usize, z: usize, state: BlockState) {
-        let slot = &mut self.blocks[Self::index(x, y, z)];
+        let index = Self::index(x, y, z);
+        let old = self.blocks[index];
+        if old == state {
+            return;
+        }
+        let slot = &mut Arc::make_mut(&mut self.blocks)[index];
         match (slot.is_air(), state.is_air()) {
             (true, false) => self.non_air += 1,
             (false, true) => self.non_air -= 1,

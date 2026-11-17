@@ -7,7 +7,9 @@ use mako_integrated_server::{BlockPos, BlockSink, ChunkColumn, ChunkStore, Saved
 use mako_physics::floor_double;
 use mako_render::MeshQueue;
 use mako_world::light::light_alone;
-use mako_world::{BlockState, Column, ColumnPos, Section, World};
+use mako_world::{
+    BlockState, Column, ColumnPos, SECTION_VOLUME, SECTIONS_PER_COLUMN, Section, World,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::chunk_ram::{self, RamStats, RamStore};
@@ -493,10 +495,14 @@ fn chunk_of(value: f64) -> i32 {
 }
 
 pub fn column_from_chunk(chunk: &ChunkColumn) -> Column {
+    let mut sink = ColumnSink {
+        blocks: std::array::from_fn(|_| None),
+    };
+    chunk.export_non_air(&mut sink);
     let mut column = Column::empty();
-    chunk.export_non_air(&mut ColumnSink {
-        column: &mut column,
-    });
+    for (slot, blocks) in column.sections.iter_mut().zip(sink.blocks) {
+        *slot = blocks.map(Section::from_states);
+    }
     column
 }
 
@@ -511,23 +517,22 @@ pub fn world_from_arena(arena: &mako_integrated_server::PrewarmedArena) -> World
     world
 }
 
-struct ColumnSink<'a> {
-    column: &'a mut Column,
+struct ColumnSink {
+    blocks: [Option<Box<[BlockState; SECTION_VOLUME]>>; SECTIONS_PER_COLUMN],
 }
 
-impl BlockSink for ColumnSink<'_> {
+impl BlockSink for ColumnSink {
     fn set_block(&mut self, pos: BlockPos, state: u16) {
         if !(0..256).contains(&pos.y) {
             return;
         }
-        let section = &mut self.column.sections[(pos.y >> 4) as usize];
-        let section = section.get_or_insert_with(Section::empty);
-        section.set(
+        let blocks = self.blocks[(pos.y >> 4) as usize]
+            .get_or_insert_with(|| Box::new([BlockState::AIR; SECTION_VOLUME]));
+        blocks[Section::index(
             pos.x.rem_euclid(16) as usize,
             (pos.y & 15) as usize,
             pos.z.rem_euclid(16) as usize,
-            BlockState(state),
-        );
+        )] = BlockState(state);
     }
 }
 
@@ -1281,6 +1286,8 @@ mod tests {
         let mut renders = Vec::new();
         let mut pumps = Vec::new();
         let mut ready = [None, None, None];
+        let mut settled = None;
+        let mut intakes = Vec::new();
         let mut relit = Vec::new();
         while started.elapsed() < Duration::from_secs(180) {
             let frame = Instant::now();
@@ -1290,6 +1297,10 @@ mod tests {
                 queue.push(&relit);
                 relit.clear();
             });
+            intakes.push(frame.elapsed());
+            if settled.is_none() && session.settled() {
+                settled = Some(started.elapsed());
+            }
             let render = Instant::now();
             renderer.render(&camera);
             renders.push(render.elapsed());
@@ -1319,6 +1330,8 @@ mod tests {
             frames.len()
         );
         println!("  load frame  {}", summary(&mut frames));
+        println!("  terrain settled {settled:?}");
+        println!("  load intake {}", summary(&mut intakes));
         println!("  load render {}", summary(&mut renders));
         println!("  load pump   {}", summary(&mut pumps));
         let stats = renderer.world().stats();
