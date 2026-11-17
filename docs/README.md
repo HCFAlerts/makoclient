@@ -10,6 +10,7 @@ Status: 2026-11-09. Planning. No game code yet.
 | [02-product.md](02-product.md) | Versions, platforms, PvP features, mods |
 | [03-architecture.md](03-architecture.md) | Engine design, crates, libraries |
 | [04-compatibility-and-performance.md](04-compatibility-and-performance.md) | Anticheat, differential tests, benchmarks |
+| [anticheat-testing.md](anticheat-testing.md) | Grim test run results and missing bot scenarios |
 | [05-security.md](05-security.md) | Tokens, updates, signing, backend, mods |
 | [06-marketing.md](06-marketing.md) | TikTok, Discord, viral scenario |
 | [07-money.md](07-money.md) | Early access, prices, payments, refunds |
