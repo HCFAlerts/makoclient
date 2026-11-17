@@ -7,14 +7,15 @@ use std::time::{Duration, Instant};
 
 use glam::Vec3;
 use mako_world::{ColumnPos, SectionPos, World};
-use rayon::prelude::*;
 
 use crate::mesher::{Mesher, SectionMesh, SectionSnapshot, TerrainSettings, snapshot_section};
 use crate::world_renderer::WorldRenderer;
 
 const IN_FLIGHT_PER_WORKER: usize = 4;
 const UPLOAD_ALL: usize = 8;
+const MAX_WORKERS: usize = 8;
 const PARK_TIMEOUT: Duration = Duration::from_millis(250);
+const SUBMIT_BUDGET: Duration = Duration::from_micros(1500);
 
 enum Job {
     Mesh {
@@ -43,8 +44,7 @@ struct Outcome {
 type Mailbox = Arc<Mutex<VecDeque<Outcome>>>;
 
 pub fn mesh_worker_count() -> usize {
-    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    cores.saturating_sub(1).clamp(1, 8)
+    mako_sysmem::background::budget().min(MAX_WORKERS)
 }
 
 type Rank = Reverse<(u32, i32, i32, i32)>;
@@ -59,8 +59,6 @@ pub struct MeshQueue {
     ready: Vec<(u32, SectionPos, SectionMesh)>,
     arrived: VecDeque<Outcome>,
     taken: Vec<(SectionPos, bool)>,
-    batch: Vec<(SectionPos, bool)>,
-    snaps: Vec<Option<SectionSnapshot>>,
     center: Option<[i32; 3]>,
     epoch: u64,
     settings: TerrainSettings,
@@ -200,6 +198,7 @@ impl MeshQueue {
             match std::thread::Builder::new()
                 .name(format!("mako-mesh-{i}"))
                 .spawn(move || {
+                    mako_sysmem::background::lower_current_thread();
                     let mut mesher = Mesher::new();
                     loop {
                         let job = {
@@ -214,7 +213,9 @@ impl MeshQueue {
                             }) => {
                                 let pos = snap.pos;
                                 mesher.set_settings(settings);
+                                let slot = mako_sysmem::background::slot();
                                 let mesh = mesher.mesh_snapshot(&snap);
+                                drop(slot);
                                 drop(snap);
                                 done.lock()
                                     .unwrap_or_else(PoisonError::into_inner)
@@ -305,9 +306,10 @@ impl MeshQueue {
         let busy = self.in_flight.len() + self.ready.len().saturating_sub(UPLOAD_ALL);
         let want = cap.saturating_sub(busy);
         let mut taken = std::mem::take(&mut self.taken);
-        let mut batch = std::mem::take(&mut self.batch);
-        let mut snaps = std::mem::take(&mut self.snaps);
-        while batch.len() < want {
+        let epoch = self.epoch;
+        let mut sent = 0;
+        let started = Instant::now();
+        while sent < want && started.elapsed() < SUBMIT_BUDGET {
             let Some((pos, forced)) = self.pop() else {
                 break;
             };
@@ -321,41 +323,26 @@ impl MeshQueue {
                 }
                 continue;
             }
-            batch.push((pos, forced));
-        }
-        batch
-            .par_iter()
-            .map(|&(pos, _)| snapshot_section(world, pos))
-            .collect_into_vec(&mut snaps);
-        let epoch = self.epoch;
-        let mut stopped = false;
-        for (&(pos, forced), snap) in batch.iter().zip(snaps.drain(..)) {
-            let Some(snap) = snap else {
+            let Some(snap) = snapshot_section(world, pos) else {
                 renderer.update_section(pos, SectionMesh::default());
                 continue;
             };
-            if stopped
-                || jobs
-                    .send(Job::Mesh {
-                        epoch,
-                        snap,
-                        settings: self.settings,
-                    })
-                    .is_err()
-            {
-                stopped = true;
+            let job = Job::Mesh {
+                epoch,
+                snap,
+                settings: self.settings,
+            };
+            if jobs.send(job).is_err() {
                 taken.push((pos, forced));
-                continue;
+                break;
             }
             self.in_flight.insert(pos);
+            sent += 1;
         }
-        batch.clear();
         for (pos, forced) in taken.drain(..) {
             self.requeue(pos, forced);
         }
         self.taken = taken;
-        self.batch = batch;
-        self.snaps = snaps;
     }
 
     pub fn pump(
