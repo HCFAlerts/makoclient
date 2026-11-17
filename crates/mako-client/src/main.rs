@@ -68,6 +68,7 @@ mod saves;
 mod scoreboard_ui;
 mod screenshot;
 mod screenshot_panel;
+mod screenshot_upload;
 mod server_ui;
 mod settings;
 mod sign_editor;

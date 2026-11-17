@@ -5211,6 +5211,12 @@ impl App {
                 self.hud
                     .push_chat(chat::legacy(&text, mako_render::rgb(0xffffff)), 1, now);
             }
+            Some(Outcome::Published(link)) => {
+                mako_inventory::text_edit::Clipboard::set(&mut self.clipboard, &link);
+                let text = format!("Screenshot link copied: {link}");
+                self.hud
+                    .push_chat(chat::legacy(&text, mako_render::rgb(0xffffff)), 1, now);
+            }
             None => {}
         }
     }

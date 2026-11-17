@@ -13,7 +13,7 @@ use crate::menu_theme::Palette;
 use crate::widgets::Rect;
 
 pub const SHOW_TIME: Duration = Duration::from_secs(6);
-const WIDTH: f32 = 176.0;
+const WIDTH: f32 = 200.0;
 const HEIGHT: f32 = 56.0;
 const MARGIN: f32 = 6.0;
 const TOP: f32 = 38.0;
@@ -27,6 +27,7 @@ const RED: u32 = 0xff6b6b;
 pub enum Button {
     Copy,
     Open,
+    Publish,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -34,16 +35,19 @@ pub struct Layout {
     pub panel: Rect,
     pub copy: Rect,
     pub open: Rect,
+    pub publish: Rect,
 }
 
 pub fn layout(size: (f32, f32)) -> Layout {
     let panel = Rect::new(size.0 - WIDTH - MARGIN, TOP, WIDTH, HEIGHT);
-    let button_w = (WIDTH - 2.0 * PAD - BUTTON_GAP) / 2.0;
+    let button_w = (WIDTH - 2.0 * PAD - 2.0 * BUTTON_GAP) / 3.0;
     let y = panel.y + HEIGHT - PAD - BUTTON_H;
+    let step = button_w + BUTTON_GAP;
     Layout {
         panel,
         copy: Rect::new(panel.x + PAD, y, button_w, BUTTON_H),
-        open: Rect::new(panel.x + PAD + button_w + BUTTON_GAP, y, button_w, BUTTON_H),
+        open: Rect::new(panel.x + PAD + step, y, button_w, BUTTON_H),
+        publish: Rect::new(panel.x + PAD + 2.0 * step, y, button_w, BUTTON_H),
     }
 }
 
@@ -53,6 +57,8 @@ pub fn button_at(size: (f32, f32), cursor: (f32, f32)) -> Option<Button> {
         Some(Button::Copy)
     } else if layout.open.contains(cursor) {
         Some(Button::Open)
+    } else if layout.publish.contains(cursor) {
+        Some(Button::Publish)
     } else {
         None
     }
@@ -89,13 +95,18 @@ enum Status {
 enum Notice {
     Copying,
     Copied,
+    Publishing,
+    Published,
     Error(String),
 }
 
 enum Kind {
     Saved(Result<PathBuf, String>),
     Copied(Result<(), String>),
+    Published(Result<String, String>),
 }
+
+pub type Publisher = Arc<dyn Fn(&Screenshot) -> Result<String, String> + Send + Sync>;
 
 struct Event {
     id: u64,
@@ -106,6 +117,11 @@ struct Event {
 pub enum Outcome {
     Saved(PathBuf),
     Failed(String),
+    Published(String),
+}
+
+fn publish_enabled(panel: &Panel) -> bool {
+    matches!(panel.status, Status::Saved { .. }) && !panel.publishing
 }
 
 struct Panel {
@@ -113,6 +129,8 @@ struct Panel {
     shot: Arc<Screenshot>,
     status: Status,
     notice: Option<Notice>,
+    link: Option<String>,
+    publishing: bool,
     deadline: Option<Instant>,
 }
 
@@ -124,11 +142,16 @@ pub struct ScreenshotPanel {
     events: Receiver<Event>,
     clipboard: ImageClipboard,
     open: fn(&Path) -> io::Result<()>,
+    publisher: Publisher,
     cursor: (f32, f32),
 }
 
 impl ScreenshotPanel {
-    pub fn new(clipboard: ImageClipboard, open: fn(&Path) -> io::Result<()>) -> Self {
+    pub fn new(
+        clipboard: ImageClipboard,
+        open: fn(&Path) -> io::Result<()>,
+        publisher: Publisher,
+    ) -> Self {
         let (sender, events) = channel();
         Self {
             panel: None,
@@ -138,12 +161,17 @@ impl ScreenshotPanel {
             events,
             clipboard,
             open,
+            publisher,
             cursor: (0.0, 0.0),
         }
     }
 
     pub fn system() -> Self {
-        Self::new(ImageClipboard::system(), crate::links::open_file)
+        Self::new(
+            ImageClipboard::system(),
+            crate::links::open_file,
+            Arc::new(crate::screenshot_upload::publish),
+        )
     }
 
     pub fn is_idle(&self) -> bool {
@@ -172,6 +200,8 @@ impl ScreenshotPanel {
             shot: Arc::clone(&shot),
             status: Status::Saving,
             notice: None,
+            link: None,
+            publishing: false,
             deadline: None,
         };
         let sender = self.sender.clone();
@@ -243,9 +273,33 @@ impl ScreenshotPanel {
                         Ok(()) => Notice::Copied,
                         Err(error) => Notice::Error(ellipsize(&error)),
                     });
-                    panel.deadline = Some(now + SHOW_TIME);
+                    panel.deadline = (!panel.publishing).then_some(now + SHOW_TIME);
                 }
                 None
+            }
+            Kind::Published(result) => {
+                self.pending = self.pending.saturating_sub(1);
+                let mut panel = self.panel.as_mut().filter(|p| p.id == event.id);
+                if let Some(panel) = panel.as_mut() {
+                    panel.publishing = false;
+                }
+                match result {
+                    Ok(link) => {
+                        if let Some(panel) = panel {
+                            panel.link = Some(link.clone());
+                            panel.notice = Some(Notice::Published);
+                            panel.deadline = Some(now + SHOW_TIME);
+                        }
+                        Some(Outcome::Published(link))
+                    }
+                    Err(error) => {
+                        if let Some(panel) = panel {
+                            panel.notice = Some(Notice::Error(ellipsize(&error)));
+                            panel.deadline = Some(now + SHOW_TIME);
+                        }
+                        None
+                    }
+                }
             }
         }
     }
@@ -280,7 +334,42 @@ impl ScreenshotPanel {
                         Some(Notice::Error(ellipsize("Cannot open the file")))
                     }
                 };
-                panel.deadline = Some(now + SHOW_TIME);
+                panel.deadline = (!panel.publishing).then_some(now + SHOW_TIME);
+            }
+            Some(Button::Publish) if !panel.publishing => {
+                if let Some(link) = panel.link.clone() {
+                    self.pending += 1;
+                    let _ = self.sender.send(Event {
+                        id: panel.id,
+                        kind: Kind::Published(Ok(link)),
+                    });
+                    return true;
+                }
+                panel.publishing = true;
+                panel.notice = Some(Notice::Publishing);
+                panel.deadline = None;
+                let sender = self.sender.clone();
+                let publisher = Arc::clone(&self.publisher);
+                let shot = Arc::clone(&panel.shot);
+                let id = panel.id;
+                let spawned = std::thread::Builder::new()
+                    .name("screenshot-upload".into())
+                    .spawn(move || {
+                        let result = publisher(&shot);
+                        let _ = sender.send(Event {
+                            id,
+                            kind: Kind::Published(result),
+                        });
+                    });
+                match spawned {
+                    Ok(_) => self.pending += 1,
+                    Err(error) => {
+                        log::warn!("cannot start the upload thread: {error}");
+                        panel.publishing = false;
+                        panel.notice = Some(Notice::Error(ellipsize("Cannot start the upload")));
+                        panel.deadline = Some(now + SHOW_TIME);
+                    }
+                }
             }
             _ => {}
         }
@@ -315,6 +404,14 @@ impl ScreenshotPanel {
                 "Copied to the clipboard".into(),
                 palette.accent,
             ),
+            (Status::Saved { .. }, Some(Notice::Publishing)) => {
+                ("Screenshot saved", "Uploading...".into(), palette.muted)
+            }
+            (Status::Saved { .. }, Some(Notice::Published)) => (
+                "Screenshot saved",
+                "Link copied, valid 24 h".into(),
+                palette.accent,
+            ),
             (Status::Saved { .. }, Some(Notice::Error(error))) => {
                 ("Screenshot saved", error.clone(), rgb(RED))
             }
@@ -331,6 +428,7 @@ impl ScreenshotPanel {
                 active && panel.notice != Some(Notice::Copying),
             ),
             (layout.open, "Open", active),
+            (layout.publish, "Publish", publish_enabled(panel)),
         ] {
             let hover = enabled && cursor.is_some_and(|c| rect.contains(c));
             let fill = if hover {
@@ -375,7 +473,13 @@ mod tests {
         }
     }
 
+    const LINK: &str = "https://shots.example/abcdefghijklmnopqrstuv";
+
     fn panel(copy_result: Result<(), String>) -> ScreenshotPanel {
+        panel_with(copy_result, Arc::new(|_| Ok(LINK.to_owned())))
+    }
+
+    fn panel_with(copy_result: Result<(), String>, publisher: Publisher) -> ScreenshotPanel {
         let result = std::sync::Mutex::new(Some(copy_result));
         ScreenshotPanel::new(
             ImageClipboard::new(Box::new(move |_| {
@@ -386,7 +490,12 @@ mod tests {
                     .unwrap_or(Ok(()))
             })),
             |_| Ok(()),
+            publisher,
         )
+    }
+
+    fn notice(panel: &ScreenshotPanel) -> Option<Notice> {
+        panel.panel.as_ref().and_then(|p| p.notice.clone())
     }
 
     fn settle(panel: &mut ScreenshotPanel, now: Instant) -> Option<Outcome> {
@@ -423,6 +532,7 @@ mod tests {
         let rect = match button {
             Button::Copy => layout.copy,
             Button::Open => layout.open,
+            Button::Publish => layout.publish,
         };
         panel.set_cursor(rect.x + 1.0, rect.y + 1.0);
         panel.click(SIZE, now)
@@ -432,11 +542,12 @@ mod tests {
     fn buttons_sit_inside_the_panel_and_apart_on_every_screen_size() {
         for size in [(240.0, 135.0), SIZE, (640.0, 360.0), (1280.0, 720.0)] {
             let l = layout(size);
-            for rect in [l.copy, l.open] {
+            for rect in [l.copy, l.open, l.publish] {
                 assert!(rect.x >= l.panel.x && rect.x + rect.w <= l.panel.x + l.panel.w);
                 assert!(rect.y >= l.panel.y && rect.y + rect.h <= l.panel.y + l.panel.h);
             }
             assert!(l.copy.x + l.copy.w <= l.open.x);
+            assert!(l.open.x + l.open.w <= l.publish.x);
             assert!(l.panel.x + l.panel.w <= size.0 && l.panel.y + l.panel.h <= size.1);
         }
     }
@@ -447,6 +558,7 @@ mod tests {
         let inside = |r: Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
         assert_eq!(button_at(SIZE, inside(l.copy)), Some(Button::Copy));
         assert_eq!(button_at(SIZE, inside(l.open)), Some(Button::Open));
+        assert_eq!(button_at(SIZE, inside(l.publish)), Some(Button::Publish));
         assert_eq!(button_at(SIZE, (l.copy.x - 1.0, l.copy.y)), None);
         assert_eq!(button_at(SIZE, (l.open.x + l.open.w, l.open.y)), None);
         assert_eq!(button_at(SIZE, (l.panel.x + 1.0, l.panel.y + 1.0)), None);
@@ -645,16 +757,20 @@ mod tests {
     fn open_passes_the_saved_path_and_shows_its_error() {
         use std::sync::Mutex;
         static OPENED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-        let mut panel = ScreenshotPanel::new(ImageClipboard::new(Box::new(|_| Ok(()))), |path| {
-            if let Ok(mut opened) = OPENED.lock() {
-                opened.push(path.to_path_buf());
-            }
-            if path.ends_with("bad.png") {
-                Err(io::Error::other("no opener"))
-            } else {
-                Ok(())
-            }
-        });
+        let mut panel = ScreenshotPanel::new(
+            ImageClipboard::new(Box::new(|_| Ok(()))),
+            |path| {
+                if let Ok(mut opened) = OPENED.lock() {
+                    opened.push(path.to_path_buf());
+                }
+                if path.ends_with("bad.png") {
+                    Err(io::Error::other("no opener"))
+                } else {
+                    Ok(())
+                }
+            },
+            Arc::new(|_| Ok(LINK.to_owned())),
+        );
         let start = Instant::now();
         panel.begin(test_shot(), saved("/shots/good.png"), start);
         settle(&mut panel, start);
@@ -723,5 +839,160 @@ mod tests {
         };
         assert!(path.starts_with(&dir) && path.is_file());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn publish_uploads_once_and_reports_the_link() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let mut panel = panel_with(
+            Ok(()),
+            Arc::new(move |shot| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                assert_eq!((shot.width, shot.height), (2, 1));
+                Ok(LINK.to_owned())
+            }),
+        );
+        let start = Instant::now();
+        panel.begin(test_shot(), saved("/shots/a.png"), start);
+        settle(&mut panel, start);
+        let later = start + Duration::from_secs(4);
+        assert!(click_at(&mut panel, Button::Publish, later));
+        assert_eq!(notice(&panel), Some(Notice::Publishing));
+        assert!(!panel.is_idle());
+        assert_eq!(
+            settle(&mut panel, later),
+            Some(Outcome::Published(LINK.to_owned()))
+        );
+        assert_eq!(notice(&panel), Some(Notice::Published));
+        panel.update(start + SHOW_TIME + Duration::from_secs(1), None);
+        assert!(panel.is_shown());
+        assert!(click_at(&mut panel, Button::Publish, later));
+        assert_eq!(
+            settle(&mut panel, later),
+            Some(Outcome::Published(LINK.to_owned()))
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn publish_waits_for_the_upload_and_ignores_a_second_click() {
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let (release, gate) = channel::<()>();
+        let gate = Mutex::new(gate);
+        let mut panel = panel_with(
+            Ok(()),
+            Arc::new(move |_| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                if let Ok(gate) = gate.lock() {
+                    let _ = gate.recv_timeout(Duration::from_secs(5));
+                }
+                Ok(LINK.to_owned())
+            }),
+        );
+        let start = Instant::now();
+        panel.begin(test_shot(), saved("/shots/a.png"), start);
+        settle(&mut panel, start);
+        assert!(click_at(&mut panel, Button::Publish, start));
+        assert_eq!(panel.update(start + SHOW_TIME * 5, None), None);
+        assert!(panel.is_shown());
+        assert!(click_at(&mut panel, Button::Publish, start));
+        assert!(release.send(()).is_ok());
+        assert_eq!(
+            settle(&mut panel, start + SHOW_TIME * 5),
+            Some(Outcome::Published(LINK.to_owned()))
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(panel.is_shown());
+    }
+
+    #[test]
+    fn publish_errors_are_shown_and_the_button_works_again() {
+        use std::sync::Mutex;
+        let results = Mutex::new(vec![
+            Ok(LINK.to_owned()),
+            Err("Too many uploads, try later".to_owned()),
+        ]);
+        let mut panel = panel_with(
+            Ok(()),
+            Arc::new(move |_| {
+                results
+                    .lock()
+                    .ok()
+                    .and_then(|mut list| list.pop())
+                    .unwrap_or_else(|| Err("none".into()))
+            }),
+        );
+        let start = Instant::now();
+        panel.begin(test_shot(), saved("/shots/a.png"), start);
+        settle(&mut panel, start);
+        assert!(click_at(&mut panel, Button::Publish, start));
+        for _ in 0..500 {
+            panel.update(start, None);
+            if notice(&panel) != Some(Notice::Publishing) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            notice(&panel),
+            Some(Notice::Error("Too many uploads, try later".into()))
+        );
+        assert!(click_at(&mut panel, Button::Publish, start));
+        assert_eq!(
+            settle(&mut panel, start),
+            Some(Outcome::Published(LINK.to_owned()))
+        );
+    }
+
+    #[test]
+    fn publish_does_nothing_until_the_file_is_saved() {
+        let mut panel = panel(Ok(()));
+        let start = Instant::now();
+        let (release, gate) = channel::<()>();
+        panel.begin(
+            test_shot(),
+            move |_| {
+                let _ = gate.recv_timeout(Duration::from_secs(5));
+                Ok(PathBuf::from("/shots/b.png"))
+            },
+            start,
+        );
+        assert!(click_at(&mut panel, Button::Publish, start));
+        assert_eq!(notice(&panel), None);
+        assert!(release.send(()).is_ok());
+        settle(&mut panel, start);
+    }
+
+    #[test]
+    fn a_link_for_a_replaced_panel_is_still_reported_and_leaves_the_new_panel_alone() {
+        use std::sync::Mutex;
+        let (release, gate) = channel::<()>();
+        let gate = Mutex::new(gate);
+        let mut panel = panel_with(
+            Ok(()),
+            Arc::new(move |_| {
+                if let Ok(gate) = gate.lock() {
+                    let _ = gate.recv_timeout(Duration::from_secs(5));
+                }
+                Ok(LINK.to_owned())
+            }),
+        );
+        let start = Instant::now();
+        panel.begin(test_shot(), saved("/shots/old.png"), start);
+        settle(&mut panel, start);
+        assert!(click_at(&mut panel, Button::Publish, start));
+        panel.begin(test_shot(), saved("/shots/new.png"), start);
+        settle(&mut panel, start);
+        assert!(release.send(()).is_ok());
+        assert_eq!(
+            settle(&mut panel, start),
+            Some(Outcome::Published(LINK.to_owned()))
+        );
+        assert_eq!(notice(&panel), None);
     }
 }
