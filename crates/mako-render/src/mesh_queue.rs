@@ -1,17 +1,20 @@
-use std::collections::HashSet;
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use glam::Vec3;
-use mako_world::{SectionPos, World};
+use mako_world::{ColumnPos, SectionPos, World};
+use rayon::prelude::*;
 
 use crate::mesher::{Mesher, SectionMesh, SectionSnapshot, TerrainSettings, snapshot_section};
 use crate::world_renderer::WorldRenderer;
 
-const WINDOW: usize = 96;
-const IN_FLIGHT_PER_WORKER: usize = 2;
+const IN_FLIGHT_PER_WORKER: usize = 4;
+const UPLOAD_ALL: usize = 8;
+const PARK_TIMEOUT: Duration = Duration::from_millis(250);
 
 enum Job {
     Mesh {
@@ -19,6 +22,7 @@ enum Job {
         snap: SectionSnapshot,
         settings: TerrainSettings,
     },
+    Free(SectionMesh),
     Stop,
 }
 
@@ -36,67 +40,148 @@ struct Outcome {
     mesh: SectionMesh,
 }
 
+type Mailbox = Arc<Mutex<VecDeque<Outcome>>>;
+
 pub fn mesh_worker_count() -> usize {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     cores.saturating_sub(1).clamp(1, 8)
 }
 
+type Rank = Reverse<(u32, i32, i32, i32)>;
+
 #[derive(Default)]
 pub struct MeshQueue {
-    pending: HashSet<SectionPos>,
+    pending: HashMap<SectionPos, bool>,
+    order: BinaryHeap<Rank>,
+    parked: HashSet<SectionPos>,
+    park_times: VecDeque<(Instant, SectionPos)>,
     in_flight: HashSet<SectionPos>,
-    scratch: Vec<(f32, SectionPos)>,
-    taken: Vec<SectionPos>,
+    ready: Vec<(u32, SectionPos, SectionMesh)>,
+    arrived: VecDeque<Outcome>,
+    taken: Vec<(SectionPos, bool)>,
+    batch: Vec<(SectionPos, bool)>,
+    snaps: Vec<Option<SectionSnapshot>>,
+    center: Option<[i32; 3]>,
     epoch: u64,
     settings: TerrainSettings,
     jobs: Option<Sender<Job>>,
-    done: Option<Receiver<Outcome>>,
+    done: Option<Mailbox>,
     workers: Vec<JoinHandle<()>>,
 }
 
-fn distance_squared(eye: Vec3, pos: SectionPos) -> f32 {
-    let center = Vec3::new(
-        pos.x as f32 * 16.0 + 8.0,
-        pos.y as f32 * 16.0 + 8.0,
-        pos.z as f32 * 16.0 + 8.0,
-    );
-    (center - eye).length_squared()
+fn section_of(eye: Vec3) -> [i32; 3] {
+    [
+        (eye.x.floor() as i32) >> 4,
+        (eye.y.floor() as i32) >> 4,
+        (eye.z.floor() as i32) >> 4,
+    ]
+}
+
+fn rank(center: [i32; 3], pos: SectionPos) -> u32 {
+    let d = [
+        i64::from(pos.x) - i64::from(center[0]),
+        i64::from(pos.y) - i64::from(center[1]),
+        i64::from(pos.z) - i64::from(center[2]),
+    ];
+    u32::try_from(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).unwrap_or(u32::MAX)
+}
+
+fn neighbours_loaded(world: &World, pos: SectionPos) -> bool {
+    (-1..=1).all(|dz| {
+        (-1..=1).all(|dx| {
+            world
+                .column(ColumnPos {
+                    x: pos.x + dx,
+                    z: pos.z + dz,
+                })
+                .is_some()
+        })
+    })
 }
 
 impl MeshQueue {
     pub fn push(&mut self, positions: &[SectionPos]) {
-        self.pending.extend(positions.iter().copied());
+        let center = self.center.unwrap_or_default();
+        for &pos in positions {
+            self.parked.remove(&pos);
+            if self.pending.insert(pos, false).is_none() {
+                self.order
+                    .push(Reverse((rank(center, pos), pos.x, pos.y, pos.z)));
+            }
+        }
     }
 
     pub fn len(&self) -> usize {
-        self.pending.len() + self.in_flight.len()
+        self.pending.len() + self.parked.len() + self.in_flight.len() + self.ready.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.pending.is_empty() && self.in_flight.is_empty()
+        self.len() == 0
     }
 
     pub fn clear(&mut self) {
         self.pending.clear();
+        self.order.clear();
+        self.parked.clear();
+        self.park_times.clear();
         self.in_flight.clear();
+        self.ready.clear();
         self.epoch = self.epoch.wrapping_add(1);
     }
 
-    pub fn take_nearest(&mut self, eye: Vec3, count: usize, out: &mut Vec<SectionPos>) {
-        self.scratch.clear();
-        self.scratch
-            .extend(self.pending.iter().map(|&p| (distance_squared(eye, p), p)));
-        let count = count.min(self.scratch.len());
-        if count == 0 {
+    fn follow(&mut self, eye: Vec3) {
+        let center = section_of(eye);
+        if self.center == Some(center) {
             return;
         }
-        if count < self.scratch.len() {
-            self.scratch
-                .select_nth_unstable_by(count - 1, |a, b| a.0.total_cmp(&b.0));
+        self.center = Some(center);
+        let mut order = std::mem::take(&mut self.order).into_vec();
+        order.clear();
+        order.extend(
+            self.pending
+                .keys()
+                .map(|&pos| Reverse((rank(center, pos), pos.x, pos.y, pos.z))),
+        );
+        self.order = BinaryHeap::from(order);
+    }
+
+    fn pop(&mut self) -> Option<(SectionPos, bool)> {
+        while let Some(Reverse((_, x, y, z))) = self.order.pop() {
+            let pos = SectionPos { x, y, z };
+            if let Some(forced) = self.pending.remove(&pos) {
+                return Some((pos, forced));
+            }
         }
-        for &(_, pos) in &self.scratch[..count] {
-            self.pending.remove(&pos);
+        None
+    }
+
+    fn requeue(&mut self, pos: SectionPos, forced: bool) {
+        let center = self.center.unwrap_or_default();
+        if self.pending.insert(pos, forced).is_none() {
+            self.order
+                .push(Reverse((rank(center, pos), pos.x, pos.y, pos.z)));
+        }
+    }
+
+    pub fn take_nearest(&mut self, eye: Vec3, count: usize, out: &mut Vec<SectionPos>) {
+        self.follow(eye);
+        for _ in 0..count {
+            let Some((pos, _)) = self.pop() else {
+                break;
+            };
             out.push(pos);
+        }
+    }
+
+    fn unpark_expired(&mut self, now: Instant) {
+        while let Some(&(since, pos)) = self.park_times.front() {
+            if now.duration_since(since) < PARK_TIMEOUT {
+                break;
+            }
+            self.park_times.pop_front();
+            if self.parked.remove(&pos) {
+                self.requeue(pos, true);
+            }
         }
     }
 
@@ -106,21 +191,19 @@ impl MeshQueue {
         }
         let n = mesh_worker_count();
         let (job_tx, job_rx) = mpsc::channel();
-        let (done_tx, done_rx) = mpsc::channel();
+        let done: Mailbox = Arc::default();
         let job_rx = Arc::new(Mutex::new(job_rx));
         let mut workers = Vec::with_capacity(n);
         for i in 0..n {
             let job_rx = Arc::clone(&job_rx);
-            let done_tx = done_tx.clone();
+            let done = Arc::clone(&done);
             match std::thread::Builder::new()
                 .name(format!("mako-mesh-{i}"))
                 .spawn(move || {
                     let mut mesher = Mesher::new();
                     loop {
                         let job = {
-                            let lock = job_rx
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            let lock = job_rx.lock().unwrap_or_else(PoisonError::into_inner);
                             lock.recv()
                         };
                         match job {
@@ -132,10 +215,12 @@ impl MeshQueue {
                                 let pos = snap.pos;
                                 mesher.set_settings(settings);
                                 let mesh = mesher.mesh_snapshot(&snap);
-                                if done_tx.send(Outcome { epoch, pos, mesh }).is_err() {
-                                    break;
-                                }
+                                drop(snap);
+                                done.lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .push_back(Outcome { epoch, pos, mesh });
                             }
+                            Ok(Job::Free(mesh)) => drop(mesh),
                             Ok(Job::Stop) | Err(_) => break,
                         }
                     }
@@ -148,74 +233,129 @@ impl MeshQueue {
             return;
         }
         self.jobs = Some(job_tx);
-        self.done = Some(done_rx);
+        self.done = Some(done);
         self.workers = workers;
     }
 
-    fn apply_ready(
-        &mut self,
-        renderer: &mut WorldRenderer,
-        budget: Duration,
-        start: Instant,
-    ) -> usize {
+    fn collect(&mut self) {
         let Some(done) = &self.done else {
-            return 0;
+            return;
         };
-        let mut applied = 0;
-        while start.elapsed() < budget {
-            let outcome = match done.try_recv() {
-                Ok(outcome) => outcome,
-                Err(_) => break,
-            };
+        std::mem::swap(
+            &mut *done.lock().unwrap_or_else(PoisonError::into_inner),
+            &mut self.arrived,
+        );
+        let center = self.center.unwrap_or_default();
+        while let Some(outcome) = self.arrived.pop_front() {
             self.in_flight.remove(&outcome.pos);
-            if outcome.epoch != self.epoch {
+            if outcome.epoch != self.epoch || self.pending.contains_key(&outcome.pos) {
+                self.discard(outcome.mesh);
                 continue;
             }
-            if self.pending.contains(&outcome.pos) {
-                continue;
+            let key = rank(center, outcome.pos);
+            match self
+                .ready
+                .iter_mut()
+                .find(|(_, pos, _)| *pos == outcome.pos)
+            {
+                Some(entry) => {
+                    entry.0 = key;
+                    let old = std::mem::replace(&mut entry.2, outcome.mesh);
+                    self.discard(old);
+                }
+                None => self.ready.push((key, outcome.pos, outcome.mesh)),
             }
-            renderer.update_section(outcome.pos, outcome.mesh);
+        }
+    }
+
+    fn discard(&self, mesh: SectionMesh) {
+        if mesh.vertices.capacity() == 0 {
+            return;
+        }
+        if let Some(jobs) = &self.jobs {
+            let _ = jobs.send(Job::Free(mesh));
+        }
+    }
+
+    fn upload(&mut self, renderer: &mut WorldRenderer, budget: Duration, start: Instant) -> usize {
+        if self.ready.is_empty() {
+            return 0;
+        }
+        let all = self.ready.len() <= UPLOAD_ALL;
+        if !all {
+            self.ready.sort_unstable_by_key(|entry| Reverse(entry.0));
+        }
+        let mut applied = 0;
+        while let Some((_, pos, mesh)) = self.ready.pop() {
+            renderer.upload_section(pos, &mesh);
+            self.discard(mesh);
             applied += 1;
+            if !all && start.elapsed() >= budget {
+                break;
+            }
         }
         applied
     }
 
-    fn submit_ready(&mut self, world: &World, renderer: &mut WorldRenderer, eye: Vec3) {
+    fn submit(&mut self, world: &World, renderer: &mut WorldRenderer, now: Instant) {
         let Some(jobs) = self.jobs.clone() else {
             return;
         };
         let cap = mesh_worker_count() * IN_FLIGHT_PER_WORKER;
-        if self.in_flight.len() >= cap {
-            return;
-        }
+        let busy = self.in_flight.len() + self.ready.len().saturating_sub(UPLOAD_ALL);
+        let want = cap.saturating_sub(busy);
         let mut taken = std::mem::take(&mut self.taken);
-        taken.clear();
-        let want = cap.saturating_sub(self.in_flight.len()).min(WINDOW);
-        self.take_nearest(eye, want, &mut taken);
-        let epoch = self.epoch;
-        for pos in taken.drain(..) {
+        let mut batch = std::mem::take(&mut self.batch);
+        let mut snaps = std::mem::take(&mut self.snaps);
+        while batch.len() < want {
+            let Some((pos, forced)) = self.pop() else {
+                break;
+            };
             if self.in_flight.contains(&pos) {
-                self.pending.insert(pos);
+                taken.push((pos, forced));
                 continue;
             }
-            let Some(snap) = snapshot_section(world, pos) else {
+            if !forced && !neighbours_loaded(world, pos) {
+                if self.parked.insert(pos) {
+                    self.park_times.push_back((now, pos));
+                }
+                continue;
+            }
+            batch.push((pos, forced));
+        }
+        batch
+            .par_iter()
+            .map(|&(pos, _)| snapshot_section(world, pos))
+            .collect_into_vec(&mut snaps);
+        let epoch = self.epoch;
+        let mut stopped = false;
+        for (&(pos, forced), snap) in batch.iter().zip(snaps.drain(..)) {
+            let Some(snap) = snap else {
                 renderer.update_section(pos, SectionMesh::default());
                 continue;
             };
-            if jobs
-                .send(Job::Mesh {
-                    epoch,
-                    snap,
-                    settings: self.settings,
-                })
-                .is_err()
+            if stopped
+                || jobs
+                    .send(Job::Mesh {
+                        epoch,
+                        snap,
+                        settings: self.settings,
+                    })
+                    .is_err()
             {
-                self.pending.insert(pos);
-                break;
+                stopped = true;
+                taken.push((pos, forced));
+                continue;
             }
             self.in_flight.insert(pos);
         }
+        batch.clear();
+        for (pos, forced) in taken.drain(..) {
+            self.requeue(pos, forced);
+        }
         self.taken = taken;
+        self.batch = batch;
+        self.snaps = snaps;
     }
 
     pub fn pump(
@@ -229,17 +369,20 @@ impl MeshQueue {
         if meshing_part(current) != meshing_part(self.settings) {
             self.epoch = self.epoch.wrapping_add(1);
             let resident: Vec<SectionPos> = renderer.resident_positions().collect();
-            self.pending.extend(resident);
+            self.push(&resident);
         }
         self.settings = current;
-        if self.pending.is_empty() && self.in_flight.is_empty() {
+        if self.is_empty() {
             return 0;
         }
         profiling::scope!("mesh queue");
         self.ensure_workers();
         let start = Instant::now();
-        let applied = self.apply_ready(renderer, budget, start);
-        self.submit_ready(world, renderer, eye);
+        self.follow(eye);
+        self.unpark_expired(start);
+        self.collect();
+        let applied = self.upload(renderer, budget, start);
+        self.submit(world, renderer, start);
         applied
     }
 }
@@ -385,6 +528,62 @@ mod tests {
             Duration::ZERO,
         );
         assert!(!queue.is_empty());
+    }
+
+    fn stone_square(radius: i32) -> World {
+        let mut world = World::new();
+        for z in -radius..=radius {
+            for x in -radius..=radius {
+                let mut section = Section::empty();
+                section.set(0, 0, 0, BlockState::new(1, 0));
+                let mut column = Column::empty();
+                column.sections[0] = Some(section);
+                world.insert_column(ColumnPos { x, z }, column);
+            }
+        }
+        world
+    }
+
+    #[test]
+    fn a_section_waits_for_its_neighbours_then_meshes_anyway() {
+        let world = stone_world();
+        let mut renderer = noop_renderer();
+        let pos = SectionPos { x: 0, y: 0, z: 0 };
+        let mut queue = MeshQueue::default();
+        queue.push(&[pos]);
+        queue.pump(&world, &mut renderer, Vec3::ZERO, Duration::ZERO);
+        assert!(queue.parked.contains(&pos));
+        assert!(queue.in_flight.is_empty());
+        drain(&mut queue, &world, &mut renderer);
+        assert!(renderer.contains_section(pos));
+    }
+
+    #[test]
+    fn a_section_with_all_neighbours_is_meshed_at_once() {
+        let world = stone_square(1);
+        let mut renderer = noop_renderer();
+        let pos = SectionPos { x: 0, y: 0, z: 0 };
+        let mut queue = MeshQueue::default();
+        queue.push(&[pos]);
+        queue.pump(&world, &mut renderer, Vec3::ZERO, Duration::ZERO);
+        assert!(queue.parked.is_empty());
+        assert!(queue.in_flight.contains(&pos));
+    }
+
+    #[test]
+    fn a_new_column_wakes_a_parked_section() {
+        let world = stone_world();
+        let mut renderer = noop_renderer();
+        let pos = SectionPos { x: 0, y: 0, z: 0 };
+        let mut queue = MeshQueue::default();
+        queue.push(&[pos]);
+        queue.pump(&world, &mut renderer, Vec3::ZERO, Duration::ZERO);
+        assert!(queue.parked.contains(&pos));
+        let world = stone_square(1);
+        queue.push(&[pos]);
+        queue.pump(&world, &mut renderer, Vec3::ZERO, Duration::ZERO);
+        assert!(!queue.parked.contains(&pos));
+        assert!(queue.in_flight.contains(&pos));
     }
 
     #[test]
