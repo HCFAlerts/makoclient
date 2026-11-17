@@ -10,7 +10,6 @@ use wgpu::util::DeviceExt;
 use crate::arena::FreeList;
 use crate::atlas::{TileMips, mip_chain};
 use crate::daylight::FogUniform;
-use crate::frame_arena::{ArenaSlice, FrameArena};
 use crate::frame_uniforms::{FrameUniforms, Slot, slot_binding};
 use crate::frustum::Frustum;
 use crate::mesher::{FACE_SLOTS, SectionMesh, TerrainSettings};
@@ -202,7 +201,8 @@ pub struct WorldRenderer {
     tile_mips: TileMips,
     page_vertices: u32,
     multi_draw: bool,
-    indirect_slice: Option<ArenaSlice>,
+    indirect_buffer: Option<wgpu::Buffer>,
+    page_counts: Vec<u32>,
     indirect: Vec<DrawIndexedIndirect>,
     draw_groups: [Vec<DrawGroup>; 3],
     stats: WorldStats,
@@ -645,7 +645,8 @@ impl WorldRenderer {
             tile_mips: TileMips::default(),
             page_vertices,
             multi_draw,
-            indirect_slice: None,
+            indirect_buffer: None,
+            page_counts: Vec::new(),
             indirect: Vec::new(),
             draw_groups: [Vec::new(), Vec::new(), Vec::new()],
             stats: WorldStats::default(),
@@ -1005,13 +1006,7 @@ impl WorldRenderer {
         Some((self.pages.len() - 1, offset))
     }
 
-    pub fn prepare(
-        &mut self,
-        uniforms: &mut FrameUniforms,
-        arena: &mut FrameArena,
-        view_proj: &Mat4,
-        eye: Vec3,
-    ) {
+    pub fn prepare(&mut self, uniforms: &mut FrameUniforms, view_proj: &Mat4, eye: Vec3) {
         profiling::scope!("world prepare");
         let uniform = FrameUniform {
             view_proj: view_proj.to_cols_array_2d(),
@@ -1026,7 +1021,6 @@ impl WorldRenderer {
         uniforms.set(Slot::World, bytemuck::bytes_of(&uniform));
         let key = (*view_proj, eye, self.generation);
         if self.prepared == Some(key) {
-            self.reupload_indirect(arena);
             return;
         }
         self.prepared = Some(key);
@@ -1085,14 +1079,11 @@ impl WorldRenderer {
                 });
             }
         }
-        self.visible
-            .sort_unstable_by(|a, b| a.dist.total_cmp(&b.dist));
-        self.by_page.clear();
-        self.by_page.extend_from_slice(&self.visible);
-        self.by_page.sort_by_key(|v| v.page);
+        self.visible.sort_unstable_by_key(|v| v.dist.to_bits());
+        self.sort_by_page();
 
         let (draw_calls, quads) = if self.multi_draw {
-            let groups = self.build_indirect(arena);
+            let groups = self.build_indirect();
             let quads = self
                 .indirect
                 .iter()
@@ -1116,13 +1107,49 @@ impl WorldRenderer {
         };
     }
 
-    fn reupload_indirect(&mut self, arena: &mut FrameArena) {
-        if !self.multi_draw || self.indirect.is_empty() {
-            return;
+    fn sort_by_page(&mut self) {
+        self.page_counts.clear();
+        self.page_counts.resize(self.pages.len() + 1, 0);
+        for v in &self.visible {
+            self.page_counts[v.page as usize + 1] += 1;
         }
-        self.indirect_slice = arena.upload(bytemuck::cast_slice(&self.indirect));
-        if self.indirect_slice.is_none() {
-            self.prepared = None;
+        for i in 1..self.page_counts.len() {
+            self.page_counts[i] += self.page_counts[i - 1];
+        }
+        self.by_page.clear();
+        self.by_page.resize(
+            self.visible.len(),
+            Visible {
+                dist: 0.0,
+                slot: 0,
+                page: 0,
+                faces: 0,
+            },
+        );
+        for v in &self.visible {
+            let at = &mut self.page_counts[v.page as usize];
+            self.by_page[*at as usize] = *v;
+            *at += 1;
+        }
+    }
+
+    fn write_indirect(&mut self) {
+        let bytes: &[u8] = bytemuck::cast_slice(&self.indirect);
+        let size = bytes.len() as u64;
+        if self
+            .indirect_buffer
+            .as_ref()
+            .is_none_or(|b| b.size() < size)
+        {
+            self.indirect_buffer = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("chunk draws"),
+                size: size.next_power_of_two().max(1 << 16),
+                usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        if let Some(buffer) = &self.indirect_buffer {
+            self.queue.write_buffer(buffer, 0, bytes);
         }
     }
 
@@ -1176,7 +1203,7 @@ impl WorldRenderer {
         });
     }
 
-    fn build_indirect(&mut self, arena: &mut FrameArena) -> u32 {
+    fn build_indirect(&mut self) -> u32 {
         self.indirect.clear();
         for groups in &mut self.draw_groups {
             groups.clear();
@@ -1194,15 +1221,8 @@ impl WorldRenderer {
                 }
             }
         }
-        self.indirect_slice = None;
         if !self.indirect.is_empty() {
-            self.indirect_slice = arena.upload(bytemuck::cast_slice(&self.indirect));
-            if self.indirect_slice.is_none() {
-                self.prepared = None;
-                for groups in &mut self.draw_groups {
-                    groups.clear();
-                }
-            }
+            self.write_indirect();
         }
 
         self.draw_groups.iter().map(|g| g.len() as u32).sum()
@@ -1230,7 +1250,7 @@ impl WorldRenderer {
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         if self.multi_draw {
-            let Some(indirect) = &self.indirect_slice else {
+            let Some(indirect) = &self.indirect_buffer else {
                 return;
             };
             for kind in kinds {
@@ -1240,11 +1260,7 @@ impl WorldRenderer {
                         continue;
                     }
                     pass.set_vertex_buffer(0, self.pages[group.page as usize].buffer.slice(..));
-                    pass.multi_draw_indexed_indirect(
-                        indirect.buffer(),
-                        indirect.offset() + group.offset,
-                        group.count,
-                    );
+                    pass.multi_draw_indexed_indirect(indirect, group.offset, group.count);
                 }
             }
             return;
@@ -1445,15 +1461,14 @@ mod tests {
             r.update_section(pos(x), quad());
         }
         let mut uniforms = FrameUniforms::new(&r.device);
-        let mut arena = FrameArena::new(&r.device);
         r.set_occlusion_culling(false);
         let view = Mat4::perspective_rh(1.2, 1.0, 0.05, 1000.0)
             * Mat4::look_to_rh(Vec3::new(-8.0, 8.0, 8.0), Vec3::X, Vec3::Y);
-        r.prepare(&mut uniforms, &mut arena, &view, Vec3::new(-8.0, 8.0, 8.0));
+        r.prepare(&mut uniforms, &view, Vec3::new(-8.0, 8.0, 8.0));
         assert_eq!(r.stats().visible_sections, 6);
         r.set_render_distance(Some(2));
         assert_eq!(r.render_distance(), Some(2));
-        r.prepare(&mut uniforms, &mut arena, &view, Vec3::new(-8.0, 8.0, 8.0));
+        r.prepare(&mut uniforms, &view, Vec3::new(-8.0, 8.0, 8.0));
         assert_eq!(r.stats().visible_sections, 2);
     }
 
@@ -1512,7 +1527,6 @@ mod tests {
             r.remove_section(*pos);
         }
         let mut uniforms = FrameUniforms::new(&r.device);
-        let mut arena = FrameArena::new(&r.device);
         let eye = Vec3::new(30.0, 40.0, -70.0);
         for (distance, forward) in [
             (Some(12), Vec3::X),
@@ -1522,7 +1536,7 @@ mod tests {
             r.set_render_distance(distance);
             let view = Mat4::perspective_rh(1.2, 1.6, 0.05, 4000.0)
                 * Mat4::look_to_rh(eye, forward, Vec3::Y);
-            r.prepare(&mut uniforms, &mut arena, &view, eye);
+            r.prepare(&mut uniforms, &view, eye);
             let frustum = Frustum::from_view_proj(&view);
             let expected = r
                 .resident_positions()
@@ -1546,6 +1560,47 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "measurement, run with --release --ignored --nocapture"]
+    fn prepare_cost_at_render_distance_64() {
+        let mut r = renderer();
+        r.multi_draw = true;
+        r.set_render_distance(Some(64));
+        let mut mesh = quad();
+        mesh.vertices = vec![mesh.vertices[0]; 4 * 9];
+        mesh.counts = [24, 8, 4];
+        mesh.face_counts = [
+            [4, 4, 4, 4, 4, 4, 0],
+            [4, 0, 0, 0, 0, 0, 4],
+            [4, 0, 0, 0, 0, 0, 0],
+        ];
+        for x in -64..=64 {
+            for z in -64..=64 {
+                for y in 2..7 {
+                    r.update_section(SectionPos { x, y, z }, mesh.clone());
+                }
+            }
+        }
+        let mut uniforms = FrameUniforms::new(&r.device);
+        let eye = Vec3::new(8.0, 90.0, 8.0);
+        let frames = 200;
+        let started = std::time::Instant::now();
+        for i in 0..frames {
+            let yaw = i as f32 * 0.01;
+            let view = Mat4::perspective_rh(1.22, 16.0 / 9.0, 0.05, 2000.0)
+                * Mat4::look_to_rh(eye, Vec3::new(yaw.cos(), -0.1, yaw.sin()), Vec3::Y);
+            r.prepare(&mut uniforms, &view, eye);
+        }
+        let stats = r.stats();
+        println!(
+            "{} sections, {} visible, {} draws: prepare {:.0} us per frame",
+            stats.sections,
+            stats.visible_sections,
+            r.indirect.len(),
+            started.elapsed().as_secs_f64() * 1e6 / f64::from(frames)
+        );
+    }
+
+    #[test]
     fn a_far_render_distance_reaches_far_sections() {
         let mut r = renderer();
         r.update_section(pos(0), empty(Connectivity::OPEN));
@@ -1566,10 +1621,9 @@ mod tests {
         }
         assert_eq!(r.pages.len(), 3);
         let mut uniforms = FrameUniforms::new(&r.device);
-        let mut arena = FrameArena::new(&r.device);
         let view = Mat4::perspective_rh(1.2, 1.0, 0.05, 1000.0)
             * Mat4::look_to_rh(Vec3::new(-8.0, 8.0, 8.0), Vec3::X, Vec3::Y);
-        r.prepare(&mut uniforms, &mut arena, &view, Vec3::new(-8.0, 8.0, 8.0));
+        r.prepare(&mut uniforms, &view, Vec3::new(-8.0, 8.0, 8.0));
         assert_eq!(r.stats().visible_sections, 6);
         assert_eq!(r.stats().draw_calls, 3);
     }

@@ -1388,12 +1388,8 @@ impl Renderer {
                 &self.shadows,
             );
         }
-        self.world.prepare(
-            &mut self.frame_uniforms,
-            &mut self.frame_arena,
-            &view_proj,
-            camera.position,
-        );
+        self.world
+            .prepare(&mut self.frame_uniforms, &view_proj, camera.position);
         let lod_draw = match far_chunks {
             Some(chunks) => {
                 self.lod.update(&self.device, &self.queue, camera.position);
