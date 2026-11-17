@@ -27,6 +27,8 @@ pub struct Practice {
     origin: (i32, i32),
     center: (i32, i32),
     view: i32,
+    full_radius: i32,
+    stale: bool,
     loaded: FxHashSet<(i32, i32)>,
     queue: VecDeque<(i32, i32)>,
     requests: Sender<(i32, i32)>,
@@ -47,6 +49,8 @@ impl Practice {
         let view = i32::from(chunks).clamp(MIN_VIEW, MAX_VIEW);
         if view != self.view {
             self.view = view;
+            self.full_radius = self.full_radius.min(view);
+            self.stale = true;
             self.queue.clear();
         }
     }
@@ -54,7 +58,13 @@ impl Practice {
     pub fn lod_near_chunks(&self) -> u32 {
         let inside = (self.center.0 - self.origin.0).abs() < WORLD_LIMIT - self.view
             && (self.center.1 - self.origin.1).abs() < WORLD_LIMIT - self.view;
-        if inside { LOD_NEAR_CHUNKS } else { 0 }
+        if inside {
+            u32::try_from(self.full_radius)
+                .unwrap_or(0)
+                .max(LOD_NEAR_CHUNKS)
+        } else {
+            0
+        }
     }
 }
 
@@ -90,6 +100,8 @@ pub fn open(
         origin,
         center: near,
         view: 12,
+        full_radius: BAKED,
+        stale: true,
         loaded,
         queue: VecDeque::new(),
         requests,
@@ -187,8 +199,11 @@ impl Practice {
     pub fn grow(&mut self, x: f64, z: f64) -> Vec<(i32, i32, Column)> {
         let cx = chunk_of(x);
         let cz = chunk_of(z);
-        if self.queue.is_empty() || (cx, cz) != self.center {
+        if self.stale || (cx, cz) != self.center {
+            let moved = (cx - self.center.0).abs().max((cz - self.center.1).abs());
+            self.full_radius = (self.full_radius - moved).max(0);
             self.center = (cx, cz);
+            self.stale = false;
             self.refill();
         }
         let mut added: Vec<(i32, i32, Column)> =
@@ -212,6 +227,9 @@ impl Practice {
             } else if self.requests.send((qx, qz)).is_ok() {
                 self.in_flight += 1;
             }
+        }
+        if self.settled() {
+            self.full_radius = self.view;
         }
         added
     }
@@ -443,6 +461,36 @@ mod tests {
             .collect();
         assert!(rings.windows(2).all(|pair| pair[0] <= pair[1]));
         assert_eq!(rings[0], BAKED + 1);
+    }
+
+    #[test]
+    fn the_far_terrain_hole_follows_the_fully_loaded_square() {
+        let (mut session, mut world, spawn) = open(Terrain::new(0), ChunkStore::default(), None);
+        session.set_view(5);
+        assert_eq!(session.lod_near_chunks(), LOD_NEAR_CHUNKS);
+        deliver_all(&mut session, &mut world, spawn);
+        assert!(session.settled());
+        assert_eq!(session.lod_near_chunks(), 5);
+        session.grow(spawn[0] + 16.0, spawn[2]);
+        assert!(!session.settled());
+        assert_eq!(session.lod_near_chunks(), 4);
+        session.set_view(2);
+        assert_eq!(session.lod_near_chunks(), LOD_NEAR_CHUNKS);
+    }
+
+    #[test]
+    fn a_settled_session_does_not_rescan_its_square_every_frame() {
+        let (mut session, mut world, spawn) = open(Terrain::new(0), ChunkStore::default(), None);
+        session.set_view(4);
+        deliver_all(&mut session, &mut world, spawn);
+        assert!(session.settled());
+        assert!(!session.stale);
+        session.grow(spawn[0], spawn[2]);
+        assert!(session.queue.is_empty() && !session.stale);
+        session.set_view(6);
+        assert!(session.stale);
+        session.grow(spawn[0], spawn[2]);
+        assert!(!session.queue.is_empty());
     }
 
     #[test]
