@@ -3230,6 +3230,7 @@ dependencies = [
  "itoa",
  "jiff",
  "log",
+ "lz4_flex",
  "mako-assets",
  "mako-audio",
  "mako-auth",

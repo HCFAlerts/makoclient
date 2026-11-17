@@ -310,6 +310,7 @@ pub struct GameOptions {
     pub render_distance: u8,
     pub far_distance: u16,
     pub max_fps: u32,
+    pub chunk_cache_mib: u32,
     pub vsync: bool,
     pub gui_scale: u8,
     pub fullscreen: bool,
@@ -351,6 +352,7 @@ impl Default for GameOptions {
             render_distance: 12,
             far_distance: 0,
             max_fps: 120,
+            chunk_cache_mib: crate::chunk_ram::DEFAULT_CAP_MIB,
             vsync: true,
             gui_scale: 0,
             fullscreen: false,
@@ -738,6 +740,11 @@ impl GameOptions {
                     self.far_distance = v;
                 }
             }
+            "makoChunkCacheMiB" => {
+                if let Ok(v) = value.trim().parse::<u32>() {
+                    self.chunk_cache_mib = v.min(crate::chunk_ram::MAX_CAP_MIB);
+                }
+            }
             "maxFps" => {
                 if let Some(v) = parse_float(value, Slider::MaxFps) {
                     self.max_fps = v as u32;
@@ -931,6 +938,7 @@ impl GameOptions {
         line("renderDistance", self.render_distance.to_string());
         line("makoFarDistance", self.far_distance.to_string());
         line("maxFps", self.max_fps.to_string());
+        line("makoChunkCacheMiB", self.chunk_cache_mib.to_string());
         line("enableVsync", self.vsync.to_string());
         line("guiScale", self.gui_scale.to_string());
         line("fullscreen", self.fullscreen.to_string());

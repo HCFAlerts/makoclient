@@ -15,6 +15,7 @@ mod brand;
 mod chat;
 mod chat_item;
 mod chat_view;
+mod chunk_ram;
 mod clipboard;
 mod containers;
 mod cosmetics;

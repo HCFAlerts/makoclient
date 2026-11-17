@@ -2806,6 +2806,7 @@ impl App {
             return;
         };
         session.set_view(view);
+        session.set_ram_cap(self.game_options.chunk_cache_mib);
         let removed = session.grow(x, z);
         let mut dropped = Vec::new();
         for (cx, cz) in removed {
@@ -2815,6 +2816,7 @@ impl App {
                 if edited {
                     session.keep_edited(cx, cz, crate::saves::saved_chunk(&column));
                 }
+                session.park(cx, cz, column);
                 for y in 0..SECTIONS_PER_COLUMN as i32 {
                     dropped.push(SectionPos { x: cx, y, z: cz });
                 }
