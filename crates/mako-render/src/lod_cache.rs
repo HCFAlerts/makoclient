@@ -36,6 +36,7 @@ impl<T> LodCache<T> {
 
     pub fn retarget(&mut self, plan: Vec<TileKey>) -> Vec<TileKey> {
         self.target = plan;
+        self.prune();
         if !self.settled {
             self.rebuild_drawn();
         }
@@ -70,9 +71,13 @@ impl<T> LodCache<T> {
         self.active = self.target.clone();
         self.settled = true;
         self.rebuild_drawn();
+        self.prune();
+        true
+    }
+
+    fn prune(&mut self) {
         let keep: HashSet<&TileKey> = self.active.iter().chain(self.target.iter()).collect();
         self.ready.retain(|key, _| keep.contains(key));
-        true
     }
 
     fn rebuild_drawn(&mut self) {
@@ -247,7 +252,7 @@ mod tests {
             ring: 0,
             x,
             z: 0,
-            cut: None,
+            cuts: [None; 2],
         }
     }
 
@@ -290,6 +295,22 @@ mod tests {
         let drawn: Vec<_> = cache.drawn().iter().map(|(k, _)| k.x).collect();
         assert_eq!(drawn, vec![1, 2]);
         assert_eq!(cache.resident(), 2);
+    }
+
+    #[test]
+    fn a_camera_that_keeps_moving_never_holds_more_than_two_plans() {
+        let mut cache = LodCache::<u32>::default();
+        cache.retarget(vec![key(0), key(1)]);
+        cache.insert(key(0), 0);
+        cache.insert(key(1), 1);
+        assert!(cache.commit());
+        for step in 2..50 {
+            cache.retarget(vec![key(step), key(step + 1)]);
+            cache.insert(key(step), 0);
+            assert!(cache.resident() <= 4, "{}", cache.resident());
+        }
+        let drawn: Vec<_> = cache.drawn().iter().map(|(k, _)| k.x).collect();
+        assert_eq!(drawn, vec![0, 1]);
     }
 
     #[test]

@@ -681,7 +681,7 @@ impl Renderer {
         particles.set_atlas(&device, world.atlas_view());
         particles.set_items(&device, &entity_renderer.sheet_view());
         let tiles = TileRenderer::new(&device, &frame_uniforms, config.format, DEPTH_FORMAT);
-        let lod = LodRenderer::new(&device, config.format, DEPTH_FORMAT);
+        let lod = LodRenderer::new(config.format, DEPTH_FORMAT, multi_draw);
         let panorama = PanoramaRenderer::new(&device, &queue, config.format);
         let depth_view = create_depth_view(&device, config.width, config.height);
         log::info!("renderer ready, format {:?}", config.format);
@@ -808,7 +808,8 @@ impl Renderer {
     }
 
     pub fn settle_lod(&mut self, camera: &Camera, timeout: Duration) -> bool {
-        self.lod.settle(&self.device, camera.position, timeout)
+        self.lod
+            .settle(&self.device, &self.queue, camera.position, timeout)
     }
 
     pub fn set_brightness(&mut self, gamma: f32) {
@@ -1386,7 +1387,7 @@ impl Renderer {
         );
         let lod_draw = match far_chunks {
             Some(chunks) => {
-                self.lod.update(&self.device, camera.position);
+                self.lod.update(&self.device, &self.queue, camera.position);
                 let reach = chunks as f32 * 16.0 * 1.5;
                 self.lod.prepare(
                     &self.queue,

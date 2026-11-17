@@ -35,6 +35,8 @@ pub struct LodVertex {
 }
 
 pub const VERTEX_SIZE: u64 = std::mem::size_of::<LodVertex>() as u64;
+pub const MAX_TILE_VERTICES: usize = GRID * GRID + 12 * GRID;
+pub const MAX_TILE_INDICES: usize = (TILE_CELLS as usize).pow(2) * 6 + 12 * GRID * 6;
 
 #[derive(Debug)]
 pub struct TileMesh {
@@ -58,10 +60,7 @@ fn vertex_index(i: usize, j: usize) -> u16 {
     (j * GRID + i) as u16
 }
 
-fn cell_included(cut: Option<Rect>, origin: (i32, i32), cell: i32, i: i32, j: i32) -> bool {
-    let Some(cut) = cut else {
-        return true;
-    };
+fn cell_included(cuts: &[Option<Rect>], origin: (i32, i32), cell: i32, i: i32, j: i32) -> bool {
     let min_x = origin.0 + i * cell;
     let min_z = origin.1 + j * cell;
     let cell_rect = Rect {
@@ -70,7 +69,17 @@ fn cell_included(cut: Option<Rect>, origin: (i32, i32), cell: i32, i: i32, j: i3
         max_x: min_x + cell,
         max_z: min_z + cell,
     };
-    !cut.contains_rect(&cell_rect)
+    !cuts
+        .iter()
+        .flatten()
+        .any(|cut| cut.contains_rect(&cell_rect))
+}
+
+pub fn tile_layout(key: &TileKey) -> Option<TileLayout> {
+    key.is_cut().then(|| {
+        let (origin, cell) = (key.origin(), key.cell());
+        build_layout(|i, j| cell_included(&key.cuts, origin, cell, i, j))
+    })
 }
 
 pub fn build_layout(included: impl Fn(i32, i32) -> bool) -> TileLayout {
@@ -249,13 +258,10 @@ pub fn build_tile(source: &dyn SurfaceSource, key: &TileKey) -> TileMesh {
             });
         }
     }
-    let owned;
-    let (layout, indices): (&TileLayout, Option<Vec<u16>>) = match key.cut {
-        None => (full_layout(), None),
-        Some(_) => {
-            owned = build_layout(|i, j| cell_included(key.cut, origin, cell, i, j));
-            (&owned, Some(owned.indices.clone()))
-        }
+    let owned = tile_layout(key);
+    let (layout, indices) = match &owned {
+        None => (full_layout().as_ref(), None),
+        Some(layout) => (layout, Some(layout.indices.clone())),
     };
     for &source_vertex in &layout.skirt_sources {
         let mut vertex = vertices[usize::from(source_vertex)];
@@ -308,7 +314,7 @@ mod tests {
             ring,
             x: 3,
             z: -2,
-            cut,
+            cuts: [cut, None],
         }
     }
 
@@ -362,6 +368,29 @@ mod tests {
     }
 
     #[test]
+    fn every_planned_tile_fits_one_vertex_slot() {
+        use crate::lod_layout::{LodConfig, plan};
+        let full = full_layout();
+        for near_chunks in [0, 3, 12, 32, 64] {
+            let cfg = LodConfig {
+                chunks: 2048,
+                near_chunks,
+            };
+            for (x, z) in [(0, 0), (13, -7), (-500, 260), (1001, 1001)] {
+                for key in plan(&cfg, x, z) {
+                    let (skirts, indices) = tile_layout(&key)
+                        .map_or((full.skirt_sources.len(), full.indices.len()), |layout| {
+                            (layout.skirt_sources.len(), layout.indices.len())
+                        });
+                    assert!(GRID * GRID + skirts <= MAX_TILE_VERTICES, "{key:?}");
+                    assert!(indices <= MAX_TILE_INDICES, "{key:?}");
+                    assert_eq!(indices % 6, 0);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn cut_cells_are_left_out_and_their_edges_get_skirts() {
         let tile = key(0, None);
         let origin = tile.origin();
@@ -371,14 +400,20 @@ mod tests {
             max_x: origin.0 + TILE_CELLS / 2,
             max_z: origin.1 + TILE_CELLS,
         };
-        let layout = build_layout(|i, j| cell_included(Some(cut), origin, 1, i, j));
+        let layout = build_layout(|i, j| cell_included(&[Some(cut)], origin, 1, i, j));
         let side = TILE_CELLS as usize;
         let cells = side / 2 * side;
         let boundary = side / 2 * 2 + 2 * side;
         assert_eq!(layout.indices.len(), (cells + boundary) * 6);
-        assert!(!cell_included(Some(cut), origin, 1, 3, 3));
-        assert!(cell_included(Some(cut), origin, 1, TILE_CELLS / 2, 3));
-        assert!(!cell_included(Some(cut), origin, 1, TILE_CELLS / 2 - 1, 3));
+        assert!(!cell_included(&[Some(cut)], origin, 1, 3, 3));
+        assert!(cell_included(&[Some(cut)], origin, 1, TILE_CELLS / 2, 3));
+        assert!(!cell_included(
+            &[Some(cut)],
+            origin,
+            1,
+            TILE_CELLS / 2 - 1,
+            3
+        ));
     }
 
     #[test]
