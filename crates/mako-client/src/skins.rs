@@ -255,6 +255,35 @@ impl Skins {
         }
     }
 
+    pub fn embedded_cape(&self, name: &'static str, png: &[u8]) -> Option<u16> {
+        let inner = &mut *self.inner.borrow_mut();
+        let frame = inner.frame;
+        match inner.states.get(Kind::Cape, name) {
+            Some(State::Ready(slot)) => {
+                let slot = *slot;
+                if let Some(Some((_, used))) = inner.slots.get_mut(usize::from(slot)) {
+                    *used = frame;
+                }
+                Some(slot)
+            }
+            Some(_) => None,
+            None => {
+                let key = (Kind::Cape, name.to_string());
+                match player_cape(png) {
+                    Ok(image) => {
+                        inner.decoded.push(key.clone());
+                        inner.states.insert(key, State::Decoded(image));
+                    }
+                    Err(error) => {
+                        log::warn!("cannot read the cape {name}: {error}");
+                        inner.states.insert(key, State::Missing);
+                    }
+                }
+                None
+            }
+        }
+    }
+
     pub fn look(&self, uuid: u128, textures: Option<&SkinTextures>) -> Look {
         let skin = textures
             .and_then(|t| t.skin_url.as_deref())

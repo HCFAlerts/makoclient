@@ -19,6 +19,7 @@ The founder does not want to set up a company or hire a lawyer yet. These rules 
 ## Cosmetics and capes
 
 - Mojang's rules reportedly forbid selling capes and anything that looks like a cape. That includes a "free" cape inside a paid bundle.
+- Known and accepted risk: on 2026-11-17 the founder chose to sell capes as cosmetics later. The BETA cape still comes with every beta purchase.
 - The explicit permission to sell cosmetics is in the **server** section of the Usage Guidelines. It does not automatically cover a client.
 - The EULA limits making money from mods.
 - Early access = paying for access to the client. Riskier than selling cosmetics.

@@ -270,6 +270,17 @@ impl World {
         })
     }
 
+    fn uniform_light(&self, layer: Layer, pos: ColumnPos, sy: i32) -> Option<u8> {
+        let column = self.columns.get(&pos)?;
+        match column.sections.get(usize::try_from(sy).ok()?)? {
+            Some(section) => match section.layer(layer) {
+                LightData::Uniform(level) => Some(*level),
+                LightData::Packed(_) => None,
+            },
+            None => Some(self.default_light(layer)),
+        }
+    }
+
     fn put_light(&mut self, layer: Layer, p: [i32; 3], level: u8) -> bool {
         if !(0..WORLD_HEIGHT).contains(&p[1]) {
             return false;
@@ -338,6 +349,82 @@ impl World {
         true
     }
 
+    pub fn insert_lit_column(
+        &mut self,
+        pos: ColumnPos,
+        column: Column,
+        dirty: &mut Vec<SectionPos>,
+    ) {
+        self.insert_column(pos, column);
+        for (dx, dz) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (dx, dz))) {
+            let at = ColumnPos {
+                x: pos.x + dx,
+                z: pos.z + dz,
+            };
+            let Some(column) = self.columns.get(&at) else {
+                continue;
+            };
+            for (y, section) in column.sections.iter().enumerate() {
+                if section.is_some() {
+                    dirty.push(SectionPos {
+                        x: at.x,
+                        y: y as i32,
+                        z: at.z,
+                    });
+                }
+            }
+        }
+        let layers: &[Layer] = if self.skyless {
+            &[Layer::Block]
+        } else {
+            &[Layer::Block, Layer::Sky]
+        };
+        let mut relight = Relight::new(self, Some(dirty));
+        for &layer in layers {
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let neighbour = ColumnPos {
+                    x: pos.x + dx,
+                    z: pos.z + dz,
+                };
+                if !relight.world.columns.contains_key(&neighbour) {
+                    continue;
+                }
+                for sy in 0..WORLD_HEIGHT / SECTION_SIZE as i32 {
+                    let flat = (
+                        relight.world.uniform_light(layer, pos, sy),
+                        relight.world.uniform_light(layer, neighbour, sy),
+                    );
+                    if let (Some(a), Some(b)) = flat
+                        && a.abs_diff(b) <= 1
+                    {
+                        continue;
+                    }
+                    for i in 0..SECTION_SIZE as i32 {
+                        let (lx, lz) = match (dx, dz) {
+                            (1, _) => (15, i),
+                            (-1, _) => (0, i),
+                            (_, 1) => (i, 15),
+                            _ => (i, 0),
+                        };
+                        let (x, z) = (pos.x * 16 + lx, pos.z * 16 + lz);
+                        for y in sy * 16..sy * 16 + 16 {
+                            let inside = [x, y, z];
+                            let outside = [x + dx, y, z + dz];
+                            let a = relight.world.light_cell(layer, inside).unwrap_or(0);
+                            let b = relight.world.light_cell(layer, outside).unwrap_or(0);
+                            if a > b + 1 {
+                                relight.queue.push(inside);
+                            } else if b > a + 1 {
+                                relight.queue.push(outside);
+                            }
+                        }
+                    }
+                }
+            }
+            relight.spread(layer);
+        }
+    }
+
     pub fn compute_light(&mut self) {
         let sky_enabled = !self.skyless;
         let default_sky = self.default_sky_light();
@@ -393,6 +480,14 @@ impl World {
             }
         }
     }
+}
+
+pub fn light_alone(column: Column) -> Column {
+    let pos = ColumnPos { x: 0, z: 0 };
+    let mut world = World::new();
+    world.insert_column(pos, column);
+    world.compute_light();
+    world.take_column(pos).unwrap_or_else(Column::empty)
 }
 
 fn scan_block_light(
@@ -860,6 +955,97 @@ mod tests {
             }
         }
         assert!(column.sections[10].is_none());
+    }
+
+    #[test]
+    fn columns_lit_alone_and_stitched_match_a_full_relight() {
+        let mut built = flat_world(1, 60);
+        for x in -6..6 {
+            for z in -3..3 {
+                built.set_block(x, 64, z, STONE);
+            }
+        }
+        for [x, y, z] in [[-1, 60, -6], [-1, 59, -6], [0, 59, -6], [1, 59, -6]] {
+            built.set_block(x, y, z, BlockState::AIR);
+        }
+        built.set_block(-2, 62, -2, TORCH);
+        built.set_block(15, 61, 15, BlockState::new(89, 0));
+        built.set_block(16, 62, 9, LEAVES);
+        let mut expected = World::new();
+        let mut stitched = World::new();
+        let mut order = Vec::new();
+        for cx in -1..=1 {
+            for cz in -1..=1 {
+                order.push(ColumnPos { x: cx, z: cz });
+            }
+        }
+        order.sort_by_key(|p| (p.x * 7 + p.z * 3).rem_euclid(5));
+        for pos in order {
+            let column = built.column(pos).unwrap().clone();
+            expected.insert_column(pos, column.clone());
+            let mut dirty = Vec::new();
+            stitched.insert_lit_column(pos, light_alone(column), &mut dirty);
+        }
+        expected.compute_light();
+        assert_eq!(stitched.sky_light_at(-1, 59, -6), 15);
+        assert_eq!(stitched.sky_light_at(0, 59, -6), 14);
+        assert_eq!(stitched.sky_light_at(1, 59, -6), 13);
+        assert_eq!(stitched.sky_light_at(0, 63, 0), 15 - 3);
+        assert_eq!(stitched.block_light_at(-2, 62, -2), 14);
+        assert_eq!(snapshot(&stitched, 1), snapshot(&expected, 1));
+    }
+
+    #[test]
+    fn a_lake_over_a_chunk_border_lights_the_same_in_either_order() {
+        let mut built = World::new();
+        let (a, b) = (ColumnPos { x: 0, z: 0 }, ColumnPos { x: 1, z: 0 });
+        for pos in [a, b] {
+            built.insert_column(pos, Column::empty());
+        }
+        for x in 0..32 {
+            for z in 0..16 {
+                for y in 0..=50 {
+                    built.set_block(x, y, z, STONE);
+                }
+                let floor = if x < 16 { 52 } else { 56 };
+                for y in 51..=floor {
+                    built.set_block(x, y, z, STONE);
+                }
+                for y in floor + 1..=62 {
+                    built.set_block(x, y, z, WATER);
+                }
+            }
+        }
+        let column = |pos| light_alone(built.column(pos).unwrap().clone());
+        let mut snapshots = Vec::new();
+        for (first, second) in [(a, b), (b, a)] {
+            let mut world = World::new();
+            let mut dirty = Vec::new();
+            world.insert_lit_column(first, column(first), &mut dirty);
+            dirty.clear();
+            world.insert_lit_column(second, column(second), &mut dirty);
+            for y in 0..4 {
+                assert!(dirty.contains(&SectionPos {
+                    x: first.x,
+                    y,
+                    z: first.z
+                }));
+            }
+            snapshots.push(
+                (0..32)
+                    .flat_map(|x| (40..64).map(move |y| (x, y)))
+                    .map(|(x, y)| world.sky_light_at(x, y, 8))
+                    .collect::<Vec<_>>(),
+            );
+        }
+        let mut full = built;
+        full.compute_light();
+        let expected: Vec<_> = (0..32)
+            .flat_map(|x| (40..64).map(move |y| (x, y)))
+            .map(|(x, y)| full.sky_light_at(x, y, 8))
+            .collect();
+        assert_eq!(snapshots[0], expected);
+        assert_eq!(snapshots[1], expected);
     }
 
     #[test]

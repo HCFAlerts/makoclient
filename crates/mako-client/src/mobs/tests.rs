@@ -488,7 +488,10 @@ fn passives_never_wear_away_and_a_chunk_is_populated_once() {
         }
     }
     let packs = rig.mobs.len() - 1;
-    assert!((8..=MAX_ANIMALS).contains(&packs), "{packs}");
+    assert!(
+        (8..MAX_ANIMALS + super::spawn::PACK_SIZE as usize).contains(&packs),
+        "{packs}"
+    );
     assert!(rig.mobs.list.iter().all(|m| !m.species.is_hostile()));
     for cz in -9..=9 {
         for cx in -9..=9 {
@@ -759,6 +762,19 @@ fn damaged_mob_data_is_skipped() {
 }
 
 #[test]
+fn stopped_mobs_neither_populate_chunks_nor_spawn_at_night() {
+    let mut rig = Rig::new(flat(9), NIGHT);
+    rig.mobs.stop_spawning();
+    for cz in -9..=9 {
+        for cx in -9..=9 {
+            rig.mobs.populate(&rig.world, (cx, cz), NOON);
+        }
+    }
+    rig.run(3000);
+    assert_eq!(rig.mobs.len(), 0);
+}
+
+#[test]
 fn restored_chunks_are_not_populated_again() {
     let mut mobs = Mobs::seeded(Rng::new(3));
     let world = flat(1);
@@ -770,4 +786,64 @@ fn restored_chunks_are_not_populated_again() {
         mobs.populate(&world, (0, 0), NOON);
     }
     assert_eq!(mobs.len(), 0);
+}
+
+#[test]
+fn chunk_animals_do_not_depend_on_the_order_chunks_arrive_in() {
+    let world = flat(4);
+    let chunks: Vec<(i32, i32)> = (-4..=4)
+        .flat_map(|cz| (-4..=4).map(move |cx| (cx, cz)))
+        .collect();
+    let spots = |order: &mut dyn Iterator<Item = &(i32, i32)>| {
+        let mut mobs = Mobs::seeded(Rng::new(9));
+        for &chunk in order {
+            mobs.populate(&world, chunk, NOON);
+        }
+        let mut spots: Vec<[i64; 3]> = mobs
+            .list
+            .iter()
+            .map(|m| m.body.pos.map(|v| (v * 1000.0) as i64))
+            .collect();
+        spots.sort_unstable();
+        spots
+    };
+    let forward = spots(&mut chunks.iter());
+    assert!(!forward.is_empty());
+    assert_eq!(forward, spots(&mut chunks.iter().rev()));
+}
+
+#[test]
+fn hitting_a_mob_plays_its_hurt_sound_at_its_position_and_the_killing_hit_plays_the_death() {
+    let mut rig = Rig::new(flat(0), NOON);
+    let id = rig.add(Species::Pig, 4.5, 64.0, 4.5);
+    rig.run(1);
+    assert!(rig.mobs.attack(id, 1.0, [3.5, 64.0, 4.5], 0.0, false));
+    let sounds: Vec<_> = rig.mobs.drain_sounds().collect();
+    assert_eq!(sounds.len(), 1, "{sounds:?}");
+    let at = rig.mob(id).body.pos;
+    assert_eq!(sounds[0].event, "mob.pig.say");
+    assert_eq!(sounds[0].at, at);
+    assert_eq!(sounds[0].volume, 1.0);
+    assert!(
+        (0.8..=1.2).contains(&sounds[0].pitch),
+        "{}",
+        sounds[0].pitch
+    );
+
+    rig.run(30);
+    assert!(rig.mobs.attack(id, 20.0, [3.5, 64.0, 4.5], 0.0, false));
+    let sounds: Vec<_> = rig.mobs.drain_sounds().collect();
+    assert_eq!(sounds.len(), 1, "{sounds:?}");
+    assert_eq!(sounds[0].event, "mob.pig.death");
+}
+
+#[test]
+fn a_blocked_hit_inside_the_hurt_window_plays_nothing() {
+    let mut rig = Rig::new(flat(0), NOON);
+    let id = rig.add(Species::Cow, 4.5, 64.0, 4.5);
+    rig.run(1);
+    assert!(rig.mobs.attack(id, 5.0, [3.5, 64.0, 4.5], 0.0, false));
+    assert_eq!(rig.mobs.drain_sounds().count(), 1);
+    assert!(!rig.mobs.attack(id, 5.0, [3.5, 64.0, 4.5], 0.0, false));
+    assert_eq!(rig.mobs.drain_sounds().count(), 0);
 }

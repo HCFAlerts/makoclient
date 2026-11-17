@@ -1,5 +1,6 @@
 mod combat;
 mod explosion;
+mod sounds;
 mod spawn;
 mod species;
 #[cfg(test)]
@@ -15,10 +16,11 @@ use rustc_hash::FxHashSet;
 
 pub use combat::{attack_wear, is_critical, player_damage};
 use explosion::{CREEPER_POWER, blast_cells, impact};
+pub use sounds::MobSound;
 use spawn::{
     FAR_DESPAWN, HOSTILE_CAP, NEAR_DESPAWN, NEAR_DESPAWN_AGE, NEAR_DESPAWN_ODDS, PASSIVE_CAP,
     PASSIVE_CYCLE, SPAWN_RING, cap, chunk_pack, hostile_pack, is_day, light_at, passive_pack,
-    settle_y, sky_darkness,
+    settle_y, sky_darkness, spawn_area_chunks,
 };
 pub use species::Species;
 use species::{ITEM_BOW, cooked, wool_colour};
@@ -197,6 +199,7 @@ pub struct Mobs {
     arrows: Vec<Arrow>,
     populated: FxHashSet<(i32, i32)>,
     rng: Rng,
+    chunk_seed: u64,
     next: i32,
     ticks: u64,
     chunks: usize,
@@ -204,7 +207,9 @@ pub struct Mobs {
     actions: Vec<Action>,
     deaths: Vec<Death>,
     events: Vec<(i32, EntityEvent)>,
+    sounds: Vec<MobSound>,
     gone: Vec<i32>,
+    spawning: bool,
 }
 
 impl Default for Mobs {
@@ -220,6 +225,15 @@ fn fixed(pos: [f64; 3]) -> FixedPos {
         y: scaled(pos[1]),
         z: scaled(pos[2]),
     }
+}
+
+fn chunk_rng(seed: u64, (x, z): (i32, i32)) -> Rng {
+    let mut mixed = seed
+        ^ u64::from(x as u32).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ u64::from(z as u32).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+    mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    Rng::new(mixed ^ (mixed >> 31))
 }
 
 fn angle_byte(degrees: f32) -> i8 {
@@ -243,12 +257,14 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 
 impl Mobs {
-    pub fn seeded(rng: Rng) -> Self {
+    pub fn seeded(mut rng: Rng) -> Self {
+        let chunk_seed = u64::from(rng.next_u32()) << 32 | u64::from(rng.next_u32());
         Self {
             list: Vec::new(),
             arrows: Vec::new(),
             populated: FxHashSet::default(),
             rng,
+            chunk_seed,
             next: 0,
             ticks: 0,
             chunks: 0,
@@ -256,8 +272,14 @@ impl Mobs {
             actions: Vec::new(),
             deaths: Vec::new(),
             events: Vec::new(),
+            sounds: Vec::new(),
             gone: Vec::new(),
+            spawning: true,
         }
+    }
+
+    pub fn stop_spawning(&mut self) {
+        self.spawning = false;
     }
 
     pub fn clear(&mut self) {
@@ -271,6 +293,10 @@ impl Mobs {
 
     pub fn drain_events(&mut self) -> impl Iterator<Item = (i32, EntityEvent)> + '_ {
         self.events.drain(..)
+    }
+
+    pub fn drain_sounds(&mut self) -> impl Iterator<Item = MobSound> + '_ {
+        self.sounds.drain(..)
     }
 
     fn count(&self, hostile: bool) -> usize {
@@ -296,11 +322,12 @@ impl Mobs {
     }
 
     pub fn populate(&mut self, world: &World, chunk: (i32, i32), time: u64) {
-        if !self.populated.insert(chunk) || self.count(false) >= MAX_ANIMALS {
+        if !self.spawning || !self.populated.insert(chunk) || self.count(false) >= MAX_ANIMALS {
             return;
         }
         let darkness = sky_darkness(time);
-        if let Some(pack) = chunk_pack(world, &mut self.rng, chunk, darkness, &mut self.scratch) {
+        let mut rng = chunk_rng(self.chunk_seed, chunk);
+        if let Some(pack) = chunk_pack(world, &mut rng, chunk, darkness, &mut self.scratch) {
             for spot in pack.spots {
                 self.add(pack.species, spot);
             }
@@ -308,8 +335,11 @@ impl Mobs {
     }
 
     fn spawn_cycle(&mut self, world: &World, target: &Target, time: u64) {
+        if !self.spawning {
+            return;
+        }
         if self.ticks.is_multiple_of(20) {
-            self.chunks = world.columns().count();
+            self.chunks = spawn_area_chunks(world, target.pos);
         }
         let darkness = sky_darkness(time);
         if self.ticks.is_multiple_of(SPAWN_EVERY)
@@ -474,6 +504,14 @@ impl Mobs {
         }
         mob.health -= amount;
         self.events.push((mob.id, EntityEvent::Hurt));
+        let event = if mob.health <= 0.0 {
+            sounds::death_event(mob.species)
+        } else {
+            sounds::hurt_event(mob.species)
+        };
+        let (first, second) = (self.rng.unit() as f32, self.rng.unit() as f32);
+        self.sounds
+            .push(sounds::sound(event, mob.body.pos, false, first, second));
         if mob.health <= 0.0 {
             self.kill(mob);
         }

@@ -4,7 +4,7 @@ use mako_physics::Aabb;
 use mako_world::biome::{Precipitation, precipitation};
 
 use crate::spawn::{self, make};
-use crate::{ParticleSystem, Rng, Setting, Sprite};
+use crate::{BlockTexture, ParticleSystem, Rng, Setting, Sprite};
 
 const RANDOM_TICKS: usize = 1000;
 const RANDOM_RADIUS: i32 = 16;
@@ -24,8 +24,8 @@ fn add(
     }
 }
 
-fn block_sprite(texture: Option<[f32; 4]>) -> Option<Sprite> {
-    texture.map(|rect| Sprite::Block { rect })
+fn block_sprite(texture: Option<BlockTexture>) -> Option<Sprite> {
+    texture.map(|BlockTexture { rect, tint }| Sprite::Block { rect, tint })
 }
 
 fn rotate(v: [f64; 3], pitch: f32, yaw: f32) -> [f64; 3] {
@@ -247,7 +247,7 @@ pub fn potion_swirl(
     add(system, id, pos, vel, None);
 }
 
-pub fn break_block(system: &mut ParticleSystem, block: [i32; 3], texture: Option<[f32; 4]>) {
+pub fn break_block(system: &mut ParticleSystem, block: [i32; 3], texture: Option<BlockTexture>) {
     for i in 0..4 {
         for j in 0..4 {
             for k in 0..4 {
@@ -272,7 +272,7 @@ pub fn hit_block(
     system: &mut ParticleSystem,
     block: [i32; 3],
     face: u8,
-    texture: Option<[f32; 4]>,
+    texture: Option<BlockTexture>,
 ) {
     let mut pos = [
         f64::from(block[0]) + system.rng.unit() * 0.8 + 0.1,
@@ -310,7 +310,7 @@ pub fn sprint_dust(
     system: &mut ParticleSystem,
     feet: [f64; 3],
     motion: [f64; 3],
-    texture: Option<[f32; 4]>,
+    texture: Option<BlockTexture>,
 ) {
     let jitter = |rng: &mut Rng| (rng.unit() - 0.5) * 0.6;
     let (dx, dz) = (jitter(&mut system.rng), jitter(&mut system.rng));
@@ -415,7 +415,7 @@ pub fn world_effect(
     id: i32,
     at: [i32; 3],
     data: i32,
-    texture: Option<[f32; 4]>,
+    texture: Option<BlockTexture>,
 ) {
     match id {
         2001 => break_block(system, at, texture),
@@ -602,7 +602,7 @@ mod tests {
     use super::*;
     use mako_world::{Column, ColumnPos};
 
-    const TEX: Option<[f32; 4]> = Some([0.0, 0.0, 0.25, 0.25]);
+    const TEX: Option<BlockTexture> = Some(BlockTexture::plain([0.0, 0.0, 0.25, 0.25]));
 
     fn world() -> World {
         let mut world = World::new();
@@ -667,6 +667,25 @@ mod tests {
         let mut system = ParticleSystem::new(1);
         break_block(&mut system, [0, 5, 0], TEX);
         assert_eq!(system.len(), 64);
+    }
+
+    #[test]
+    fn a_tinted_texture_colours_every_piece() {
+        let mut system = ParticleSystem::new(1);
+        let tinted = Some(BlockTexture {
+            rect: [0.0, 0.0, 0.25, 0.25],
+            tint: [0.5, 1.0, 0.25],
+        });
+        break_block(&mut system, [0, 5, 0], tinted);
+        assert!(
+            system
+                .particles()
+                .iter()
+                .all(|p| p.colour == [0.3, 0.6, 0.15])
+        );
+        let mut plain = ParticleSystem::new(1);
+        break_block(&mut plain, [0, 5, 0], TEX);
+        assert!(plain.particles().iter().all(|p| p.colour == [0.6; 3]));
     }
 
     #[test]

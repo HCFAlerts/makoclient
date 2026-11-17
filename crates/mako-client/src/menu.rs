@@ -215,6 +215,7 @@ pub enum MenuEvent {
     CancelConnect,
     Options,
     Themes,
+    Mods,
 }
 
 pub struct Menu {
@@ -341,6 +342,7 @@ enum Action {
     Demo,
     Options,
     Themes,
+    Mods,
     Quit,
     Join,
     Direct,
@@ -784,11 +786,12 @@ impl Menu {
                 items.push(item(
                     cx - 100.0,
                     top + 72.0,
-                    200.0,
+                    98.0,
                     "Themes",
                     true,
                     Action::Themes,
                 ));
+                items.push(item(cx + 2.0, top + 72.0, 98.0, "Mods", true, Action::Mods));
                 items.push(item(
                     cx - 100.0,
                     top + 108.0,
@@ -966,6 +969,7 @@ impl Menu {
             (Action::Quit, _) => return Some(MenuEvent::Quit),
             (Action::Options, _) => return Some(MenuEvent::Options),
             (Action::Themes, _) => return Some(MenuEvent::Themes),
+            (Action::Mods, _) => return Some(MenuEvent::Mods),
             (Action::Join, Page::Servers { selected: Some(i) }) => {
                 let address = if let Some(entry) = self.servers.get(i) {
                     entry.address.clone()
@@ -1222,6 +1226,9 @@ impl Menu {
                 Page::Servers { selected: Some(_) } => return self.act(Action::Join, lang),
                 _ => {}
             },
+            KeyCode::ShiftRight if matches!(self.page, Page::Title) => {
+                return Some(MenuEvent::Mods);
+            }
             KeyCode::Tab => {
                 if let Page::Edit { focus, .. } = &mut self.page {
                     *focus = (*focus + 1) % 2;
@@ -1982,13 +1989,29 @@ mod tests {
                 "Singleplayer",
                 "Multiplayer",
                 "Themes",
+                "Mods",
                 "Options...",
                 "Quit Game"
             ]
         );
-        assert_eq!(all[3].rect.y, all[4].rect.y);
-        assert_eq!(all[3].rect.y - all[2].rect.y, 36.0);
-        assert!(all[4].rect.y + BUTTON_H <= 240.0 - 13.0);
+        assert_eq!(all[2].rect.y, all[3].rect.y);
+        assert_eq!(all[4].rect.y, all[5].rect.y);
+        assert_eq!(all[4].rect.y - all[2].rect.y, 36.0);
+        assert!(all[5].rect.y + BUTTON_H <= 240.0 - 13.0);
+    }
+
+    #[test]
+    fn mods_button_and_right_shift_open_the_mod_list() {
+        let size = (427.0, 240.0);
+        let lang = Arc::new(Translations::default());
+        let mut m = menu();
+        assert_eq!(click_label(&mut m, size, "Mods"), Some(MenuEvent::Mods));
+        assert_eq!(
+            m.key(KeyCode::ShiftRight, None, true, &lang),
+            Some(MenuEvent::Mods)
+        );
+        m.page = Page::Servers { selected: None };
+        assert_eq!(m.key(KeyCode::ShiftRight, None, true, &lang), None);
     }
 
     fn names(m: &Menu) -> Vec<&str> {

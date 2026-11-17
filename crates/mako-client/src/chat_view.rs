@@ -126,6 +126,20 @@ impl ChatView {
     }
 
     #[cfg(test)]
+    pub fn message_texts(&self) -> Vec<String> {
+        self.messages
+            .iter()
+            .map(|message| {
+                message
+                    .pieces
+                    .iter()
+                    .map(|p| p.span.text.as_str())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
     pub fn scroll_position(&self) -> usize {
         self.scroll
     }

@@ -4,6 +4,7 @@ use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
 use crate::frame_arena::{ArenaSlice, FrameArena};
+use crate::frame_uniforms::{FrameUniforms, Slot, slot_binding};
 use crate::queue_gate::GatedQueue;
 
 const ATLAS_SIZE: u32 = 1024;
@@ -26,6 +27,7 @@ const BRAND_TTF: &[u8] = include_bytes!("../assets/fonts/Tektur-SemiBold.ttf");
 pub type Color = [f32; 4];
 
 const VANILLA_GLINT_TINT: Color = [0.5, 0.25, 0.8, 1.0];
+const NO_CLIP: [f32; 4] = [f32::MIN, f32::MIN, f32::MAX, f32::MAX];
 
 pub const fn rgb(hex: u32) -> Color {
     rgba(hex, 1.0)
@@ -56,6 +58,7 @@ struct UiVertex {
     local: [f32; 2],
     half: [f32; 2],
     shape: [f32; 2],
+    clip: [f32; 4],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -97,11 +100,13 @@ pub struct Ui {
     scale: f32,
     width: f32,
     height: f32,
+    clip: [f32; 4],
     glint_time: f32,
     glint_tint: Color,
     cells: HashMap<u64, u32>,
     cells_full: bool,
     cell_uploads: Vec<(u32, Box<[u8; mako_assets::GLYPH_CELL_BYTES]>)>,
+    blurs: bool,
 }
 
 impl Ui {
@@ -127,11 +132,13 @@ impl Ui {
             scale: 1.0,
             width: 1.0,
             height: 1.0,
+            clip: NO_CLIP,
             glint_time: 0.0,
             glint_tint: VANILLA_GLINT_TINT,
             cells: HashMap::new(),
             cells_full: false,
             cell_uploads: Vec::new(),
+            blurs: false,
         }
     }
 
@@ -150,7 +157,9 @@ impl Ui {
     pub fn begin(&mut self, width_px: u32, height_px: u32, scale: f32) {
         self.vertices.clear();
         self.indices.clear();
+        self.blurs = false;
         self.model_split = None;
+        self.clip = NO_CLIP;
         if self.cells_full {
             self.cells_full = false;
             self.cells.clear();
@@ -162,6 +171,10 @@ impl Ui {
         };
         self.width = width_px.max(1) as f32;
         self.height = height_px.max(1) as f32;
+    }
+
+    pub fn has_blur(&self) -> bool {
+        self.blurs
     }
 
     pub fn size(&self) -> (f32, f32) {
@@ -176,6 +189,14 @@ impl Ui {
         if scale.is_finite() && scale > 0.0 {
             self.scale = scale;
         }
+    }
+
+    pub fn set_clip(&mut self, rect: Option<(f32, f32, f32, f32)>) {
+        let s = self.scale;
+        self.clip = match rect {
+            Some((x, y, w, h)) => [x * s, y * s, (x + w) * s, (y + h) * s],
+            None => NO_CLIP,
+        };
     }
 
     pub fn line(&mut self, from: (f32, f32), to: (f32, f32), width: f32, color: Color) {
@@ -208,6 +229,7 @@ impl Ui {
                 local,
                 half,
                 shape: [radius, 0.0],
+                clip: self.clip,
             });
         }
         self.push_quad(base);
@@ -283,6 +305,7 @@ impl Ui {
                 local: [px - center.0, py - center.1],
                 half,
                 shape: [radius, -stroke * s],
+                clip: self.clip,
             });
         }
         self.push_quad(base);
@@ -292,6 +315,7 @@ impl Ui {
         if w <= 0.0 || h <= 0.0 {
             return;
         }
+        self.blurs = true;
         let s = self.scale;
         let (x, y, w, h) = (x * s, y * s, w * s, h * s);
         let half = [w / 2.0, h / 2.0];
@@ -312,6 +336,7 @@ impl Ui {
                 local: [px - center.0, py - center.1],
                 half,
                 shape: [radius, 3.0],
+                clip: self.clip,
             });
         }
         self.push_quad(base);
@@ -356,6 +381,7 @@ impl Ui {
                 local: [px - center.0, py - center.1],
                 half: [half[0] + 0.5, half[1] + 0.5],
                 shape: [radius, 4.0],
+                clip: self.clip,
             });
         }
         self.push_quad(base);
@@ -389,6 +415,7 @@ impl Ui {
                 local: [0.0, 0.0],
                 half: [0.0, 0.0],
                 shape: [0.0, 2.0],
+                clip: self.clip,
             });
         }
         self.push_quad(base);
@@ -447,6 +474,7 @@ impl Ui {
                 local: [0.0, 0.0],
                 half: [0.0, 0.0],
                 shape: [0.0, 5.0],
+                clip: self.clip,
             });
         }
         self.push_quad(base);
@@ -468,6 +496,7 @@ impl Ui {
                 local: [0.0, 0.0],
                 half: [0.0, 0.0],
                 shape: [0.0, 2.0],
+                clip: self.clip,
             });
         }
         self.push_quad(base);
@@ -500,6 +529,7 @@ impl Ui {
                 local: [lx, ly],
                 half: [0.0, 0.0],
                 shape: [0.0, 6.0],
+                clip: self.clip,
             });
         }
         self.push_quad(base);
@@ -518,6 +548,7 @@ impl Ui {
                 local: *p,
                 half: [0.0, 0.0],
                 shape: [0.0, 6.0],
+                clip: self.clip,
             });
         }
         self.push_quad(base);
@@ -581,6 +612,7 @@ impl Ui {
                         local: [0.0, 0.0],
                         half: [0.0, 0.0],
                         shape: [0.0, 1.0],
+                        clip: self.clip,
                     });
                 }
                 self.push_quad(base);
@@ -729,8 +761,6 @@ pub struct UiRenderer {
     repeat: wgpu::Sampler,
     index_count: u32,
     split: u32,
-    screen_size: [f32; 2],
-    glint_time: f32,
 }
 
 fn cover(target: f32, image: f32) -> (f32, f32) {
@@ -761,6 +791,7 @@ impl UiRenderer {
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        uniforms: &FrameUniforms,
         color_format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,
     ) -> Self {
@@ -858,14 +889,7 @@ impl UiRenderer {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let screen = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("ui screen"),
-            contents: bytemuck::bytes_of(&ScreenUniform {
-                size: [1.0, 1.0],
-                pad: [0.0, 0.0],
-            }),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
+        let screen = uniforms.buffer().clone();
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ui"),
             entries: &[
@@ -947,7 +971,8 @@ impl UiRenderer {
                         step_mode: wgpu::VertexStepMode::Vertex,
                         attributes: &wgpu::vertex_attr_array![
                             0 => Float32x2, 1 => Float32x2, 2 => Float32x4,
-                            3 => Float32x2, 4 => Float32x2, 5 => Float32x2
+                            3 => Float32x2, 4 => Float32x2, 5 => Float32x2,
+                            6 => Float32x4
                         ],
                     })],
                 },
@@ -982,7 +1007,6 @@ impl UiRenderer {
             layout,
             bind_group,
             screen,
-            screen_size: [1.0, 1.0],
             atlas,
             atlas_view: view,
             gui,
@@ -998,7 +1022,6 @@ impl UiRenderer {
             glint,
             glint_view,
             repeat,
-            glint_time: 0.0,
             index_count: 0,
             split: 0,
         }
@@ -1064,7 +1087,11 @@ impl UiRenderer {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: screen.as_entire_binding(),
+                    resource: slot_binding(
+                        screen,
+                        Slot::Screen,
+                        std::mem::size_of::<ScreenUniform>() as u64,
+                    ),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -1272,19 +1299,20 @@ impl UiRenderer {
         true
     }
 
-    pub fn prepare(&mut self, queue: &GatedQueue, arena: &mut FrameArena, ui: &mut Ui) {
-        if self.screen_size != [ui.width, ui.height] || self.glint_time != ui.glint_time {
-            self.screen_size = [ui.width, ui.height];
-            self.glint_time = ui.glint_time;
-            queue.write_buffer(
-                &self.screen,
-                0,
-                bytemuck::bytes_of(&ScreenUniform {
-                    size: self.screen_size,
-                    pad: [self.glint_time, 0.0],
-                }),
-            );
-        }
+    pub fn prepare(
+        &mut self,
+        queue: &GatedQueue,
+        uniforms: &mut FrameUniforms,
+        arena: &mut FrameArena,
+        ui: &mut Ui,
+    ) {
+        uniforms.set(
+            Slot::Screen,
+            bytemuck::bytes_of(&ScreenUniform {
+                size: [ui.width, ui.height],
+                pad: [ui.glint_time, 0.0],
+            }),
+        );
         if let Some(dirty) = ui.dirty.take() {
             let start = (dirty.min_y * ATLAS_SIZE) as usize;
             let end = (dirty.max_y.min(ATLAS_SIZE) * ATLAS_SIZE) as usize;
@@ -1365,6 +1393,18 @@ impl UiRenderer {
 
     pub fn draw_after_models(&self, pass: &mut wgpu::RenderPass<'_>) {
         self.draw_range(&self.pipeline, pass, self.split..self.index_count);
+    }
+
+    pub fn draw_before_models_in_depth_pass(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.draw_range(&self.pipeline_in_depth_pass, pass, 0..self.split);
+    }
+
+    pub fn draw_after_models_in_depth_pass(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.draw_range(
+            &self.pipeline_in_depth_pass,
+            pass,
+            self.split..self.index_count,
+        );
     }
 
     fn draw_range(
@@ -1458,6 +1498,28 @@ mod tests {
     }
 
     #[test]
+    fn clip_rects_are_scaled_and_reset_every_frame() {
+        let mut ui = Ui::new();
+        ui.begin(200, 200, 2.0);
+        ui.rect(0.0, 0.0, 10.0, 10.0, rgb(0), 0.0);
+        ui.set_clip(Some((5.0, 10.0, 20.0, 30.0)));
+        ui.rect(0.0, 0.0, 10.0, 10.0, rgb(0), 0.0);
+        ui.set_clip(None);
+        ui.rect(0.0, 0.0, 10.0, 10.0, rgb(0), 0.0);
+        assert!(ui.vertices[..4].iter().all(|v| v.clip == NO_CLIP));
+        assert!(
+            ui.vertices[4..8]
+                .iter()
+                .all(|v| v.clip == [10.0, 20.0, 50.0, 80.0])
+        );
+        assert!(ui.vertices[8..].iter().all(|v| v.clip == NO_CLIP));
+        ui.set_clip(Some((0.0, 0.0, 1.0, 1.0)));
+        ui.begin(200, 200, 2.0);
+        ui.rect(0.0, 0.0, 10.0, 10.0, rgb(0), 0.0);
+        assert!(ui.vertices.iter().all(|v| v.clip == NO_CLIP));
+    }
+
+    #[test]
     fn colors_from_hex() {
         assert_eq!(rgb(0xff0000), [1.0, 0.0, 0.0, 1.0]);
         assert_eq!(rgba(0x0772fe, 0.5)[3], 0.5);
@@ -1492,6 +1554,19 @@ mod tests {
         assert_eq!(ui.vertices.len(), 4);
         ui.stroke(0.0, 0.0, 10.0, 10.0, rgb(0), 2.0, 1.5);
         assert_eq!(ui.vertices[4].shape, [2.0, -1.5]);
+    }
+
+    #[test]
+    fn only_drawn_blur_rects_need_the_blurred_backdrop() {
+        let mut ui = Ui::new();
+        ui.begin(100, 100, 1.0);
+        ui.rect(0.0, 0.0, 10.0, 10.0, rgb(0), 2.0);
+        ui.blur_rect(0.0, 0.0, 0.0, 10.0, rgb(0), 2.0);
+        assert!(!ui.has_blur());
+        ui.blur_rect(0.0, 0.0, 10.0, 10.0, rgb(0), 2.0);
+        assert!(ui.has_blur());
+        ui.begin(100, 100, 1.0);
+        assert!(!ui.has_blur());
     }
 
     #[test]

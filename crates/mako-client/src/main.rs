@@ -4,6 +4,7 @@ mod animation;
 mod anvil;
 mod app;
 mod banner_tex;
+mod benchmark;
 mod block_properties;
 mod block_ticks;
 mod book;
@@ -14,8 +15,10 @@ mod brand;
 mod chat;
 mod chat_item;
 mod chat_view;
+mod chunk_ram;
 mod clipboard;
 mod containers;
+mod cosmetics;
 mod crash;
 mod crosshair;
 mod debug_screen;
@@ -36,11 +39,14 @@ mod heads;
 mod health_tag;
 mod hud;
 mod hud_mods;
+mod image_clipboard;
 mod input;
 mod items;
 mod keybinds;
 mod lan;
 mod language;
+#[cfg(feature = "frame-log")]
+mod latency;
 mod limiter;
 mod links;
 mod local_windows;
@@ -66,11 +72,14 @@ mod sandbox;
 mod saves;
 mod scoreboard_ui;
 mod screenshot;
+mod screenshot_panel;
+mod screenshot_upload;
 mod server_ui;
 mod settings;
 mod sign_editor;
 mod sim;
 mod skins;
+mod smooth_scroll;
 mod snapshot;
 mod sound;
 mod statistics;
@@ -93,6 +102,7 @@ mod weather;
 mod widgets;
 mod world_screen;
 mod world_sounds;
+mod world_start;
 
 use anyhow::{Context, Result, bail};
 use app::{App, Capture, Options};
@@ -129,6 +139,23 @@ fn main() -> Result<()> {
     } else {
         None
     };
+    let benchmark = has("--benchmark")
+        .then(|| benchmark::Settings::parse(|flag| value(flag).map(String::from), has))
+        .transpose()?;
+    let backend = value("--backend").map(String::from).or_else(|| {
+        benchmark
+            .as_ref()
+            .and_then(|settings| settings.backend.clone())
+    });
+    let backends = backend
+        .map(|name| {
+            let backends = wgpu::Backends::from_comma_list(&name);
+            if backends.is_empty() {
+                bail!("unknown --backend {name}; use dx12, vulkan, metal or gl");
+            }
+            Ok(backends)
+        })
+        .transpose()?;
     if session.is_none() && !OFFLINE_ALLOWED {
         bail!(
             "Start Mako Client from the launcher and sign in with a Microsoft account that owns Minecraft: Java Edition."
@@ -201,12 +228,14 @@ fn main() -> Result<()> {
     let options = Options {
         smoke: has("--smoke"),
         checker: has("--checker"),
-        vsync: !has("--no-vsync"),
+        vsync: !has("--no-vsync") && benchmark.is_none(),
         singleplayer: has("--singleplayer") && (OFFLINE_ALLOWED || session.is_some()),
         connect,
         name: name.to_string(),
         capture,
         session,
+        benchmark,
+        backends,
     };
 
     let event_loop = EventLoop::new()?;

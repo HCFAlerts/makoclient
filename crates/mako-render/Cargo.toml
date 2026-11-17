@@ -17,6 +17,7 @@ mako-world.workspace = true
 thiserror.workspace = true
 wgpu.workspace = true
 fontdue.workspace = true
+mako-sysmem.workspace = true
 
 [dev-dependencies]
 divan.workspace = true

@@ -2,6 +2,10 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use mako_assets::Image;
 
+use crate::frame_arena::{ArenaSlice, FrameArena};
+use crate::frame_uniforms::{FrameUniforms, Slot, slot_binding};
+use crate::queue_gate::GatedQueue;
+
 pub const SHADOW_RADIUS: f32 = 0.5;
 pub const SHADOW_MAX_HEIGHT: f32 = 2.0;
 pub const SHADOW_ALPHA: f32 = 0.5;
@@ -67,8 +71,8 @@ struct ShadowVertex {
 
 const VERTEX_SIZE: u64 = std::mem::size_of::<ShadowVertex>() as u64;
 
-fn shadow_vertices(casters: &[ShadowCaster]) -> Vec<ShadowVertex> {
-    let mut out = Vec::with_capacity(casters.len() * 6);
+fn shadow_vertices(casters: &[ShadowCaster], out: &mut Vec<ShadowVertex>) {
+    out.clear();
     for c in casters {
         let y = c.ground_y + SHADOW_LIFT;
         let x0 = c.position.x - c.radius;
@@ -90,7 +94,6 @@ fn shadow_vertices(casters: &[ShadowCaster]) -> Vec<ShadowVertex> {
             });
         }
     }
-    out
 }
 
 pub fn valid_shadow_image(image: &Image) -> bool {
@@ -106,31 +109,27 @@ pub fn valid_shadow_image(image: &Image) -> bool {
 
 pub struct ShadowRenderer {
     device: wgpu::Device,
-    queue: wgpu::Queue,
+    queue: GatedQueue,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     uniform: wgpu::Buffer,
     pipeline: wgpu::RenderPipeline,
     bind_group: Option<wgpu::BindGroup>,
-    vertex_buffer: wgpu::Buffer,
-    vertex_capacity: usize,
+    vertices: Option<ArenaSlice>,
     vertex_count: u32,
     has_texture: bool,
+    scratch: Vec<ShadowVertex>,
 }
 
 impl ShadowRenderer {
     pub fn new(
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &GatedQueue,
+        uniforms: &FrameUniforms,
         color_format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,
     ) -> Self {
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("shadow uniform"),
-            size: std::mem::size_of::<[[f32; 4]; 4]>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let uniform = uniforms.buffer().clone();
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("entity shadow"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -213,7 +212,6 @@ impl ShadowRenderer {
             multiview_mask: None,
             cache: None,
         });
-        let vertex_capacity = 256;
         Self {
             device: device.clone(),
             queue: queue.clone(),
@@ -222,15 +220,10 @@ impl ShadowRenderer {
             uniform,
             pipeline,
             bind_group: None,
-            vertex_buffer: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("shadow vertices"),
-                size: vertex_capacity as u64 * VERTEX_SIZE,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
-            vertex_capacity,
+            vertices: None,
             vertex_count: 0,
             has_texture: false,
+            scratch: Vec::new(),
         }
     }
 
@@ -270,7 +263,11 @@ impl ShadowRenderer {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: self.uniform.as_entire_binding(),
+                    resource: slot_binding(
+                        &self.uniform,
+                        Slot::Shadows,
+                        std::mem::size_of::<[[f32; 4]; 4]>() as u64,
+                    ),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -286,33 +283,34 @@ impl ShadowRenderer {
         true
     }
 
-    pub fn prepare(&mut self, view_proj: &Mat4, shadows: &Shadows) {
+    pub fn prepare(
+        &mut self,
+        uniforms: &mut FrameUniforms,
+        arena: &mut FrameArena,
+        view_proj: &Mat4,
+        shadows: &Shadows,
+    ) {
+        self.vertices = None;
+        self.vertex_count = 0;
         if !self.has_texture || shadows.is_empty() {
-            self.vertex_count = 0;
             return;
         }
-        let vertices = shadow_vertices(&shadows.casters);
-        if vertices.len() > self.vertex_capacity {
-            self.vertex_capacity = vertices.len().next_power_of_two();
-            self.vertex_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("shadow vertices"),
-                size: self.vertex_capacity as u64 * VERTEX_SIZE,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
+        shadow_vertices(&shadows.casters, &mut self.scratch);
+        if self.scratch.is_empty() {
+            return;
         }
-        self.queue
-            .write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&vertices));
-        self.vertex_count = vertices.len() as u32;
-        self.queue.write_buffer(
-            &self.uniform,
-            0,
+        self.vertices = arena.upload(bytemuck::cast_slice(&self.scratch));
+        if self.vertices.is_some() {
+            self.vertex_count = self.scratch.len() as u32;
+        }
+        uniforms.set(
+            Slot::Shadows,
             bytemuck::cast_slice(&view_proj.to_cols_array()),
         );
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        let Some(group) = &self.bind_group else {
+        let (Some(group), Some(vertices)) = (&self.bind_group, &self.vertices) else {
             return;
         };
         if self.vertex_count == 0 {
@@ -320,7 +318,7 @@ impl ShadowRenderer {
         }
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, group, &[]);
-        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+        pass.set_vertex_buffer(0, vertices.slice());
         pass.draw(0..self.vertex_count, 0..1);
     }
 }
@@ -359,7 +357,9 @@ mod tests {
             ground_y: 64.0,
             radius: 0.5,
         }];
-        let v = shadow_vertices(&casters);
+        let mut v = Vec::new();
+        shadow_vertices(&casters, &mut v);
+
         assert_eq!(v.len(), 6);
         assert!(
             v.iter()

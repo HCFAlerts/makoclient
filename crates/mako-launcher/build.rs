@@ -8,6 +8,7 @@ const COMMANDS: &[&str] = &[
     "save_preferences",
     "launch_client",
     "launch_singleplayer",
+    "launch_benchmark",
     "sign_in",
     "cancel_sign_in",
     "sign_out",

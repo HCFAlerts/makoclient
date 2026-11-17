@@ -36,9 +36,10 @@ The founder works on two machines (Windows PC and Linux laptop) and switches eve
    - `cargo test -p <crate>`
    Fix failures. Never commit broken code to `main`.
 2. Full checks only before a release, a Dev build, or a large merge to `main` (protocol, physics, inventory, renderer core, or many crates at once): `cargo clippy --all-targets -- -D warnings` and `cargo test --workspace`, including `mako-difftest`. Do not run the full workspace suite after every small change.
-3. Commit **everything** the task changed. Clear message in English, imperative mood ("Add chunk mesher").
-4. `git push`. Nothing stays only on one machine.
-5. Unfinished work at the end of a session: commit it to a branch `wip/<topic>` and push it. Never leave uncommitted work behind.
+3. If the task touched the client, renderer, world or integrated server, run the verify skill (`tools/verify.ps1` / `tools/verify.sh`) and paste its summary into the PR. Details: `.claude/skills/verify/SKILL.md`.
+4. Commit **everything** the task changed. Clear message in English, imperative mood ("Add chunk mesher").
+5. `git push`. Nothing stays only on one machine.
+6. Unfinished work at the end of a session: commit it to a branch `wip/<topic>` and push it. Never leave uncommitted work behind.
 
 For launcher and client releases, update the Dev build first. Publish an official release only after the founder confirms that Dev build.
 

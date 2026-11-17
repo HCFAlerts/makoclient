@@ -36,3 +36,8 @@ fn fs_main(v: VertexOut) -> @location(0) vec4<f32> {
     let rgb = mix(clouds.color.rgb * v.shade, clouds.fog.rgb, f);
     return vec4<f32>(rgb, clouds.color.a * (1.0 - f));
 }
+
+@fragment
+fn fs_depth() -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0);
+}

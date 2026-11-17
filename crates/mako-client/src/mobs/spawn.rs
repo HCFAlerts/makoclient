@@ -9,6 +9,7 @@ use crate::survival::Rng;
 pub const HOSTILE_CAP: usize = 70;
 pub const PASSIVE_CAP: usize = 10;
 pub const CAP_CHUNKS: usize = 256;
+pub const SPAWN_AREA_RADIUS: i32 = 8;
 pub const MIN_PLAYER_DISTANCE: f64 = 24.0;
 pub const SPAWN_RING: (f64, f64) = (24.0, 48.0);
 pub const FAR_DESPAWN: f64 = 128.0;
@@ -36,6 +37,19 @@ pub struct Pack {
 
 pub fn cap(base: usize, chunks: usize) -> usize {
     base * chunks / CAP_CHUNKS
+}
+
+pub fn spawn_area_chunks(world: &World, at: [f64; 3]) -> usize {
+    let (cx, cz) = (floor_double(at[0]) >> 4, floor_double(at[2]) >> 4);
+    let mut chunks = 0;
+    for z in cz - SPAWN_AREA_RADIUS..=cz + SPAWN_AREA_RADIUS {
+        for x in cx - SPAWN_AREA_RADIUS..=cx + SPAWN_AREA_RADIUS {
+            if world.column(mako_world::ColumnPos { x, z }).is_some() {
+                chunks += 1;
+            }
+        }
+    }
+    chunks
 }
 
 pub fn sky_darkness(time: u64) -> u8 {
@@ -241,6 +255,18 @@ mod tests {
         assert_eq!(cap(PASSIVE_CAP, 256), 10);
         assert_eq!(cap(HOSTILE_CAP, 121), 33);
         assert_eq!(cap(PASSIVE_CAP, 121), 4);
+    }
+
+    #[test]
+    fn a_far_view_does_not_raise_the_caps() {
+        let mut world = World::new();
+        for x in -40..=40 {
+            for z in -40..=40 {
+                world.insert_column(mako_world::ColumnPos { x, z }, mako_world::Column::empty());
+            }
+        }
+        assert_eq!(spawn_area_chunks(&world, [8.0, 64.0, 8.0]), 17 * 17);
+        assert_eq!(spawn_area_chunks(&world, [-40.0 * 16.0, 64.0, 8.0]), 9 * 17);
     }
 
     #[test]

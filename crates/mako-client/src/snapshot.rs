@@ -558,11 +558,15 @@ const SERVER_RULES: &[u8] = br#"{"v":1,"type":"disable","mods":[{"id":"freelook"
 
 fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
     let name = scene.name?;
+    let (name, help) = match name.strip_suffix("-help") {
+        Some(base) => (base, true),
+        None => (name, false),
+    };
     let page = match name {
         "mods-hud" | "inventory-hud" | "mods-glass" => None,
-        "mods-hub" | "mods-menu" | "mods-mixed" | "mods-server" | "mods-sakura" => {
-            Some(ModPage::Mods)
-        }
+        "mods-hub" | "mods-menu" | "mods-mixed" | "mods-server" | "mods-sakura"
+        | "mods-sidebar" => Some(ModPage::Mods),
+        section if section.starts_with("settings-") => Some(ModPage::Settings),
         "crosshair-editor" => Some(ModPage::Mod(
             mako_mods::BUILTIN
                 .iter()
@@ -670,6 +674,13 @@ fn mods_scene(scene: &Scene) -> Option<(Mods, Option<ModMenu>)> {
             menu.open_themes();
         } else {
             menu.open(page);
+        }
+        menu.pin_sidebar(name == "mods-sidebar");
+        if help {
+            menu.show_help_now();
+        }
+        if let Some(section) = name.strip_prefix("settings-") {
+            menu.show_section(section);
         }
         menu
     });
@@ -1352,7 +1363,9 @@ fn particle_scene(
         }
     }
     let [bx, by, bz] = at(0.0, -1.0).map(|v| v.floor() as i32);
-    let stone = particles.texture(mako_world::BlockState::new(1, 0));
+    let stone = particles
+        .texture(mako_world::BlockState::new(1, 0))
+        .map(mako_particles::BlockTexture::plain);
     mako_particles::break_block(&mut particles.system, [bx, by, bz], stone);
     mako_particles::explosion(
         &mut particles.system,
@@ -2680,6 +2693,36 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         if let Some(menu) = menu {
             menu.draw(ui, view, mods, &frame);
         }
+    }
+    if scene.name == Some("screenshot-panel") {
+        let now = Instant::now();
+        let mut panel = crate::screenshot_panel::ScreenshotPanel::system();
+        let shot = mako_render::Screenshot {
+            width: 1,
+            height: 1,
+            rgba: vec![0, 0, 0, 255],
+        };
+        panel.begin(
+            shot,
+            |_| Ok(std::path::PathBuf::from("2026-11-11_01.45.06.png")),
+            now,
+        );
+        for _ in 0..1000 {
+            if panel.update(now, None).is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        if let Some((x, y)) = scene.cursor {
+            panel.set_cursor(x, y);
+        }
+        panel.draw(
+            ui,
+            &font,
+            mako_mods::DEFAULT_ACCENT,
+            now,
+            scene.cursor.is_some(),
+        );
     }
     if scene.name == Some("item-glint-green") {
         icons.set_shiny_potions(true);

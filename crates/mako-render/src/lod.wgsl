@@ -1,6 +1,8 @@
 struct Frame {
     view_proj: mat4x4<f32>,
     light: vec4<f32>,
+    camera_block: vec4<i32>,
+    camera_frac: vec4<f32>,
 };
 
 struct Fog {
@@ -9,8 +11,9 @@ struct Fog {
 };
 
 struct Tile {
-    origin: vec4<f32>,
-    params: vec4<f32>,
+    origin: vec2<i32>,
+    cell: f32,
+    skirt: f32,
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -53,10 +56,14 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     let tile = tiles[in.tile];
     var y = f32(in.grid.z | (in.grid.w << 8u)) * (1.0 / 16.0) - 64.0;
     if in.color.a > 0.5 {
-        y -= tile.params.y;
+        y -= tile.skirt;
     }
-    let local = vec3<f32>(f32(in.grid.x) * tile.params.x, y, f32(in.grid.y) * tile.params.x);
-    let rel = tile.origin.xyz + local;
+    let base = vec2<f32>(tile.origin - frame.camera_block.xz) - frame.camera_frac.xz;
+    let rel = vec3<f32>(
+        base.x + f32(in.grid.x) * tile.cell,
+        y - frame.camera_frac.y,
+        base.y + f32(in.grid.y) * tile.cell,
+    );
     var out: VertexOutput;
     out.clip = frame.view_proj * vec4<f32>(rel, 1.0);
     out.color = in.color.rgb * sky_lightmap();

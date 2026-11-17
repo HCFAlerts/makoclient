@@ -13,9 +13,14 @@ pub enum Slot {
     Hand,
     Cracks,
     Outline,
+    Screen,
+    Clouds,
+    Tiles,
+    Shadows,
+    Particles,
 }
 
-const SLOTS: usize = 8;
+const SLOTS: usize = 13;
 
 pub struct FrameUniforms {
     buffer: wgpu::Buffer,
