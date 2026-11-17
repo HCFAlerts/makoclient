@@ -52,7 +52,7 @@ pub fn upload(endpoint: &str, png: Vec<u8>) -> Result<String, String> {
     if !status.is_success() {
         log::warn!("screenshot upload refused: HTTP {status}");
         return Err(match status {
-            StatusCode::TOO_MANY_REQUESTS => "Too many uploads, try later".into(),
+            StatusCode::TOO_MANY_REQUESTS => "Too many uploads, wait".into(),
             StatusCode::PAYLOAD_TOO_LARGE => "The picture is too large".into(),
             other => format!("Upload failed (HTTP {})", other.as_u16()),
         });
@@ -66,12 +66,12 @@ pub fn upload(endpoint: &str, png: Vec<u8>) -> Result<String, String> {
             "The upload was interrupted".to_owned()
         })?;
     if body.len() as u64 > MAX_REPLY {
-        return Err("The server reply is invalid".into());
+        return Err("Invalid server reply".into());
     }
     let reply: Reply =
-        serde_json::from_slice(&body).map_err(|_| "The server reply is invalid".to_owned())?;
+        serde_json::from_slice(&body).map_err(|_| "Invalid server reply".to_owned())?;
     if !links::is_allowed(&reply.url) {
-        return Err("The server reply is invalid".into());
+        return Err("Invalid server reply".into());
     }
     Ok(reply.url)
 }
@@ -168,7 +168,7 @@ mod tests {
         );
         assert_eq!(
             upload(&endpoint, test_png()),
-            Err("Too many uploads, try later".into())
+            Err("Too many uploads, wait".into())
         );
         let _ = server.join();
         let (endpoint, server) = serve("413 Payload Too Large", String::new());
@@ -197,7 +197,7 @@ mod tests {
             let (endpoint, server) = serve("200 OK", body);
             assert_eq!(
                 upload(&endpoint, test_png()),
-                Err("The server reply is invalid".into())
+                Err("Invalid server reply".into())
             );
             let _ = server.join();
         }

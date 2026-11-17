@@ -915,7 +915,7 @@ mod tests {
         use std::sync::Mutex;
         let results = Mutex::new(vec![
             Ok(LINK.to_owned()),
-            Err("Too many uploads, try later".to_owned()),
+            Err("Too many uploads, wait".to_owned()),
         ]);
         let mut panel = panel_with(
             Ok(()),
@@ -940,7 +940,7 @@ mod tests {
         }
         assert_eq!(
             notice(&panel),
-            Some(Notice::Error("Too many uploads, try later".into()))
+            Some(Notice::Error("Too many uploads, wait".into()))
         );
         assert!(click_at(&mut panel, Button::Publish, start));
         assert_eq!(
