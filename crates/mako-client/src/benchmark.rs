@@ -84,15 +84,55 @@ pub fn results_dir() -> Option<PathBuf> {
 }
 
 pub fn fresh_world() -> Result<(Saves, String)> {
-    let dir = saves_dir().context("no config folder for the benchmark world")?;
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).context("cannot remove the previous benchmark world")?;
-    }
-    let saves = Saves::new(Some(dir));
+    let root = saves_dir().context("no config folder for the benchmark world")?;
+    fresh_world_in(&root)
+}
+
+fn fresh_world_in(root: &Path) -> Result<(Saves, String)> {
+    let run = root.join(run_folder_name());
+    let saves = Saves::new(Some(run.clone()));
     let (folder, _) = saves
         .create(WORLD_NAME, SEED, GameMode::Creative, CREATED_MS)
         .context("cannot create the benchmark world")?;
+    remove_old_runs(root, &run);
     Ok((saves, folder))
+}
+
+fn run_folder_name() -> String {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    format!("run-{millis}-{}", std::process::id())
+}
+
+fn remove_old_runs(root: &Path, keep: &Path) {
+    let entries = match std::fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) => {
+            log::warn!(
+                "cannot list old benchmark worlds in {}: {error}",
+                root.display()
+            );
+            return;
+        }
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path == keep {
+            continue;
+        }
+        let removed = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        if let Err(error) = removed {
+            log::warn!(
+                "cannot remove old benchmark world {}: {error}",
+                path.display()
+            );
+        }
+    }
 }
 
 pub struct Run<'a> {
@@ -379,5 +419,28 @@ mod tests {
         assert!(settings(&["--size", "wide"]).is_err());
         assert!(settings(&["--seconds", "0"]).is_err());
         assert!(settings(&["--seconds", "soon"]).is_err());
+    }
+
+    #[test]
+    fn each_run_gets_its_own_world_and_the_old_one_is_removed() {
+        let root = tempfile::tempdir().unwrap();
+        let (first, first_folder) = fresh_world_in(root.path()).unwrap();
+        let first_dir = first.dir(&first_folder).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let (second, second_folder) = fresh_world_in(root.path()).unwrap();
+        let second_dir = second.dir(&second_folder).unwrap();
+        assert_ne!(first_dir, second_dir);
+        assert!(second_dir.exists());
+        assert!(!first_dir.exists());
+    }
+
+    #[test]
+    fn a_cleanup_failure_is_only_logged() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("not-a-folder");
+        std::fs::write(&file, b"x").unwrap();
+        remove_old_runs(&root.path().join("missing"), &root.path().join("run-keep"));
+        remove_old_runs(&file, &root.path().join("run-keep"));
+        assert!(file.exists());
     }
 }
