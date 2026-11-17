@@ -5419,6 +5419,11 @@ mod tests {
         assert!(menu.picker.is_some());
         let outcome = click(&mut menu, &mut mods, &fixture, Hit::Card(usize::MAX));
         assert!(!outcome.click && menu.picker.is_none());
+        for _ in 0..40 {
+            menu.scroll(lines(-1.0), false, VIEW, &mut mods, &fixture.frame());
+        }
+        settle(&mut menu);
+        draw(&mut menu, &mods, &fixture);
         drag_slider_to(
             &mut menu,
             &mut mods,
