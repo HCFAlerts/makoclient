@@ -1742,6 +1742,7 @@ impl App {
             }
             MenuEvent::Options => self.options_menu.open(false, None),
             MenuEvent::Themes => self.mod_menu.open_themes(),
+            MenuEvent::Mods => self.mod_menu.open(crate::mod_menu::Page::Mods),
         }
     }
 
