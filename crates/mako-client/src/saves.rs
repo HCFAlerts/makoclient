@@ -42,6 +42,22 @@ pub fn column_from_saved(chunk: &SavedChunk) -> Column {
     column
 }
 
+pub struct Carry<'a> {
+    pub force: bool,
+    pub evicted: Vec<(i32, i32, SavedChunk)>,
+    pub mirror: &'a mut ChunkStore,
+}
+
+impl<'a> Carry<'a> {
+    pub fn new(force: bool, mirror: &'a mut ChunkStore) -> Self {
+        Self {
+            force,
+            evicted: Vec::new(),
+            mirror,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlayerSample {
     pub position: [f64; 3],
@@ -122,17 +138,22 @@ impl WorldSave {
         (player, tiles): (PlayerData, SavedTiles),
         now_ms: i64,
         now: Instant,
-        force: bool,
+        carry: Carry<'_>,
     ) -> bool {
         self.next_autosave = now + AUTOSAVE_EVERY;
-        let edits: Vec<_> = world
-            .take_edited_columns()
-            .into_iter()
-            .filter_map(|pos| {
-                let column = world.column(pos)?;
-                Some((pos.x, pos.z, saved_chunk(column)))
-            })
-            .collect();
+        let Carry {
+            force,
+            evicted,
+            mirror,
+        } = carry;
+        let mut edits = evicted;
+        edits.extend(world.take_edited_columns().into_iter().filter_map(|pos| {
+            let column = world.column(pos)?;
+            Some((pos.x, pos.z, saved_chunk(column)))
+        }));
+        for (cx, cz, chunk) in &edits {
+            mirror.insert(*cx, *cz, chunk.clone());
+        }
         let state = (sample, player, tiles);
         if !force && edits.is_empty() && self.last.as_ref() == Some(&state) {
             return false;
@@ -230,7 +251,7 @@ mod tests {
             (PlayerData::default(), SavedTiles::default()),
             2_000,
             Instant::now(),
-            false
+            Carry::new(false, &mut ChunkStore::default())
         ));
         save.finish();
 
@@ -266,7 +287,7 @@ mod tests {
             (PlayerData::default(), SavedTiles::default()),
             2_000,
             now,
-            false
+            Carry::new(false, &mut ChunkStore::default())
         ));
         assert!(!save.capture(
             &mut world,
@@ -274,7 +295,7 @@ mod tests {
             (PlayerData::default(), SavedTiles::default()),
             3_000,
             now,
-            false
+            Carry::new(false, &mut ChunkStore::default())
         ));
         assert!(!save.autosave_due(now));
         assert!(save.autosave_due(now + AUTOSAVE_EVERY));
@@ -286,7 +307,7 @@ mod tests {
             (PlayerData::default(), SavedTiles::default()),
             4_000,
             now,
-            false
+            Carry::new(false, &mut ChunkStore::default())
         ));
         assert!(!save.capture(
             &mut world,
@@ -294,7 +315,7 @@ mod tests {
             (PlayerData::default(), SavedTiles::default()),
             5_000,
             now,
-            false
+            Carry::new(false, &mut ChunkStore::default())
         ));
         assert!(save.capture(
             &mut world,
@@ -302,7 +323,7 @@ mod tests {
             (PlayerData::default(), SavedTiles::default()),
             6_000,
             now,
-            true
+            Carry::new(true, &mut ChunkStore::default())
         ));
         save.finish();
         let (meta, store) = saves.open(&folder).expect("open");
@@ -323,7 +344,7 @@ mod tests {
             (PlayerData::default(), SavedTiles::default()),
             2_000,
             Instant::now(),
-            false
+            Carry::new(false, &mut ChunkStore::default())
         ));
         world.set_block(x, 120, z, original);
         assert!(save.capture(
@@ -332,7 +353,7 @@ mod tests {
             (PlayerData::default(), SavedTiles::default()),
             3_000,
             Instant::now(),
-            false
+            Carry::new(false, &mut ChunkStore::default())
         ));
         save.finish();
         let (_, store) = saves.open(&folder).expect("open");

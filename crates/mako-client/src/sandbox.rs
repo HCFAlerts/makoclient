@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use mako_integrated_server::{BlockPos, BlockSink, ChunkColumn, ChunkStore, Terrain};
+use mako_integrated_server::{BlockPos, BlockSink, ChunkColumn, ChunkStore, SavedChunk, Terrain};
 use mako_physics::floor_double;
 use mako_world::light::light_tables;
 use mako_world::{BlockState, Column, ColumnPos, LightData, Section, World};
@@ -12,7 +12,7 @@ use crate::saves::column_from_saved;
 const MIN_VIEW: i32 = 2;
 const MAX_VIEW: i32 = 64;
 const BAKED: i32 = 3;
-const WORLD_LIMIT: i32 = 32;
+const UNLOAD_MARGIN: i32 = 2;
 const CHUNK_BUDGET: usize = 2;
 const LOD_NEAR_CHUNKS: u32 = 3;
 const MAX_IN_FLIGHT: usize = 8;
@@ -21,9 +21,10 @@ const MAX_DELIVERED: usize = 4;
 pub struct Practice {
     terrain: Terrain,
     saved: ChunkStore,
-    origin: (i32, i32),
     center: (i32, i32),
     view: i32,
+    stale: bool,
+    evicted: Vec<(i32, i32, SavedChunk)>,
     loaded: FxHashSet<(i32, i32)>,
     queue: VecDeque<(i32, i32)>,
     requests: Sender<(i32, i32)>,
@@ -41,13 +42,40 @@ impl Practice {
         if view != self.view {
             self.view = view;
             self.queue.clear();
+            self.stale = true;
         }
     }
 
     pub fn lod_near_chunks(&self) -> u32 {
-        let inside = (self.center.0 - self.origin.0).abs() < WORLD_LIMIT - self.view
-            && (self.center.1 - self.origin.1).abs() < WORLD_LIMIT - self.view;
-        if inside { LOD_NEAR_CHUNKS } else { 0 }
+        LOD_NEAR_CHUNKS
+    }
+
+    pub fn saved_mut(&mut self) -> &mut ChunkStore {
+        &mut self.saved
+    }
+
+    pub fn keep_edited(&mut self, cx: i32, cz: i32, chunk: SavedChunk) {
+        self.saved.insert(cx, cz, chunk.clone());
+        self.evicted.push((cx, cz, chunk));
+    }
+
+    pub fn take_evicted(&mut self) -> Vec<(i32, i32, SavedChunk)> {
+        std::mem::take(&mut self.evicted)
+    }
+
+    fn unload_far(&mut self) -> Vec<(i32, i32)> {
+        let (cx, cz) = self.center;
+        let keep = self.view + UNLOAD_MARGIN;
+        let far: Vec<(i32, i32)> = self
+            .loaded
+            .iter()
+            .copied()
+            .filter(|(x, z)| (x - cx).abs() > keep || (z - cz).abs() > keep)
+            .collect();
+        for column in &far {
+            self.loaded.remove(column);
+        }
+        far
     }
 }
 
@@ -57,17 +85,13 @@ pub fn open(
     start: Option<[f64; 3]>,
 ) -> (Practice, World, [f64; 3]) {
     let spawn = terrain.spawn_pos();
-    let origin = (chunk_of(spawn[0]), chunk_of(spawn[2]));
-    let start = start.filter(|at| within_limit(origin, at)).unwrap_or(spawn);
+    let start = start.unwrap_or(spawn);
     let near = (chunk_of(start[0]), chunk_of(start[2]));
     let mut world = World::new();
     let (requests, results) = spawn_generator(terrain);
     let mut loaded = FxHashSet::default();
     for z in (near.1 - BAKED)..=(near.1 + BAKED) {
         for x in (near.0 - BAKED)..=(near.0 + BAKED) {
-            if (x - origin.0).abs() > WORLD_LIMIT || (z - origin.1).abs() > WORLD_LIMIT {
-                continue;
-            }
             world.insert_column(ColumnPos { x, z }, column_at(&terrain, &saved, x, z));
             loaded.insert((x, z));
         }
@@ -76,9 +100,10 @@ pub fn open(
     let session = Practice {
         terrain,
         saved,
-        origin,
         center: near,
         view: 12,
+        stale: true,
+        evicted: Vec::new(),
         loaded,
         queue: VecDeque::new(),
         requests,
@@ -86,11 +111,6 @@ pub fn open(
         in_flight: 0,
     };
     (session, world, start)
-}
-
-fn within_limit(origin: (i32, i32), at: &[f64; 3]) -> bool {
-    (chunk_of(at[0]) - origin.0).abs() < WORLD_LIMIT
-        && (chunk_of(at[2]) - origin.1).abs() < WORLD_LIMIT
 }
 
 fn column_at(terrain: &Terrain, saved: &ChunkStore, cx: i32, cz: i32) -> Column {
@@ -109,6 +129,11 @@ fn lit_column(terrain: &Terrain, saved: &ChunkStore, cx: i32, cz: i32) -> Column
 }
 
 type Delivery = (i32, i32, Column);
+
+pub struct Grown {
+    pub added: Vec<(i32, i32, Column)>,
+    pub removed: Vec<(i32, i32)>,
+}
 
 fn spawn_generator(terrain: Terrain) -> (Sender<(i32, i32)>, Receiver<Delivery>) {
     let (requests, wanted) = channel::<(i32, i32)>();
@@ -131,16 +156,20 @@ fn spawn_generator(terrain: Terrain) -> (Sender<(i32, i32)>, Receiver<Delivery>)
 }
 
 impl Practice {
-    pub fn grow(&mut self, x: f64, z: f64) -> Vec<(i32, i32, Column)> {
+    pub fn grow(&mut self, x: f64, z: f64) -> Grown {
         let cx = chunk_of(x);
         let cz = chunk_of(z);
-        if self.queue.is_empty() || (cx, cz) != self.center {
+        let mut removed = Vec::new();
+        if self.stale || (cx, cz) != self.center {
             self.center = (cx, cz);
+            self.stale = false;
+            removed = self.unload_far();
             self.refill();
         }
         let mut added: Vec<(i32, i32, Column)> =
             self.results.try_iter().take(MAX_DELIVERED).collect();
         self.in_flight -= added.len();
+        added.retain(|(x, z, _)| self.loaded.contains(&(*x, *z)));
         let mut from_save = 0;
         while from_save < CHUNK_BUDGET && self.in_flight < MAX_IN_FLIGHT {
             let Some((qx, qz)) = self.queue.pop_front() else {
@@ -160,7 +189,7 @@ impl Practice {
                 self.in_flight += 1;
             }
         }
-        added
+        Grown { added, removed }
     }
 
     fn refill(&mut self) {
@@ -172,11 +201,6 @@ impl Practice {
                 let x = cx + dx;
                 let z = cz + dz;
                 if self.loaded.contains(&(x, z)) {
-                    continue;
-                }
-                if (x - self.origin.0).abs() > WORLD_LIMIT
-                    || (z - self.origin.1).abs() > WORLD_LIMIT
-                {
                     continue;
                 }
                 pending.push((dx.abs().max(dz.abs()), dx.abs() + dz.abs(), x, z));
@@ -317,10 +341,10 @@ mod tests {
         assert_eq!(world.block(x, 0, z), BlockState::new(7, 0));
         assert!(!world.block(x, y, z).is_air());
         assert_eq!(world.sky_light_at(x, y + 2, z), 15);
-        assert!(session.grow(spawn[0], spawn[2]).len() <= CHUNK_BUDGET);
+        assert!(session.grow(spawn[0], spawn[2]).added.len() <= CHUNK_BUDGET);
         let mut moved = Vec::new();
         for _ in 0..600 {
-            moved.extend(session.grow(spawn[0] + 80.0, spawn[2]));
+            moved.extend(session.grow(spawn[0] + 80.0, spawn[2]).added);
             if moved.len() >= CHUNK_BUDGET {
                 break;
             }
@@ -335,7 +359,7 @@ mod tests {
         session.set_view(64);
         assert_eq!(session.view, 64);
         session.refill();
-        let side = (WORLD_LIMIT * 2 + 1) as usize;
+        let side = (64 * 2 + 1) as usize;
         let baked = (BAKED * 2 + 1) as usize;
         assert_eq!(session.queue.len(), side * side - baked * baked);
         let (cx, cz) = session.center;
@@ -356,5 +380,103 @@ mod tests {
         let side = 8 * 2 + 1;
         let baked = (BAKED * 2 + 1) as usize;
         assert_eq!(session.queue.len(), side * side - baked * baked);
+    }
+
+    fn settle(session: &mut Practice, world: &mut World, x: f64, z: f64) {
+        for _ in 0..4000 {
+            let grown = session.grow(x, z);
+            for (cx, cz) in grown.removed {
+                world.remove_column(ColumnPos { x: cx, z: cz });
+            }
+            for (cx, cz, column) in grown.added {
+                world.insert_column(ColumnPos { x: cx, z: cz }, column);
+            }
+            if session.queue.is_empty() && session.in_flight == 0 {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("the world did not settle");
+    }
+
+    #[test]
+    fn the_world_refills_around_a_player_far_from_spawn() {
+        let (mut session, mut world, _spawn) = open(Terrain::new(0), ChunkStore::default(), None);
+        session.set_view(2);
+        let (x, z) = (160_000.5, -240_000.5);
+        settle(&mut session, &mut world, x, z);
+        let (cx, cz) = (chunk_of(x), chunk_of(z));
+        for dz in -2..=2 {
+            for dx in -2..=2 {
+                let pos = ColumnPos {
+                    x: cx + dx,
+                    z: cz + dz,
+                };
+                assert!(world.column(pos).is_some(), "missing {dx},{dz}");
+            }
+        }
+        assert!(session.lod_near_chunks() > 0);
+    }
+
+    #[test]
+    fn a_long_walk_keeps_the_loaded_columns_bounded() {
+        let (mut session, mut world, spawn) = open(Terrain::new(0), ChunkStore::default(), None);
+        let view = 2;
+        session.set_view(view as u8);
+        let limit = ((2 * view + 5) * (2 * view + 5)) as usize;
+        let mut most = 0;
+        for step in 0..200 {
+            let x = spawn[0] + f64::from(step) * 16.0;
+            settle(&mut session, &mut world, x, spawn[2]);
+            most = most.max(world.columns().count());
+            assert!(world.columns().count() <= limit, "step {step}");
+            assert!(session.loaded.len() <= limit);
+        }
+        assert!(most > ((2 * view + 1) * (2 * view + 1)) as usize);
+        let here = chunk_of(spawn[0] + 199.0 * 16.0);
+        assert!(
+            world
+                .column(ColumnPos {
+                    x: here,
+                    z: chunk_of(spawn[2])
+                })
+                .is_some()
+        );
+        assert!(
+            world
+                .column(ColumnPos {
+                    x: here - 20,
+                    z: chunk_of(spawn[2])
+                })
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn an_edited_column_survives_unloading_and_loading_again() {
+        let (mut session, mut world, spawn) = open(Terrain::new(0), ChunkStore::default(), None);
+        session.set_view(2);
+        let (bx, bz) = (floor_double(spawn[0]), floor_double(spawn[2]));
+        world.set_block(bx, 200, bz, BlockState::new(20, 0));
+        let pos = ColumnPos {
+            x: bx.div_euclid(16),
+            z: bz.div_euclid(16),
+        };
+        assert!(world.is_edited(pos));
+        let removed = world.is_edited(pos);
+        let column = world.remove_column(pos).expect("column");
+        assert!(removed);
+        session.keep_edited(pos.x, pos.z, crate::saves::saved_chunk(&column));
+        assert_eq!(session.take_evicted().len(), 1);
+        let back = column_at(&session.terrain, &session.saved, pos.x, pos.z);
+        assert_eq!(
+            block_in(
+                &back,
+                bx.rem_euclid(16) as usize,
+                200,
+                bz.rem_euclid(16) as usize
+            ),
+            BlockState::new(20, 0)
+        );
     }
 }

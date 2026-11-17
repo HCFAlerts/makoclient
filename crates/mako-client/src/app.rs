@@ -9,7 +9,8 @@ use glam::{Mat4, Vec3};
 use mako_assets::{BlockAtlas, Image, MinecraftDir, ResourcePack, VersionJar};
 use mako_audio::{MusicContext, Volumes};
 use mako_integrated_server::{
-    GameMode, PlayerData, SavedTiles, Saves, Terrain, now_ms, random_seed, read_player, read_tiles,
+    ChunkStore, GameMode, PlayerData, SavedTiles, Saves, Terrain, now_ms, random_seed, read_player,
+    read_tiles,
 };
 use mako_inventory::{Key, creative::KeyPress, items::armor_points, text_edit::EditKey};
 use mako_physics::{
@@ -37,8 +38,8 @@ use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START};
 use mako_world::tiles::STANDING_SIGN;
 use mako_world::{
     ColumnPos, EQUIPMENT_SLOTS, Entities, Entity, EntityKind, Medium, OBJECT_ARMOR_STAND,
-    OBJECT_ITEM, OBJECT_ITEM_FRAME, SKIN_PART_CAPE, SLOT_HELD, SectionPos, TileData, TileKind,
-    World, Worn,
+    OBJECT_ITEM, OBJECT_ITEM_FRAME, SECTIONS_PER_COLUMN, SKIN_PART_CAPE, SLOT_HELD, SectionPos,
+    TileData, TileKind, World, Worn,
     item_data::{ITEM_BOW, is_sword},
     mob_size, object_size,
 };
@@ -1610,13 +1611,22 @@ impl App {
             .survival
             .as_ref()
             .map_or_else(SavedTiles::default, |survival| survival.saved_tiles());
+        let mut fallback = ChunkStore::default();
+        let (evicted, mirror) = match self.sandbox.as_mut() {
+            Some(session) => (session.take_evicted(), session.saved_mut()),
+            None => (Vec::new(), &mut fallback),
+        };
         save.capture(
             &mut self.world,
             sample,
             (data, tiles),
             now_ms(),
             Instant::now(),
-            force,
+            crate::saves::Carry {
+                force,
+                evicted,
+                mirror,
+            },
         );
     }
 
@@ -2690,14 +2700,26 @@ impl App {
         let x = self.sim.player.x;
         let z = self.sim.player.z;
         let view = self.game_options.render_distance;
-        let added = self
-            .sandbox
-            .as_mut()
-            .map(|session| {
-                session.set_view(view);
-                session.grow(x, z)
-            })
-            .unwrap_or_default();
+        let Some(session) = self.sandbox.as_mut() else {
+            return;
+        };
+        session.set_view(view);
+        let grown = session.grow(x, z);
+        let mut dropped = Vec::new();
+        for (cx, cz) in grown.removed {
+            let pos = mako_world::ColumnPos { x: cx, z: cz };
+            let edited = self.world.is_edited(pos);
+            if let Some(column) = self.world.remove_column(pos) {
+                if edited {
+                    session.keep_edited(cx, cz, crate::saves::saved_chunk(&column));
+                }
+                for y in 0..SECTIONS_PER_COLUMN as i32 {
+                    dropped.push(SectionPos { x: cx, y, z: cz });
+                }
+            }
+        }
+        self.mesh_queue.push(&dropped);
+        let added = grown.added;
         let time = self.survival.as_ref().map_or(0, Survival::time_of_day);
         for (cx, cz, column) in added {
             self.world
