@@ -863,6 +863,76 @@ impl EntityMesh {
         }
     }
 
+    pub fn health_label(
+        &mut self,
+        anchor: Vec3,
+        right: Vec3,
+        up: Vec3,
+        content: HealthLabel<impl Iterator<Item = (u8, f32)> + Clone>,
+        color: Color,
+        sneaking: bool,
+    ) {
+        let s = NAME_TAG_SCALE;
+        let anchor = if sneaking {
+            anchor - up * (SNEAK_LABEL_SHIFT * s)
+        } else {
+            anchor
+        };
+        let at = |x: f32, y: f32| anchor + right * (x * s) - up * (y * s);
+        let rect =
+            |x0: f32, y0: f32, x1: f32, y1: f32| [at(x0, y0), at(x1, y0), at(x1, y1), at(x0, y1)];
+        let width = match &content {
+            HealthLabel::Hearts(count) => (*count as f32 * HEART_ADVANCE - 1.0).max(0.0),
+            HealthLabel::Number { width, .. } => *width,
+        };
+        let half = (width / 2.0).trunc();
+        self.quad(
+            Layer::DepthOnly,
+            rect(-half - 1.0, -1.0, half + 1.0, 8.0),
+            [[0.0; 2]; 4],
+            LABEL_BACKGROUND,
+            [0.0, 0.0],
+        );
+        match content {
+            HealthLabel::Hearts(count) => {
+                for heart in 0..count {
+                    let left = -half + heart as f32 * HEART_ADVANCE;
+                    for (row, bits) in HEART.iter().enumerate() {
+                        let lit = |column: usize| bits >> (HEART_WIDTH - 1 - column) & 1 == 1;
+                        let y = 1.0 + row as f32;
+                        let mut column = 0;
+                        while column < HEART_WIDTH {
+                            if !lit(column) {
+                                column += 1;
+                                continue;
+                            }
+                            let start = column;
+                            while column < HEART_WIDTH && lit(column) {
+                                column += 1;
+                            }
+                            self.quad(
+                                Layer::Label,
+                                rect(left + start as f32, y, left + column as f32, y + 1.0),
+                                [[0.0; 2]; 4],
+                                color,
+                                [0.0, 0.0],
+                            );
+                        }
+                    }
+                }
+            }
+            HealthLabel::Number { glyphs, .. } => {
+                self.text(
+                    Layer::Label,
+                    &rect,
+                    -half,
+                    glyphs.map(|(code, x)| (code, x, color, false)),
+                    1.0,
+                );
+            }
+        }
+    }
+
     fn lines(
         &mut self,
         layer: Layer,
@@ -916,6 +986,17 @@ impl EntityMesh {
             );
         }
     }
+}
+
+const HEART_WIDTH: usize = 7;
+const HEART_ADVANCE: f32 = 8.0;
+const HEART: [u8; 7] = [
+    0b0110110, 0b1111111, 0b1111111, 0b1111111, 0b0111110, 0b0011100, 0b0001000,
+];
+
+pub enum HealthLabel<G> {
+    Hearts(u32),
+    Number { width: f32, glyphs: G },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2176,6 +2257,55 @@ mod tests {
         let center = |quad: &[EntityVertex]| quad.iter().map(|v| v.pos[2]).sum::<f32>() / 4.0;
         assert!(center(&vertices[0..4]) > center(&vertices[4..8]));
         assert!(vertices[0].color[0] > 0.5);
+    }
+
+    #[test]
+    fn health_labels_only_use_the_depth_tested_layers() {
+        for sneaking in [false, true] {
+            let mut mesh = EntityMesh::default();
+            mesh.health_label(
+                Vec3::ZERO,
+                Vec3::X,
+                Vec3::Y,
+                HealthLabel::Number {
+                    width: 12.0,
+                    glyphs: [(b'1', 0.0), (b'2', 6.0)].into_iter(),
+                },
+                [1.0; 4],
+                sneaking,
+            );
+            mesh.health_label(
+                Vec3::ZERO,
+                Vec3::X,
+                Vec3::Y,
+                HealthLabel::Hearts::<std::iter::Empty<(u8, f32)>>(3),
+                [1.0; 4],
+                sneaking,
+            );
+            for (index, batch) in mesh.batches.iter().enumerate() {
+                let allowed = index == Layer::DepthOnly as usize || index == Layer::Label as usize;
+                assert!(allowed || batch.indices.is_empty(), "layer {index}");
+            }
+            assert!(!mesh.batches[Layer::DepthOnly as usize].indices.is_empty());
+            assert!(!mesh.batches[Layer::Label as usize].indices.is_empty());
+        }
+    }
+
+    #[test]
+    fn hearts_are_drawn_as_solid_quads_in_the_given_colour() {
+        let mut mesh = EntityMesh::default();
+        let colour = [1.0, 0.0, 0.0, 1.0];
+        mesh.health_label(
+            Vec3::ZERO,
+            Vec3::X,
+            Vec3::Y,
+            HealthLabel::Hearts::<std::iter::Empty<(u8, f32)>>(2),
+            colour,
+            false,
+        );
+        let label = &mesh.batches[Layer::Label as usize];
+        assert!(!label.vertices.is_empty());
+        assert!(label.vertices.iter().all(|v| v.color == colour));
     }
 
     #[test]

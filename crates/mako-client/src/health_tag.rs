@@ -21,9 +21,17 @@ pub fn hearts(health: f32) -> u32 {
     (health.max(0.0) / 2.0).ceil() as u32
 }
 
-pub fn text(health: f32, hearts_style: bool, buffer: &mut itoa::Buffer) -> &str {
+pub fn heart_count(health: f32, hearts_style: bool) -> Option<u32> {
     let count = hearts(health);
-    if hearts_style && (1..=MAX_HEARTS).contains(&count) {
+    (hearts_style && (1..=MAX_HEARTS).contains(&count)).then_some(count)
+}
+
+pub fn known(health: Option<f32>) -> Option<f32> {
+    health.filter(|health| health.is_finite())
+}
+
+pub fn text(health: f32, hearts_style: bool, buffer: &mut itoa::Buffer) -> &str {
+    if let Some(count) = heart_count(health, hearts_style) {
         return &HEARTS[..count as usize * HEART_BYTES];
     }
     buffer.format(health.max(0.0).ceil() as u32)
@@ -62,6 +70,23 @@ mod tests {
         assert_eq!(hearts(20.0), 10);
         assert_eq!(hearts(20.5), 11);
         assert_eq!(hearts(-3.0), 0);
+    }
+
+    #[test]
+    fn mob_with_six_of_ten_health_shows_three_hearts_or_the_number_six() {
+        let mut buffer = itoa::Buffer::new();
+        assert_eq!(heart_count(6.0, true), Some(3));
+        assert_eq!(heart_count(6.0, false), None);
+        assert_eq!(text(6.0, false, &mut buffer), "6");
+        assert_eq!(color(6.0, Some(10.0)), 0xffff55);
+    }
+
+    #[test]
+    fn unknown_or_invalid_health_draws_nothing() {
+        assert_eq!(known(None), None);
+        assert_eq!(known(Some(f32::NAN)), None);
+        assert_eq!(known(Some(f32::INFINITY)), None);
+        assert_eq!(known(Some(6.0)), Some(6.0));
     }
 
     #[test]
