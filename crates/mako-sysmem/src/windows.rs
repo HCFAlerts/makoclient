@@ -4,7 +4,10 @@ use std::mem::size_of;
 
 use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessorNumber};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentProcessorNumber, GetCurrentThread, SetThreadPriority,
+    THREAD_PRIORITY_BELOW_NORMAL,
+};
 
 pub fn process_memory() -> Option<u64> {
     let size = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
@@ -47,6 +50,17 @@ pub fn total_memory() -> Option<u64> {
     // call only writes into it.
     let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
     (ok != 0).then_some(status.ullTotalPhys)
+}
+
+pub fn lower_current_thread() -> std::io::Result<()> {
+    // SAFETY: the pseudo handle from GetCurrentThread is always valid for the calling thread,
+    // and SetThreadPriority only changes that thread's scheduling priority.
+    let ok = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+    if ok != 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
 }
 
 #[cfg(test)]

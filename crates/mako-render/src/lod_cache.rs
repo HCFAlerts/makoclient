@@ -145,7 +145,10 @@ impl LodWorkers {
                 let sender = sender.clone();
                 std::thread::Builder::new()
                     .name(format!("lod-{index}"))
-                    .spawn(move || run_worker(&shared, source.as_ref(), &sender))
+                    .spawn(move || {
+                        mako_sysmem::background::lower_current_thread();
+                        run_worker(&shared, source.as_ref(), &sender);
+                    })
                     .ok()
             })
             .collect();
@@ -225,8 +228,10 @@ fn run_worker(shared: &Shared, source: &dyn SurfaceSource, sender: &Sender<(Tile
                 };
             }
         };
+        let slot = mako_sysmem::background::slot();
         let started = Instant::now();
         let mesh = build_tile(source, &key);
+        drop(slot);
         shared
             .build_nanos
             .fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
