@@ -270,6 +270,17 @@ impl World {
         })
     }
 
+    fn uniform_light(&self, layer: Layer, pos: ColumnPos, sy: i32) -> Option<u8> {
+        let column = self.columns.get(&pos)?;
+        match column.sections.get(usize::try_from(sy).ok()?)? {
+            Some(section) => match section.layer(layer) {
+                LightData::Uniform(level) => Some(*level),
+                LightData::Packed(_) => None,
+            },
+            None => Some(self.default_light(layer)),
+        }
+    }
+
     fn put_light(&mut self, layer: Layer, p: [i32; 3], level: u8) -> bool {
         if !(0..WORLD_HEIGHT).contains(&p[1]) {
             return false;
@@ -378,23 +389,34 @@ impl World {
                 if !relight.world.columns.contains_key(&neighbour) {
                     continue;
                 }
-                for i in 0..SECTION_SIZE as i32 {
-                    let (lx, lz) = match (dx, dz) {
-                        (1, _) => (15, i),
-                        (-1, _) => (0, i),
-                        (_, 1) => (i, 15),
-                        _ => (i, 0),
-                    };
-                    let (x, z) = (pos.x * 16 + lx, pos.z * 16 + lz);
-                    for y in 0..WORLD_HEIGHT {
-                        let inside = [x, y, z];
-                        let outside = [x + dx, y, z + dz];
-                        let a = relight.world.light_cell(layer, inside).unwrap_or(0);
-                        let b = relight.world.light_cell(layer, outside).unwrap_or(0);
-                        if a > b + 1 {
-                            relight.queue.push(inside);
-                        } else if b > a + 1 {
-                            relight.queue.push(outside);
+                for sy in 0..WORLD_HEIGHT / SECTION_SIZE as i32 {
+                    let flat = (
+                        relight.world.uniform_light(layer, pos, sy),
+                        relight.world.uniform_light(layer, neighbour, sy),
+                    );
+                    if let (Some(a), Some(b)) = flat
+                        && a.abs_diff(b) <= 1
+                    {
+                        continue;
+                    }
+                    for i in 0..SECTION_SIZE as i32 {
+                        let (lx, lz) = match (dx, dz) {
+                            (1, _) => (15, i),
+                            (-1, _) => (0, i),
+                            (_, 1) => (i, 15),
+                            _ => (i, 0),
+                        };
+                        let (x, z) = (pos.x * 16 + lx, pos.z * 16 + lz);
+                        for y in sy * 16..sy * 16 + 16 {
+                            let inside = [x, y, z];
+                            let outside = [x + dx, y, z + dz];
+                            let a = relight.world.light_cell(layer, inside).unwrap_or(0);
+                            let b = relight.world.light_cell(layer, outside).unwrap_or(0);
+                            if a > b + 1 {
+                                relight.queue.push(inside);
+                            } else if b > a + 1 {
+                                relight.queue.push(outside);
+                            }
                         }
                     }
                 }
