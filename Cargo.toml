@@ -23,7 +23,7 @@ mako-render = { path = "crates/mako-render" }
 mako-sysmem = { path = "crates/mako-sysmem" }
 mako-world = { path = "crates/mako-world" }
 anyhow = "1"
-arboard = { version = "3", default-features = false }
+arboard = { version = "3", default-features = false, features = ["image-data"] }
 cpal = "0.18"
 crossbeam-queue = "0.3"
 base64 = "0.22"

@@ -2694,6 +2694,36 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             menu.draw(ui, view, mods, &frame);
         }
     }
+    if scene.name == Some("screenshot-panel") {
+        let now = Instant::now();
+        let mut panel = crate::screenshot_panel::ScreenshotPanel::system();
+        let shot = mako_render::Screenshot {
+            width: 1,
+            height: 1,
+            rgba: vec![0, 0, 0, 255],
+        };
+        panel.begin(
+            shot,
+            |_| Ok(std::path::PathBuf::from("2026-11-11_01.45.06.png")),
+            now,
+        );
+        for _ in 0..1000 {
+            if panel.update(now, None).is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        if let Some((x, y)) = scene.cursor {
+            panel.set_cursor(x, y);
+        }
+        panel.draw(
+            ui,
+            &font,
+            mako_mods::DEFAULT_ACCENT,
+            now,
+            scene.cursor.is_some(),
+        );
+    }
     if scene.name == Some("item-glint-green") {
         icons.set_shiny_potions(true);
         ui.set_glint_tint(GREEN_GLINT);
