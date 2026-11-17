@@ -714,6 +714,10 @@ impl WorldRenderer {
     }
 
     pub fn update_section(&mut self, pos: SectionPos, mesh: SectionMesh) {
+        self.upload_section(pos, &mesh);
+    }
+
+    pub fn upload_section(&mut self, pos: SectionPos, mesh: &SectionMesh) {
         profiling::scope!("update_section");
         self.generation += 1;
         self.occlusion.record(pos, mesh.connectivity);
