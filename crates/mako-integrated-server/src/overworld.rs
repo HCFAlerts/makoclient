@@ -105,6 +105,55 @@ mod tests {
         }
     }
 
+    fn solid_columns(terrain: &Terrain, cx: i32, cz: i32) -> Vec<(i32, i32, i32, u16)> {
+        let column = terrain.chunk(cx, cz);
+        let mut tops = Vec::new();
+        for lx in 0..16 {
+            for lz in 0..16 {
+                let (x, z) = (cx * 16 + lx, cz * 16 + lz);
+                let top = (0..256).rev().find(|y| column.get(x, *y, z) != 0);
+                tops.push((
+                    x,
+                    top.unwrap_or(-1),
+                    z,
+                    top.map_or(0, |y| column.get(x, y, z)),
+                ));
+            }
+        }
+        tops
+    }
+
+    #[test]
+    fn far_columns_are_deterministic_and_not_empty() {
+        let a = Terrain::new(31);
+        let b = Terrain::new(31);
+        for (cx, cz) in [(1000, 1000), (-1000, 50), (-3125, -3125), (0, 0)] {
+            let first = solid_columns(&a, cx, cz);
+            assert_eq!(first, solid_columns(&b, cx, cz));
+            assert!(first.iter().all(|(_, top, _, _)| *top >= 1));
+            assert_eq!(a.biomes(cx, cz), b.biomes(cx, cz));
+        }
+    }
+
+    #[test]
+    fn far_surface_matches_the_generated_top_block() {
+        for generator in [1, 2] {
+            let terrain = Terrain::with_generator(31, generator);
+            for (cx, cz) in [(1000, 1000), (-1000, 50), (-3125, 2), (77, -4001)] {
+                let column = terrain.chunk(cx, cz);
+                for (lx, lz) in [(0, 0), (5, 11), (15, 15), (8, 3)] {
+                    let (x, z) = (cx * 16 + lx, cz * 16 + lz);
+                    let surface = terrain.surface(x, z);
+                    let state = column.get(x, surface.height, z);
+                    assert_eq!(state >> 4, surface.block, "gen {generator} at {x},{z}");
+                    if let Some(level) = surface.water_level {
+                        assert_eq!(column.get(x, level, z) >> 4, 9);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn second_generator_surface_is_deterministic_and_plausible() {
         let a = Terrain::with_generator(5, 2);
