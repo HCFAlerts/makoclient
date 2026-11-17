@@ -40,23 +40,26 @@ pub struct Discovery {
 
 impl Discovery {
     pub fn start() -> Option<Self> {
-        let socket = match open_listener() {
-            Ok(socket) => socket,
+        match open_listener() {
+            Ok(socket) => Some(Self::with_socket(socket)),
             Err(error) => {
                 log::warn!("LAN discovery is unavailable: {error}");
-                return None;
+                None
             }
-        };
+        }
+    }
+
+    fn with_socket(socket: UdpSocket) -> Self {
         let (sender, incoming) = channel();
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
         let worker = std::thread::spawn(move || listen(socket, sender, flag));
-        Some(Self {
+        Self {
             games: Vec::new(),
             incoming,
             stop,
             worker: Some(worker),
-        })
+        }
     }
 
     pub fn with_games(games: Vec<Game>) -> Self {
@@ -236,35 +239,30 @@ mod tests {
     }
 
     #[test]
-    fn a_local_multicast_announcement_is_discovered() {
-        let Some(mut discovery) = Discovery::start() else {
-            return;
-        };
-        let Ok(sender) = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)) else {
-            return;
-        };
-        let _ = sender.set_multicast_loop_v4(true);
-        let packet = b"[MOTD]Test World[/MOTD][AD]25565[/AD]";
-        let target = SockAddr::from(SocketAddrV4::new(GROUP, PORT));
-        let sent = sender.send_to(packet, &target).is_ok() || {
-            let _ = sender.set_multicast_if_v4(&Ipv4Addr::LOCALHOST);
-            sender.send_to(packet, &target).is_ok()
-        };
-        if !sent {
-            return;
-        }
+    fn a_loopback_announcement_is_discovered() {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        socket.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let mut discovery = Discovery::with_socket(socket);
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        sender
+            .send_to(
+                b"[MOTD]Test World[/MOTD][AD]25565[/AD]",
+                (Ipv4Addr::LOCALHOST, port),
+            )
+            .unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline {
             discovery.poll(Instant::now());
             if let Some(game) = discovery.games().first() {
                 assert_eq!(game.motd, "Test World");
                 assert_eq!(game.address.port(), 25565);
-                assert!(!game.address.ip().is_unspecified());
                 discovery.stop();
                 return;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
         discovery.stop();
+        panic!("announcement not received");
     }
 }
