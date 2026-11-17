@@ -448,6 +448,15 @@ impl SectionMesh {
     pub fn quad_count(&self) -> usize {
         self.vertices.len() / 4
     }
+
+    pub fn used_tints(&self) -> &[u32] {
+        let len = self
+            .tints
+            .iter()
+            .rposition(|&tint| tint != WHITE_TINT)
+            .map_or(1, |last| last + 1);
+        &self.tints[..len]
+    }
 }
 
 const fn pad_index(x: usize, y: usize, z: usize) -> usize {

@@ -13,14 +13,15 @@ use crate::daylight::FogUniform;
 use crate::frame_arena::{ArenaSlice, FrameArena};
 use crate::frame_uniforms::{FrameUniforms, Slot, slot_binding};
 use crate::frustum::Frustum;
-use crate::mesher::{FACE_SLOTS, PALETTE_SIZE, SectionMesh, TerrainSettings};
+use crate::mesher::{FACE_SLOTS, SectionMesh, TerrainSettings};
 use crate::occlusion::Occlusion;
 use crate::queue_gate::GatedQueue;
 use crate::vertex::PackedVertex;
-use crate::visibility::{ALL_FACES, facing_mask, for_each_run};
+use crate::visibility::{facing_mask, for_each_run};
 
 pub const MAX_TILES: usize = 1024;
-pub const MAX_SECTION_SLOTS: usize = 1 << 16;
+pub const MAX_SECTION_SLOTS: usize = 1 << 18;
+const PALETTE_ENTRIES: u32 = 1 << 23;
 pub const PAGE_VERTICES: u32 = 1 << 22;
 pub const PAGE_VERTICES_INTEGRATED: u32 = 1 << 18;
 pub const MAX_QUADS_PER_SECTION: u32 = 4096 * 6;
@@ -149,6 +150,7 @@ struct GpuSection {
     page: u32,
     offset: u32,
     len: u32,
+    palette: (u32, u32),
     counts: [u32; 3],
     face_counts: [[u32; FACE_SLOTS]; 3],
 }
@@ -176,6 +178,7 @@ pub struct WorldRenderer {
     atlas: BlockAtlas,
     terrain: TerrainSettings,
     pages: Vec<Page>,
+    palettes: FreeList,
     slots: Vec<Option<GpuSection>>,
     free_slots: Vec<u32>,
     lookup: HashMap<SectionPos, u32>,
@@ -453,7 +456,7 @@ impl WorldRenderer {
         });
         let palette_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("section tints"),
-            size: (MAX_SECTION_SLOTS * PALETTE_SIZE * 4) as u64,
+            size: u64::from(PALETTE_ENTRIES) * 4,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -618,6 +621,7 @@ impl WorldRenderer {
             atlas: atlas.clone(),
             terrain,
             pages: Vec::new(),
+            palettes: FreeList::new(PALETTE_ENTRIES),
             slots: Vec::new(),
             free_slots: Vec::new(),
             lookup: HashMap::new(),
@@ -755,8 +759,16 @@ impl WorldRenderer {
                 slot
             }
         };
+        let tints = mesh.used_tints();
+        let tint_len = tints.len() as u32;
+        let Some(tint_base) = self.palettes.alloc(tint_len) else {
+            log::warn!("out of tint palette space, dropping {pos:?}");
+            self.drop_resident(pos);
+            return;
+        };
         let Some((page, offset)) = self.allocate(len) else {
             log::warn!("cannot allocate {len} vertices for {pos:?}");
+            self.palettes.free(tint_base, tint_len);
             self.drop_resident(pos);
             return;
         };
@@ -773,12 +785,12 @@ impl WorldRenderer {
         self.queue.write_buffer(
             &self.origin_buffer,
             u64::from(slot) * 16,
-            bytemuck::bytes_of(&[min.x, min.y, min.z, 0.0f32]),
+            bytemuck::bytes_of(&[min.x, min.y, min.z, f32::from_bits(tint_base)]),
         );
         self.queue.write_buffer(
             &self.palette_buffer,
-            u64::from(slot) * (PALETTE_SIZE * 4) as u64,
-            bytemuck::cast_slice(&mesh.tints),
+            u64::from(tint_base) * 4,
+            bytemuck::cast_slice(tints),
         );
         self.resident_vertices += u64::from(len);
         self.slots[slot as usize] = Some(GpuSection {
@@ -787,6 +799,7 @@ impl WorldRenderer {
             page: page as u32,
             offset,
             len,
+            palette: (tint_base, tint_len),
             counts: mesh.counts,
             face_counts: mesh.face_counts,
         });
@@ -966,6 +979,7 @@ impl WorldRenderer {
     fn release_allocation(&mut self, slot: u32) {
         if let Some(s) = self.slots[slot as usize].take() {
             self.pages[s.page as usize].free.free(s.offset, s.len);
+            self.palettes.free(s.palette.0, s.palette.1);
             self.resident_vertices -= u64::from(s.len);
         }
     }
@@ -1117,8 +1131,8 @@ impl WorldRenderer {
         let mut quads = 0u64;
         for v in &self.visible {
             if let Some(s) = &self.slots[v.slot as usize] {
-                for (kind, counts) in s.face_counts.iter().enumerate() {
-                    let mask = if kind == 1 { ALL_FACES } else { v.faces };
+                for counts in &s.face_counts {
+                    let mask = v.faces;
                     for_each_run(counts, mask, |_, len| {
                         draw_calls += 1;
                         quads += u64::from(len / 4);
@@ -1147,7 +1161,7 @@ impl WorldRenderer {
             });
         }
         let pass_start: u32 = s.counts[..kind].iter().sum();
-        let mask = if kind == 1 { ALL_FACES } else { v.faces };
+        let mask = v.faces;
         for_each_run(&s.face_counts[kind], mask, |start, len| {
             self.indirect.push(DrawIndexedIndirect {
                 index_count: len / 4 * 6,
@@ -1250,7 +1264,7 @@ impl WorldRenderer {
                     pass.set_vertex_buffer(0, self.pages[page as usize].buffer.slice(..));
                 }
                 let pass_start: u32 = s.counts[..kind].iter().sum();
-                let mask = if kind == 1 { ALL_FACES } else { v.faces };
+                let mask = v.faces;
                 for_each_run(&s.face_counts[kind], mask, |start, len| {
                     pass.draw_indexed(
                         0..len / 4 * 6,
@@ -1528,6 +1542,7 @@ mod tests {
         }
         assert!(r.regions.is_empty());
         assert_eq!(r.resident_vertices, 0);
+        assert_eq!(r.palettes.used(), 0);
     }
 
     #[test]
