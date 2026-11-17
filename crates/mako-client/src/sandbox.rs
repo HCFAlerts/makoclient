@@ -1,9 +1,10 @@
+use std::cmp::Reverse;
 use std::collections::VecDeque;
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use mako_integrated_server::{BlockPos, BlockSink, ChunkColumn, ChunkStore, Terrain};
 use mako_physics::floor_double;
+use mako_render::MeshQueue;
 use mako_world::light::light_alone;
 use mako_world::{BlockState, Column, ColumnPos, Section, World};
 use rustc_hash::FxHashSet;
@@ -14,26 +15,54 @@ const MIN_VIEW: i32 = 2;
 const MAX_VIEW: i32 = 64;
 const BAKED: i32 = 3;
 const WORLD_LIMIT: i32 = 32;
-const CHUNK_BUDGET: usize = 2;
 const LOD_NEAR_CHUNKS: u32 = 3;
-const MAX_IN_FLIGHT: usize = 8;
-const MAX_GENERATORS: usize = 4;
-const MAX_DELIVERED: usize = 4;
+const MAX_WORKERS: usize = 16;
+
+type Delivery = (i32, i32, Column);
+
+#[derive(Default)]
+struct Board {
+    jobs: Vec<(i32, i32)>,
+    stopped: bool,
+}
+
+#[derive(Default)]
+struct Shared {
+    board: Mutex<Board>,
+    wake: Condvar,
+    done: Mutex<VecDeque<Delivery>>,
+}
+
+impl Shared {
+    fn next_job(&self) -> Option<(i32, i32)> {
+        let mut board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if board.stopped {
+                return None;
+            }
+            if let Some(job) = board.jobs.pop() {
+                return Some(job);
+            }
+            board = self
+                .wake
+                .wait(board)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
 
 pub struct Practice {
-    terrain: Terrain,
     spawn: [f64; 3],
-    saved: ChunkStore,
     origin: (i32, i32),
     center: (i32, i32),
     view: i32,
     full_radius: i32,
     stale: bool,
     loaded: FxHashSet<(i32, i32)>,
-    queue: VecDeque<(i32, i32)>,
-    requests: Sender<(i32, i32)>,
-    results: Receiver<Delivery>,
-    in_flight: usize,
+    outstanding: usize,
+    wanted: Vec<(i32, i32)>,
+    arrived: VecDeque<Delivery>,
+    shared: Arc<Shared>,
 }
 
 impl Practice {
@@ -42,7 +71,7 @@ impl Practice {
     }
 
     pub fn settled(&self) -> bool {
-        self.queue.is_empty() && self.in_flight == 0
+        self.outstanding == 0
     }
 
     pub fn set_view(&mut self, chunks: u8) {
@@ -51,7 +80,6 @@ impl Practice {
             self.view = view;
             self.full_radius = self.full_radius.min(view);
             self.stale = true;
-            self.queue.clear();
         }
     }
 
@@ -66,6 +94,43 @@ impl Practice {
             0
         }
     }
+
+    pub fn square_ready(
+        &self,
+        world: &World,
+        meshing: &MeshQueue,
+        (x, z): (f64, f64),
+        radius: i32,
+    ) -> bool {
+        if radius > self.view {
+            return false;
+        }
+        let center = ColumnPos {
+            x: chunk_of(x),
+            z: chunk_of(z),
+        };
+        let loaded = (-radius..=radius).all(|dz| {
+            (-radius..=radius).all(|dx| {
+                let pos = ColumnPos {
+                    x: center.x + dx,
+                    z: center.z + dz,
+                };
+                !in_world(self.origin, pos.x, pos.z) || world.column(pos).is_some()
+            })
+        });
+        loaded && !meshing.has_work_near(center, radius)
+    }
+}
+
+impl Drop for Practice {
+    fn drop(&mut self) {
+        self.shared
+            .board
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .stopped = true;
+        self.shared.wake.notify_all();
+    }
 }
 
 pub fn open(
@@ -78,35 +143,35 @@ pub fn open(
     let start = start.filter(|at| within_limit(origin, at)).unwrap_or(spawn);
     let near = (chunk_of(start[0]), chunk_of(start[2]));
     let mut world = World::new();
-    let (requests, results) = spawn_generator(terrain);
     let mut loaded = FxHashSet::default();
     let mut baked = Vec::new();
     for z in (near.1 - BAKED)..=(near.1 + BAKED) {
         for x in (near.0 - BAKED)..=(near.0 + BAKED) {
-            if (x - origin.0).abs() <= WORLD_LIMIT && (z - origin.1).abs() <= WORLD_LIMIT {
+            if in_world(origin, x, z) {
                 baked.push((x, z));
             }
         }
     }
-    for (x, z, column) in columns_at(&terrain, &saved, &baked) {
-        world.insert_column(ColumnPos { x, z }, column);
+    let mut dirty = Vec::new();
+    for (x, z, column) in lit_columns(&terrain, &saved, &baked) {
+        world.insert_lit_column(ColumnPos { x, z }, column, &mut dirty);
+        dirty.clear();
         loaded.insert((x, z));
     }
-    world.compute_light();
+    let shared = Arc::new(Shared::default());
+    spawn_workers(terrain, Arc::new(saved), &shared);
     let session = Practice {
-        terrain,
         spawn,
-        saved,
         origin,
         center: near,
         view: 12,
         full_radius: BAKED,
         stale: true,
         loaded,
-        queue: VecDeque::new(),
-        requests,
-        results,
-        in_flight: 0,
+        outstanding: 0,
+        wanted: Vec::new(),
+        arrived: VecDeque::new(),
+        shared,
     };
     (session, world, start)
 }
@@ -116,20 +181,19 @@ fn within_limit(origin: (i32, i32), at: &[f64; 3]) -> bool {
         && (chunk_of(at[2]) - origin.1).abs() < WORLD_LIMIT
 }
 
-fn columns_at(
-    terrain: &Terrain,
-    saved: &ChunkStore,
-    positions: &[(i32, i32)],
-) -> Vec<(i32, i32, Column)> {
-    let threads = generator_count().max(1);
-    let per_thread = positions.len().div_ceil(threads).max(1);
+fn in_world(origin: (i32, i32), x: i32, z: i32) -> bool {
+    (x - origin.0).abs() <= WORLD_LIMIT && (z - origin.1).abs() <= WORLD_LIMIT
+}
+
+fn lit_columns(terrain: &Terrain, saved: &ChunkStore, positions: &[(i32, i32)]) -> Vec<Delivery> {
+    let per_thread = positions.len().div_ceil(worker_count()).max(1);
     std::thread::scope(|scope| {
         let parts: Vec<_> = positions
             .chunks(per_thread)
             .map(|part| {
                 scope.spawn(move || {
                     part.iter()
-                        .map(|&(x, z)| (x, z, column_at(terrain, saved, x, z)))
+                        .map(|&(x, z)| (x, z, lit_column(terrain, saved, x, z)))
                         .collect::<Vec<_>>()
                 })
             })
@@ -144,11 +208,11 @@ fn columns_at(
     })
 }
 
-fn generator_count() -> usize {
+fn worker_count() -> usize {
     std::thread::available_parallelism()
         .map_or(1, |n| n.get())
-        .saturating_sub(2)
-        .clamp(1, MAX_GENERATORS)
+        .saturating_sub(1)
+        .clamp(1, MAX_WORKERS)
 }
 
 fn column_at(terrain: &Terrain, saved: &ChunkStore, cx: i32, cz: i32) -> Column {
@@ -164,39 +228,30 @@ fn lit_column(terrain: &Terrain, saved: &ChunkStore, cx: i32, cz: i32) -> Column
     light_alone(column_at(terrain, saved, cx, cz))
 }
 
-type Delivery = (i32, i32, Column);
-
-fn spawn_generator(terrain: Terrain) -> (Sender<(i32, i32)>, Receiver<Delivery>) {
-    let (requests, wanted) = channel::<(i32, i32)>();
-    let (sender, results) = channel();
-    let wanted = Arc::new(Mutex::new(wanted));
-    for index in 0..generator_count() {
-        let wanted = Arc::clone(&wanted);
-        let sender = sender.clone();
+fn spawn_workers(terrain: Terrain, saved: Arc<ChunkStore>, shared: &Arc<Shared>) {
+    for index in 0..worker_count() {
+        let saved = Arc::clone(&saved);
+        let shared = Arc::clone(shared);
         let spawned = std::thread::Builder::new()
             .name(format!("mako-terrain-{index}"))
             .spawn(move || {
-                let none = ChunkStore::default();
-                loop {
-                    let next = wanted.lock().unwrap_or_else(PoisonError::into_inner).recv();
-                    let Ok((cx, cz)) = next else {
-                        break;
-                    };
-                    let column = lit_column(&terrain, &none, cx, cz);
-                    if sender.send((cx, cz, column)).is_err() {
-                        break;
-                    }
+                while let Some((cx, cz)) = shared.next_job() {
+                    let column = lit_column(&terrain, &saved, cx, cz);
+                    shared
+                        .done
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push_back((cx, cz, column));
                 }
             });
         if let Err(error) = spawned {
             log::warn!("cannot start a terrain thread: {error}");
         }
     }
-    (requests, results)
 }
 
 impl Practice {
-    pub fn grow(&mut self, x: f64, z: f64) -> Vec<(i32, i32, Column)> {
+    pub fn grow(&mut self, x: f64, z: f64) -> Vec<Delivery> {
         let cx = chunk_of(x);
         let cz = chunk_of(z);
         if self.stale || (cx, cz) != self.center {
@@ -206,56 +261,75 @@ impl Practice {
             self.stale = false;
             self.refill();
         }
-        let mut added: Vec<(i32, i32, Column)> =
-            self.results.try_iter().take(MAX_DELIVERED).collect();
-        self.in_flight -= added.len();
-        let mut from_save = 0;
-        while from_save < CHUNK_BUDGET && self.in_flight < MAX_IN_FLIGHT {
-            let Some((qx, qz)) = self.queue.pop_front() else {
-                break;
-            };
-            if self.loaded.contains(&(qx, qz)) {
-                continue;
-            }
-            if (qx - cx).abs() > self.view || (qz - cz).abs() > self.view {
-                continue;
-            }
-            self.loaded.insert((qx, qz));
-            if self.saved.get(qx, qz).is_some() {
-                added.push((qx, qz, lit_column(&self.terrain, &self.saved, qx, qz)));
-                from_save += 1;
-            } else if self.requests.send((qx, qz)).is_ok() {
-                self.in_flight += 1;
-            }
-        }
+        std::mem::swap(
+            &mut *self
+                .shared
+                .done
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+            &mut self.arrived,
+        );
+        self.outstanding = self.outstanding.saturating_sub(self.arrived.len());
         if self.settled() {
             self.full_radius = self.view;
         }
-        added
+        self.arrived.drain(..).collect()
     }
 
     fn refill(&mut self) {
-        self.queue.clear();
+        self.withdraw();
+        self.plan();
+        self.publish();
+    }
+
+    fn withdraw(&mut self) {
+        self.wanted.clear();
+        std::mem::swap(
+            &mut self
+                .shared
+                .board
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .jobs,
+            &mut self.wanted,
+        );
+        self.outstanding = self.outstanding.saturating_sub(self.wanted.len());
+        for job in self.wanted.drain(..) {
+            self.loaded.remove(&job);
+        }
+    }
+
+    fn plan(&mut self) {
         let (cx, cz) = self.center;
-        let mut pending = Vec::new();
         for dz in -self.view..=self.view {
             for dx in -self.view..=self.view {
-                let x = cx + dx;
-                let z = cz + dz;
-                if self.loaded.contains(&(x, z)) {
-                    continue;
+                let (x, z) = (cx + dx, cz + dz);
+                if in_world(self.origin, x, z) && self.loaded.insert((x, z)) {
+                    self.wanted.push((x, z));
                 }
-                if (x - self.origin.0).abs() > WORLD_LIMIT
-                    || (z - self.origin.1).abs() > WORLD_LIMIT
-                {
-                    continue;
-                }
-                pending.push((dx.abs().max(dz.abs()), dx.abs() + dz.abs(), x, z));
             }
         }
-        pending.sort_unstable();
-        self.queue
-            .extend(pending.into_iter().map(|(_, _, x, z)| (x, z)));
+        self.outstanding += self.wanted.len();
+        self.wanted.sort_unstable_by_key(|&(x, z)| {
+            let (dx, dz) = ((x - cx).abs(), (z - cz).abs());
+            Reverse((dx.max(dz), dx + dz, x, z))
+        });
+    }
+
+    fn publish(&mut self) {
+        if self.wanted.is_empty() {
+            return;
+        }
+        std::mem::swap(
+            &mut self
+                .shared
+                .board
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .jobs,
+            &mut self.wanted,
+        );
+        self.shared.wake.notify_all();
     }
 }
 
@@ -339,23 +413,23 @@ mod tests {
         assert_eq!(world.block(x, 0, z), BlockState::new(7, 0));
         assert!(!world.block(x, y, z).is_air());
         assert_eq!(world.sky_light_at(x, y + 2, z), 15);
-        assert!(session.grow(spawn[0], spawn[2]).len() <= CHUNK_BUDGET);
+        session.grow(spawn[0], spawn[2]);
         let mut moved = Vec::new();
         for _ in 0..600 {
             moved.extend(session.grow(spawn[0] + 80.0, spawn[2]));
-            if moved.len() >= CHUNK_BUDGET {
+            if moved.len() >= 2 {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(moved.len() >= CHUNK_BUDGET);
+        assert!(moved.len() >= 2);
     }
 
     fn deliver_all(session: &mut Practice, world: &mut World, at: [f64; 3]) {
         let mut idle = 0;
         while idle < 200 {
             let added = session.grow(at[0], at[2]);
-            if added.is_empty() && session.queue.is_empty() && session.in_flight == 0 {
+            if added.is_empty() && session.settled() {
                 break;
             }
             if added.is_empty() {
@@ -449,14 +523,15 @@ mod tests {
         let (mut session, _world, _spawn) = open(Terrain::new(0), ChunkStore::default(), None);
         session.set_view(64);
         assert_eq!(session.view, 64);
-        session.refill();
+        session.plan();
         let side = (WORLD_LIMIT * 2 + 1) as usize;
         let baked = (BAKED * 2 + 1) as usize;
-        assert_eq!(session.queue.len(), side * side - baked * baked);
+        assert_eq!(session.wanted.len(), side * side - baked * baked);
         let (cx, cz) = session.center;
         let rings: Vec<i32> = session
-            .queue
+            .wanted
             .iter()
+            .rev()
             .map(|(x, z)| (x - cx).abs().max((z - cz).abs()))
             .collect();
         assert!(rings.windows(2).all(|pair| pair[0] <= pair[1]));
@@ -486,21 +561,21 @@ mod tests {
         assert!(session.settled());
         assert!(!session.stale);
         session.grow(spawn[0], spawn[2]);
-        assert!(session.queue.is_empty() && !session.stale);
+        assert!(session.settled() && !session.stale);
         session.set_view(6);
         assert!(session.stale);
         session.grow(spawn[0], spawn[2]);
-        assert!(!session.queue.is_empty());
+        assert!(!session.settled());
     }
 
     #[test]
     fn a_small_view_queues_only_the_square_around_the_player() {
         let (mut session, _world, _spawn) = open(Terrain::new(0), ChunkStore::default(), None);
         session.set_view(8);
-        session.refill();
+        session.plan();
         let side = 8 * 2 + 1;
         let baked = (BAKED * 2 + 1) as usize;
-        assert_eq!(session.queue.len(), side * side - baked * baked);
+        assert_eq!(session.wanted.len(), side * side - baked * baked);
     }
 
     #[test]
