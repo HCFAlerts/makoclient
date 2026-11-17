@@ -20,7 +20,7 @@ pub use sounds::MobSound;
 use spawn::{
     FAR_DESPAWN, HOSTILE_CAP, NEAR_DESPAWN, NEAR_DESPAWN_AGE, NEAR_DESPAWN_ODDS, PASSIVE_CAP,
     PASSIVE_CYCLE, SPAWN_RING, cap, chunk_pack, hostile_pack, is_day, light_at, passive_pack,
-    settle_y, sky_darkness,
+    settle_y, sky_darkness, spawn_area_chunks,
 };
 pub use species::Species;
 use species::{ITEM_BOW, cooked, wool_colour};
@@ -339,7 +339,7 @@ impl Mobs {
             return;
         }
         if self.ticks.is_multiple_of(20) {
-            self.chunks = world.columns().count();
+            self.chunks = spawn_area_chunks(world, target.pos);
         }
         let darkness = sky_darkness(time);
         if self.ticks.is_multiple_of(SPAWN_EVERY)
