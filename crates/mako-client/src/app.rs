@@ -113,6 +113,7 @@ use crate::widgets::Rect;
 const TITLE: &str = "Mako Client";
 const JOIN_STAGE_TIMEOUT: Duration = Duration::from_secs(25);
 const SMOKE_FRAMES: u32 = 120;
+const BENCHMARK_SHOT_FRAMES: u32 = 120;
 const MAX_HEALTH: f32 = 20.0;
 const OWN_DEATH_TICKS: f32 = 20.0;
 const MAX_AIR: i16 = 300;
@@ -316,6 +317,7 @@ pub struct App {
     player_name: String,
     game_frames: u32,
     capture_requested: bool,
+    benchmark_shot_wait: Option<u32>,
     wallpaper: crate::wallpaper::Loader,
     panorama_loaded: bool,
     fps: u32,
@@ -1007,6 +1009,7 @@ impl App {
             player_name: options.name.clone(),
             game_frames: 0,
             capture_requested: false,
+            benchmark_shot_wait: None,
             wallpaper: crate::wallpaper::Loader::default(),
             panorama_loaded: false,
             fps: 0,
@@ -1481,11 +1484,28 @@ impl App {
         log::info!("entered the demo world");
     }
 
-    fn enter_benchmark(&mut self) {
+    fn enter_benchmark(&mut self, event_loop: &ActiveEventLoop) {
         match crate::benchmark::fresh_world() {
-            Ok((saves, folder)) => self.enter_world_in(&saves, &folder),
-            Err(error) => log::warn!("cannot prepare the benchmark world: {error:#}"),
+            Ok((saves, folder)) => {
+                self.enter_world_in(&saves, &folder);
+                if !self.in_game {
+                    self.fail_benchmark(
+                        event_loop,
+                        anyhow::anyhow!("cannot open the benchmark world"),
+                    );
+                }
+            }
+            Err(error) => self.fail_benchmark(event_loop, error),
         }
+    }
+
+    fn fail_benchmark(&mut self, event_loop: &ActiveEventLoop, error: anyhow::Error) {
+        log::error!("benchmark failed: {error:#}");
+        if let Err(write) = crate::benchmark::save_error(&format!("{error:#}")) {
+            log::warn!("{write:#}");
+        }
+        self.error = Some(error);
+        event_loop.exit();
     }
 
     fn enter_world(&mut self, folder: &str) {
@@ -5184,6 +5204,9 @@ impl App {
     }
 
     fn finish_screenshot(&mut self, event_loop: &ActiveEventLoop) {
+        if self.benchmark_shot_wait.is_some() {
+            return;
+        }
         if self.in_game {
             self.game_frames += 1;
             if let Some(capture) = &self.options.capture {
@@ -5336,7 +5359,7 @@ impl App {
         {
             match entry {
                 crate::framestats::Entry::Demo => self.enter_demo(),
-                crate::framestats::Entry::Benchmark => self.enter_benchmark(),
+                crate::framestats::Entry::Benchmark => self.enter_benchmark(event_loop),
                 crate::framestats::Entry::World(folder) => self.enter_world(&folder),
             }
         }
@@ -5806,18 +5829,29 @@ impl App {
         if let Some(s) = &mut self.frame_stats {
             s.phase(10, t_phase.elapsed());
             if s.end(Instant::now(), gfx.renderer.presented_frames()) {
-                s.add_gpu(&gfx.renderer.gpu_timings());
-
-                if s.benchmark {
-                    finish_benchmark(
-                        self.options.benchmark.as_ref(),
-                        s,
-                        &gfx.renderer,
-                        gfx.window.fullscreen().is_some(),
-                        self.game_options.render_distance,
-                    );
+                if !s.benchmark {
+                    s.add_gpu(&gfx.renderer.gpu_timings());
+                    event_loop.exit();
+                } else if let Some(waited) = self.benchmark_shot_wait {
+                    let shot = gfx.renderer.take_screenshot();
+                    if shot.is_some() || waited >= BENCHMARK_SHOT_FRAMES {
+                        s.add_gpu(&gfx.renderer.gpu_timings());
+                        finish_benchmark(
+                            self.options.benchmark.as_ref(),
+                            s,
+                            &gfx.renderer,
+                            gfx.window.fullscreen().is_some(),
+                            self.game_options.render_distance,
+                            shot.as_ref(),
+                        );
+                        event_loop.exit();
+                    } else {
+                        self.benchmark_shot_wait = Some(waited + 1);
+                    }
+                } else {
+                    gfx.renderer.request_screenshot();
+                    self.benchmark_shot_wait = Some(0);
                 }
-                event_loop.exit();
             }
         }
         self.finish_screenshot(event_loop);
@@ -6226,6 +6260,7 @@ fn finish_benchmark(
     renderer: &Renderer,
     fullscreen: bool,
     render_distance: u8,
+    shot: Option<&mako_render::Screenshot>,
 ) {
     let (Some(settings), Some(summary)) = (settings, stats.summary()) else {
         println!("the benchmark recorded no frames");
@@ -6241,7 +6276,7 @@ fn finish_benchmark(
         summary,
         world: renderer.world().stats(),
     };
-    let path = match crate::benchmark::save(&run) {
+    let path = match crate::benchmark::save(&run, shot) {
         Ok(path) => Some(path),
         Err(error) => {
             log::warn!("{error:#}");

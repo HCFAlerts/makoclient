@@ -5,6 +5,8 @@ use mako_integrated_server::{GameMode, Saves};
 use serde_json::json;
 
 use crate::framestats::Summary;
+use crate::screenshot;
+use mako_render::Screenshot;
 
 pub const SEED: i64 = 1_808_009;
 pub const WORLD_NAME: &str = "Benchmark";
@@ -133,12 +135,53 @@ pub fn report(run: &Run<'_>) -> serde_json::Value {
     })
 }
 
-pub fn save(run: &Run<'_>) -> Result<PathBuf> {
+pub fn save(run: &Run<'_>, shot: Option<&Screenshot>) -> Result<PathBuf> {
     let dir = results_dir().context("no config folder for the benchmark results")?;
     std::fs::create_dir_all(&dir).context("cannot create the benchmark results folder")?;
-    let report = report(run);
+    let mut report = report(run);
     let stamp = report["unix_time"].as_u64().unwrap_or(0);
+    if let Some(shot) = shot {
+        let png = dir.join(format!("benchmark-{stamp}.png"));
+        match screenshot::write_png(&png, shot) {
+            Ok(()) => {
+                report["screenshot"] = json!(png.display().to_string());
+                report["screenshot_varied_percent"] = json!(varied_percent(shot));
+            }
+            Err(error) => log::warn!("cannot save the benchmark screenshot: {error:#}"),
+        }
+    }
     let path = dir.join(format!("benchmark-{stamp}.json"));
+    write_json(&path, &report)?;
+    Ok(path)
+}
+
+pub fn varied_percent(shot: &Screenshot) -> f64 {
+    let (pixels, _) = shot.rgba.as_chunks::<4>();
+    let Some(first) = pixels.first() else {
+        return 0.0;
+    };
+    let (mut sampled, mut differing) = (0u64, 0u64);
+    for pixel in pixels.iter().step_by(7) {
+        sampled += 1;
+        if pixel[..3] != first[..3] {
+            differing += 1;
+        }
+    }
+    differing as f64 * 100.0 / sampled as f64
+}
+
+pub fn save_error(message: &str) -> Result<PathBuf> {
+    let dir = results_dir().context("no config folder for the benchmark results")?;
+    std::fs::create_dir_all(&dir).context("cannot create the benchmark results folder")?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let path = dir.join(format!("benchmark-{stamp}.json"));
+    let report = json!({
+        "tool": "mako-client --benchmark",
+        "unix_time": stamp,
+        "error": message,
+    });
     write_json(&path, &report)?;
     Ok(path)
 }
@@ -218,6 +261,27 @@ fn cpu_name() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn shot(rgba: Vec<u8>) -> Screenshot {
+        Screenshot {
+            width: (rgba.len() / 4) as u32,
+            height: 1,
+            rgba,
+        }
+    }
+
+    #[test]
+    fn a_flat_frame_has_no_varied_pixels() {
+        assert_eq!(varied_percent(&shot([9, 9, 9, 255].repeat(100))), 0.0);
+    }
+
+    #[test]
+    fn a_frame_with_two_colours_reports_the_share_that_differs() {
+        let mut rgba = [9, 9, 9, 255].repeat(70);
+        rgba.extend([200, 0, 0, 255].repeat(70));
+        let share = varied_percent(&shot(rgba));
+        assert!((share - 50.0).abs() < 1.0, "{share}");
+    }
 
     fn settings(args: &[&str]) -> Result<Settings> {
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
