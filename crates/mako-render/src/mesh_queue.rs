@@ -22,7 +22,7 @@ enum Job {
         snap: SectionSnapshot,
         settings: TerrainSettings,
     },
-    Free(SectionMesh),
+    Free(Box<SectionMesh>),
     Stop,
 }
 
@@ -273,7 +273,7 @@ impl MeshQueue {
             return;
         }
         if let Some(jobs) = &self.jobs {
-            let _ = jobs.send(Job::Free(mesh));
+            let _ = jobs.send(Job::Free(Box::new(mesh)));
         }
     }
 
