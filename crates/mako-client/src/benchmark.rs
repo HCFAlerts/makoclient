@@ -168,6 +168,17 @@ fn start_json(start: Option<Report>) -> serde_json::Value {
         out.insert(format!("radius_{radius}_ms"), json!(at.map(ms)));
     }
     out.insert("terrain_ms".into(), json!(start.terrain.map(ms)));
+    out.insert(
+        "load_frames".into(),
+        start.load.map_or(serde_json::Value::Null, |load| {
+            json!({
+                "frames": load.frames,
+                "median_ms": ms(load.median),
+                "p99_ms": ms(load.p99),
+                "worst_ms": ms(load.worst),
+            })
+        }),
+    );
     serde_json::Value::Object(out)
 }
 
@@ -184,6 +195,15 @@ fn start_line(start: &Report) -> String {
         Some(at) => format!("full view ready after {:.0} ms", ms(at)),
         None => "full view not ready".into(),
     });
+    if let Some(load) = start.load {
+        parts.push(format!(
+            "{} load frames: median {:.1} ms, 99th percentile {:.1} ms, worst {:.1} ms",
+            load.frames,
+            ms(load.median),
+            ms(load.p99),
+            ms(load.worst)
+        ));
+    }
     format!("world start: {}", parts.join(", "))
 }
 
@@ -317,6 +337,7 @@ mod tests {
         let start = Report {
             near: [(8, Some(std::time::Duration::from_millis(500))), (12, None)],
             terrain: None,
+            load: None,
         };
         assert_eq!(
             start_line(&start),
@@ -325,6 +346,7 @@ mod tests {
         let json = start_json(Some(start));
         assert_eq!(json["radius_8_ms"], json!(500.0));
         assert!(json["radius_12_ms"].is_null());
+        assert!(json["load_frames"].is_null());
     }
 
     #[test]

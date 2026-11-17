@@ -1,6 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use mako_integrated_server::{BlockPos, BlockSink, ChunkColumn, ChunkStore, Terrain};
 use mako_physics::floor_double;
@@ -17,6 +18,7 @@ const BAKED: i32 = 3;
 const WORLD_LIMIT: i32 = 32;
 const LOD_NEAR_CHUNKS: u32 = 3;
 const MAX_WORKERS: usize = 16;
+const INTAKE_BUDGET: Duration = Duration::from_millis(2);
 
 type Delivery = (i32, i32, Column);
 
@@ -71,7 +73,7 @@ impl Practice {
     }
 
     pub fn settled(&self) -> bool {
-        self.outstanding == 0
+        self.outstanding == 0 && self.arrived.is_empty()
     }
 
     pub fn set_view(&mut self, chunks: u8) {
@@ -209,10 +211,7 @@ fn lit_columns(terrain: &Terrain, saved: &ChunkStore, positions: &[(i32, i32)]) 
 }
 
 fn worker_count() -> usize {
-    std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .saturating_sub(1)
-        .clamp(1, MAX_WORKERS)
+    mako_sysmem::background::budget().min(MAX_WORKERS)
 }
 
 fn column_at(terrain: &Terrain, saved: &ChunkStore, cx: i32, cz: i32) -> Column {
@@ -235,8 +234,11 @@ fn spawn_workers(terrain: Terrain, saved: Arc<ChunkStore>, shared: &Arc<Shared>)
         let spawned = std::thread::Builder::new()
             .name(format!("mako-terrain-{index}"))
             .spawn(move || {
+                mako_sysmem::background::lower_current_thread();
                 while let Some((cx, cz)) = shared.next_job() {
+                    let slot = mako_sysmem::background::slot();
                     let column = lit_column(&terrain, &saved, cx, cz);
+                    drop(slot);
                     shared
                         .done
                         .lock()
@@ -251,7 +253,7 @@ fn spawn_workers(terrain: Terrain, saved: Arc<ChunkStore>, shared: &Arc<Shared>)
 }
 
 impl Practice {
-    pub fn grow(&mut self, x: f64, z: f64) -> Vec<Delivery> {
+    pub fn grow(&mut self, x: f64, z: f64) {
         let cx = chunk_of(x);
         let cz = chunk_of(z);
         if self.stale || (cx, cz) != self.center {
@@ -261,19 +263,32 @@ impl Practice {
             self.stale = false;
             self.refill();
         }
-        std::mem::swap(
-            &mut *self
+        let before = self.arrived.len();
+        self.arrived.append(
+            &mut self
                 .shared
                 .done
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner),
-            &mut self.arrived,
         );
-        self.outstanding = self.outstanding.saturating_sub(self.arrived.len());
+        self.outstanding = self.outstanding.saturating_sub(self.arrived.len() - before);
         if self.settled() {
             self.full_radius = self.view;
         }
-        self.arrived.drain(..).collect()
+    }
+
+    pub fn deliver(&mut self, mut insert: impl FnMut(Delivery)) {
+        let started = Instant::now();
+        while started.elapsed() < INTAKE_BUDGET {
+            let Some(delivery) = self.next_arrival() else {
+                break;
+            };
+            insert(delivery);
+        }
+    }
+
+    fn next_arrival(&mut self) -> Option<Delivery> {
+        self.arrived.pop_front()
     }
 
     fn refill(&mut self) {
@@ -416,7 +431,8 @@ mod tests {
         session.grow(spawn[0], spawn[2]);
         let mut moved = Vec::new();
         for _ in 0..600 {
-            moved.extend(session.grow(spawn[0] + 80.0, spawn[2]));
+            session.grow(spawn[0] + 80.0, spawn[2]);
+            moved.extend(arrivals(&mut session));
             if moved.len() >= 2 {
                 break;
             }
@@ -425,22 +441,46 @@ mod tests {
         assert!(moved.len() >= 2);
     }
 
+    fn arrivals(session: &mut Practice) -> Vec<Delivery> {
+        std::iter::from_fn(|| session.next_arrival()).collect()
+    }
+
+    #[test]
+    fn delivery_stops_when_the_frame_budget_is_spent() {
+        let (mut session, _world, spawn) = open(Terrain::new(0), ChunkStore::default(), None);
+        session.set_view(5);
+        let deadline = Instant::now() + Duration::from_secs(300);
+        while session.arrived.len() < 2 && Instant::now() < deadline {
+            session.grow(spawn[0], spawn[2]);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut taken = 0;
+        session.deliver(|_| {
+            taken += 1;
+            std::thread::sleep(INTAKE_BUDGET);
+        });
+        assert_eq!(taken, 1);
+        assert!(!session.arrived.is_empty());
+        assert!(!session.settled());
+    }
+
     fn deliver_all(session: &mut Practice, world: &mut World, at: [f64; 3]) {
-        let mut idle = 0;
-        while idle < 200 {
-            let added = session.grow(at[0], at[2]);
+        let deadline = Instant::now() + Duration::from_secs(300);
+        while Instant::now() < deadline {
+            session.grow(at[0], at[2]);
+            let added = arrivals(session);
             if added.is_empty() && session.settled() {
-                break;
+                return;
             }
             if added.is_empty() {
-                idle += 1;
-                std::thread::sleep(std::time::Duration::from_millis(5));
+                std::thread::sleep(Duration::from_millis(5));
             }
             for (cx, cz, column) in added {
                 let mut dirty = Vec::new();
                 world.insert_lit_column(ColumnPos { x: cx, z: cz }, column, &mut dirty);
             }
         }
+        panic!("the session did not settle");
     }
 
     fn assert_matches_full_relight(world: &World) {
@@ -596,18 +636,18 @@ mod tests {
                 })
             })
             .collect();
-        let mut idle = 0;
-        while idle < 400 {
+        let deadline = Instant::now() + Duration::from_secs(300);
+        while Instant::now() < deadline {
             for pos in dirty.drain(..) {
                 meshes.insert(pos, mesher.mesh_section(&world, pos));
             }
-            let added = session.grow(spawn[0], spawn[2]);
+            session.grow(spawn[0], spawn[2]);
+            let added = arrivals(&mut session);
             if added.is_empty() {
                 if session.settled() {
                     break;
                 }
-                idle += 1;
-                std::thread::sleep(std::time::Duration::from_millis(5));
+                std::thread::sleep(Duration::from_millis(5));
             }
             for (cx, cz, column) in added {
                 world.insert_lit_column(ColumnPos { x: cx, z: cz }, column, &mut dirty);
@@ -620,5 +660,128 @@ mod tests {
             .map(|(pos, _)| *pos)
             .collect();
         assert!(stale.is_empty(), "stale sections: {stale:?}");
+    }
+
+    fn noop_renderer() -> mako_render::WorldRenderer {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::NOOP,
+            backend_options: wgpu::BackendOptions {
+                noop: wgpu::NoopBackendOptions {
+                    enable: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let queue = mako_render::queue_gate::GatedQueue::new(queue, Default::default());
+        let uniforms = mako_render::frame_uniforms::FrameUniforms::new(&device);
+        mako_render::WorldRenderer::new(
+            &device,
+            &queue,
+            &uniforms,
+            &mako_render::checker_atlas(),
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            adapter.get_info().device_type,
+            false,
+        )
+    }
+
+    fn fake_render(data: &mut [u64]) -> u64 {
+        let mut acc = 0u64;
+        for _ in 0..1200 {
+            for v in data.iter_mut() {
+                *v = v.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                acc ^= *v;
+            }
+        }
+        acc
+    }
+
+    #[test]
+    #[ignore = "measurement, run with --release --ignored --nocapture"]
+    fn load_phase_frame_times() {
+        let view: u8 = std::env::var("MAKO_LOAD_VIEW")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(12);
+        let mut data = vec![1u64; 4096];
+        let calibrate = Instant::now();
+        let mut sink = 0;
+        for _ in 0..50 {
+            sink ^= fake_render(&mut data);
+        }
+        let idle = calibrate.elapsed() / 50;
+        let mut renderer = noop_renderer();
+        let mut queue = MeshQueue::default();
+        let started = Instant::now();
+        let (mut session, mut world, spawn) = open(Terrain::new(0), ChunkStore::default(), None);
+        let mut initial = Vec::new();
+        for (pos, _) in world.columns() {
+            for y in 0..16 {
+                initial.push(mako_world::SectionPos {
+                    x: pos.x,
+                    y,
+                    z: pos.z,
+                });
+            }
+        }
+        queue.push(&initial);
+        session.set_view(view);
+        let eye = glam::Vec3::new(spawn[0] as f32, spawn[1] as f32 + 1.62, spawn[2] as f32);
+        let mut frames = Vec::new();
+        let mut intake = Vec::new();
+        let mut pumps = Vec::new();
+        let mut ready = [None, None];
+        let mut relit = Vec::new();
+        while started.elapsed() < Duration::from_secs(60) {
+            let frame = Instant::now();
+            session.grow(spawn[0], spawn[2]);
+            session.deliver(|(cx, cz, column)| {
+                world.insert_lit_column(ColumnPos { x: cx, z: cz }, column, &mut relit);
+                queue.push(&relit);
+                relit.clear();
+            });
+            intake.push(frame.elapsed());
+            sink ^= fake_render(&mut data);
+            let pump = Instant::now();
+            queue.pump(&world, &mut renderer, eye, Duration::from_millis(2));
+            pumps.push(pump.elapsed());
+            for (slot, radius) in ready.iter_mut().zip([8, 12]) {
+                if slot.is_none()
+                    && session.square_ready(&world, &queue, (spawn[0], spawn[2]), radius)
+                {
+                    *slot = Some(started.elapsed());
+                }
+            }
+            frames.push(frame.elapsed());
+            if ready[1].is_some() {
+                break;
+            }
+        }
+        let stats = |samples: &mut Vec<Duration>| {
+            samples.sort_unstable();
+            let at = |q: f64| samples[((samples.len() - 1) as f64 * q).round() as usize];
+            format!(
+                "median {:.2} p99 {:.2} worst {:.2} ms",
+                at(0.5).as_secs_f64() * 1e3,
+                at(0.99).as_secs_f64() * 1e3,
+                at(1.0).as_secs_f64() * 1e3
+            )
+        };
+        println!(
+            "view {view}: idle render {:.2} ms, r8 {:?} r12 {:?}, {} frames",
+            idle.as_secs_f64() * 1e3,
+            ready[0],
+            ready[1],
+            frames.len()
+        );
+        println!("  frame  {}", stats(&mut frames));
+        println!("  intake {}", stats(&mut intake));
+        println!("  pump   {}", stats(&mut pumps));
+        assert_ne!(sink, 1);
     }
 }

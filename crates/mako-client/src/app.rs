@@ -2752,17 +2752,14 @@ impl App {
         let x = self.sim.player.x;
         let z = self.sim.player.z;
         let view = self.game_options.render_distance;
-        let added = self
-            .sandbox
-            .as_mut()
-            .map(|session| {
-                session.set_view(view);
-                session.grow(x, z)
-            })
-            .unwrap_or_default();
+        let Some(session) = self.sandbox.as_mut() else {
+            return;
+        };
+        session.set_view(view);
+        session.grow(x, z);
         let time = self.survival.as_ref().map_or(0, Survival::time_of_day);
         let mut relit = Vec::new();
-        for (cx, cz, column) in added {
+        session.deliver(|(cx, cz, column)| {
             self.world.insert_lit_column(
                 mako_world::ColumnPos { x: cx, z: cz },
                 column,
@@ -2774,7 +2771,7 @@ impl App {
             self.mesh_queue.push(&relit);
             relit.clear();
             self.mobs.populate(&self.world, (cx, cz), time);
-        }
+        });
     }
 
     fn outline_target(&mut self) -> Option<(Vec3, Vec3)> {

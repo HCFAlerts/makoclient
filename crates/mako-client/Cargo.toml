@@ -53,3 +53,6 @@ tracy = ["profiling/profile-with-tracy"]
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+wgpu = { workspace = true, features = ["noop"] }
