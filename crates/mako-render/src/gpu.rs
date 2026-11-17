@@ -60,6 +60,11 @@ pub enum RenderError {
     Readback,
 }
 
+struct Offscreen {
+    view: wgpu::TextureView,
+    in_flight: InFlight<wgpu::SubmissionIndex>,
+}
+
 struct Pacing {
     pacer: PresentPacer,
     in_flight: InFlight<wgpu::SubmissionIndex>,
@@ -124,6 +129,7 @@ pub struct Renderer {
     suspended: bool,
     adapter_info: wgpu::AdapterInfo,
     pacing: Option<Pacing>,
+    offscreen: Option<Offscreen>,
     capture_requested: bool,
     screenshot: Option<Screenshot>,
     present_modes: Vec<wgpu::PresentMode>,
@@ -736,6 +742,7 @@ impl Renderer {
             suspended: size.0 == 0 || size.1 == 0,
             adapter_info,
             pacing,
+            offscreen: None,
             capture_requested: false,
             screenshot: None,
             present_modes: Vec::new(),
@@ -1251,6 +1258,7 @@ impl Renderer {
         if let Some(pacing) = &mut self.pacing {
             pacing.unpresented = create_unpresented_view(&self.device, &self.config);
         }
+        self.offscreen = None;
     }
 
     fn draw_frame(
@@ -1686,7 +1694,8 @@ impl Renderer {
             return false;
         }
         let Some(surface) = &self.surface else {
-            return false;
+            self.render_offscreen(camera);
+            return true;
         };
         let now = Instant::now();
         let presenting = self
@@ -1815,6 +1824,42 @@ impl Renderer {
             self.reconfigure();
         }
         true
+    }
+
+    fn render_offscreen(&mut self, camera: &Camera) {
+        let offscreen = self.offscreen.get_or_insert_with(|| Offscreen {
+            view: create_unpresented_view(&self.device, &self.config),
+            in_flight: InFlight::new(MAX_FRAMES_IN_FLIGHT),
+        });
+        let view = offscreen.view.clone();
+        let t1 = Instant::now();
+        self.last_timings.acquire = Duration::ZERO;
+        let (encoder, readback) = self.draw_frame(camera, &view);
+        let t2 = Instant::now();
+        self.last_timings.encode = (t2 - t1).saturating_sub(self.last_timings.prepare);
+        let commands = encoder.finish();
+        self.last_timings.finish = t2.elapsed();
+        self.gate.wait_idle();
+        self.queue.flush_deferred();
+        let submission = self.queue.submit(Some(commands));
+        if let Some(readback) = readback {
+            readback.map();
+        }
+        let t3 = Instant::now();
+        self.last_timings.submit = t3 - t2;
+        self.last_timings.present = Duration::ZERO;
+        self.last_timings.wait = Duration::ZERO;
+        if let Some(oldest) = self
+            .offscreen
+            .as_mut()
+            .and_then(|offscreen| offscreen.in_flight.push(submission))
+        {
+            let _ = self.device.poll(wgpu::PollType::Wait {
+                submission_index: Some(oldest),
+                timeout: None,
+            });
+            self.last_timings.wait = t3.elapsed();
+        }
     }
 
     pub fn capture(&mut self, camera: &Camera) -> Result<Image, RenderError> {
