@@ -1343,7 +1343,7 @@ fn merge(existing: Option<Column>, update: Column) -> Column {
 }
 
 fn mark_column(pos: ColumnPos, out: &mut Vec<SectionPos>) {
-    for (dx, dz) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+    for (dx, dz) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (dx, dz))) {
         for y in 0..SECTIONS_PER_COLUMN as i32 {
             out.push(SectionPos {
                 x: pos.x + dx,
@@ -1636,9 +1636,10 @@ mod tests {
     fn column_marks_neighbours() {
         let mut out = Vec::new();
         mark_column(ColumnPos { x: 2, z: -3 }, &mut out);
-        assert_eq!(out.len(), 5 * SECTIONS_PER_COLUMN);
+        assert_eq!(out.len(), 9 * SECTIONS_PER_COLUMN);
         assert!(out.contains(&SectionPos { x: 3, y: 15, z: -3 }));
         assert!(out.contains(&SectionPos { x: 2, y: 0, z: -4 }));
+        assert!(out.contains(&SectionPos { x: 1, y: 3, z: -2 }));
     }
 
     #[test]

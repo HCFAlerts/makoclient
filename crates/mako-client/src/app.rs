@@ -2768,28 +2768,10 @@ impl App {
             if let Some(survival) = &self.survival {
                 survival.tiles().restore_signs(&mut self.world, (cx, cz));
             }
-            self.queue_column(cx, cz);
             self.mesh_queue.push(&relit);
             relit.clear();
             self.mobs.populate(&self.world, (cx, cz), time);
         }
-    }
-
-    fn queue_column(&mut self, cx: i32, cz: i32) {
-        let Some(column) = self.world.column(mako_world::ColumnPos { x: cx, z: cz }) else {
-            return;
-        };
-        let mut positions = Vec::new();
-        for (y, section) in column.sections.iter().enumerate() {
-            if section.is_some() {
-                positions.push(SectionPos {
-                    x: cx,
-                    y: y as i32,
-                    z: cz,
-                });
-            }
-        }
-        self.mesh_queue.push(&positions);
     }
 
     fn outline_target(&mut self) -> Option<(Vec3, Vec3)> {

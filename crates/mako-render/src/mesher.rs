@@ -1409,6 +1409,24 @@ mod tests {
     }
 
     #[test]
+    fn a_lake_across_chunk_borders_has_a_flat_top_and_no_border_faces() {
+        let mut w = world();
+        for x in -16..32 {
+            for z in -16..32 {
+                w.set_block(x, 1, z, STONE);
+                w.set_block(x, 2, z, WATER);
+            }
+        }
+        let water: Vec<_> = mesh(&w, 0, 0, 0)
+            .translucent()
+            .iter()
+            .map(|v| v.unpack())
+            .collect();
+        assert_eq!(water.len(), 256 * 4);
+        assert!(water.iter().all(|f| f.face == 0 && f.y == 2 * 16 + 14));
+    }
+
+    #[test]
     fn covered_water_is_full_height() {
         let mut w = world();
         w.set_block(2, 2, 2, WATER);

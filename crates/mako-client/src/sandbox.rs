@@ -454,4 +454,48 @@ mod tests {
         let baked = (BAKED * 2 + 1) as usize;
         assert_eq!(session.queue.len(), side * side - baked * baked);
     }
+
+    #[test]
+    fn delivered_columns_leave_no_stale_meshes() {
+        use mako_render::mesher::Mesher;
+        use mako_world::SectionPos;
+        let (mut session, mut world, spawn) = open(Terrain::new(0), ChunkStore::default(), None);
+        session.set_view(5);
+        let mut mesher = Mesher::new();
+        let mut meshes = std::collections::HashMap::new();
+        let mut dirty: Vec<SectionPos> = world
+            .columns()
+            .flat_map(|(pos, _)| {
+                (0..16).map(|y| SectionPos {
+                    x: pos.x,
+                    y,
+                    z: pos.z,
+                })
+            })
+            .collect();
+        let mut idle = 0;
+        while idle < 400 {
+            for pos in dirty.drain(..) {
+                meshes.insert(pos, mesher.mesh_section(&world, pos));
+            }
+            let added = session.grow(spawn[0], spawn[2]);
+            if added.is_empty() {
+                if session.settled() {
+                    break;
+                }
+                idle += 1;
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            for (cx, cz, column) in added {
+                world.insert_lit_column(ColumnPos { x: cx, z: cz }, column, &mut dirty);
+            }
+        }
+        assert_eq!(world.columns().count(), 121);
+        let stale: Vec<_> = meshes
+            .iter()
+            .filter(|(pos, mesh)| mesher.mesh_section(&world, **pos) != **mesh)
+            .map(|(pos, _)| *pos)
+            .collect();
+        assert!(stale.is_empty(), "stale sections: {stale:?}");
+    }
 }

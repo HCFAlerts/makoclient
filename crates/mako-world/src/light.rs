@@ -345,6 +345,24 @@ impl World {
         dirty: &mut Vec<SectionPos>,
     ) {
         self.insert_column(pos, column);
+        for (dx, dz) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (dx, dz))) {
+            let at = ColumnPos {
+                x: pos.x + dx,
+                z: pos.z + dz,
+            };
+            let Some(column) = self.columns.get(&at) else {
+                continue;
+            };
+            for (y, section) in column.sections.iter().enumerate() {
+                if section.is_some() {
+                    dirty.push(SectionPos {
+                        x: at.x,
+                        y: y as i32,
+                        z: at.z,
+                    });
+                }
+            }
+        }
         let layers: &[Layer] = if self.skyless {
             &[Layer::Block]
         } else {
@@ -953,6 +971,59 @@ mod tests {
         assert_eq!(stitched.sky_light_at(0, 63, 0), 15 - 3);
         assert_eq!(stitched.block_light_at(-2, 62, -2), 14);
         assert_eq!(snapshot(&stitched, 1), snapshot(&expected, 1));
+    }
+
+    #[test]
+    fn a_lake_over_a_chunk_border_lights_the_same_in_either_order() {
+        let mut built = World::new();
+        let (a, b) = (ColumnPos { x: 0, z: 0 }, ColumnPos { x: 1, z: 0 });
+        for pos in [a, b] {
+            built.insert_column(pos, Column::empty());
+        }
+        for x in 0..32 {
+            for z in 0..16 {
+                for y in 0..=50 {
+                    built.set_block(x, y, z, STONE);
+                }
+                let floor = if x < 16 { 52 } else { 56 };
+                for y in 51..=floor {
+                    built.set_block(x, y, z, STONE);
+                }
+                for y in floor + 1..=62 {
+                    built.set_block(x, y, z, WATER);
+                }
+            }
+        }
+        let column = |pos| light_alone(built.column(pos).unwrap().clone());
+        let mut snapshots = Vec::new();
+        for (first, second) in [(a, b), (b, a)] {
+            let mut world = World::new();
+            let mut dirty = Vec::new();
+            world.insert_lit_column(first, column(first), &mut dirty);
+            dirty.clear();
+            world.insert_lit_column(second, column(second), &mut dirty);
+            for y in 0..4 {
+                assert!(dirty.contains(&SectionPos {
+                    x: first.x,
+                    y,
+                    z: first.z
+                }));
+            }
+            snapshots.push(
+                (0..32)
+                    .flat_map(|x| (40..64).map(move |y| (x, y)))
+                    .map(|(x, y)| world.sky_light_at(x, y, 8))
+                    .collect::<Vec<_>>(),
+            );
+        }
+        let mut full = built;
+        full.compute_light();
+        let expected: Vec<_> = (0..32)
+            .flat_map(|x| (40..64).map(move |y| (x, y)))
+            .map(|(x, y)| full.sky_light_at(x, y, 8))
+            .collect();
+        assert_eq!(snapshots[0], expected);
+        assert_eq!(snapshots[1], expected);
     }
 
     #[test]
