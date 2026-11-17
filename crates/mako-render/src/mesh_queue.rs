@@ -119,6 +119,16 @@ impl MeshQueue {
         self.len() == 0
     }
 
+    pub fn has_work_near(&self, center: ColumnPos, radius: i32) -> bool {
+        let near = |pos: &SectionPos| {
+            (pos.x - center.x).abs() <= radius && (pos.z - center.z).abs() <= radius
+        };
+        self.pending.keys().any(near)
+            || self.parked.iter().any(near)
+            || self.in_flight.iter().any(near)
+            || self.ready.iter().any(|(_, pos, _)| near(pos))
+    }
+
     pub fn clear(&mut self) {
         self.pending.clear();
         self.order.clear();
@@ -423,6 +433,15 @@ mod tests {
         rest.sort_by_key(|p| p.x);
         assert_eq!(rest, vec![pos(5), pos(9)]);
         assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn work_near_counts_only_the_square_around_the_center() {
+        let mut queue = MeshQueue::default();
+        queue.push(&[SectionPos { x: 5, y: 3, z: -2 }]);
+        let center = ColumnPos { x: 0, z: 0 };
+        assert!(queue.has_work_near(center, 5));
+        assert!(!queue.has_work_near(center, 4));
     }
 
     #[test]

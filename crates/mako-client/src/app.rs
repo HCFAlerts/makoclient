@@ -5893,12 +5893,21 @@ impl App {
             }
             t_phase = Instant::now();
         }
-        if let Some(timer) = &mut self.world_start {
+        if let Some(timer) = self.world_start.as_mut().filter(|timer| !timer.finished()) {
+            let now = Instant::now();
+            let at = (self.sim.player.x, self.sim.player.z);
+            while let Some(radius) = timer.next_near() {
+                let ready = self.sandbox.as_ref().is_some_and(|session| {
+                    session.square_ready(&self.world, &self.mesh_queue, at, radius)
+                });
+                if !ready {
+                    break;
+                }
+                timer.near_ready(now);
+            }
             let ready =
                 self.mesh_queue.is_empty() && self.sandbox.as_ref().is_none_or(Practice::settled);
-            if timer.frame(Instant::now(), ready) {
-                self.world_start = None;
-            }
+            timer.frame(now, ready);
         }
         self.frames += 1;
         self.fps_frames += 1;
@@ -5934,6 +5943,9 @@ impl App {
                         gfx.window.fullscreen().is_some(),
                         self.game_options.render_distance,
                         self.game_options.far_distance,
+                        self.world_start
+                            .as_ref()
+                            .map(crate::world_start::WorldStart::report),
                     );
                 }
                 event_loop.exit();
@@ -6346,6 +6358,7 @@ fn finish_benchmark(
     fullscreen: bool,
     render_distance: u8,
     far_distance: u16,
+    start: Option<crate::world_start::Report>,
 ) {
     let (Some(settings), Some(summary)) = (settings, stats.summary()) else {
         println!("the benchmark recorded no frames");
@@ -6362,6 +6375,7 @@ fn finish_benchmark(
         summary,
         world: renderer.world().stats(),
         far: renderer.lod_stats(),
+        start,
     };
     let path = match crate::benchmark::save(&run) {
         Ok(path) => Some(path),

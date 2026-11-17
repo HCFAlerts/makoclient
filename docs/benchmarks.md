@@ -511,7 +511,7 @@ Machine: Windows 11, Ryzen 7 5800X (16 logical CPUs), Radeon RX 6650 XT (driver 
 
 ### Singleplayer world start
 
-Release, three runs each, from the start of `enter_world` to the first frame drawn in the world and to all chunks around the player (5 chunk view) being generated and meshed. Log lines: `world start: opened in X ms, first frame after Y ms` and `world start: terrain around the player ready after Z ms`.
+Release, three runs each, from the start of `enter_world` to the first frame drawn in the world and to all chunks around the player (5 chunk view) being generated and meshed. Log lines: `world start: opened in X ms, first frame after Y ms` and `world start: terrain around the player ready after Z ms`. Since `perf/playable-in-1s` there are two more lines, `world start: chunks within 8 of the player meshed and uploaded after X ms` (and the same for 12); `--benchmark` prints them as `world start: radius 8 ready after X ms, ...` and saves them under `world_start` in the result file.
 
 | world | opened | first frame | terrain ready |
 | --- | --- | --- | --- |
