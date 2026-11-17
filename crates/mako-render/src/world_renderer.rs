@@ -856,6 +856,10 @@ impl WorldRenderer {
         }
     }
 
+    pub fn set_occlusion_refresh(&mut self, refresh: std::time::Duration) {
+        self.occlusion.set_refresh(refresh);
+    }
+
     pub fn set_fog(&self, fog: &FogUniform) {
         self.queue
             .write_buffer(&self.fog_buffer, 0, bytemuck::bytes_of(fog));
@@ -1115,6 +1119,9 @@ impl WorldRenderer {
                     faces: facing_mask(eye, s.min, s.min + Vec3::splat(SECTION_EXTENT)),
                 });
             }
+        }
+        if occlusion_active && self.occlusion.is_stale() {
+            self.prepared = None;
         }
         self.visible.sort_unstable_by_key(|v| v.dist.to_bits());
         self.sort_by_page();

@@ -41,6 +41,7 @@ use mako_sysmem::threads::{self, FrameThread};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const QUEUED_FRAMES: u32 = 3;
+const OCCLUSION_REFRESH: Duration = Duration::from_millis(200);
 const GUI_DEPTH_RANGE: f32 = 1000.0;
 const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const SKY_NEAR: f32 = 0.1;
@@ -631,7 +632,7 @@ impl Renderer {
         let queue = GatedQueue::new(queue, gate.clone());
         let frame_uniforms = FrameUniforms::new(&device);
         let frame_arena = FrameArena::new(&device);
-        let world = WorldRenderer::new(
+        let mut world = WorldRenderer::new(
             &device,
             &queue,
             &frame_uniforms,
@@ -640,6 +641,7 @@ impl Renderer {
             adapter_info.device_type,
             multi_draw,
         );
+        world.set_occlusion_refresh(OCCLUSION_REFRESH);
         let ui_renderer = UiRenderer::new(
             &device,
             &queue,
