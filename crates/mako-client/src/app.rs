@@ -3516,8 +3516,7 @@ impl App {
 
     fn open_mod_menu(&mut self) {
         self.mod_menu.open(crate::mod_menu::Page::HudEditor);
-        self.mod_menu
-            .set_options(&self.game_options, self.sounds.volumes());
+        self.mod_menu.set_options(&self.game_options);
         self.hud.server_ui.set_tab_down(false);
         self.center_mod_menu_cursor();
         self.set_grab(false);
@@ -3637,8 +3636,7 @@ impl App {
         };
         let (width, height) = gfx.renderer.size();
         let view = Viewport::new(width, height, self.gui_scale(width, height));
-        self.mod_menu
-            .set_options(&self.game_options, self.sounds.volumes());
+        self.mod_menu.set_options(&self.game_options);
         let info = self.hud_info();
         let ping = self.hud_ping();
         let keys = self.input.hud_keys(self.attack_held, self.use_held);
@@ -3759,11 +3757,6 @@ impl App {
             self.apply_options();
             self.hud
                 .set_chat_settings(ChatSettings::from_options(&self.game_options));
-        }
-        if let Some(volumes) = self.mod_menu.take_volumes() {
-            for (sound, volume) in volumes {
-                self.sounds.volumes().set(sound, volume);
-            }
         }
         if self.mod_menu.take_save() {
             self.save_options();
