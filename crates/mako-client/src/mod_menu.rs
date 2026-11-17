@@ -3948,14 +3948,7 @@ impl ModMenu {
         self.list_scroll.set_max(content - list.h);
         let offset = self.list_scroll.offset();
         if rows.is_empty() {
-            ui.text(
-                list.x,
-                list.y,
-                "Capes and skins are coming",
-                5.4,
-                Weight::Regular,
-                self.palette.muted,
-            );
+            crate::cosmetics::draw(ui, list, &self.palette);
         }
         let width = list.w - 8.0;
         self.set_clip(ui, Some(list));

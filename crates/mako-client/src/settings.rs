@@ -5,12 +5,16 @@ use std::path::Path;
 use mako_audio::{Category, Volumes};
 use serde::{Deserialize, Serialize};
 
+use crate::cosmetics::CapeChoice;
+
 const MAX_SETTINGS_BYTES: u64 = 1 << 20;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
     #[serde(default)]
     pub sound: BTreeMap<String, f32>,
+    #[serde(default)]
+    pub cape: CapeChoice,
     #[serde(flatten)]
     pub other: BTreeMap<String, serde_json::Value>,
 }
@@ -98,6 +102,22 @@ mod tests {
         assert_eq!(restored.get(Category::Music), 0.25);
         assert_eq!(restored.get(Category::Block), 0.0);
         assert_eq!(restored.get(Category::Master), 1.0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_cape_choice_round_trips_through_the_file() {
+        let dir = scratch("cape");
+        let path = dir.join("settings.json");
+        assert_eq!(Settings::load(Some(&path)).cape, CapeChoice::None);
+        let settings = Settings {
+            cape: CapeChoice::MakoBeta,
+            ..Settings::default()
+        };
+        settings.save(Some(&path)).unwrap();
+        assert_eq!(Settings::load(Some(&path)).cape, CapeChoice::MakoBeta);
+        std::fs::write(&path, r#"{"cape":"unknown_cape"}"#).unwrap();
+        assert_eq!(Settings::load(Some(&path)).cape, CapeChoice::None);
         let _ = std::fs::remove_dir_all(dir);
     }
 

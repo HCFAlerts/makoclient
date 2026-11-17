@@ -913,6 +913,7 @@ impl App {
     pub fn new(options: Options) -> Self {
         let now = Instant::now();
         let settings = Settings::load(settings_path().as_deref());
+        crate::cosmetics::set(settings.cape);
         let volumes = Arc::new(Volumes::default());
         settings.apply_sound(&volumes);
         let sounds = Sounds::new(volumes, !options.smoke, Vec::new());
@@ -2983,6 +2984,7 @@ impl App {
 
     fn save_settings(&mut self) {
         self.settings.capture_sound(self.sounds.volumes());
+        self.settings.cape = crate::cosmetics::current();
         if let Err(error) = self.settings.save(settings_path().as_deref()) {
             log::warn!("cannot save settings: {error}");
         }
@@ -3809,6 +3811,7 @@ impl App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let (x, y) = (position.x as f32, position.y as f32);
+                crate::cosmetics::pointer(x / view.menu_scale(), y / view.menu_scale());
                 self.mod_menu.cursor(x, y, view, &mut self.mods, &frame);
                 self.apply_mod_menu_options();
                 return true;
@@ -3817,7 +3820,13 @@ impl App {
                 state: ElementState::Pressed,
                 button,
                 ..
-            } => self.mod_menu.press(*button, view, &mut self.mods, &frame),
+            } => {
+                if *button == MouseButton::Left && crate::cosmetics::click() {
+                    self.save_settings();
+                    return true;
+                }
+                self.mod_menu.press(*button, view, &mut self.mods, &frame)
+            }
             WindowEvent::MouseInput {
                 state: ElementState::Released,
                 button,
@@ -4865,6 +4874,16 @@ impl App {
     }
 
     fn own_look(&self) -> Look {
+        let mut look = self.own_skin_look();
+        if !self.mods.nick_hides_skin()
+            && let Some((key, png)) = crate::cosmetics::current().texture()
+        {
+            look.cape = self.skins.embedded_cape(key, png);
+        }
+        look
+    }
+
+    fn own_skin_look(&self) -> Look {
         let session = self.options.session.as_ref();
         let own = self.net.as_ref().and_then(NetSession::uuid);
         if self.mods.nick_hides_skin() {
@@ -4922,16 +4941,19 @@ impl App {
             hurt: self.own_death > 0.0,
             death: self.own_death,
             skin: look.skin,
-            cape: look.cape.map(|slot| Cape {
-                slot,
-                swing: CapeSwing::new(
-                    sample.chase,
-                    sample.body_yaw,
-                    sample.walked,
-                    sample.bob,
-                    player.sneaking,
-                ),
-            }),
+            cape: look
+                .cape
+                .filter(|_| self.game_options.skin_parts_byte() & SKIN_PART_CAPE != 0)
+                .map(|slot| Cape {
+                    slot,
+                    swing: CapeSwing::new(
+                        sample.chase,
+                        sample.body_yaw,
+                        sample.walked,
+                        sample.bob,
+                        player.sneaking,
+                    ),
+                }),
             layers: self.game_options.skin_parts_byte(),
             local: true,
             armour: gear::armour_from(equipment),
@@ -5845,6 +5867,7 @@ impl App {
             scale_for(width, height, self.game_options.gui_scale),
         );
         self.mod_menu.draw(ui, view, &self.mods, &frame);
+        crate::cosmetics::end_frame();
         if let Some(menu) = &self.pack_menu {
             menu.draw(ui, &self.font, &self.lang);
         }
