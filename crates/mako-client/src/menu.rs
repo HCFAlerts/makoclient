@@ -1921,6 +1921,7 @@ mod tests {
         let size = (427.0, 240.0);
         let mut m = menu();
         let lang = Arc::new(Translations::default());
+        click_label(&mut m, size, "Multiplayer");
         click_label(&mut m, size, "Add server");
         assert!(matches!(m.page, Page::Edit { focus: 0, .. }));
         m.key(KeyCode::Tab, None, false, &lang);
