@@ -4,6 +4,7 @@ import { extname, join, normalize, resolve } from "node:path";
 
 const root = resolve(process.argv[2] || "web");
 const port = Number(process.argv[3] || 4321);
+const host = process.argv[4] || "127.0.0.1";
 const types = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -28,4 +29,4 @@ createServer(async (req, res) => {
   } catch {
     res.writeHead(404).end("not found");
   }
-}).listen(port, () => console.log(`serving ${root} on http://localhost:${port}`));
+}).listen(port, host, () => console.log(`serving ${root} on http://${host}:${port}`));
