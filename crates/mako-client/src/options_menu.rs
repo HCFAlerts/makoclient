@@ -903,7 +903,7 @@ impl OptionsMenu {
             Page::Main => ("Options", 15.0),
             Page::Video => ("Video Settings", 5.0),
             Page::Skin => ("Skin Customization", 20.0),
-            Page::Chat => ("Chat Settings", 20.0),
+            Page::Chat => ("Chat Settings...", 20.0),
             Page::Language => ("Language...", 16.0),
             _ => ("Controls", 8.0),
         };
