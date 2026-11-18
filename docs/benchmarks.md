@@ -849,3 +849,50 @@ Headless, `sandbox::tests::render_distance_load_and_frames` (release, `MAKO_LOAD
 | 64 | visible first | 298 ms | 473 ms | 3.55 s | 8.05 s |
 
 A first try with only radius 8 near and no neighbour ring made radius 12 slow (3.1 s at render distance 64), because sections at the edge of the near square waited 250 ms for neighbour columns behind the player; the near square is now 12 chunks plus one ring. Full view stays within noise of the distance order. Steady frames are unchanged (same sections and quads drawn). Windowed `--benchmark` runs are still to do; the founder was using the Dev build.
+
+## GPU occlusion culling (2026-11-18, issue #215 step 2)
+
+RX 6650 XT, D3D12, Ryzen 7 5800X. "On" is GPU culling, "off" is the same build with `MAKO_GPU_CULL=0` (the CPU path from before). Design: [03-architecture.md](03-architecture.md), decision row of 2026-11-18.
+
+### Window: `mako-client --benchmark --no-mobs --far 0 --size 2560x1440`
+
+Config copy with only the render distance changed, 12 s warm-up. Steady FPS from a 20 s series (2 runs each, interleaved), load times from a 5 s series on a quiet PC (4 interleaved pairs at render distance 64).
+
+| Render distance | Build | FPS | 1 % low | GPU per frame | Sections / quads drawn |
+|---|---|---|---|---|---|
+| 32 | off | 1126 / 1130 | 259 / 259 | 0.84 ms | 3273 / 1.65 M |
+| 32 | on | 1327 / 1328 | 308 / 313 | 0.70 ms | 1932 / 0.73 M |
+| 64 | off | 470 / 476 (quiet series: 475, 476, 480, 528) | 111 / 111 (115-125) | 2.06-2.10 ms | 11117 / 6.06 M |
+| 64 | on | 806 / 823 (quiet series: 821, 828, 829, 838) | 179 / 189 (193-200) | 1.15-1.20 ms | 3513 / 1.67 M |
+
+Render distance 64 load (quiet series, pairs in run order):
+
+| Build | Front view | Full view | Load frame p99 | Worst load frame |
+|---|---|---|---|---|
+| off | 5.42, 5.20, 6.91, 8.71 s | 9.25, 9.09, 8.70, 9.80 s | 1.6-5.9 ms | 14.3-115.7 ms |
+| on | 5.77, 5.29, 5.39, 5.18 s | 10.39, 9.04, 9.05, 9.07 s | 2.3-2.8 ms | 13.9-40.7 ms |
+
+The first "on" run (10.4 s) is the first run after the build; the other three match "off". Two earlier series looked 1-3 s slower with culling on, but other builds and tests were running on the PC then; on the quiet PC there is no load regression. In the 20 s series the terrain lists were sorted every frame during loading; they are now sorted at most every 250 ms while sections arrive.
+
+### Headless: `sandbox::tests::render_distance_load_and_frames` (release, 2560x1440 offscreen, spawn view)
+
+Two runs each. "Still" is the spawn camera, "turning" turns 0.01 rad per frame.
+
+| Render distance | Build | Still FPS | Still GPU | Turning FPS | Turning GPU | Prepare (turning) | Full view | Load frame p99 / worst |
+|---|---|---|---|---|---|---|---|---|
+| 32 | off | 719 / 717 | 1.39 ms | 1189 / 1185 | 0.81 ms | 344 us | 2.22 / 2.33 s | 4.6 / 9 ms |
+| 32 | on | 2217 / 2271 | 0.40 ms | 1712 / 2300 | 0.39 ms | 86-128 us | 2.67 / 2.31 s | 4.0-4.3 / 12-16 ms |
+| 64 | off | 352 / 347 | 2.81 ms | 497 / 349 | 1.90 ms | 1.3-2.2 ms | 8.15 / 8.66 s | 13-18 / 40-55 ms |
+| 64 | on | 1440 / 1424 | 0.60 ms | 923 / 935 | 0.88 ms | 253-279 us | 7.70 / 7.62 s | 6.9-8.6 / 24-28 ms |
+
+At render distance 64 the still view draws 551 sections and 0.47 M quads instead of 10427 sections and 6.77 M quads.
+
+### Pixels
+
+`MAKO_LOAD_CAPTURE=<folder>` makes the headless test render 12 views (4 directions at spawn, looking down, from 60 blocks up, two views from inside the ground, 4 directions in a cave it finds) with GPU culling, CPU culling, no occlusion culling and GPU frustum culling only, write the PNGs and a diff mask, and check that GPU frames stay the same over odd and even frame counts. At render distance 32 and 64 every view is pixel-identical to no occlusion culling, except the two views from inside the ground: there 66-83 pixels of water differ, because the CPU cave flood still decides translucent sections, and the old CPU path differed in 0.87-1.64 M pixels in the same views (the flood hides visible sections when the camera is inside solid terrain).
+
+Two earlier versions were not pixel-identical: appending draws with atomics made single leaf pixels flicker between frames (up to 40 pixels per frame), and a fixed list order changed which of two coplanar leaf faces at a section border wins (up to 0.26 % of the pixels in the forest benchmark view). Draws now follow the CPU near-to-far order.
+
+### Shader compile time on D3D12
+
+FXC compiled a version with a bitonic sort in workgroup memory in 60-140 s and one workgroup prefix scan in 2.8 s. The final kernels have no workgroup barriers and all culling pipelines compile in about 0.3 s (`cull::tests::cull_shaders_compile_quickly`, release, ignored test).
