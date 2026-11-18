@@ -57,7 +57,7 @@ AI writes code fast. These things wait on the world, not on code:
 - [x] AI rules (`AGENTS.md`, `CLAUDE.md`), commit hook
 - [ ] CI (Windows + Linux), once there is code
 - [x] Website: pixel-art background, logo, banners (`brand/`, `web/`)
-- [ ] Website: waitlist
+- [ ] Website: waitlist (form and `services/waitlist-worker` built; the founder deploys them)
 - [ ] Buy the domain (`makoclient.com` or `makoclient.gg`)
 - [ ] `@makoclient` on TikTok, YouTube and X
 - [ ] Discord server
