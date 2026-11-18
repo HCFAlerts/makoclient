@@ -1,6 +1,6 @@
 use mako_mods::OldAnimations;
 use mako_physics::UseTicks;
-use mako_render::first_person::{HandPose, HandStyle, HandUse};
+use mako_render::first_person::{Bobbing, HandPose, HandStyle, HandUse};
 use mako_world::Worn;
 use mako_world::item_data::{ITEM_BOW, is_sword, max_damage};
 
@@ -148,8 +148,7 @@ pub fn hand_style(old: OldAnimations, held: Option<&Worn>) -> HandStyle {
 pub fn pose(
     state: &HandState,
     swing: f32,
-    walked: f32,
-    bob: f32,
+    bobbing: Bobbing,
     ticks: Option<UseTicks>,
     old: OldAnimations,
 ) -> HandPose {
@@ -157,8 +156,7 @@ pub fn pose(
         style: hand_style(old, state.shown()),
         lowered: state.lowered(),
         swing,
-        walked,
-        bob,
+        bobbing,
         using: hand_use(state.shown(), ticks, state.partial()),
         sway: state.sway(),
         pitch: state.pitch(),

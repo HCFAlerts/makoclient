@@ -39,8 +39,7 @@ pub struct HandPose {
     pub style: HandStyle,
     pub lowered: f32,
     pub swing: f32,
-    pub walked: f32,
-    pub bob: f32,
+    pub bobbing: Bobbing,
     pub using: HandUse,
     pub sway: [f32; 2],
     pub pitch: f32,
@@ -77,12 +76,25 @@ fn shift(x: f32, y: f32, z: f32) -> Mat4 {
     Mat4::from_translation(Vec3::new(x, y, z))
 }
 
-pub fn bob_matrix(walked: f32, bob: f32) -> Mat4 {
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Bobbing {
+    pub walked: f32,
+    pub amount: f32,
+    pub tilt: f32,
+}
+
+pub fn bob_matrix(bobbing: Bobbing) -> Mat4 {
+    let Bobbing {
+        walked,
+        amount: bob,
+        tilt,
+    } = bobbing;
     let phase = -walked * PI;
     let (sin, cos) = phase.sin_cos();
     shift(sin * bob * 0.5, -(cos * bob).abs(), 0.0)
         * rot_z(sin * bob * 3.0)
         * rot_x(((phase - 0.2).cos() * bob).abs() * 5.0)
+        * rot_x(tilt)
 }
 
 pub fn view_roll(degrees: f32) -> Mat4 {
@@ -93,9 +105,9 @@ pub fn view_roll(degrees: f32) -> Mat4 {
     }
 }
 
-pub fn camera_bob(enabled: bool, walked: f32, bob: f32) -> Mat4 {
+pub fn camera_bob(enabled: bool, bobbing: Bobbing) -> Mat4 {
     if enabled {
-        bob_matrix(walked, bob)
+        bob_matrix(bobbing)
     } else {
         Mat4::IDENTITY
     }
@@ -103,11 +115,11 @@ pub fn camera_bob(enabled: bool, walked: f32, bob: f32) -> Mat4 {
 
 // The hand mesh already bakes bob_matrix in, so with bobbing off the hand view
 // is pre-multiplied by its inverse to keep the hand still.
-pub fn hand_bob_correction(enabled: bool, walked: f32, bob: f32) -> Mat4 {
+pub fn hand_bob_correction(enabled: bool, bobbing: Bobbing) -> Mat4 {
     if enabled {
         Mat4::IDENTITY
     } else {
-        bob_matrix(walked, bob).inverse()
+        bob_matrix(bobbing).inverse()
     }
 }
 
@@ -198,7 +210,7 @@ fn map_tilt(pitch: f32) -> f32 {
 
 impl HandPose {
     fn bob(&self) -> Mat4 {
-        bob_matrix(self.walked, self.bob)
+        bob_matrix(self.bobbing)
             * rot_x(self.sway[0] * SWAY_SCALE)
             * rot_y(self.sway[1] * SWAY_SCALE)
     }
@@ -274,6 +286,27 @@ impl HandPose {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bobbing(walked: f32, amount: f32) -> Bobbing {
+        Bobbing {
+            walked,
+            amount,
+            tilt: 0.0,
+        }
+    }
+
+    #[test]
+    fn the_fall_tilt_pitches_the_view_down_without_moving_it() {
+        let tilt = Bobbing {
+            tilt: 10.0,
+            ..Bobbing::default()
+        };
+        let m = camera_bob(true, tilt);
+        assert!(m.transform_point3(Vec3::ZERO).length() < 1e-6);
+        let ahead = m.transform_vector3(Vec3::NEG_Z);
+        assert!((ahead.y.asin().to_degrees() - 10.0).abs() < 1e-3, "{ahead}");
+        assert_eq!(camera_bob(false, tilt), Mat4::IDENTITY);
+    }
 
     fn at(m: Mat4, p: Vec3) -> Vec3 {
         m.transform_point3(p)
@@ -512,15 +545,14 @@ mod tests {
         let still = at(HandPose::default().item(), Vec3::ZERO);
         let walking = at(
             HandPose {
-                walked: 0.25,
-                bob: 0.1,
+                bobbing: bobbing(0.25, 0.1),
                 ..HandPose::default()
             }
             .item(),
             Vec3::ZERO,
         );
         assert!((still - walking).length() > 0.01);
-        assert_eq!(bob_matrix(1.0, 0.0), Mat4::IDENTITY);
+        assert_eq!(bob_matrix(bobbing(1.0, 0.0)), Mat4::IDENTITY);
     }
 
     #[test]
@@ -533,16 +565,19 @@ mod tests {
 
     #[test]
     fn view_bobbing_off_is_identity_and_on_moves_the_view() {
-        assert_eq!(camera_bob(false, 0.25, 0.1), Mat4::IDENTITY);
-        assert_eq!(camera_bob(true, 0.25, 0.0), Mat4::IDENTITY);
-        let moved = camera_bob(true, 0.25, 0.1).transform_point3(Vec3::ZERO);
+        assert_eq!(camera_bob(false, bobbing(0.25, 0.1)), Mat4::IDENTITY);
+        assert_eq!(camera_bob(true, bobbing(0.25, 0.0)), Mat4::IDENTITY);
+        let moved = camera_bob(true, bobbing(0.25, 0.1)).transform_point3(Vec3::ZERO);
         assert!(moved.length() > 0.01, "{moved}");
     }
 
     #[test]
     fn the_hand_correction_cancels_the_baked_bob_when_off() {
-        let (walked, bob) = (0.25, 0.1);
-        let cancelled = bob_matrix(walked, bob) * hand_bob_correction(false, walked, bob);
+        let bob = Bobbing {
+            tilt: 4.0,
+            ..bobbing(0.25, 0.1)
+        };
+        let cancelled = bob_matrix(bob) * hand_bob_correction(false, bob);
         for (a, b) in cancelled
             .to_cols_array()
             .iter()
@@ -550,7 +585,7 @@ mod tests {
         {
             assert!((a - b).abs() < 1e-5, "{cancelled}");
         }
-        assert_eq!(hand_bob_correction(true, walked, bob), Mat4::IDENTITY);
+        assert_eq!(hand_bob_correction(true, bob), Mat4::IDENTITY);
     }
 
     #[test]
@@ -661,7 +696,7 @@ mod tests {
         let mut most = (0.0f32, 0.0f32, 0.0f32);
         for step in 0..200 {
             let walked = step as f32 * 0.01;
-            let m = bob_matrix(walked, 0.1);
+            let m = bob_matrix(bobbing(walked, 0.1));
             let moved = m.transform_point3(Vec3::ZERO);
             most.0 = most.0.max(moved.x.abs());
             most.1 = most.1.max(moved.y.abs());
@@ -675,7 +710,7 @@ mod tests {
 
     #[test]
     fn view_bob_follows_negative_walked_distance() {
-        let moved = bob_matrix(0.5, 0.1).transform_point3(Vec3::ZERO);
+        let moved = bob_matrix(bobbing(0.5, 0.1)).transform_point3(Vec3::ZERO);
         assert!((moved.x + 0.05).abs() < 1e-6, "{moved}");
         assert!(moved.y.abs() < 1e-6, "{moved}");
     }
@@ -684,7 +719,7 @@ mod tests {
     fn view_bob_is_applied_in_view_space_so_far_terrain_barely_moves() {
         let camera = crate::Camera::new(Vec3::new(0.0, 70.0, 0.0), 0.3, -0.2);
         let aspect = 16.0 / 9.0;
-        let bob = camera_bob(true, 0.37, 0.1);
+        let bob = camera_bob(true, bobbing(0.37, 0.1));
         let plain = camera.view_proj(aspect);
         let bobbed = camera.view_proj_with(aspect, bob);
         let far = camera.position + camera.forward() * 200.0;
