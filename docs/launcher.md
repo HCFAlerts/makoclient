@@ -242,7 +242,7 @@ Validation: browser preview (`node tools/serve.mjs launcher <port>`) in headless
 - **Sign in with Microsoft** opens the default browser and returns to the launcher through an OAuth authorization-code callback with PKCE. The launcher listens on IPv4 loopback and validates the random state before exchanging the code. **Via link** opens the device sign-in page and shows a code for manual entry. Cancel stops either attempt.
 - Signed in: the player name becomes the Minecraft name, with the skin head (face plus hat layer, made in Rust as an 8×8 PNG `data:` URL), and **Sign out**.
 - On start the launcher refreshes a saved sign-in silently.
-- Clear messages: no Xbox profile, Xbox not in the region, adult verification, child account outside a family, Xbox ban, Xbox privacy blocks online play, no Minecraft licence, no Minecraft profile yet, **"Mojang has not approved this app yet, so Minecraft sign-in does not work yet."** (HTTP 403 on `login_with_xbox`), too many attempts, offline, sign-in expired.
+- Clear messages: no Xbox profile, Xbox not in the region, adult verification, child account outside a family, Xbox ban, Xbox privacy blocks online play, no Minecraft licence, no Minecraft profile yet, **"Mojang refused Minecraft sign-in for this app. Update the launcher and try again."** (HTTP 403 on `login_with_xbox`; the app is approved, so this means a wrong client ID or revoked access), too many attempts, offline, sign-in expired.
 
 ### Owner gate
 
@@ -260,7 +260,7 @@ Validation: browser preview (`node tools/serve.mjs launcher <port>`) in headless
 
 ### Dev build
 
-For testing while Mojang has not approved the app. Cargo feature `dev` on `mako-launcher` and `mako-client`; normal and release builds do not have it, so the gate always applies there.
+For testing without sign-in (offline play). Cargo feature `dev` on `mako-launcher` and `mako-client`; normal and release builds do not have it, so the gate always applies there.
 
 - Starts the game without sign-in, with the offline player name, like before.
 - The Play page has a **Singleplayer** button next to Launch (see "Singleplayer in normal builds" below). It starts the client with `--singleplayer`. The client builds an in-memory Rust overworld. There is no Java runtime and no official server jar. The in-game Singleplayer button opens the same world.
@@ -278,7 +278,9 @@ For testing while Mojang has not approved the app. Cargo feature `dev` on `mako-
 - `mako-launcher`: client ID default and overrides, the keychain splitting with the 2560-byte limit, sign-in → only the refresh token stored under the profile UUID → session for launch, restore on start, add, switch and remove accounts, the account list file, migration of the old single token, cancel, no licence, no client ID, the Dev versus normal gate decision, the skin head, and the stdin handoff to a real child process with the token absent from the arguments.
 - Not tested yet: the real Windows Credential Manager and Secret Service, the UI in the native window, a real Microsoft account, a real online-mode server.
 
-### Can only be tested after Mojang approves the app
+### Real-account checks
+
+Mojang approved our Azure app (confirmed by the founder on 2026-11-18), so these can run now:
 
 1. Sign in with a personal Microsoft account that owns Java Edition: code, browser confirmation, name and head appear.
 2. Restart the launcher: the sign-in comes back without a code (keychain).
@@ -286,8 +288,6 @@ For testing while Mojang has not approved the app. Cargo feature `dev` on `mako-
 4. Join an online-mode 1.8.9 server (for example a vanilla server with `online-mode=true`): the login passes, the server shows the right UUID and skin.
 5. Sign out, then Launch: the launcher refuses.
 6. An account without Java Edition: "does not own Minecraft: Java Edition".
-
-Before approval, steps up to XSTS can be checked: Sign in should end with the "Mojang has not approved this app yet" message.
 
 ## Launcher polish: 2026-11-12
 
