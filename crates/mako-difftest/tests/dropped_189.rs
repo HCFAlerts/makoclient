@@ -28,27 +28,29 @@ fn oracle(mode: &str) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
+fn word<const N: usize>(bytes: &[u8]) -> [u8; N] {
+    let mut out = [0; N];
+    out.copy_from_slice(&bytes[..N]);
+    out
+}
+
 fn float(bytes: &[u8]) -> f32 {
-    f32::from_bits(u32::from_be_bytes(
-        bytes[0..4].try_into().expect("four bytes"),
-    ))
+    f32::from_bits(u32::from_be_bytes(word(bytes)))
 }
 
 fn int(bytes: &[u8]) -> i32 {
-    i32::from_be_bytes(bytes[0..4].try_into().expect("four bytes"))
+    i32::from_be_bytes(word(bytes))
 }
 
 fn double(bytes: &[u8]) -> f64 {
-    f64::from_bits(u64::from_be_bytes(
-        bytes[0..8].try_into().expect("eight bytes"),
-    ))
+    f64::from_bits(u64::from_be_bytes(word(bytes)))
 }
 
 #[test]
 fn item_bob_and_spin_match_java_bit_for_bit() -> Result {
     let bytes = oracle("look")?;
     assert_eq!(bytes.len(), 4096 * 16);
-    for record in bytes.chunks_exact(16) {
+    for record in bytes.as_chunks::<16>().0.iter() {
         let (age, hover) = (float(&record[0..]), float(&record[4..]));
         assert_eq!(
             item_bob(age, hover).to_bits(),
@@ -68,7 +70,7 @@ fn item_bob_and_spin_match_java_bit_for_bit() -> Result {
 fn stack_copies_and_block_offsets_match_java() -> Result {
     let bytes = oracle("copies")?;
     let (counts, offsets) = bytes.split_at(65 * 8);
-    for record in counts.chunks_exact(8) {
+    for record in counts.as_chunks::<8>().0.iter() {
         let size = int(&record[0..]);
         assert_eq!(
             stack_copies(size as u8) as i32,
@@ -77,10 +79,10 @@ fn stack_copies_and_block_offsets_match_java() -> Result {
         );
     }
     assert_eq!(offsets.len(), 5 * 5 * 3 * 4);
-    for (index, block) in offsets.chunks_exact(5 * 3 * 4).enumerate() {
+    for (index, block) in offsets.as_chunks::<60>().0.iter().enumerate() {
         let copies = index + 1;
         let ours = copy_offsets(copies, false);
-        for (copy, row) in block.chunks_exact(12).enumerate() {
+        for (copy, row) in block.as_chunks::<12>().0.iter().enumerate() {
             for axis in 0..3 {
                 assert_eq!(
                     ours[copy][axis].to_bits(),
@@ -97,7 +99,7 @@ fn stack_copies_and_block_offsets_match_java() -> Result {
 fn orb_colour_matches_java() -> Result {
     let bytes = oracle("color")?;
     assert_eq!(bytes.len(), 2048 * 12);
-    for record in bytes.chunks_exact(12) {
+    for record in bytes.as_chunks::<12>().0.iter() {
         let age = float(&record[0..]);
         let [red, green, blue] = orb_color(age);
         assert_eq!(i32::from(red), int(&record[4..]), "red at age {age}");
@@ -166,7 +168,7 @@ fn the_pickup_reach_box_matches_java_at_every_edge() -> Result {
     let player = Aabb::new(-0.3, 0.0, -0.3, 0.3, 1.8, 0.3);
     let reach = player.expand(1.0, 0.5, 1.0);
     let mut touching = 0;
-    for record in bytes.chunks_exact(5) {
+    for record in bytes.as_chunks::<5>().0.iter() {
         let orb = record[0] == 1;
         let [x, y, z] = [record[1], record[2], record[3]].map(|v| f64::from(v as i8) * 0.0625);
         let (half, height) = if orb { (0.25, 0.5) } else { (0.125, 0.25) };
