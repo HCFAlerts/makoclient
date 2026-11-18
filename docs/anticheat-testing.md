@@ -1,0 +1,113 @@
+# Anticheat testing
+
+Goal: zero Grim flags in every scenario before anyone plays on a real network.
+
+## Setup
+
+The setup already exists. Full description: `docs/04-compatibility-and-performance.md`, section "Anticheat test server".
+
+- `tools/grim-server.ps1` / `.sh`: downloads Paper 1.8.8 (PaperMC API, SHA-256 checked) and GrimAC (Modrinth, SHA-512 checked) into `.local/grim-server/` (git-ignored). Offline mode, port 25571, flat world, Grim logs every flag and never kicks.
+- `tools/anticheat-test.ps1` / `.sh`: runs every `--bot` scenario and prints a table.
+- `tools/grim-report.ps1` / `.sh`: counts flags per check in a log range.
+
+Automated runs: the `Anticheat` workflow (`.github/workflows/anticheat.yml`) runs every scenario plus 10 extra `hit-stand` runs on the self-hosted runner `mako-runner` (LXC 110 on the Proxmox host, labels `mako` and `grim`). It runs on pull requests that touch the client, protocol, physics, world or inventory crates, nightly at 02:30 UTC, and by hand (Actions > Anticheat > Run workflow, with scenarios and the number of extra `hit-stand` runs). The result table goes to the job summary and as a comment on the PR; any flag fails the job. The runner has `MAKO_ACCEPT_EULA=1` in `/home/runner/actions-runner/.env`: the founder accepted the Minecraft EULA for this runner on 2026-11-18. The runner reads `.env` only when its service starts.
+
+Why Paper 1.8.8: most big 1.8 PvP networks run a 1.8.8 server fork, and the 1.8.9 client joins it natively, with no ViaVersion between. A newer Paper with ViaVersion changes the packets the server sees. Use `-McVersion latest` for that second setup.
+
+Java: Paper 1.8.8 runs on Java 25 (installed here) with `java.nio` and `java.lang` opened. No Java 8 needed.
+
+EULA: the founder accepts the Minecraft EULA by running `grim-server` with `-AcceptEula` (or `MAKO_ACCEPT_EULA=1`). Agents must not accept it for the founder.
+
+Run with an existing build, no cargo:
+
+```
+tools\grim-server.ps1 -Background -McVersion 1.8.8
+$m = @(Get-Content .local\grim-server\logs\latest.log).Count
+& "$env:LOCALAPPDATA\Mako Launcher Dev\mako-client.exe" --connect localhost:25571 --name Bot --headless --bot sprint-jump --seconds 20
+tools\grim-report.ps1 -FromLine $m -Player Bot
+tools\grim-server.ps1 -Stop
+```
+
+Do not start the Dev client with `--help`: it ignores the flag and opens a window.
+
+## Scenarios
+
+| Scenario | What the bot does | Needs |
+| --- | --- | --- |
+| idle | stands still | |
+| walk | holds forward | |
+| sprint | forward + sprint | |
+| sprint-jump | forward + sprint + jump | |
+| strafe-circle | sprints and turns 4.5 degrees per tick | |
+| sneak-edge | sneaks forward | an edge (flat world has none) |
+| stairs | sprints forward | stairs (flat world has none) |
+| jump-spam | forward + jump | |
+| swing | swings the arm every 10 ticks | a target for real combat checks |
+
+## Results
+
+Run on 2026-11-17: Paper 1.8.8 build 445, GrimAC 2.3.74, Dev client, 20 seconds per scenario, one player named Bot.
+
+| Scenario | Flags | Grim check |
+| --- | --- | --- |
+| idle | 0 | none |
+| walk | 0 | none |
+| sprint | 0 | none |
+| sprint-jump | 0 | none |
+| strafe-circle | 0 | none |
+| sneak-edge | 0 | none |
+| stairs | 0 | none |
+| jump-spam | 0 | none |
+| swing | 0 | none |
+
+"Clean" here means clean on a flat world. Stairs, slabs, edges, water, ladders and combat are not really exercised yet.
+
+## Missing for full coverage
+
+The bot only sends movement input and arm swings. These are missing, in order of value:
+
+1. Terrain scenarios need a world with features: stairs, slabs, a ledge, water, a ladder, ice, soul sand, cobweb. Server side: a small prebuilt flat world, or a bot command that asks the server to build it. Client side: the bot needs to walk a route (a list of inputs per tick) instead of one fixed input.
+2. Combat: a second bot or a server-spawned target, then the bot attacks it (use entity packet with the correct look direction). Grim checks Reach, hitbox, aim and combat packet order only with a real target.
+3. Block place and break: dig, place and hotbar packets with a real held item. Needs creative or a given item.
+4. Fall and damage: the bot must accept knockback and fall damage and keep moving. Needs a start height (server command or teleport).
+5. Knockback: a target that hits the bot, so the client velocity handling is tested.
+6. A route format for bot scenarios (file or CLI list) so new scenarios do not need a code change.
+
+## Route scenarios (issue #214)
+
+Run: `toolsnticheat-test.ps1` builds the world from `tools/anticheat/world.route`, then runs every scenario in `tools/anticheat/scenarios/`. `--bot-route <file>` runs one route. Route format: one line per segment, `<ticks> <tokens>`; tokens: forward back left right jump sneak sprint lhold rhold lclick[=N] rclick[=N] yaw=F pitch=F turn=F aim=player slot=N. `chat <text>` sends chat or a command. `repeat N` ... `end` loops. `# target: <name>` starts a second client (Target) from `tools/anticheat/targets/<name>.route`.
+
+One full run on 2026-11-17 (Paper 1.8.8, GrimAC 2.3.74): 0 flags in all 23 route scenarios. An earlier hit-stand run had 2 Reach flags (3.0217 and 3.0052 blocks). It did not repeat after the bot picked targets before entity smoothing, like app.rs. Needs repeat runs.
+
+Not done: repeat runs for Reach, GitHub issues, .sh scripts untested on Linux.
+
+### Route scenario results (2026-11-18, merged main, Paper 1.8.8 + GrimAC 2.3.74)
+
+| Scenario | What it does | Bot flags | Target flags |
+| --- | --- | --- | --- |
+| block-hit | wooden sword block-hit (attack + block in one tick) against Target | 0 | 0 |
+| break-front | break a dirt wall (hold left click) | 0 | 0 |
+| break-under | dig straight down | 0 | 0 |
+| bridge-forward | sneak bridge backwards, pitch 80 | 0 | 0 |
+| bridge-side | sneak bridge with back+left, yaw 45 | 0 | 0 |
+| cobweb | sprint, walk and jump in cobweb | 0 | 0 |
+| edge-sneak | sneak on every edge of a platform, walk off | 0 | 0 |
+| fall-ground | 12 block fall onto ground | 0 | 0 |
+| fall-pit | sprint into an 11 block pit | 0 | 0 |
+| hit-sprint | sprint + W-tap hits | 0 | 0 |
+| hit-stand | stand and hit at 6.7 cps | 0 | 0 |
+| ice-sprint | sprint, jump, brake and strafe on ice | 0 | 0 |
+| jump-crit | jump and hit on the way down | 0 | 0 |
+| kb-idle | stand while Target hits (knockback received) | 0 | 0 |
+| kb-jump | jump while Target hits | 0 | 0 |
+| kb-sprint | sprint while Target hits | 0 | 0 |
+| ladder | climb, hold and slide down a ladder | 0 | 0 |
+| pillar | jump and place blocks under feet | 0 | 0 |
+| slabs | slab steps and a full block jump | 0 | 0 |
+| soul-sand | sprint, jump, walk and sneak | 0 | 0 |
+| stairs | stairs up and down, both directions | 0 | 0 |
+| strafe-hit | strafe left and right while hitting | 0 | 0 |
+| swim | surface swim, dive, climb out | 0 | 0 |
+
+Two full runs (before and after merging main) gave 0 flags in all 23 route scenarios and all 9 basic scenarios. The only flag seen was in the first hit-stand run: Reach 3.02170 and 3.00523 blocks (type=player). Tracked in a GitHub issue.
+

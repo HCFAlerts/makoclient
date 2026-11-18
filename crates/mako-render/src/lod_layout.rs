@@ -39,10 +39,21 @@ pub struct TileKey {
     pub ring: u8,
     pub x: i32,
     pub z: i32,
-    pub cut: Option<Rect>,
+    pub cuts: [Option<Rect>; 2],
 }
 
 impl TileKey {
+    pub fn is_cut(&self) -> bool {
+        self.cuts.iter().any(Option::is_some)
+    }
+
+    pub fn excludes(&self, x: i32, z: i32) -> bool {
+        self.cuts
+            .iter()
+            .flatten()
+            .any(|cut| cut.contains_point(x, z))
+    }
+
     pub fn cell(&self) -> i32 {
         1 << self.ring
     }
@@ -143,7 +154,8 @@ pub fn plan(config: &LodConfig, cam_x: i32, cam_z: i32) -> Vec<TileKey> {
         anchor_x * TILE_CELLS + TILE_CELLS / 2,
         anchor_z * TILE_CELLS + TILE_CELLS / 2,
     );
-    let mut inner = near_hole(config.near_chunks, cam_x, cam_z);
+    let hole = near_hole(config.near_chunks, cam_x, cam_z);
+    let mut inner: Option<Rect> = None;
     for ring in 0..ring_count(config.distance()) {
         let rect = ring_rect(ring, cam_x, cam_z);
         let size = TILE_CELLS << ring;
@@ -155,17 +167,15 @@ pub fn plan(config: &LodConfig, cam_x: i32, cam_z: i32) -> Vec<TileKey> {
                     ring,
                     x,
                     z,
-                    cut: None,
+                    cuts: [None; 2],
                 };
                 let tile = key.rect();
-                if let Some(hole) = inner {
-                    if hole.contains_rect(&tile) {
-                        continue;
-                    }
-                    if hole.intersects(&tile) {
-                        key.cut = Some(hole);
-                    }
+                let covers = |cut: Option<Rect>| cut.is_some_and(|cut| cut.contains_rect(&tile));
+                if covers(hole) || covers(inner) {
+                    continue;
                 }
+                let cut = |cut: Option<Rect>| cut.filter(|cut| cut.intersects(&tile));
+                key.cuts = [cut(hole), cut(inner)];
                 if beyond(&tile, anchor_x, anchor_z, limit) {
                     continue;
                 }
@@ -239,10 +249,27 @@ mod tests {
 
     #[test]
     fn rings_tile_the_plane_without_gaps_or_overlaps() {
-        let cfg = LodConfig {
-            chunks: 600,
-            near_chunks: 3,
-        };
+        for near_chunks in [3, 12, 40] {
+            rings_cover_the_plane_once(LodConfig {
+                chunks: 600,
+                near_chunks,
+            });
+        }
+    }
+
+    #[test]
+    fn a_1024_chunk_plan_has_a_bounded_number_of_tiles() {
+        let cfg = config(1024);
+        let rings = usize::from(ring_count(cfg.distance()));
+        assert_eq!(rings, 10);
+        for (cam_x, cam_z) in [(0, 0), (-77, 5000), (123_456, -9)] {
+            let keys = plan(&cfg, cam_x, cam_z);
+            assert!(keys.len() <= rings * 36, "{}", keys.len());
+            assert!(keys.len() > rings * 18, "{}", keys.len());
+        }
+    }
+
+    fn rings_cover_the_plane_once(cfg: LodConfig) {
         for (cam_x, cam_z) in [(0, 0), (31, -1), (-1234, 98765), (1000, 33)] {
             let keys = plan(&cfg, cam_x, cam_z);
             let hole = near_hole(cfg.near_chunks, cam_x, cam_z).unwrap();
@@ -254,10 +281,7 @@ mod tests {
                 while x < cam_x + half {
                     let covering: Vec<_> = keys
                         .iter()
-                        .filter(|key| {
-                            key.rect().contains_point(x, z)
-                                && key.cut.is_none_or(|cut| !cut.contains_point(x, z))
-                        })
+                        .filter(|key| key.rect().contains_point(x, z) && !key.excludes(x, z))
                         .collect();
                     if hole.contains_point(x, z) {
                         assert!(covering.is_empty(), "overlap in the hole at {x},{z}");

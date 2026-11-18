@@ -1,3 +1,5 @@
+pub mod route;
+
 use anyhow::{Result, bail};
 use mako_physics::{Input, Player};
 

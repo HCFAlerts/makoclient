@@ -28,7 +28,7 @@ impl Slider {
     fn range(self) -> (f32, f32, f32) {
         match self {
             Self::Fov => (30.0, 110.0, 1.0),
-            Self::RenderDistance => (2.0, 32.0, 1.0),
+            Self::RenderDistance => (2.0, 64.0, 1.0),
             Self::MaxFps => (10.0, UNLIMITED_FPS as f32, 10.0),
             Self::Mipmap => (0.0, 4.0, 1.0),
             Self::Gamma
@@ -134,6 +134,43 @@ impl Clouds {
             Self::Fancy => "Fancy",
             Self::Fast => "Fast",
             Self::Off => "OFF",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FullscreenMode {
+    Borderless,
+    Exclusive,
+}
+
+impl FullscreenMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Borderless => Self::Exclusive,
+            Self::Exclusive => Self::Borderless,
+        }
+    }
+
+    fn from_str(value: &str) -> Option<Self> {
+        match value {
+            "borderless" => Some(Self::Borderless),
+            "exclusive" => Some(Self::Exclusive),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Borderless => "borderless",
+            Self::Exclusive => "exclusive",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Borderless => "Borderless",
+            Self::Exclusive => "Exclusive",
         }
     }
 }
@@ -265,15 +302,19 @@ impl SkinPart {
     }
 }
 
+pub const MAX_VANILLA_RENDER_DISTANCE: u8 = 32;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct GameOptions {
     pub fov: f32,
     pub render_distance: u8,
     pub far_distance: u16,
     pub max_fps: u32,
+    pub chunk_cache_mib: u32,
     pub vsync: bool,
     pub gui_scale: u8,
     pub fullscreen: bool,
+    pub fullscreen_mode: FullscreenMode,
     pub gamma: f32,
     pub sensitivity: f32,
     pub invert_mouse: bool,
@@ -311,9 +352,11 @@ impl Default for GameOptions {
             render_distance: 12,
             far_distance: 0,
             max_fps: 120,
+            chunk_cache_mib: crate::chunk_ram::DEFAULT_CAP_MIB,
             vsync: true,
             gui_scale: 0,
             fullscreen: false,
+            fullscreen_mode: FullscreenMode::Borderless,
             gamma: 0.0,
             sensitivity: 0.5,
             invert_mouse: false,
@@ -428,6 +471,9 @@ impl GameOptions {
             Slider::Fov if self.fov == 70.0 => "FOV: Normal".into(),
             Slider::Fov if self.fov == 110.0 => "FOV: Quake Pro".into(),
             Slider::Fov => format!("FOV: {}", self.fov as i32),
+            Slider::RenderDistance if self.render_distance > MAX_VANILLA_RENDER_DISTANCE => {
+                format!("Render Distance: {} chunks (far)", self.render_distance)
+            }
             Slider::RenderDistance => format!("Render Distance: {} chunks", self.render_distance),
             Slider::MaxFps if self.max_fps >= UNLIMITED_FPS => "Max Framerate: Unlimited".into(),
             Slider::MaxFps => format!("Max Framerate: {} fps", self.max_fps),
@@ -517,10 +563,18 @@ impl GameOptions {
         format!("Clouds: {}", self.clouds.label())
     }
 
+    pub fn fullscreen_mode_label(&self) -> String {
+        format!("Fullscreen Mode: {}", self.fullscreen_mode.label())
+    }
+
+    pub fn cycle_fullscreen_mode(&mut self) {
+        self.fullscreen_mode = self.fullscreen_mode.next();
+    }
+
     pub fn far_distance_label(&self) -> String {
         match self.far_distance {
-            0 => "Far Distance: Off".into(),
-            chunks => format!("Far Distance: {chunks} chunks"),
+            0 => "Far Terrain: Off".into(),
+            chunks => format!("Far Terrain: {chunks} chunks"),
         }
     }
 
@@ -686,6 +740,11 @@ impl GameOptions {
                     self.far_distance = v;
                 }
             }
+            "makoChunkCacheMiB" => {
+                if let Ok(v) = value.trim().parse::<u32>() {
+                    self.chunk_cache_mib = v.min(crate::chunk_ram::MAX_CAP_MIB);
+                }
+            }
             "maxFps" => {
                 if let Some(v) = parse_float(value, Slider::MaxFps) {
                     self.max_fps = v as u32;
@@ -744,6 +803,11 @@ impl GameOptions {
             "bobView" => {
                 if let Some(v) = parse_bool(value) {
                     self.view_bobbing = v;
+                }
+            }
+            "fullscreenMode" => {
+                if let Some(v) = FullscreenMode::from_str(value.trim()) {
+                    self.fullscreen_mode = v;
                 }
             }
             "renderClouds" => {
@@ -874,9 +938,11 @@ impl GameOptions {
         line("renderDistance", self.render_distance.to_string());
         line("makoFarDistance", self.far_distance.to_string());
         line("maxFps", self.max_fps.to_string());
+        line("makoChunkCacheMiB", self.chunk_cache_mib.to_string());
         line("enableVsync", self.vsync.to_string());
         line("guiScale", self.gui_scale.to_string());
         line("fullscreen", self.fullscreen.to_string());
+        line("fullscreenMode", self.fullscreen_mode.as_str().to_string());
         line("gamma", format!("{}", self.gamma));
         line("mouseSensitivity", format!("{}", self.sensitivity));
         line("invertYMouse", self.invert_mouse.to_string());
@@ -1126,9 +1192,9 @@ mod tests {
     fn far_distance_is_off_by_default_cycles_and_survives_a_save() {
         let mut options = GameOptions::default();
         assert_eq!(options.far_chunks(), None);
-        assert_eq!(options.far_distance_label(), "Far Distance: Off");
+        assert_eq!(options.far_distance_label(), "Far Terrain: Off");
         options.cycle_far_distance();
-        assert_eq!(options.far_distance_label(), "Far Distance: 64 chunks");
+        assert_eq!(options.far_distance_label(), "Far Terrain: 64 chunks");
         for _ in 0..7 {
             options.cycle_far_distance();
         }
@@ -1152,12 +1218,21 @@ mod tests {
             options.label(Slider::RenderDistance),
             "Render Distance: 12 chunks"
         );
-        assert_eq!(Slider::RenderDistance.normalize(12.0), 1.0 / 3.0);
+        assert_eq!(Slider::RenderDistance.normalize(12.0), 10.0 / 62.0);
         options.set(
             Slider::RenderDistance,
             Slider::RenderDistance.denormalize(1.0),
         );
-        assert_eq!(options.render_distance, 32);
+        assert_eq!(options.render_distance, 64);
+        assert_eq!(
+            options.label(Slider::RenderDistance),
+            "Render Distance: 64 chunks (far)"
+        );
+        options.set(Slider::RenderDistance, 32.0);
+        assert_eq!(
+            options.label(Slider::RenderDistance),
+            "Render Distance: 32 chunks"
+        );
         options.set(
             Slider::RenderDistance,
             Slider::RenderDistance.denormalize(0.0),
@@ -1506,7 +1581,7 @@ mod tests {
 
 #[cfg(test)]
 mod resource_pack_tests {
-    use super::GameOptions;
+    use super::{FullscreenMode, GameOptions};
 
     #[test]
     fn resource_pack_order_and_special_characters_survive_save() {
@@ -1521,5 +1596,30 @@ mod resource_pack_tests {
                 .resource_packs
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn fullscreen_mode_defaults_to_borderless_and_round_trips() {
+        let mut options = GameOptions::default();
+        assert_eq!(options.fullscreen_mode, FullscreenMode::Borderless);
+        assert_eq!(
+            options.fullscreen_mode_label(),
+            "Fullscreen Mode: Borderless"
+        );
+        options.cycle_fullscreen_mode();
+        assert_eq!(
+            options.fullscreen_mode_label(),
+            "Fullscreen Mode: Exclusive"
+        );
+        let text = options.to_text();
+        assert!(text.contains("fullscreenMode:exclusive\n"));
+        assert_eq!(
+            GameOptions::parse(&text).fullscreen_mode,
+            FullscreenMode::Exclusive
+        );
+        let bad = GameOptions::parse("fullscreenMode:windowed");
+        assert_eq!(bad.fullscreen_mode, FullscreenMode::Borderless);
+        options.cycle_fullscreen_mode();
+        assert_eq!(options.fullscreen_mode, FullscreenMode::Borderless);
     }
 }

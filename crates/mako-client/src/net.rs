@@ -28,7 +28,7 @@ use mako_protocol::play::players::{
 };
 use mako_protocol::play::server_ui::TitleAction;
 use mako_protocol::play::serverbound::{
-    Animation, Chat, ClientStatus, DigStatus as DigStatusPacket,
+    Animation, Chat, ClientStatus, ConfirmTransaction, DigStatus as DigStatusPacket,
     EntityAction as EntityActionPacket, EntityActionKind, HeldItemChange, Player,
     PlayerAbilities as PlayerAbilitiesPacket, PlayerBlockPlacement, PlayerDigging, PlayerLook,
     PlayerPosition, PlayerPositionAndLook, STEER_JUMP, STEER_UNMOUNT, SteerVehicle, TabComplete,
@@ -83,10 +83,14 @@ impl Target {
     }
 }
 
+pub fn protocol_view_distance(chunks: u8) -> i8 {
+    chunks.min(crate::game_options::MAX_VANILLA_RENDER_DISTANCE) as i8
+}
+
 fn open(target: &Target) -> Result<Connection> {
     let mut config = ClientConfig::default();
     if let Some(chunks) = target.view_distance {
-        config.view_distance = i8::try_from(chunks).unwrap_or(i8::MAX);
+        config.view_distance = protocol_view_distance(chunks);
     }
     let Some(session) = &target.session else {
         return Ok(connect_offline_with(
@@ -399,6 +403,16 @@ impl NetSession {
                 pitch,
                 flags,
             } => {
+                self.connection
+                    .send(ClientPacket::PositionAndLook(PlayerPositionAndLook {
+                        x,
+                        y,
+                        z,
+                        yaw,
+                        pitch,
+                        on_ground: false,
+                    }))
+                    .context("cannot confirm teleport")?;
                 changes.player.push(PlayerUpdate::Teleport(Teleport {
                     x,
                     y,
@@ -828,11 +842,22 @@ impl NetSession {
                 window_id,
                 action,
                 accepted,
-            } => changes.windows.push(WindowUpdate::Confirm {
-                window_id,
-                action,
-                accepted,
-            }),
+            } => {
+                if window_id == 0 && !accepted {
+                    self.connection
+                        .send(ClientPacket::ConfirmTransaction(ConfirmTransaction {
+                            window_id: 0,
+                            action,
+                            accepted: true,
+                        }))
+                        .context("cannot confirm transaction")?;
+                }
+                changes.windows.push(WindowUpdate::Confirm {
+                    window_id,
+                    action,
+                    accepted,
+                });
+            }
             ServerEvent::Objective { name, mode } => world.scoreboard.apply_objective(&name, mode),
             ServerEvent::Score {
                 owner,
@@ -1339,7 +1364,7 @@ fn merge(existing: Option<Column>, update: Column) -> Column {
 }
 
 fn mark_column(pos: ColumnPos, out: &mut Vec<SectionPos>) {
-    for (dx, dz) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+    for (dx, dz) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (dx, dz))) {
         for y in 0..SECTIONS_PER_COLUMN as i32 {
             out.push(SectionPos {
                 x: pos.x + dx,
@@ -1353,7 +1378,127 @@ fn mark_column(pos: ColumnPos, out: &mut Vec<SectionPos>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mako_protocol::FrameCodec;
+    use mako_protocol::Packet;
+    use mako_protocol::packet::LoginSuccess;
+    use mako_protocol::play::clientbound as cb;
     use mako_world::Section;
+    use std::io::BufReader;
+    use std::net::{TcpListener, TcpStream};
+    use std::time::Duration;
+
+    struct Server {
+        stream: TcpStream,
+        reader: BufReader<TcpStream>,
+        codec: FrameCodec,
+    }
+
+    impl Server {
+        fn send<P: Packet>(&mut self, packet: &P) {
+            self.codec
+                .write_frame(&mut self.stream, &packet.encode().unwrap())
+                .unwrap();
+        }
+
+        fn read(&mut self) -> Vec<u8> {
+            self.codec.read_frame(&mut self.reader).unwrap()
+        }
+
+        fn read_id(&mut self) -> u8 {
+            self.read()[0]
+        }
+    }
+
+    #[test]
+    fn transactions_and_teleports_are_answered_when_the_main_thread_applies_them() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (polled_tx, polled_rx) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut s = Server {
+                reader: BufReader::new(stream.try_clone().unwrap()),
+                stream,
+                codec: FrameCodec::new(),
+            };
+            s.read();
+            s.read();
+            s.send(&LoginSuccess {
+                uuid: "11111111-2222-3333-4444-555555555555".into(),
+                name: "Tester".into(),
+            });
+            s.send(&cb::JoinGame {
+                entity_id: 7,
+                gamemode: 0,
+                dimension: 0,
+                difficulty: 1,
+                max_players: 20,
+                level_type: "flat".into(),
+                reduced_debug_info: false,
+            });
+            s.send(&cb::ConfirmTransaction {
+                window_id: 0,
+                action: -3,
+                accepted: false,
+            });
+            s.send(&cb::PlayerPositionAndLook {
+                x: 1.5,
+                y: 70.0,
+                z: -2.5,
+                yaw: 45.0,
+                pitch: 10.0,
+                flags: 0,
+            });
+            let before_poll = [s.read_id(), s.read_id()];
+            s.stream
+                .set_read_timeout(Some(Duration::from_millis(300)))
+                .unwrap();
+            let early = s.codec.read_frame(&mut s.reader).is_ok();
+            s.stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            polled_tx.send(()).unwrap();
+            let after_poll = [s.read(), s.read()];
+            (before_poll, early, after_poll)
+        });
+        let target = Target::parse(&format!("127.0.0.1:{port}"), "Tester").unwrap();
+        let mut net = NetSession::connect(&target).unwrap();
+        let mut world = World::new();
+        let mut teleported = false;
+        let mut waited = std::time::Instant::now();
+        while polled_rx.try_recv().is_err() {
+            assert!(waited.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        waited = std::time::Instant::now();
+        while !teleported {
+            assert!(waited.elapsed() < Duration::from_secs(5));
+            let changes = net.poll(&mut world).unwrap();
+            teleported = changes
+                .player
+                .iter()
+                .any(|update| matches!(update, PlayerUpdate::Teleport(_)));
+        }
+        let (before_poll, early, after_poll) = server.join().unwrap();
+        assert_eq!(before_poll, [0x15, 0x17]);
+        assert!(!early);
+        assert_eq!(
+            after_poll[0],
+            ConfirmTransaction {
+                window_id: 0,
+                action: -3,
+                accepted: true,
+            }
+            .encode()
+            .unwrap()
+        );
+        let teleport = PlayerPositionAndLook::decode(&after_poll[1]).unwrap();
+        assert_eq!((teleport.x, teleport.y, teleport.z), (1.5, 70.0, -2.5));
+        assert!(!teleport.on_ground);
+    }
 
     #[test]
     fn block_actions_queue_chest_note_and_piston_sounds() {
@@ -1632,9 +1777,10 @@ mod tests {
     fn column_marks_neighbours() {
         let mut out = Vec::new();
         mark_column(ColumnPos { x: 2, z: -3 }, &mut out);
-        assert_eq!(out.len(), 5 * SECTIONS_PER_COLUMN);
+        assert_eq!(out.len(), 9 * SECTIONS_PER_COLUMN);
         assert!(out.contains(&SectionPos { x: 3, y: 15, z: -3 }));
         assert!(out.contains(&SectionPos { x: 2, y: 0, z: -4 }));
+        assert!(out.contains(&SectionPos { x: 1, y: 3, z: -2 }));
     }
 
     #[test]

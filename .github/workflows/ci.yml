@@ -10,25 +10,20 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
-  check:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  linux:
+    runs-on: [self-hosted, mako]
     steps:
       - uses: actions/checkout@v4
+        with:
+          clean: false
+      - run: git clean -ffdx -e target -e .local
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-      - name: Linux packages
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgtk-3-dev libwebkit2gtk-4.1-dev
       - run: cargo fmt --all --check
       - uses: actions/setup-node@v7
         with:
@@ -39,21 +34,27 @@ jobs:
       - run: cargo clippy --workspace --all-targets
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-nextest
+          tool: cargo-nextest,cargo-deny,cargo-machete
       - run: cargo nextest run --workspace --no-tests=pass
       - run: cargo test --workspace --doc
+      - run: cargo deny check
+      - run: cargo machete
 
-  deny:
-    runs-on: ubuntu-latest
+  windows:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
-
-  unused-deps:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: cargo build --workspace
+      - run: cargo clippy --workspace --all-targets
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-machete
-      - run: cargo machete
+          tool: cargo-nextest
+      - run: cargo nextest run --workspace --no-tests=pass

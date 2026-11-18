@@ -130,6 +130,7 @@ pub struct BakedQuad {
 pub struct BakedModel {
     pub quads: Vec<BakedQuad>,
     pub ambient_occlusion: bool,
+    pub particle: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -241,9 +242,11 @@ pub fn bake(
     for element in elements {
         bake_element(element, &lookup, variant, &mut quads);
     }
+    let particle = lookup("#particle").map(|path| texture_name(&path));
     Some(BakedModel {
         quads,
         ambient_occlusion,
+        particle,
     })
 }
 
@@ -534,6 +537,7 @@ mod tests {
         assert_eq!(model.quads.len(), 3);
         assert!(model.ambient_occlusion);
         assert!(model.quads.iter().all(|q| q.texture == "stone"));
+        assert_eq!(model.particle.as_deref(), Some("stone"));
         let up = model.quads.iter().find(|q| q.normal == Dir::Up).unwrap();
         assert!(up.positions.iter().all(|p| p[1] == 8.0));
         assert_eq!(up.cull, None);
@@ -546,6 +550,7 @@ mod tests {
         let files = [("block/slab", BASE)];
         let model = bake(&mut reader(&files), &variant("slab", 0, 0, false)).unwrap();
         assert!(model.quads.is_empty());
+        assert_eq!(model.particle, None);
     }
 
     #[test]

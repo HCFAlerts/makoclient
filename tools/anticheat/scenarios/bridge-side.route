@@ -1,0 +1,11 @@
+# Bridge sideways: face 45 degrees off the bridge line and move with back + left while sneaking.
+chat /effect Bot clear
+3
+chat /clear Bot
+3
+chat /give Bot stone 64
+10
+chat /tp Bot 205.5 141 110.5 45 78
+40
+1 slot=0
+160 sneak back left rhold

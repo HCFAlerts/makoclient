@@ -235,6 +235,13 @@ pub(crate) fn valid_image(image: &Image, columns: u32, rows: u32) -> bool {
             == Some(image.rgba.len())
 }
 
+struct Pipelines {
+    plane: wgpu::RenderPipeline,
+    glow: wgpu::RenderPipeline,
+    stars: wgpu::RenderPipeline,
+    body: wgpu::RenderPipeline,
+}
+
 pub struct SkyRenderer {
     device: wgpu::Device,
     queue: GatedQueue,
@@ -244,10 +251,8 @@ pub struct SkyRenderer {
     vertices: wgpu::Buffer,
     sun_group: wgpu::BindGroup,
     moon_group: wgpu::BindGroup,
-    plane: wgpu::RenderPipeline,
-    glow: wgpu::RenderPipeline,
-    stars: wgpu::RenderPipeline,
-    body: wgpu::RenderPipeline,
+    always: Pipelines,
+    behind: Pipelines,
     has_bodies: bool,
     moon_phase_uploaded: Option<u32>,
     active: bool,
@@ -349,7 +354,7 @@ impl SkyRenderer {
             immediate_size: 0,
         });
         let shader = device.create_shader_module(wgpu::include_wgsl!("sky.wgsl"));
-        let make = |label, vertex, fragment, blend| {
+        let make = |label, vertex, fragment, blend, compare| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&pipeline_layout),
@@ -369,7 +374,7 @@ impl SkyRenderer {
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: depth_format,
                     depth_write_enabled: Some(false),
-                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    depth_compare: Some(compare),
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
@@ -396,23 +401,35 @@ impl SkyRenderer {
             },
             alpha: wgpu::BlendComponent::OVER,
         };
-        Self {
-            device: device.clone(),
-            queue: queue.clone(),
-            plane: make("sky plane", "vs_flat", "fs_plane", None),
+        let pipelines = |compare| Pipelines {
+            plane: make("sky plane", "vs_flat", "fs_plane", None, compare),
             glow: make(
                 "sky glow",
                 "vs_flat",
                 "fs_color",
                 Some(wgpu::BlendState::ALPHA_BLENDING),
+                compare,
             ),
             stars: make(
                 "stars",
                 "vs_celestial",
                 "fs_star",
                 Some(wgpu::BlendState::ALPHA_BLENDING),
+                compare,
             ),
-            body: make("sun and moon", "vs_celestial", "fs_body", Some(additive)),
+            body: make(
+                "sun and moon",
+                "vs_celestial",
+                "fs_body",
+                Some(additive),
+                compare,
+            ),
+        };
+        Self {
+            device: device.clone(),
+            queue: queue.clone(),
+            always: pipelines(wgpu::CompareFunction::Always),
+            behind: pipelines(wgpu::CompareFunction::LessEqual),
             layout,
             sampler,
             uniform,
@@ -538,23 +555,31 @@ impl SkyRenderer {
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.draw_with(&self.always, pass);
+    }
+
+    pub fn draw_behind(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.draw_with(&self.behind, pass);
+    }
+
+    fn draw_with(&self, pipelines: &Pipelines, pass: &mut wgpu::RenderPass<'_>) {
         if !self.active {
             return;
         }
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_bind_group(0, &self.sun_group, &[]);
-        pass.set_pipeline(&self.plane);
+        pass.set_pipeline(&pipelines.plane);
         pass.draw(Self::range(PLANE_START, PLANE_VERTICES), 0..1);
         if self.has_glow {
-            pass.set_pipeline(&self.glow);
+            pass.set_pipeline(&pipelines.glow);
             pass.draw(Self::range(GLOW_START, GLOW_VERTICES), 0..1);
         }
         if self.has_stars {
-            pass.set_pipeline(&self.stars);
+            pass.set_pipeline(&pipelines.stars);
             pass.draw(Self::range(STAR_START, STAR_VERTICES), 0..1);
         }
         if self.has_bodies {
-            pass.set_pipeline(&self.body);
+            pass.set_pipeline(&pipelines.body);
             pass.draw(Self::range(SUN_START, 6), 0..1);
             pass.set_bind_group(0, &self.moon_group, &[]);
             pass.draw(Self::range(MOON_START, 6), 0..1);

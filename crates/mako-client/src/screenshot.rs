@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::BufWriter;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -39,15 +39,31 @@ pub fn unique_path(dir: &Path, stem: &str) -> Result<PathBuf> {
     bail!("too many screenshots with the same name")
 }
 
-pub fn write_png(path: &Path, shot: &Screenshot) -> Result<()> {
+fn check_size(shot: &Screenshot) -> Result<()> {
     let expected = shot.width as usize * shot.height as usize * 4;
     if shot.width == 0 || shot.height == 0 || shot.rgba.len() != expected {
         bail!("screenshot has an invalid size");
     }
+    Ok(())
+}
+
+pub fn png_bytes(shot: &Screenshot) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    encode_png(&mut bytes, shot)?;
+    Ok(bytes)
+}
+
+pub fn write_png(path: &Path, shot: &Screenshot) -> Result<()> {
+    check_size(shot)?;
+    let file = File::create(path).with_context(|| format!("cannot create {}", path.display()))?;
+    encode_png(BufWriter::new(file), shot)
+}
+
+fn encode_png(out: impl Write, shot: &Screenshot) -> Result<()> {
+    check_size(shot)?;
     let (pixels, _) = shot.rgba.as_chunks::<4>();
     let rgb: Vec<u8> = pixels.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
-    let file = File::create(path).with_context(|| format!("cannot create {}", path.display()))?;
-    let mut encoder = png::Encoder::new(BufWriter::new(file), shot.width, shot.height);
+    let mut encoder = png::Encoder::new(out, shot.width, shot.height);
     encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder.write_header().context("cannot write png header")?;

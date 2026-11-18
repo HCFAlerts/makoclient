@@ -42,6 +42,23 @@ pub fn column_from_saved(chunk: &SavedChunk) -> Column {
     column
 }
 
+pub struct Carry<'a> {
+    pub force: bool,
+    pub evicted: Vec<(i32, i32, SavedChunk)>,
+    pub mirror: &'a mut ChunkStore,
+}
+
+#[cfg(test)]
+impl<'a> Carry<'a> {
+    pub fn new(force: bool, mirror: &'a mut ChunkStore) -> Self {
+        Self {
+            force,
+            evicted: Vec::new(),
+            mirror,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlayerSample {
     pub position: [f64; 3],
@@ -55,6 +72,41 @@ struct Job {
     player: PlayerData,
     tiles: SavedTiles,
     edits: Vec<(i32, i32, SavedChunk)>,
+}
+
+struct Writer {
+    dir: PathBuf,
+    terrain: Terrain,
+    store: ChunkStore,
+    unsaved: bool,
+}
+
+impl Writer {
+    fn write(&mut self, job: Job) {
+        for (cx, cz, chunk) in job.edits {
+            let generated = saved_chunk(&column_from_chunk(&self.terrain.chunk(cx, cz)));
+            self.unsaved |= if chunk == generated {
+                self.store.remove(cx, cz)
+            } else {
+                self.store.insert(cx, cz, chunk)
+            };
+        }
+        if self.unsaved {
+            match write_chunks(&self.dir, &self.store) {
+                Ok(()) => self.unsaved = false,
+                Err(error) => log::warn!("cannot save the world chunks: {error}"),
+            }
+        }
+        if let Err(error) = write_player(&self.dir, &job.player) {
+            log::warn!("cannot save the player file: {error}");
+        }
+        if let Err(error) = write_tiles(&self.dir, &job.tiles) {
+            log::warn!("cannot save the tile file: {error}");
+        }
+        if let Err(error) = write_meta(&self.dir, &job.meta) {
+            log::warn!("cannot save the world file: {error}");
+        }
+    }
 }
 
 pub struct WorldSave {
@@ -74,32 +126,20 @@ impl WorldSave {
     ) -> std::io::Result<Self> {
         let (sender, receiver) = channel::<Job>();
         let terrain = Terrain::with_generator(meta.seed, meta.generator);
+        let mut writer = Writer {
+            dir,
+            terrain,
+            store,
+            unsaved: false,
+        };
         let worker = std::thread::Builder::new()
             .name("mako-world-save".into())
             .spawn(move || {
-                let mut store = store;
                 while let Ok(job) = receiver.recv() {
-                    let mut changed = false;
-                    for (cx, cz, chunk) in job.edits {
-                        let generated = saved_chunk(&column_from_chunk(&terrain.chunk(cx, cz)));
-                        changed |= if chunk == generated {
-                            store.remove(cx, cz)
-                        } else {
-                            store.insert(cx, cz, chunk)
-                        };
-                    }
-                    if changed && let Err(error) = write_chunks(&dir, &store) {
-                        log::warn!("cannot save the world chunks: {error}");
-                    }
-                    if let Err(error) = write_player(&dir, &job.player) {
-                        log::warn!("cannot save the player file: {error}");
-                    }
-                    if let Err(error) = write_tiles(&dir, &job.tiles) {
-                        log::warn!("cannot save the tile file: {error}");
-                    }
-                    if let Err(error) = write_meta(&dir, &job.meta) {
-                        log::warn!("cannot save the world file: {error}");
-                    }
+                    writer.write(job);
+                }
+                if writer.unsaved {
+                    log::error!("the world closed with chunk edits that could not be saved");
                 }
             })?;
         Ok(Self {
@@ -122,17 +162,22 @@ impl WorldSave {
         (player, tiles): (PlayerData, SavedTiles),
         now_ms: i64,
         now: Instant,
-        force: bool,
+        carry: Carry<'_>,
     ) -> bool {
         self.next_autosave = now + AUTOSAVE_EVERY;
-        let edits: Vec<_> = world
-            .take_edited_columns()
-            .into_iter()
-            .filter_map(|pos| {
-                let column = world.column(pos)?;
-                Some((pos.x, pos.z, saved_chunk(column)))
-            })
-            .collect();
+        let Carry {
+            force,
+            evicted,
+            mirror,
+        } = carry;
+        let mut edits = evicted;
+        edits.extend(world.take_edited_columns().into_iter().filter_map(|pos| {
+            let column = world.column(pos)?;
+            Some((pos.x, pos.z, saved_chunk(column)))
+        }));
+        for (cx, cz, chunk) in &edits {
+            mirror.insert(*cx, *cz, chunk.clone());
+        }
         let state = (sample, player, tiles);
         if !force && edits.is_empty() && self.last.as_ref() == Some(&state) {
             return false;
@@ -230,7 +275,7 @@ mod tests {
             (PlayerData::default(), SavedTiles::default()),
             2_000,
             Instant::now(),
-            false
+            Carry::new(false, &mut ChunkStore::default())
         ));
         save.finish();
 
@@ -256,6 +301,47 @@ mod tests {
         assert!(before.1.is_air());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn chunk_edits_are_written_by_the_next_save_after_a_failed_write() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_guard, saves, folder, save, mut world) = world_with_saves();
+        save.finish();
+        let dir = saves.dir(&folder).expect("dir");
+        let (meta, _) = saves.open(&folder).expect("open");
+        let (x, z) = corner(&world);
+        world.set_block(x, 120, z, BlockState::new(20, 0));
+        let pos = world.take_edited_columns()[0];
+        let chunk = saved_chunk(world.column(pos).expect("column"));
+        let job = |edits| Job {
+            meta: meta.clone(),
+            player: PlayerData::default(),
+            tiles: SavedTiles::default(),
+            edits,
+        };
+        let mut writer = Writer {
+            dir: dir.clone(),
+            terrain: Terrain::new(SEED),
+            store: ChunkStore::default(),
+            unsaved: false,
+        };
+        let set_mode = |mode| {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).expect("chmod")
+        };
+        set_mode(0o555);
+        if std::fs::write(dir.join("probe"), b"").is_ok() {
+            set_mode(0o755);
+            return;
+        }
+        writer.write(job(vec![(pos.x, pos.z, chunk)]));
+        set_mode(0o755);
+        assert!(writer.unsaved);
+        writer.write(job(Vec::new()));
+        assert!(!writer.unsaved);
+        let (_, store) = saves.open(&folder).expect("open");
+        assert_eq!(store.len(), 1);
+    }
+
     #[test]
     fn autosave_writes_nothing_when_nothing_changed() {
         let (_guard, saves, folder, mut save, mut world) = world_with_saves();
@@ -266,7 +352,7 @@ mod tests {
             (PlayerData::default(), SavedTiles::default()),
             2_000,
             now,
-            false
+            Carry::new(false, &mut ChunkStore::default())
         ));
         assert!(!save.capture(
             &mut world,
@@ -274,7 +360,7 @@ mod tests {
             (PlayerData::default(), SavedTiles::default()),
             3_000,
             now,
-            false
+            Carry::new(false, &mut ChunkStore::default())
         ));
         assert!(!save.autosave_due(now));
         assert!(save.autosave_due(now + AUTOSAVE_EVERY));
@@ -286,7 +372,7 @@ mod tests {
             (PlayerData::default(), SavedTiles::default()),
             4_000,
             now,
-            false
+            Carry::new(false, &mut ChunkStore::default())
         ));
         assert!(!save.capture(
             &mut world,
@@ -294,7 +380,7 @@ mod tests {
             (PlayerData::default(), SavedTiles::default()),
             5_000,
             now,
-            false
+            Carry::new(false, &mut ChunkStore::default())
         ));
         assert!(save.capture(
             &mut world,
@@ -302,7 +388,7 @@ mod tests {
             (PlayerData::default(), SavedTiles::default()),
             6_000,
             now,
-            true
+            Carry::new(true, &mut ChunkStore::default())
         ));
         save.finish();
         let (meta, store) = saves.open(&folder).expect("open");
@@ -323,7 +409,7 @@ mod tests {
             (PlayerData::default(), SavedTiles::default()),
             2_000,
             Instant::now(),
-            false
+            Carry::new(false, &mut ChunkStore::default())
         ));
         world.set_block(x, 120, z, original);
         assert!(save.capture(
@@ -332,7 +418,7 @@ mod tests {
             (PlayerData::default(), SavedTiles::default()),
             3_000,
             Instant::now(),
-            false
+            Carry::new(false, &mut ChunkStore::default())
         ));
         save.finish();
         let (_, store) = saves.open(&folder).expect("open");
@@ -354,11 +440,13 @@ mod tests {
         assert_eq!(at, start);
         assert!(world.column(ColumnPos { x: cx, z: cz }).is_some());
         assert!(world.block(cx * 16 + 8, 60, cz * 16 + 8).is_air());
-        let (_, _, back) = sandbox::open(
-            terrain,
-            ChunkStore::default(),
-            Some([spawn[0] + 100_000.0, 70.0, spawn[2]]),
-        );
-        assert_eq!(back, spawn);
+        let far = [spawn[0] + 100_000.0, 70.0, spawn[2]];
+        let (_, world, back) = sandbox::open(terrain, ChunkStore::default(), Some(far));
+        assert_eq!(back, far);
+        let far_column = ColumnPos {
+            x: (far[0] as i32).div_euclid(16),
+            z: (far[2] as i32).div_euclid(16),
+        };
+        assert!(world.column(far_column).is_some());
     }
 }

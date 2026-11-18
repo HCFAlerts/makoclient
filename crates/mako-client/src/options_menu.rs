@@ -42,6 +42,7 @@ enum Id {
     GuiScale,
     Vsync,
     Fullscreen,
+    FullscreenMode,
     Invert,
     ResetKeys,
     Graphics,
@@ -81,6 +82,7 @@ enum VideoItem {
     GuiScale,
     Vsync,
     Fullscreen,
+    FullscreenMode,
     Graphics,
     SmoothLighting,
     ViewBobbing,
@@ -92,7 +94,7 @@ enum VideoItem {
     Fixed(&'static str),
 }
 
-const VIDEO: [VideoItem; 17] = [
+const VIDEO: [VideoItem; 18] = [
     VideoItem::Graphics,
     VideoItem::Slider(Slider::RenderDistance),
     VideoItem::SmoothLighting,
@@ -110,6 +112,7 @@ const VIDEO: [VideoItem; 17] = [
     VideoItem::Fixed("Use VBOs: ON"),
     VideoItem::EntityShadows,
     VideoItem::FarDistance,
+    VideoItem::FullscreenMode,
 ];
 
 type Cell = (Id, &'static str);
@@ -387,6 +390,9 @@ impl OptionsMenu {
                         VideoItem::GuiScale => (Id::GuiScale, options.gui_scale_label(), true),
                         VideoItem::Vsync => (Id::Vsync, options.vsync_label(), true),
                         VideoItem::Fullscreen => (Id::Fullscreen, options.fullscreen_label(), true),
+                        VideoItem::FullscreenMode => {
+                            (Id::FullscreenMode, options.fullscreen_mode_label(), true)
+                        }
                         VideoItem::Graphics => (Id::Graphics, options.graphics_label(), true),
                         VideoItem::SmoothLighting => {
                             (Id::SmoothLighting, options.smooth_lighting_label(), true)
@@ -721,6 +727,10 @@ impl OptionsMenu {
             }
             Id::Fullscreen => {
                 options.fullscreen = !options.fullscreen;
+                outcome.video = true;
+            }
+            Id::FullscreenMode => {
+                options.cycle_fullscreen_mode();
                 outcome.video = true;
             }
             Id::Invert => options.invert_mouse = !options.invert_mouse,

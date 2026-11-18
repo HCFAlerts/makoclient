@@ -33,6 +33,7 @@ pub struct Model {
     len: u32,
     pub ambient_occlusion: bool,
     pub translucent: bool,
+    pub particle: u16,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -122,6 +123,14 @@ impl ModelSet {
             _ => model_state::code(kind, state, at),
         };
         self.model(state, code)
+    }
+
+    pub fn particle_tile(&self, state: BlockState) -> Option<u16> {
+        let entry = self.entries.get(usize::from(state.0))?.as_ref()?;
+        (0..model_state::code_count(entry.kind))
+            .filter_map(|code| self.model(state, code as u8))
+            .map(|model| model.particle)
+            .find(|tile| *tile != 0)
     }
 
     pub fn quads(&self, model: &Model) -> &[ModelQuad] {
@@ -220,12 +229,18 @@ impl Builder {
                 normal: quad.normal.index() as u8,
             });
         }
+        let particle = baked
+            .particle
+            .as_deref()
+            .and_then(|name| self.tile(set, name))
+            .unwrap_or(0);
         let index = set.models.len() as u32;
         set.models.push(Model {
             start,
             len: set.quads.len() as u32 - start,
             ambient_occlusion: baked.ambient_occlusion,
             translucent: model_state::is_translucent_model(id),
+            particle,
         });
         Some(index)
     }
@@ -292,7 +307,7 @@ mod tests {
         "facing=up": {"model": "torch_up"},
         "facing=east": {"model": "torch_up", "y": 90}
     }}"#;
-    const TORCH_MODEL: &str = r##"{"textures": {"t": "blocks/torch_on"}, "elements": [{
+    const TORCH_MODEL: &str = r##"{"textures": {"t": "blocks/torch_on", "particle": "#t"}, "elements": [{
         "from": [7, 0, 7], "to": [9, 10, 9], "shade": false,
         "faces": {"east": {"uv": [0, 0, 16, 16], "texture": "#t", "cullface": "east", "tintindex": 0},
                   "up": {"uv": [7, 6, 9, 8], "texture": "#t"}}
@@ -300,7 +315,7 @@ mod tests {
     const SLAB_STATE: &str = r#"{"variants": {
         "half=bottom": {"model": "slab"}, "half=top": {"model": "slab", "x": 180}
     }}"#;
-    const SLAB_MODEL: &str = r##"{"textures": {"t": "blocks/stone_slab_top"}, "elements": [{
+    const SLAB_MODEL: &str = r##"{"textures": {"t": "blocks/stone_slab_top", "particle": "blocks/stone_slab_side"}, "elements": [{
         "from": [0, 0, 0], "to": [16, 8, 16],
         "faces": {"down": {"texture": "#t", "cullface": "down"}, "up": {"texture": "#t"}}
     }]}"##;
@@ -351,6 +366,32 @@ mod tests {
         assert_eq!(up.uvs[2], [36, 32]);
         assert_eq!(up.cull, NO_CULL);
         assert!(up.corners.iter().all(|c| c[1] == MODEL_BIAS as u16 + 80));
+    }
+
+    #[test]
+    fn models_report_their_particle_texture() {
+        let set = build();
+        let tables = render_tables();
+        let tile = |name: &str| {
+            tables
+                .texture_id(name)
+                .or_else(|| {
+                    set.extra_textures()
+                        .iter()
+                        .position(|n| n == name)
+                        .map(|i| (set.first_extra_tile() + i) as u16)
+                })
+                .unwrap()
+        };
+        assert_eq!(
+            set.particle_tile(BlockState::new(50, 5)),
+            Some(tile("torch_on"))
+        );
+        assert_eq!(
+            set.particle_tile(BlockState::new(44, 0)),
+            Some(tile("stone_slab_side"))
+        );
+        assert_eq!(set.particle_tile(BlockState::new(1, 0)), None);
     }
 
     #[test]

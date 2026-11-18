@@ -329,7 +329,7 @@ Validation: headless Edge screenshots of the browser preview at 1024x640 and 192
 
 ### Singleplayer in normal builds
 
-The **Singleplayer** button is on the Play page in every build. It starts the client with `--singleplayer`, which opens the in-memory Rust overworld (no Java, no official server). In a normal build the button needs a signed-in Microsoft account that owns Minecraft: Java Edition, the same rule as Launch: signed out, it opens the sign-in panel and starts Singleplayer after the sign-in succeeds. The client only honours `--singleplayer` in a normal build when the launcher passed it a session on stdin. The Dev build still starts it offline.
+The **Singleplayer** button is on the Play page in every build, as a secondary button under Play (see "Singleplayer back under Play" below). It starts the client with `--singleplayer`, which opens the in-memory Rust overworld (no Java, no official server). In a normal build the button needs a signed-in Microsoft account that owns Minecraft: Java Edition, the same rule as Launch: signed out, it opens the sign-in panel and starts Singleplayer after the sign-in succeeds. The client only honours `--singleplayer` in a normal build when the launcher passed it a session on stdin. The Dev build still starts it offline.
 
 ## Animated night scene and Play button: 2026-11-15
 
@@ -347,3 +347,18 @@ Validation: browser preview at 1024x640 and 1180x780 (idle, hover, version list 
 - **The mako jump.** Once in a while (first after 40–70 s, then every 70–140 s) the fin dives and a mako shark leaps out of the water in a 2.6 s arc, then lands with a splash and foam rings; the fin continues from where it landed. Clicking the water in the banner makes it jump at once. The shark is our own pixel sprite drawn from simple shapes in `scene.js`. Reduced motion turns the jump off.
 - **No pills.** "Client Log", "Instance Settings" and the running status are plain text with an icon and a soft shadow; a dark fade along the banner's bottom edge keeps them readable over the water.
 - **Back to the left (2026-11-15).** Testers preferred the old top-left placement, so the PLAY block, Singleplayer and the version picker sit at the top-left of the banner again (padding `clamp(1.5rem, 7vh, 4rem)` × `clamp(1.5rem, 4vw, 3.5rem)`), with the soft shade behind them. The art is framed on `240,116` and may lose up to 60 rows at the top, so the sea, the fin and the lighthouse stay visible at 1024x640.
+
+## Play block in the bottom-left corner: 2026-11-17
+
+- **Placement.** The Play block sits in the bottom-left corner of the banner (`place-items: end start`, padding `clamp(1.25rem, 4vh, 2.5rem)` x `clamp(1.25rem, 3vw, 2.5rem)`). The soft shade moved with it (`16% 82%`). The running status with Stop moved to the top-left corner so it does not cover the button.
+- **Play button.** 3.5 rem high, 20 rem wide, the normal `--radius` corners and a flat `--accent` fill (`--accent-hover` on hover). The label "PLAY" uses the brand font (Tektur, 700, uppercase, 0.12 em tracking) like the wordmark and headings. The stepped corners, bevel, glow pulse, light sweep and the version line under the label are gone; `#launch-version` stays in the markup but is hidden, because the version picker right below shows the version.
+- **Benchmark removed.** The Benchmark button and its `launch_benchmark` command are gone; the benchmark still runs with `--benchmark` from the command line.
+- **Version picker.** Rounded 8 px corners, full width under the Singleplayer button, and its list opens upward, left-aligned, 20 rem wide. How versions are offered is still open.
+
+## Singleplayer back under Play: 2026-11-18
+
+- **Decision.** The founder kept Benchmark removed and brought Singleplayer back in the launcher. This is a follow-up to the 2026-11-17 Play block redesign.
+- **Button.** A full-width secondary button between Play and the version picker. It has the same 8 px corners, glass fill and font as the version picker, and is 2.5 rem high, so it is less prominent than Play. Disabled while the game starts or runs, like Play.
+- **Command.** `launch_singleplayer` starts the client with `--singleplayer`. It shares the start path with `launch_client`; the start mode is `process::Start` with `Multiplayer` and `Singleplayer` only.
+
+Validation: launcher built and run on Windows 11 at 1180x780; browser preview at the same size. `cargo clippy -p mako-launcher --all-targets -- -D warnings` and `cargo test -p mako-launcher` (43 passed, 1 ignored) pass. Not checked: narrow windows, the starting and running button states, and WebKitGTK on Linux.

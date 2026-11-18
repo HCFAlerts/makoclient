@@ -1,8 +1,9 @@
 use std::time::{Duration, Instant};
 
+use mako_render::GpuTimings;
 use mako_world::{BlockState, Entity, EntityKind, FixedPos, SectionPos, World};
 
-pub const PHASES: [&str; 12] = [
+pub const PHASES: [&str; 13] = [
     "game tick",
     "build: hud",
     "build: ui",
@@ -15,6 +16,7 @@ pub const PHASES: [&str; 12] = [
     "gpu wait",
     "title",
     "input",
+    "finish",
 ];
 
 pub const LOOP_GAP: usize = 11;
@@ -115,11 +117,146 @@ pub struct FrameStats {
     pub fps_limit: Option<u32>,
     world: Option<String>,
     entered: bool,
+    pub benchmark: bool,
+    summary: Option<Summary>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Summary {
+    pub frames: usize,
+    pub seconds: f64,
+    pub fps: f64,
+    pub presented_per_second: f64,
+    pub low_1_percent_fps: f64,
+    pub low_01_percent_fps: f64,
+    pub average_ms: f64,
+    pub p99_ms: f64,
+    pub worst_ms: f64,
+    pub histogram: Vec<(String, usize)>,
+    pub frames_per_second: Vec<usize>,
+    pub gpu: Option<GpuSummary>,
+    pub threads: Vec<ThreadSummary>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct GpuSummary {
+    pub mode: &'static str,
+    pub frames: u64,
+    pub skipped_frames: u64,
+    pub avg_frame_ms: f64,
+    pub max_frame_ms: f64,
+    pub sections: Vec<GpuSection>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct GpuSection {
+    pub name: &'static str,
+    pub avg_ms: f64,
+    pub max_ms: f64,
+    pub share_percent: f64,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ThreadSummary {
+    pub name: &'static str,
+    pub samples: u64,
+    pub moves: u64,
+    pub sleeps: u64,
+    pub cpus: Vec<(u32, u64)>,
+}
+
+fn thread_summaries() -> Vec<ThreadSummary> {
+    use mako_sysmem::threads::{FrameThread, usage};
+    FrameThread::ALL
+        .into_iter()
+        .map(|thread| {
+            let used = usage(thread);
+            let cpus = used
+                .cpus
+                .iter()
+                .map(|&(cpu, count)| format!("{cpu}:{count}"))
+                .collect::<Vec<_>>();
+            eprintln!(
+                "thread {}: cpus {} ({} samples), {} moves, {} sleeps",
+                thread.name(),
+                cpus.join(" "),
+                used.samples,
+                used.moves,
+                used.sleeps,
+            );
+            ThreadSummary {
+                name: thread.name(),
+                samples: used.samples,
+                moves: used.moves,
+                sleeps: used.sleeps,
+                cpus: used.cpus,
+            }
+        })
+        .collect()
+}
+
+impl GpuSummary {
+    fn from_timings(timings: &GpuTimings) -> Self {
+        let total = timings.avg_frame_ms.max(f64::MIN_POSITIVE);
+        Self {
+            mode: timings.mode.name(),
+            frames: timings.frames,
+            skipped_frames: timings.skipped_frames,
+            avg_frame_ms: timings.avg_frame_ms,
+            max_frame_ms: timings.max_frame_ms,
+            sections: timings
+                .sections
+                .iter()
+                .map(|s| GpuSection {
+                    name: s.name,
+                    avg_ms: s.avg_ms,
+                    max_ms: s.max_ms,
+                    share_percent: s.avg_ms * 100.0 / total,
+                })
+                .collect(),
+        }
+    }
+}
+
+const HISTOGRAM_MS: [f32; 9] = [0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 50.0];
+
+fn histogram(intervals: &[f32]) -> Vec<(String, usize)> {
+    let mut counts = vec![0usize; HISTOGRAM_MS.len() + 1];
+    for &ms in intervals {
+        let bucket = HISTOGRAM_MS.iter().position(|&edge| ms < edge);
+        counts[bucket.unwrap_or(HISTOGRAM_MS.len())] += 1;
+    }
+    let mut lower = 0.0;
+    let mut rows = Vec::with_capacity(counts.len());
+    for (index, count) in counts.into_iter().enumerate() {
+        let label = match HISTOGRAM_MS.get(index) {
+            Some(&upper) => format!("{lower}-{upper} ms"),
+            None => format!("{lower} ms and more"),
+        };
+        if let Some(&upper) = HISTOGRAM_MS.get(index) {
+            lower = upper;
+        }
+        rows.push((label, count));
+    }
+    rows
+}
+
+fn frames_per_second(begins: &[f32], warmup: f32) -> Vec<usize> {
+    let mut seconds = Vec::new();
+    for &at in begins {
+        let second = (at - warmup).max(0.0) as usize;
+        if seconds.len() <= second {
+            seconds.resize(second + 1, 0);
+        }
+        seconds[second] += 1;
+    }
+    seconds
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Entry {
     Demo,
+    Benchmark,
     World(String),
 }
 
@@ -172,7 +309,67 @@ impl FrameStats {
             fps_limit: var("MAKO_FRAME_STATS_FPS_LIMIT").and_then(|v| v.parse().ok()),
             world,
             entered: false,
+            benchmark: false,
+            summary: None,
         })
+    }
+
+    pub fn benchmark(
+        warmup: u64,
+        seconds: u64,
+        window: Option<(u32, u32)>,
+        fullscreen: bool,
+    ) -> Self {
+        let warmup = warmup.to_string();
+        let seconds = seconds.to_string();
+        let mut stats = Self::from_vars(|key| match key {
+            "MAKO_FRAME_STATS" | "MAKO_FRAME_STATS_DEMO" => Some("1".into()),
+            "MAKO_FRAME_STATS_WARMUP" => Some(warmup.clone()),
+            "MAKO_FRAME_STATS_SECONDS" => Some(seconds.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| unreachable!("the frame stats switch is set"));
+        stats.window = window;
+        stats.fullscreen = fullscreen;
+        stats.benchmark = true;
+        stats
+    }
+
+    pub fn summary(&self) -> Option<&Summary> {
+        self.summary.as_ref()
+    }
+
+    pub fn recording(&self) -> bool {
+        self.recording
+    }
+
+    pub fn add_gpu(&mut self, timings: &GpuTimings) {
+        let Some(summary) = &mut self.summary else {
+            return;
+        };
+        if summary.gpu.is_some() {
+            return;
+        }
+        let gpu = GpuSummary::from_timings(timings);
+        if gpu.frames == 0 {
+            eprintln!("gpu timing ({}): no frames measured", gpu.mode);
+        } else {
+            eprintln!(
+                "gpu timing ({}): {} frames, avg {:.4} ms, worst {:.4} ms, {} frames not measured",
+                gpu.mode, gpu.frames, gpu.avg_frame_ms, gpu.max_frame_ms, gpu.skipped_frames
+            );
+            eprintln!(
+                "{:<16} {:>9} {:>9} {:>7}",
+                "gpu section", "mean ms", "max ms", "share"
+            );
+            for s in &gpu.sections {
+                eprintln!(
+                    "{:<16} {:>9.4} {:>9.4} {:>6.1}%",
+                    s.name, s.avg_ms, s.max_ms, s.share_percent
+                );
+            }
+        }
+        summary.gpu = Some(gpu);
     }
 
     pub fn entry(&mut self) -> Option<Entry> {
@@ -180,6 +377,9 @@ impl FrameStats {
             return None;
         }
         self.entered = true;
+        if self.benchmark {
+            return Some(Entry::Benchmark);
+        }
         Some(self.world.clone().map_or(Entry::Demo, Entry::World))
     }
 
@@ -203,6 +403,9 @@ impl FrameStats {
     pub fn begin(&mut self, now: Instant) {
         let was_recording = self.recording;
         self.recording = now.duration_since(self.started) >= self.warmup;
+        if self.recording && !was_recording {
+            mako_sysmem::threads::reset();
+        }
         if was_recording {
             if let Some(last) = self.last_begin {
                 self.intervals
@@ -267,6 +470,8 @@ impl FrameStats {
             .filter(|&&ms| f64::from(ms) > average * 2.0)
             .count();
         self.report_worst();
+        let per_second = frames_per_second(&self.begins, self.warmup.as_secs_f32());
+        let buckets = histogram(&self.intervals);
         self.intervals.sort_by(|a, b| b.total_cmp(a));
         let low = |share: usize| {
             let worst = &self.intervals[..frames.div_ceil(share)];
@@ -286,6 +491,21 @@ impl FrameStats {
             "frame time: avg {average:.4} ms, 1% low {low_1:.0} fps, 0.1% low {low_01:.0} fps, worst frame {:.3} ms, {stutters} frames over 2x the average",
             self.intervals[0],
         );
+        self.summary = Some(Summary {
+            frames,
+            seconds: total / 1000.0,
+            fps: drawn,
+            presented_per_second: shown,
+            low_1_percent_fps: low_1,
+            low_01_percent_fps: low_01,
+            average_ms: average,
+            p99_ms: f64::from(self.intervals[frames / 100]),
+            worst_ms: f64::from(self.intervals[0]),
+            histogram: buckets,
+            frames_per_second: per_second,
+            gpu: None,
+            threads: thread_summaries(),
+        });
         let (shown_p99, shown_worst, shown_over) = self.report_shown();
         self.input_delays.sort_by(f32::total_cmp);
         let (input_avg, input_p99) = if self.input_delays.is_empty() {
@@ -308,7 +528,7 @@ impl FrameStats {
             self.intervals[0],
         );
         eprintln!(
-            "{:<12} {:>9} {:>9} {:>9} {:>7}  (submit and present run on the render thread)",
+            "{:<12} {:>9} {:>9} {:>9} {:>7}  (finish runs on the encode thread, submit and present on the render thread)",
             "stage", "mean ms", "p50 ms", "p99 ms", "share"
         );
         for (name, samples) in PHASES.iter().zip(&mut self.phases) {
@@ -464,6 +684,35 @@ mod tests {
         let mut empty =
             stats(&[("MAKO_FRAME_STATS", "1"), ("MAKO_FRAME_STATS_WORLD", "")]).unwrap();
         assert_eq!(empty.entry(), None);
+    }
+
+    #[test]
+    fn the_histogram_puts_each_frame_in_one_bucket() {
+        let rows = histogram(&[0.01, 0.07, 0.07, 0.3, 60.0]);
+        assert_eq!(rows.len(), HISTOGRAM_MS.len() + 1);
+        assert_eq!(rows[0], ("0-0.05 ms".to_string(), 1));
+        assert_eq!(rows[1].1, 2);
+        assert_eq!(rows[3].1, 1);
+        assert_eq!(rows.last().map(|row| row.1), Some(1));
+        assert_eq!(rows.iter().map(|row| row.1).sum::<usize>(), 5);
+    }
+
+    #[test]
+    fn frames_are_counted_per_second_after_the_warmup() {
+        assert_eq!(
+            frames_per_second(&[4.1, 4.5, 5.2, 6.9, 6.95], 4.0),
+            vec![2, 1, 2]
+        );
+    }
+
+    #[test]
+    fn a_benchmark_enters_its_own_world_once() {
+        let mut stats = FrameStats::benchmark(10, 60, Some((1280, 720)), false);
+        assert!(stats.benchmark);
+        assert_eq!(stats.scene, Scene::Still);
+        assert_eq!(stats.window, Some((1280, 720)));
+        assert_eq!(stats.entry(), Some(Entry::Benchmark));
+        assert_eq!(stats.entry(), None);
     }
 
     #[test]

@@ -9,7 +9,8 @@ use glam::{Mat4, Vec3};
 use mako_assets::{BlockAtlas, Image, MinecraftDir, ResourcePack, VersionJar};
 use mako_audio::{MusicContext, Volumes};
 use mako_integrated_server::{
-    GameMode, PlayerData, SavedTiles, Saves, Terrain, now_ms, random_seed, read_player, read_tiles,
+    ChunkStore, GameMode, PlayerData, SavedTiles, Saves, Terrain, now_ms, random_seed, read_player,
+    read_tiles,
 };
 use mako_inventory::{Key, creative::KeyPress, items::armor_points, text_edit::EditKey};
 use mako_physics::{
@@ -26,10 +27,10 @@ use mako_render::player_model::first_person_display_matrix;
 use mako_render::sections_affected_by;
 use mako_render::{
     Boxes, Camera, Cape, CapeSwing, CartTilt, CloudSettings, DayClock, Dimension, EntityMesh,
-    Frustum, HandArm, HeadItem, INVENTORY_MODEL_SCALE, Lighting, MapCard, MapCardIcon, MeshQueue,
-    MobInstance, MobKind, MobLook, PlayerInstance, PlayerPose, Renderer, Shadows, SkyState,
-    StandInstance, TerrainSettings, WeatherState, backend_candidates, checker_atlas, mesh_sections,
-    name_tag_anchor, rgb, rgba,
+    Frustum, HandArm, HeadItem, HealthLabel, INVENTORY_MODEL_SCALE, Lighting, MapCard, MapCardIcon,
+    MeshQueue, MobInstance, MobKind, MobLook, PlayerInstance, PlayerPose, Renderer, Shadows,
+    SkyState, StandInstance, TerrainSettings, WeatherState, backend_candidates, checker_atlas,
+    mesh_sections, name_tag_anchor, rgb, rgba,
 };
 use mako_world::blocks::{RenderKind, block_def};
 use mako_world::entities::META_ALWAYS_NAME;
@@ -37,8 +38,8 @@ use mako_world::inventory::{ARMOR_SLOTS, ARMOR_START};
 use mako_world::tiles::STANDING_SIGN;
 use mako_world::{
     ColumnPos, EQUIPMENT_SLOTS, Entities, Entity, EntityKind, Medium, OBJECT_ARMOR_STAND,
-    OBJECT_ITEM, OBJECT_ITEM_FRAME, SKIN_PART_CAPE, SLOT_HELD, SectionPos, TileData, TileKind,
-    World, Worn,
+    OBJECT_ITEM, OBJECT_ITEM_FRAME, PlayerInfo, PlayerListUpdate, SECTIONS_PER_COLUMN,
+    SKIN_PART_CAPE, SLOT_HELD, SectionPos, TileData, TileKind, World, Worn,
     item_data::{ITEM_BOW, is_sword},
     mob_size, object_size,
 };
@@ -64,7 +65,7 @@ use crate::demo::{SPAWN, demo_world, section_positions};
 use crate::font::BitmapFont;
 use crate::fov::{self, FovEase};
 use crate::framestats::{MOUSE_COUNTS_PER_EVENT, Scene, spawn_heavy, tick_heavy};
-use crate::game_options::{Clouds, GameOptions};
+use crate::game_options::{Clouds, FullscreenMode, GameOptions};
 use crate::gear;
 use crate::hand::{self, Carried, HandState};
 use crate::heads;
@@ -94,11 +95,13 @@ use crate::projectiles::{Projectiles, shaken_pitch};
 use crate::sandbox::{self, Practice};
 use crate::saves::{PlayerSample, WorldSave};
 use crate::screenshot;
+use crate::screenshot_panel::{Outcome, ScreenshotPanel};
 use crate::server_ui::{invisible_to_viewer, name_tag_visible};
 use crate::settings::Settings;
 use crate::sign_editor::SignEdit;
 use crate::sim::{Mount, Phase, Sim, TICK_SECONDS, camera_pitch, camera_yaw};
 use crate::skins::{Kind, Look, Skins, cache_dir};
+use crate::smooth_scroll::wheel_lines;
 use crate::sound::Sounds;
 use crate::survival::{self, Survival};
 use crate::tab_complete::TabCompletion;
@@ -113,7 +116,10 @@ use crate::widgets::Rect;
 const TITLE: &str = "Mako Client";
 const JOIN_STAGE_TIMEOUT: Duration = Duration::from_secs(25);
 const SMOKE_FRAMES: u32 = 120;
+const BENCHMARK_SHOT_FRAMES: u32 = 120;
 const MAX_HEALTH: f32 = 20.0;
+const UNKNOWN_COMMAND: &str = "Unknown command. Try /help for a list of commands.";
+const LOCAL_PLAYER_UUID: u128 = 0;
 const OWN_DEATH_TICKS: f32 = 20.0;
 const MAX_AIR: i16 = 300;
 const MOB_HORSE: u8 = 100;
@@ -183,6 +189,8 @@ pub struct Options {
     pub name: String,
     pub capture: Option<Capture>,
     pub session: Option<mako_auth::GameSession>,
+    pub benchmark: Option<crate::benchmark::Settings>,
+    pub backends: Option<wgpu::Backends>,
 }
 
 struct Gfx {
@@ -267,6 +275,8 @@ pub struct App {
     mesh_queue: MeshQueue,
     #[cfg(feature = "frame-log")]
     frame_log: Option<crate::framelog::FrameLog>,
+    #[cfg(feature = "frame-log")]
+    latency_log: Option<crate::latency::LatencyLog>,
     hud: Hud,
     tab_completion: TabCompletion,
     font: BitmapFont,
@@ -314,6 +324,8 @@ pub struct App {
     player_name: String,
     game_frames: u32,
     capture_requested: bool,
+    benchmark_shot_wait: Option<u32>,
+    screenshot_panel: ScreenshotPanel,
     wallpaper: crate::wallpaper::Loader,
     panorama_loaded: bool,
     fps: u32,
@@ -344,6 +356,7 @@ pub struct App {
     game_options: GameOptions,
     limiter: FrameLimiter,
     frame_stats: Option<crate::framestats::FrameStats>,
+    world_start: Option<crate::world_start::WorldStart>,
     difficulty: Option<u8>,
     server_reduced_debug: bool,
     music_context: Option<MusicContext>,
@@ -380,13 +393,6 @@ fn settings_path() -> Option<std::path::PathBuf> {
 
 fn options_path() -> Option<std::path::PathBuf> {
     config_dir().map(|dir| dir.join("options.txt"))
-}
-
-fn wheel_lines(delta: MouseScrollDelta) -> f32 {
-    match delta {
-        MouseScrollDelta::LineDelta(_, y) => y,
-        MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
-    }
 }
 
 fn edit_key(code: KeyCode, ctrl: bool) -> Option<EditKey> {
@@ -475,7 +481,7 @@ pub fn cloud_settings(options: &GameOptions) -> CloudSettings {
     }
 }
 
-fn fullscreen_mode(window: &Window) -> Fullscreen {
+fn fullscreen_mode(window: &Window, mode: FullscreenMode) -> Fullscreen {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let wayland = window
         .window_handle()
@@ -486,6 +492,9 @@ fn fullscreen_mode(window: &Window) -> Fullscreen {
     let Some(monitor) = window.current_monitor() else {
         return Fullscreen::Borderless(None);
     };
+    if mode == FullscreenMode::Borderless {
+        return Fullscreen::Borderless(Some(monitor));
+    }
     let desktop = monitor.size();
     let key = |mode: &winit::monitor::VideoModeHandle| {
         (
@@ -499,6 +508,10 @@ fn fullscreen_mode(window: &Window) -> Fullscreen {
         Some(mode) => Fullscreen::Exclusive(mode),
         None => Fullscreen::Borderless(Some(monitor)),
     }
+}
+
+fn fullscreen_kind(fullscreen: Option<&Fullscreen>) -> Option<bool> {
+    fullscreen.map(|f| matches!(f, Fullscreen::Exclusive(_)))
 }
 
 pub fn apply_video_options(renderer: &mut Renderer, options: &GameOptions) {
@@ -902,10 +915,14 @@ impl App {
     pub fn new(options: Options) -> Self {
         let now = Instant::now();
         let settings = Settings::load(settings_path().as_deref());
+        crate::cosmetics::set(settings.cape);
         let volumes = Arc::new(Volumes::default());
         settings.apply_sound(&volumes);
         let sounds = Sounds::new(volumes, !options.smoke, Vec::new());
-        let game_options = GameOptions::load(options_path().as_deref());
+        let mut game_options = GameOptions::load(options_path().as_deref());
+        if let Some(far) = options.benchmark.as_ref().and_then(|b| b.far) {
+            game_options.far_distance = far;
+        }
         crate::tooltip::set_advanced(game_options.advanced_item_tooltips);
         let mut camera = Camera::new(
             Vec3::new(-6.0, 66.0, 8.0),
@@ -957,6 +974,8 @@ impl App {
             mesh_queue: MeshQueue::default(),
             #[cfg(feature = "frame-log")]
             frame_log: crate::framelog::FrameLog::from_env(),
+            #[cfg(feature = "frame-log")]
+            latency_log: crate::latency::LatencyLog::from_env(),
             hud: Hud::new(BitmapFont::from_atlas(&[])),
             tab_completion: TabCompletion::default(),
             font: BitmapFont::from_atlas(&[]),
@@ -1004,6 +1023,8 @@ impl App {
             player_name: options.name.clone(),
             game_frames: 0,
             capture_requested: false,
+            benchmark_shot_wait: None,
+            screenshot_panel: ScreenshotPanel::system(),
             wallpaper: crate::wallpaper::Loader::default(),
             panorama_loaded: false,
             fps: 0,
@@ -1033,7 +1054,19 @@ impl App {
             pack_requests: VecDeque::new(),
             game_options,
             limiter: FrameLimiter::default(),
-            frame_stats: crate::framestats::FrameStats::from_env(),
+            frame_stats: options
+                .benchmark
+                .as_ref()
+                .map(|b| {
+                    crate::framestats::FrameStats::benchmark(
+                        b.warmup,
+                        b.seconds,
+                        Some(b.size),
+                        b.fullscreen,
+                    )
+                })
+                .or_else(crate::framestats::FrameStats::from_env),
+            world_start: None,
             difficulty: None,
             server_reduced_debug: false,
             music_context: None,
@@ -1112,10 +1145,15 @@ impl App {
         let size = window.inner_size();
         let mut failure = None;
         let mut opened = None;
-        for backends in backend_candidates() {
+        let candidates = self
+            .options
+            .backends
+            .map_or_else(backend_candidates, |backends| vec![backends]);
+        for backends in candidates {
             let instance = wgpu::Instance::new(
                 wgpu::InstanceDescriptor {
                     backends,
+                    flags: mako_render::instance_flags(backends),
                     ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window.clone()))
                 }
                 .with_env(),
@@ -1152,6 +1190,12 @@ impl App {
             (None, None) => bail!("no graphics backend is available"),
         };
         if self.frame_stats.is_some() {
+            renderer.track_presents();
+            renderer.set_gpu_timing(std::env::var_os("MAKO_GPU_TIMING").is_none_or(|v| v != "0"));
+            log::info!("gpu timing: {}", renderer.gpu_timing_mode().name());
+        }
+        #[cfg(feature = "frame-log")]
+        if self.latency_log.is_some() {
             renderer.track_presents();
         }
         let info = renderer.adapter_info();
@@ -1259,9 +1303,11 @@ impl App {
         gfx.renderer.set_brightness(options.gamma);
         apply_video_options(&mut gfx.renderer, options);
         let want_fs = options.fullscreen || self.frame_stats.as_ref().is_some_and(|s| s.fullscreen);
-        if !self.options.smoke && gfx.window.fullscreen().is_some() != want_fs {
-            gfx.window
-                .set_fullscreen(want_fs.then(|| fullscreen_mode(&gfx.window)));
+        let wanted = want_fs.then(|| fullscreen_mode(&gfx.window, options.fullscreen_mode));
+        let changed =
+            fullscreen_kind(gfx.window.fullscreen().as_ref()) != fullscreen_kind(wanted.as_ref());
+        if !self.options.smoke && changed {
+            gfx.window.set_fullscreen(wanted);
             if want_fs && gfx.window.fullscreen().is_none() {
                 gfx.window
                     .set_fullscreen(Some(Fullscreen::Borderless(None)));
@@ -1326,7 +1372,7 @@ impl App {
         let options = &self.game_options;
         ClientSettingsConfig {
             locale: options.locale().to_string(),
-            view_distance: i8::try_from(options.render_distance).unwrap_or(i8::MAX),
+            view_distance: crate::net::protocol_view_distance(options.render_distance),
             chat_mode: options.chat_mode(),
             chat_colors: options.chat_colors,
             skin_parts: options.skin_parts_byte(),
@@ -1416,6 +1462,19 @@ impl App {
         self.hud = self.new_hud();
         self.hud.set_lang(self.lang.clone());
         self.hud.server_ui.set_local_name(&self.player_name);
+        if self.net.is_none() {
+            self.world
+                .players
+                .apply(PlayerListUpdate::Add(vec![PlayerInfo {
+                    uuid: LOCAL_PLAYER_UUID,
+                    name: self.player_name.clone(),
+                    properties: Vec::new(),
+                    gamemode: 0,
+                    ping: 0,
+                    display_name: None,
+                    textures: None,
+                }]));
+        }
         self.perspective = Perspective::First;
         self.game_frames = 0;
         self.capture_requested = false;
@@ -1459,8 +1518,36 @@ impl App {
         log::info!("entered the demo world");
     }
 
+    fn enter_benchmark(&mut self, event_loop: &ActiveEventLoop) {
+        match crate::benchmark::fresh_world() {
+            Ok((saves, folder)) => {
+                self.enter_world_in(&saves, &folder);
+                if !self.in_game {
+                    self.fail_benchmark(
+                        event_loop,
+                        anyhow::anyhow!("cannot open the benchmark world"),
+                    );
+                }
+            }
+            Err(error) => self.fail_benchmark(event_loop, error),
+        }
+    }
+
+    fn fail_benchmark(&mut self, event_loop: &ActiveEventLoop, error: anyhow::Error) {
+        log::error!("benchmark failed: {error:#}");
+        if let Err(write) = crate::benchmark::save_error(&format!("{error:#}")) {
+            log::warn!("{write:#}");
+        }
+        self.error = Some(error);
+        event_loop.exit();
+    }
+
     fn enter_world(&mut self, folder: &str) {
-        let saves = Saves::new(singleplayer_dir());
+        self.enter_world_in(&Saves::new(singleplayer_dir()), folder);
+    }
+
+    fn enter_world_in(&mut self, saves: &Saves, folder: &str) {
+        let started = Instant::now();
         let opened = saves.open(folder).and_then(|(meta, store)| {
             let dir = saves.dir(folder)?;
             Ok((meta, store, dir))
@@ -1470,6 +1557,16 @@ impl App {
             Err(error) => {
                 log::warn!("cannot open the world {folder}: {error}");
                 self.menu.show_world_error(error.to_string());
+                return;
+            }
+        };
+        let saved = read_tiles(&save_dir).and_then(|tiles| Ok((tiles, read_player(&save_dir)?)));
+        let (saved_tiles, player_data) = match saved {
+            Ok(saved) => saved,
+            Err(error) => {
+                log::warn!("cannot open the world {folder}: {error}");
+                self.menu
+                    .show_world_error(format!("Cannot open the world: {error}"));
                 return;
             }
         };
@@ -1487,20 +1584,6 @@ impl App {
                 return;
             }
         };
-        let saved_tiles = match read_tiles(&save_dir) {
-            Ok(tiles) => tiles,
-            Err(error) => {
-                log::warn!("cannot read the tiles of {folder}: {error}");
-                SavedTiles::default()
-            }
-        };
-        let player_data = match read_player(&save_dir) {
-            Ok(data) => data,
-            Err(error) => {
-                log::warn!("cannot read the player of {folder}: {error}");
-                PlayerData::default()
-            }
-        };
         let resume = meta.player.filter(|_| !player_data.dead);
         let terrain = Terrain::with_generator(meta.seed, meta.generator);
         let surface = Arc::new(WorldSurface::new(terrain, &store));
@@ -1510,6 +1593,12 @@ impl App {
             resume.map(|player| [player.x, player.y, player.z]),
         );
         self.reset_world();
+        if let Some(benchmark) = &self.options.benchmark {
+            self.mobs = Mobs::seeded(crate::survival::Rng::new(crate::benchmark::SEED as u64));
+            if !benchmark.mobs {
+                self.mobs.stop_spawning();
+            }
+        }
         if let Some(gfx) = &mut self.gfx {
             gfx.renderer.set_lod_source(Some(surface));
         }
@@ -1559,6 +1648,9 @@ impl App {
         }
         self.block_ticks = Some(BlockTicks::new(&mut self.world, meta.generator));
         self.set_local_gamemode(mode);
+        let mut timer = crate::world_start::WorldStart::new(started);
+        timer.opened(Instant::now());
+        self.world_start = Some(timer);
         log::info!("entered the world {folder}");
     }
 
@@ -1610,13 +1702,22 @@ impl App {
             .survival
             .as_ref()
             .map_or_else(SavedTiles::default, |survival| survival.saved_tiles());
+        let mut fallback = ChunkStore::default();
+        let (evicted, mirror) = match self.sandbox.as_mut() {
+            Some(session) => (session.take_evicted(), session.saved_mut()),
+            None => (Vec::new(), &mut fallback),
+        };
         save.capture(
             &mut self.world,
             sample,
             (data, tiles),
             now_ms(),
             Instant::now(),
-            force,
+            crate::saves::Carry {
+                force,
+                evicted,
+                mirror,
+            },
         );
     }
 
@@ -1645,6 +1746,7 @@ impl App {
     fn reset_world(&mut self) {
         self.net = None;
         self.sandbox = None;
+        self.world_start = None;
         if let Some(gfx) = &mut self.gfx {
             gfx.renderer.set_lod_source(None);
         }
@@ -1742,6 +1844,7 @@ impl App {
             }
             MenuEvent::Options => self.options_menu.open(false, None),
             MenuEvent::Themes => self.mod_menu.open_themes(),
+            MenuEvent::Mods => self.mod_menu.open(crate::mod_menu::Page::Mods),
         }
     }
 
@@ -2469,10 +2572,10 @@ impl App {
                         match effect {
                             mako_physics::ClickParticle::Hit { block, face } => {
                                 let state = world.block(block[0], block[1], block[2]);
-                                particles.hit(block, state, face);
+                                particles.hit(world, block, state, face);
                             }
                             mako_physics::ClickParticle::Broke { block, state } => {
-                                particles.broke(block, state)
+                                particles.broke(world, block, state)
                             }
                             mako_physics::ClickParticle::ItemCrack {
                                 item,
@@ -2594,6 +2697,7 @@ impl App {
                             player.z.floor() as i32,
                         );
                         particles.sprint(
+                            world,
                             [player.x, player.y, player.z],
                             [player.motion_x, player.motion_y, player.motion_z],
                             below,
@@ -2653,6 +2757,10 @@ impl App {
             for (id, event) in self.mobs.drain_events() {
                 self.animator.event(id, event);
             }
+            for sound in self.mobs.drain_sounds() {
+                self.sounds
+                    .named(sound.event, sound.at, sound.volume, sound.pitch);
+            }
             self.animator.track(&self.world.entities);
             self.projectiles.sync(&self.world.entities);
             self.sync_local_vitals();
@@ -2689,38 +2797,43 @@ impl App {
     fn poll_practice(&mut self) {
         let x = self.sim.player.x;
         let z = self.sim.player.z;
-        let added = self
-            .sandbox
-            .as_mut()
-            .map(|session| session.grow(x, z))
-            .unwrap_or_default();
+        let view = self.game_options.render_distance;
+        let Some(session) = self.sandbox.as_mut() else {
+            return;
+        };
+        session.set_view(view);
+        session.set_ram_cap(self.game_options.chunk_cache_mib);
+        let removed = session.grow(x, z);
+        let mut dropped = Vec::new();
+        for (cx, cz) in removed {
+            let pos = mako_world::ColumnPos { x: cx, z: cz };
+            let edited = self.world.is_edited(pos);
+            if let Some(column) = self.world.remove_column(pos) {
+                if edited {
+                    session.keep_edited(cx, cz, crate::saves::saved_chunk(&column));
+                }
+                session.park(cx, cz, column);
+                for y in 0..SECTIONS_PER_COLUMN as i32 {
+                    dropped.push(SectionPos { x: cx, y, z: cz });
+                }
+            }
+        }
+        self.mesh_queue.push(&dropped);
         let time = self.survival.as_ref().map_or(0, Survival::time_of_day);
-        for (cx, cz, column) in added {
-            self.world
-                .insert_column(mako_world::ColumnPos { x: cx, z: cz }, column);
+        let mut relit = Vec::new();
+        session.deliver(|(cx, cz, column)| {
+            self.world.insert_lit_column(
+                mako_world::ColumnPos { x: cx, z: cz },
+                column,
+                &mut relit,
+            );
             if let Some(survival) = &self.survival {
                 survival.tiles().restore_signs(&mut self.world, (cx, cz));
             }
-            self.queue_column(cx, cz);
+            self.mesh_queue.push(&relit);
+            relit.clear();
             self.mobs.populate(&self.world, (cx, cz), time);
-        }
-    }
-
-    fn queue_column(&mut self, cx: i32, cz: i32) {
-        let Some(column) = self.world.column(mako_world::ColumnPos { x: cx, z: cz }) else {
-            return;
-        };
-        let mut positions = Vec::new();
-        for (y, section) in column.sections.iter().enumerate() {
-            if section.is_some() {
-                positions.push(SectionPos {
-                    x: cx,
-                    y: y as i32,
-                    z: cz,
-                });
-            }
-        }
-        self.mesh_queue.push(&positions);
+        });
     }
 
     fn outline_target(&mut self) -> Option<(Vec3, Vec3)> {
@@ -2871,6 +2984,7 @@ impl App {
 
     fn save_settings(&mut self) {
         self.settings.capture_sound(self.sounds.volumes());
+        self.settings.cape = crate::cosmetics::current();
         if let Err(error) = self.settings.save(settings_path().as_deref()) {
             log::warn!("cannot save settings: {error}");
         }
@@ -3263,10 +3377,10 @@ impl App {
                 self.input.set(Action::Sneak, pressed);
             }
             Action::PlayerList => self.hud.server_ui.set_tab_down(pressed),
-            Action::Chat if first && self.net.is_some() => {
+            Action::Chat if first && self.in_game => {
                 self.open_screen(Screen::Chat(String::new()));
             }
-            Action::Command if first && self.net.is_some() => {
+            Action::Command if first && self.in_game => {
                 self.open_screen(Screen::Chat("/".to_string()));
             }
             Action::Inventory if first => self.open_container(),
@@ -3297,6 +3411,7 @@ impl App {
             && self.hud.screen == Screen::Playing
             && !self.mod_menu.is_open()
             && !self.options_menu.is_open()
+            && !self.frame_stats.as_ref().is_some_and(|s| s.benchmark)
         {
             self.open_screen(Screen::Paused);
         } else {
@@ -3522,7 +3637,9 @@ impl App {
 
     fn open_mod_menu(&mut self) {
         self.mod_menu.open(crate::mod_menu::Page::HudEditor);
+        self.mod_menu.set_options(&self.game_options);
         self.hud.server_ui.set_tab_down(false);
+        self.center_mod_menu_cursor();
         self.set_grab(false);
     }
 
@@ -3640,6 +3757,7 @@ impl App {
         };
         let (width, height) = gfx.renderer.size();
         let view = Viewport::new(width, height, self.gui_scale(width, height));
+        self.mod_menu.set_options(&self.game_options);
         let info = self.hud_info();
         let ping = self.hud_ping();
         let keys = self.input.hud_keys(self.attack_held, self.use_held);
@@ -3693,30 +3811,34 @@ impl App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let (x, y) = (position.x as f32, position.y as f32);
+                crate::cosmetics::pointer(x / view.menu_scale(), y / view.menu_scale());
                 self.mod_menu.cursor(x, y, view, &mut self.mods, &frame);
+                self.apply_mod_menu_options();
                 return true;
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button,
                 ..
-            } => self.mod_menu.press(*button, view, &mut self.mods, &frame),
+            } => {
+                if *button == MouseButton::Left && crate::cosmetics::click() {
+                    self.save_settings();
+                    return true;
+                }
+                self.mod_menu.press(*button, view, &mut self.mods, &frame)
+            }
             WindowEvent::MouseInput {
                 state: ElementState::Released,
                 button,
                 ..
             } => {
                 self.mod_menu.release(*button, &mut self.mods);
+                self.apply_mod_menu_options();
                 return true;
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                self.mod_menu.wheel(
-                    wheel_notches(*delta),
-                    self.shift,
-                    view,
-                    &mut self.mods,
-                    &frame,
-                );
+                self.mod_menu
+                    .scroll(*delta, self.shift, view, &mut self.mods, &frame);
                 return true;
             }
             WindowEvent::KeyboardInput { event, .. } => {
@@ -3731,6 +3853,17 @@ impl App {
                 if self.ctrl && code == KeyCode::KeyZ && self.mod_menu.undo(&mut self.mods) {
                     return true;
                 }
+                let edit = match code {
+                    KeyCode::Backspace => Some(EditKey::Backspace),
+                    _ => edit_key(code, self.ctrl),
+                };
+                if let Some(edit) = edit
+                    && self
+                        .mod_menu
+                        .edit_search(edit, self.ctrl, self.shift, &mut self.clipboard)
+                {
+                    return true;
+                }
                 self.mod_menu
                     .key(code, event.text.as_deref(), self.shift, &mut self.mods)
             }
@@ -3739,10 +3872,39 @@ impl App {
         if outcome.click {
             self.sounds.ui_click();
         }
+        self.apply_mod_menu_options();
         if outcome.closed && self.in_game && self.game_focused() {
             self.set_grab(true);
         }
         true
+    }
+
+    fn apply_mod_menu_options(&mut self) {
+        if let Some(options) = self.mod_menu.take_options() {
+            self.game_options = options;
+            self.apply_options();
+            self.hud
+                .set_chat_settings(ChatSettings::from_options(&self.game_options));
+        }
+        if self.mod_menu.take_save() {
+            self.save_options();
+            self.save_settings();
+        }
+    }
+
+    fn center_mod_menu_cursor(&mut self) {
+        let Some(gfx) = &self.gfx else {
+            return;
+        };
+        let (width, height) = gfx.renderer.size();
+        let view = Viewport::new(width, height, self.gui_scale(width, height));
+        let Some((x, y)) = self.mod_menu.take_cursor_request(view) else {
+            return;
+        };
+        let center = winit::dpi::PhysicalPosition::new(f64::from(x), f64::from(y));
+        if let Err(error) = gfx.window.set_cursor_position(center) {
+            log::debug!("cannot move the cursor to the centre: {error}");
+        }
     }
 
     fn view_frustum(&self, camera: &Camera) -> Frustum {
@@ -3801,7 +3963,11 @@ impl App {
 
     fn send_typed_chat(&mut self, text: &str) {
         if self.hud.can_send_chat(text) {
-            self.send_chat(text);
+            if self.net.is_some() {
+                self.send_chat(text);
+            } else {
+                self.local_chat(text);
+            }
             return;
         }
         let message = self
@@ -3814,6 +3980,25 @@ impl App {
             1,
             Instant::now(),
         );
+    }
+
+    fn local_chat(&mut self, text: &str) {
+        let now = Instant::now();
+        let white = mako_render::rgb(0xffffff);
+        if text.starts_with('/') {
+            let message = self
+                .lang
+                .get("commands.generic.notFound")
+                .unwrap_or(UNKNOWN_COMMAND);
+            let line = format!("\u{a7}c{message}");
+            self.hud.push_chat(chat::legacy(&line, white), 0, now);
+            return;
+        }
+        if text.trim().is_empty() {
+            return;
+        }
+        let line = format!("<{}> {text}", self.player_name);
+        self.hud.push_chat(chat::legacy(&line, white), 0, now);
     }
 
     fn tab_complete_chat(&mut self, mut text: String) {
@@ -4019,6 +4204,45 @@ impl App {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn push_health_label(
+        &self,
+        mesh: &mut EntityMesh,
+        anchor: Vec3,
+        (right, up): (Vec3, Vec3),
+        health: f32,
+        max_health: Option<f32>,
+        hearts_style: bool,
+        sneaking: bool,
+    ) {
+        let color = rgb(health_tag::color(health, max_health));
+        match health_tag::heart_count(health, hearts_style) {
+            Some(count) => mesh.health_label(
+                anchor,
+                right,
+                up,
+                HealthLabel::Hearts::<std::iter::Empty<(u8, f32)>>(count),
+                color,
+                sneaking,
+            ),
+            None => {
+                let mut buffer = itoa::Buffer::new();
+                let text = health_tag::text(health, false, &mut buffer);
+                mesh.health_label(
+                    anchor,
+                    right,
+                    up,
+                    HealthLabel::Number {
+                        width: self.font.width(text),
+                        glyphs: self.font.glyph_positions(text),
+                    },
+                    color,
+                    sneaking,
+                );
+            }
+        }
+    }
+
     fn push_mob_label(
         &self,
         mesh: &mut EntityMesh,
@@ -4036,7 +4260,8 @@ impl App {
             .entities
             .custom_name(id)
             .filter(|_| entity.meta_int(META_ALWAYS_NAME) != 0);
-        let health = hearts_style.zip(entity.reported_health.filter(|h| *h > 0.0));
+        let health =
+            hearts_style.zip(health_tag::known(entity.reported_health).filter(|h| *h > 0.0));
         if name.is_none() && health.is_none() {
             return;
         }
@@ -4054,17 +4279,13 @@ impl App {
         let up = right.cross(forward).normalize_or_zero();
         let mut line = top + Vec3::Y * mako_render::player_model::NAME_TAG_LIFT;
         if let Some((hearts_style, health)) = health {
-            let mut buffer = itoa::Buffer::new();
-            let text = health_tag::text(health, hearts_style, &mut buffer);
-            let color = rgb(health_tag::color(health, entity.max_health));
-            mesh.label_colored(
+            self.push_health_label(
+                mesh,
                 line,
-                right,
-                up,
-                self.font.width(text),
-                self.font
-                    .glyph_positions(text)
-                    .map(move |(code, x)| (code, x, color)),
+                (right, up),
+                health,
+                entity.max_health,
+                hearts_style,
                 false,
             );
             line += up * BELOW_NAME_LIFT;
@@ -4547,18 +4768,16 @@ impl App {
                 .as_ref()
                 .filter(|_| !sneaking && distance < BELOW_NAME_RANGE * BELOW_NAME_RANGE);
             let mut line = anchor;
-            if let Some(health) = entity.reported_health.filter(|_| health_on) {
-                let mut buffer = itoa::Buffer::new();
-                let text = health_tag::text(health, hearts_style, &mut buffer);
-                let color = rgb(health_tag::color(health, entity.max_health));
-                mesh.label_colored(
+            if let Some(health) = health_tag::known(entity.reported_health)
+                .filter(|_| health_on && !entity.is_invisible())
+            {
+                self.push_health_label(
+                    mesh,
                     line,
-                    right,
-                    up,
-                    self.font.width(text),
-                    self.font
-                        .glyph_positions(text)
-                        .map(move |(code, x)| (code, x, color)),
+                    (right, up),
+                    health,
+                    entity.max_health,
+                    hearts_style,
                     sneaking,
                 );
                 line += up * BELOW_NAME_LIFT;
@@ -4689,6 +4908,16 @@ impl App {
     }
 
     fn own_look(&self) -> Look {
+        let mut look = self.own_skin_look();
+        if !self.mods.nick_hides_skin()
+            && let Some((key, png)) = crate::cosmetics::current().texture()
+        {
+            look.cape = self.skins.embedded_cape(key, png);
+        }
+        look
+    }
+
+    fn own_skin_look(&self) -> Look {
         let session = self.options.session.as_ref();
         let own = self.net.as_ref().and_then(NetSession::uuid);
         if self.mods.nick_hides_skin() {
@@ -4746,16 +4975,19 @@ impl App {
             hurt: self.own_death > 0.0,
             death: self.own_death,
             skin: look.skin,
-            cape: look.cape.map(|slot| Cape {
-                slot,
-                swing: CapeSwing::new(
-                    sample.chase,
-                    sample.body_yaw,
-                    sample.walked,
-                    sample.bob,
-                    player.sneaking,
-                ),
-            }),
+            cape: look
+                .cape
+                .filter(|_| self.game_options.skin_parts_byte() & SKIN_PART_CAPE != 0)
+                .map(|slot| Cape {
+                    slot,
+                    swing: CapeSwing::new(
+                        sample.chase,
+                        sample.body_yaw,
+                        sample.walked,
+                        sample.bob,
+                        player.sneaking,
+                    ),
+                }),
             layers: self.game_options.skin_parts_byte(),
             local: true,
             armour: gear::armour_from(equipment),
@@ -5141,6 +5373,9 @@ impl App {
     }
 
     fn finish_screenshot(&mut self, event_loop: &ActiveEventLoop) {
+        if self.benchmark_shot_wait.is_some() {
+            return;
+        }
         if self.in_game {
             self.game_frames += 1;
             if let Some(capture) = &self.options.capture {
@@ -5172,11 +5407,25 @@ impl App {
             event_loop.exit();
             return;
         }
-        let saved = screenshots_dir()
-            .and_then(|dir| screenshot::save(&dir, &shot, std::time::SystemTime::now()));
-        let now = Instant::now();
-        match saved {
-            Ok(path) => {
+        let taken = std::time::SystemTime::now();
+        self.screenshot_panel.begin(
+            shot,
+            move |shot| screenshots_dir().and_then(|dir| screenshot::save(&dir, shot, taken)),
+            Instant::now(),
+        );
+    }
+
+    fn update_screenshot_panel(&mut self, now: Instant) {
+        if self.screenshot_panel.is_idle() {
+            return;
+        }
+        let size = self
+            .gfx
+            .as_mut()
+            .filter(|_| !self.grabbed)
+            .map(|gfx| gfx.renderer.ui_mut().size());
+        match self.screenshot_panel.update(now, size) {
+            Some(Outcome::Saved(path)) => {
                 let name = path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -5190,12 +5439,42 @@ impl App {
                 self.hud.push_chat(spans, 1, now);
                 log::info!("saved screenshot {}", path.display());
             }
-            Err(error) => {
-                let text = format!("\u{a7}cFailed to save screenshot: {error:#}");
+            Some(Outcome::Failed(error)) => {
+                let text = format!("\u{a7}cFailed to save screenshot: {error}");
                 self.hud
                     .push_chat(chat::legacy(&text, mako_render::rgb(0xffffff)), 1, now);
             }
+            Some(Outcome::Published(link)) => {
+                mako_inventory::text_edit::Clipboard::set(&mut self.clipboard, &link);
+                let text = format!("Screenshot link copied: {link}");
+                self.hud
+                    .push_chat(chat::legacy(&text, mako_render::rgb(0xffffff)), 1, now);
+            }
+            None => {}
         }
+    }
+
+    fn screenshot_panel_click(&mut self, event: &WindowEvent) -> bool {
+        if !matches!(
+            event,
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            }
+        ) || !self.screenshot_panel.is_shown()
+        {
+            return false;
+        }
+        let Some(gfx) = &mut self.gfx else {
+            return false;
+        };
+        let size = gfx.renderer.ui_mut().size();
+        let consumed = self.screenshot_panel.click(size, Instant::now());
+        if consumed {
+            self.sounds.ui_click();
+        }
+        consumed
     }
 
     fn mark_input(&mut self, at: Instant) {
@@ -5284,7 +5563,8 @@ impl App {
         profiling::finish_frame!();
         profiling::scope!("frame");
         let now = Instant::now();
-        let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
+        let elapsed = now.duration_since(self.last_frame).as_secs_f32();
+        let dt = elapsed.min(0.1);
         self.last_frame = now;
         if self.options.connect.is_none()
             && !self.in_game
@@ -5293,6 +5573,7 @@ impl App {
         {
             match entry {
                 crate::framestats::Entry::Demo => self.enter_demo(),
+                crate::framestats::Entry::Benchmark => self.enter_benchmark(event_loop),
                 crate::framestats::Entry::World(folder) => self.enter_world(&folder),
             }
         }
@@ -5358,7 +5639,7 @@ impl App {
             }
         }
         if self.in_game && self.physics_active() && !world_paused {
-            if let Err(error) = self.run_physics(dt) {
+            if let Err(error) = self.run_physics(elapsed) {
                 self.leave_game(Page::Disconnected {
                     kind: DisconnectKind::Lost,
                     reason: format!("{error:#}"),
@@ -5450,6 +5731,8 @@ impl App {
         self.hud.advance(dt, &info);
         self.hud.border_warning = self.border_warning(now);
         let render_camera = self.render_camera(dt);
+        #[cfg(feature = "frame-log")]
+        let camera_read = Instant::now();
         let cps = (
             self.mods.left_clicks.rate(now),
             self.mods.right_clicks.rate(now),
@@ -5651,6 +5934,13 @@ impl App {
                     &self.lang,
                     &self.world.effects,
                 );
+                self.screenshot_panel.draw(
+                    ui,
+                    &self.font,
+                    self.mods.config.accent,
+                    now,
+                    !self.grabbed,
+                );
             }
         } else {
             self.menu
@@ -5664,6 +5954,7 @@ impl App {
             scale_for(width, height, self.game_options.gui_scale),
         );
         self.mod_menu.draw(ui, view, &self.mods, &frame);
+        crate::cosmetics::end_frame();
         if let Some(menu) = &self.pack_menu {
             menu.draw(ui, &self.font, &self.lang);
         }
@@ -5702,20 +5993,80 @@ impl App {
         self.menu.pump_icons(&gfx.renderer);
         self.tile_view
             .pump_banners(&self.item_icons.banners(), &gfx.renderer);
+        #[cfg(feature = "frame-log")]
+        let timed = self.frame_stats.is_some() || self.latency_log.is_some();
+        #[cfg(not(feature = "frame-log"))]
+        let timed = self.frame_stats.is_some();
+        let before_render = if timed {
+            t_phase.elapsed()
+        } else {
+            Duration::ZERO
+        };
+        #[cfg(feature = "frame-log")]
+        let presented_before = gfx.renderer.presented_frames();
+        let rendered = gfx.renderer.render(&render_camera);
+        let sent = timed.then(Instant::now);
+        #[cfg(feature = "frame-log")]
+        let mesh_pending = self.mesh_queue.len();
         self.chunk_updates = self.mesh_queue.pump(
             &self.world,
             gfx.renderer.world_mut(),
             self.camera.position,
             MESH_BUDGET,
         );
-        if let Some(s) = &mut self.frame_stats {
-            s.phase(3, t_phase.elapsed());
-            t_phase = Instant::now();
-        }
-        if !gfx.renderer.render(&render_camera) {
+        let pumped = sent.map_or(Duration::ZERO, |sent| sent.elapsed());
+        if !rendered {
             return;
         }
+        #[cfg(feature = "frame-log")]
+        if let (Some(log), Some(sent)) = (&mut self.latency_log, sent) {
+            if !log.has_header() {
+                let info = gfx.renderer.adapter_info();
+                log.set_header(format!(
+                    "# adapter={} backend={:?} driver={} {} present_mode={:?} vsync={} fps_limit={:?}",
+                    info.name,
+                    info.backend,
+                    info.driver,
+                    info.driver_info,
+                    gfx.renderer.present_mode(),
+                    gfx.renderer.vsync(),
+                    self.game_options.fps_limit(),
+                ));
+            }
+            let done = log.frame(
+                crate::latency::Stamps {
+                    camera: camera_read,
+                    sent,
+                },
+                self.in_game,
+                gfx.renderer.presented_frames() != presented_before,
+                gfx.renderer.last_timings(),
+                mesh_pending,
+            );
+            if mesh_pending > 0 {
+                log.pumped(pumped);
+            }
+            if done {
+                log.write();
+                event_loop.exit();
+            }
+        }
+        #[cfg(feature = "frame-log")]
+        let latency_log = &mut self.latency_log;
+        let frame_stats = &mut self.frame_stats;
+        if timed {
+            gfx.renderer.take_presents(|shown| {
+                if let Some(s) = frame_stats.as_mut() {
+                    s.presented(shown.submitted, &shown.inputs);
+                }
+                #[cfg(feature = "frame-log")]
+                if let Some(log) = latency_log.as_mut() {
+                    log.presented(shown);
+                }
+            });
+        }
         if let Some(s) = &mut self.frame_stats {
+            s.phase(3, before_render + pumped);
             let t = gfx.renderer.last_timings();
             s.phase(4, t.acquire);
             s.phase(5, t.prepare);
@@ -5723,9 +6074,27 @@ impl App {
             s.phase(7, t.submit);
             s.phase(8, t.present);
             s.phase(9, t.wait);
-            gfx.renderer
-                .take_presents(|at, inputs| s.presented(at, inputs));
+            s.phase(12, t.finish);
+            if !s.recording() {
+                gfx.renderer.reset_gpu_timings();
+            }
             t_phase = Instant::now();
+        }
+        if let Some(timer) = self.world_start.as_mut().filter(|timer| !timer.finished()) {
+            let now = Instant::now();
+            let at = (self.sim.player.x, self.sim.player.z);
+            while let Some(radius) = timer.next_near() {
+                let ready = self.sandbox.as_ref().is_some_and(|session| {
+                    session.square_ready(&self.world, &self.mesh_queue, at, radius)
+                });
+                if !ready {
+                    break;
+                }
+                timer.near_ready(now);
+            }
+            let ready =
+                self.mesh_queue.is_empty() && self.sandbox.as_ref().is_none_or(Practice::settled);
+            timer.frame(now, ready);
         }
         self.frames += 1;
         self.fps_frames += 1;
@@ -5751,9 +6120,35 @@ impl App {
         if let Some(s) = &mut self.frame_stats {
             s.phase(10, t_phase.elapsed());
             if s.end(Instant::now(), gfx.renderer.presented_frames()) {
-                event_loop.exit();
+                if !s.benchmark {
+                    s.add_gpu(&gfx.renderer.gpu_timings());
+                    event_loop.exit();
+                } else if let Some(waited) = self.benchmark_shot_wait {
+                    let shot = gfx.renderer.take_screenshot();
+                    if shot.is_some() || waited >= BENCHMARK_SHOT_FRAMES {
+                        s.add_gpu(&gfx.renderer.gpu_timings());
+                        finish_benchmark(
+                            self.options.benchmark.as_ref(),
+                            s,
+                            &gfx.renderer,
+                            gfx.window.fullscreen().is_some(),
+                            &self.game_options,
+                            shot.as_ref(),
+                            self.world_start
+                                .as_ref()
+                                .map(crate::world_start::WorldStart::report),
+                        );
+                        event_loop.exit();
+                    } else {
+                        self.benchmark_shot_wait = Some(waited + 1);
+                    }
+                } else {
+                    gfx.renderer.request_screenshot();
+                    self.benchmark_shot_wait = Some(0);
+                }
             }
         }
+        self.update_screenshot_panel(Instant::now());
         self.finish_screenshot(event_loop);
         if self.options.smoke && self.frames >= SMOKE_FRAMES {
             event_loop.exit();
@@ -5814,6 +6209,9 @@ impl ApplicationHandler for App {
         if self.in_game && self.containers.is_open() && self.container_event(&event) {
             return;
         }
+        if self.in_game && !self.grabbed && self.screenshot_panel_click(&event) {
+            return;
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
@@ -5835,6 +6233,7 @@ impl ApplicationHandler for App {
                     let (x, y) = ((position.x / scale) as f32, (position.y / scale) as f32);
                     let size = (width as f32 / scale as f32, height as f32 / scale as f32);
                     self.hud.set_cursor(x, y);
+                    self.screenshot_panel.set_cursor(x, y);
                     self.menu.set_cursor(x, y);
                     self.menu.drag_move(size);
                 }
@@ -6055,7 +6454,7 @@ impl ApplicationHandler for App {
                             return;
                         }
                         match code {
-                            KeyCode::Enter if self.net.is_some() => {
+                            KeyCode::Enter if self.in_game => {
                                 self.open_screen(Screen::Chat(String::new()));
                             }
                             KeyCode::KeyF => self.toggle_free_fly(),
@@ -6130,11 +6529,11 @@ impl ApplicationHandler for App {
             .flatten();
         #[cfg(not(feature = "frame-log"))]
         let limit = self.game_options.fps_limit();
-        let limit = self
-            .frame_stats
-            .as_ref()
-            .and_then(|s| s.fps_limit)
-            .or(limit);
+        let limit = match &self.frame_stats {
+            Some(stats) if stats.benchmark => None,
+            Some(stats) => stats.fps_limit.or(limit),
+            None => limit,
+        };
         let limit = effective_limit(limit, !self.in_game && self.frame_stats.is_none());
         let now = Instant::now();
         match self.limiter.wait_until(now, limit) {
@@ -6152,6 +6551,42 @@ impl ApplicationHandler for App {
             }
         }
     }
+}
+
+fn finish_benchmark(
+    settings: Option<&crate::benchmark::Settings>,
+    stats: &crate::framestats::FrameStats,
+    renderer: &Renderer,
+    fullscreen: bool,
+    options: &GameOptions,
+    shot: Option<&mako_render::Screenshot>,
+    start: Option<crate::world_start::Report>,
+) {
+    let (Some(settings), Some(summary)) = (settings, stats.summary()) else {
+        println!("the benchmark recorded no frames");
+        return;
+    };
+    let run = crate::benchmark::Run {
+        settings,
+        adapter: renderer.adapter_info(),
+        present_mode: renderer.present_mode(),
+        size: renderer.size(),
+        fullscreen,
+        render_distance: options.render_distance,
+        far_distance: options.far_distance,
+        summary,
+        world: renderer.world().stats(),
+        far: renderer.lod_stats(),
+        start,
+    };
+    let path = match crate::benchmark::save(&run, shot) {
+        Ok(path) => Some(path),
+        Err(error) => {
+            log::warn!("{error:#}");
+            None
+        }
+    };
+    crate::benchmark::print(&run, path.as_deref());
 }
 
 fn change_dimension(
@@ -6278,7 +6713,7 @@ fn shadow_ground(world: &World, position: Vec3) -> Option<f32> {
     None
 }
 
-fn attack_targets(
+pub(crate) fn attack_targets(
     entities: &Entities,
     vehicle: Option<i32>,
 ) -> impl Iterator<Item = AttackTarget> + '_ {
@@ -6413,6 +6848,8 @@ mod tests {
             name: "ZoomTest".to_string(),
             capture: None,
             session: None,
+            benchmark: None,
+            backends: None,
         });
         app.game_options = GameOptions::default();
         app.mods = Mods::new(ModConfig::default(), None);
@@ -6422,6 +6859,59 @@ mod tests {
         app.sim.spawn(SPAWN.0, SPAWN.1, SPAWN.2, SPAWN.3, SPAWN.4);
         app.sim.sync_camera(&mut app.camera);
         app
+    }
+
+    #[test]
+    fn a_world_with_unreadable_player_or_tile_files_stays_closed_and_untouched() {
+        for file in ["player.json", "tiles.json"] {
+            let root = tempfile::tempdir().unwrap();
+            let saves = Saves::new(Some(root.path().to_path_buf()));
+            let (folder, _) = saves.create("Damaged", 1, GameMode::Survival, 0).unwrap();
+            let path = saves.dir(&folder).unwrap().join(file);
+            std::fs::write(&path, b"{ not json").unwrap();
+            let mut app = zoom_app();
+            app.in_game = false;
+            app.enter_world_in(&saves, &folder);
+            assert!(!app.in_game, "{file}");
+            assert!(app.world_save.is_none(), "{file}");
+            assert_eq!(std::fs::read(&path).unwrap(), b"{ not json", "{file}");
+        }
+    }
+
+    #[test]
+    fn chat_opens_in_singleplayer_without_a_connection() {
+        let mut app = zoom_app();
+        assert!(app.net.is_none());
+        assert!(app.bind_event(Bind::Key(KeyCode::KeyT), true, false));
+        assert_eq!(app.hud.screen, Screen::Chat(String::new()));
+    }
+
+    #[test]
+    fn singleplayer_chat_echoes_the_local_name_and_rejects_commands() {
+        let mut app = zoom_app();
+        app.player_name = "Steve".to_string();
+        app.send_typed_chat("hello");
+        app.send_typed_chat("/time set day");
+        assert_eq!(
+            app.hud.chat_message_texts(),
+            vec!["<Steve> hello".to_string(), UNKNOWN_COMMAND.to_string()]
+        );
+    }
+
+    #[test]
+    fn singleplayer_tab_list_has_only_the_local_player() {
+        let mut app = zoom_app();
+        app.player_name = "Steve".to_string();
+        app.world = World::new();
+        app.enter_game();
+        assert_eq!(app.world.players.len(), 1);
+        assert_eq!(
+            app.world
+                .players
+                .get(LOCAL_PLAYER_UUID)
+                .map(|p| p.name.as_str()),
+            Some("Steve")
+        );
     }
 
     #[test]
@@ -6912,6 +7402,8 @@ mod tests {
         let settings = app.client_settings();
         assert_eq!(settings.locale, "cs_CZ");
         assert_eq!(settings.view_distance, 9);
+        app.game_options.render_distance = 64;
+        assert_eq!(app.client_settings().view_distance, 32);
         assert_eq!(settings.chat_mode, 1);
         assert!(!settings.chat_colors);
         assert_eq!(settings.skin_parts, 0x7f & !0x40);
