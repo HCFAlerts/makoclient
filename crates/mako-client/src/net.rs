@@ -16,7 +16,7 @@ use mako_protocol::client::{
 };
 use mako_protocol::codec::Position;
 use mako_protocol::nbt::Nbt;
-use mako_protocol::play::ClientPacket;
+use mako_protocol::play::clientbound::PlayerPositionAndLook as ServerTeleport;
 use mako_protocol::play::clientbound::{
     ABILITY_ALLOW_FLYING, ABILITY_CREATIVE_MODE, ABILITY_FLYING, ABILITY_INVULNERABLE,
     EntityProperty,
@@ -34,6 +34,7 @@ use mako_protocol::play::serverbound::{
     PlayerPosition, PlayerPositionAndLook, STEER_JUMP, STEER_UNMOUNT, SteerVehicle, TabComplete,
     UseAction, UseEntity,
 };
+use mako_protocol::play::{ClientPacket, Pose};
 use mako_protocol::tile_data;
 use mako_world::inventory::HOTBAR_SIZE;
 use mako_world::{
@@ -302,6 +303,7 @@ pub struct NetSession {
     dimension: i32,
     stats: NetStats,
     channels: crate::plugin_channels::PluginChannels,
+    pose: Pose,
 }
 
 impl NetSession {
@@ -325,6 +327,7 @@ impl NetSession {
             dimension: 0,
             stats: NetStats::default(),
             channels: Default::default(),
+            pose: Pose::default(),
         })
     }
 
@@ -346,6 +349,16 @@ impl NetSession {
 
     pub fn entity_id(&self) -> i32 {
         self.entity_id
+    }
+
+    pub fn set_pose(&mut self, player: &mako_physics::Player) {
+        self.pose = Pose {
+            x: player.x,
+            y: player.bb.min_y,
+            z: player.z,
+            yaw: player.yaw,
+            pitch: player.pitch,
+        };
     }
 
     pub fn poll(&mut self, world: &mut World) -> Result<Changes> {
@@ -403,6 +416,27 @@ impl NetSession {
                 pitch,
                 flags,
             } => {
+                let Pose {
+                    x,
+                    y,
+                    z,
+                    yaw,
+                    pitch,
+                } = self.pose.apply(&ServerTeleport {
+                    x,
+                    y,
+                    z,
+                    yaw,
+                    pitch,
+                    flags,
+                });
+                self.pose = Pose {
+                    x,
+                    y,
+                    z,
+                    yaw,
+                    pitch,
+                };
                 self.connection
                     .send(ClientPacket::PositionAndLook(PlayerPositionAndLook {
                         x,
@@ -1498,6 +1532,83 @@ mod tests {
         let teleport = PlayerPositionAndLook::decode(&after_poll[1]).unwrap();
         assert_eq!((teleport.x, teleport.y, teleport.z), (1.5, 70.0, -2.5));
         assert!(!teleport.on_ground);
+    }
+
+    #[test]
+    fn relative_teleports_resolve_against_the_current_player() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut s = Server {
+                reader: BufReader::new(stream.try_clone().unwrap()),
+                stream,
+                codec: FrameCodec::new(),
+            };
+            s.read();
+            s.read();
+            s.send(&LoginSuccess {
+                uuid: "11111111-2222-3333-4444-555555555555".into(),
+                name: "Tester".into(),
+            });
+            s.send(&cb::JoinGame {
+                entity_id: 7,
+                gamemode: 0,
+                dimension: 0,
+                difficulty: 1,
+                max_players: 20,
+                level_type: "flat".into(),
+                reduced_debug_info: false,
+            });
+            s.send(&cb::PlayerPositionAndLook {
+                x: 0.5,
+                y: 70.0,
+                z: 0.0,
+                yaw: 10.0,
+                pitch: 5.0,
+                flags: cb::REL_X | cb::REL_Z | cb::REL_YAW,
+            });
+            s.read();
+            s.read();
+            s.read()
+        });
+        let target = Target::parse(&format!("127.0.0.1:{port}"), "Tester").unwrap();
+        let mut net = NetSession::connect(&target).unwrap();
+        let mut world = World::new();
+        let player = mako_physics::Player::new(100.0, 64.0, 50.0, 30.0, -20.0);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let teleport = loop {
+            assert!(std::time::Instant::now() < deadline);
+            net.set_pose(&player);
+            let changes = net.poll(&mut world).unwrap();
+            if let Some(PlayerUpdate::Teleport(t)) = changes
+                .player
+                .iter()
+                .find(|update| matches!(update, PlayerUpdate::Teleport(_)))
+            {
+                break *t;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(
+            (
+                teleport.x,
+                teleport.y,
+                teleport.z,
+                teleport.yaw,
+                teleport.pitch
+            ),
+            (100.5, 70.0, 50.0, 40.0, 5.0)
+        );
+        let reply = PlayerPositionAndLook::decode(&server.join().unwrap()).unwrap();
+        assert_eq!(
+            (reply.x, reply.y, reply.z, reply.yaw, reply.pitch),
+            (100.5, 70.0, 50.0, 40.0, 5.0)
+        );
+        assert!(!reply.on_ground);
     }
 
     #[test]

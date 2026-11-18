@@ -1864,6 +1864,7 @@ impl App {
         let Some(net) = &mut self.net else {
             return Ok(());
         };
+        net.set_pose(&self.sim.player);
         let mut changes = net.poll(&mut self.world)?;
         let now = Instant::now();
         for entries in std::mem::take(&mut changes.statistics) {
