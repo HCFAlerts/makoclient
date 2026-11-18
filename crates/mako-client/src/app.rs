@@ -3735,6 +3735,15 @@ impl App {
         if !synthetic
             && pressed
             && !repeat
+            && self.mods.active(mako_mods::STOPWATCH)
+            && self.mod_key(mako_mods::STOPWATCH, code, pressed)
+        {
+            self.mods.stopwatch.press(Instant::now());
+            return true;
+        }
+        if !synthetic
+            && pressed
+            && !repeat
             && self.mod_key(mako_mods::FULLBRIGHT, code, pressed)
             && self.mods.toggle(mako_mods::FULLBRIGHT)
         {
@@ -3793,6 +3802,7 @@ impl App {
             item_count: self.hud_item_count(),
             playtime: self.session_started_at.elapsed().as_secs(),
             day: self.hud_day(),
+            stopwatch: self.mods.stopwatch.elapsed(now),
             combo,
             ender_pearl: self
                 .mods
@@ -5765,6 +5775,7 @@ impl App {
         let ping = self.hud_ping();
         let item_count = self.hud_item_count();
         let day = self.hud_day();
+        let stopwatch = self.mods.stopwatch.elapsed(now);
         let combo = self.mods.combo.value(now);
         let memory = self.hud_memory(now);
         self.hud.advance(dt, &info);
@@ -5927,6 +5938,7 @@ impl App {
                 .saturating_duration_since(self.session_started_at)
                 .as_secs(),
             day,
+            stopwatch,
             combo,
             ender_pearl: self
                 .mods
@@ -7133,6 +7145,26 @@ mod tests {
         app.options_menu = OptionsMenu::new();
         app.focus_lost();
         assert_eq!(app.hud.screen, Screen::Paused);
+    }
+
+    #[test]
+    fn the_stopwatch_key_starts_stops_and_resets_only_when_enabled() {
+        let mut app = zoom_app();
+        let mouse = LookTrigger::Mouse(MouseButton::Back);
+        assert!(app.mods.config.set_value(
+            mako_mods::STOPWATCH,
+            "key",
+            SettingValue::Key(back_button())
+        ));
+        assert!(!app.playing_bind(mouse, true, false, false));
+        assert!(!app.mods.stopwatch.is_running());
+        app.mods.toggle(mako_mods::STOPWATCH);
+        assert!(app.playing_bind(mouse, true, false, false));
+        assert!(app.mods.stopwatch.is_running());
+        app.playing_bind(mouse, true, true, false);
+        assert!(app.mods.stopwatch.is_running());
+        assert!(app.playing_bind(mouse, true, false, false));
+        assert!(!app.mods.stopwatch.is_running());
     }
 
     #[test]

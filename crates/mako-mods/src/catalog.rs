@@ -605,6 +605,28 @@ pub const BUILTIN: &[ModInfo] = &[
         ],
     },
     ModInfo {
+        id: crate::STOPWATCH,
+        name: "Stopwatch",
+        description: "A stopwatch on a key: press to start, again to stop, again to reset.",
+        category: Category::PvpHud,
+        new: true,
+        hud: Some((0.5, 0.175)),
+        settings: &[
+            key(
+                "Stopwatch key",
+                "Starts, stops and resets the stopwatch. Set a key to use it.",
+                KeyBind::NONE,
+            ),
+            BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
+        ],
+    },
+    ModInfo {
         id: crate::COMBO,
         name: "Combo counter",
         description: "Counts your hits on players in a row without taking damage.",

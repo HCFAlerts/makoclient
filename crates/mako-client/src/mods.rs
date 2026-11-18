@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use mako_mods::{
     BUILTIN, ClickRate, Combo, Cooldown, Cooldowns, FreeLook, ModConfig, RECONNECT, ServerPolicy,
-    SneakToggle, SprintToggle, Zoom, control,
+    SneakToggle, SprintToggle, Stopwatch, Zoom, control,
 };
 use mako_protocol::play::ClientPacket;
 use mako_protocol::play::serverbound::PluginMessage;
@@ -34,6 +34,7 @@ pub struct Mods {
     pub left_clicks: ClickRate,
     pub right_clicks: ClickRate,
     pub combo: Combo,
+    pub stopwatch: Stopwatch,
     pub cooldowns: Cooldowns,
     pub memory: ProcessMemory,
     pub crosshair: Option<Crosshair>,
@@ -104,6 +105,7 @@ impl Mods {
             left_clicks: ClickRate::default(),
             right_clicks: ClickRate::default(),
             combo: Combo::default(),
+            stopwatch: Stopwatch::default(),
             cooldowns: Cooldowns::default(),
             memory: ProcessMemory::default(),
             crosshair: None,
@@ -359,6 +361,7 @@ mod tests {
             mako_mods::ITEM_COUNTER,
             mako_mods::PLAYTIME,
             mako_mods::DAY_COUNTER,
+            mako_mods::STOPWATCH,
             mako_mods::COMBO,
             mako_mods::CLOCK,
             mako_mods::SERVER_ADDRESS,
@@ -372,7 +375,7 @@ mod tests {
         }
         mods.receive(
             control::CHANNEL,
-            br#"{"v":1,"type":"disable","mods":["ping","direction","item_counter","playtime","day_counter","combo_counter","clock","server_address","memory","health_indicator"]}"#,
+            br#"{"v":1,"type":"disable","mods":["ping","direction","item_counter","playtime","day_counter","stopwatch","combo_counter","clock","server_address","memory","health_indicator"]}"#,
         );
         assert!(ids.iter().all(|id| !mods.active(id)));
         mods.leave_server();
