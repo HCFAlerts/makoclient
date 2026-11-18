@@ -32,7 +32,7 @@ use crate::play::players::{
 };
 use crate::play::server_ui::{TitleAction, boss_metadata};
 use crate::play::serverbound::{self, ClientSettings};
-use crate::play::{ClientPacket, ClientboundPacket, Pose};
+use crate::play::{ClientPacket, ClientboundPacket};
 use crate::status;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -333,7 +333,6 @@ enum Outgoing {
 }
 
 struct Shared {
-    pose: Mutex<Pose>,
     skipped: AtomicU64,
     closing: AtomicBool,
     joined: AtomicBool,
@@ -413,10 +412,6 @@ fn truncate_locale(locale: &str) -> String {
 }
 
 impl Shared {
-    fn pose(&self) -> MutexGuard<'_, Pose> {
-        self.pose.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     fn settings(&self) -> MutexGuard<'_, ClientSettingsConfig> {
         self.settings.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -451,30 +446,6 @@ impl Connection {
 
     pub fn send(&self, packet: ClientPacket) -> Result<()> {
         let payload = packet.encode()?;
-        {
-            let mut pose = self.shared.pose();
-            match &packet {
-                ClientPacket::Position(p) => {
-                    pose.x = p.x;
-                    pose.y = p.y;
-                    pose.z = p.z;
-                }
-                ClientPacket::Look(p) => {
-                    pose.yaw = p.yaw;
-                    pose.pitch = p.pitch;
-                }
-                ClientPacket::PositionAndLook(p) => {
-                    *pose = Pose {
-                        x: p.x,
-                        y: p.y,
-                        z: p.z,
-                        yaw: p.yaw,
-                        pitch: p.pitch,
-                    };
-                }
-                _ => {}
-            }
-        }
         self.outgoing
             .send(Outgoing::Packet(payload))
             .map_err(|_| Error::ConnectionClosed)
@@ -661,7 +632,6 @@ fn connect(
     stream.set_read_timeout(Some(config.read_timeout))?;
 
     let shared = Arc::new(Shared {
-        pose: Mutex::new(Pose::default()),
         skipped: AtomicU64::new(0),
         closing: AtomicBool::new(false),
         joined: AtomicBool::new(false),
@@ -832,18 +802,12 @@ impl ReadLoop {
                 })?;
             }
             ClientboundPacket::PlayerPositionAndLook(p) => {
-                let pose = {
-                    let mut current = self.shared.pose();
-                    let next = current.apply(&p);
-                    *current = next;
-                    next
-                };
                 self.emit(ServerEvent::PositionAndLook {
-                    x: pose.x,
-                    y: pose.y,
-                    z: pose.z,
-                    yaw: pose.yaw,
-                    pitch: pose.pitch,
+                    x: p.x,
+                    y: p.y,
+                    z: p.z,
+                    yaw: p.yaw,
+                    pitch: p.pitch,
                     flags: p.flags,
                 })?;
             }
@@ -1948,31 +1912,21 @@ mod tests {
     }
 
     #[test]
-    fn relative_position_uses_tracked_pose() {
+    fn teleports_reach_the_main_thread_unresolved() {
         let (listener, port) = listener();
         let server = std::thread::spawn(move || {
             let mut s = ServerSide::accept(&listener);
             s.login_with_compression();
-            s.send(&cb::JoinGame {
-                entity_id: 1,
-                gamemode: 1,
-                dimension: -1,
-                difficulty: 0,
-                max_players: 10,
-                level_type: "default".into(),
-                reduced_debug_info: false,
-            });
+            s.send(&join_game());
             s.read();
             s.read();
-            let moved = serverbound::PlayerPosition::decode(&s.read()).unwrap();
-            assert_eq!((moved.x, moved.y, moved.z), (100.0, 64.0, 50.0));
             s.send(&cb::PlayerPositionAndLook {
                 x: 0.5,
                 y: 1.0,
                 z: -0.5,
-                yaw: 0.0,
+                yaw: 10.0,
                 pitch: 0.0,
-                flags: cb::REL_X | cb::REL_Y | cb::REL_Z,
+                flags: cb::REL_X | cb::REL_Y | cb::REL_Z | cb::REL_YAW,
             });
             s.expect_silence();
             s.send(&cb::Disconnect { reason: "x".into() });
@@ -1981,17 +1935,19 @@ mod tests {
 
         let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
         assert!(matches!(expect_event(&conn), ServerEvent::Joined { .. }));
-        conn.send(ClientPacket::Position(serverbound::PlayerPosition {
-            x: 100.0,
-            y: 64.0,
-            z: 50.0,
-            on_ground: true,
-        }))
-        .unwrap();
-        let ServerEvent::PositionAndLook { x, y, z, .. } = expect_event(&conn) else {
+        let ServerEvent::PositionAndLook {
+            x,
+            y,
+            z,
+            yaw,
+            flags,
+            ..
+        } = expect_event(&conn)
+        else {
             panic!("expected PositionAndLook");
         };
-        assert_eq!((x, y, z), (100.5, 65.0, 49.5));
+        assert_eq!((x, y, z, yaw), (0.5, 1.0, -0.5, 10.0));
+        assert_eq!(flags, cb::REL_X | cb::REL_Y | cb::REL_Z | cb::REL_YAW);
         server.join().unwrap();
     }
 
