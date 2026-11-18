@@ -15,9 +15,16 @@ pub struct Frame {
     pub age: f32,
 }
 
+#[derive(Debug)]
+struct Flight {
+    pickup: Pickup,
+    age: f32,
+    collector: Option<i32>,
+}
+
 #[derive(Debug, Default)]
 pub struct Flights {
-    list: Vec<(Pickup, f32)>,
+    list: Vec<Flight>,
 }
 
 pub fn flight_position(from: [f64; 3], to: [f64; 3], age: f32) -> [f64; 3] {
@@ -29,18 +36,30 @@ pub fn flight_position(from: [f64; 3], to: [f64; 3], age: f32) -> [f64; 3] {
 impl Flights {
     pub fn add(&mut self, pickups: Vec<Pickup>) {
         for pickup in pickups {
-            if self.list.len() < MAX_FLIGHTS {
-                self.list.push((pickup, 0.0));
-            }
+            self.push(pickup, None);
+        }
+    }
+
+    pub fn add_for(&mut self, collector: i32, pickup: Pickup) {
+        self.push(pickup, Some(collector));
+    }
+
+    fn push(&mut self, pickup: Pickup, collector: Option<i32>) {
+        if self.list.len() < MAX_FLIGHTS {
+            self.list.push(Flight {
+                pickup,
+                age: 0.0,
+                collector,
+            });
         }
     }
 
     pub fn advance(&mut self, dt: f32) {
         let ticks = dt.max(0.0) * TICKS_PER_SECOND;
-        for (_, age) in &mut self.list {
-            *age += ticks;
+        for flight in &mut self.list {
+            flight.age += ticks;
         }
-        self.list.retain(|(_, age)| *age < LIFE_TICKS);
+        self.list.retain(|flight| flight.age < LIFE_TICKS);
     }
 
     pub fn clear(&mut self) {
@@ -51,23 +70,34 @@ impl Flights {
         self.list.is_empty()
     }
 
-    pub fn frames(&self, player: [f64; 3]) -> Vec<Frame> {
-        let target = [player[0], player[1] + TARGET_LIFT, player[2]];
+    pub fn frames(
+        &self,
+        player: [f64; 3],
+        position_of: impl Fn(i32) -> Option<[f64; 3]>,
+    ) -> Vec<Frame> {
         self.list
             .iter()
-            .map(|(pickup, age)| match pickup {
-                Pickup::Item { at, worn, count } => Frame {
-                    at: flight_position(*at, target, *age),
-                    item: Some((*worn, *count)),
-                    orb: None,
-                    age: *age,
-                },
-                Pickup::Orb { at, value } => Frame {
-                    at: flight_position(*at, target, *age),
-                    item: None,
-                    orb: Some(*value),
-                    age: *age,
-                },
+            .filter_map(|flight| {
+                let feet = match flight.collector {
+                    None => player,
+                    Some(id) => position_of(id)?,
+                };
+                let target = [feet[0], feet[1] + TARGET_LIFT, feet[2]];
+                let age = flight.age;
+                Some(match &flight.pickup {
+                    Pickup::Item { at, worn, count } => Frame {
+                        at: flight_position(*at, target, age),
+                        item: Some((*worn, *count)),
+                        orb: None,
+                        age,
+                    },
+                    Pickup::Orb { at, value } => Frame {
+                        at: flight_position(*at, target, age),
+                        item: None,
+                        orb: Some(*value),
+                        age,
+                    },
+                })
             })
             .collect()
     }
@@ -100,7 +130,7 @@ mod tests {
     fn a_flight_lasts_three_ticks() {
         let mut flights = Flights::default();
         flights.add(vec![item([1.0, 64.0, 1.0])]);
-        assert_eq!(flights.frames([0.0, 64.0, 0.0]).len(), 1);
+        assert_eq!(flights.frames([0.0, 64.0, 0.0], |_| None).len(), 1);
         flights.advance(0.1);
         assert!(!flights.is_empty());
         flights.advance(0.06);
@@ -118,16 +148,29 @@ mod tests {
             },
         ]);
         flights.advance(0.1);
-        let frames = flights.frames([0.0, 64.0, 0.0]);
+        let frames = flights.frames([0.0, 64.0, 0.0], |_| None);
         assert_eq!(frames[0].item.map(|(_, count)| count), Some(3));
         assert_eq!(frames[1].orb, Some(7));
         assert!(frames[1].at[1] > 64.0 && frames[1].at[0] < 2.0);
     }
 
     #[test]
+    fn a_server_pickup_flies_to_the_collector_and_waits_for_a_missing_one() {
+        let mut flights = Flights::default();
+        flights.add_for(7, item([4.0, 64.0, 0.0]));
+        flights.advance(0.1);
+        let frames = flights.frames([100.0, 64.0, 100.0], |id| {
+            (id == 7).then_some([0.0, 64.0, 0.0])
+        });
+        assert_eq!(frames.len(), 1);
+        assert!(frames[0].at[0] < 4.0 && frames[0].at[0] >= 0.0);
+        assert!(flights.frames([0.0; 3], |_| None).is_empty());
+    }
+
+    #[test]
     fn the_list_is_capped() {
         let mut flights = Flights::default();
         flights.add(vec![item([0.0; 3]); 200]);
-        assert_eq!(flights.frames([0.0; 3]).len(), MAX_FLIGHTS);
+        assert_eq!(flights.frames([0.0; 3], |_| None).len(), MAX_FLIGHTS);
     }
 }

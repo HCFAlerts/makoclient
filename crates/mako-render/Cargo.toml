@@ -11,6 +11,7 @@ bytemuck.workspace = true
 glam.workspace = true
 log.workspace = true
 mako-assets.workspace = true
+mako-physics.workspace = true
 profiling.workspace = true
 rayon.workspace = true
 mako-world.workspace = true
