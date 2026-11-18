@@ -62,6 +62,7 @@ pub struct HudFrame<'a> {
     pub item_count: Option<u16>,
     pub playtime: u64,
     pub day: Option<u64>,
+    pub stopwatch: Duration,
     pub combo: u32,
     pub ender_pearl: Option<u32>,
     pub golden_apple: Option<u32>,
@@ -313,6 +314,31 @@ fn playtime_text(buffer: &mut [u8; 24], seconds: u64) -> Option<&str> {
     std::str::from_utf8(&buffer[..len]).ok()
 }
 
+fn stopwatch_text(buffer: &mut [u8; 24], elapsed: Duration) -> Option<&str> {
+    let mut remaining = buffer.as_mut_slice();
+    let seconds = elapsed.as_secs();
+    let hundredths = elapsed.subsec_millis() / 10;
+    if seconds >= 3600 {
+        write!(
+            remaining,
+            "{}:{:02}:{:02}.{hundredths:02}",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        )
+    } else {
+        write!(
+            remaining,
+            "{:02}:{:02}.{hundredths:02}",
+            seconds / 60,
+            seconds % 60
+        )
+    }
+    .ok()?;
+    let len = 24 - remaining.len();
+    std::str::from_utf8(&buffer[..len]).ok()
+}
+
 fn clock_text(
     buffer: &mut [u8; 16],
     time: (u8, u8, u8),
@@ -483,6 +509,16 @@ fn content(id: &str, config: &ModConfig, frame: &HudFrame, p: &mut Painter) -> O
             };
             let mut buffer = [0; 24];
             let time = playtime_text(&mut buffer, seconds)?;
+            p.text(0.0, 0.0, time, p.ink);
+        }
+        mako_mods::STOPWATCH => {
+            let elapsed = if frame.sample && frame.stopwatch.is_zero() {
+                Duration::from_millis(83_450)
+            } else {
+                frame.stopwatch
+            };
+            let mut buffer = [0; 24];
+            let time = stopwatch_text(&mut buffer, elapsed)?;
             p.text(0.0, 0.0, time, p.ink);
         }
         mako_mods::DAY_COUNTER => {
@@ -965,6 +1001,7 @@ mod tests {
             item_count: None,
             playtime: 0,
             day: None,
+            stopwatch: Duration::ZERO,
             combo: 0,
             ender_pearl: None,
             golden_apple: None,
@@ -1133,6 +1170,17 @@ mod tests {
             mako_mods::SettingValue::Bool(true),
         ));
         assert!(element_size(mako_mods::SERVER_ADDRESS, &config, &live).is_some());
+    }
+
+    #[test]
+    fn stopwatch_shows_hundredths_and_hours_when_needed() {
+        let mut buffer = [0; 24];
+        let text = |buffer: &mut [u8; 24], ms| {
+            stopwatch_text(buffer, Duration::from_millis(ms)).map(str::to_owned)
+        };
+        assert_eq!(text(&mut buffer, 0).as_deref(), Some("00:00.00"));
+        assert_eq!(text(&mut buffer, 83_456).as_deref(), Some("01:23.45"));
+        assert_eq!(text(&mut buffer, 3_723_990).as_deref(), Some("1:02:03.99"));
     }
 
     #[test]

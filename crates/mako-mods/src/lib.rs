@@ -13,6 +13,7 @@ mod nick;
 mod old_animations;
 mod sneak;
 mod sprint;
+mod stopwatch;
 mod zoom;
 
 pub use catalog::{
@@ -39,6 +40,7 @@ pub use nick::{
 pub use old_animations::{OldAnimations, block_hit_swing};
 pub use sneak::SneakToggle;
 pub use sprint::SprintToggle;
+pub use stopwatch::Stopwatch;
 pub use zoom::Zoom;
 
 pub const KEYSTROKES: &str = "keystrokes";
@@ -57,6 +59,7 @@ pub const ZOOM: &str = "zoom";
 pub const ITEM_COUNTER: &str = "item_counter";
 pub const PLAYTIME: &str = "playtime";
 pub const DAY_COUNTER: &str = "day_counter";
+pub const STOPWATCH: &str = "stopwatch";
 pub const RECONNECT: &str = "reconnect";
 pub const COMBO: &str = "combo_counter";
 pub const CLOCK: &str = "clock";
