@@ -21,7 +21,7 @@ use mako_protocol::client::ClientSettingsConfig;
 use mako_protocol::codec::Position;
 use mako_protocol::play::{clientbound::ResourcePackSend, serverbound::ResourcePackResult};
 use mako_render::crack::Crack;
-use mako_render::first_person::{HandUse, camera_bob, view_roll};
+use mako_render::first_person::{Bobbing, HandUse, camera_bob, view_roll};
 use mako_render::objects::{arrow_direction, tnt_flash, tnt_swell, wobble_degrees};
 use mako_render::player_model::first_person_display_matrix;
 use mako_render::sections_affected_by;
@@ -2722,7 +2722,7 @@ impl App {
                         .filter(|_| world.inventory.held().is_some_and(|s| s.item == ITEM_BOW))
                         .map(|ticks| ticks.max - ticks.remaining);
                     fov_ease.tick(fov::player_target(player, bow_ticks, &visual));
-                    view_bob.tick(player, riding);
+                    view_bob.tick(player, riding, dead);
                     view_hurt.tick(dead);
                     match net {
                         Some(net) => net.send_tick(output),
@@ -3925,9 +3925,8 @@ impl App {
             let (w, h) = gfx.renderer.size();
             w as f32 / h.max(1) as f32
         });
-        let (walked, bob) = self.view_bob_sample();
         let eye = view_roll(self.view_roll_sample())
-            * camera_bob(self.game_options.view_bobbing, walked, bob);
+            * camera_bob(self.game_options.view_bobbing, self.view_bob_sample());
         Frustum::from_view_proj(&camera.view_proj_with(aspect, eye))
     }
 
@@ -3939,11 +3938,11 @@ impl App {
         }
     }
 
-    fn view_bob_sample(&self) -> (f32, f32) {
+    fn view_bob_sample(&self) -> Bobbing {
         if self.in_game && self.physics_active() && !self.view_perspective().is_third() {
             self.view_bob.sample(self.sim.alpha() as f32)
         } else {
-            (0.0, 0.0)
+            Bobbing::default()
         }
     }
 
@@ -5035,12 +5034,10 @@ impl App {
         };
         mesh.set_lamp(lighting.at(&self.world, self.sim.eye_position()));
         let ticks = self.clicker.use_ticks();
-        let (walked, bob) = self.view_bob_sample();
         let pose = hand::pose(
             &self.hand,
             sample.swing,
-            walked,
-            bob,
+            self.view_bob_sample(),
             ticks,
             self.mods.visual.old,
         );
@@ -5832,7 +5829,7 @@ impl App {
         self.push_border(&mut figures, &render_camera);
         self.push_hand(&mut hand, lighting, dt);
         self.push_shadows(&mut shadows);
-        let (walked, bob) = self.view_bob_sample();
+        let bobbing = self.view_bob_sample();
         let roll = self.view_roll_sample();
         let outline = self.outline_target();
         let own_crack = if self.in_game {
@@ -5879,7 +5876,7 @@ impl App {
             t_phase = Instant::now();
         }
         *gfx.renderer.shadows_mut() = shadows;
-        gfx.renderer.set_view_bob(walked, bob);
+        gfx.renderer.set_view_bob(bobbing);
         gfx.renderer.set_view_roll(roll);
         let (width, height) = gfx.renderer.size();
         let scale = scale_for(width, height, self.game_options.gui_scale);
