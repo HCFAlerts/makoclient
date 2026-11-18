@@ -9,9 +9,11 @@ use wgpu::util::DeviceExt;
 
 use crate::arena::FreeList;
 use crate::atlas::{TileMips, mip_chain};
+use crate::cull::{GpuCull, Record};
 use crate::daylight::FogUniform;
 use crate::frame_uniforms::{FrameUniforms, Slot, slot_binding};
 use crate::frustum::Frustum;
+use crate::gpu_timing::Readback;
 use crate::mesher::{FACE_SLOTS, SectionMesh, TerrainSettings};
 use crate::occlusion::Occlusion;
 use crate::queue_gate::GatedQueue;
@@ -29,6 +31,7 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SECTION_EXTENT: f32 = 16.0;
 const INDIRECT_STRIDE: u64 = std::mem::size_of::<DrawIndexedIndirect>() as u64;
 const REGION_CHUNKS: i32 = 8;
+const TURN_COS: f32 = 0.966;
 
 const fn id_layout(
     attribute: &'static [wgpu::VertexAttribute; 1],
@@ -251,6 +254,14 @@ pub struct WorldRenderer {
     stats: WorldStats,
     generation: u64,
     prepared: Option<(Mat4, Vec3, u64)>,
+    view: Option<Frustum>,
+    ranked_forward: Vec3,
+    view_turns: u64,
+    cull: Option<GpuCull>,
+    gpu_culling: bool,
+    culling_now: bool,
+    translucent: Vec<u32>,
+    translucent_at: Vec<u32>,
 }
 
 pub fn within_render_distance(pos: SectionPos, eye: Vec3, chunks: Option<u32>) -> bool {
@@ -469,6 +480,10 @@ impl WorldRenderer {
         } else {
             log::info!("chunk draws use the simple per-section path");
         }
+        let cull = (multi_draw && crate::cull::supported(device.features())).then(|| {
+            log::info!("chunk sections are culled on the GPU (two-phase depth pyramid)");
+            GpuCull::new(device)
+        });
         log::info!(
             "chunk vertex pages are {} vertices ({} MiB)",
             page_vertices,
@@ -700,6 +715,14 @@ impl WorldRenderer {
             stats: WorldStats::default(),
             generation: 0,
             prepared: None,
+            view: None,
+            ranked_forward: Vec3::ZERO,
+            view_turns: 0,
+            cull,
+            gpu_culling: std::env::var_os("MAKO_GPU_CULL").is_none_or(|v| v != "0"),
+            culling_now: false,
+            translucent: Vec::new(),
+            translucent_at: Vec::new(),
         }
     }
 
@@ -852,6 +875,7 @@ impl WorldRenderer {
             counts: mesh.counts,
             face_counts: mesh.face_counts,
         });
+        self.track_section(slot);
     }
 
     pub(crate) fn set_atlas(&mut self, atlas: &BlockAtlas) {
@@ -1013,6 +1037,123 @@ impl WorldRenderer {
         self.drop_resident(pos);
     }
 
+    fn record(s: &GpuSection) -> Record {
+        let faces: [u32; 3 * FACE_SLOTS] = bytemuck::cast(s.face_counts);
+        Record {
+            min: s.min.to_array(),
+            page: s.page,
+            offset: s.offset,
+            counts: s.counts,
+            faces,
+            pad: [0; 3],
+        }
+    }
+
+    fn track_section(&mut self, slot: u32) {
+        let Some(s) = self.slots[slot as usize] else {
+            return;
+        };
+        if s.counts[2] > 0 {
+            if self.translucent_at.len() <= slot as usize {
+                self.translucent_at.resize(slot as usize + 1, u32::MAX);
+            }
+            self.translucent_at[slot as usize] = self.translucent.len() as u32;
+            self.translucent.push(slot);
+        }
+        let Some(cull) = &mut self.cull else {
+            return;
+        };
+        cull.add_section(&self.queue, slot, s.page, s.counts, s.min);
+        if cull.needs_slots(self.slots.len() as u32) {
+            cull.grow_slots(self.slots.len() as u32);
+            let records: Vec<Record> = self
+                .slots
+                .iter()
+                .map(|s| s.as_ref().map_or_else(Record::default, Self::record))
+                .collect();
+            self.queue
+                .write_buffer(cull.records(), 0, bytemuck::cast_slice(&records));
+        } else {
+            cull.write_record(&self.queue, slot, &Self::record(&s));
+        }
+    }
+
+    fn untrack_translucent(&mut self, slot: u32) {
+        let Some(&at) = self.translucent_at.get(slot as usize) else {
+            return;
+        };
+        if at == u32::MAX {
+            return;
+        }
+        self.translucent_at[slot as usize] = u32::MAX;
+        self.translucent.swap_remove(at as usize);
+        if let Some(&moved) = self.translucent.get(at as usize) {
+            self.translucent_at[moved as usize] = at;
+        }
+    }
+
+    pub fn set_depth(&mut self, depth: &wgpu::TextureView, width: u32, height: u32) {
+        if let Some(cull) = &mut self.cull {
+            cull.set_depth(depth, width, height);
+        }
+    }
+
+    pub fn set_gpu_culling(&mut self, enabled: bool) {
+        if self.gpu_culling != enabled {
+            self.gpu_culling = enabled;
+            self.prepared = None;
+        }
+    }
+
+    pub fn culls_on_gpu(&self) -> bool {
+        self.culling_now
+    }
+
+    pub fn cull_early(&self, encoder: &mut wgpu::CommandEncoder) {
+        if let (true, Some(cull)) = (self.culling_now, &self.cull) {
+            cull.cull_early(encoder);
+        }
+    }
+
+    pub fn cull_late(&mut self, encoder: &mut wgpu::CommandEncoder) -> Option<Readback> {
+        match (self.culling_now, &mut self.cull) {
+            (true, Some(cull)) => cull.cull_late(encoder),
+            _ => None,
+        }
+    }
+
+    pub fn draw_late(&self, pass: &mut wgpu::RenderPass<'_>) {
+        profiling::scope!("world draw late");
+        self.draw_culled(pass, 0..2, 1);
+    }
+
+    fn draw_culled(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        kinds: std::ops::Range<usize>,
+        phase: u32,
+    ) {
+        let Some(cull) = &self.cull else {
+            return;
+        };
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        pass.set_vertex_buffer(1, self.section_ids.slice(..));
+        for kind in kinds {
+            pass.set_pipeline(&self.pipelines[kind]);
+            for (page, command, count, room) in cull.draws(kind, phase) {
+                pass.set_vertex_buffer(0, self.pages[page as usize].buffer.slice(..));
+                pass.multi_draw_indexed_indirect_count(
+                    &cull.commands,
+                    command,
+                    &cull.counts,
+                    count,
+                    room,
+                );
+            }
+        }
+    }
+
     fn drop_resident(&mut self, pos: SectionPos) {
         let Some(slot) = self.lookup.remove(&pos) else {
             return;
@@ -1020,6 +1161,9 @@ impl WorldRenderer {
         self.release_allocation(slot);
         self.slots[slot as usize] = None;
         self.free_slots.push(slot);
+        if let Some(cull) = &self.cull {
+            cull.write_record(&self.queue, slot, &Record::default());
+        }
         let key = region_of(pos);
         if let Some(region) = self.regions.get_mut(&key) {
             region.slots.retain(|s| *s != slot);
@@ -1034,6 +1178,12 @@ impl WorldRenderer {
             self.pages[s.page as usize].free.free(s.offset, s.len);
             self.palettes.free(s.palette.0, s.palette.1);
             self.resident_vertices -= u64::from(s.len);
+            if let Some(cull) = &mut self.cull {
+                cull.remove_section(&self.queue, slot, s.page, s.counts);
+            }
+            if s.counts[2] > 0 {
+                self.untrack_translucent(slot);
+            }
         }
     }
 
@@ -1097,12 +1247,34 @@ impl WorldRenderer {
             extra: self.light_extra(),
         };
         uniforms.set(Slot::World, bytemuck::bytes_of(&uniform));
+        let frustum = Frustum::from_view_proj(view_proj);
+        self.culling_now = self.gpu_culling && self.cull.as_ref().is_some_and(GpuCull::has_depth);
+        if let (true, Some(cull)) = (self.culling_now, &mut self.cull) {
+            cull.prepare(
+                &self.queue,
+                uniforms,
+                view_proj,
+                frustum.planes(),
+                eye,
+                self.render_distance,
+                self.slots.len() as u32,
+                self.pages.len() as u32,
+                self.occlusion_enabled,
+            );
+        }
         let key = (*view_proj, eye, self.generation);
         if self.prepared == Some(key) {
+            if self.culling_now {
+                self.gpu_stats();
+            }
             return;
         }
         self.prepared = Some(key);
-        let frustum = Frustum::from_view_proj(view_proj);
+        self.view = Some(frustum);
+        if frustum.forward().dot(self.ranked_forward) < TURN_COS {
+            self.ranked_forward = frustum.forward();
+            self.view_turns += 1;
+        }
         self.visible.clear();
         let reached = if self.occlusion_enabled {
             self.occlusion.flood(eye)
@@ -1113,6 +1285,33 @@ impl WorldRenderer {
         let resident = self.resident_vertices;
         let sections = self.lookup.len() as u32;
         let mut occluded = 0u32;
+        if self.culling_now {
+            for &slot in &self.translucent {
+                let Some(s) = &self.slots[slot as usize] else {
+                    continue;
+                };
+                if !within_render_distance(s.pos, eye, self.render_distance)
+                    || !frustum.intersects_aabb(s.min, s.min + Vec3::splat(SECTION_EXTENT))
+                    || reached.is_some_and(|r| !r.contains(s.pos))
+                {
+                    continue;
+                }
+                let center = s.min + Vec3::splat(SECTION_EXTENT * 0.5);
+                self.visible.push(Visible {
+                    dist: (center - eye).length_squared(),
+                    slot,
+                    page: s.page,
+                    faces: facing_mask(eye, s.min, s.min + Vec3::splat(SECTION_EXTENT)),
+                });
+            }
+            if occlusion_active && self.occlusion.is_stale() {
+                self.prepared = None;
+            }
+            self.visible.sort_unstable_by_key(|v| v.dist.to_bits());
+            self.build_indirect(2..3);
+            self.gpu_stats();
+            return;
+        }
         for (&key, region) in &self.regions {
             let reach = region_reach(key, eye, self.render_distance);
             if reach == Reach::Outside {
@@ -1164,7 +1363,7 @@ impl WorldRenderer {
         self.sort_by_page();
 
         let (draw_calls, quads) = if self.multi_draw {
-            let groups = self.build_indirect();
+            let groups = self.build_indirect(0..3);
             let quads = self
                 .indirect
                 .iter()
@@ -1185,6 +1384,31 @@ impl WorldRenderer {
             occlusion_active,
             draw_calls,
             drawn_quads: quads,
+        };
+    }
+
+    fn gpu_stats(&mut self) {
+        let Some(cull) = &self.cull else {
+            return;
+        };
+        let gpu = cull.stats();
+        let sections = self.lookup.len() as u32;
+        let translucent_quads: u64 = self
+            .indirect
+            .iter()
+            .map(|draw| u64::from(draw.index_count / 6))
+            .sum();
+        self.stats = WorldStats {
+            sections,
+            resident_vertices: self.resident_vertices,
+            pages: self.pages.len() as u32,
+            gpu_bytes: self.pages.len() as u64 * u64::from(self.page_vertices) * VERTEX_SIZE,
+            visible_sections: gpu.visible,
+            culled_sections: sections.saturating_sub(gpu.visible + gpu.occluded),
+            occluded_sections: gpu.occluded,
+            occlusion_active: self.occlusion_enabled,
+            draw_calls: gpu.draws + self.draw_groups[2].len() as u32,
+            drawn_quads: u64::from(gpu.quads) + translucent_quads,
         };
     }
 
@@ -1284,12 +1508,12 @@ impl WorldRenderer {
         });
     }
 
-    fn build_indirect(&mut self) -> u32 {
+    fn build_indirect(&mut self, kinds: std::ops::Range<usize>) -> u32 {
         self.indirect.clear();
         for groups in &mut self.draw_groups {
             groups.clear();
         }
-        for kind in 0..3 {
+        for kind in kinds {
             if kind == 2 {
                 for i in (0..self.visible.len()).rev() {
                     let v = self.visible[i];
@@ -1311,11 +1535,19 @@ impl WorldRenderer {
 
     pub fn draw_opaque(&self, pass: &mut wgpu::RenderPass<'_>) {
         profiling::scope!("world draw opaque");
+        if self.culling_now {
+            self.draw_culled(pass, 0..1, 0);
+            return;
+        }
         self.draw_kinds(pass, 0..1);
     }
 
     pub fn draw_cutout(&self, pass: &mut wgpu::RenderPass<'_>) {
         profiling::scope!("world draw cutout");
+        if self.culling_now {
+            self.draw_culled(pass, 1..2, 0);
+            return;
+        }
         self.draw_kinds(pass, 1..2);
     }
 
@@ -1377,6 +1609,28 @@ impl WorldRenderer {
                 self.by_page.iter().for_each(&mut draw);
             }
         }
+    }
+
+    pub fn sees(&self, pos: SectionPos) -> bool {
+        let Some(frustum) = &self.view else {
+            return true;
+        };
+        let min = Vec3::new(
+            (pos.x * 16) as f32,
+            (pos.y * 16) as f32,
+            (pos.z * 16) as f32,
+        );
+        frustum.intersects_aabb(min, min + Vec3::splat(SECTION_EXTENT))
+            && !(self.occlusion_enabled && self.occlusion.known_hidden(pos))
+    }
+
+    pub fn view_turns(&self) -> u64 {
+        self.view_turns
+    }
+
+    #[cfg(test)]
+    pub(crate) fn device_for_tests(&self) -> wgpu::Device {
+        self.device.clone()
     }
 
     pub fn section_count(&self) -> usize {
@@ -1507,6 +1761,66 @@ mod tests {
             connectivity: Connectivity::OPEN,
             tints: [0xFF_FFFF; crate::mesher::PALETTE_SIZE],
         }
+    }
+
+    #[test]
+    fn gpu_culling_builds_its_shaders_and_tracks_translucent_sections() {
+        let mut r = renderer();
+        r.multi_draw = true;
+        let mut cull = GpuCull::new(&r.device);
+        let depth = r
+            .device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: 64,
+                    height: 48,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: DEPTH_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        cull.set_depth(&depth, 64, 48);
+        r.cull = Some(cull);
+        let mut water = quad();
+        water.counts = [4, 0, 4];
+        water.vertices = vec![water.vertices[0]; 8];
+        water.face_counts[2] = [4, 0, 0, 0, 0, 0, 0];
+        r.update_section(pos(0), water.clone());
+        r.update_section(pos(1), water);
+        r.update_section(pos(2), quad());
+        assert_eq!(r.translucent.len(), 2);
+        let mut uniforms = FrameUniforms::new(&r.device);
+        let eye = Vec3::new(8.0, 8.0, -40.0);
+        let view = Mat4::perspective_rh(1.22, 16.0 / 9.0, 0.05, 2000.0)
+            * Mat4::look_to_rh(eye, Vec3::Z, Vec3::Y);
+        r.prepare(&mut uniforms, &view, eye);
+        assert!(r.culls_on_gpu());
+        let mut encoder = r.device.create_command_encoder(&Default::default());
+        r.cull_early(&mut encoder);
+        let _ = r.cull_late(&mut encoder);
+        r.queue.raw().submit([encoder.finish()]);
+        let listed = |r: &WorldRenderer| {
+            r.cull.as_ref().map(|c| {
+                let mut slots = c.listed(0).to_vec();
+                slots.sort_unstable();
+                slots
+            })
+        };
+        assert_eq!(listed(&r), Some(vec![0, 1, 2]));
+        r.remove_section(pos(0));
+        assert_eq!(r.translucent, vec![1]);
+        assert_eq!(r.translucent_at[1], 0);
+        assert_eq!(listed(&r), Some(vec![1, 2]));
+        r.update_section(pos(1), quad());
+        assert_eq!(r.translucent, Vec::<u32>::new());
+        assert_eq!(listed(&r).map(|l| l.len()), Some(2));
     }
 
     #[test]

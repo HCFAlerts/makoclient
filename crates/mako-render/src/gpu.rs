@@ -127,6 +127,7 @@ pub struct Renderer {
     lod: LodRenderer,
     started: Instant,
     depth_view: wgpu::TextureView,
+    cull_readback: Option<Readback>,
     suspended: bool,
     adapter_info: wgpu::AdapterInfo,
     pacing: Option<Pacing>,
@@ -492,8 +493,10 @@ fn multi_draw_supported(adapter: &wgpu::Adapter) -> bool {
 }
 
 async fn open_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
-    let optional =
-        (wgpu::Features::INDIRECT_FIRST_INSTANCE | TimingMode::features()) & adapter.features();
+    let optional = (wgpu::Features::INDIRECT_FIRST_INSTANCE
+        | wgpu::Features::MULTI_DRAW_INDIRECT_COUNT
+        | TimingMode::features())
+        & adapter.features();
     Ok(adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("mako"),
@@ -695,6 +698,7 @@ impl Renderer {
         let lod = LodRenderer::new(config.format, DEPTH_FORMAT, multi_draw);
         let panorama = PanoramaRenderer::new(&device, &queue, config.format);
         let depth_view = create_depth_view(&device, config.width, config.height);
+        world.set_depth(&depth_view, config.width, config.height);
         log::info!("renderer ready, format {:?}", config.format);
         Self {
             surface,
@@ -743,6 +747,7 @@ impl Renderer {
             lod,
             started: Instant::now(),
             depth_view,
+            cull_readback: None,
             suspended: size.0 == 0 || size.1 == 0,
             adapter_info,
             pacing,
@@ -1258,6 +1263,8 @@ impl Renderer {
             surface.configure(&self.device, &self.config);
         }
         self.depth_view = create_depth_view(&self.device, self.config.width, self.config.height);
+        self.world
+            .set_depth(&self.depth_view, self.config.width, self.config.height);
         if let Some(pacing) = &mut self.pacing {
             pacing.unpresented = create_unpresented_view(&self.device, &self.config);
         }
@@ -1272,7 +1279,7 @@ impl Renderer {
         self.gpu_timer.begin_frame();
         let mut encoder = self.encode_frame(camera, view);
         let readback = self.gpu_timer.finish(&mut encoder);
-        (encoder, readback)
+        (encoder, Readback::join(self.cull_readback.take(), readback))
     }
 
     fn encode_frame(&mut self, camera: &Camera, view: &wgpu::TextureView) -> wgpu::CommandEncoder {
@@ -1488,6 +1495,8 @@ impl Renderer {
             b: f64::from(environment.fog[2]),
             a: 1.0,
         };
+        let split = self.world.culls_on_gpu();
+        self.world.cull_early(&mut encoder);
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("world"),
@@ -1504,11 +1513,19 @@ impl Renderer {
                     view: &self.depth_view,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(if lod_draw { 0.0 } else { 1.0 }),
-                        store: wgpu::StoreOp::Discard,
+                        store: if split {
+                            wgpu::StoreOp::Store
+                        } else {
+                            wgpu::StoreOp::Discard
+                        },
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: timer.pass_writes(Section::World),
+                timestamp_writes: timer.pass_writes(if split {
+                    Section::TerrainCutout
+                } else {
+                    Section::World
+                }),
                 ..Default::default()
             });
             if lod_draw {
@@ -1522,6 +1539,34 @@ impl Renderer {
             timer.mark(&mut pass, Section::TerrainOpaque);
             self.world.draw_cutout(&mut pass);
             timer.mark(&mut pass, Section::TerrainCutout);
+            if split {
+                drop(pass);
+                self.cull_readback = self.world.cull_late(&mut encoder);
+                pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("world late"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: world_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &self.depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Discard,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: timer.pass_writes(Section::World),
+                    ..Default::default()
+                });
+                self.world.draw_late(&mut pass);
+                timer.mark(&mut pass, Section::TerrainCutout);
+            }
             if !lod_draw {
                 self.sky.draw_behind(&mut pass);
                 timer.mark(&mut pass, Section::Sky);
@@ -2018,7 +2063,7 @@ fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Te
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         })
         .create_view(&Default::default())

@@ -246,6 +246,14 @@ impl Occlusion {
         self.cache.version != self.version
     }
 
+    pub fn known_hidden(&self, p: SectionPos) -> bool {
+        self.cache.start.is_some()
+            && self
+                .cache
+                .index(p)
+                .is_some_and(|i| self.cache.entries[i] == 0)
+    }
+
     pub fn recomputes(&self) -> u32 {
         self.recomputes
     }

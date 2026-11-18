@@ -16,6 +16,16 @@ impl Frustum {
         }
     }
 
+    pub fn planes(&self) -> [[f32; 4]; 6] {
+        self.planes.map(|p| p.to_array())
+    }
+
+    pub fn forward(&self) -> Vec3 {
+        (self.planes[0] + self.planes[1])
+            .truncate()
+            .normalize_or_zero()
+    }
+
     pub fn intersects_aabb(&self, min: Vec3, max: Vec3) -> bool {
         self.planes.iter().all(|p| {
             let n = p.truncate();
@@ -66,6 +76,13 @@ mod tests {
     fn box_beyond_far_plane_is_culled() {
         let (a, b) = cube(Vec3::new(0.0, 0.0, -2000.0));
         assert!(!frustum().intersects_aabb(a, b));
+    }
+
+    #[test]
+    fn forward_follows_the_camera() {
+        let camera = Camera::new(Vec3::ZERO, 1.0, 0.3);
+        let forward = Frustum::from_view_proj(&camera.view_proj(16.0 / 9.0)).forward();
+        assert!(forward.dot(camera.forward()) > 0.999);
     }
 
     #[test]
