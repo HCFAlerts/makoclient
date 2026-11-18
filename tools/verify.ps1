@@ -12,6 +12,17 @@ $jobs = if ($env:MAKO_VERIFY_JOBS) { $env:MAKO_VERIFY_JOBS } else { "4" }
 $minFps = if ($env:MAKO_VERIFY_MIN_FPS) { [double]$env:MAKO_VERIFY_MIN_FPS } else { 1000 }
 $toolchain = if ($env:MAKO_VERIFY_TOOLCHAIN) { "+$($env:MAKO_VERIFY_TOOLCHAIN)" } else { $null }
 
+$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+$vsPath = if (Test-Path $vswhere) {
+    & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+}
+$linkCmd = Get-Command link.exe -ErrorAction SilentlyContinue
+$msvcAvailable = [bool]$vsPath -or ($linkCmd -and $linkCmd.Source -match 'Microsoft Visual Studio')
+if (-not $env:RUSTUP_TOOLCHAIN -and -not $msvcAvailable) {
+    $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu'
+    Write-Host 'No Visual Studio MSVC linker found, using stable-x86_64-pc-windows-gnu'
+}
+
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
