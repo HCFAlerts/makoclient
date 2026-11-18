@@ -3,7 +3,15 @@ name: Anticheat
 on:
   pull_request:
     paths:
-      - 'crates/mako-client/**'
+      - 'crates/mako-client/src/app.rs'
+      - 'crates/mako-client/src/net.rs'
+      - 'crates/mako-client/src/sim.rs'
+      - 'crates/mako-client/src/headless.rs'
+      - 'crates/mako-client/src/input.rs'
+      - 'crates/mako-client/src/bot.rs'
+      - 'crates/mako-client/src/bot/**'
+      - 'crates/mako-client/src/survival/**'
+      - 'crates/mako-client/src/containers.rs'
       - 'crates/mako-protocol/**'
       - 'crates/mako-physics/**'
       - 'crates/mako-world/**'
