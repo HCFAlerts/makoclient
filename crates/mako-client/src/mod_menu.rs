@@ -57,6 +57,8 @@ const CARD_RADIUS: f32 = 6.0;
 const CARD_FOCUS: isize = 3;
 const GAP: f32 = 10.0;
 const STORE_CARD_H: f32 = 68.0;
+const STORE_CARD_MIN_W: f32 = 150.0;
+const STORE_CARD_MAX_H: f32 = 200.0;
 const STORE_BUTTON_W: f32 = 56.0;
 const STORE_BUTTON_H: f32 = 20.0;
 const HANDLE: f32 = 4.0;
@@ -3579,20 +3581,26 @@ impl ModMenu {
             self.palette.muted,
         );
         let top = subtitle_y + ui.line_height(5.2) + GAP + 2.0;
+        let note_h = ui.line_height(5.0);
+        let available = (body.y + body.h - note_h - GAP - top).max(STORE_CARD_H);
         let columns =
-            (((body.w + GAP) / (CARD_MIN_W + GAP)).floor() as usize).clamp(1, items.len());
+            (((body.w + GAP) / (STORE_CARD_MIN_W + GAP)).floor() as usize).clamp(1, items.len());
+        let rows = items.len().div_ceil(columns);
         let card_w = ((body.w - GAP * (columns as f32 - 1.0)) / columns as f32).floor();
+        let card_h = ((available - GAP * (rows as f32 - 1.0)) / rows as f32)
+            .min(STORE_CARD_MAX_H)
+            .floor();
         for (i, item) in items.iter().enumerate() {
             let card = Rect::new(
                 body.x + (i % columns) as f32 * (card_w + GAP),
-                top + (i / columns) as f32 * (STORE_CARD_H + GAP),
+                top + (i / columns) as f32 * (card_h + GAP),
                 card_w,
-                STORE_CARD_H,
+                card_h,
             );
             let hovered = self.is_hovered(Hit::StoreBuy(i));
             let Rect { x, y, w, h } = card;
+            ui.rect(x, y, w, h, self.palette.card, CARD_RADIUS);
             if hovered {
-                ui.rect(x, y, w, h, self.palette.card_hover, CARD_RADIUS);
                 ui.stroke(
                     x,
                     y,
@@ -3605,16 +3613,45 @@ impl ModMenu {
             } else {
                 ui.stroke(x, y, w, h, self.palette.card_edge, CARD_RADIUS, 0.5);
             }
-            let pad = 10.0;
-            let name = fit(ui, item.name, 6.8, Weight::SemiBold, w - 2.0 * pad);
-            ui.text(x + pad, y + pad, &name, 6.8, Weight::SemiBold, rgb(TEXT));
-            let detail = fit(ui, item.detail, 5.2, Weight::Regular, w - 2.0 * pad);
-            let detail_y = y + pad + ui.line_height(6.8) + 3.0;
+            let pad = 8.0;
+            let name_size = 6.8;
+            let detail_size = 5.2;
+            let info_h = ui.line_height(name_size)
+                + 2.0
+                + ui.line_height(detail_size)
+                + 8.0
+                + STORE_BUTTON_H;
+            let well = Rect::new(
+                x + pad,
+                y + pad,
+                w - 2.0 * pad,
+                (h - 3.0 * pad - info_h).max(24.0),
+            );
+            ui.rect(
+                well.x,
+                well.y,
+                well.w,
+                well.h,
+                self.palette.well,
+                CARD_RADIUS - 2.0,
+            );
+            self.draw_store_preview(ui, well, item.preview);
+            let text_y = well.y + well.h + pad;
+            let name = fit(ui, item.name, name_size, Weight::SemiBold, w - 2.0 * pad);
             ui.text(
                 x + pad,
-                detail_y,
+                text_y,
+                &name,
+                name_size,
+                Weight::SemiBold,
+                rgb(TEXT),
+            );
+            let detail = fit(ui, item.detail, detail_size, Weight::Regular, w - 2.0 * pad);
+            ui.text(
+                x + pad,
+                text_y + ui.line_height(name_size) + 2.0,
                 &detail,
-                5.2,
+                detail_size,
                 Weight::Regular,
                 self.palette.muted,
             );
@@ -3650,6 +3687,60 @@ impl ModMenu {
             Weight::Regular,
             self.palette.muted,
         );
+    }
+
+    fn draw_store_preview(&self, ui: &mut Ui, well: Rect, preview: crate::store::Preview) {
+        let center = (well.x + well.w / 2.0, well.y + well.h / 2.0);
+        match preview {
+            crate::store::Preview::Beta => {
+                let height = (well.h * 0.5).min(44.0);
+                let width = height * brand::MARK_ASPECT;
+                brand::mark(
+                    ui,
+                    (center.0 - width / 2.0, center.1 - height / 2.0),
+                    height,
+                    self.palette.brand,
+                );
+                let chip = "BETA";
+                let chip_w = ui.text_width(chip, 4.6, Weight::SemiBold) + 8.0;
+                let chip_h = ui.line_height(4.6) + 3.0;
+                ui.rect(
+                    well.x + 6.0,
+                    well.y + 6.0,
+                    chip_w,
+                    chip_h,
+                    self.palette.accent_soft,
+                    chip_h / 2.0,
+                );
+                ui.text(
+                    well.x + 10.0,
+                    well.y + 7.5,
+                    chip,
+                    4.6,
+                    Weight::SemiBold,
+                    self.palette.accent_text,
+                );
+            }
+            crate::store::Preview::Cape => {
+                let scale = ui.scale().max(1.0);
+                let unit = (((well.h - 14.0) * scale / crate::store::CAPE_H as f32).floor()
+                    / scale)
+                    .max(1.0 / scale);
+                let left = center.0 - unit * crate::store::CAPE_W as f32 / 2.0;
+                let top = center.1 - unit * crate::store::CAPE_H as f32 / 2.0;
+                let snap = |v: f32| (v * scale).round() / scale;
+                for &(px, py, color) in crate::store::cape_back() {
+                    ui.rect(
+                        snap(left + f32::from(px) * unit),
+                        snap(top + f32::from(py) * unit),
+                        unit,
+                        unit,
+                        rgb(color),
+                        0.0,
+                    );
+                }
+            }
+        }
     }
 
     fn draw_card(&mut self, ui: &mut Ui, card: Rect, index: usize, mods: &Mods) {

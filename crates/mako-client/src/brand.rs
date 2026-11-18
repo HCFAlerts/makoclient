@@ -3,7 +3,7 @@ use mako_render::{Color, Ui, Weight, rgb};
 const WHITE: u32 = 0xeef4fa;
 const BLUE: u32 = 0x0772fe;
 const LIGHT_BLUE: u32 = 0x5aa2ff;
-const MARK_ASPECT: f32 = 1.5298;
+pub const MARK_ASPECT: f32 = 1.5298;
 const MARK_HEIGHT: f32 = 1.45;
 const GAP: f32 = 0.78;
 const TRACKING: f32 = 0.16;
