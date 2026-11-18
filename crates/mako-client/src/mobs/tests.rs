@@ -680,11 +680,13 @@ fn singleplayer_mobs_report_health_and_max_health_to_their_entity() {
 }
 
 #[test]
-fn mobs_stay_frozen_where_the_world_is_not_loaded() {
+fn mobs_wait_unmoved_where_the_world_is_not_loaded() {
     let mut rig = Rig::new(flat(0), NOON);
     let id = rig.add(Species::Pig, 40.5, 64.0, 4.5);
     rig.run(50);
-    assert_eq!(rig.mob(id).body.pos, [40.5, 64.0, 4.5]);
+    assert!(rig.mobs.list.iter().all(|m| m.id != id));
+    let parked = rig.mobs.parked.get(&(2, 0)).expect("parked chunk");
+    assert_eq!(parked[0].body.pos, [40.5, 64.0, 4.5]);
 }
 
 #[test]
