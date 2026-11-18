@@ -5562,7 +5562,8 @@ impl App {
         profiling::finish_frame!();
         profiling::scope!("frame");
         let now = Instant::now();
-        let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
+        let elapsed = now.duration_since(self.last_frame).as_secs_f32();
+        let dt = elapsed.min(0.1);
         self.last_frame = now;
         if self.options.connect.is_none()
             && !self.in_game
@@ -5637,7 +5638,7 @@ impl App {
             }
         }
         if self.in_game && self.physics_active() && !world_paused {
-            if let Err(error) = self.run_physics(dt) {
+            if let Err(error) = self.run_physics(elapsed) {
                 self.leave_game(Page::Disconnected {
                     kind: DisconnectKind::Lost,
                     reason: format!("{error:#}"),
