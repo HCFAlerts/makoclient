@@ -989,7 +989,11 @@ impl App {
             container_shown: false,
             clipboard: crate::clipboard::SystemClipboard::new(),
             item_icons: Arc::default(),
-            menu: Menu::new(&options.name),
+            menu: {
+                let mut menu = Menu::new(&options.name);
+                menu.set_direct_address(game_options.last_server.replace('_', ":"));
+                menu
+            },
             in_game: false,
             session_started_at: now,
             connecting: None,
@@ -1848,7 +1852,14 @@ impl App {
 
     fn menu_event(&mut self, event: MenuEvent, event_loop: &ActiveEventLoop) {
         match event {
-            MenuEvent::Connect(target) => self.start_connect(target),
+            MenuEvent::Connect(target) => {
+                let last = self.menu.direct_address().replace(':', "_");
+                if self.game_options.last_server != last {
+                    self.game_options.last_server = last;
+                    self.save_options();
+                }
+                self.start_connect(target)
+            }
             MenuEvent::Demo => self.enter_demo(),
             MenuEvent::PlayWorld(folder) => self.enter_world(&folder),
             MenuEvent::Quit => event_loop.exit(),

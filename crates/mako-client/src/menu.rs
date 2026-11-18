@@ -512,6 +512,14 @@ impl Menu {
         }
     }
 
+    pub fn direct_address(&self) -> &str {
+        &self.direct_address
+    }
+
+    pub fn set_direct_address(&mut self, address: String) {
+        self.direct_address = address;
+    }
+
     pub fn set_ping(&mut self, index: usize, ping: Ping) {
         self.sync_slots();
         if let Some(slot) = self.pings.get_mut(index) {
@@ -893,7 +901,12 @@ impl Menu {
                     ),
                 ]
             }
-            Page::Edit { address, packs, .. } => vec![
+            Page::Edit {
+                name,
+                address,
+                packs,
+                ..
+            } => vec![
                 Item {
                     rect: Rect::new(cx - 100.0, h / 4.0 + 72.0, 200.0, BUTTON_H),
                     label: Cow::Owned(format!("Server Resource Packs: {}", packs.label())),
@@ -905,7 +918,7 @@ impl Menu {
                     h / 4.0 + 96.0 + 18.0,
                     200.0,
                     "Done",
-                    !address.text.trim().is_empty(),
+                    !address.text.trim().is_empty() && !name.text.trim().is_empty(),
                     Action::Done,
                 ),
                 item(
@@ -1043,7 +1056,7 @@ impl Menu {
                     index: None,
                     name: Field::new("Minecraft Server", MAX_NAME),
                     address: Field::new("", MAX_ADDRESS),
-                    focus: 1,
+                    focus: 0,
                     packs: PackMode::Prompt,
                 }
             }
@@ -1058,7 +1071,7 @@ impl Menu {
                         index: Some(i),
                         name: Field::new(&entry.name, MAX_NAME),
                         address: Field::new(&entry.address, MAX_ADDRESS),
-                        focus: 1,
+                        focus: 0,
                         packs: entry.packs,
                     };
                 }
@@ -1092,15 +1105,11 @@ impl Menu {
             ) => {
                 let entry = ServerEntry {
                     packs,
-                    name: if name.text.trim().is_empty() {
-                        "Minecraft Server".into()
-                    } else {
-                        name.text.trim().to_string()
-                    },
+                    name: name.text.trim().to_string(),
                     address: address.text.trim().to_string(),
                     icon: None,
                 };
-                if entry.address.is_empty() {
+                if entry.address.is_empty() || entry.name.is_empty() {
                     return None;
                 }
                 match index {
@@ -1897,6 +1906,7 @@ mod tests {
         assert!(matches!(m.page, Page::Servers { selected: None }));
         click_label(&mut m, size, "Add server");
         let lang = Arc::new(Translations::default());
+        m.key(KeyCode::Tab, None, false, &lang);
         for c in "play.example.net".chars() {
             m.key(KeyCode::KeyA, Some(&c.to_string()), false, &lang);
         }
@@ -1904,6 +1914,38 @@ mod tests {
         assert_eq!(m.servers.len(), 2);
         assert_eq!(m.servers[1].address, "play.example.net");
         assert_eq!(m.servers[1].name, "Minecraft Server");
+    }
+
+    #[test]
+    fn add_server_focuses_the_name_and_needs_both_fields() {
+        let size = (427.0, 240.0);
+        let mut m = menu();
+        let lang = Arc::new(Translations::default());
+        click_label(&mut m, size, "Add server");
+        assert!(matches!(m.page, Page::Edit { focus: 0, .. }));
+        m.key(KeyCode::Tab, None, false, &lang);
+        for c in "a.b".chars() {
+            m.key(KeyCode::KeyA, Some(&c.to_string()), false, &lang);
+        }
+        let done = m.items(size).into_iter().find(|i| i.label == "Done");
+        assert!(done.is_some_and(|i| i.enabled));
+        m.key(KeyCode::Tab, None, false, &lang);
+        for _ in 0.."Minecraft Server".len() {
+            m.key(KeyCode::Backspace, None, false, &lang);
+        }
+        let done = m.items(size).into_iter().find(|i| i.label == "Done");
+        assert!(done.is_some_and(|i| !i.enabled));
+        let before = m.servers.len();
+        m.key(KeyCode::Enter, None, false, &lang);
+        assert_eq!(m.servers.len(), before);
+        assert!(matches!(m.page, Page::Edit { .. }));
+    }
+
+    #[test]
+    fn direct_connect_remembers_the_address() {
+        let mut m = menu();
+        m.set_direct_address("play.example.com:25566".into());
+        assert_eq!(m.direct_address(), "play.example.com:25566");
     }
 
     #[test]

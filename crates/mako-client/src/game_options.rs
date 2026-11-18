@@ -342,6 +342,7 @@ pub struct GameOptions {
     pub advanced_item_tooltips: bool,
     pub skin_parts: u8,
     pub keys: KeyBinds,
+    pub last_server: String,
     extra: Vec<(String, String)>,
 }
 
@@ -384,6 +385,7 @@ impl Default for GameOptions {
             advanced_item_tooltips: false,
             skin_parts: 0x7f,
             keys: KeyBinds::default(),
+            last_server: String::new(),
             extra: Vec::new(),
         }
     }
@@ -835,6 +837,7 @@ impl GameOptions {
                     self.alternate_blocks = v;
                 }
             }
+            "lastServer" => self.last_server = value.chars().take(128).collect(),
             "lang" => {
                 if let Some(v) = parse_lang(value) {
                     self.lang = v;
@@ -957,6 +960,7 @@ impl GameOptions {
         line("mipmapLevels", self.mipmap_levels.to_string());
         line("entityShadows", self.entity_shadows.to_string());
         line("allowBlockAlternatives", self.alternate_blocks.to_string());
+        line("lastServer", self.last_server.clone());
         line("lang", self.lang.clone());
         line("forceUnicodeFont", self.force_unicode_font.to_string());
         line("chatVisibility", (self.chat_visibility as u8).to_string());
@@ -1079,6 +1083,16 @@ mod tests {
         assert_eq!(options.clouds_label(), "Clouds: OFF");
         let bad = GameOptions::parse("fancyGraphics:2\nrenderClouds:maybe\n");
         assert!(bad.fancy_graphics && bad.clouds == Clouds::Fancy);
+    }
+
+    #[test]
+    fn last_server_round_trips() {
+        let mut options = GameOptions::default();
+        options.last_server = "play.example.com_25566".into();
+        let text = options.to_text();
+        assert!(text.contains("lastServer:play.example.com_25566\n"));
+        assert_eq!(GameOptions::parse(&text).last_server, options.last_server);
+        assert_eq!(GameOptions::parse("fov:80\n").last_server, "");
     }
 
     #[test]
