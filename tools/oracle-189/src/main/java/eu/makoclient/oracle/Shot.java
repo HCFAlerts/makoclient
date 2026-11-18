@@ -9,9 +9,17 @@ import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL30;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.screen.GameMenuScreen;
+import net.minecraft.client.gui.screen.ResourcePackScreen;
 import net.minecraft.client.gui.screen.SettingsScreen;
 import net.minecraft.client.gui.screen.VideoOptionsScreen;
+import net.minecraft.client.gui.screen.multiplayer.MultiplayerScreen;
+import net.minecraft.client.gui.screen.options.ChatOptionsScreen;
 import net.minecraft.client.gui.screen.options.ControlsOptionsScreen;
+import net.minecraft.client.gui.screen.options.LanguageOptionsScreen;
+import net.minecraft.client.gui.screen.options.SkinOptionsScreen;
+import net.minecraft.client.gui.screen.world.CreateWorldScreen;
+import net.minecraft.client.gui.screen.world.SelectWorldScreen;
 import net.minecraft.client.gui.widget.ListWidget;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.util.ScreenshotUtils;
@@ -91,6 +99,30 @@ public final class Shot {
 				break;
 			case "controls":
 				mc.setScreen(new ControlsOptionsScreen(null, mc.options));
+				break;
+			case "pause":
+				mc.setScreen(new GameMenuScreen());
+				break;
+			case "multiplayer":
+				mc.setScreen(new MultiplayerScreen(null));
+				break;
+			case "language":
+				mc.setScreen(new LanguageOptionsScreen(null, mc.options, mc.getLanguageManager()));
+				break;
+			case "chat":
+				mc.setScreen(new ChatOptionsScreen(null, mc.options));
+				break;
+			case "skin":
+				mc.setScreen(new SkinOptionsScreen(null));
+				break;
+			case "packs":
+				mc.setScreen(new ResourcePackScreen(null));
+				break;
+			case "worlds":
+				mc.setScreen(new SelectWorldScreen(null));
+				break;
+			case "create-world":
+				mc.setScreen(new CreateWorldScreen(null));
 				break;
 			default:
 				throw new IllegalArgumentException("unknown screen " + SCREEN);
