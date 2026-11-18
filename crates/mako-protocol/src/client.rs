@@ -1389,6 +1389,38 @@ mod tests {
     }
 
     #[test]
+    fn join_sends_settings_then_the_vanilla_brand_and_nothing_else() {
+        let (listener, port) = listener();
+        let server = std::thread::spawn(move || {
+            let mut s = ServerSide::accept(&listener);
+            s.login_with_compression();
+            s.send(&cb::JoinGame {
+                entity_id: 1,
+                gamemode: 0,
+                dimension: 0,
+                difficulty: 1,
+                max_players: 20,
+                level_type: "default".into(),
+                reduced_debug_info: false,
+            });
+            let settings = s.read();
+            let brand = s.read();
+            s.finish();
+            (settings, brand)
+        });
+        let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        assert!(matches!(expect_event(&conn), ServerEvent::Joined { .. }));
+        let (settings, brand) = server.join().unwrap();
+        assert_eq!(settings[0], 0x15);
+        assert_eq!(brand, brand_message().unwrap().encode().unwrap());
+        let mut expected = vec![0x17, 8];
+        expected.extend_from_slice(b"MC|Brand");
+        expected.push(7);
+        expected.extend_from_slice(b"vanilla");
+        assert_eq!(brand, expected);
+    }
+
+    #[test]
     fn view_distance_is_sent_on_join_and_after_a_change() {
         let (listener, port) = listener();
         let server = std::thread::spawn(move || {
