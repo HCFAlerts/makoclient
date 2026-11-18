@@ -10,6 +10,8 @@ The setup already exists. Full description: `docs/04-compatibility-and-performan
 - `tools/anticheat-test.ps1` / `.sh`: runs every `--bot` scenario and prints a table.
 - `tools/grim-report.ps1` / `.sh`: counts flags per check in a log range.
 
+Automated runs: the `Anticheat` workflow (`.github/workflows/anticheat.yml`) runs every scenario plus 10 extra `hit-stand` runs on the self-hosted runner `mako-runner` (LXC 110 on the Proxmox host, labels `mako` and `grim`). It runs on pull requests that touch the client, protocol, physics, world or inventory crates, nightly at 02:30 UTC, and by hand (Actions > Anticheat > Run workflow, with scenarios and the number of extra `hit-stand` runs). The result table goes to the job summary and as a comment on the PR; any flag fails the job. The runner has `MAKO_ACCEPT_EULA=1` in `/home/runner/actions-runner/.env`: the founder accepted the Minecraft EULA for this runner on 2026-11-18. The runner reads `.env` only when its service starts.
+
 Why Paper 1.8.8: most big 1.8 PvP networks run a 1.8.8 server fork, and the 1.8.9 client joins it natively, with no ViaVersion between. A newer Paper with ViaVersion changes the packets the server sees. Use `-McVersion latest` for that second setup.
 
 Java: Paper 1.8.8 runs on Java 25 (installed here) with `java.nio` and `java.lang` opened. No Java 8 needed.
