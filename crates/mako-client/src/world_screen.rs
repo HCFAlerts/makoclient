@@ -811,7 +811,7 @@ mod tests {
     fn create_pages_place_their_buttons_like_vanilla() {
         let (_guard, mut screen) = screen();
         press(&mut screen, "Create New World");
-        let cx = SIZE.0 / 2.0;
+        let cx = (SIZE.0 / 2.0).floor();
         let rects = |screen: &WorldScreen| -> Vec<(String, f32, f32, bool)> {
             screen
                 .items(SIZE)
@@ -856,7 +856,7 @@ mod tests {
             .into_iter()
             .map(|i| (i.label, i.rect.x, i.rect.y, i.rect.w))
             .collect();
-        let cx = SIZE.0 / 2.0;
+        let cx = (SIZE.0 / 2.0).floor();
         assert_eq!(
             rects,
             [
