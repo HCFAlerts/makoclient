@@ -7,7 +7,8 @@ use mako_world::{ColumnPos, World};
 use crate::net::{PlayerUpdate, Teleport};
 
 pub const TICK_SECONDS: f64 = 0.05;
-const MAX_CATCH_UP: f64 = 0.5;
+const MAX_FRAME_SECONDS: f64 = 1.0;
+const MAX_TICKS_PER_FRAME: u32 = 10;
 
 pub enum Phase<'a> {
     Tick,
@@ -136,9 +137,13 @@ impl Sim {
         input: &Input,
         mut each: impl FnMut(Phase) -> Result<()>,
     ) -> Result<()> {
-        self.accumulator = (self.accumulator + f64::from(dt)).min(MAX_CATCH_UP);
+        self.accumulator += f64::from(dt).clamp(0.0, MAX_FRAME_SECONDS);
+        let mut due = 0;
         while self.accumulator >= TICK_SECONDS {
             self.accumulator -= TICK_SECONDS;
+            due += 1;
+        }
+        for _ in 0..due.min(MAX_TICKS_PER_FRAME) {
             each(Phase::Tick)?;
             if self.ready(world) {
                 let mut tick_input = *input;
@@ -262,7 +267,26 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert!((11..=12).contains(&ticks), "{ticks}");
+        assert_eq!(ticks, 12);
+        assert!((sim.alpha() - 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn slow_frames_still_run_twenty_ticks_per_second() {
+        let mut world = World::new();
+        world.insert_column(ColumnPos { x: 0, z: 0 }, mako_world::Column::empty());
+        let mut sim = Sim::new();
+        sim.spawn(0.5, 100.0, 0.5, 0.0, 0.0);
+        let input = Input::default();
+        let mut ticks = 0;
+        for _ in 0..5 {
+            sim.advance(&mut world, 0.2, &input, |phase| {
+                ticks += u32::from(matches!(phase, Phase::After(..)));
+                Ok(())
+            })
+            .unwrap();
+        }
+        assert!((19..=20).contains(&ticks), "{ticks}");
     }
 
     #[test]
