@@ -16,22 +16,23 @@ struct Record {
     pad: array<u32, 3>,
 };
 
-override phase: u32 = 0u;
-
-@group(0) @binding(0) var<uniform> params: Params;
-@group(0) @binding(1) var<storage, read> records: array<Record>;
-@group(0) @binding(2) var<storage, read_write> visible: array<u32>;
 struct Page {
     list: vec2<u32>,
     pad: vec2<u32>,
     commands: vec4<u32>,
 };
 
+override phase: u32 = 0u;
+
+@group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(1) var<storage, read> records: array<Record>;
+@group(0) @binding(2) var<storage, read_write> visible: array<u32>;
 @group(0) @binding(3) var<storage, read> pages: array<Page>;
 @group(0) @binding(4) var<storage, read_write> commands: array<u32>;
 @group(0) @binding(5) var<storage, read_write> counts: array<atomic<u32>>;
 @group(0) @binding(6) var hiz: texture_2d<f32>;
-@group(0) @binding(7) var<storage, read> order: array<u32>;
+@group(0) @binding(7) var<storage, read_write> entries: array<vec4<u32>>;
+@group(0) @binding(8) var<storage, read_write> blocks: array<vec4<u32>>;
 
 const STAT_VISIBLE: u32 = 0u;
 const STAT_OCCLUDED: u32 = 1u;
@@ -39,6 +40,8 @@ const STAT_DRAWS: u32 = 2u;
 const STAT_QUADS: u32 = 3u;
 const FIRST_COUNT: u32 = 4u;
 const MARGIN: f32 = 1e-3;
+const GROUP: u32 = 256u;
+const NO_PAGE: u32 = 0xFFFFFFFFu;
 
 fn in_distance(mn: vec3<f32>) -> bool {
     let reach = params.eye_chunk.z;
@@ -51,14 +54,13 @@ fn in_distance(mn: vec3<f32>) -> bool {
 }
 
 fn in_frustum(mn: vec3<f32>, mx: vec3<f32>) -> bool {
+    var inside = true;
     for (var i = 0u; i < 6u; i++) {
         let p = params.planes[i];
         let far = select(mn, mx, p.xyz >= vec3<f32>(0.0));
-        if dot(p.xyz, far) + p.w < 0.0 {
-            return false;
-        }
+        inside = inside && dot(p.xyz, far) + p.w >= 0.0;
     }
-    return true;
+    return inside;
 }
 
 fn hiz_depth(at: vec2<i32>, level: u32) -> f32 {
@@ -70,6 +72,7 @@ fn occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {
     var lo = vec2<f32>(1e30);
     var hi = vec2<f32>(-1e30);
     var nearest = 1.0;
+    var behind = false;
     for (var i = 0u; i < 8u; i++) {
         let corner = vec3<f32>(
             select(mn.x, mx.x, (i & 1u) != 0u),
@@ -77,285 +80,204 @@ fn occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {
             select(mn.z, mx.z, (i & 4u) != 0u),
         );
         let clip = params.view_proj * vec4<f32>(corner, 1.0);
-        if clip.w <= 1e-4 {
-            return false;
-        }
-        let ndc = clip.xyz / clip.w;
+        behind = behind || clip.w <= 1e-4;
+        let ndc = clip.xyz / max(clip.w, 1e-4);
         lo = min(lo, ndc.xy);
         hi = max(hi, ndc.xy);
         nearest = min(nearest, ndc.z);
     }
-    if nearest <= 0.0 {
+    if behind || nearest <= 0.0 {
         return false;
     }
     let size = vec2<f32>(params.hiz.xy);
     let p0 = vec2<f32>(lo.x * 0.5 + 0.5, 0.5 - hi.y * 0.5) * size;
     let p1 = vec2<f32>(hi.x * 0.5 + 0.5, 0.5 - lo.y * 0.5) * size;
     let top = size - vec2<f32>(1.0);
-    let a = vec2<i32>(clamp(floor(p0), vec2<f32>(0.0), top));
-    let b = vec2<i32>(clamp(floor(p1), vec2<f32>(0.0), top));
-    var level = 0u;
-    loop {
-        let shift = vec2<u32>(level + 1u);
-        let ta = a >> shift;
-        let tb = b >> shift;
-        if all(tb - ta <= vec2<i32>(1)) {
-            let depth = max(
-                max(hiz_depth(ta, level), hiz_depth(vec2<i32>(tb.x, ta.y), level)),
-                max(hiz_depth(vec2<i32>(ta.x, tb.y), level), hiz_depth(tb, level)),
-            );
-            return nearest > depth;
-        }
-        level += 1u;
-        if level >= params.hiz.z {
-            return false;
-        }
+    let a = vec2<u32>(clamp(floor(p0), vec2<f32>(0.0), top));
+    let b = vec2<u32>(clamp(floor(p1), vec2<f32>(0.0), top));
+    let span = max(b.x - a.x, b.y - a.y);
+    let coarse = select(0u, firstLeadingBit(span), span > 0u);
+    let fine = max(coarse, 1u) - 1u;
+    let fits = all((b >> vec2<u32>(fine + 1u)) - (a >> vec2<u32>(fine + 1u)) <= vec2<u32>(1u));
+    let level = select(coarse, fine, fits);
+    if level >= params.hiz.z {
+        return false;
     }
-    return false;
+    let ta = vec2<i32>(a >> vec2<u32>(level + 1u));
+    let tb = vec2<i32>(b >> vec2<u32>(level + 1u));
+    let depth = max(
+        max(hiz_depth(ta, level), hiz_depth(vec2<i32>(tb.x, ta.y), level)),
+        max(hiz_depth(vec2<i32>(ta.x, tb.y), level), hiz_depth(tb, level)),
+    );
+    return nearest > depth;
 }
 
 fn facing(eye: vec3<f32>, mn: vec3<f32>, mx: vec3<f32>) -> u32 {
     var mask = 1u << 6u;
-    if eye.y > mn.y - MARGIN {
-        mask |= 1u;
-    }
-    if eye.y < mx.y + MARGIN {
-        mask |= 2u;
-    }
-    if eye.z < mx.z + MARGIN {
-        mask |= 4u;
-    }
-    if eye.z > mn.z - MARGIN {
-        mask |= 8u;
-    }
-    if eye.x > mn.x - MARGIN {
-        mask |= 16u;
-    }
-    if eye.x < mx.x + MARGIN {
-        mask |= 32u;
-    }
+    mask |= select(0u, 1u, eye.y > mn.y - MARGIN);
+    mask |= select(0u, 2u, eye.y < mx.y + MARGIN);
+    mask |= select(0u, 4u, eye.z < mx.z + MARGIN);
+    mask |= select(0u, 8u, eye.z > mn.z - MARGIN);
+    mask |= select(0u, 16u, eye.x > mn.x - MARGIN);
+    mask |= select(0u, 32u, eye.x < mx.x + MARGIN);
     return mask;
 }
 
-fn write_draw(at: u32, slot: u32, first: u32, len: u32) {
-    let i = at * 5u;
-    commands[i] = len / 4u * 6u;
-    commands[i + 1u] = 1u;
-    commands[i + 2u] = 0u;
-    commands[i + 3u] = first;
-    commands[i + 4u] = slot;
+fn runs(slot: u32, kind: u32, mask: u32) -> u32 {
+    var count = 0u;
+    var open = false;
+    for (var face = 0u; face < 7u; face++) {
+        if records[slot].faces[kind * 7u + face] != 0u {
+            let shown = ((mask >> face) & 1u) != 0u;
+            count += select(0u, 1u, shown && !open);
+            open = shown;
+        }
+    }
+    return count;
 }
 
-fn emit(slot: u32, record: Record, kind: u32, mask: u32, first: u32, room: u32, write: bool) -> u32 {
-    if record.counts[kind] == 0u {
-        return 0u;
-    }
-    var base = record.offset;
+fn write_runs(slot: u32, kind: u32, mask: u32, first: u32, end: u32) -> u32 {
+    var base = records[slot].offset;
     if kind == 1u {
-        base += record.counts[0];
+        base += records[slot].counts[0];
     }
+    var at = first;
     var position = 0u;
     var start = 0u;
     var len = 0u;
-    var runs = 0u;
     var quads = 0u;
-    for (var face = 0u; face < 7u; face++) {
-        let count = record.faces[kind * 7u + face];
-        if count == 0u {
-            continue;
+    for (var face = 0u; face < 8u; face++) {
+        var count = 0u;
+        var shown = false;
+        if face < 7u {
+            count = records[slot].faces[kind * 7u + face];
+            shown = ((mask >> face) & 1u) != 0u;
         }
-        if ((mask >> face) & 1u) != 0u {
+        if face == 7u || (count != 0u && !shown) {
+            if len > 0u && at < end {
+                let i = at * 5u;
+                commands[i] = len / 4u * 6u;
+                commands[i + 1u] = 1u;
+                commands[i + 2u] = 0u;
+                commands[i + 3u] = base + start;
+                commands[i + 4u] = slot;
+            }
+            at += select(0u, 1u, len > 0u);
+            quads += len / 4u;
+            len = 0u;
+        } else if count != 0u {
             if len == 0u {
                 start = position;
             }
             len += count;
-        } else if len > 0u {
-            if write && first + runs < room {
-                write_draw(first + runs, slot, base + start, len);
-            }
-            runs += 1u;
-            quads += len / 4u;
-            len = 0u;
         }
         position += count;
     }
-    if len > 0u {
-        if write && first + runs < room {
-            write_draw(first + runs, slot, base + start, len);
-        }
-        runs += 1u;
-        quads += len / 4u;
-    }
-    if write {
-        atomicAdd(&counts[STAT_QUADS], quads);
-    }
-    return runs;
+    return quads;
 }
 
-
-const GROUP: u32 = 256u;
-const BATCH: u32 = 2048u;
-const NONE: u32 = 0xFFFFFFFFu;
-
-var<workgroup> sums: array<u32, 256>;
-var<workgroup> batch: array<u32, 2048>;
-var<workgroup> filled: u32;
-
-fn scan(lane: u32, value: u32) -> vec2<u32> {
-    sums[lane] = value;
-    workgroupBarrier();
-    for (var step = 1u; step < GROUP; step <<= 1u) {
-        var add = 0u;
-        if lane >= step {
-            add = sums[lane - step];
-        }
-        workgroupBarrier();
-        sums[lane] += add;
-        workgroupBarrier();
+fn entry_page(block: u32, i: u32) -> u32 {
+    let page = blocks[block].x;
+    if page == NO_PAGE || i - pages[page].list.x >= pages[page].list.y {
+        return NO_PAGE;
     }
-    let result = vec2<u32>(sums[lane] - value, sums[GROUP - 1u]);
-    workgroupBarrier();
-    return result;
-}
-
-fn distance_key(slot: u32) -> f32 {
-    let d = records[slot].min + vec3<f32>(8.0) - params.eye.xyz;
-    return d.x * d.x + d.y * d.y + d.z * d.z;
-}
-
-fn sooner(a: u32, b: u32) -> bool {
-    if a == NONE {
-        return false;
-    }
-    if b == NONE {
-        return true;
-    }
-    let ka = distance_key(a);
-    let kb = distance_key(b);
-    if ka != kb {
-        return ka < kb;
-    }
-    return a < b;
-}
-
-fn flush(lane: u32, page: u32, done: ptr<function, vec2<u32>>) {
-    let n = workgroupUniformLoad(&filled);
-    if n == 0u {
-        return;
-    }
-    var size = 2u;
-    while size < n {
-        size <<= 1u;
-    }
-    for (var base = 0u; base < size; base += GROUP) {
-        let i = base + lane;
-        if i >= n && i < size {
-            batch[i] = NONE;
-        }
-    }
-    workgroupBarrier();
-    for (var k = 2u; k <= size; k <<= 1u) {
-        for (var j = k >> 1u; j > 0u; j >>= 1u) {
-            for (var base = 0u; base < size; base += GROUP) {
-                let i = base + lane;
-                let partner = i ^ j;
-                if i < size && partner > i {
-                    let a = batch[i];
-                    let b = batch[partner];
-                    let up = (i & k) == 0u;
-                    if (up && sooner(b, a)) || (!up && sooner(a, b)) {
-                        batch[i] = b;
-                        batch[partner] = a;
-                    }
-                }
-            }
-            workgroupBarrier();
-        }
-    }
-    let info = pages[page];
-    let command_base = phase * params.pages.z;
-    for (var chunk = 0u; chunk < n; chunk += GROUP) {
-        let e = chunk + lane;
-        var slot = 0u;
-        var record: Record;
-        var mask = 0u;
-        var want = 0u;
-        if e < n {
-            slot = batch[e];
-            record = records[slot];
-            mask = facing(params.eye.xyz, record.min, record.min + vec3<f32>(16.0));
-            want = emit(slot, record, 0u, mask, 0u, 0u, false)
-                | (emit(slot, record, 1u, mask, 0u, 0u, false) << 16u);
-        }
-        let s = scan(lane, want);
-        if e < n {
-            atomicAdd(&counts[STAT_VISIBLE], 1u);
-            atomicAdd(&counts[STAT_DRAWS], (want & 0xFFFFu) + (want >> 16u));
-            emit(slot, record, 0u, mask, command_base + info.commands.x + (*done).x + (s.x & 0xFFFFu), command_base + info.commands.x + info.commands.y, true);
-            emit(slot, record, 1u, mask, command_base + info.commands.z + (*done).y + (s.x >> 16u), command_base + info.commands.z + info.commands.w, true);
-        }
-        *done += vec2<u32>(s.y & 0xFFFFu, s.y >> 16u);
-    }
-    workgroupBarrier();
-    if lane == 0u {
-        filled = 0u;
-    }
-    workgroupBarrier();
+    return page;
 }
 
 @compute @workgroup_size(256)
-fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
-    let page = group.x;
-    let info = pages[page];
-    let total = info.list.y;
-    var done = vec2<u32>(0u);
-    if lane == 0u {
-        filled = 0u;
-    }
-    workgroupBarrier();
-    for (var chunk = 0u; chunk < total; chunk += GROUP) {
-        if workgroupUniformLoad(&filled) > BATCH - GROUP {
-            flush(lane, page, &done);
-        }
-        let i = chunk + lane;
-        var draw = false;
-        var slot = 0u;
-        if i < total {
-            slot = order[info.list.x + i];
-            let record = records[slot];
-            if record.counts[0] + record.counts[1] != 0u {
-                let mn = record.min;
-                let mx = mn + vec3<f32>(16.0);
-                let inside = in_distance(mn) && in_frustum(mn, mx);
-                if phase == 0u {
-                    draw = inside && visible[slot] != 0u;
-                } else {
-                    var seen = inside;
-                    if seen && (params.hiz.w & 1u) != 0u
-                        && occluded(mn - vec3<f32>(1.0), mx + vec3<f32>(1.0)) {
-                        seen = false;
-                        atomicAdd(&counts[STAT_OCCLUDED], 1u);
-                    }
-                    draw = seen && visible[slot] == 0u;
-                    visible[slot] = select(0u, 1u, seen);
+fn test(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let block = group.x;
+    let i = block * GROUP + lane;
+    var want = 0u;
+    if entry_page(block, i) != NO_PAGE {
+        let slot = entries[i].x;
+        if records[slot].counts[0] + records[slot].counts[1] != 0u {
+            let mn = records[slot].min;
+            let mx = mn + vec3<f32>(16.0);
+            let inside = in_distance(mn) && in_frustum(mn, mx);
+            var draw = false;
+            if phase == 0u {
+                draw = inside && visible[slot] != 0u;
+            } else {
+                var seen = inside;
+                if seen && (params.hiz.w & 1u) != 0u
+                    && occluded(mn - vec3<f32>(1.0), mx + vec3<f32>(1.0)) {
+                    seen = false;
+                    atomicAdd(&counts[STAT_OCCLUDED], 1u);
                 }
+                draw = seen && visible[slot] == 0u;
+                visible[slot] = select(0u, 1u, seen);
+            }
+            if draw {
+                let mask = facing(params.eye.xyz, mn, mx);
+                want = runs(slot, 0u, mask) | (runs(slot, 1u, mask) << 16u) | 0x80000000u;
             }
         }
-        let s = scan(lane, select(0u, 1u, draw));
-        let at = workgroupUniformLoad(&filled);
-        if draw {
-            batch[at + s.x] = slot;
-        }
-        workgroupBarrier();
-        if lane == 0u {
-            filled = at + s.y;
-        }
-        workgroupBarrier();
     }
-    flush(lane, page, &done);
-    if lane == 0u {
-        let pages_cap = params.pages.y;
-        atomicStore(&counts[FIRST_COUNT + (phase * 2u) * pages_cap + page], min(done.x, info.commands.y));
-        atomicStore(&counts[FIRST_COUNT + (phase * 2u + 1u) * pages_cap + page], min(done.y, info.commands.w));
+    entries[i].y = want;
+}
+
+const RUN: u32 = 32u;
+
+@compute @workgroup_size(64)
+fn scan_blocks(@builtin(global_invocation_id) id: vec3<u32>) {
+    let first = id.x * RUN;
+    if first >= params.pages.w {
+        return;
     }
+    var run = 0u;
+    for (var k = 0u; k < RUN; k++) {
+        let want = entries[first + k].y;
+        entries[first + k].z = run;
+        run += (want & 0xFFFFu) | (want & 0x7FFF0000u);
+    }
+    entries[first].w = run;
+}
+
+@compute @workgroup_size(64)
+fn scan_pages(@builtin(global_invocation_id) id: vec3<u32>) {
+    let page = id.x;
+    if page >= params.pages.x {
+        return;
+    }
+    let info = pages[page];
+    let first = info.list.x / RUN;
+    let count = (info.list.y + RUN - 1u) / RUN;
+    var total = vec2<u32>(0u);
+    for (var s = first; s < first + count; s++) {
+        let sum = entries[s * RUN].w;
+        entries[s * RUN].w = total.x;
+        entries[s * RUN + 1u].w = total.y;
+        total += vec2<u32>(sum & 0xFFFFu, sum >> 16u);
+    }
+    let cap = params.pages.y;
+    atomicStore(&counts[FIRST_COUNT + (phase * 2u) * cap + page], min(total.x, info.commands.y));
+    atomicStore(&counts[FIRST_COUNT + (phase * 2u + 1u) * cap + page], min(total.y, info.commands.w));
+}
+@compute @workgroup_size(256)
+fn write(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let block = group.x;
+    let i = block * GROUP + lane;
+    let page = entry_page(block, i);
+    if page == NO_PAGE {
+        return;
+    }
+    let entry = entries[i];
+    if entry.y == 0u {
+        return;
+    }
+    let slot = entry.x;
+    let info = pages[page];
+    let base = phase * params.pages.z;
+    let mn = records[slot].min;
+    let mask = facing(params.eye.xyz, mn, mn + vec3<f32>(16.0));
+    let start0 = base + info.commands.x;
+    let start1 = base + info.commands.z;
+    let run = i / RUN * RUN;
+    let local = vec2<u32>(entry.z & 0xFFFFu, entry.z >> 16u);
+    var quads = write_runs(slot, 0u, mask, start0 + entries[run].w + local.x, start0 + info.commands.y);
+    quads += write_runs(slot, 1u, mask, start1 + entries[run + 1u].w + local.y, start1 + info.commands.w);
+    atomicAdd(&counts[STAT_VISIBLE], 1u);
+    atomicAdd(&counts[STAT_DRAWS], (entry.y & 0xFFFFu) + ((entry.y >> 16u) & 0x7FFFu));
+    atomicAdd(&counts[STAT_QUADS], quads);
 }
