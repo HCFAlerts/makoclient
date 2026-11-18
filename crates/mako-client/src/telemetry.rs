@@ -383,7 +383,7 @@ fn cap(text: &str, max: usize) -> String {
 }
 
 fn anonymize(text: &str) -> String {
-    let mut text = crate::crash::redact(text);
+    let mut text = mako_auth::redact(text);
     for var in ["HOME", "USERPROFILE"] {
         if let Some(home) = std::env::var_os(var).and_then(|home| home.into_string().ok())
             && home.len() > 3

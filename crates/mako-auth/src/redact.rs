@@ -1,6 +1,7 @@
 const REDACTED: &str = "[redacted]";
-const SECRET_KEYS: [&str; 6] = [
+const SECRET_KEYS: [&str; 7] = [
     "access_token",
+    "accesstoken",
     "refresh_token",
     "authorization",
     "bearer",
@@ -200,6 +201,10 @@ mod tests {
                 r#"{"refresh_token":"[redacted]"}"#,
             ),
             (r#"{"token": "abc"}"#, r#"{"token": "[redacted]"}"#),
+            (
+                r#"{"name":"Steve","accessToken":"abc"}"#,
+                r#"{"name":"Steve","accessToken":"[redacted]"}"#,
+            ),
             ("token=abc def", "token=[redacted] def"),
             (
                 "Authorization: Bearer abc.def\nnext",
