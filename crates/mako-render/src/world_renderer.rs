@@ -10,17 +10,17 @@ use wgpu::util::DeviceExt;
 use crate::arena::FreeList;
 use crate::atlas::{TileMips, mip_chain};
 use crate::daylight::FogUniform;
-use crate::frame_arena::{ArenaSlice, FrameArena};
 use crate::frame_uniforms::{FrameUniforms, Slot, slot_binding};
 use crate::frustum::Frustum;
-use crate::mesher::{FACE_SLOTS, PALETTE_SIZE, SectionMesh, TerrainSettings};
+use crate::mesher::{FACE_SLOTS, SectionMesh, TerrainSettings};
 use crate::occlusion::Occlusion;
 use crate::queue_gate::GatedQueue;
 use crate::vertex::PackedVertex;
-use crate::visibility::{ALL_FACES, facing_mask, for_each_run};
+use crate::visibility::{facing_mask, for_each_run};
 
 pub const MAX_TILES: usize = 1024;
-pub const MAX_SECTION_SLOTS: usize = 1 << 16;
+pub const MAX_SECTION_SLOTS: usize = 1 << 18;
+const PALETTE_ENTRIES: u32 = 1 << 23;
 pub const PAGE_VERTICES: u32 = 1 << 22;
 pub const PAGE_VERTICES_INTEGRATED: u32 = 1 << 18;
 pub const MAX_QUADS_PER_SECTION: u32 = 4096 * 6;
@@ -29,6 +29,47 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SECTION_EXTENT: f32 = 16.0;
 const INDIRECT_STRIDE: u64 = std::mem::size_of::<DrawIndexedIndirect>() as u64;
 const REGION_CHUNKS: i32 = 8;
+
+const fn id_layout(
+    attribute: &'static [wgpu::VertexAttribute; 1],
+) -> wgpu::VertexBufferLayout<'static> {
+    wgpu::VertexBufferLayout {
+        array_stride: 4,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: attribute,
+    }
+}
+
+const fn id_attribute(location: u32) -> [wgpu::VertexAttribute; 1] {
+    [wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Uint32,
+        offset: 0,
+        shader_location: location,
+    }]
+}
+
+const SECTION_ID: [wgpu::VertexAttribute; 1] = id_attribute(1);
+const TILE_ID: [wgpu::VertexAttribute; 1] = id_attribute(2);
+const SECTION_ID_LAYOUT: wgpu::VertexBufferLayout<'static> = id_layout(&SECTION_ID);
+pub(crate) const TILE_ID_LAYOUT: wgpu::VertexBufferLayout<'static> = id_layout(&TILE_ID);
+
+pub(crate) fn instance_ids(device: &wgpu::Device, count: u32) -> wgpu::Buffer {
+    let ids: Vec<u32> = (0..count).collect();
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("instance ids"),
+        contents: bytemuck::cast_slice(&ids),
+        usage: wgpu::BufferUsages::VERTEX,
+    })
+}
+
+fn page_buffer(device: &wgpu::Device, vertices: u32) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("section vertices"),
+        size: u64::from(vertices) * VERTEX_SIZE,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
 
 pub fn vertex_page_len(device_type: wgpu::DeviceType, max_buffer_size: u64) -> u32 {
     let want = match device_type {
@@ -149,6 +190,7 @@ struct GpuSection {
     page: u32,
     offset: u32,
     len: u32,
+    palette: (u32, u32),
     counts: [u32; 3],
     face_counts: [[u32; FACE_SLOTS]; 3],
 }
@@ -173,9 +215,12 @@ pub struct WorldRenderer {
     origin_buffer: wgpu::Buffer,
     palette_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
+    section_ids: wgpu::Buffer,
     atlas: BlockAtlas,
     terrain: TerrainSettings,
     pages: Vec<Page>,
+    spare_page: Option<std::sync::mpsc::Receiver<wgpu::Buffer>>,
+    palettes: FreeList,
     slots: Vec<Option<GpuSection>>,
     free_slots: Vec<u32>,
     lookup: HashMap<SectionPos, u32>,
@@ -199,7 +244,8 @@ pub struct WorldRenderer {
     tile_mips: TileMips,
     page_vertices: u32,
     multi_draw: bool,
-    indirect_slice: Option<ArenaSlice>,
+    indirect_buffer: Option<wgpu::Buffer>,
+    page_counts: Vec<u32>,
     indirect: Vec<DrawIndexedIndirect>,
     draw_groups: [Vec<DrawGroup>; 3],
     stats: WorldStats,
@@ -453,7 +499,7 @@ impl WorldRenderer {
         });
         let palette_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("section tints"),
-            size: (MAX_SECTION_SLOTS * PALETTE_SIZE * 4) as u64,
+            size: u64::from(PALETTE_ENTRIES) * 4,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -558,11 +604,14 @@ impl WorldRenderer {
                     module: &shader,
                     entry_point: Some("vs_main"),
                     compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: VERTEX_SIZE,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Uint32x3],
-                    })],
+                    buffers: &[
+                        Some(wgpu::VertexBufferLayout {
+                            array_stride: VERTEX_SIZE,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &wgpu::vertex_attr_array![0 => Uint32x3],
+                        }),
+                        Some(SECTION_ID_LAYOUT),
+                    ],
                 },
                 primitive: wgpu::PrimitiveState {
                     cull_mode: cull,
@@ -615,9 +664,12 @@ impl WorldRenderer {
             origin_buffer,
             palette_buffer,
             index_buffer,
+            section_ids: instance_ids(device, MAX_SECTION_SLOTS as u32),
             atlas: atlas.clone(),
             terrain,
             pages: Vec::new(),
+            spare_page: None,
+            palettes: FreeList::new(PALETTE_ENTRIES),
             slots: Vec::new(),
             free_slots: Vec::new(),
             lookup: HashMap::new(),
@@ -641,7 +693,8 @@ impl WorldRenderer {
             tile_mips: TileMips::default(),
             page_vertices,
             multi_draw,
-            indirect_slice: None,
+            indirect_buffer: None,
+            page_counts: Vec::new(),
             indirect: Vec::new(),
             draw_groups: [Vec::new(), Vec::new(), Vec::new()],
             stats: WorldStats::default(),
@@ -755,8 +808,16 @@ impl WorldRenderer {
                 slot
             }
         };
+        let tints = mesh.used_tints();
+        let tint_len = tints.len() as u32;
+        let Some(tint_base) = self.palettes.alloc(tint_len) else {
+            log::warn!("out of tint palette space, dropping {pos:?}");
+            self.drop_resident(pos);
+            return;
+        };
         let Some((page, offset)) = self.allocate(len) else {
             log::warn!("cannot allocate {len} vertices for {pos:?}");
+            self.palettes.free(tint_base, tint_len);
             self.drop_resident(pos);
             return;
         };
@@ -773,12 +834,12 @@ impl WorldRenderer {
         self.queue.write_buffer(
             &self.origin_buffer,
             u64::from(slot) * 16,
-            bytemuck::bytes_of(&[min.x, min.y, min.z, 0.0f32]),
+            bytemuck::bytes_of(&[min.x, min.y, min.z, f32::from_bits(tint_base)]),
         );
         self.queue.write_buffer(
             &self.palette_buffer,
-            u64::from(slot) * (PALETTE_SIZE * 4) as u64,
-            bytemuck::cast_slice(&mesh.tints),
+            u64::from(tint_base) * 4,
+            bytemuck::cast_slice(tints),
         );
         self.resident_vertices += u64::from(len);
         self.slots[slot as usize] = Some(GpuSection {
@@ -787,6 +848,7 @@ impl WorldRenderer {
             page: page as u32,
             offset,
             len,
+            palette: (tint_base, tint_len),
             counts: mesh.counts,
             face_counts: mesh.face_counts,
         });
@@ -803,6 +865,10 @@ impl WorldRenderer {
             self.occlusion_enabled = enabled;
             self.generation += 1;
         }
+    }
+
+    pub fn set_occlusion_refresh(&mut self, refresh: std::time::Duration) {
+        self.occlusion.set_refresh(refresh);
     }
 
     pub fn set_fog(&self, fog: &FogUniform) {
@@ -966,38 +1032,59 @@ impl WorldRenderer {
     fn release_allocation(&mut self, slot: u32) {
         if let Some(s) = self.slots[slot as usize].take() {
             self.pages[s.page as usize].free.free(s.offset, s.len);
+            self.palettes.free(s.palette.0, s.palette.1);
             self.resident_vertices -= u64::from(s.len);
         }
     }
 
     fn allocate(&mut self, len: u32) -> Option<(usize, u32)> {
-        for (i, page) in self.pages.iter_mut().enumerate() {
-            if let Some(offset) = page.free.alloc(len) {
-                return Some((i, offset));
+        let found = self
+            .pages
+            .iter_mut()
+            .enumerate()
+            .find_map(|(i, page)| page.free.alloc(len).map(|offset| (i, offset)));
+        let found = match found {
+            Some(found) => Some(found),
+            None if len <= self.page_vertices => {
+                let buffer = self.take_page_buffer();
+                let mut free = FreeList::new(self.page_vertices);
+                let offset = free.alloc(len)?;
+                self.pages.push(Page { buffer, free });
+                Some((self.pages.len() - 1, offset))
             }
-        }
-        if len > self.page_vertices {
-            return None;
-        }
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("section vertices"),
-            size: u64::from(self.page_vertices) * VERTEX_SIZE,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let mut free = FreeList::new(self.page_vertices);
-        let offset = free.alloc(len)?;
-        self.pages.push(Page { buffer, free });
-        Some((self.pages.len() - 1, offset))
+            None => None,
+        };
+        self.keep_spare_page(len);
+        found
     }
 
-    pub fn prepare(
-        &mut self,
-        uniforms: &mut FrameUniforms,
-        arena: &mut FrameArena,
-        view_proj: &Mat4,
-        eye: Vec3,
-    ) {
+    fn keep_spare_page(&mut self, len: u32) {
+        let capacity = self.pages.len() as u64 * u64::from(self.page_vertices);
+        let headroom = capacity.saturating_sub(self.resident_vertices + u64::from(len));
+        if self.spare_page.is_some() || headroom >= u64::from(self.page_vertices / 2) {
+            return;
+        }
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        let device = self.device.clone();
+        let vertices = self.page_vertices;
+        let spawned = std::thread::Builder::new()
+            .name("vertex page".into())
+            .spawn(move || {
+                let _ = send.send(page_buffer(&device, vertices));
+            });
+        if spawned.is_ok() {
+            self.spare_page = Some(receive);
+        }
+    }
+
+    fn take_page_buffer(&mut self) -> wgpu::Buffer {
+        self.spare_page
+            .take()
+            .and_then(|spare| spare.recv().ok())
+            .unwrap_or_else(|| page_buffer(&self.device, self.page_vertices))
+    }
+
+    pub fn prepare(&mut self, uniforms: &mut FrameUniforms, view_proj: &Mat4, eye: Vec3) {
         profiling::scope!("world prepare");
         let uniform = FrameUniform {
             view_proj: view_proj.to_cols_array_2d(),
@@ -1012,7 +1099,6 @@ impl WorldRenderer {
         uniforms.set(Slot::World, bytemuck::bytes_of(&uniform));
         let key = (*view_proj, eye, self.generation);
         if self.prepared == Some(key) {
-            self.reupload_indirect(arena);
             return;
         }
         self.prepared = Some(key);
@@ -1071,14 +1157,14 @@ impl WorldRenderer {
                 });
             }
         }
-        self.visible
-            .sort_unstable_by(|a, b| a.dist.total_cmp(&b.dist));
-        self.by_page.clear();
-        self.by_page.extend_from_slice(&self.visible);
-        self.by_page.sort_by_key(|v| v.page);
+        if occlusion_active && self.occlusion.is_stale() {
+            self.prepared = None;
+        }
+        self.visible.sort_unstable_by_key(|v| v.dist.to_bits());
+        self.sort_by_page();
 
         let (draw_calls, quads) = if self.multi_draw {
-            let groups = self.build_indirect(arena);
+            let groups = self.build_indirect();
             let quads = self
                 .indirect
                 .iter()
@@ -1102,13 +1188,49 @@ impl WorldRenderer {
         };
     }
 
-    fn reupload_indirect(&mut self, arena: &mut FrameArena) {
-        if !self.multi_draw || self.indirect.is_empty() {
-            return;
+    fn sort_by_page(&mut self) {
+        self.page_counts.clear();
+        self.page_counts.resize(self.pages.len() + 1, 0);
+        for v in &self.visible {
+            self.page_counts[v.page as usize + 1] += 1;
         }
-        self.indirect_slice = arena.upload(bytemuck::cast_slice(&self.indirect));
-        if self.indirect_slice.is_none() {
-            self.prepared = None;
+        for i in 1..self.page_counts.len() {
+            self.page_counts[i] += self.page_counts[i - 1];
+        }
+        self.by_page.clear();
+        self.by_page.resize(
+            self.visible.len(),
+            Visible {
+                dist: 0.0,
+                slot: 0,
+                page: 0,
+                faces: 0,
+            },
+        );
+        for v in &self.visible {
+            let at = &mut self.page_counts[v.page as usize];
+            self.by_page[*at as usize] = *v;
+            *at += 1;
+        }
+    }
+
+    fn write_indirect(&mut self) {
+        let bytes: &[u8] = bytemuck::cast_slice(&self.indirect);
+        let size = bytes.len() as u64;
+        if self
+            .indirect_buffer
+            .as_ref()
+            .is_none_or(|b| b.size() < size)
+        {
+            self.indirect_buffer = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("chunk draws"),
+                size: size.next_power_of_two().max(1 << 16),
+                usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        if let Some(buffer) = &self.indirect_buffer {
+            self.queue.write_buffer(buffer, 0, bytes);
         }
     }
 
@@ -1117,8 +1239,8 @@ impl WorldRenderer {
         let mut quads = 0u64;
         for v in &self.visible {
             if let Some(s) = &self.slots[v.slot as usize] {
-                for (kind, counts) in s.face_counts.iter().enumerate() {
-                    let mask = if kind == 1 { ALL_FACES } else { v.faces };
+                for counts in &s.face_counts {
+                    let mask = v.faces;
                     for_each_run(counts, mask, |_, len| {
                         draw_calls += 1;
                         quads += u64::from(len / 4);
@@ -1147,7 +1269,7 @@ impl WorldRenderer {
             });
         }
         let pass_start: u32 = s.counts[..kind].iter().sum();
-        let mask = if kind == 1 { ALL_FACES } else { v.faces };
+        let mask = v.faces;
         for_each_run(&s.face_counts[kind], mask, |start, len| {
             self.indirect.push(DrawIndexedIndirect {
                 index_count: len / 4 * 6,
@@ -1162,7 +1284,7 @@ impl WorldRenderer {
         });
     }
 
-    fn build_indirect(&mut self, arena: &mut FrameArena) -> u32 {
+    fn build_indirect(&mut self) -> u32 {
         self.indirect.clear();
         for groups in &mut self.draw_groups {
             groups.clear();
@@ -1180,15 +1302,8 @@ impl WorldRenderer {
                 }
             }
         }
-        self.indirect_slice = None;
         if !self.indirect.is_empty() {
-            self.indirect_slice = arena.upload(bytemuck::cast_slice(&self.indirect));
-            if self.indirect_slice.is_none() {
-                self.prepared = None;
-                for groups in &mut self.draw_groups {
-                    groups.clear();
-                }
-            }
+            self.write_indirect();
         }
 
         self.draw_groups.iter().map(|g| g.len() as u32).sum()
@@ -1215,8 +1330,9 @@ impl WorldRenderer {
         }
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        pass.set_vertex_buffer(1, self.section_ids.slice(..));
         if self.multi_draw {
-            let Some(indirect) = &self.indirect_slice else {
+            let Some(indirect) = &self.indirect_buffer else {
                 return;
             };
             for kind in kinds {
@@ -1226,11 +1342,7 @@ impl WorldRenderer {
                         continue;
                     }
                     pass.set_vertex_buffer(0, self.pages[group.page as usize].buffer.slice(..));
-                    pass.multi_draw_indexed_indirect(
-                        indirect.buffer(),
-                        indirect.offset() + group.offset,
-                        group.count,
-                    );
+                    pass.multi_draw_indexed_indirect(indirect, group.offset, group.count);
                 }
             }
             return;
@@ -1250,7 +1362,7 @@ impl WorldRenderer {
                     pass.set_vertex_buffer(0, self.pages[page as usize].buffer.slice(..));
                 }
                 let pass_start: u32 = s.counts[..kind].iter().sum();
-                let mask = if kind == 1 { ALL_FACES } else { v.faces };
+                let mask = v.faces;
                 for_each_run(&s.face_counts[kind], mask, |start, len| {
                     pass.draw_indexed(
                         0..len / 4 * 6,
@@ -1431,15 +1543,14 @@ mod tests {
             r.update_section(pos(x), quad());
         }
         let mut uniforms = FrameUniforms::new(&r.device);
-        let mut arena = FrameArena::new(&r.device);
         r.set_occlusion_culling(false);
         let view = Mat4::perspective_rh(1.2, 1.0, 0.05, 1000.0)
             * Mat4::look_to_rh(Vec3::new(-8.0, 8.0, 8.0), Vec3::X, Vec3::Y);
-        r.prepare(&mut uniforms, &mut arena, &view, Vec3::new(-8.0, 8.0, 8.0));
+        r.prepare(&mut uniforms, &view, Vec3::new(-8.0, 8.0, 8.0));
         assert_eq!(r.stats().visible_sections, 6);
         r.set_render_distance(Some(2));
         assert_eq!(r.render_distance(), Some(2));
-        r.prepare(&mut uniforms, &mut arena, &view, Vec3::new(-8.0, 8.0, 8.0));
+        r.prepare(&mut uniforms, &view, Vec3::new(-8.0, 8.0, 8.0));
         assert_eq!(r.stats().visible_sections, 2);
     }
 
@@ -1498,7 +1609,6 @@ mod tests {
             r.remove_section(*pos);
         }
         let mut uniforms = FrameUniforms::new(&r.device);
-        let mut arena = FrameArena::new(&r.device);
         let eye = Vec3::new(30.0, 40.0, -70.0);
         for (distance, forward) in [
             (Some(12), Vec3::X),
@@ -1508,7 +1618,7 @@ mod tests {
             r.set_render_distance(distance);
             let view = Mat4::perspective_rh(1.2, 1.6, 0.05, 4000.0)
                 * Mat4::look_to_rh(eye, forward, Vec3::Y);
-            r.prepare(&mut uniforms, &mut arena, &view, eye);
+            r.prepare(&mut uniforms, &view, eye);
             let frustum = Frustum::from_view_proj(&view);
             let expected = r
                 .resident_positions()
@@ -1528,6 +1638,48 @@ mod tests {
         }
         assert!(r.regions.is_empty());
         assert_eq!(r.resident_vertices, 0);
+        assert_eq!(r.palettes.used(), 0);
+    }
+
+    #[test]
+    #[ignore = "measurement, run with --release --ignored --nocapture"]
+    fn prepare_cost_at_render_distance_64() {
+        let mut r = renderer();
+        r.multi_draw = true;
+        r.set_render_distance(Some(64));
+        let mut mesh = quad();
+        mesh.vertices = vec![mesh.vertices[0]; 4 * 9];
+        mesh.counts = [24, 8, 4];
+        mesh.face_counts = [
+            [4, 4, 4, 4, 4, 4, 0],
+            [4, 0, 0, 0, 0, 0, 4],
+            [4, 0, 0, 0, 0, 0, 0],
+        ];
+        for x in -64..=64 {
+            for z in -64..=64 {
+                for y in 2..7 {
+                    r.update_section(SectionPos { x, y, z }, mesh.clone());
+                }
+            }
+        }
+        let mut uniforms = FrameUniforms::new(&r.device);
+        let eye = Vec3::new(8.0, 90.0, 8.0);
+        let frames = 200;
+        let started = std::time::Instant::now();
+        for i in 0..frames {
+            let yaw = i as f32 * 0.01;
+            let view = Mat4::perspective_rh(1.22, 16.0 / 9.0, 0.05, 2000.0)
+                * Mat4::look_to_rh(eye, Vec3::new(yaw.cos(), -0.1, yaw.sin()), Vec3::Y);
+            r.prepare(&mut uniforms, &view, eye);
+        }
+        let stats = r.stats();
+        println!(
+            "{} sections, {} visible, {} draws: prepare {:.0} us per frame",
+            stats.sections,
+            stats.visible_sections,
+            r.indirect.len(),
+            started.elapsed().as_secs_f64() * 1e6 / f64::from(frames)
+        );
     }
 
     #[test]
@@ -1551,10 +1703,9 @@ mod tests {
         }
         assert_eq!(r.pages.len(), 3);
         let mut uniforms = FrameUniforms::new(&r.device);
-        let mut arena = FrameArena::new(&r.device);
         let view = Mat4::perspective_rh(1.2, 1.0, 0.05, 1000.0)
             * Mat4::look_to_rh(Vec3::new(-8.0, 8.0, 8.0), Vec3::X, Vec3::Y);
-        r.prepare(&mut uniforms, &mut arena, &view, Vec3::new(-8.0, 8.0, 8.0));
+        r.prepare(&mut uniforms, &view, Vec3::new(-8.0, 8.0, 8.0));
         assert_eq!(r.stats().visible_sections, 6);
         assert_eq!(r.stats().draw_calls, 3);
     }

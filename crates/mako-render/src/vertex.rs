@@ -408,7 +408,7 @@ mod tests {
             "(w1 >> 28u) & 3u",
             "(w1 >> 30u) & 3u",
             "(w1 >> 26u) & 0xFu",
-            "section * 128u + index",
+            "palettes[base + index]",
             "(w2 >> 31u) << 6u",
             "w2 & 0xFFu",
             "(w2 >> 8u) & 0xFFu",

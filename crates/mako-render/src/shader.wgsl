@@ -37,8 +37,8 @@ fn apply_fog(rgb: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     return mix(rgb, fog.color_end.rgb, fog_factor(length(rel)));
 }
 
-fn palette_tint(section: u32, index: u32) -> vec3<f32> {
-    let packed = palettes[section * 128u + index];
+fn palette_tint(base: u32, index: u32) -> vec3<f32> {
+    let packed = palettes[base + index];
     return vec3<f32>(
         f32((packed >> 16u) & 0xFFu),
         f32((packed >> 8u) & 0xFFu),
@@ -48,7 +48,7 @@ fn palette_tint(section: u32, index: u32) -> vec3<f32> {
 
 struct VertexInput {
     @location(0) packed: vec3<u32>,
-    @builtin(instance_index) section: u32,
+    @location(1) section: u32,
 };
 
 struct VertexOutput {
@@ -185,7 +185,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     out.uv0 = mix(r0.xy, r0.zw, cuv);
     out.uv1 = mix(r1.xy, r1.zw, cuv);
     out.shade = lightmap(sky, block) * (occlusion * face_shade(shade_face));
-    out.tint = palette_tint(in.section, tint_index);
+    out.tint = palette_tint(bitcast<u32>(origins[in.section].w), tint_index);
     out.overlay = select(0.0, 1.0, overlay_tile != 0u);
     return out;
 }

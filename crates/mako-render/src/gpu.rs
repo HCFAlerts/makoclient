@@ -41,10 +41,12 @@ use mako_sysmem::threads::{self, FrameThread};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const QUEUED_FRAMES: u32 = 3;
+const OCCLUSION_REFRESH: Duration = Duration::from_millis(200);
 const GUI_DEPTH_RANGE: f32 = 1000.0;
 const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const SKY_NEAR: f32 = 0.1;
 const SKY_FAR: f32 = 4000.0;
+const MIB: u64 = 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RenderError {
@@ -58,6 +60,11 @@ pub enum RenderError {
     InvalidAtlas,
     #[error("cannot read the rendered image back")]
     Readback,
+}
+
+struct Offscreen {
+    view: wgpu::TextureView,
+    in_flight: InFlight<wgpu::SubmissionIndex>,
 }
 
 struct Pacing {
@@ -123,6 +130,7 @@ pub struct Renderer {
     suspended: bool,
     adapter_info: wgpu::AdapterInfo,
     pacing: Option<Pacing>,
+    offscreen: Option<Offscreen>,
     capture_requested: bool,
     screenshot: Option<Screenshot>,
     present_modes: Vec<wgpu::PresentMode>,
@@ -402,9 +410,9 @@ pub struct RenderTimings {
     pub finish: Duration,
 }
 
-pub fn instance_flags(backends: wgpu::Backends) -> wgpu::InstanceFlags {
+pub fn instance_flags() -> wgpu::InstanceFlags {
     let flags = wgpu::InstanceFlags::from_build_config();
-    if cfg!(debug_assertions) || backends.contains(wgpu::Backends::DX12) {
+    if cfg!(debug_assertions) {
         flags
     } else {
         flags.difference(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL)
@@ -490,6 +498,9 @@ async fn open_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Que
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("mako"),
             required_features: optional,
+            memory_hints: wgpu::MemoryHints::Manual {
+                suballocated_device_memory_block_size: 4 * MIB..32 * MIB,
+            },
             ..Default::default()
         })
         .await?)
@@ -624,7 +635,7 @@ impl Renderer {
         let queue = GatedQueue::new(queue, gate.clone());
         let frame_uniforms = FrameUniforms::new(&device);
         let frame_arena = FrameArena::new(&device);
-        let world = WorldRenderer::new(
+        let mut world = WorldRenderer::new(
             &device,
             &queue,
             &frame_uniforms,
@@ -633,6 +644,7 @@ impl Renderer {
             adapter_info.device_type,
             multi_draw,
         );
+        world.set_occlusion_refresh(OCCLUSION_REFRESH);
         let ui_renderer = UiRenderer::new(
             &device,
             &queue,
@@ -734,6 +746,7 @@ impl Renderer {
             suspended: size.0 == 0 || size.1 == 0,
             adapter_info,
             pacing,
+            offscreen: None,
             capture_requested: false,
             screenshot: None,
             present_modes: Vec::new(),
@@ -1248,6 +1261,7 @@ impl Renderer {
         if let Some(pacing) = &mut self.pacing {
             pacing.unpresented = create_unpresented_view(&self.device, &self.config);
         }
+        self.offscreen = None;
     }
 
     fn draw_frame(
@@ -1376,12 +1390,8 @@ impl Renderer {
                 &self.shadows,
             );
         }
-        self.world.prepare(
-            &mut self.frame_uniforms,
-            &mut self.frame_arena,
-            &view_proj,
-            camera.position,
-        );
+        self.world
+            .prepare(&mut self.frame_uniforms, &view_proj, camera.position);
         let lod_draw = match far_chunks {
             Some(chunks) => {
                 self.lod.update(&self.device, &self.queue, camera.position);
@@ -1682,7 +1692,8 @@ impl Renderer {
             return false;
         }
         let Some(surface) = &self.surface else {
-            return false;
+            self.render_offscreen(camera);
+            return true;
         };
         let now = Instant::now();
         let presenting = self
@@ -1811,6 +1822,42 @@ impl Renderer {
             self.reconfigure();
         }
         true
+    }
+
+    fn render_offscreen(&mut self, camera: &Camera) {
+        let offscreen = self.offscreen.get_or_insert_with(|| Offscreen {
+            view: create_unpresented_view(&self.device, &self.config),
+            in_flight: InFlight::new(MAX_FRAMES_IN_FLIGHT),
+        });
+        let view = offscreen.view.clone();
+        let t1 = Instant::now();
+        self.last_timings.acquire = Duration::ZERO;
+        let (encoder, readback) = self.draw_frame(camera, &view);
+        let t2 = Instant::now();
+        self.last_timings.encode = (t2 - t1).saturating_sub(self.last_timings.prepare);
+        let commands = encoder.finish();
+        self.last_timings.finish = t2.elapsed();
+        self.gate.wait_idle();
+        self.queue.flush_deferred();
+        let submission = self.queue.submit(Some(commands));
+        if let Some(readback) = readback {
+            readback.map();
+        }
+        let t3 = Instant::now();
+        self.last_timings.submit = t3 - t2;
+        self.last_timings.present = Duration::ZERO;
+        self.last_timings.wait = Duration::ZERO;
+        if let Some(oldest) = self
+            .offscreen
+            .as_mut()
+            .and_then(|offscreen| offscreen.in_flight.push(submission))
+        {
+            let _ = self.device.poll(wgpu::PollType::Wait {
+                submission_index: Some(oldest),
+                timeout: None,
+            });
+            self.last_timings.wait = t3.elapsed();
+        }
     }
 
     pub fn capture(&mut self, camera: &Camera) -> Result<Image, RenderError> {
@@ -1983,18 +2030,9 @@ mod tests {
     use wgpu::PresentMode::{Fifo, FifoRelaxed, Immediate, Mailbox};
 
     #[test]
-    fn d3d12_keeps_indirect_validation_for_the_section_instance_index() {
+    fn release_builds_skip_indirect_validation_on_every_backend() {
         let indirect = wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL;
-        assert!(instance_flags(wgpu::Backends::DX12).contains(indirect));
-        assert!(instance_flags(wgpu::Backends::all()).contains(indirect));
-        for backends in backend_candidates() {
-            if backends.contains(wgpu::Backends::DX12) {
-                assert!(instance_flags(backends).contains(indirect));
-            }
-        }
-        if !cfg!(debug_assertions) {
-            assert!(!instance_flags(wgpu::Backends::VULKAN).contains(indirect));
-        }
+        assert_eq!(instance_flags().contains(indirect), cfg!(debug_assertions));
     }
 
     #[test]
