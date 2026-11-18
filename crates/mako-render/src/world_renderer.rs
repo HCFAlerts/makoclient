@@ -29,6 +29,7 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SECTION_EXTENT: f32 = 16.0;
 const INDIRECT_STRIDE: u64 = std::mem::size_of::<DrawIndexedIndirect>() as u64;
 const REGION_CHUNKS: i32 = 8;
+const TURN_COS: f32 = 0.966;
 
 const fn id_layout(
     attribute: &'static [wgpu::VertexAttribute; 1],
@@ -251,6 +252,9 @@ pub struct WorldRenderer {
     stats: WorldStats,
     generation: u64,
     prepared: Option<(Mat4, Vec3, u64)>,
+    view: Option<Frustum>,
+    ranked_forward: Vec3,
+    view_turns: u64,
 }
 
 pub fn within_render_distance(pos: SectionPos, eye: Vec3, chunks: Option<u32>) -> bool {
@@ -700,6 +704,9 @@ impl WorldRenderer {
             stats: WorldStats::default(),
             generation: 0,
             prepared: None,
+            view: None,
+            ranked_forward: Vec3::ZERO,
+            view_turns: 0,
         }
     }
 
@@ -1103,6 +1110,11 @@ impl WorldRenderer {
         }
         self.prepared = Some(key);
         let frustum = Frustum::from_view_proj(view_proj);
+        self.view = Some(frustum);
+        if frustum.forward().dot(self.ranked_forward) < TURN_COS {
+            self.ranked_forward = frustum.forward();
+            self.view_turns += 1;
+        }
         self.visible.clear();
         let reached = if self.occlusion_enabled {
             self.occlusion.flood(eye)
@@ -1377,6 +1389,28 @@ impl WorldRenderer {
                 self.by_page.iter().for_each(&mut draw);
             }
         }
+    }
+
+    pub fn sees(&self, pos: SectionPos) -> bool {
+        let Some(frustum) = &self.view else {
+            return true;
+        };
+        let min = Vec3::new(
+            (pos.x * 16) as f32,
+            (pos.y * 16) as f32,
+            (pos.z * 16) as f32,
+        );
+        frustum.intersects_aabb(min, min + Vec3::splat(SECTION_EXTENT))
+            && !(self.occlusion_enabled && self.occlusion.known_hidden(pos))
+    }
+
+    pub fn view_turns(&self) -> u64 {
+        self.view_turns
+    }
+
+    #[cfg(test)]
+    pub(crate) fn device_for_tests(&self) -> wgpu::Device {
+        self.device.clone()
     }
 
     pub fn section_count(&self) -> usize {

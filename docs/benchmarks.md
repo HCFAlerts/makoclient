@@ -835,3 +835,17 @@ With real terrain the build runs at 6.6-6.8k FPS in the usual scene (629-683 sec
 | 64 | after | 8.3 / 8.8 s | 329 / 335 ms | 458 / 471 | 86 / 110 | 106.7 / 19.1 ms | 2.06 ms |
 
 Headless (`sandbox::tests::render_distance_load_and_frames`, release, `MAKO_LOAD_VIEW`): with the 256 MiB heap every fifth vertex page the load pump's worst frame was 20 ms at render distance 32; with pages made on the `vertex page` thread in 4 to 32 MiB blocks it was 5 ms on an idle PC (worst load frame 22 to 9 ms). With other builds running both numbers are noisy (pump worst 16 to 18 ms). At render distance 64 the GPU still draws about 6.8 M quads per frame from the spawn view; GPU occlusion culling and the far horizon (#215) are the next steps.
+
+## Visible-first loading (2026-11-18, issue #215 step 1)
+
+Headless, `sandbox::tests::render_distance_load_and_frames` (release, `MAKO_LOAD_VIEW`), RX 6650 XT, D3D12, 2560x1440 offscreen, camera yaw 0 and pitch -0.1 at spawn. "Front" is the new world start time: every column in the horizontal view cone is loaded and every section that `WorldRenderer::sees` (frustum, not known hidden) is meshed and uploaded. "Before" is the same build with the visible tier turned off (pure distance order), so the front metric is measured the same way. The founder was playing the Dev build during the before run at render distance 64 (its steady FPS line is not usable, and its load times are a little slow); the after run at 64 was on an idle PC.
+
+| Render distance | Order | Radius 8 | Radius 12 | Front view | Full view |
+|---|---|---|---|---|---|
+| 32 | distance (before) | 292 ms | 489 ms | 2.56 s | 2.56 s |
+| 32 | visible first | 321 ms | 520 ms | 1.76 s | 2.79 s |
+| 64 | distance (before, PC busy) | 326 ms | 503 ms | 10.3 s | 10.3 s |
+| 64 | distance (before, idle, earlier run) | 303 ms | 500 ms | 8.7 s | 8.7 s |
+| 64 | visible first | 298 ms | 473 ms | 3.55 s | 8.05 s |
+
+A first try with only radius 8 near and no neighbour ring made radius 12 slow (3.1 s at render distance 64), because sections at the edge of the near square waited 250 ms for neighbour columns behind the player; the near square is now 12 chunks plus one ring. Full view stays within noise of the distance order. Steady frames are unchanged (same sections and quads drawn). Windowed `--benchmark` runs are still to do; the founder was using the Dev build.

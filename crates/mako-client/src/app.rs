@@ -2823,14 +2823,30 @@ impl App {
         }
     }
 
+    fn practice_look(&self) -> crate::sandbox::Look {
+        let aspect = self.gfx.as_ref().map_or(16.0 / 9.0, |gfx| {
+            let (width, height) = gfx.renderer.size();
+            width as f32 / height.max(1) as f32
+        });
+        let half_fov = ((self.camera.fov_y * 0.5).tan() * aspect).atan();
+        crate::sandbox::Look::new(
+            f64::from(self.camera.position.x),
+            f64::from(self.camera.position.z),
+            self.camera.yaw,
+            half_fov,
+        )
+    }
+
     fn poll_practice(&mut self) {
         let x = self.sim.player.x;
         let z = self.sim.player.z;
         let view = self.game_options.render_distance;
+        let look = self.practice_look();
         let Some(session) = self.sandbox.as_mut() else {
             return;
         };
         session.set_view(view);
+        session.set_look(look);
         session.set_ram_cap(self.game_options.chunk_cache_mib);
         let removed = session.grow(x, z);
         let mut dropped = Vec::new();
@@ -6143,6 +6159,10 @@ impl App {
             }
             t_phase = Instant::now();
         }
+        let aspect = {
+            let (width, height) = gfx.renderer.size();
+            width as f32 / height.max(1) as f32
+        };
         if let Some(timer) = self.world_start.as_mut().filter(|timer| !timer.finished()) {
             let now = Instant::now();
             let at = (self.sim.player.x, self.sim.player.z);
@@ -6154,6 +6174,20 @@ impl App {
                     break;
                 }
                 timer.near_ready(now);
+            }
+            if timer.front_pending() && timer.front_due(now) {
+                let look = crate::sandbox::Look::new(
+                    f64::from(self.camera.position.x),
+                    f64::from(self.camera.position.z),
+                    self.camera.yaw,
+                    ((self.camera.fov_y * 0.5).tan() * aspect).atan(),
+                );
+                let view = gfx.renderer.world();
+                if self.sandbox.as_ref().is_some_and(|session| {
+                    session.view_ready(&self.world, &self.mesh_queue, &look, |pos| view.sees(pos))
+                }) {
+                    timer.front_ready(now);
+                }
             }
             let ready =
                 self.mesh_queue.is_empty() && self.sandbox.as_ref().is_none_or(Practice::settled);

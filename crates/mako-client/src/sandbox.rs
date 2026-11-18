@@ -8,7 +8,7 @@ use mako_physics::floor_double;
 use mako_render::MeshQueue;
 use mako_world::light::light_alone;
 use mako_world::{
-    BlockState, Column, ColumnPos, SECTION_VOLUME, SECTIONS_PER_COLUMN, Section, World,
+    BlockState, Column, ColumnPos, SECTION_VOLUME, SECTIONS_PER_COLUMN, Section, SectionPos, World,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -22,10 +22,15 @@ const UNLOAD_MARGIN: i32 = 2;
 const LOD_NEAR_CHUNKS: u32 = 3;
 const MAX_WORKERS: usize = 16;
 const INTAKE_BUDGET: Duration = Duration::from_millis(2);
+const NEAR_FIRST: i32 = 13;
+const LOOK_MARGIN: f64 = 0.15;
+const TURN_COS: f64 = 0.966;
+const RERANK_EVERY: Duration = Duration::from_millis(100);
 
 type Delivery = (i32, i32, Column);
 type Job = (i32, i32, Option<SavedChunk>, Option<u64>);
 type Parcel = (i32, i32, u64, Box<Column>);
+type Order = Reverse<(bool, i32, i32, i32, i32)>;
 
 enum Work {
     Park(Parcel),
@@ -91,6 +96,8 @@ pub struct Practice {
     ram_on: bool,
     ram_report: bool,
     ram_hits: u64,
+    look: Option<Look>,
+    ranked: Option<(Look, Instant)>,
     shared: Arc<Shared>,
 }
 
@@ -274,6 +281,8 @@ pub fn open(
         ram_on: ram_cap > 0,
         ram_report: false,
         ram_hits: 0,
+        look: None,
+        ranked: None,
         shared,
     };
     (session, world, start)
@@ -372,6 +381,63 @@ fn spawn_workers(terrain: Terrain, shared: &Arc<Shared>) {
 }
 
 impl Practice {
+    pub fn set_look(&mut self, look: Look) {
+        self.look = Some(look);
+    }
+
+    fn turned(&self) -> bool {
+        let Some(look) = &self.look else {
+            return false;
+        };
+        match &self.ranked {
+            Some((ranked, at)) => look.turned_from(ranked) && at.elapsed() >= RERANK_EVERY,
+            None => true,
+        }
+    }
+
+    fn rerank(&mut self) {
+        let mut jobs = std::mem::take(
+            &mut self
+                .shared
+                .board
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .jobs,
+        );
+        let look = self.look;
+        jobs.sort_by_cached_key(|job| order(self.center, look.as_ref(), job.0, job.1));
+        self.ranked = look.map(|look| (look, Instant::now()));
+        let mut board = self
+            .shared
+            .board
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        jobs.append(&mut board.jobs);
+        board.jobs = jobs;
+        drop(board);
+        self.shared.wake.notify_all();
+    }
+
+    pub fn view_ready(
+        &self,
+        world: &World,
+        meshing: &MeshQueue,
+        look: &Look,
+        sees: impl Fn(SectionPos) -> bool,
+    ) -> bool {
+        let (cx, cz) = (chunk_of(look.x), chunk_of(look.z));
+        let view = self.view;
+        let wanted =
+            |pos: SectionPos| (pos.x - cx).abs() <= view && (pos.z - cz).abs() <= view && sees(pos);
+        let loaded = (-view..=view).all(|dz| {
+            (-view..=view).all(|dx| {
+                let (x, z) = (cx + dx, cz + dz);
+                !look.sees(x, z) || world.column(ColumnPos { x, z }).is_some()
+            })
+        });
+        loaded && !meshing.has_work_where(wanted)
+    }
+
     pub fn grow(&mut self, x: f64, z: f64) -> Vec<(i32, i32)> {
         let cx = chunk_of(x);
         let cz = chunk_of(z);
@@ -384,6 +450,8 @@ impl Practice {
             self.ram_report = true;
             removed = self.unload_far();
             self.refill();
+        } else if self.turned() {
+            self.rerank();
         }
         let before = self.arrived.len();
         self.arrived.append(
@@ -460,10 +528,10 @@ impl Practice {
             }
         }
         self.outstanding += self.wanted.len();
-        self.wanted.sort_unstable_by_key(|&(x, z)| {
-            let (dx, dz) = ((x - cx).abs(), (z - cz).abs());
-            Reverse((dx.max(dz), dx + dz, x, z))
-        });
+        let look = self.look;
+        self.wanted
+            .sort_unstable_by_key(|&(x, z)| order(self.center, look.as_ref(), x, z));
+        self.ranked = look.map(|look| (look, Instant::now()));
     }
 
     fn publish(&mut self) {
@@ -488,6 +556,59 @@ impl Practice {
         );
         self.shared.wake.notify_all();
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Look {
+    pub x: f64,
+    pub z: f64,
+    pub dir: [f64; 2],
+    pub cos_half: f64,
+}
+
+impl Look {
+    pub fn new(x: f64, z: f64, yaw: f32, half_fov: f32) -> Self {
+        let (sin, cos) = f64::from(yaw).sin_cos();
+        let half = (f64::from(half_fov) + LOOK_MARGIN).min(std::f64::consts::PI);
+        Self {
+            x,
+            z,
+            dir: [-sin, -cos],
+            cos_half: half.cos(),
+        }
+    }
+
+    pub fn sees(&self, cx: i32, cz: i32) -> bool {
+        let (ex, ez) = (chunk_of(self.x), chunk_of(self.z));
+        if (cx - ex).abs() <= 1 && (cz - ez).abs() <= 1 {
+            return true;
+        }
+        let x0 = f64::from(cx) * 16.0 - self.x;
+        let z0 = f64::from(cz) * 16.0 - self.z;
+        [
+            (0.0, 0.0),
+            (16.0, 0.0),
+            (0.0, 16.0),
+            (16.0, 16.0),
+            (8.0, 8.0),
+        ]
+        .iter()
+        .any(|&(ox, oz)| {
+            let (vx, vz) = (x0 + ox, z0 + oz);
+            vx * self.dir[0] + vz * self.dir[1] >= vx.hypot(vz) * self.cos_half
+        })
+    }
+
+    fn turned_from(&self, other: &Self) -> bool {
+        self.dir[0] * other.dir[0] + self.dir[1] * other.dir[1] < TURN_COS
+    }
+}
+
+fn order(center: (i32, i32), look: Option<&Look>, x: i32, z: i32) -> Order {
+    let (dx, dz) = ((x - center.0).abs(), (z - center.1).abs());
+    let near = dx.max(dz) <= NEAR_FIRST;
+    let later = !near && look.is_some_and(|look| !look.sees(x, z));
+    Reverse((later, dx.max(dz), dx + dz, x, z))
 }
 
 fn chunk_of(value: f64) -> i32 {
@@ -595,6 +716,18 @@ mod tests {
 
     fn arrivals(session: &mut Practice) -> Vec<Delivery> {
         std::iter::from_fn(|| session.next_arrival()).collect()
+    }
+
+    #[test]
+    fn columns_in_view_load_before_nearer_columns_behind() {
+        let look = Look::new(8.0, 8.0, 0.0, 0.9);
+        assert!(look.sees(0, -30));
+        assert!(!look.sees(0, 20));
+        assert!(look.sees(0, 1));
+        let center = (0, 0);
+        assert!(order(center, Some(&look), 0, -30) > order(center, Some(&look), 0, 20));
+        assert!(order(center, Some(&look), 0, 5) > order(center, Some(&look), 0, -30));
+        assert!(order(center, None, 0, 20) > order(center, None, 0, -30));
     }
 
     #[test]
@@ -1282,6 +1415,10 @@ mod tests {
         session.set_view(view);
         let eye = glam::Vec3::new(spawn[0] as f32, spawn[1] as f32 + 1.62, spawn[2] as f32);
         let mut camera = mako_render::Camera::new(eye, 0.0, -0.1);
+        let half_fov = ((camera.fov_y * 0.5).tan() * 2560.0 / 1440.0).atan();
+        let look = Look::new(spawn[0], spawn[2], camera.yaw, half_fov);
+        session.set_look(look);
+        let mut front = None;
         let mut frames = Vec::new();
         let mut renders = Vec::new();
         let mut pumps = Vec::new();
@@ -1314,6 +1451,11 @@ mod tests {
                     *slot = Some(started.elapsed());
                 }
             }
+            if front.is_none()
+                && session.view_ready(&world, &queue, &look, |pos| renderer.world().sees(pos))
+            {
+                front = Some(started.elapsed());
+            }
             if ready[2].is_none() && session.settled() && queue.is_empty() {
                 ready[2] = Some(started.elapsed());
             }
@@ -1323,9 +1465,10 @@ mod tests {
             }
         }
         println!(
-            "view {view}: r8 {:?} r12 {:?} full {:?}, {} load frames",
+            "view {view}: r8 {:?} r12 {:?} front {:?} full {:?}, {} load frames",
             ready[0],
             ready[1],
+            front,
             ready[2],
             frames.len()
         );

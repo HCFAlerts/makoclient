@@ -2,6 +2,7 @@ use std::time::{Duration, Instant};
 
 pub const NEAR_RADII: [i32; 2] = [8, 12];
 const FRAME_TIMES: usize = 4096;
+const FRONT_CHECK_EVERY: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LoadFrames {
@@ -28,6 +29,7 @@ impl LoadFrames {
 #[derive(Debug, Clone, Copy)]
 pub struct Report {
     pub near: [(i32, Option<Duration>); 2],
+    pub front: Option<Duration>,
     pub terrain: Option<Duration>,
     pub load: Option<LoadFrames>,
 }
@@ -37,6 +39,8 @@ pub struct WorldStart {
     opened: Option<Duration>,
     first_frame: Option<Duration>,
     near: [(i32, Option<Duration>); 2],
+    front: Option<Duration>,
+    front_checked: Option<Instant>,
     terrain: Option<Duration>,
     last_frame: Option<Instant>,
     frame_times: Vec<Duration>,
@@ -50,6 +54,8 @@ impl WorldStart {
             opened: None,
             first_frame: None,
             near: NEAR_RADII.map(|radius| (radius, None)),
+            front: None,
+            front_checked: None,
             terrain: None,
             last_frame: None,
             frame_times: Vec::with_capacity(FRAME_TIMES),
@@ -98,6 +104,29 @@ impl WorldStart {
         }
     }
 
+    pub fn front_pending(&self) -> bool {
+        self.front.is_none()
+    }
+
+    pub fn front_due(&mut self, now: Instant) -> bool {
+        let due = self
+            .front_checked
+            .is_none_or(|at| now.saturating_duration_since(at) >= FRONT_CHECK_EVERY);
+        if due {
+            self.front_checked = Some(now);
+        }
+        due
+    }
+
+    pub fn front_ready(&mut self, now: Instant) {
+        let elapsed = now.saturating_duration_since(self.started);
+        self.front = Some(elapsed);
+        log::info!(
+            "world start: chunks in front of the camera meshed and uploaded after {:.1} ms",
+            ms(elapsed)
+        );
+    }
+
     pub fn frame(&mut self, now: Instant, terrain_ready: bool) -> bool {
         let elapsed = now.saturating_duration_since(self.started);
         if self.next_near().is_some()
@@ -115,6 +144,7 @@ impl WorldStart {
         }
         if terrain_ready && self.terrain.is_none() {
             self.terrain = Some(elapsed);
+            self.front.get_or_insert(elapsed);
             log::info!(
                 "world start: terrain around the player ready after {:.1} ms",
                 ms(elapsed)
@@ -126,6 +156,7 @@ impl WorldStart {
     pub fn report(&self) -> Report {
         Report {
             near: self.near,
+            front: self.front,
             terrain: self.terrain,
             load: self.load,
         }
