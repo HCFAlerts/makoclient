@@ -71,7 +71,11 @@ jobs:
             echo '## Grim anticheat run'
             echo
             echo '```'
-            sed -n '/^SCENARIO /,/^$/p' anticheat.txt
+            if grep -q '^SCENARIO ' anticheat.txt; then
+              sed -n '/^SCENARIO /,/^$/p' anticheat.txt
+            else
+              tail -n 20 anticheat.txt
+            fi
             echo '```'
           } > summary.md
           cat summary.md >> "$GITHUB_STEP_SUMMARY"
