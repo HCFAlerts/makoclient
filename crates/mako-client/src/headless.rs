@@ -260,6 +260,7 @@ pub fn run(config: &Config) -> Result<()> {
             break;
         }
         if let Some(net) = &mut net {
+            net.set_pose(&sim.player);
             let mut changes = net.poll(&mut world)?;
             if changes.respawned {
                 sim.respawn();

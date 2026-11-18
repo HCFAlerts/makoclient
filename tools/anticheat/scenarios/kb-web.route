@@ -1,0 +1,18 @@
+# target: web-attack
+# Knockback while entering a cobweb (plan rank 11).
+# The Bot walks west into the cobweb lane (x 206 to 208) from just east of it while the Target hits it from behind, so the server velocity arrives while
+# the Bot enters or stands inside the web. The Bot is put back at the edge every 21 ticks.
+# Targets: AntiKB, Simulation (first affected tick, velocity decay, collision state in a web).
+chat /effect Bot clear
+3
+chat /effect Bot 11 100000 4
+3
+chat /clear Bot
+3
+chat /tp Bot 209.9 131 70.5 90 0
+40
+repeat 18
+chat /tp Bot 209.9 131 70.5 90 0
+3
+17 forward
+end

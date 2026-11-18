@@ -1142,6 +1142,15 @@ img.entry-icon {
 label.setting-card {
   cursor: pointer;
 }
+.settings-group {
+  grid-column: 1 / -1;
+  margin-top: 0.5rem;
+  color: var(--soft);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
 .setting-head {
   display: grid;
   gap: 0.25rem;
@@ -1393,6 +1402,15 @@ dialog::backdrop {
 }
 #instance-dialog {
   width: min(30rem, calc(100vw - 48px));
+}
+#consent-dialog {
+  width: min(30rem, calc(100vw - 48px));
+}
+.consent-actions {
+  gap: 0.75rem;
+}
+.consent-actions .btn {
+  flex: 1;
 }
 .dialog-subtitle {
   color: var(--muted);

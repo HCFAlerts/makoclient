@@ -48,6 +48,7 @@ fn record(info: &PanicHookInfo<'_>) {
     };
     let name = format!("crash-{}-client.txt", now.strftime("%Y-%m-%d_%H.%M.%S"));
     let _ = write(&dir, &name, &report);
+    crate::telemetry::record_panic(&message, &location, report.thread, &backtrace);
 }
 
 pub fn render(report: &Report<'_>) -> String {

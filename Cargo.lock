@@ -3224,6 +3224,7 @@ dependencies = [
  "arboard",
  "base64 0.22.1",
  "env_logger",
+ "getrandom 0.4.3",
  "glam",
  "if-addrs",
  "image-webp",

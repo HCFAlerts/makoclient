@@ -1,0 +1,1 @@
+{"name": "kb_web_in_t08", "start": {"x": 0.5, "y": 4.0, "z": 0.5, "yaw": 0.0, "pitch": 0.0}, "blocks": [{"from": [-6, 3, -6], "to": [6, 3, 60], "id": 1, "meta": 0}, {"from": [-2, 4, 3], "to": [2, 5, 8], "id": 30, "meta": 0}], "steps": [{"ticks": 8, "keys": "WR"}, {"ticks": 20, "keys": "WR", "velocity": [0.05, 0.36, 0.4]}, {"ticks": 15, "keys": ""}]}
