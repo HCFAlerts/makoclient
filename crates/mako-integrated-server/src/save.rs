@@ -181,6 +181,8 @@ pub struct SavedMob {
     pub burning: i64,
     #[serde(default)]
     pub age: i64,
+    #[serde(default)]
+    pub growing: i64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1158,6 +1160,7 @@ mod tests {
                     colour: 0,
                     burning: 0,
                     age: 33,
+                    growing: -120,
                 }],
                 populated: vec![[0, 0], [-1, 2]],
             }),

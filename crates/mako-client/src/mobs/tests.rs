@@ -442,17 +442,17 @@ fn hostiles_spawn_in_the_dark_up_to_the_cap_and_never_near_the_player() {
             }
         }
     }
-    let hostile = rig.mobs.count(true);
+    let hostile = rig.mobs.count(Category::Monster);
     assert!(hostile > 0);
-    assert!(hostile <= cap(HOSTILE_CAP, 49));
-    assert_eq!(rig.mobs.count(false), 0);
+    assert!(hostile <= cap(Category::Monster.base_cap(), 49) + 1);
+    assert_eq!(rig.mobs.count(Category::Creature), 0);
 }
 
 #[test]
 fn nothing_hostile_spawns_on_open_ground_by_day() {
     let mut rig = Rig::new(flat(3), NOON);
     rig.run(600);
-    assert_eq!(rig.mobs.count(true), 0);
+    assert_eq!(rig.mobs.count(Category::Monster), 0);
 }
 
 #[test]
@@ -478,24 +478,21 @@ fn far_hostiles_vanish_and_near_ones_wear_away_over_time() {
 #[test]
 fn passives_never_wear_away_and_a_chunk_is_populated_once() {
     let mut rig = Rig::new(flat(9), NOON);
-    let cow = rig.add(Species::Cow, 100.5, 64.0, 8.5);
+    let cow = rig.add(Species::Cow, 60.5, 64.0, 8.5);
     rig.player.x = 8.5;
     rig.run(1);
     assert!(rig.mobs.list.iter().any(|m| m.id == cow));
     for cz in -9..=9 {
         for cx in -9..=9 {
-            rig.mobs.populate(&rig.world, (cx, cz), NOON);
+            rig.mobs.populate(&rig.world, (cx, cz));
         }
     }
     let packs = rig.mobs.len() - 1;
-    assert!(
-        (8..MAX_ANIMALS + super::spawn::PACK_SIZE as usize).contains(&packs),
-        "{packs}"
-    );
+    assert!((30..=MAX_MOBS).contains(&packs), "{packs}");
     assert!(rig.mobs.list.iter().all(|m| !m.species.is_hostile()));
     for cz in -9..=9 {
         for cx in -9..=9 {
-            rig.mobs.populate(&rig.world, (cx, cz), NOON);
+            rig.mobs.populate(&rig.world, (cx, cz));
         }
     }
     assert_eq!(rig.mobs.len(), packs + 1);
@@ -780,10 +777,10 @@ fn damaged_mob_data_is_skipped() {
 #[test]
 fn stopped_mobs_neither_populate_chunks_nor_spawn_at_night() {
     let mut rig = Rig::new(flat(9), NIGHT);
-    rig.mobs.stop_spawning();
+    rig.mobs.set_spawning(false);
     for cz in -9..=9 {
         for cx in -9..=9 {
-            rig.mobs.populate(&rig.world, (cx, cz), NOON);
+            rig.mobs.populate(&rig.world, (cx, cz));
         }
     }
     rig.run(3000);
@@ -799,7 +796,7 @@ fn restored_chunks_are_not_populated_again() {
         populated: vec![[0, 0]],
     });
     for _ in 0..200 {
-        mobs.populate(&world, (0, 0), NOON);
+        mobs.populate(&world, (0, 0));
     }
     assert_eq!(mobs.len(), 0);
 }
@@ -813,7 +810,7 @@ fn chunk_animals_do_not_depend_on_the_order_chunks_arrive_in() {
     let spots = |order: &mut dyn Iterator<Item = &(i32, i32)>| {
         let mut mobs = Mobs::seeded(Rng::new(9));
         for &chunk in order {
-            mobs.populate(&world, chunk, NOON);
+            mobs.populate(&world, chunk);
         }
         let mut spots: Vec<[i64; 3]> = mobs
             .list

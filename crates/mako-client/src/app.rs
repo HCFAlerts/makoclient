@@ -1615,7 +1615,7 @@ impl App {
         if let Some(benchmark) = &self.options.benchmark {
             self.mobs = Mobs::seeded(crate::survival::Rng::new(crate::benchmark::SEED as u64));
             if !benchmark.mobs {
-                self.mobs.stop_spawning();
+                self.mobs.set_spawning(false);
             }
         }
         if let Some(gfx) = &mut self.gfx {
@@ -1652,7 +1652,6 @@ impl App {
             survival.tiles().restore_signs(&mut self.world, chunk);
         }
         self.containers.set_local(true);
-        let time = survival.time_of_day();
         self.survival = Some(survival);
         if let Some(saved) = &player_data.mobs {
             self.mobs.restore(saved);
@@ -1663,7 +1662,7 @@ impl App {
             .map(|(pos, _)| (pos.x, pos.z))
             .collect();
         for chunk in loaded {
-            self.mobs.populate(&self.world, chunk, time);
+            self.mobs.populate(&self.world, chunk);
         }
         self.block_ticks = Some(BlockTicks::new(&mut self.world, meta.generator));
         self.set_local_gamemode(mode);
@@ -2351,6 +2350,8 @@ impl App {
             .or(self.spawn_point);
         let survival = &mut self.survival;
         let mobs = &mut self.mobs;
+        let difficulty = self.difficulty.unwrap_or(2);
+        let adventure_mode = self.gamemode == 2;
         let block_ticks = &mut self.block_ticks;
         let local = self.sandbox.is_some();
         let projectiles = &self.projectiles;
@@ -2504,6 +2505,7 @@ impl App {
                             );
                         }
                         let mut blasted = Vec::new();
+                        mobs.set_difficulty(difficulty);
                         mobs.tick(world, player, survival, &mut blasted);
                         for [x, y, z] in blasted {
                             sections_affected_by(x, y, z, broken);
@@ -2680,6 +2682,9 @@ impl App {
                                 if let Some(net) = net {
                                     net.send_interact(id, None)?;
                                 }
+                                if local && let Some(survival) = survival {
+                                    mobs::use_on_mob(mobs, survival, world, id, adventure_mode);
+                                }
                             }
                             ClickAction::UseOnBlock {
                                 block,
@@ -2766,6 +2771,17 @@ impl App {
                 if !opened {
                     placed_sign =
                         survival.place_held_sign(&mut self.world, at, face, self.sim.player.yaw);
+                    if placed_sign.is_none() {
+                        mobs::use_on_block(
+                            &mut self.mobs,
+                            survival,
+                            &mut self.world,
+                            at,
+                            face,
+                            bypass,
+                            self.gamemode == 2,
+                        );
+                    }
                 }
             }
             self.local_windows.sync_out(&mut self.containers, survival);
@@ -2851,7 +2867,6 @@ impl App {
             }
         }
         self.mesh_queue.push(&dropped);
-        let time = self.survival.as_ref().map_or(0, Survival::time_of_day);
         let mut relit = Vec::new();
         session.deliver(|(cx, cz, column)| {
             self.world.insert_lit_column(
@@ -2864,7 +2879,7 @@ impl App {
             }
             self.mesh_queue.push(&relit);
             relit.clear();
-            self.mobs.populate(&self.world, (cx, cz), time);
+            self.mobs.populate(&self.world, (cx, cz));
         });
     }
 
