@@ -78,3 +78,34 @@ Run: `toolsnticheat-test.ps1` builds the world from `tools/anticheat/world.rout
 One full run on 2026-11-17 (Paper 1.8.8, GrimAC 2.3.74): 0 flags in all 23 route scenarios. An earlier hit-stand run had 2 Reach flags (3.0217 and 3.0052 blocks). It did not repeat after the bot picked targets before entity smoothing, like app.rs. Needs repeat runs.
 
 Not done: repeat runs for Reach, GitHub issues, .sh scripts untested on Linux.
+
+### Route scenario results (2026-11-18, merged main, Paper 1.8.8 + GrimAC 2.3.74)
+
+| Scenario | What it does | Bot flags | Target flags |
+| --- | --- | --- | --- |
+| block-hit | wooden sword block-hit (attack + block in one tick) against Target | 0 | 0 |
+| break-front | break a dirt wall (hold left click) | 0 | 0 |
+| break-under | dig straight down | 0 | 0 |
+| bridge-forward | sneak bridge backwards, pitch 80 | 0 | 0 |
+| bridge-side | sneak bridge with back+left, yaw 45 | 0 | 0 |
+| cobweb | sprint, walk and jump in cobweb | 0 | 0 |
+| edge-sneak | sneak on every edge of a platform, walk off | 0 | 0 |
+| fall-ground | 12 block fall onto ground | 0 | 0 |
+| fall-pit | sprint into an 11 block pit | 0 | 0 |
+| hit-sprint | sprint + W-tap hits | 0 | 0 |
+| hit-stand | stand and hit at 6.7 cps | 0 | 0 |
+| ice-sprint | sprint, jump, brake and strafe on ice | 0 | 0 |
+| jump-crit | jump and hit on the way down | 0 | 0 |
+| kb-idle | stand while Target hits (knockback received) | 0 | 0 |
+| kb-jump | jump while Target hits | 0 | 0 |
+| kb-sprint | sprint while Target hits | 0 | 0 |
+| ladder | climb, hold and slide down a ladder | 0 | 0 |
+| pillar | jump and place blocks under feet | 0 | 0 |
+| slabs | slab steps and a full block jump | 0 | 0 |
+| soul-sand | sprint, jump, walk and sneak | 0 | 0 |
+| stairs | stairs up and down, both directions | 0 | 0 |
+| strafe-hit | strafe left and right while hitting | 0 | 0 |
+| swim | surface swim, dive, climb out | 0 | 0 |
+
+Two full runs (before and after merging main) gave 0 flags in all 23 route scenarios and all 9 basic scenarios. The only flag seen was in the first hit-stand run: Reach 3.02170 and 3.00523 blocks (type=player). Tracked in a GitHub issue.
+
