@@ -1448,6 +1448,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let (polled_tx, polled_rx) = std::sync::mpsc::channel::<()>();
+        let (finish_tx, finish_rx) = std::sync::mpsc::channel::<()>();
         let server = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             stream
@@ -1496,6 +1497,7 @@ mod tests {
                 .unwrap();
             polled_tx.send(()).unwrap();
             let after_poll = [s.read(), s.read()];
+            let _ = finish_rx.recv();
             (before_poll, early, after_poll)
         });
         let target = Target::parse(&format!("127.0.0.1:{port}"), "Tester").unwrap();
@@ -1516,6 +1518,7 @@ mod tests {
                 .iter()
                 .any(|update| matches!(update, PlayerUpdate::Teleport(_)));
         }
+        finish_tx.send(()).unwrap();
         let (before_poll, early, after_poll) = server.join().unwrap();
         assert_eq!(before_poll, [0x15, 0x17]);
         assert!(!early);
@@ -1538,6 +1541,7 @@ mod tests {
     fn relative_teleports_resolve_against_the_current_player() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
+        let (finish_tx, finish_rx) = std::sync::mpsc::channel::<()>();
         let server = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             stream
@@ -1573,7 +1577,9 @@ mod tests {
             });
             s.read();
             s.read();
-            s.read()
+            let reply = s.read();
+            let _ = finish_rx.recv();
+            reply
         });
         let target = Target::parse(&format!("127.0.0.1:{port}"), "Tester").unwrap();
         let mut net = NetSession::connect(&target).unwrap();
@@ -1603,6 +1609,7 @@ mod tests {
             ),
             (100.5, 70.0, 50.0, 40.0, 5.0)
         );
+        finish_tx.send(()).unwrap();
         let reply = PlayerPositionAndLook::decode(&server.join().unwrap()).unwrap();
         assert_eq!(
             (reply.x, reply.y, reply.z, reply.yaw, reply.pitch),
