@@ -111,3 +111,21 @@ Not done: repeat runs for Reach, GitHub issues, .sh scripts untested on Linux.
 
 Two full runs (before and after merging main) gave 0 flags in all 23 route scenarios and all 9 basic scenarios. The only flag seen was in the first hit-stand run: Reach 3.02170 and 3.00523 blocks (type=player). Tracked in a GitHub issue.
 
+
+### Scenarios from the Grim 1.8.9 compatibility plan (2026-11-18)
+
+Added from section 3 of `docs/plans/2026-11-18-grim-189-compatibility.md`. Not yet run on the runner; the first PR run posts the results. Two new Target routes: `strafe` (moves sideways, stands, is teleported by the server) and `web-attack` (hits the Bot from the east).
+
+| Scenario (plan rank) | What it does | Target checks |
+| --- | --- | --- |
+| idle-turn (1) | stands 45 ticks, then small turns of 1 and 2 mouse counts on tick 20 and in alternating ticks | BadPacketsE/V, AimDuplicateLook |
+| sprint-hit-miss (2) | sprint 6 ticks, click, forward 4 ticks: aimed hit, facing away (miss), standing hit | PacketOrderB, Simulation, sprint checks |
+| moving-target (3) | looks away, turns onto a strafing, still and server-teleported Target in one tick, clicks the next | Reach, Hitboxes |
+| correction-walk (4) | walks and turns, `/tp` with relative or absolute position and angles, keeps walking and selects a slot | BadPacketsN, Post, Simulation |
+| sword-block (7) | slot change, sword use, attack while using, release, attack again; against air and against a player | PacketOrderE/I/M, MultiActionsA/E, NoSlow |
+| dig-cancel (9) | digs a dirt row, turns to the next row, releases, switches to a shovel, digs until it breaks | WrongBreak, PositionBreakB, FastBreak, NoSwingBreak |
+| stair-sneak (10) | walks up stairs onto the plateau, sneaks to its edges sideways and diagonally, walks off; mirrored from the other end | Simulation, GroundSpoof, Phase |
+| kb-web (11) | walks into the cobweb lane while the Target hits it, so knockback arrives while entering the web | AntiKB, Simulation |
+| land-jump (12) | falls 4 blocks with jump held (jump on the first grounded tick), with different delays and while turning | NoFall, GroundSpoof, Simulation |
+
+Not expressible with the current route language: rank 5 (needs a command to stall a frame or the network for N ms), rank 6 (needs window click and close commands plus a barrier on the game thread), rank 8 (needs a place command with a chosen face and cursor, and server-side rejection of a placement), rank 13 (needs raw mouse counts, a sensitivity setting and two frames per tick), rank 14 (needs a server running ViaVersion; the world part is only `/setblock`). Parts of ranks 1 and 3 that need sub-0.03 pushes or a rejected move are also missing.

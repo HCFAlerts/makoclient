@@ -1,0 +1,31 @@
+# Idle position reminder plus small mouse turns on a flat lane (plan 2026-11-18, section 3, rank 1).
+# Stands still for 45 ticks so the periodic position reminder and the look-only / ground-only packets in between are sent,
+# then repeats with one small turn on tick 20 (1 and 2 mouse counts) and with a turn in every other tick.
+# Targets: BadPacketsE/V, AimDuplicateLook, cumulative position tracking.
+chat /effect Bot clear
+3
+chat /tp Bot 200.5 131 -40.5 -90 0
+40
+45
+3
+repeat 4
+20
+1 turn=0.15
+24
+end
+3
+repeat 4
+20
+1 turn=0.3
+24
+end
+3
+repeat 8
+1 turn=0.15
+1
+end
+repeat 8
+1 turn=-0.15
+1
+end
+30
