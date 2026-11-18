@@ -339,6 +339,7 @@ pub struct App {
     last_frame: Instant,
     fps_since: Instant,
     frames: u32,
+    session_stats: crate::telemetry::SessionStats,
     error: Option<anyhow::Error>,
     settings: Settings,
     sounds: Sounds,
@@ -1038,6 +1039,7 @@ impl App {
             last_frame: now,
             fps_since: now,
             frames: 0,
+            session_stats: crate::telemetry::SessionStats::default(),
             error: None,
             settings,
             sounds,
@@ -1086,6 +1088,15 @@ impl App {
     }
 
     pub fn finish(self) -> Result<()> {
+        let (width, height) = self.gfx.as_ref().map_or((0, 0), |gfx| gfx.renderer.size());
+        crate::telemetry::clean_exit(
+            &self.session_stats,
+            crate::telemetry::SessionView {
+                render_distance: self.game_options.render_distance,
+                width,
+                height,
+            },
+        );
         if let Some(error) = self.error {
             return Err(error);
         }
@@ -1199,6 +1210,7 @@ impl App {
             renderer.track_presents();
         }
         let info = renderer.adapter_info();
+        crate::telemetry::set_gpu(info);
         log::info!(
             "graphics adapter: {} ({:?}, {:?}, driver {} {})",
             info.name,
@@ -5575,6 +5587,7 @@ impl App {
         let now = Instant::now();
         self.map_slots.begin_frame();
         let elapsed = now.duration_since(self.last_frame).as_secs_f32();
+        self.session_stats.frame(elapsed, self.in_game);
         let dt = elapsed.min(0.1);
         self.last_frame = now;
         if self.options.connect.is_none()
