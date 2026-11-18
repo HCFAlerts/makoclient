@@ -31,7 +31,7 @@ use crate::play::players::{
     metadata_entries, metadata_flags, metadata_float, metadata_int, metadata_short,
 };
 use crate::play::server_ui::{TitleAction, boss_metadata};
-use crate::play::serverbound::{self, ClientSettings, PlayerPositionAndLook};
+use crate::play::serverbound::{self, ClientSettings};
 use crate::play::{ClientPacket, ClientboundPacket, Pose};
 use crate::status;
 
@@ -838,14 +838,6 @@ impl ReadLoop {
                     *current = next;
                     next
                 };
-                self.queue(&PlayerPositionAndLook {
-                    x: pose.x,
-                    y: pose.y,
-                    z: pose.z,
-                    yaw: pose.yaw,
-                    pitch: pose.pitch,
-                    on_ground: false,
-                })?;
                 self.emit(ServerEvent::PositionAndLook {
                     x: pose.x,
                     y: pose.y,
@@ -877,20 +869,11 @@ impl ReadLoop {
                 id: p.entity_id,
                 effect: p.effect_id,
             })?,
-            ClientboundPacket::ConfirmTransaction(p) => {
-                if p.window_id == 0 && !p.accepted {
-                    self.queue(&serverbound::ConfirmTransaction {
-                        window_id: 0,
-                        action: p.action,
-                        accepted: true,
-                    })?;
-                }
-                self.emit(ServerEvent::Transaction {
-                    window_id: p.window_id,
-                    action: p.action,
-                    accepted: p.accepted,
-                })?;
-            }
+            ClientboundPacket::ConfirmTransaction(p) => self.emit(ServerEvent::Transaction {
+                window_id: p.window_id,
+                action: p.action,
+                accepted: p.accepted,
+            })?,
             ClientboundPacket::OpenWindow(p) => self.emit(ServerEvent::WindowOpened {
                 window_id: p.window_id,
                 window_type: p.window_type,
@@ -1537,7 +1520,7 @@ mod tests {
     }
 
     #[test]
-    fn inventory_transactions_and_teleports_are_answered_in_arrival_order() {
+    fn transactions_and_teleports_are_left_to_the_main_thread_in_arrival_order() {
         let (listener, port) = listener();
         let server = std::thread::spawn(move || {
             let mut s = ServerSide::accept(&listener);
@@ -1549,7 +1532,6 @@ mod tests {
                 accepted,
             };
             s.send(&transaction(0, false));
-            s.send(&transaction(-1, true));
             s.send(&cb::PlayerPositionAndLook {
                 x: 0.5,
                 y: 64.0,
@@ -1558,35 +1540,41 @@ mod tests {
                 pitch: 0.0,
                 flags: 0,
             });
-            s.send(&transaction(-2, false));
             s.send(&cb::ConfirmTransaction {
                 window_id: 3,
                 action: 7,
                 accepted: false,
             });
-            let sent: Vec<Vec<u8>> = (0..5).map(|_| s.read()).collect();
+            let sent: Vec<Vec<u8>> = (0..2).map(|_| s.read()).collect();
             s.expect_silence();
             s.finish();
             sent
         });
         let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
+        let mut events = Vec::new();
+        while events.len() < 4 {
+            match conn.recv_timeout(WAIT).unwrap() {
+                ServerEvent::Joined { .. } => events.push("joined".to_string()),
+                ServerEvent::Transaction {
+                    window_id, action, ..
+                } => events.push(format!("transaction {window_id} {action}")),
+                ServerEvent::PositionAndLook { yaw, .. } => events.push(format!("teleport {yaw}")),
+                _ => {}
+            }
+        }
         let sent = server.join().unwrap();
         drop(conn);
         assert_eq!(sent[0][0], 0x15);
         assert_eq!(sent[1][0], 0x17);
-        let reply = |action| {
-            serverbound::ConfirmTransaction {
-                window_id: 0,
-                action,
-                accepted: true,
-            }
-            .encode()
-            .unwrap()
-        };
-        assert_eq!(sent[2], reply(0));
-        let teleport = PlayerPositionAndLook::decode(&sent[3]).unwrap();
-        assert!(!teleport.on_ground && teleport.yaw == 90.0);
-        assert_eq!(sent[4], reply(-2));
+        assert_eq!(
+            events,
+            [
+                "joined",
+                "transaction 0 0",
+                "teleport 90",
+                "transaction 3 7"
+            ]
+        );
     }
 
     #[test]
@@ -1828,7 +1816,7 @@ mod tests {
                 });
 
                 let mut received = Vec::new();
-                for _ in 0..6 {
+                for _ in 0..5 {
                     received.push(s.read());
                 }
                 s.send(&cb::Disconnect {
@@ -1946,18 +1934,12 @@ mod tests {
             serverbound::KeepAlive::decode(&received[2]).unwrap().id,
             123_456
         );
-        let reply = PlayerPositionAndLook::decode(&received[3]).unwrap();
         assert_eq!(
-            (reply.x, reply.y, reply.z, reply.yaw, reply.pitch),
-            (1.5, 70.0, -8.0, 45.0, 10.0)
-        );
-        assert!(!reply.on_ground);
-        assert_eq!(
-            serverbound::Chat::decode(&received[4]).unwrap().message,
+            serverbound::Chat::decode(&received[3]).unwrap().message,
             "hello"
         );
         assert_eq!(
-            serverbound::TabComplete::decode(&received[5]).unwrap(),
+            serverbound::TabComplete::decode(&received[4]).unwrap(),
             serverbound::TabComplete {
                 text: "/give Not".into(),
                 looked_at_block: Some(Position { x: 1, y: 64, z: -2 }),
@@ -1992,10 +1974,9 @@ mod tests {
                 pitch: 0.0,
                 flags: cb::REL_X | cb::REL_Y | cb::REL_Z,
             });
-            let reply = PlayerPositionAndLook::decode(&s.read()).unwrap();
+            s.expect_silence();
             s.send(&cb::Disconnect { reason: "x".into() });
             s.finish();
-            reply
         });
 
         let conn = connect_offline("127.0.0.1", port, "Tester").unwrap();
@@ -2011,8 +1992,7 @@ mod tests {
             panic!("expected PositionAndLook");
         };
         assert_eq!((x, y, z), (100.5, 65.0, 49.5));
-        let reply = server.join().unwrap();
-        assert_eq!((reply.x, reply.y, reply.z), (100.5, 65.0, 49.5));
+        server.join().unwrap();
     }
 
     #[test]
