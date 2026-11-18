@@ -52,4 +52,59 @@ mod tests {
             "abc"
         );
     }
+
+    #[test]
+    fn every_token_type_hides_its_value_in_debug_output() {
+        use std::time::Instant;
+
+        use crate::{Account, GameSession, MicrosoftTokens, Profile, xbox::XboxToken};
+
+        let value = "SECRET-TOKEN-VALUE";
+        let outputs = [
+            format!(
+                "{:?} {:#?}",
+                Secret::new(value.into()),
+                Secret::new(value.into())
+            ),
+            format!(
+                "{:?}",
+                MicrosoftTokens {
+                    access_token: Secret::new(value.into()),
+                    refresh_token: Secret::new(value.into()),
+                }
+            ),
+            format!(
+                "{:?}",
+                GameSession {
+                    name: "Steve".into(),
+                    uuid: "069a79f444e94726a5befca90e38aaf5".into(),
+                    access_token: Secret::new(value.into()),
+                }
+            ),
+            format!(
+                "{:?}",
+                Account {
+                    profile: Profile {
+                        uuid: "069a79f444e94726a5befca90e38aaf5".into(),
+                        name: "Steve".into(),
+                        skin_url: None,
+                    },
+                    minecraft_token: Secret::new(value.into()),
+                    expires_at: Instant::now(),
+                    refresh_token: Secret::new(value.into()),
+                }
+            ),
+            format!(
+                "{:?}",
+                XboxToken {
+                    token: Secret::new(value.into()),
+                    user_hash: "uhs".into(),
+                }
+            ),
+        ];
+        for output in outputs {
+            assert!(!output.contains(value), "{output}");
+            assert!(output.contains("redacted"), "{output}");
+        }
+    }
 }
