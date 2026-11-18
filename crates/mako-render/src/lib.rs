@@ -51,8 +51,8 @@ pub use camera::{Camera, MoveInput, world_far};
 pub use clouds::{CloudSettings, Weather};
 pub use daylight::{DayClock, Dimension, Lighting, SkyState, TorchFlicker, WeatherView};
 pub use entities::{
-    Armour, Cape, EntityMesh, HandArm, HeadItem, HeldItem, LEATHER_DEFAULT, LabelLine, MAP_PIXELS,
-    MAP_SLOTS, MapCard, MapCardIcon, PlayerInstance, SKIN_SLOTS,
+    Armour, Cape, EntityMesh, HandArm, HeadItem, HealthLabel, HeldItem, LEATHER_DEFAULT, LabelLine,
+    MAP_PIXELS, MAP_SLOTS, MapCard, MapCardIcon, PlayerInstance, SKIN_SLOTS,
 };
 pub use frustum::Frustum;
 pub use gpu::{

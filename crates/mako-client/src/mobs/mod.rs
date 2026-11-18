@@ -1007,6 +1007,7 @@ impl Mobs {
             }
             world.entities.head_look(id, yaw);
             world.entities.set_flags(id, flags);
+            world.entities.set_max_health(id, mob.species.max_health());
             world
                 .entities
                 .apply_meta(id, 6, MetaValue::Float(mob.health));

@@ -667,6 +667,22 @@ fn mobs_are_shown_through_world_entities_with_their_looks() {
 }
 
 #[test]
+fn singleplayer_mobs_report_health_and_max_health_to_their_entity() {
+    let mut rig = Rig::new(flat(0), NOON);
+    let pig = rig.add(Species::Pig, 4.5, 64.0, 4.5);
+    rig.mobs
+        .list
+        .iter_mut()
+        .find(|m| m.id == pig)
+        .expect("pig")
+        .health = 6.0;
+    rig.run(1);
+    let entity = rig.world.entities.get(pig).expect("pig entity");
+    assert_eq!(entity.reported_health, Some(6.0));
+    assert_eq!(entity.max_health, Some(10.0));
+}
+
+#[test]
 fn mobs_stay_frozen_where_the_world_is_not_loaded() {
     let mut rig = Rig::new(flat(0), NOON);
     let id = rig.add(Species::Pig, 40.5, 64.0, 4.5);

@@ -27,10 +27,10 @@ use mako_render::player_model::first_person_display_matrix;
 use mako_render::sections_affected_by;
 use mako_render::{
     Boxes, Camera, Cape, CapeSwing, CartTilt, CloudSettings, DayClock, Dimension, EntityMesh,
-    Frustum, HandArm, HeadItem, INVENTORY_MODEL_SCALE, Lighting, MapCard, MapCardIcon, MeshQueue,
-    MobInstance, MobKind, MobLook, PlayerInstance, PlayerPose, Renderer, Shadows, SkyState,
-    StandInstance, TerrainSettings, WeatherState, backend_candidates, checker_atlas, mesh_sections,
-    name_tag_anchor, rgb, rgba,
+    Frustum, HandArm, HeadItem, HealthLabel, INVENTORY_MODEL_SCALE, Lighting, MapCard, MapCardIcon,
+    MeshQueue, MobInstance, MobKind, MobLook, PlayerInstance, PlayerPose, Renderer, Shadows,
+    SkyState, StandInstance, TerrainSettings, WeatherState, backend_candidates, checker_atlas,
+    mesh_sections, name_tag_anchor, rgb, rgba,
 };
 use mako_world::blocks::{RenderKind, block_def};
 use mako_world::entities::META_ALWAYS_NAME;
@@ -4208,6 +4208,45 @@ impl App {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn push_health_label(
+        &self,
+        mesh: &mut EntityMesh,
+        anchor: Vec3,
+        (right, up): (Vec3, Vec3),
+        health: f32,
+        max_health: Option<f32>,
+        hearts_style: bool,
+        sneaking: bool,
+    ) {
+        let color = rgb(health_tag::color(health, max_health));
+        match health_tag::heart_count(health, hearts_style) {
+            Some(count) => mesh.health_label(
+                anchor,
+                right,
+                up,
+                HealthLabel::Hearts::<std::iter::Empty<(u8, f32)>>(count),
+                color,
+                sneaking,
+            ),
+            None => {
+                let mut buffer = itoa::Buffer::new();
+                let text = health_tag::text(health, false, &mut buffer);
+                mesh.health_label(
+                    anchor,
+                    right,
+                    up,
+                    HealthLabel::Number {
+                        width: self.font.width(text),
+                        glyphs: self.font.glyph_positions(text),
+                    },
+                    color,
+                    sneaking,
+                );
+            }
+        }
+    }
+
     fn push_mob_label(
         &self,
         mesh: &mut EntityMesh,
@@ -4225,7 +4264,8 @@ impl App {
             .entities
             .custom_name(id)
             .filter(|_| entity.meta_int(META_ALWAYS_NAME) != 0);
-        let health = hearts_style.zip(entity.reported_health.filter(|h| *h > 0.0));
+        let health =
+            hearts_style.zip(health_tag::known(entity.reported_health).filter(|h| *h > 0.0));
         if name.is_none() && health.is_none() {
             return;
         }
@@ -4243,17 +4283,13 @@ impl App {
         let up = right.cross(forward).normalize_or_zero();
         let mut line = top + Vec3::Y * mako_render::player_model::NAME_TAG_LIFT;
         if let Some((hearts_style, health)) = health {
-            let mut buffer = itoa::Buffer::new();
-            let text = health_tag::text(health, hearts_style, &mut buffer);
-            let color = rgb(health_tag::color(health, entity.max_health));
-            mesh.label_colored(
+            self.push_health_label(
+                mesh,
                 line,
-                right,
-                up,
-                self.font.width(text),
-                self.font
-                    .glyph_positions(text)
-                    .map(move |(code, x)| (code, x, color)),
+                (right, up),
+                health,
+                entity.max_health,
+                hearts_style,
                 false,
             );
             line += up * BELOW_NAME_LIFT;
@@ -4736,18 +4772,16 @@ impl App {
                 .as_ref()
                 .filter(|_| !sneaking && distance < BELOW_NAME_RANGE * BELOW_NAME_RANGE);
             let mut line = anchor;
-            if let Some(health) = entity.reported_health.filter(|_| health_on) {
-                let mut buffer = itoa::Buffer::new();
-                let text = health_tag::text(health, hearts_style, &mut buffer);
-                let color = rgb(health_tag::color(health, entity.max_health));
-                mesh.label_colored(
+            if let Some(health) = health_tag::known(entity.reported_health)
+                .filter(|_| health_on && !entity.is_invisible())
+            {
+                self.push_health_label(
+                    mesh,
                     line,
-                    right,
-                    up,
-                    self.font.width(text),
-                    self.font
-                        .glyph_positions(text)
-                        .map(move |(code, x)| (code, x, color)),
+                    (right, up),
+                    health,
+                    entity.max_health,
+                    hearts_style,
                     sneaking,
                 );
                 line += up * BELOW_NAME_LIFT;
