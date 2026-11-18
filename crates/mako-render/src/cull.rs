@@ -1,0 +1,656 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Vec3};
+
+use crate::frame_uniforms::{FrameUniforms, Slot};
+use crate::gpu_timing::Readback;
+use crate::queue_gate::GatedQueue;
+
+pub const RECORD_BYTES: u64 = 128;
+const COMMAND_BYTES: u64 = 20;
+const STAT_WORDS: u64 = 4;
+const WORKGROUP: u32 = 64;
+const HIZ_GROUP: u32 = 8;
+const MIN_SLOTS: u32 = 4096;
+const MIN_PAGES: u32 = 8;
+const DRAWS_PER_SECTION: u32 = 4;
+const COMMAND_SLACK: u32 = 256;
+const STATS_EVERY: u64 = 8;
+const STAT_SLOTS: usize = 4;
+const FREE: u8 = 0;
+const IN_FLIGHT: u8 = 1;
+const READY: u8 = 2;
+const FAILED: u8 = 3;
+const HIZ_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable, Default)]
+pub struct Record {
+    pub min: [f32; 3],
+    pub page: u32,
+    pub offset: u32,
+    pub counts: [u32; 3],
+    pub faces: [u32; 21],
+    pub pad: [u32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Params {
+    view_proj: [[f32; 4]; 4],
+    planes: [[f32; 4]; 6],
+    eye: [f32; 4],
+    eye_chunk: [i32; 4],
+    hiz: [u32; 4],
+    pages: [u32; 4],
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CullStats {
+    pub visible: u32,
+    pub occluded: u32,
+    pub draws: u32,
+    pub quads: u32,
+}
+
+struct Hiz {
+    size: (u32, u32),
+    levels: u32,
+    full: wgpu::TextureView,
+    steps: Vec<wgpu::BindGroup>,
+}
+
+struct StatSlot {
+    buffer: wgpu::Buffer,
+    state: Arc<AtomicU8>,
+}
+
+pub struct GpuCull {
+    device: wgpu::Device,
+    pipelines: [wgpu::ComputePipeline; 2],
+    layout: wgpu::BindGroupLayout,
+    from_depth: wgpu::ComputePipeline,
+    from_finer: wgpu::ComputePipeline,
+    reduce_layouts: [wgpu::BindGroupLayout; 2],
+    records: wgpu::Buffer,
+    visible: wgpu::Buffer,
+    places: wgpu::Buffer,
+    pub(crate) commands: wgpu::Buffer,
+    pub(crate) counts: wgpu::Buffer,
+    slot_cap: u32,
+    page_cap: u32,
+    command_cap: u32,
+    sections: Vec<[u32; 2]>,
+    place: Vec<[u32; 2]>,
+    place_dirty: bool,
+    hiz: Option<Hiz>,
+    bind_group: Option<wgpu::BindGroup>,
+    slots: u32,
+    pages: u32,
+    occlusion: bool,
+    frame: u64,
+    stat_slots: Vec<StatSlot>,
+    stats: CullStats,
+}
+
+fn storage(
+    device: &wgpu::Device,
+    label: &str,
+    size: u64,
+    usage: wgpu::BufferUsages,
+) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: size.max(16),
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | usage,
+        mapped_at_creation: false,
+    })
+}
+
+fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
+fn texture_entry(binding: u32, sample_type: wgpu::TextureSampleType) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Texture {
+            sample_type,
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+fn store_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::StorageTexture {
+            access: wgpu::StorageTextureAccess::WriteOnly,
+            format: HIZ_FORMAT,
+            view_dimension: wgpu::TextureViewDimension::D2,
+        },
+        count: None,
+    }
+}
+
+fn compute_pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    layout: &wgpu::BindGroupLayout,
+    module: &wgpu::ShaderModule,
+    entry: &str,
+    constants: &[(&str, f64)],
+) -> wgpu::ComputePipeline {
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(label),
+        layout: Some(&pipeline_layout),
+        module,
+        entry_point: Some(entry),
+        compilation_options: wgpu::PipelineCompilationOptions {
+            constants,
+            ..Default::default()
+        },
+        cache: None,
+    })
+}
+
+pub fn supported(features: wgpu::Features) -> bool {
+    features.contains(
+        wgpu::Features::MULTI_DRAW_INDIRECT_COUNT | wgpu::Features::INDIRECT_FIRST_INSTANCE,
+    )
+}
+
+impl GpuCull {
+    pub fn new(device: &wgpu::Device) -> Self {
+        let module = device.create_shader_module(wgpu::include_wgsl!("cull.wgsl"));
+        let uniform = wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: wgpu::BufferSize::new(size_of::<Params>() as u64),
+            },
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cull"),
+            entries: &[
+                uniform,
+                storage_entry(1, true),
+                storage_entry(2, false),
+                storage_entry(3, true),
+                storage_entry(4, false),
+                storage_entry(5, false),
+                texture_entry(6, wgpu::TextureSampleType::Float { filterable: false }),
+            ],
+        });
+        let pipelines = [0.0, 1.0].map(|phase| {
+            compute_pipeline(
+                device,
+                "cull",
+                &layout,
+                &module,
+                "main",
+                &[("phase", phase)],
+            )
+        });
+        let hiz_module = device.create_shader_module(wgpu::include_wgsl!("hiz.wgsl"));
+        let reduce_layouts = [
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("hiz from depth"),
+                entries: &[
+                    texture_entry(0, wgpu::TextureSampleType::Depth),
+                    store_entry(2),
+                ],
+            }),
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("hiz from finer"),
+                entries: &[
+                    texture_entry(1, wgpu::TextureSampleType::Float { filterable: false }),
+                    store_entry(2),
+                ],
+            }),
+        ];
+        let from_depth = compute_pipeline(
+            device,
+            "hiz from depth",
+            &reduce_layouts[0],
+            &hiz_module,
+            "from_depth",
+            &[],
+        );
+        let from_finer = compute_pipeline(
+            device,
+            "hiz from finer",
+            &reduce_layouts[1],
+            &hiz_module,
+            "from_finer",
+            &[],
+        );
+        let stat_slots = (0..STAT_SLOTS)
+            .map(|_| StatSlot {
+                buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("cull stats"),
+                    size: STAT_WORDS * 4,
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                }),
+                state: Arc::new(AtomicU8::new(FREE)),
+            })
+            .collect();
+        let mut cull = Self {
+            device: device.clone(),
+            pipelines,
+            layout,
+            from_depth,
+            from_finer,
+            reduce_layouts,
+            records: storage(device, "cull records", 16, wgpu::BufferUsages::empty()),
+            visible: storage(device, "cull visible", 16, wgpu::BufferUsages::empty()),
+            places: storage(device, "cull places", 16, wgpu::BufferUsages::empty()),
+            commands: storage(device, "cull draws", 16, wgpu::BufferUsages::INDIRECT),
+            counts: storage(device, "cull counts", 16, wgpu::BufferUsages::INDIRECT),
+            slot_cap: 0,
+            page_cap: 0,
+            command_cap: 0,
+            sections: Vec::new(),
+            place: Vec::new(),
+            place_dirty: true,
+            hiz: None,
+            bind_group: None,
+            slots: 0,
+            pages: 0,
+            occlusion: true,
+            frame: 0,
+            stat_slots,
+            stats: CullStats::default(),
+        };
+        cull.grow_pages(MIN_PAGES);
+        cull
+    }
+
+    pub fn needs_slots(&self, slots: u32) -> bool {
+        slots > self.slot_cap
+    }
+
+    pub fn grow_slots(&mut self, slots: u32) {
+        let cap = slots.max(MIN_SLOTS).next_power_of_two();
+        self.slot_cap = cap;
+        self.records = storage(
+            &self.device,
+            "cull records",
+            u64::from(cap) * RECORD_BYTES,
+            wgpu::BufferUsages::empty(),
+        );
+        self.visible = storage(
+            &self.device,
+            "cull visible",
+            u64::from(cap) * 4,
+            wgpu::BufferUsages::empty(),
+        );
+        self.bind_group = None;
+    }
+
+    fn grow_pages(&mut self, pages: u32) {
+        let cap = pages.max(MIN_PAGES).next_power_of_two();
+        if cap <= self.page_cap {
+            return;
+        }
+        self.page_cap = cap;
+        self.sections.resize(cap as usize, [0; 2]);
+        self.place = vec![[0; 2]; 2 * cap as usize];
+        self.places = storage(
+            &self.device,
+            "cull places",
+            2 * u64::from(cap) * 8,
+            wgpu::BufferUsages::empty(),
+        );
+        self.counts = storage(
+            &self.device,
+            "cull counts",
+            (STAT_WORDS + 4 * u64::from(cap)) * 4,
+            wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_SRC,
+        );
+        self.place_dirty = true;
+        self.bind_group = None;
+    }
+
+    pub fn records(&self) -> &wgpu::Buffer {
+        &self.records
+    }
+
+    pub fn write_record(&self, queue: &GatedQueue, slot: u32, record: &Record) {
+        queue.write_buffer(
+            &self.records,
+            u64::from(slot) * RECORD_BYTES,
+            bytemuck::bytes_of(record),
+        );
+    }
+
+    pub fn count_section(&mut self, page: u32, counts: [u32; 3], added: bool) {
+        self.grow_pages(page + 1);
+        let entry = &mut self.sections[page as usize];
+        for (kind, sections) in entry.iter_mut().enumerate() {
+            if counts[kind] == 0 {
+                continue;
+            }
+            if added {
+                *sections += 1;
+                let place = self.place[kind * self.page_cap as usize + page as usize];
+                if *sections * DRAWS_PER_SECTION > place[1] {
+                    self.place_dirty = true;
+                }
+            } else {
+                *sections = sections.saturating_sub(1);
+            }
+        }
+    }
+
+    fn lay_out(&mut self, queue: &GatedQueue) {
+        if !self.place_dirty {
+            return;
+        }
+        self.place_dirty = false;
+        let mut base = 0u32;
+        let cap = self.page_cap as usize;
+        for kind in 0..2 {
+            for page in 0..cap {
+                let sections = self.sections[page][kind];
+                let room = if sections == 0 {
+                    0
+                } else {
+                    sections * DRAWS_PER_SECTION * 5 / 4 + COMMAND_SLACK
+                };
+                self.place[kind * cap + page] = [base, room];
+                base += room;
+            }
+        }
+        if base > self.command_cap {
+            self.command_cap = base.next_power_of_two();
+            self.commands = storage(
+                &self.device,
+                "cull draws",
+                2 * u64::from(self.command_cap) * COMMAND_BYTES,
+                wgpu::BufferUsages::INDIRECT,
+            );
+            self.bind_group = None;
+        }
+        queue.write_buffer(&self.places, 0, bytemuck::cast_slice(&self.place));
+    }
+
+    pub fn set_depth(&mut self, depth: &wgpu::TextureView, width: u32, height: u32) {
+        let size = (width.div_ceil(2).max(1), height.div_ceil(2).max(1));
+        let levels = 32 - size.0.max(size.1).leading_zeros();
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("hiz"),
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: levels,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: HIZ_FORMAT,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let level = |mip: u32| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                base_mip_level: mip,
+                mip_level_count: Some(1),
+                ..Default::default()
+            })
+        };
+        let mut steps = Vec::with_capacity(levels as usize);
+        for mip in 0..levels {
+            let target = level(mip);
+            let step = if mip == 0 {
+                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("hiz from depth"),
+                    layout: &self.reduce_layouts[0],
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(depth),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(&target),
+                        },
+                    ],
+                })
+            } else {
+                let source = level(mip - 1);
+                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("hiz from finer"),
+                    layout: &self.reduce_layouts[1],
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&source),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(&target),
+                        },
+                    ],
+                })
+            };
+            steps.push(step);
+        }
+        self.hiz = Some(Hiz {
+            size: (width, height),
+            levels,
+            full: texture.create_view(&Default::default()),
+            steps,
+        });
+        self.bind_group = None;
+    }
+
+    pub fn has_depth(&self) -> bool {
+        self.hiz.is_some()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare(
+        &mut self,
+        queue: &GatedQueue,
+        uniforms: &mut FrameUniforms,
+        view_proj: &Mat4,
+        planes: [[f32; 4]; 6],
+        eye: Vec3,
+        render_distance: Option<u32>,
+        slots: u32,
+        pages: u32,
+        occlusion: bool,
+    ) {
+        self.grow_pages(pages);
+        self.lay_out(queue);
+        self.slots = slots;
+        self.pages = pages;
+        self.occlusion = occlusion;
+        self.collect_stats();
+        let Some(hiz) = &self.hiz else {
+            return;
+        };
+        if self.bind_group.is_none() {
+            self.bind_group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("cull"),
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: uniforms.binding(Slot::Cull, size_of::<Params>() as u64),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: self.records.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: self.visible.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: self.places.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: self.commands.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: self.counts.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(&hiz.full),
+                    },
+                ],
+            }));
+        }
+        let chunk = |v: f32| (v / 16.0).floor() as i32;
+        let params = Params {
+            view_proj: view_proj.to_cols_array_2d(),
+            planes,
+            eye: [eye.x, eye.y, eye.z, 0.0],
+            eye_chunk: [
+                chunk(eye.x),
+                chunk(eye.z),
+                render_distance.map_or(-1, |d| i32::try_from(d).unwrap_or(i32::MAX)),
+                0,
+            ],
+            hiz: [hiz.size.0, hiz.size.1, hiz.levels, u32::from(occlusion)],
+            pages: [pages, self.page_cap, self.command_cap, slots],
+        };
+        uniforms.set(Slot::Cull, bytemuck::bytes_of(&params));
+    }
+
+    pub fn cull_early(&self, encoder: &mut wgpu::CommandEncoder) {
+        let Some(bind_group) = &self.bind_group else {
+            return;
+        };
+        encoder.clear_buffer(&self.counts, 0, None);
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("cull early"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&self.pipelines[0]);
+        pass.set_bind_group(0, bind_group, &[]);
+        pass.dispatch_workgroups(self.slots.div_ceil(WORKGROUP).max(1), 1, 1);
+    }
+
+    pub fn cull_late(&mut self, encoder: &mut wgpu::CommandEncoder) -> Option<Readback> {
+        let (Some(bind_group), Some(hiz)) = (&self.bind_group, &self.hiz) else {
+            return None;
+        };
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("cull late"),
+                timestamp_writes: None,
+            });
+            if self.occlusion {
+                let (mut width, mut height) = (hiz.size.0, hiz.size.1);
+                for (mip, step) in hiz.steps.iter().enumerate() {
+                    width = width.div_ceil(2).max(1);
+                    height = height.div_ceil(2).max(1);
+                    pass.set_pipeline(if mip == 0 {
+                        &self.from_depth
+                    } else {
+                        &self.from_finer
+                    });
+                    pass.set_bind_group(0, step, &[]);
+                    pass.dispatch_workgroups(
+                        width.div_ceil(HIZ_GROUP),
+                        height.div_ceil(HIZ_GROUP),
+                        1,
+                    );
+                }
+            }
+            pass.set_pipeline(&self.pipelines[1]);
+            pass.set_bind_group(0, bind_group, &[]);
+            pass.dispatch_workgroups(self.slots.div_ceil(WORKGROUP).max(1), 1, 1);
+        }
+        self.frame += 1;
+        if !self.frame.is_multiple_of(STATS_EVERY) {
+            return None;
+        }
+        let slot = self
+            .stat_slots
+            .iter()
+            .find(|slot| slot.state.load(Ordering::Acquire) == FREE)?;
+        encoder.copy_buffer_to_buffer(&self.counts, 0, &slot.buffer, 0, STAT_WORDS * 4);
+        slot.state.store(IN_FLIGHT, Ordering::Release);
+        Some(Readback::new(slot.buffer.clone(), slot.state.clone()))
+    }
+
+    fn collect_stats(&mut self) {
+        for slot in &self.stat_slots {
+            match slot.state.load(Ordering::Acquire) {
+                READY => {}
+                FAILED => {
+                    slot.state.store(FREE, Ordering::Release);
+                    continue;
+                }
+                _ => continue,
+            }
+            if let Ok(view) = slot.buffer.get_mapped_range(..STAT_WORDS * 4) {
+                let words: &[u32] = bytemuck::cast_slice(&view);
+                self.stats = CullStats {
+                    visible: words[0],
+                    occluded: words[1],
+                    draws: words[2],
+                    quads: words[3],
+                };
+            }
+            slot.buffer.unmap();
+            slot.state.store(FREE, Ordering::Release);
+        }
+    }
+
+    pub fn stats(&self) -> CullStats {
+        self.stats
+    }
+
+    pub fn draws(
+        &self,
+        kind: usize,
+        phase: u32,
+    ) -> impl Iterator<Item = (u32, u64, u64, u32)> + '_ {
+        let cap = self.page_cap as usize;
+        (0..self.pages as usize).filter_map(move |page| {
+            let [base, room] = self.place[kind * cap + page];
+            if room == 0 || self.sections[page][kind] == 0 {
+                return None;
+            }
+            let command =
+                (u64::from(phase) * u64::from(self.command_cap) + u64::from(base)) * COMMAND_BYTES;
+            let count = (STAT_WORDS
+                + ((u64::from(phase) * 2 + kind as u64) * cap as u64 + page as u64))
+                * 4;
+            Some((page as u32, command, count, room))
+        })
+    }
+}

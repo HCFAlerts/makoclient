@@ -16,6 +16,10 @@ impl Frustum {
         }
     }
 
+    pub fn planes(&self) -> [[f32; 4]; 6] {
+        self.planes.map(|p| p.to_array())
+    }
+
     pub fn forward(&self) -> Vec3 {
         (self.planes[0] + self.planes[1])
             .truncate()

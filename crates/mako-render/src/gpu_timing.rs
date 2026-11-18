@@ -116,18 +116,33 @@ struct Slot {
 }
 
 pub struct Readback {
-    buffer: wgpu::Buffer,
-    state: Arc<AtomicU8>,
+    parts: [Option<(wgpu::Buffer, Arc<AtomicU8>)>; 2],
 }
 
 impl Readback {
+    pub(crate) fn new(buffer: wgpu::Buffer, state: Arc<AtomicU8>) -> Self {
+        Self {
+            parts: [Some((buffer, state)), None],
+        }
+    }
+
+    pub(crate) fn join(first: Option<Self>, second: Option<Self>) -> Option<Self> {
+        match (first, second) {
+            (Some(mut first), Some(second)) => {
+                first.parts[1] = second.parts.into_iter().flatten().next();
+                Some(first)
+            }
+            (first, second) => first.or(second),
+        }
+    }
+
     pub fn map(self) {
-        let state = self.state;
-        self.buffer
-            .map_async(wgpu::MapMode::Read, .., move |result| {
+        for (buffer, state) in self.parts.into_iter().flatten() {
+            buffer.map_async(wgpu::MapMode::Read, .., move |result| {
                 let next = if result.is_ok() { READY } else { FAILED };
                 state.store(next, Ordering::Release);
             });
+        }
     }
 }
 
@@ -344,10 +359,7 @@ impl GpuTimer {
         }
         slot.marks = marks;
         slot.state.store(IN_FLIGHT, Ordering::Release);
-        Some(Readback {
-            buffer: slot.readback.clone(),
-            state: slot.state.clone(),
-        })
+        Some(Readback::new(slot.readback.clone(), slot.state.clone()))
     }
 
     fn collect(&mut self) {

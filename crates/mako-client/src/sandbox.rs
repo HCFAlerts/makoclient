@@ -1484,14 +1484,49 @@ mod tests {
             stats.resident_vertices as f64 / 1e6,
             stats.pages
         );
-        if let Some(path) = std::env::var_os("MAKO_LOAD_CAPTURE") {
-            let image = renderer.capture(&camera).expect("capture");
-            let shot = mako_render::Screenshot {
-                width: image.width,
-                height: image.height,
-                rgba: image.rgba,
-            };
-            crate::screenshot::write_png(std::path::Path::new(&path), &shot).expect("png");
+        if let Some(dir) = std::env::var_os("MAKO_LOAD_CAPTURE") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).expect("capture folder");
+            let views = [
+                (0.0, 0.0, -0.1),
+                (1.57, 0.0, -0.1),
+                (3.14, 0.0, -0.1),
+                (4.71, 0.0, -0.1),
+                (0.7, 0.0, -0.9),
+                (2.0, 60.0, -0.6),
+                (0.5, -30.0, 0.0),
+                (5.5, -12.0, 0.2),
+            ];
+            for (index, (yaw, lift, pitch)) in views.into_iter().enumerate() {
+                let shot_camera =
+                    mako_render::Camera::new(eye + glam::Vec3::Y * lift, yaw, pitch);
+                let mut shots = Vec::new();
+                for gpu in [true, false] {
+                    renderer.world_mut().set_gpu_culling(gpu);
+                    for _ in 0..3 {
+                        renderer.render(&shot_camera);
+                    }
+                    let image = renderer.capture(&shot_camera).expect("capture");
+                    let name = format!("{}-{index}.png", if gpu { "gpu" } else { "cpu" });
+                    let shot = mako_render::Screenshot {
+                        width: image.width,
+                        height: image.height,
+                        rgba: image.rgba,
+                    };
+                    crate::screenshot::write_png(&dir.join(name), &shot).expect("png");
+                    shots.push(shot.rgba);
+                }
+                let differ = shots[0]
+                    .chunks_exact(4)
+                    .zip(shots[1].chunks_exact(4))
+                    .filter(|(a, b)| a != b)
+                    .count();
+                println!("  view {index}: {differ} pixels differ between GPU and CPU culling");
+            }
+            renderer.world_mut().set_gpu_culling(true);
+        }
+        if std::env::var_os("MAKO_GPU_CULL").is_some_and(|v| v == "0") {
+            renderer.world_mut().set_gpu_culling(false);
         }
         renderer.set_gpu_timing(true);
         for turning in [false, true] {
