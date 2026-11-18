@@ -5,7 +5,7 @@ const BLUE: u32 = 0x0772fe;
 const LIGHT_BLUE: u32 = 0x5aa2ff;
 pub const MARK_ASPECT: f32 = 1.5298;
 const MARK_HEIGHT: f32 = 1.45;
-const GAP: f32 = 0.78;
+const GAP: f32 = 0.5;
 const TRACKING: f32 = 0.16;
 
 #[derive(Clone, Copy)]
