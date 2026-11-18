@@ -24,6 +24,7 @@ pub use messages::{
     LocalMessage, PlayerInput, ProtocolVersion, SandboxConfig, WeatherState,
 };
 pub use overworld::{GENERATOR_VERSION, Surface, Terrain};
+pub use worldgen::{CrownColumn, Forest};
 pub use physics::{MoveQuery, body_box, move_body, reach_to_box, sprint_horizontal_scale};
 pub use save::{
     ChunkStore, FORMAT_VERSION, GameMode, MAX_NAME_CHARS, PlayerData, PlayerState, SECTION_BLOCKS,

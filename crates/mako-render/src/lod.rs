@@ -10,12 +10,18 @@ use crate::daylight::FogUniform;
 use crate::frustum::Frustum;
 use crate::lod_cache::{LodCache, LodWorkers};
 use crate::lod_layout::{LodConfig, RING_HALF_TILES, TileKey, plan, ring_center_tile, ring_count};
+use crate::lod_layout::Rect;
 use crate::lod_mesh::{
-    LodVertex, MAX_TILE_VERTICES, SurfaceSource, TileMesh, VERTEX_SIZE, full_layout, skirt_drop,
+    LodPalette, LodVertex, MAX_TILE_VERTICES, SurfaceSource, TileMesh, VERTEX_SIZE, full_layout,
+    skirt_drop,
 };
 use crate::queue_gate::GatedQueue;
 
 const UPLOADS_PER_FRAME: usize = 24;
+const VIEW_MARGIN: f32 = 0.15;
+const RERANK_TURN: f32 = 0.26;
+const UNKNOWN_LOW: f32 = -64.0;
+const UNKNOWN_HIGH: f32 = 320.0;
 const WORKER_THREADS: usize = 2;
 const PLANS_RESIDENT: u32 = 2;
 const TILE_DATA_SIZE: u64 = std::mem::size_of::<TileData>() as u64;
@@ -126,6 +132,8 @@ pub struct LodStats {
     pub built_tiles: u64,
     pub build_time: Duration,
     pub retargets: u64,
+    pub coverage: f32,
+    pub settled: bool,
 }
 
 struct LodGpu {
@@ -375,8 +383,10 @@ pub struct LodRenderer {
     cache: LodCache<GpuTile>,
     workers: Option<LodWorkers>,
     source: Option<Arc<dyn SurfaceSource>>,
+    palette: Option<Arc<LodPalette>>,
     config: Option<LodConfig>,
     anchor: Option<(i32, i32)>,
+    ranked_toward: Option<f32>,
     draws: Vec<DrawIndexedIndirect>,
     uploaded: Vec<DrawIndexedIndirect>,
     starved: bool,
@@ -397,8 +407,10 @@ impl LodRenderer {
             cache: LodCache::default(),
             workers: None,
             source: None,
+            palette: None,
             config: None,
             anchor: None,
+            ranked_toward: None,
             draws: Vec::new(),
             uploaded: Vec::new(),
             starved: false,
@@ -408,6 +420,11 @@ impl LodRenderer {
 
     pub fn set_source(&mut self, source: Option<Arc<dyn SurfaceSource>>) {
         self.source = source;
+        self.restart();
+    }
+
+    pub fn set_palette(&mut self, palette: Option<Arc<LodPalette>>) {
+        self.palette = palette;
         self.restart();
     }
 
@@ -432,12 +449,17 @@ impl LodRenderer {
         self.cache.clear();
         self.gpu = None;
         self.anchor = None;
+        self.ranked_toward = None;
         self.draws.clear();
         self.uploaded.clear();
         self.starved = false;
         self.stats = LodStats::default();
         if let (Some(source), Some(_)) = (&self.source, &self.config) {
-            self.workers = Some(LodWorkers::spawn(source.clone(), WORKER_THREADS));
+            self.workers = Some(LodWorkers::spawn(
+                source.clone(),
+                self.palette.clone(),
+                WORKER_THREADS,
+            ));
         }
     }
 
@@ -463,10 +485,18 @@ impl LodRenderer {
         }
     }
 
-    pub fn update(&mut self, device: &wgpu::Device, queue: &GatedQueue, camera: Vec3) {
+    pub fn update(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &GatedQueue,
+        camera: Vec3,
+        forward: Vec3,
+        half_fov: f32,
+    ) {
         let (Some(config), Some(workers)) = (self.config, &self.workers) else {
             return;
         };
+        let toward = forward.z.atan2(forward.x);
         let gpu = self.gpu.get_or_insert_with(|| {
             LodGpu::new(
                 device,
@@ -480,10 +510,26 @@ impl LodRenderer {
         let cam_x = camera.x.floor() as i32;
         let cam_z = camera.z.floor() as i32;
         let anchor = ring_center_tile(0, cam_x, cam_z);
+        let turned = self
+            .ranked_toward
+            .is_some_and(|last| angle_between(last, toward) > RERANK_TURN);
         if self.anchor != Some(anchor) {
             self.anchor = Some(anchor);
             self.stats.retargets += 1;
-            let missing = self.cache.retarget(plan(&config, cam_x, cam_z));
+            let mut missing = self.cache.retarget(plan(&config, cam_x, cam_z));
+            rank_visible_first(&mut missing, camera, toward, half_fov);
+            self.ranked_toward = Some(toward);
+            workers.replace_queue(missing);
+        } else if turned && !self.cache.is_complete() {
+            let mut missing: Vec<TileKey> = self
+                .cache
+                .target()
+                .iter()
+                .filter(|key| self.cache.is_ready(key).is_none())
+                .copied()
+                .collect();
+            rank_visible_first(&mut missing, camera, toward, half_fov);
+            self.ranked_toward = Some(toward);
             workers.replace_queue(missing);
         }
         let mut changed = false;
@@ -519,7 +565,7 @@ impl LodRenderer {
     ) -> bool {
         let started = Instant::now();
         loop {
-            self.update(device, queue, camera);
+            self.update(device, queue, camera, Vec3::NEG_Z, std::f32::consts::PI);
             if self.cache.is_complete() && self.anchor.is_some() {
                 return true;
             }
@@ -598,8 +644,42 @@ impl LodRenderer {
             },
             built_tiles,
             build_time,
+            coverage: self.coverage(&frustum, camera),
+            settled: self.cache.is_complete() && self.anchor.is_some(),
             ..self.stats
         };
+    }
+
+    fn coverage(&self, frustum: &Frustum, camera: Vec3) -> f32 {
+        if self.cache.is_complete() {
+            return 1.0;
+        }
+        let cam = camera.as_dvec3();
+        let (mut covered, mut total) = (0.0f64, 0.0f64);
+        for key in self.cache.target() {
+            let (ox, oz) = key.origin();
+            let size = f64::from(key.size());
+            let rel_x = f64::from(ox) - cam.x;
+            let rel_z = f64::from(oz) - cam.z;
+            let ready = self.cache.is_ready(key);
+            let (low, high) = ready.map_or((UNKNOWN_LOW, UNKNOWN_HIGH), |t| (t.min_y, t.max_y));
+            let min = Vec3::new(rel_x as f32, low - camera.y, rel_z as f32);
+            let max = Vec3::new((rel_x + size) as f32, high - camera.y, (rel_z + size) as f32);
+            if !frustum.intersects_aabb(min, max) {
+                continue;
+            }
+            let distance = (rel_x + size / 2.0).hypot(rel_z + size / 2.0).max(size);
+            let weight = (size / distance).powi(2);
+            total += weight;
+            if ready.is_some() {
+                covered += weight;
+            }
+        }
+        if total > 0.0 {
+            (covered / total) as f32
+        } else {
+            1.0
+        }
     }
 
     pub fn has_tiles(&self) -> bool {
@@ -635,6 +715,46 @@ impl LodRenderer {
     }
 }
 
+fn wrap(angle: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    (angle + PI).rem_euclid(TAU) - PI
+}
+
+fn angle_between(a: f32, b: f32) -> f32 {
+    wrap(a - b).abs()
+}
+
+fn in_view(rect: &Rect, camera: Vec3, toward: f32, half_fov: f32) -> bool {
+    let (cx, cz) = (f64::from(camera.x), f64::from(camera.z));
+    let inside = |low: i32, high: i32, at: f64| f64::from(low) <= at && at <= f64::from(high);
+    if inside(rect.min_x, rect.max_x, cx) && inside(rect.min_z, rect.max_z, cz) {
+        return true;
+    }
+    let angle = |x: i32, z: i32| ((f64::from(z) - cz).atan2(f64::from(x) - cx)) as f32;
+    let centre = angle(
+        rect.min_x / 2 + rect.max_x / 2,
+        rect.min_z / 2 + rect.max_z / 2,
+    );
+    let (mut low, mut high) = (0.0f32, 0.0f32);
+    for (x, z) in [
+        (rect.min_x, rect.min_z),
+        (rect.max_x, rect.min_z),
+        (rect.min_x, rect.max_z),
+        (rect.max_x, rect.max_z),
+    ] {
+        let offset = wrap(angle(x, z) - centre);
+        low = low.min(offset);
+        high = high.max(offset);
+    }
+    let reach = half_fov + VIEW_MARGIN;
+    let look = wrap(toward - centre);
+    look >= low - reach && look <= high + reach
+}
+
+fn rank_visible_first(keys: &mut [TileKey], camera: Vec3, toward: f32, half_fov: f32) {
+    keys.sort_by_cached_key(|key| !in_view(&key.rect(), camera, toward, half_fov));
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -653,6 +773,7 @@ mod tests {
                 data: 0,
                 biome: 1,
                 water_level: None,
+                canopy: None,
             }
         }
     }
@@ -708,14 +829,14 @@ mod tests {
         let (device, queue) = device();
         let mut lod = renderer(true);
         lod.set_source(Some(Arc::new(Hills)));
-        lod.update(&device, &queue, Vec3::ZERO);
+        lod.update(&device, &queue, Vec3::ZERO, Vec3::NEG_Z, 1.0);
         look(&mut lod, &queue, Vec3::ZERO, 1000.0);
         lod.set_fog(&queue, &FogUniform::disabled());
         assert!(!lod.has_gpu_resources());
         assert!(!lod.has_tiles());
         assert_eq!(lod.stats(), LodStats::default());
         lod.set_config(config(64));
-        lod.update(&device, &queue, Vec3::ZERO);
+        lod.update(&device, &queue, Vec3::ZERO, Vec3::NEG_Z, 1.0);
         assert!(lod.has_gpu_resources());
         lod.set_config(None);
         assert!(!lod.has_gpu_resources());
@@ -730,7 +851,7 @@ mod tests {
         let mut lod = renderer(true);
         lod.set_source(Some(Arc::new(Hills)));
         lod.set_config(config(256));
-        lod.update(&device, &queue, Vec3::new(100.5, 70.0, 100.5));
+        lod.update(&device, &queue, Vec3::new(100.5, 70.0, 100.5), Vec3::NEG_Z, 1.0);
         assert_eq!(lod.stats().retargets, 1);
         for step in 0..50 {
             let t = step as f32 / 50.0;
@@ -738,10 +859,12 @@ mod tests {
                 &device,
                 &queue,
                 Vec3::new(96.0 + 23.9 * t, 70.0 + 100.0 * t, 119.9 - 23.0 * t),
+                Vec3::NEG_Z,
+                1.0,
             );
         }
         assert_eq!(lod.stats().retargets, 1);
-        lod.update(&device, &queue, Vec3::new(120.0, 70.0, 100.0));
+        lod.update(&device, &queue, Vec3::new(120.0, 70.0, 100.0), Vec3::NEG_Z, 1.0);
         assert_eq!(lod.stats().retargets, 2);
     }
 
@@ -766,6 +889,51 @@ mod tests {
             assert!(slots.iter().all(|slot| *slot < capacity.slots));
             assert_eq!(stats.gpu_bytes, capacity.total_bytes());
         }
+    }
+
+    #[test]
+    fn tiles_in_the_view_cone_are_queued_first() {
+        use std::f32::consts::PI;
+        let rect = |x, z| Rect {
+            min_x: x,
+            min_z: z,
+            max_x: x + 24,
+            max_z: z + 24,
+        };
+        assert!(in_view(&rect(100, -12), Vec3::ZERO, 0.0, 0.6));
+        assert!(!in_view(&rect(-200, -12), Vec3::ZERO, 0.0, 0.6));
+        assert!(in_view(&rect(-12, -12), Vec3::ZERO, 0.0, 0.6));
+        assert!(!in_view(&rect(0, 500), Vec3::ZERO, 0.0, 0.6));
+        assert!(in_view(&rect(-300, -13), Vec3::ZERO, PI, 0.6));
+        assert!(in_view(&rect(-300, -13), Vec3::ZERO, -PI + 0.01, 0.6));
+        let cfg = config(1024).unwrap();
+        let mut keys = plan(&cfg, 0, 0);
+        rank_visible_first(&mut keys, Vec3::ZERO, PI / 2.0, 0.8);
+        let seen: Vec<bool> = keys
+            .iter()
+            .map(|key| in_view(&key.rect(), Vec3::ZERO, PI / 2.0, 0.8))
+            .collect();
+        let first_hidden = seen.iter().position(|v| !v).unwrap();
+        assert!(first_hidden > 0);
+        assert!(seen[first_hidden..].iter().all(|v| !v));
+        assert!(keys[..first_hidden].windows(2).all(|w| w[0].ring <= w[1].ring));
+    }
+
+    #[test]
+    fn coverage_grows_to_one_when_the_far_terrain_settles() {
+        let (device, queue) = device();
+        let camera = Vec3::new(0.5, 80.0, 0.5);
+        let mut lod = renderer(true);
+        lod.set_source(Some(Arc::new(Hills)));
+        lod.set_config(config(256));
+        lod.update(&device, &queue, camera, Vec3::NEG_Z, 1.0);
+        look(&mut lod, &queue, camera, 256.0 * 16.0 * 1.5);
+        assert!(lod.stats().coverage < 1.0);
+        assert!(!lod.stats().settled);
+        assert!(lod.settle(&device, &queue, camera, Duration::from_secs(300)));
+        look(&mut lod, &queue, camera, 256.0 * 16.0 * 1.5);
+        assert_eq!(lod.stats().coverage, 1.0);
+        assert!(lod.stats().settled);
     }
 
     #[test]

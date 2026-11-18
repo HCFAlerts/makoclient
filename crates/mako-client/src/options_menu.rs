@@ -53,6 +53,7 @@ enum Id {
     AlternateBlocks,
     EntityShadows,
     FarDistance,
+    ExactDistance,
     SkinPart(SkinPart),
     ChatVisibility,
     ChatColors,
@@ -91,10 +92,11 @@ enum VideoItem {
     AlternateBlocks,
     EntityShadows,
     FarDistance,
+    ExactDistance,
     Fixed(&'static str),
 }
 
-const VIDEO: [VideoItem; 18] = [
+const VIDEO: [VideoItem; 19] = [
     VideoItem::Graphics,
     VideoItem::Slider(Slider::RenderDistance),
     VideoItem::SmoothLighting,
@@ -112,6 +114,7 @@ const VIDEO: [VideoItem; 18] = [
     VideoItem::Fixed("Use VBOs: ON"),
     VideoItem::EntityShadows,
     VideoItem::FarDistance,
+    VideoItem::ExactDistance,
     VideoItem::FullscreenMode,
 ];
 
@@ -410,6 +413,9 @@ impl OptionsMenu {
                         }
                         VideoItem::FarDistance => {
                             (Id::FarDistance, options.far_distance_label(), true)
+                        }
+                        VideoItem::ExactDistance => {
+                            (Id::ExactDistance, options.exact_distance_label(), true)
                         }
                         VideoItem::Fixed(text) => (Id::Fixed, text.to_string(), false),
                     };
@@ -764,6 +770,10 @@ impl OptionsMenu {
             }
             Id::FarDistance => {
                 options.cycle_far_distance();
+                outcome.video = true;
+            }
+            Id::ExactDistance => {
+                options.cycle_exact_distance();
                 outcome.video = true;
             }
             Id::SkinPart(part) => {

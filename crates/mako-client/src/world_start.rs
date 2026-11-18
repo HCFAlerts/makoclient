@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
 pub const NEAR_RADII: [i32; 2] = [8, 12];
+pub const FAR_COVERAGE: f32 = 0.95;
 const FRAME_TIMES: usize = 4096;
 const FRONT_CHECK_EVERY: Duration = Duration::from_millis(100);
 
@@ -32,6 +33,8 @@ pub struct Report {
     pub front: Option<Duration>,
     pub terrain: Option<Duration>,
     pub load: Option<LoadFrames>,
+    pub far_covered: Option<Duration>,
+    pub far_settled: Option<Duration>,
 }
 
 pub struct WorldStart {
@@ -45,6 +48,9 @@ pub struct WorldStart {
     last_frame: Option<Instant>,
     frame_times: Vec<Duration>,
     load: Option<LoadFrames>,
+    far_active: bool,
+    far_covered: Option<Duration>,
+    far_settled: Option<Duration>,
 }
 
 impl WorldStart {
@@ -60,6 +66,9 @@ impl WorldStart {
             last_frame: None,
             frame_times: Vec::with_capacity(FRAME_TIMES),
             load: None,
+            far_active: false,
+            far_covered: None,
+            far_settled: None,
         }
     }
 
@@ -68,7 +77,27 @@ impl WorldStart {
     }
 
     pub fn finished(&self) -> bool {
-        self.terrain.is_some()
+        self.terrain.is_some() && (!self.far_active || self.far_settled.is_some())
+    }
+
+    pub fn far_frame(&mut self, now: Instant, coverage: f32, settled: bool) {
+        self.far_active = true;
+        let elapsed = now.saturating_duration_since(self.started);
+        if self.far_covered.is_none() && (coverage >= FAR_COVERAGE || settled) {
+            self.far_covered = Some(elapsed);
+            log::info!(
+                "world start: {:.0} % of the far terrain in view drawn after {:.1} ms",
+                FAR_COVERAGE * 100.0,
+                ms(elapsed)
+            );
+        }
+        if self.far_settled.is_none() && settled {
+            self.far_settled = Some(elapsed);
+            log::info!(
+                "world start: far terrain built and uploaded after {:.1} ms",
+                ms(elapsed)
+            );
+        }
     }
 
     pub fn next_near(&self) -> Option<i32> {
@@ -159,6 +188,8 @@ impl WorldStart {
             front: self.front,
             terrain: self.terrain,
             load: self.load,
+            far_covered: self.far_covered,
+            far_settled: self.far_settled,
         }
     }
 }
@@ -181,6 +212,25 @@ mod tests {
         assert!(timer.frame(start + Duration::from_millis(30), true));
         assert_eq!(timer.first_frame, Some(Duration::from_millis(10)));
         assert_eq!(timer.report().terrain, Some(Duration::from_millis(30)));
+    }
+
+    #[test]
+    fn far_terrain_keeps_the_timer_running_until_it_settles() {
+        let start = Instant::now();
+        let mut timer = WorldStart::new(start);
+        timer.far_frame(start + Duration::from_millis(100), 0.5, false);
+        assert!(!timer.frame(start + Duration::from_millis(200), true));
+        timer.far_frame(start + Duration::from_millis(300), 0.96, false);
+        assert!(!timer.finished());
+        timer.far_frame(start + Duration::from_millis(400), 1.0, true);
+        timer.far_frame(start + Duration::from_millis(500), 1.0, true);
+        assert!(timer.finished());
+        let report = timer.report();
+        assert_eq!(report.far_covered, Some(Duration::from_millis(300)));
+        assert_eq!(report.far_settled, Some(Duration::from_millis(400)));
+        let mut quick = WorldStart::new(start);
+        quick.far_frame(start + Duration::from_millis(50), 0.1, true);
+        assert_eq!(quick.report().far_covered, Some(Duration::from_millis(50)));
     }
 
     #[test]

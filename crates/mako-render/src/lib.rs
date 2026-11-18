@@ -63,7 +63,7 @@ pub use gpu::{
 pub use gpu_timing::{GpuTimings, SectionTiming, TimingMode};
 pub use lod::LodStats;
 pub use lod_layout::LodConfig;
-pub use lod_mesh::{SurfaceSample, SurfaceSource};
+pub use lod_mesh::{Canopy, LodPalette, SurfaceSample, SurfaceSource};
 pub use mesh_queue::MeshQueue;
 pub use mesher::{Mesher, SectionMesh, TerrainSettings, mesh_sections, sections_affected_by};
 pub use mob_model::{MobInstance, MobKind, MobLook, mob_kind};

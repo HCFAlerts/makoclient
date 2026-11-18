@@ -313,6 +313,7 @@ impl Flag {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Cycle {
     FarDistance,
+    ExactDistance,
     ChatVisibility,
 }
 
@@ -320,6 +321,7 @@ impl Cycle {
     fn next(self, options: &mut GameOptions) {
         match self {
             Self::FarDistance => options.cycle_far_distance(),
+            Self::ExactDistance => options.cycle_exact_distance(),
             Self::ChatVisibility => options.cycle_chat_visibility(),
         }
     }
@@ -340,6 +342,7 @@ impl Cycle {
     fn value(self, options: &GameOptions) -> String {
         let label = match self {
             Self::FarDistance => options.far_distance_label(),
+            Self::ExactDistance => options.exact_distance_label(),
             Self::ChatVisibility => options.chat_visibility_label(),
         };
         label_value(label)
@@ -407,6 +410,9 @@ impl Row {
             },
             Self::Cycle(cycle) => match cycle {
                 Cycle::FarDistance => "Draws simple land past the normal render distance.",
+                Cycle::ExactDistance => {
+                    "With far terrain in singleplayer: how many chunks keep full detail."
+                }
                 Cycle::ChatVisibility => "Shows all chat, only commands, or nothing.",
             },
         }
@@ -444,6 +450,7 @@ impl Row {
             },
             Self::Cycle(cycle) => match cycle {
                 Cycle::FarDistance => ("Far distance", "Low-detail land past the chunks"),
+                Cycle::ExactDistance => ("Exact distance", "Full-detail chunks with far terrain"),
                 Cycle::ChatVisibility => ("Chat", "Which messages are shown"),
             },
         }
@@ -462,7 +469,10 @@ const APPEARANCE_ROWS: usize = 4;
 fn section_rows(section: Section) -> &'static [Row] {
     match section {
         Section::General => &GENERAL_ROWS,
-        Section::Performance => &[Row::Cycle(Cycle::FarDistance)],
+        Section::Performance => &[
+            Row::Cycle(Cycle::FarDistance),
+            Row::Cycle(Cycle::ExactDistance),
+        ],
         Section::Cosmetics => &[],
         Section::Chat => &[
             Row::Cycle(Cycle::ChatVisibility),
@@ -6284,7 +6294,11 @@ mod tests {
     #[test]
     fn cycles_step_back_to_the_previous_value() {
         let mut options = GameOptions::default();
-        for cycle in [Cycle::FarDistance, Cycle::ChatVisibility] {
+        for cycle in [
+            Cycle::FarDistance,
+            Cycle::ExactDistance,
+            Cycle::ChatVisibility,
+        ] {
             let start = options.clone();
             cycle.next(&mut options);
             assert_ne!(options, start, "{cycle:?}");

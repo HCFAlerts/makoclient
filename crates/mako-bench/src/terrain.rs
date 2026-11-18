@@ -244,6 +244,7 @@ impl mako_render::SurfaceSource for Surface {
             data: 0,
             biome: 1,
             water_level: (top < SEA).then_some(SEA),
+            canopy: None,
         }
     }
 }

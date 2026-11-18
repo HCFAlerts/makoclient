@@ -6,7 +6,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::lod_layout::TileKey;
-use crate::lod_mesh::{SurfaceSource, TileMesh, build_tile};
+use crate::lod_mesh::{LodPalette, SurfaceSource, TileMesh, build_tile};
 
 #[derive(Debug)]
 pub struct LodCache<T> {
@@ -92,6 +92,14 @@ impl<T> LodCache<T> {
             .collect();
     }
 
+    pub fn target(&self) -> &[TileKey] {
+        &self.target
+    }
+
+    pub fn is_ready(&self, key: &TileKey) -> Option<&T> {
+        self.ready.get(key).map(Arc::as_ref)
+    }
+
     pub fn is_complete(&self) -> bool {
         self.target.iter().all(|key| self.ready.contains_key(key))
     }
@@ -130,7 +138,11 @@ pub struct LodWorkers {
 }
 
 impl LodWorkers {
-    pub fn spawn(source: Arc<dyn SurfaceSource>, threads: usize) -> Self {
+    pub fn spawn(
+        source: Arc<dyn SurfaceSource>,
+        palette: Option<Arc<LodPalette>>,
+        threads: usize,
+    ) -> Self {
         let shared = Arc::new(Shared {
             queue: Mutex::new(Queue::default()),
             wake: Condvar::new(),
@@ -142,12 +154,13 @@ impl LodWorkers {
             .filter_map(|index| {
                 let shared = shared.clone();
                 let source = source.clone();
+                let palette = palette.clone();
                 let sender = sender.clone();
                 std::thread::Builder::new()
                     .name(format!("lod-{index}"))
                     .spawn(move || {
                         mako_sysmem::background::lower_current_thread();
-                        run_worker(&shared, source.as_ref(), &sender);
+                        run_worker(&shared, source.as_ref(), palette.as_deref(), &sender);
                     })
                     .ok()
             })
@@ -208,7 +221,12 @@ impl Drop for LodWorkers {
     }
 }
 
-fn run_worker(shared: &Shared, source: &dyn SurfaceSource, sender: &Sender<(TileKey, TileMesh)>) {
+fn run_worker(
+    shared: &Shared,
+    source: &dyn SurfaceSource,
+    palette: Option<&LodPalette>,
+    sender: &Sender<(TileKey, TileMesh)>,
+) {
     loop {
         let key = {
             let Ok(mut queue) = shared.queue.lock() else {
@@ -230,7 +248,7 @@ fn run_worker(shared: &Shared, source: &dyn SurfaceSource, sender: &Sender<(Tile
         };
         let slot = mako_sysmem::background::slot();
         let started = Instant::now();
-        let mesh = build_tile(source, &key);
+        let mesh = build_tile(source, palette, &key);
         drop(slot);
         shared
             .build_nanos
@@ -336,6 +354,7 @@ mod tests {
                 data: 0,
                 biome: 1,
                 water_level: None,
+                canopy: None,
             }
         }
     }
@@ -346,7 +365,7 @@ mod tests {
             chunks: 128,
             near_chunks: 3,
         };
-        let workers = LodWorkers::spawn(Arc::new(Hills), 2);
+        let workers = LodWorkers::spawn(Arc::new(Hills), None, 2);
         let mut cache = LodCache::default();
         let first = plan(&config, 0, 0);
         workers.replace_queue(cache.retarget(first.clone()));

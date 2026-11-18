@@ -26,6 +26,39 @@ pub struct Settings {
     pub backend: Option<String>,
     pub mobs: bool,
     pub far: Option<u16>,
+    pub render_distance: Option<u8>,
+    pub exact: Option<u8>,
+    pub view: Option<View>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct View {
+    pub x: f64,
+    pub z: f64,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub lift: f64,
+}
+
+impl View {
+    fn parse(text: &str) -> Option<Self> {
+        let parts: Vec<f64> = text
+            .split(',')
+            .map(|part| part.trim().parse::<f64>().ok().filter(|v| v.is_finite()))
+            .collect::<Option<_>>()?;
+        let [x, z, yaw, pitch, lift] = parts[..] else {
+            return None;
+        };
+        let inside = |v: f64, limit: f64| v.abs() <= limit;
+        (inside(x, 3.0e7) && inside(z, 3.0e7) && inside(pitch, 90.0) && (0.0..=200.0).contains(&lift))
+            .then_some(Self {
+                x,
+                z,
+                yaw: yaw as f32,
+                pitch: pitch as f32,
+                lift,
+            })
+    }
 }
 
 impl Settings {
@@ -57,6 +90,19 @@ impl Settings {
                     })
             })
             .transpose()?;
+        let chunks = |flag: &str, max: u8| -> Result<Option<u8>> {
+            value(flag)
+                .map(|v| {
+                    v.parse::<u8>()
+                        .ok()
+                        .filter(|chunks| (2..=max).contains(chunks))
+                        .with_context(|| format!("{flag} must be a number of chunks from 2 to {max}"))
+                })
+                .transpose()
+        };
+        let view = value("--view")
+            .map(|v| View::parse(&v).context("--view must look like x,z,yaw,pitch,lift"))
+            .transpose()?;
         Ok(Self {
             seconds,
             warmup: number("--warmup", DEFAULT_WARMUP)?,
@@ -65,6 +111,9 @@ impl Settings {
             backend: value("--backend"),
             mobs: !has("--no-mobs"),
             far,
+            render_distance: chunks("--render-distance", 64)?,
+            exact: chunks("--exact", 64)?,
+            view,
         })
     }
 }
@@ -215,6 +264,8 @@ fn start_json(start: Option<Report>) -> serde_json::Value {
     }
     out.insert("front_ms".into(), json!(start.front.map(ms)));
     out.insert("terrain_ms".into(), json!(start.terrain.map(ms)));
+    out.insert("far_95_ms".into(), json!(start.far_covered.map(ms)));
+    out.insert("far_settled_ms".into(), json!(start.far_settled.map(ms)));
     out.insert(
         "load_frames".into(),
         start.load.map_or(serde_json::Value::Null, |load| {
@@ -246,6 +297,12 @@ fn start_line(start: &Report) -> String {
         Some(at) => format!("full view ready after {:.0} ms", ms(at)),
         None => "full view not ready".into(),
     });
+    if let Some(at) = start.far_covered {
+        parts.push(format!("far terrain 95 % in view after {:.0} ms", ms(at)));
+    }
+    if let Some(at) = start.far_settled {
+        parts.push(format!("far terrain settled after {:.0} ms", ms(at)));
+    }
     if let Some(load) = start.load {
         parts.push(format!(
             "{} load frames: median {:.1} ms, 99th percentile {:.1} ms, worst {:.1} ms",
@@ -531,6 +588,8 @@ mod tests {
             front: Some(std::time::Duration::from_millis(900)),
             terrain: None,
             load: None,
+            far_covered: None,
+            far_settled: None,
         };
         assert_eq!(
             start_line(&start),
@@ -549,6 +608,42 @@ mod tests {
         assert_eq!(settings(&["--far", "0"]).unwrap().far, Some(0));
         assert!(settings(&["--far", "10001"]).is_err());
         assert!(settings(&["--far", "far"]).is_err());
+    }
+
+    #[test]
+    fn distances_and_the_camera_can_be_set_for_a_run() {
+        let s = settings(&[
+            "--render-distance",
+            "32",
+            "--exact",
+            "16",
+            "--view",
+            "100.5,-2000,90,-10,40",
+        ])
+        .unwrap();
+        assert_eq!(s.render_distance, Some(32));
+        assert_eq!(s.exact, Some(16));
+        assert_eq!(
+            s.view,
+            Some(View {
+                x: 100.5,
+                z: -2000.0,
+                yaw: 90.0,
+                pitch: -10.0,
+                lift: 40.0
+            })
+        );
+        let defaults = settings(&[]).unwrap();
+        assert_eq!(
+            (defaults.render_distance, defaults.exact, defaults.view),
+            (None, None, None)
+        );
+        assert!(settings(&["--render-distance", "65"]).is_err());
+        assert!(settings(&["--exact", "1"]).is_err());
+        assert!(settings(&["--view", "1,2,3,4"]).is_err());
+        assert!(settings(&["--view", "1,2,3,95,0"]).is_err());
+        assert!(settings(&["--view", "1,2,3,4,-1"]).is_err());
+        assert!(settings(&["--view", "1,2,NaN,4,0"]).is_err());
     }
 
     #[test]

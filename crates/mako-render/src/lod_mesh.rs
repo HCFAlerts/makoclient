@@ -1,6 +1,11 @@
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use bytemuck::{Pod, Zeroable};
+
+use mako_assets::BlockAtlas;
+use mako_world::BlockState;
+use mako_world::blocks::{Face, face_texture_name, render_tables, tint};
 
 use crate::biome_colors::{self, Kind};
 use crate::lod_layout::{Rect, TILE_CELLS, TileKey};
@@ -21,10 +26,22 @@ pub struct SurfaceSample {
     pub data: u8,
     pub biome: u8,
     pub water_level: Option<i32>,
+    pub canopy: Option<Canopy>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Canopy {
+    pub top: i32,
+    pub block: u16,
+    pub data: u8,
 }
 
 pub trait SurfaceSource: Send + Sync {
     fn sample(&self, x: i32, z: i32) -> SurfaceSample;
+
+    fn sample_area(&self, x: i32, z: i32, _footprint: i32) -> SurfaceSample {
+        self.sample(x, z)
+    }
 }
 
 #[repr(C)]
@@ -150,7 +167,89 @@ fn rgb_f(color: [u8; 3]) -> [f32; 3] {
     color.map(f32::from)
 }
 
-pub fn block_color(block: u16, data: u8, biome: u8) -> [u8; 3] {
+const PALETTE_STATES: usize = 256 << 4;
+
+#[derive(Debug, Clone)]
+pub struct LodPalette {
+    top: Vec<Option<([u8; 3], u8)>>,
+}
+
+impl LodPalette {
+    pub fn from_atlas(atlas: &BlockAtlas) -> Self {
+        let tables = render_tables();
+        let mut averages: HashMap<&str, Option<[u8; 3]>> = HashMap::new();
+        let top = (0..PALETTE_STATES)
+            .map(|index| {
+                let state = BlockState(index as u16);
+                if state.is_air() {
+                    return None;
+                }
+                let name = face_texture_name(state, Face::Up);
+                let average = *averages
+                    .entry(name)
+                    .or_insert_with(|| texture_average(atlas, name));
+                average.map(|rgb| (rgb, tables.state(state).tint[Face::Up.index()]))
+            })
+            .collect();
+        Self { top }
+    }
+
+    fn top(&self, block: u16, data: u8) -> Option<([u8; 3], u8)> {
+        let index = usize::from(BlockState::new(block, data).0);
+        self.top.get(index).copied().flatten()
+    }
+}
+
+fn texture_average(atlas: &BlockAtlas, name: &str) -> Option<[u8; 3]> {
+    let rect = atlas.tiles.get(name)?;
+    let image = &atlas.image;
+    let (width, height) = (image.width as f32, image.height as f32);
+    let x0 = (rect.u0 * width).round().max(0.0) as u32;
+    let y0 = (rect.v0 * height).round().max(0.0) as u32;
+    let x1 = ((rect.u1 * width).round().max(0.0) as u32).min(image.width);
+    let y1 = ((rect.v1 * height).round().max(0.0) as u32).min(image.height);
+    let mut sum = [0u64; 3];
+    let mut count = 0u64;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let at = ((y * image.width + x) * 4) as usize;
+            let Some(pixel) = image.rgba.get(at..at + 4) else {
+                continue;
+            };
+            if pixel[3] < 128 {
+                continue;
+            }
+            for (total, value) in sum.iter_mut().zip(pixel) {
+                *total += u64::from(*value);
+            }
+            count += 1;
+        }
+    }
+    (count > 0).then(|| sum.map(|total| (total / count) as u8))
+}
+
+fn tint_color(kind: u8, biome: u8) -> [u8; 3] {
+    let biome_kind = match kind {
+        tint::GRASS => Kind::Grass,
+        tint::FOLIAGE => Kind::Foliage,
+        tint::WATER => Kind::Water,
+        _ => return tint::color(kind),
+    };
+    biome_colors::installed().map_or(tint::color(kind), |c| c.color(biome_kind, biome))
+}
+
+pub fn block_color(palette: Option<&LodPalette>, block: u16, data: u8, biome: u8) -> [u8; 3] {
+    match palette.and_then(|p| p.top(block, data)) {
+        Some((rgb, tint::NONE)) => rgb,
+        Some((rgb, kind)) => {
+            let tinted = tint_color(kind, biome);
+            [0, 1, 2].map(|k| ((u16::from(rgb[k]) * u16::from(tinted[k])) / 255) as u8)
+        }
+        None => fallback_color(block, data, biome),
+    }
+}
+
+fn fallback_color(block: u16, data: u8, biome: u8) -> [u8; 3] {
     let colors = biome_colors::installed();
     match block {
         1 => [125, 125, 125],
@@ -194,17 +293,39 @@ fn water_color(biome: u8, depth: f32) -> [f32; 3] {
     ]
 }
 
+fn visible_canopy(sample: &SurfaceSample) -> Option<Canopy> {
+    sample
+        .canopy
+        .filter(|canopy| canopy.top > sample.water_level.unwrap_or(sample.height))
+}
+
 fn surface_height(sample: &SurfaceSample) -> f32 {
+    if let Some(canopy) = visible_canopy(sample) {
+        return canopy.top as f32 + 1.0;
+    }
     match sample.water_level {
         Some(level) => level as f32 + WATER_TOP,
         None => sample.height as f32 + 1.0,
     }
 }
 
-fn surface_color(sample: &SurfaceSample) -> [f32; 3] {
+fn surface_color(palette: Option<&LodPalette>, sample: &SurfaceSample) -> [f32; 3] {
+    if let Some(canopy) = visible_canopy(sample) {
+        return rgb_f(block_color(
+            palette,
+            canopy.block,
+            canopy.data,
+            sample.biome,
+        ));
+    }
     match sample.water_level {
         Some(level) => water_color(sample.biome, (level - sample.height) as f32),
-        None => rgb_f(block_color(sample.block, sample.data, sample.biome)),
+        None => rgb_f(block_color(
+            palette,
+            sample.block,
+            sample.data,
+            sample.biome,
+        )),
     }
 }
 
@@ -219,11 +340,16 @@ pub fn unpack_height(low: u8, high: u8) -> f32 {
     f32::from(u16::from_le_bytes([low, high])) / HEIGHT_SCALE - HEIGHT_BIAS
 }
 
-pub fn build_tile(source: &dyn SurfaceSource, key: &TileKey) -> TileMesh {
+pub fn build_tile(
+    source: &dyn SurfaceSource,
+    palette: Option<&LodPalette>,
+    key: &TileKey,
+) -> TileMesh {
     let cell = key.cell();
     let origin = key.origin();
     let n = subsamples(key.ring);
     let weight = 1.0 / (n * n) as f32;
+    let footprint = (cell / n).max(1);
     let mut vertices = Vec::with_capacity(GRID * GRID + 4 * GRID);
     let mut min_y = f32::MAX;
     let mut max_y = f32::MIN;
@@ -236,9 +362,9 @@ pub fn build_tile(source: &dyn SurfaceSource, key: &TileKey) -> TileMesh {
             for sz in 0..n {
                 for sx in 0..n {
                     let offset = |k: i32| (2 * k + 1) * cell / (2 * n) - cell / 2;
-                    let sample = source.sample(x + offset(sx), z + offset(sz));
+                    let sample = source.sample_area(x + offset(sx), z + offset(sz), footprint);
                     height += surface_height(&sample) * weight;
-                    let c = surface_color(&sample);
+                    let c = surface_color(palette, &sample);
                     color[0] += c[0] * weight;
                     color[1] += c[1] * weight;
                     color[2] += c[2] * weight;
@@ -291,6 +417,7 @@ mod tests {
                 data: 0,
                 biome: 1,
                 water_level: None,
+                canopy: None,
             }
         }
     }
@@ -305,6 +432,7 @@ mod tests {
                 data: 0,
                 biome: 1,
                 water_level: None,
+                canopy: None,
             }
         }
     }
@@ -328,7 +456,7 @@ mod tests {
 
     #[test]
     fn a_flat_tile_has_the_grid_the_skirts_and_the_shared_indices() {
-        let mesh = build_tile(&Flat(70), &key(0, None));
+        let mesh = build_tile(&Flat(70), None, &key(0, None));
         let layout = full_layout();
         assert_eq!(
             mesh.vertices.len(),
@@ -356,7 +484,7 @@ mod tests {
             max_z: oz + plain.size() / 2,
         };
         let tile = key(1, Some(cut));
-        let mesh = build_tile(&Slope, &tile);
+        let mesh = build_tile(&Slope, None, &tile);
         let indices = mesh.indices.as_ref().unwrap();
         assert!(
             indices
@@ -431,10 +559,11 @@ mod tests {
                     data: 0,
                     biome: 1,
                     water_level: None,
+                    canopy: None,
                 }
             }
         }
-        let mesh = build_tile(&Spiky, &key(3, None));
+        let mesh = build_tile(&Spiky, None, &key(3, None));
         let v = mesh.vertices[GRID * 5 + 5];
         let height = unpack_height(v.grid[2], v.grid[3]);
         assert!((height - 61.0).abs() < 8.0, "{height}");
@@ -448,20 +577,21 @@ mod tests {
             data: 0,
             biome: 1,
             water_level: Some(62),
+            canopy: None,
         };
         let deep = SurfaceSample {
             height: 40,
             ..shallow
         };
         assert_eq!(surface_height(&shallow), surface_height(&deep));
-        let (a, b) = (surface_color(&shallow), surface_color(&deep));
+        let (a, b) = (surface_color(None, &shallow), surface_color(None, &deep));
         assert!(a[2] > a[0] && b[2] > b[0]);
         assert!(b[2] < a[2]);
     }
 
     #[test]
     fn the_sampler_is_called_at_the_vertex_positions() {
-        let mesh = build_tile(&Slope, &key(0, None));
+        let mesh = build_tile(&Slope, None, &key(0, None));
         let last = mesh.vertices[GRID * GRID - 1];
         let (ox, _) = key(0, None).origin();
         let expected = 60.0 + ((ox + TILE_CELLS) / 8) as f32 + 1.0;
