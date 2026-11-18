@@ -13,7 +13,7 @@ The founder does not want to set up a company or hire a lawyer yet. These rules 
 - **Never** copy decompiled Mojang code.
 - No Minecraft assets in our files. They come from the player's install.
 - No "Minecraft" in the name or logo.
-- Microsoft login: our own Azure app + Mojang approval. **Apply now**; it takes weeks. Never use another launcher's client ID.
+- Microsoft login: our own Azure app, approved by Mojang (confirmed 2026-11-18). Never use another launcher's client ID.
 - Mojang can revoke the approval. Then nobody can log in. Follow the rules even when nobody enforces them today.
 
 ## Cosmetics and capes

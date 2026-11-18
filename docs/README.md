@@ -35,7 +35,7 @@ Status: 2026-11-09. Planning. No game code yet.
 2. Claim `@makoclient` on TikTok, YouTube and X. Create the Discord server.
 3. Check the "Mako" trademark on [TMview](https://www.tmdn.org/tmview/).
 4. Website with a waitlist (`web/`).
-5. Azure app + Minecraft API access request to Mojang (needs the website).
+5. Azure app + Minecraft API access request to Mojang. Done: approved (confirmed 2026-11-18).
 6. First TikTok video.
 
 Details: [09-roadmap.md](09-roadmap.md).
