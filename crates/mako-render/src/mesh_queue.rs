@@ -365,8 +365,13 @@ impl MeshQueue {
         let current = renderer.terrain_settings();
         if meshing_part(current) != meshing_part(self.settings) {
             self.epoch = self.epoch.wrapping_add(1);
-            let resident: Vec<SectionPos> = renderer.resident_positions().collect();
-            self.push(&resident);
+            let mut stale: Vec<SectionPos> = renderer.resident_positions().collect();
+            stale.extend(self.in_flight.iter().copied());
+            for (_, pos, mesh) in std::mem::take(&mut self.ready) {
+                stale.push(pos);
+                self.discard(mesh);
+            }
+            self.push(&stale);
         }
         self.settings = current;
         if self.is_empty() {
@@ -534,6 +539,26 @@ mod tests {
             Duration::ZERO,
         );
         assert!(!queue.is_empty());
+    }
+
+    #[test]
+    fn changing_meshing_settings_remeshes_sections_still_in_flight() {
+        let world = stone_square(1);
+        let mut renderer = noop_renderer();
+        let pos = SectionPos { x: 0, y: 0, z: 0 };
+        let eye = Vec3::new(8.0, 8.0, 8.0);
+        let mut queue = MeshQueue::default();
+        queue.push(&[pos]);
+        queue.pump(&world, &mut renderer, eye, Duration::ZERO);
+        assert!(queue.in_flight.contains(&pos));
+        assert!(!renderer.contains_section(pos));
+
+        renderer.set_terrain_settings(TerrainSettings {
+            smooth_lighting: 0,
+            ..TerrainSettings::default()
+        });
+        drain(&mut queue, &world, &mut renderer);
+        assert!(renderer.contains_section(pos));
     }
 
     fn stone_square(radius: i32) -> World {
