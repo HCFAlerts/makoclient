@@ -28,7 +28,7 @@ The founder does not want to set up a company or hire a lawyer yet. These rules 
 
 ## Other projects' code
 
-- **Horizon** is MIT. Inspiration is fine. Copied code keeps their license notice.
+- **Horizon** is LGPL-3.0-or-later since 2026-11-15 (MIT before). Inspiration is fine. Never copy its code. We have not copied any.
 - **Do not copy** code from GPL/LGPL projects: ViaVersion, ViaFabricPlus, ViaProxy, Iris, OpenJDK.
 - `cargo-deny` in CI checks dependency licenses.
 - AI rules in `AGENTS.md`: no GPL code.
