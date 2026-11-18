@@ -98,5 +98,8 @@ Marketing: "A mod can never steal your account."
 - `cargo audit` and `cargo deny` in CI (known vulnerabilities in dependencies).
 - `security.txt` and an e-mail for reporting bugs.
 - Bug bounty paid in cosmetics.
-- Crash reports only with consent and without personal data (for example self-hosted GlitchTip in the EU).
+- Crash reports and usage statistics go to our own Worker, `telemetry.makoclient.com` (`services/telemetry-worker`, Cloudflare D1, rows deleted after 90 days). No third party, no IP address, no player name, account, server address or chat is stored.
+  - Crash reports are sent automatically (founder decision 2026-11-18) and can be turned off in the launcher settings (`--no-crash-reports`). They carry the client version, OS, graphics card, the panic message, location and backtrace with tokens, the home folder and the user name removed, and no install id. A run that ends without a clean exit or a panic report (native or driver crash, kill) sends an "unexpected exit" report with no text.
+  - Usage statistics only after consent: the launcher asks once ("Allow" or "No thanks", nothing pre-selected) and passes `--analytics`. A session summary holds a random install id, version, OS, graphics card, play time, average FPS, 1 % low, render distance and resolution. Turning it off deletes the install id and queued summaries.
+  - The client keeps a small outbox (`<config>/telemetry/outbox`, at most 50 files) and sends it on the next start. Debug and Dev builds never send.
 - The website loads no third-party scripts, fonts or trackers.

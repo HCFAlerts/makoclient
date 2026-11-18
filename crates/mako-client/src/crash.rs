@@ -48,6 +48,7 @@ fn record(info: &PanicHookInfo<'_>) {
     };
     let name = format!("crash-{}-client.txt", now.strftime("%Y-%m-%d_%H.%M.%S"));
     let _ = write(&dir, &name, &report);
+    crate::telemetry::record_panic(&message, &location, report.thread, &backtrace);
 }
 
 pub fn render(report: &Report<'_>) -> String {
@@ -82,7 +83,7 @@ const SECRET_KEYS: [&str; 5] = [
     "token",
 ];
 
-fn redact(text: &str) -> String {
+pub fn redact(text: &str) -> String {
     redact_runs(&redact_pairs(text))
 }
 

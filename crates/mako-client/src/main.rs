@@ -86,6 +86,7 @@ mod statistics;
 mod stats_data;
 mod survival;
 mod tab_complete;
+mod telemetry;
 mod text;
 mod text_field;
 mod tile_view;
@@ -131,6 +132,10 @@ fn main() -> Result<()> {
             .and_then(|i| args.get(i + 1))
             .map(String::as_str)
     };
+    telemetry::start(telemetry::Consent {
+        analytics: has("--analytics"),
+        crash_reports: !has("--no-crash-reports"),
+    });
     let session = if has("--session-from-stdin") {
         Some(
             GameSession::read_from(std::io::stdin().lock())

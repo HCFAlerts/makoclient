@@ -22,6 +22,8 @@ pub struct Preferences {
     pub update_channel: Channel,
     pub game_version: String,
     pub enabled_mods: Vec<ModKey>,
+    pub analytics: Option<bool>,
+    pub crash_reports: bool,
 }
 
 impl Default for Preferences {
@@ -34,6 +36,8 @@ impl Default for Preferences {
             update_channel: Channel::Stable,
             game_version: versions::DEFAULT.into(),
             enabled_mods: Vec::new(),
+            analytics: None,
+            crash_reports: true,
         }
     }
 }
@@ -243,6 +247,31 @@ mod tests {
         fs::create_dir_all(&directory)?;
         fs::write(&path, r#"{"player_name":"Jan1k","checker":true}"#)?;
         assert_eq!(load(&path)?.checker, DEV_BUILD);
+        fs::remove_dir_all(directory)?;
+        Ok(())
+    }
+
+    #[test]
+    fn privacy_choices_default_to_unasked_and_crash_reports_on() -> Result<()> {
+        let defaults = Preferences::default();
+        assert_eq!(defaults.analytics, None);
+        assert!(defaults.crash_reports);
+        let old: Preferences = serde_json::from_str(r#"{"player_name":"Jan1k"}"#)?;
+        assert_eq!(old.analytics, None);
+        assert!(old.crash_reports);
+        let directory = std::env::temp_dir().join(format!("mako-privacy-{}", std::process::id()));
+        let path = directory.join("preferences.json");
+        for analytics in [Some(true), Some(false), None] {
+            let preferences = Preferences {
+                analytics,
+                crash_reports: false,
+                ..Preferences::default()
+            };
+            save(&path, &preferences)?;
+            let loaded = load(&path)?;
+            assert_eq!(loaded.analytics, analytics);
+            assert!(!loaded.crash_reports);
+        }
         fs::remove_dir_all(directory)?;
         Ok(())
     }
