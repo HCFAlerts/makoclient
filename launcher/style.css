@@ -745,7 +745,11 @@ main {
   grid-column: 1 / -1;
   min-width: 0;
 }
-.version-bar {
+.singleplayer-button {
+  grid-column: 1 / -1;
+}
+.version-bar,
+.singleplayer-button {
   display: flex;
   align-items: center;
   gap: 0.5rem;
@@ -766,22 +770,27 @@ main {
     transform 0.12s var(--ease);
 }
 .version-bar:hover:not(:disabled),
-.version-bar[aria-expanded="true"] {
+.version-bar[aria-expanded="true"],
+.singleplayer-button:hover:not(:disabled) {
   background: rgba(16, 32, 56, 0.9);
   color: var(--text);
 }
+.singleplayer-button:active:not(:disabled),
 .version-bar:active:not(:disabled) {
   transform: translateY(1px);
 }
+.singleplayer-button:disabled,
 .version-bar:disabled {
   opacity: 1;
   color: var(--muted);
 }
+.singleplayer-button:focus-visible,
 .version-bar:focus-visible {
   outline: none;
   background: rgba(16, 32, 56, 0.9);
   box-shadow: inset 0 0 0 2px var(--accent-bright);
 }
+.singleplayer-button [data-icon="play"],
 .version-bar [data-icon="cube"] {
   color: var(--accent-bright);
 }
