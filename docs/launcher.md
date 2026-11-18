@@ -362,3 +362,12 @@ Validation: browser preview at 1024x640 and 1180x780 (idle, hover, version list 
 - **Command.** `launch_singleplayer` starts the client with `--singleplayer`. It shares the start path with `launch_client`; the start mode is `process::Start` with `Multiplayer` and `Singleplayer` only.
 
 Validation: launcher built and run on Windows 11 at 1180x780; browser preview at the same size. `cargo clippy -p mako-launcher --all-targets -- -D warnings` and `cargo test -p mako-launcher` (43 passed, 1 ignored) pass. Not checked: narrow windows, the starting and running button states, and WebKitGTK on Linux.
+
+## Crash reports and usage statistics consent: 2026-11-18
+
+The client sends nothing by itself. The launcher passes the player's choices as flags.
+
+- `crash_reports` (default on): crash reports are sent automatically. Settings, Privacy, "Send crash reports automatically" turns them off. When off, the launcher passes `--no-crash-reports`.
+- `analytics` (default unset): usage statistics need consent. On first start, while the preference is unset, the launcher shows a dialog "Help improve Mako" that lists what is shared (game version, OS, graphics card, FPS, play time, random install ID) and what never is (name, account, IP address, servers, chat). "No thanks" and "Allow" are equal-sized buttons, nothing is pre-ticked and nothing is sent before an answer. The answer is saved as `true` or `false`. Closing the dialog with Escape saves nothing, so it asks again next start.
+- Settings, Privacy, "Share anonymous usage statistics" changes the answer later. It shows Off while unset. When on, the launcher passes `--analytics`; unset or off passes nothing.
+- Old preference files without these fields load as unset and crash reports on.
