@@ -124,9 +124,31 @@ public final class Shot {
 			case "create-world":
 				mc.setScreen(new CreateWorldScreen(null));
 				break;
+			case "create-world-more":
+				mc.setScreen(new CreateWorldScreen(null));
+				clickScreen(mc, mc.currentScreen.width / 2, 197);
+				break;
 			default:
 				throw new IllegalArgumentException("unknown screen " + SCREEN);
 		}
+	}
+
+	private static void clickScreen(MinecraftClient mc, int x, int y) {
+		for (Class<?> c = mc.currentScreen.getClass(); c != null; c = c.getSuperclass()) {
+			for (java.lang.reflect.Method m : c.getDeclaredMethods()) {
+				Class<?>[] p = m.getParameterTypes();
+				if (m.getName().equals("mouseClicked") && p.length == 3 && p[0] == int.class && p[1] == int.class && p[2] == int.class) {
+					try {
+						m.setAccessible(true);
+						m.invoke(mc.currentScreen, x, y, 0);
+						return;
+					} catch (ReflectiveOperationException e) {
+						throw new IllegalStateException(e);
+					}
+				}
+			}
+		}
+		throw new IllegalStateException("no mouseClicked");
 	}
 
 	private static void scrollList(MinecraftClient mc) {
