@@ -1063,7 +1063,7 @@ impl WorldRenderer {
         let Some(cull) = &mut self.cull else {
             return;
         };
-        cull.add_section(slot, s.page, s.counts, s.min);
+        cull.add_section(&self.queue, slot, s.page, s.counts, s.min);
         if cull.needs_slots(self.slots.len() as u32) {
             cull.grow_slots(self.slots.len() as u32);
             let records: Vec<Record> = self
@@ -1179,7 +1179,7 @@ impl WorldRenderer {
             self.palettes.free(s.palette.0, s.palette.1);
             self.resident_vertices -= u64::from(s.len);
             if let Some(cull) = &mut self.cull {
-                cull.remove_section(slot, s.page, s.counts);
+                cull.remove_section(&self.queue, slot, s.page, s.counts);
             }
             if s.counts[2] > 0 {
                 self.untrack_translucent(slot);

@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::{Duration, Instant};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{IVec3, Mat4, Vec3};
@@ -29,6 +30,7 @@ const IN_FLIGHT: u8 = 1;
 const READY: u8 = 2;
 const FAILED: u8 = 3;
 const NO_PAGE: u32 = u32::MAX;
+const SORT_EVERY: Duration = Duration::from_millis(250);
 const HIZ_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 
 #[repr(C)]
@@ -111,6 +113,8 @@ pub struct GpuCull {
     sort_eye: Vec3,
     sort_section: IVec3,
     last_eye: Vec3,
+    sort_now: bool,
+    sorted_at: Instant,
     info: Vec<[u32; 8]>,
     hiz: Option<Hiz>,
     bind_group: Option<wgpu::BindGroup>,
@@ -342,6 +346,8 @@ impl GpuCull {
             sort_eye: Vec3::NAN,
             sort_section: IVec3::MAX,
             last_eye: Vec3::NAN,
+            sort_now: true,
+            sorted_at: Instant::now(),
             info: Vec::new(),
             hiz: None,
             bind_group: None,
@@ -419,7 +425,14 @@ impl GpuCull {
         );
     }
 
-    pub fn add_section(&mut self, slot: u32, page: u32, counts: [u32; 3], min: Vec3) {
+    pub fn add_section(
+        &mut self,
+        queue: &GatedQueue,
+        slot: u32,
+        page: u32,
+        counts: [u32; 3],
+        min: Vec3,
+    ) {
         if counts[0] + counts[1] == 0 {
             return;
         }
@@ -441,15 +454,19 @@ impl GpuCull {
         }
         self.mins[slot as usize] = min;
         let list = &mut self.lists[page as usize];
-        self.list_at[slot as usize] = list.len() as u32;
+        let at = list.len() as u32;
+        self.list_at[slot as usize] = at;
         list.push(slot);
         self.unsorted[page as usize] = true;
-        if list.len() as u32 > self.list_place[page as usize][1] {
+        let [start, room] = self.list_place[page as usize];
+        if at >= room {
             self.list_dirty = true;
+        } else if !self.list_dirty {
+            self.write_entry(queue, start + at, slot);
         }
     }
 
-    pub fn remove_section(&mut self, slot: u32, page: u32, counts: [u32; 3]) {
+    pub fn remove_section(&mut self, queue: &GatedQueue, slot: u32, page: u32, counts: [u32; 3]) {
         if counts[0] + counts[1] == 0 {
             return;
         }
@@ -470,8 +487,19 @@ impl GpuCull {
         list.swap_remove(at as usize);
         if let Some(&moved) = list.get(at as usize) {
             self.list_at[moved as usize] = at;
+            if !self.list_dirty {
+                self.write_entry(queue, self.list_place[page as usize][0] + at, moved);
+            }
         }
         self.unsorted[page as usize] = true;
+    }
+
+    fn write_entry(&self, queue: &GatedQueue, at: u32, slot: u32) {
+        queue.write_buffer(
+            &self.entries,
+            u64::from(at) * ENTRY_BYTES,
+            bytemuck::bytes_of(&[slot, 0, 0, 0]),
+        );
     }
 
     fn sort_lists(&mut self, queue: &GatedQueue, eye: Vec3) {
@@ -481,11 +509,15 @@ impl GpuCull {
             self.sort_eye = eye;
             self.sort_section = section;
             self.unsorted.fill(true);
+            self.sort_now = true;
         }
         self.last_eye = eye;
-        if !self.unsorted.contains(&true) {
+        let due = self.sort_now || self.sorted_at.elapsed() >= SORT_EVERY;
+        if !due || !self.unsorted.contains(&true) {
             return;
         }
+        self.sort_now = false;
+        self.sorted_at = Instant::now();
         let key_eye = self.sort_eye;
         let mins = &self.mins;
         self.lists
@@ -585,6 +617,7 @@ impl GpuCull {
             }
             queue.write_buffer(&self.blocks, 0, bytemuck::cast_slice(&blocks));
             self.unsorted.fill(true);
+            self.sort_now = true;
         }
         self.info.clear();
         for page in 0..self.pages as usize {
