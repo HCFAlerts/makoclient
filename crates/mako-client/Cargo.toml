@@ -27,6 +27,7 @@ mako-protocol.workspace = true
 mako-render.workspace = true
 mako-sysmem.workspace = true
 mako-world.workspace = true
+getrandom = "0.4"
 if-addrs = "0.13"
 image-webp.workspace = true
 mimalloc.workspace = true

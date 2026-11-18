@@ -242,7 +242,7 @@ Validation: browser preview (`node tools/serve.mjs launcher <port>`) in headless
 - **Sign in with Microsoft** opens the default browser and returns to the launcher through an OAuth authorization-code callback with PKCE. The launcher listens on IPv4 loopback and validates the random state before exchanging the code. **Via link** opens the device sign-in page and shows a code for manual entry. Cancel stops either attempt.
 - Signed in: the player name becomes the Minecraft name, with the skin head (face plus hat layer, made in Rust as an 8×8 PNG `data:` URL), and **Sign out**.
 - On start the launcher refreshes a saved sign-in silently.
-- Clear messages: no Xbox profile, Xbox not in the region, adult verification, child account outside a family, Xbox ban, Xbox privacy blocks online play, no Minecraft licence, no Minecraft profile yet, **"Mojang has not approved this app yet, so Minecraft sign-in does not work yet."** (HTTP 403 on `login_with_xbox`), too many attempts, offline, sign-in expired.
+- Clear messages: no Xbox profile, Xbox not in the region, adult verification, child account outside a family, Xbox ban, Xbox privacy blocks online play, no Minecraft licence, no Minecraft profile yet, **"Mojang refused Minecraft sign-in for this app. Update the launcher and try again."** (HTTP 403 on `login_with_xbox`; the app is approved, so this means a wrong client ID or revoked access), too many attempts, offline, sign-in expired.
 
 ### Owner gate
 
@@ -260,7 +260,7 @@ Validation: browser preview (`node tools/serve.mjs launcher <port>`) in headless
 
 ### Dev build
 
-For testing while Mojang has not approved the app. Cargo feature `dev` on `mako-launcher` and `mako-client`; normal and release builds do not have it, so the gate always applies there.
+For testing without sign-in (offline play). Cargo feature `dev` on `mako-launcher` and `mako-client`; normal and release builds do not have it, so the gate always applies there.
 
 - Starts the game without sign-in, with the offline player name, like before.
 - The Play page has a **Singleplayer** button next to Launch (see "Singleplayer in normal builds" below). It starts the client with `--singleplayer`. The client builds an in-memory Rust overworld. There is no Java runtime and no official server jar. The in-game Singleplayer button opens the same world.
@@ -278,7 +278,9 @@ For testing while Mojang has not approved the app. Cargo feature `dev` on `mako-
 - `mako-launcher`: client ID default and overrides, the keychain splitting with the 2560-byte limit, sign-in → only the refresh token stored under the profile UUID → session for launch, restore on start, add, switch and remove accounts, the account list file, migration of the old single token, cancel, no licence, no client ID, the Dev versus normal gate decision, the skin head, and the stdin handoff to a real child process with the token absent from the arguments.
 - Not tested yet: the real Windows Credential Manager and Secret Service, the UI in the native window, a real Microsoft account, a real online-mode server.
 
-### Can only be tested after Mojang approves the app
+### Real-account checks
+
+Mojang approved our Azure app (confirmed by the founder on 2026-11-18), so these can run now:
 
 1. Sign in with a personal Microsoft account that owns Java Edition: code, browser confirmation, name and head appear.
 2. Restart the launcher: the sign-in comes back without a code (keychain).
@@ -286,8 +288,6 @@ For testing while Mojang has not approved the app. Cargo feature `dev` on `mako-
 4. Join an online-mode 1.8.9 server (for example a vanilla server with `online-mode=true`): the login passes, the server shows the right UUID and skin.
 5. Sign out, then Launch: the launcher refuses.
 6. An account without Java Edition: "does not own Minecraft: Java Edition".
-
-Before approval, steps up to XSTS can be checked: Sign in should end with the "Mojang has not approved this app yet" message.
 
 ## Launcher polish: 2026-11-12
 
@@ -329,7 +329,7 @@ Validation: headless Edge screenshots of the browser preview at 1024x640 and 192
 
 ### Singleplayer in normal builds
 
-The **Singleplayer** button is on the Play page in every build. It starts the client with `--singleplayer`, which opens the in-memory Rust overworld (no Java, no official server). In a normal build the button needs a signed-in Microsoft account that owns Minecraft: Java Edition, the same rule as Launch: signed out, it opens the sign-in panel and starts Singleplayer after the sign-in succeeds. The client only honours `--singleplayer` in a normal build when the launcher passed it a session on stdin. The Dev build still starts it offline.
+The **Singleplayer** button is on the Play page in every build, as a secondary button under Play (see "Singleplayer back under Play" below). It starts the client with `--singleplayer`, which opens the in-memory Rust overworld (no Java, no official server). In a normal build the button needs a signed-in Microsoft account that owns Minecraft: Java Edition, the same rule as Launch: signed out, it opens the sign-in panel and starts Singleplayer after the sign-in succeeds. The client only honours `--singleplayer` in a normal build when the launcher passed it a session on stdin. The Dev build still starts it offline.
 
 ## Animated night scene and Play button: 2026-11-15
 
@@ -347,3 +347,27 @@ Validation: browser preview at 1024x640 and 1180x780 (idle, hover, version list 
 - **The mako jump.** Once in a while (first after 40–70 s, then every 70–140 s) the fin dives and a mako shark leaps out of the water in a 2.6 s arc, then lands with a splash and foam rings; the fin continues from where it landed. Clicking the water in the banner makes it jump at once. The shark is our own pixel sprite drawn from simple shapes in `scene.js`. Reduced motion turns the jump off.
 - **No pills.** "Client Log", "Instance Settings" and the running status are plain text with an icon and a soft shadow; a dark fade along the banner's bottom edge keeps them readable over the water.
 - **Back to the left (2026-11-15).** Testers preferred the old top-left placement, so the PLAY block, Singleplayer and the version picker sit at the top-left of the banner again (padding `clamp(1.5rem, 7vh, 4rem)` × `clamp(1.5rem, 4vw, 3.5rem)`), with the soft shade behind them. The art is framed on `240,116` and may lose up to 60 rows at the top, so the sea, the fin and the lighthouse stay visible at 1024x640.
+
+## Play block in the bottom-left corner: 2026-11-17
+
+- **Placement.** The Play block sits in the bottom-left corner of the banner (`place-items: end start`, padding `clamp(1.25rem, 4vh, 2.5rem)` x `clamp(1.25rem, 3vw, 2.5rem)`). The soft shade moved with it (`16% 82%`). The running status with Stop moved to the top-left corner so it does not cover the button.
+- **Play button.** 3.5 rem high, 20 rem wide, the normal `--radius` corners and a flat `--accent` fill (`--accent-hover` on hover). The label "PLAY" uses the brand font (Tektur, 700, uppercase, 0.12 em tracking) like the wordmark and headings. The stepped corners, bevel, glow pulse, light sweep and the version line under the label are gone; `#launch-version` stays in the markup but is hidden, because the version picker right below shows the version.
+- **Benchmark removed.** The Benchmark button and its `launch_benchmark` command are gone; the benchmark still runs with `--benchmark` from the command line.
+- **Version picker.** Rounded 8 px corners, full width under the Singleplayer button, and its list opens upward, left-aligned, 20 rem wide. How versions are offered is still open.
+
+## Singleplayer back under Play: 2026-11-18
+
+- **Decision.** The founder kept Benchmark removed and brought Singleplayer back in the launcher. This is a follow-up to the 2026-11-17 Play block redesign.
+- **Button.** A full-width secondary button between Play and the version picker. It has the same 8 px corners, glass fill and font as the version picker, and is 2.5 rem high, so it is less prominent than Play. Disabled while the game starts or runs, like Play.
+- **Command.** `launch_singleplayer` starts the client with `--singleplayer`. It shares the start path with `launch_client`; the start mode is `process::Start` with `Multiplayer` and `Singleplayer` only.
+
+Validation: launcher built and run on Windows 11 at 1180x780; browser preview at the same size. `cargo clippy -p mako-launcher --all-targets -- -D warnings` and `cargo test -p mako-launcher` (43 passed, 1 ignored) pass. Not checked: narrow windows, the starting and running button states, and WebKitGTK on Linux.
+
+## Crash reports and usage statistics consent: 2026-11-18
+
+The client sends nothing by itself. The launcher passes the player's choices as flags.
+
+- `crash_reports` (default on): crash reports are sent automatically. Settings, Privacy, "Send crash reports automatically" turns them off. When off, the launcher passes `--no-crash-reports`.
+- `analytics` (default unset): usage statistics need consent. On first start, while the preference is unset, the launcher shows a dialog "Help improve Mako" that lists what is shared (game version, OS, graphics card, FPS, play time, random install ID) and what never is (name, account, IP address, servers, chat). "No thanks" and "Allow" are equal-sized buttons, nothing is pre-ticked and nothing is sent before an answer. The answer is saved as `true` or `false`. Closing the dialog with Escape saves nothing, so it asks again next start.
+- Settings, Privacy, "Share anonymous usage statistics" changes the answer later. It shows Off while unset. When on, the launcher passes `--analytics`; unset or off passes nothing.
+- Old preference files without these fields load as unset and crash reports on.

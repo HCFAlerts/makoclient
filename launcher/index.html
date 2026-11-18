@@ -147,18 +147,10 @@
                   id="singleplayer"
                   class="singleplayer-button"
                   type="button"
+                  disabled
                 >
                   <span data-icon="play"></span>
                   <span class="version-name">Singleplayer</span>
-                </button>
-                <button
-                  id="benchmark"
-                  class="singleplayer-button"
-                  type="button"
-                  title="Runs a fixed 70 second FPS test and saves the result"
-                >
-                  <span data-icon="play"></span>
-                  <span class="version-name">Benchmark</span>
                 </button>
                 <div class="menu-anchor version-picker">
                   <button
@@ -364,6 +356,29 @@
               >
             </div>
           </fieldset>
+          <h2 class="settings-group" id="privacy-heading">Privacy</h2>
+          <label class="setting-card" for="crash-reports">
+            <div class="setting-head">
+              <span>Send crash reports automatically</span>
+              <small>Helps us fix crashes. No name, account or IP address</small>
+            </div>
+            <div class="setting-control">
+              <input type="checkbox" id="crash-reports" /><span
+                class="state-label"
+              ></span>
+            </div>
+          </label>
+          <label class="setting-card" for="analytics">
+            <div class="setting-head">
+              <span>Share anonymous usage statistics</span>
+              <small>Game version, system, FPS and play time. Off until you allow it</small>
+            </div>
+            <div class="setting-control">
+              <input type="checkbox" id="analytics" /><span
+                class="state-label"
+              ></span>
+            </div>
+          </label>
           <div class="setting-card" id="update-section" hidden>
             <div class="setting-head">
               <span>Version</span>
@@ -486,12 +501,32 @@
       </ul>
       <p class="field-help">
         Playing needs a Microsoft account that owns Minecraft: Java Edition.
-        Online-mode servers work once Mojang approves the app.
+        The same account works on online-mode servers.
       </p>
       <div class="dialog-actions">
         <button class="link accent" id="build-done" autofocus>
           <span data-icon="check"></span>Done
         </button>
+      </div>
+    </dialog>
+    <dialog id="consent-dialog" aria-labelledby="consent-title" aria-describedby="consent-text">
+      <div class="dialog-heading">
+        <h2 id="consent-title">Help improve Mako</h2>
+      </div>
+      <div id="consent-text">
+        <p class="dialog-description">
+          Share anonymous usage statistics? We would receive your game version,
+          operating system, graphics card, FPS, play time and a random install
+          ID.
+        </p>
+        <p class="dialog-description">
+          We never receive your name, account, IP address, servers or chat. You
+          can change this any time in Settings.
+        </p>
+      </div>
+      <div class="dialog-actions consent-actions">
+        <button class="btn" id="consent-decline" type="button">No thanks</button>
+        <button class="btn accent" id="consent-allow" type="button" autofocus>Allow</button>
       </div>
     </dialog>
     <dialog id="log-dialog" class="drawer" aria-labelledby="log-title">

@@ -21,16 +21,16 @@ use mako_protocol::client::ClientSettingsConfig;
 use mako_protocol::codec::Position;
 use mako_protocol::play::{clientbound::ResourcePackSend, serverbound::ResourcePackResult};
 use mako_render::crack::Crack;
-use mako_render::first_person::{HandUse, camera_bob, view_roll};
+use mako_render::first_person::{Bobbing, HandUse, camera_bob, view_roll};
 use mako_render::objects::{arrow_direction, tnt_flash, tnt_swell, wobble_degrees};
 use mako_render::player_model::first_person_display_matrix;
 use mako_render::sections_affected_by;
 use mako_render::{
     Boxes, Camera, Cape, CapeSwing, CartTilt, CloudSettings, DayClock, Dimension, EntityMesh,
-    Frustum, HandArm, HeadItem, INVENTORY_MODEL_SCALE, Lighting, MapCard, MapCardIcon, MeshQueue,
-    MobInstance, MobKind, MobLook, PlayerInstance, PlayerPose, Renderer, Shadows, SkyState,
-    StandInstance, TerrainSettings, WeatherState, backend_candidates, checker_atlas, mesh_sections,
-    name_tag_anchor, rgb, rgba,
+    Frustum, HandArm, HeadItem, HealthLabel, INVENTORY_MODEL_SCALE, Lighting, MapCard, MapCardIcon,
+    MeshQueue, MobInstance, MobKind, MobLook, PlayerInstance, PlayerPose, Renderer, Shadows,
+    SkyState, StandInstance, TerrainSettings, WeatherState, backend_candidates, checker_atlas,
+    mesh_sections, name_tag_anchor, rgb, rgba,
 };
 use mako_world::blocks::{RenderKind, block_def};
 use mako_world::entities::META_ALWAYS_NAME;
@@ -118,6 +118,7 @@ const JOIN_STAGE_TIMEOUT: Duration = Duration::from_secs(25);
 const SMOKE_FRAMES: u32 = 120;
 const BENCHMARK_SHOT_FRAMES: u32 = 120;
 const MAX_HEALTH: f32 = 20.0;
+const DAY_TICKS: u64 = 24_000;
 const UNKNOWN_COMMAND: &str = "Unknown command. Try /help for a list of commands.";
 const LOCAL_PLAYER_UUID: u128 = 0;
 const OWN_DEATH_TICKS: f32 = 20.0;
@@ -339,6 +340,7 @@ pub struct App {
     last_frame: Instant,
     fps_since: Instant,
     frames: u32,
+    session_stats: crate::telemetry::SessionStats,
     error: Option<anyhow::Error>,
     settings: Settings,
     sounds: Sounds,
@@ -361,6 +363,7 @@ pub struct App {
     server_reduced_debug: bool,
     music_context: Option<MusicContext>,
     day: DayClock,
+    server_day: Option<u64>,
     cloud_ticks: f64,
     torch_flicker: mako_render::TorchFlicker,
     eye_fog: mako_render::daylight::EyeFog,
@@ -1038,6 +1041,7 @@ impl App {
             last_frame: now,
             fps_since: now,
             frames: 0,
+            session_stats: crate::telemetry::SessionStats::default(),
             error: None,
             settings,
             sounds,
@@ -1071,6 +1075,7 @@ impl App {
             server_reduced_debug: false,
             music_context: None,
             day: DayClock::default(),
+            server_day: None,
             cloud_ticks: 0.0,
             torch_flicker: mako_render::TorchFlicker::new(0x4D41_4B4F_464C_494B),
             eye_fog: mako_render::daylight::EyeFog::default(),
@@ -1086,6 +1091,15 @@ impl App {
     }
 
     pub fn finish(self) -> Result<()> {
+        let (width, height) = self.gfx.as_ref().map_or((0, 0), |gfx| gfx.renderer.size());
+        crate::telemetry::clean_exit(
+            &self.session_stats,
+            crate::telemetry::SessionView {
+                render_distance: self.game_options.render_distance,
+                width,
+                height,
+            },
+        );
         if let Some(error) = self.error {
             return Err(error);
         }
@@ -1199,6 +1213,7 @@ impl App {
             renderer.track_presents();
         }
         let info = renderer.adapter_info();
+        crate::telemetry::set_gpu(info);
         log::info!(
             "graphics adapter: {} ({:?}, {:?}, driver {} {})",
             info.name,
@@ -1560,6 +1575,16 @@ impl App {
                 return;
             }
         };
+        let saved = read_tiles(&save_dir).and_then(|tiles| Ok((tiles, read_player(&save_dir)?)));
+        let (saved_tiles, player_data) = match saved {
+            Ok(saved) => saved,
+            Err(error) => {
+                log::warn!("cannot open the world {folder}: {error}");
+                self.menu
+                    .show_world_error(format!("Cannot open the world: {error}"));
+                return;
+            }
+        };
         let save = match WorldSave::start(
             save_dir.clone(),
             meta.clone(),
@@ -1572,20 +1597,6 @@ impl App {
                 self.menu
                     .show_world_error("Cannot start the save thread".into());
                 return;
-            }
-        };
-        let saved_tiles = match read_tiles(&save_dir) {
-            Ok(tiles) => tiles,
-            Err(error) => {
-                log::warn!("cannot read the tiles of {folder}: {error}");
-                SavedTiles::default()
-            }
-        };
-        let player_data = match read_player(&save_dir) {
-            Ok(data) => data,
-            Err(error) => {
-                log::warn!("cannot read the player of {folder}: {error}");
-                PlayerData::default()
             }
         };
         let resume = meta.player.filter(|_| !player_data.dead);
@@ -1799,6 +1810,7 @@ impl App {
         self.view_bob.reset();
         self.view_hurt.reset();
         self.day = DayClock::default();
+        self.server_day = None;
         self.dimension = Dimension::default();
         self.weather.clear();
         self.credits = false;
@@ -1856,6 +1868,7 @@ impl App {
         let Some(net) = &mut self.net else {
             return Ok(());
         };
+        net.set_pose(&self.sim.player);
         let mut changes = net.poll(&mut self.world)?;
         let now = Instant::now();
         for entries in std::mem::take(&mut changes.statistics) {
@@ -1918,6 +1931,7 @@ impl App {
         }
         if let Some(time_of_day) = changes.time_of_day {
             self.day.set(time_of_day);
+            self.server_day = Some(time_of_day.unsigned_abs() / DAY_TICKS);
         }
         if let Some(spawn) = changes.spawn {
             self.spawn_point = Some(spawn);
@@ -2713,7 +2727,7 @@ impl App {
                         .filter(|_| world.inventory.held().is_some_and(|s| s.item == ITEM_BOW))
                         .map(|ticks| ticks.max - ticks.remaining);
                     fov_ease.tick(fov::player_target(player, bow_ticks, &visual));
-                    view_bob.tick(player, riding);
+                    view_bob.tick(player, riding, dead);
                     view_hurt.tick(dead);
                     match net {
                         Some(net) => net.send_tick(output),
@@ -3721,6 +3735,15 @@ impl App {
         if !synthetic
             && pressed
             && !repeat
+            && self.mods.active(mako_mods::STOPWATCH)
+            && self.mod_key(mako_mods::STOPWATCH, code, pressed)
+        {
+            self.mods.stopwatch.press(Instant::now());
+            return true;
+        }
+        if !synthetic
+            && pressed
+            && !repeat
             && self.mod_key(mako_mods::FULLBRIGHT, code, pressed)
             && self.mods.toggle(mako_mods::FULLBRIGHT)
         {
@@ -3778,6 +3801,8 @@ impl App {
             ping,
             item_count: self.hud_item_count(),
             playtime: self.session_started_at.elapsed().as_secs(),
+            day: self.hud_day(),
+            stopwatch: self.mods.stopwatch.elapsed(now),
             combo,
             ender_pearl: self
                 .mods
@@ -3916,9 +3941,8 @@ impl App {
             let (w, h) = gfx.renderer.size();
             w as f32 / h.max(1) as f32
         });
-        let (walked, bob) = self.view_bob_sample();
         let eye = view_roll(self.view_roll_sample())
-            * camera_bob(self.game_options.view_bobbing, walked, bob);
+            * camera_bob(self.game_options.view_bobbing, self.view_bob_sample());
         Frustum::from_view_proj(&camera.view_proj_with(aspect, eye))
     }
 
@@ -3930,11 +3954,11 @@ impl App {
         }
     }
 
-    fn view_bob_sample(&self) -> (f32, f32) {
+    fn view_bob_sample(&self) -> Bobbing {
         if self.in_game && self.physics_active() && !self.view_perspective().is_third() {
             self.view_bob.sample(self.sim.alpha() as f32)
         } else {
-            (0.0, 0.0)
+            Bobbing::default()
         }
     }
 
@@ -4208,6 +4232,45 @@ impl App {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn push_health_label(
+        &self,
+        mesh: &mut EntityMesh,
+        anchor: Vec3,
+        (right, up): (Vec3, Vec3),
+        health: f32,
+        max_health: Option<f32>,
+        hearts_style: bool,
+        sneaking: bool,
+    ) {
+        let color = rgb(health_tag::color(health, max_health));
+        match health_tag::heart_count(health, hearts_style) {
+            Some(count) => mesh.health_label(
+                anchor,
+                right,
+                up,
+                HealthLabel::Hearts::<std::iter::Empty<(u8, f32)>>(count),
+                color,
+                sneaking,
+            ),
+            None => {
+                let mut buffer = itoa::Buffer::new();
+                let text = health_tag::text(health, false, &mut buffer);
+                mesh.health_label(
+                    anchor,
+                    right,
+                    up,
+                    HealthLabel::Number {
+                        width: self.font.width(text),
+                        glyphs: self.font.glyph_positions(text),
+                    },
+                    color,
+                    sneaking,
+                );
+            }
+        }
+    }
+
     fn push_mob_label(
         &self,
         mesh: &mut EntityMesh,
@@ -4225,7 +4288,8 @@ impl App {
             .entities
             .custom_name(id)
             .filter(|_| entity.meta_int(META_ALWAYS_NAME) != 0);
-        let health = hearts_style.zip(entity.reported_health.filter(|h| *h > 0.0));
+        let health =
+            hearts_style.zip(health_tag::known(entity.reported_health).filter(|h| *h > 0.0));
         if name.is_none() && health.is_none() {
             return;
         }
@@ -4243,17 +4307,13 @@ impl App {
         let up = right.cross(forward).normalize_or_zero();
         let mut line = top + Vec3::Y * mako_render::player_model::NAME_TAG_LIFT;
         if let Some((hearts_style, health)) = health {
-            let mut buffer = itoa::Buffer::new();
-            let text = health_tag::text(health, hearts_style, &mut buffer);
-            let color = rgb(health_tag::color(health, entity.max_health));
-            mesh.label_colored(
+            self.push_health_label(
+                mesh,
                 line,
-                right,
-                up,
-                self.font.width(text),
-                self.font
-                    .glyph_positions(text)
-                    .map(move |(code, x)| (code, x, color)),
+                (right, up),
+                health,
+                entity.max_health,
+                hearts_style,
                 false,
             );
             line += up * BELOW_NAME_LIFT;
@@ -4736,18 +4796,16 @@ impl App {
                 .as_ref()
                 .filter(|_| !sneaking && distance < BELOW_NAME_RANGE * BELOW_NAME_RANGE);
             let mut line = anchor;
-            if let Some(health) = entity.reported_health.filter(|_| health_on) {
-                let mut buffer = itoa::Buffer::new();
-                let text = health_tag::text(health, hearts_style, &mut buffer);
-                let color = rgb(health_tag::color(health, entity.max_health));
-                mesh.label_colored(
+            if let Some(health) = health_tag::known(entity.reported_health)
+                .filter(|_| health_on && !entity.is_invisible())
+            {
+                self.push_health_label(
+                    mesh,
                     line,
-                    right,
-                    up,
-                    self.font.width(text),
-                    self.font
-                        .glyph_positions(text)
-                        .map(move |(code, x)| (code, x, color)),
+                    (right, up),
+                    health,
+                    entity.max_health,
+                    hearts_style,
                     sneaking,
                 );
                 line += up * BELOW_NAME_LIFT;
@@ -4979,6 +5037,7 @@ impl App {
             .set_look(self.sim.player.yaw, self.sim.player.pitch);
         self.hand.advance(dt, carried);
         if self.view_perspective().is_third()
+            || self.mods.freelook.is_active()
             || self.hud.hidden
             || self.free_fly
             || self.camera_entity.is_some()
@@ -4991,12 +5050,10 @@ impl App {
         };
         mesh.set_lamp(lighting.at(&self.world, self.sim.eye_position()));
         let ticks = self.clicker.use_ticks();
-        let (walked, bob) = self.view_bob_sample();
         let pose = hand::pose(
             &self.hand,
             sample.swing,
-            walked,
-            bob,
+            self.view_bob_sample(),
             ticks,
             self.mods.visual.old,
         );
@@ -5062,33 +5119,41 @@ impl App {
         self.world.border.warning_strength(player.x, player.z, now)
     }
 
-    fn frame_maps(&mut self) -> Vec<FrameMap> {
+    fn frame_maps(&mut self, eye: Vec3) -> Vec<FrameMap> {
         if !self.mobs_loaded {
             return Vec::new();
         }
+        let mut framed: Vec<(f32, i32, i32)> = self
+            .world
+            .entities
+            .iter()
+            .filter_map(|(id, entity)| {
+                let EntityKind::Object { kind, .. } = entity.kind else {
+                    return None;
+                };
+                let worn = entity.equipment[SLOT_HELD]?;
+                if kind != OBJECT_ITEM_FRAME || worn.item != ITEM_FILLED_MAP {
+                    return None;
+                }
+                let (x, y, z) = entity.smoothed_position();
+                let distance = Vec3::new(x as f32, y as f32, z as f32).distance_squared(eye);
+                Some((distance, *id, i32::from(worn.damage)))
+            })
+            .collect();
+        framed.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut maps = Vec::new();
-        for (id, entity) in self.world.entities.iter() {
-            let EntityKind::Object { kind, .. } = entity.kind else {
+        for (_, entity, map_id) in framed {
+            let Some(map) = self.world.maps.get(map_id) else {
                 continue;
             };
-            if kind != OBJECT_ITEM_FRAME {
-                continue;
-            }
-            let Some(worn) = entity.equipment[SLOT_HELD] else {
+            let Some((slot, upload)) = self.map_slots.acquire(map_id, map.revision, 1) else {
                 continue;
             };
-            if worn.item != ITEM_FILLED_MAP {
-                continue;
-            }
-            let Some(map) = self.world.maps.get(i32::from(worn.damage)) else {
-                continue;
-            };
-            let (slot, upload) = self.map_slots.acquire(i32::from(worn.damage), map.revision);
             if upload && let Some(gfx) = &self.gfx {
                 gfx.renderer.set_map_texture(slot, self.map_slots.rgba(map));
             }
             maps.push(FrameMap {
-                entity: *id,
+                entity,
                 slot,
                 icons: self.map_slots.take_icons(map),
             });
@@ -5100,7 +5165,9 @@ impl App {
         let Some(map) = self.world.maps.get(id) else {
             return;
         };
-        let (slot, upload) = self.map_slots.acquire(id, map.revision);
+        let Some((slot, upload)) = self.map_slots.acquire(id, map.revision, 0) else {
+            return;
+        };
         if upload && let Some(gfx) = &self.gfx {
             gfx.renderer.set_map_texture(slot, self.map_slots.rgba(map));
         }
@@ -5217,8 +5284,18 @@ impl App {
                 survival.inhabited_ticks(chunk),
                 moon,
             ),
-            total / 24_000,
+            total / DAY_TICKS,
         ))
+    }
+
+    fn hud_day(&self) -> Option<u64> {
+        if !self.in_game {
+            return None;
+        }
+        match &self.survival {
+            Some(survival) => Some(survival.total_ticks() / DAY_TICKS),
+            None => self.server_day,
+        }
     }
 
     fn push_debug_boxes(&self, boxes: &mut Boxes) {
@@ -5532,7 +5609,10 @@ impl App {
         profiling::finish_frame!();
         profiling::scope!("frame");
         let now = Instant::now();
-        let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
+        self.map_slots.begin_frame();
+        let elapsed = now.duration_since(self.last_frame).as_secs_f32();
+        self.session_stats.frame(elapsed, self.in_game);
+        let dt = elapsed.min(0.1);
         self.last_frame = now;
         if self.options.connect.is_none()
             && !self.in_game
@@ -5607,7 +5687,7 @@ impl App {
             }
         }
         if self.in_game && self.physics_active() && !world_paused {
-            if let Err(error) = self.run_physics(dt) {
+            if let Err(error) = self.run_physics(elapsed) {
                 self.leave_game(Page::Disconnected {
                     kind: DisconnectKind::Lost,
                     reason: format!("{error:#}"),
@@ -5694,6 +5774,8 @@ impl App {
         let info = self.hud_info();
         let ping = self.hud_ping();
         let item_count = self.hud_item_count();
+        let day = self.hud_day();
+        let stopwatch = self.mods.stopwatch.elapsed(now);
         let combo = self.mods.combo.value(now);
         let memory = self.hud_memory(now);
         self.hud.advance(dt, &info);
@@ -5768,14 +5850,14 @@ impl App {
             .map_or(Lighting::FULL, |gfx| gfx.renderer.world().lighting());
         self.push_players(&mut figures, &render_camera, lighting);
         self.push_mobs(&mut figures, lighting, &render_camera);
-        let frame_maps = self.frame_maps();
+        let frame_maps = self.frame_maps(render_camera.position);
         self.push_objects(&mut figures, lighting, &render_camera, &frame_maps);
         self.push_leashes(&mut figures, lighting, &render_camera);
         self.push_fire(&mut figures, &render_camera);
         self.push_border(&mut figures, &render_camera);
         self.push_hand(&mut hand, lighting, dt);
         self.push_shadows(&mut shadows);
-        let (walked, bob) = self.view_bob_sample();
+        let bobbing = self.view_bob_sample();
         let roll = self.view_roll_sample();
         let outline = self.outline_target();
         let own_crack = if self.in_game {
@@ -5822,7 +5904,7 @@ impl App {
             t_phase = Instant::now();
         }
         *gfx.renderer.shadows_mut() = shadows;
-        gfx.renderer.set_view_bob(walked, bob);
+        gfx.renderer.set_view_bob(bobbing);
         gfx.renderer.set_view_roll(roll);
         let (width, height) = gfx.renderer.size();
         let scale = scale_for(width, height, self.game_options.gui_scale);
@@ -5855,6 +5937,8 @@ impl App {
             playtime: now
                 .saturating_duration_since(self.session_started_at)
                 .as_secs(),
+            day,
+            stopwatch,
             combo,
             ender_pearl: self
                 .mods
@@ -6681,7 +6765,7 @@ fn shadow_ground(world: &World, position: Vec3) -> Option<f32> {
     None
 }
 
-fn attack_targets(
+pub(crate) fn attack_targets(
     entities: &Entities,
     vehicle: Option<i32>,
 ) -> impl Iterator<Item = AttackTarget> + '_ {
@@ -6827,6 +6911,23 @@ mod tests {
         app.sim.spawn(SPAWN.0, SPAWN.1, SPAWN.2, SPAWN.3, SPAWN.4);
         app.sim.sync_camera(&mut app.camera);
         app
+    }
+
+    #[test]
+    fn a_world_with_unreadable_player_or_tile_files_stays_closed_and_untouched() {
+        for file in ["player.json", "tiles.json"] {
+            let root = tempfile::tempdir().unwrap();
+            let saves = Saves::new(Some(root.path().to_path_buf()));
+            let (folder, _) = saves.create("Damaged", 1, GameMode::Survival, 0).unwrap();
+            let path = saves.dir(&folder).unwrap().join(file);
+            std::fs::write(&path, b"{ not json").unwrap();
+            let mut app = zoom_app();
+            app.in_game = false;
+            app.enter_world_in(&saves, &folder);
+            assert!(!app.in_game, "{file}");
+            assert!(app.world_save.is_none(), "{file}");
+            assert_eq!(std::fs::read(&path).unwrap(), b"{ not json", "{file}");
+        }
     }
 
     #[test]
@@ -7047,6 +7148,26 @@ mod tests {
     }
 
     #[test]
+    fn the_stopwatch_key_starts_stops_and_resets_only_when_enabled() {
+        let mut app = zoom_app();
+        let mouse = LookTrigger::Mouse(MouseButton::Back);
+        assert!(app.mods.config.set_value(
+            mako_mods::STOPWATCH,
+            "key",
+            SettingValue::Key(back_button())
+        ));
+        assert!(!app.playing_bind(mouse, true, false, false));
+        assert!(!app.mods.stopwatch.is_running());
+        app.mods.toggle(mako_mods::STOPWATCH);
+        assert!(app.playing_bind(mouse, true, false, false));
+        assert!(app.mods.stopwatch.is_running());
+        app.playing_bind(mouse, true, true, false);
+        assert!(app.mods.stopwatch.is_running());
+        assert!(app.playing_bind(mouse, true, false, false));
+        assert!(!app.mods.stopwatch.is_running());
+    }
+
+    #[test]
     fn zoom_rebinds_without_stealing_gameplay_or_freelook_keys() {
         let mut app = zoom_app();
         let normal = app.camera.fov_y;
@@ -7162,6 +7283,87 @@ mod tests {
         assert!(!app.mods.freelook.is_active());
         assert_eq!(app.view_perspective(), Perspective::First);
         assert_eq!((app.sim.player.yaw, app.sim.player.pitch), angles);
+    }
+
+    fn hold_freelook_app() -> (App, LookTrigger) {
+        let mut app = zoom_app();
+        app.world = demo_world();
+        app.mods.toggle(mako_mods::FREELOOK);
+        assert!(app.mods.config.set_value(
+            mako_mods::FREELOOK,
+            "key",
+            SettingValue::Key(back_button())
+        ));
+        (app, LookTrigger::Mouse(MouseButton::Back))
+    }
+
+    fn sent_look(app: &mut App) -> Option<(f32, f32)> {
+        let input = app.input.physics();
+        match app.sim.tick(&app.world, &input)?.packet {
+            mako_physics::MovePacket::Look { yaw, pitch, .. }
+            | mako_physics::MovePacket::PositionLook { yaw, pitch, .. } => Some((yaw, pitch)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn freelook_does_not_change_the_look_sent_to_the_server() {
+        let (mut app, key) = hold_freelook_app();
+        app.mouse_motion((50.0, 10.0));
+        let sent = sent_look(&mut app);
+        assert!(sent.is_some());
+        let angles = (app.sim.player.yaw, app.sim.player.pitch);
+
+        assert!(app.playing_bind(key, true, false, false));
+        for delta in [(120.0, -40.0), (-300.0, 900.0), (15.0, 3.0)] {
+            app.mouse_motion(delta);
+            assert_eq!(sent_look(&mut app), None);
+        }
+        assert_eq!((app.sim.player.yaw, app.sim.player.pitch), angles);
+        assert!(app.playing_bind(key, false, false, false));
+        assert_eq!(sent_look(&mut app), None);
+
+        app.mouse_motion((120.0, -40.0));
+        assert_ne!(sent_look(&mut app), sent);
+    }
+
+    #[test]
+    fn releasing_freelook_restores_the_view_mode_and_angles() {
+        let (mut app, key) = hold_freelook_app();
+        for perspective in [Perspective::First, Perspective::Front] {
+            app.perspective = perspective;
+            let camera = app.render_camera(0.0);
+            let (yaw, pitch) = (camera.yaw, camera.pitch);
+
+            assert!(app.playing_bind(key, true, false, false));
+            assert!(app.view_perspective().is_third());
+            app.mouse_motion((200.0, 80.0));
+            let held = app.render_camera(0.0);
+            assert_ne!((held.yaw, held.pitch), (yaw, pitch));
+
+            assert!(app.playing_bind(key, false, false, false));
+            assert!(!app.mods.freelook.is_active());
+            assert_eq!(app.view_perspective(), perspective);
+            let released = app.render_camera(0.0);
+            assert_eq!((released.yaw, released.pitch), (yaw, pitch));
+        }
+    }
+
+    #[test]
+    fn held_freelook_hides_the_hand_in_both_view_settings() {
+        let (mut app, key) = hold_freelook_app();
+        for third_person in [true, false] {
+            assert!(app.mods.config.set_value(
+                mako_mods::FREELOOK,
+                "third_person",
+                SettingValue::Bool(third_person)
+            ));
+            assert!(hand_is_drawn(&mut app));
+            assert!(app.playing_bind(key, true, false, false));
+            assert!(!hand_is_drawn(&mut app));
+            assert!(app.playing_bind(key, false, false, false));
+            assert!(hand_is_drawn(&mut app));
+        }
     }
 
     fn hand_is_drawn(app: &mut App) -> bool {

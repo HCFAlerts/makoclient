@@ -29,7 +29,7 @@ enum Mode {
         name: Field,
         seed: Field,
         game_mode: GameMode,
-        focus: usize,
+        more: bool,
     },
     Rename {
         folder: String,
@@ -45,10 +45,13 @@ enum Mode {
 enum Action {
     Play,
     CreateNew,
+    Recreate,
     Rename,
     Delete,
     Cancel,
     ToggleMode,
+    ToggleMore,
+    Unavailable,
     Confirm,
 }
 
@@ -160,10 +163,7 @@ impl WorldScreen {
 
     fn fields((w, _): (f32, f32), mode: &Mode) -> Vec<Rect> {
         match mode {
-            Mode::Create { .. } => vec![
-                Rect::new(w / 2.0 - 100.0, 60.0, 200.0, FIELD_H),
-                Rect::new(w / 2.0 - 100.0, 118.0, 200.0, FIELD_H),
-            ],
+            Mode::Create { .. } => vec![Rect::new(w / 2.0 - 100.0, 60.0, 200.0, FIELD_H)],
             Mode::Rename { .. } => vec![Rect::new(w / 2.0 - 100.0, 60.0, 200.0, FIELD_H)],
             _ => Vec::new(),
         }
@@ -216,7 +216,15 @@ impl WorldScreen {
                     item(
                         cx + 4.0,
                         h - 28.0,
-                        150.0,
+                        72.0,
+                        "Re-Create".into(),
+                        self.playable(),
+                        Action::Recreate,
+                    ),
+                    item(
+                        cx + 82.0,
+                        h - 28.0,
+                        72.0,
                         "Cancel".into(),
                         true,
                         Action::Cancel,
@@ -224,33 +232,92 @@ impl WorldScreen {
                 ]
             }
             Mode::Create {
-                name, game_mode, ..
-            } => vec![
-                item(
-                    cx - 75.0,
-                    164.0,
-                    150.0,
-                    format!("Game Mode: {}", mode_label(*game_mode)),
-                    true,
-                    Action::ToggleMode,
-                ),
-                item(
+                name,
+                game_mode,
+                more,
+                ..
+            } => {
+                let mut items = if *more {
+                    vec![
+                        item(
+                            cx - 155.0,
+                            100.0,
+                            150.0,
+                            "Generate Structures: ON".into(),
+                            false,
+                            Action::Unavailable,
+                        ),
+                        item(
+                            cx + 5.0,
+                            100.0,
+                            150.0,
+                            "World Type: Default".into(),
+                            false,
+                            Action::Unavailable,
+                        ),
+                        item(
+                            cx - 155.0,
+                            151.0,
+                            150.0,
+                            "Allow Cheats: OFF".into(),
+                            false,
+                            Action::Unavailable,
+                        ),
+                        item(
+                            cx + 5.0,
+                            151.0,
+                            150.0,
+                            "Bonus Chest: OFF".into(),
+                            false,
+                            Action::Unavailable,
+                        ),
+                        item(
+                            cx - 75.0,
+                            187.0,
+                            150.0,
+                            "Done".into(),
+                            true,
+                            Action::ToggleMore,
+                        ),
+                    ]
+                } else {
+                    vec![
+                        item(
+                            cx - 75.0,
+                            115.0,
+                            150.0,
+                            format!("Game Mode: {}", mode_label(*game_mode)),
+                            true,
+                            Action::ToggleMode,
+                        ),
+                        item(
+                            cx - 75.0,
+                            187.0,
+                            150.0,
+                            "More World Options...".into(),
+                            true,
+                            Action::ToggleMore,
+                        ),
+                    ]
+                };
+                items.push(item(
                     cx - 155.0,
                     h - 28.0,
                     150.0,
                     "Create New World".into(),
                     !name.text.trim().is_empty(),
                     Action::Confirm,
-                ),
-                item(
+                ));
+                items.push(item(
                     cx + 5.0,
                     h - 28.0,
                     150.0,
                     "Cancel".into(),
                     true,
                     Action::Cancel,
-                ),
-            ],
+                ));
+                items
+            }
             Mode::Rename { name, .. } => vec![
                 item(
                     cx - 100.0,
@@ -299,12 +366,6 @@ impl WorldScreen {
         {
             return self.act(item.action);
         }
-        let fields = Self::fields(size, &self.mode);
-        if let Mode::Create { focus, .. } = &mut self.mode
-            && let Some(i) = fields.iter().position(|r| r.contains(cursor))
-        {
-            *focus = i;
-        }
         if !matches!(self.mode, Mode::List) {
             return None;
         }
@@ -334,11 +395,6 @@ impl WorldScreen {
                     Mode::List => self.act(Action::Play),
                     _ => self.act(Action::Confirm),
                 };
-            }
-            KeyCode::Tab => {
-                if let Mode::Create { focus, .. } = &mut self.mode {
-                    *focus = (*focus + 1) % 2;
-                }
             }
             KeyCode::ArrowUp | KeyCode::ArrowDown if matches!(self.mode, Mode::List) => {
                 let last = self.entries.len().checked_sub(1)?;
@@ -379,8 +435,8 @@ impl WorldScreen {
     fn focused_field(&mut self) -> Option<&mut Field> {
         match &mut self.mode {
             Mode::Create {
-                name, seed, focus, ..
-            } => Some(if *focus == 0 { name } else { seed }),
+                name, seed, more, ..
+            } => Some(if *more { seed } else { name }),
             Mode::Rename { name, .. } => Some(name),
             _ => None,
         }
@@ -403,8 +459,21 @@ impl WorldScreen {
                     name: Field::new("New World", MAX_NAME_CHARS),
                     seed: Field::new("", 20),
                     game_mode: GameMode::Survival,
-                    focus: 0,
+                    more: false,
                 };
+            }
+            (Action::Recreate, Mode::List) if playable => {
+                if let Some(entry) = self.selected_entry()
+                    && let Ok(meta) = &entry.meta
+                {
+                    self.mode = Mode::Create {
+                        name: Field::new(&format!("Copy of {}", meta.name), MAX_NAME_CHARS),
+                        seed: Field::new(&meta.seed.to_string(), 20),
+                        game_mode: meta.game_mode,
+                        more: false,
+                    };
+                    self.message = None;
+                }
             }
             (Action::Rename, Mode::List) if playable => {
                 if let Some(entry) = self.selected_entry()
@@ -431,6 +500,9 @@ impl WorldScreen {
             }
             (Action::ToggleMode, Mode::Create { game_mode, .. }) => {
                 *game_mode = game_mode.toggled();
+            }
+            (Action::ToggleMore, Mode::Create { more, .. }) => {
+                *more = !*more;
             }
             (
                 Action::Confirm,
@@ -531,7 +603,7 @@ impl WorldScreen {
                     );
                 }
                 list.draw_front(ui, self.scroll);
-                font.draw_centered(ui, w / 2.0, 12.0, "Select World", rgb(WHITE));
+                font.draw_centered(ui, w / 2.0, 20.0, "Select World", rgb(WHITE));
                 if let Some(message) = &self.message {
                     let shown = fit(ui, font, &capital(message), w - 20.0);
                     font.draw_centered(ui, w / 2.0, 22.0, &shown, rgb(RED));
@@ -541,32 +613,34 @@ impl WorldScreen {
                 name,
                 seed,
                 game_mode,
-                focus,
+                more,
             } => {
                 widgets::background(ui);
                 font.draw_centered(ui, w / 2.0, 20.0, "Create New World", rgb(WHITE));
-                let fields = Self::fields(size, &self.mode);
-                font.draw(ui, fields[0].x, fields[0].y - 12.0, "World Name", rgb(GRAY));
-                name.draw(ui, font, fields[0], *focus == 0, blink);
-                let folder = self.saves.folder_for(&name.text);
-                let saved = fit(ui, font, &format!("Will be saved in: {folder}"), 200.0);
-                font.draw(ui, fields[0].x, fields[0].y + 26.0, &saved, rgb(DARK_GRAY));
-                font.draw(
-                    ui,
-                    fields[1].x,
-                    fields[1].y - 12.0,
-                    "Seed for the World Generator",
-                    rgb(GRAY),
-                );
-                seed.draw(ui, font, fields[1], *focus == 1, blink);
-                font.draw(
-                    ui,
-                    fields[1].x,
-                    fields[1].y + 26.0,
-                    "Leave blank for a random seed",
-                    rgb(DARK_GRAY),
-                );
-                font.draw_centered(ui, w / 2.0, 188.0, mode_note(*game_mode), rgb(GRAY));
+                let field = Self::fields(size, &self.mode)[0];
+                let (x, cx) = (field.x, w / 2.0);
+                if *more {
+                    font.draw(ui, x, 47.0, "Seed for the World Generator", rgb(GRAY));
+                    seed.draw(ui, font, field, true, blink);
+                    font.draw(ui, x, 85.0, "Leave blank for a random seed", rgb(GRAY));
+                    font.draw(ui, cx - 150.0, 122.0, "Villages, dungeons etc", rgb(GRAY));
+                    font.draw(
+                        ui,
+                        cx - 150.0,
+                        172.0,
+                        "Commands like /gamemode, /xp",
+                        rgb(GRAY),
+                    );
+                } else {
+                    font.draw(ui, x, 47.0, "World Name", rgb(GRAY));
+                    name.draw(ui, font, field, true, blink);
+                    let folder = self.saves.folder_for(&name.text);
+                    let saved = fit(ui, font, &format!("Will be saved in: {folder}"), 200.0);
+                    font.draw(ui, x, 85.0, &saved, rgb(GRAY));
+                    let [first, second] = mode_note(*game_mode);
+                    font.draw(ui, x, 137.0, first, rgb(GRAY));
+                    font.draw(ui, x, 149.0, second, rgb(GRAY));
+                }
                 if let Some(message) = &self.message {
                     let shown = fit(ui, font, &capital(message), w - 20.0);
                     font.draw_centered(ui, w / 2.0, h - 42.0, &shown, rgb(RED));
@@ -641,10 +715,16 @@ fn mode_label(mode: GameMode) -> &'static str {
     }
 }
 
-fn mode_note(mode: GameMode) -> &'static str {
+fn mode_note(mode: GameMode) -> [&'static str; 2] {
     match mode {
-        GameMode::Survival => "Search for resources, craft, gain levels, health and hunger",
-        GameMode::Creative => "Unlimited resources, free flying and destroy blocks instantly",
+        GameMode::Survival => [
+            "Search for resources, crafting, gain",
+            "levels, health and hunger",
+        ],
+        GameMode::Creative => [
+            "Unlimited resources, free flying and",
+            "destroy blocks instantly",
+        ],
     }
 }
 
@@ -704,6 +784,93 @@ mod tests {
     }
 
     #[test]
+    fn recreate_opens_create_with_the_copy_name_seed_and_mode() {
+        let (_guard, mut screen) = screen();
+        screen
+            .saves
+            .create("Hills", 12345, GameMode::Creative, 0)
+            .expect("create");
+        screen.refresh();
+        screen.selected = Some(0);
+        press(&mut screen, "Re-Create");
+        let Mode::Create {
+            name,
+            seed,
+            game_mode,
+            ..
+        } = &screen.mode
+        else {
+            panic!("expected the create screen");
+        };
+        assert_eq!(name.text, "Copy of Hills");
+        assert_eq!(seed.text, "12345");
+        assert_eq!(*game_mode, GameMode::Creative);
+    }
+
+    #[test]
+    fn create_pages_place_their_buttons_like_vanilla() {
+        let (_guard, mut screen) = screen();
+        press(&mut screen, "Create New World");
+        let cx = (SIZE.0 / 2.0).floor();
+        let rects = |screen: &WorldScreen| -> Vec<(String, f32, f32, bool)> {
+            screen
+                .items(SIZE)
+                .into_iter()
+                .map(|i| (i.label, i.rect.x, i.rect.y, i.enabled))
+                .collect()
+        };
+        assert_eq!(
+            rects(&screen),
+            [
+                ("Game Mode: Survival".to_string(), cx - 75.0, 115.0, true),
+                ("More World Options...".to_string(), cx - 75.0, 187.0, true),
+                ("Create New World".to_string(), cx - 155.0, 212.0, true),
+                ("Cancel".to_string(), cx + 5.0, 212.0, true),
+            ]
+        );
+        press(&mut screen, "More World Options...");
+        assert_eq!(
+            rects(&screen),
+            [
+                (
+                    "Generate Structures: ON".to_string(),
+                    cx - 155.0,
+                    100.0,
+                    false
+                ),
+                ("World Type: Default".to_string(), cx + 5.0, 100.0, false),
+                ("Allow Cheats: OFF".to_string(), cx - 155.0, 151.0, false),
+                ("Bonus Chest: OFF".to_string(), cx + 5.0, 151.0, false),
+                ("Done".to_string(), cx - 75.0, 187.0, true),
+                ("Create New World".to_string(), cx - 155.0, 212.0, true),
+                ("Cancel".to_string(), cx + 5.0, 212.0, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn list_buttons_sit_in_the_vanilla_places() {
+        let (_guard, screen) = screen();
+        let rects: Vec<_> = screen
+            .items(SIZE)
+            .into_iter()
+            .map(|i| (i.label, i.rect.x, i.rect.y, i.rect.w))
+            .collect();
+        let cx = (SIZE.0 / 2.0).floor();
+        assert_eq!(
+            rects,
+            [
+                ("Play Selected World".to_string(), cx - 154.0, 188.0, 150.0),
+                ("Create New World".to_string(), cx + 4.0, 188.0, 150.0),
+                ("Rename".to_string(), cx - 154.0, 212.0, 72.0),
+                ("Delete".to_string(), cx - 76.0, 212.0, 72.0),
+                ("Re-Create".to_string(), cx + 4.0, 212.0, 72.0),
+                ("Cancel".to_string(), cx + 82.0, 212.0, 72.0),
+            ]
+        );
+    }
+
+    #[test]
     fn creating_a_world_plays_it_and_lists_it() {
         let (_guard, mut screen) = screen();
         assert!(screen.entries.is_empty());
@@ -711,8 +878,9 @@ mod tests {
         press(&mut screen, "Create New World");
         assert!(matches!(screen.mode, Mode::Create { .. }));
         type_name(&mut screen, "My Island");
-        screen.key(KeyCode::Tab, None, SIZE);
+        press(&mut screen, "More World Options...");
         screen.key(KeyCode::KeyA, Some("hello"), SIZE);
+        press(&mut screen, "Done");
         press(&mut screen, "Game Mode: Survival");
         let outcome = press(&mut screen, "Create New World");
         assert_eq!(outcome, Some(Outcome::Play("My Island".into())));
@@ -813,7 +981,13 @@ mod tests {
                 name: Field::new("x", 32),
                 seed: Field::new("", 20),
                 game_mode: GameMode::Survival,
-                focus: 1,
+                more: false,
+            },
+            Mode::Create {
+                name: Field::new("x", 32),
+                seed: Field::new("", 20),
+                game_mode: GameMode::Survival,
+                more: true,
             },
             Mode::Rename {
                 folder: "Draw".into(),

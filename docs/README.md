@@ -10,6 +10,7 @@ Status: 2026-11-09. Planning. No game code yet.
 | [02-product.md](02-product.md) | Versions, platforms, PvP features, mods |
 | [03-architecture.md](03-architecture.md) | Engine design, crates, libraries |
 | [04-compatibility-and-performance.md](04-compatibility-and-performance.md) | Anticheat, differential tests, benchmarks |
+| [anticheat-testing.md](anticheat-testing.md) | Grim test run results and missing bot scenarios |
 | [05-security.md](05-security.md) | Tokens, updates, signing, backend, mods |
 | [06-marketing.md](06-marketing.md) | TikTok, Discord, viral scenario |
 | [07-money.md](07-money.md) | Early access, prices, payments, refunds |
@@ -24,6 +25,7 @@ Status: 2026-11-09. Planning. No game code yet.
 | [16-server-mod-control.md](16-server-mod-control.md) | `mako:control`: how servers turn Mako mods off |
 | [17-cosmetics-backend.md](17-cosmetics-backend.md) | Plan: how cosmetics sync between Mako players, accounts, shop |
 | [wishlist.md](wishlist.md) | What players ask for, with sources and priority |
+| [plans/2026-11-18-competitor-ideas.md](plans/2026-11-18-competitor-ideas.md) | Ideas from Horizon, Lunar and other clients (November 2026) |
 | [decisions.md](decisions.md) | Every decision, with date |
 | [risks-and-questions.md](risks-and-questions.md) | Risks and open questions |
 
@@ -33,7 +35,7 @@ Status: 2026-11-09. Planning. No game code yet.
 2. Claim `@makoclient` on TikTok, YouTube and X. Create the Discord server.
 3. Check the "Mako" trademark on [TMview](https://www.tmdn.org/tmview/).
 4. Website with a waitlist (`web/`).
-5. Azure app + Minecraft API access request to Mojang (needs the website).
+5. Azure app + Minecraft API access request to Mojang. Done: approved (confirmed 2026-11-18).
 6. First TikTok video.
 
 Details: [09-roadmap.md](09-roadmap.md).

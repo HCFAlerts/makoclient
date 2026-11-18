@@ -1,0 +1,16 @@
+# target: follow
+# Block-hit with a sword: attack and start blocking in the same tick, hold, release.
+chat /effect Bot clear
+3
+chat /clear Bot
+3
+chat /give Bot wooden_sword 1
+10
+chat /tp Bot 212.5 131 -40.5 90 0
+40
+1 slot=0 aim=player
+repeat 25
+1 aim=player lclick rclick rhold
+3 aim=player rhold
+1 aim=player
+end

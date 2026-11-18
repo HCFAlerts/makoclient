@@ -1,0 +1,19 @@
+# target: strafe
+# Turn onto a moving target, then click (plan rank 3).
+# Each cycle: look away, wait, turn onto the Target in one tick, click on the next tick. Phase 1 the Target strafes with relative moves,
+# phase 2 it stands still, phase 3 the server teleports it back and forth (entity teleport instead of relative move).
+# Phases line up with the Target route only roughly (two clients, no shared clock).
+# Targets: Reach, Hitboxes, interpolation of the target box.
+chat /effect Bot clear
+3
+chat /clear Bot
+3
+chat /tp Bot 212.5 131 -40.5 90 0
+40
+repeat 51
+1 yaw=0 pitch=0
+10
+1 aim=player
+1 aim=player lclick
+5
+end

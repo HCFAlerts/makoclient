@@ -1,0 +1,31 @@
+# Server correction while walking and turning (plan rank 4).
+# Walk and turn, the server then moves the Bot with /tp using relative coordinates and angles (first loop) or absolute ones (second loop),
+# and the Bot keeps walking and selects a hotbar slot right after the correction.
+# Targets: BadPacketsN, Post, Simulation (reply to a position correction, first regular movement report after it).
+chat /effect Bot clear
+3
+chat /clear Bot
+3
+chat /give Bot stone 8
+3
+chat /tp Bot 200.5 131 -40.5 -90 0
+40
+repeat 8
+10 forward sprint turn=2
+chat /tp Bot ~1 ~ ~ ~15 ~
+1 forward sprint turn=2
+1 forward sprint slot=1
+8 forward sprint turn=-2
+1 forward slot=0
+end
+chat /tp Bot 200.5 131 -40.5 -90 0
+10
+repeat 8
+10 forward sprint turn=2
+chat /tp Bot 205.5 131 -40.5 -45 5
+1 forward sprint turn=2
+1 forward sprint slot=1
+8 forward sprint turn=-2
+1 forward slot=0
+end
+20

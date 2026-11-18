@@ -1,0 +1,26 @@
+# Dig, cancel, turn, switch tool, dig again until the block breaks (plan rank 9).
+# Hold left click on the upper dirt row, look down to the lower row, release, switch from a stone block to a shovel, look back up and dig until it breaks.
+# The wall is refilled with /fill at the start of every round.
+# Targets: WrongBreak, PositionBreakB, FastBreak, NoSwingBreak (target, action, face and swing order; tick of completion).
+chat /effect Bot clear
+3
+chat /clear Bot
+3
+chat /give Bot stone 1
+3
+chat /give Bot wooden_shovel 1
+3
+chat /tp Bot 201.5 131 120.5 -90 0
+40
+repeat 8
+chat /fill 203 131 120 206 132 120 dirt
+5
+1 slot=0 pitch=0 lhold
+4 lhold
+1 pitch=25 lhold
+3 lhold
+3
+1 slot=1 pitch=0
+14 lhold
+10
+end

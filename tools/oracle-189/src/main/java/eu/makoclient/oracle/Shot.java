@@ -9,9 +9,17 @@ import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL30;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.screen.GameMenuScreen;
+import net.minecraft.client.gui.screen.ResourcePackScreen;
 import net.minecraft.client.gui.screen.SettingsScreen;
 import net.minecraft.client.gui.screen.VideoOptionsScreen;
+import net.minecraft.client.gui.screen.multiplayer.MultiplayerScreen;
+import net.minecraft.client.gui.screen.options.ChatOptionsScreen;
 import net.minecraft.client.gui.screen.options.ControlsOptionsScreen;
+import net.minecraft.client.gui.screen.options.LanguageOptionsScreen;
+import net.minecraft.client.gui.screen.options.SkinOptionsScreen;
+import net.minecraft.client.gui.screen.world.CreateWorldScreen;
+import net.minecraft.client.gui.screen.world.SelectWorldScreen;
 import net.minecraft.client.gui.widget.ListWidget;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.util.ScreenshotUtils;
@@ -92,9 +100,55 @@ public final class Shot {
 			case "controls":
 				mc.setScreen(new ControlsOptionsScreen(null, mc.options));
 				break;
+			case "pause":
+				mc.setScreen(new GameMenuScreen());
+				break;
+			case "multiplayer":
+				mc.setScreen(new MultiplayerScreen(null));
+				break;
+			case "language":
+				mc.setScreen(new LanguageOptionsScreen(null, mc.options, mc.getLanguageManager()));
+				break;
+			case "chat":
+				mc.setScreen(new ChatOptionsScreen(null, mc.options));
+				break;
+			case "skin":
+				mc.setScreen(new SkinOptionsScreen(null));
+				break;
+			case "packs":
+				mc.setScreen(new ResourcePackScreen(null));
+				break;
+			case "worlds":
+				mc.setScreen(new SelectWorldScreen(null));
+				break;
+			case "create-world":
+				mc.setScreen(new CreateWorldScreen(null));
+				break;
+			case "create-world-more":
+				mc.setScreen(new CreateWorldScreen(null));
+				clickScreen(mc, mc.currentScreen.width / 2, 197);
+				break;
 			default:
 				throw new IllegalArgumentException("unknown screen " + SCREEN);
 		}
+	}
+
+	private static void clickScreen(MinecraftClient mc, int x, int y) {
+		for (Class<?> c = mc.currentScreen.getClass(); c != null; c = c.getSuperclass()) {
+			for (java.lang.reflect.Method m : c.getDeclaredMethods()) {
+				Class<?>[] p = m.getParameterTypes();
+				if (m.getName().equals("mouseClicked") && p.length == 3 && p[0] == int.class && p[1] == int.class && p[2] == int.class) {
+					try {
+						m.setAccessible(true);
+						m.invoke(mc.currentScreen, x, y, 0);
+						return;
+					} catch (ReflectiveOperationException e) {
+						throw new IllegalStateException(e);
+					}
+				}
+			}
+		}
+		throw new IllegalStateException("no mouseClicked");
 	}
 
 	private static void scrollList(MinecraftClient mc) {

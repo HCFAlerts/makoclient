@@ -1,0 +1,11 @@
+# target: attack
+# Jump around while receiving knockback.
+chat /effect Bot clear
+3
+chat /effect Bot 11 100000 4
+3
+chat /clear Bot
+3
+chat /tp Bot 212.5 131 -40.5 90 0
+190
+300 aim=player forward sprint jump

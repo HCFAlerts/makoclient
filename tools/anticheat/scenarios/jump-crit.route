@@ -1,0 +1,12 @@
+# target: follow
+# Jump and hit on the way down for critical hits, ten clicks per second.
+chat /effect Bot clear
+3
+chat /clear Bot
+3
+chat /tp Bot 212.5 131 -40.5 90 0
+40
+repeat 12
+1 jump aim=player
+11 aim=player lclick=2
+end

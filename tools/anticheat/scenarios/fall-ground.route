@@ -1,0 +1,9 @@
+# Free fall from 12 blocks onto flat ground, then sprint-jump away.
+chat /effect Bot clear
+3
+chat /effect Bot 6 1 4
+3
+chat /tp Bot 200.5 143 90.5 -90 0
+50
+30
+40 forward sprint jump
