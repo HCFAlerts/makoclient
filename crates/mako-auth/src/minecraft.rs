@@ -341,7 +341,7 @@ pub(crate) mod tests {
         assert!(
             AuthError::NotApproved
                 .to_string()
-                .contains("Mojang has not approved")
+                .contains("Mojang refused Minecraft sign-in")
         );
     }
 

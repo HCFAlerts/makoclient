@@ -7,7 +7,9 @@ use mako_integrated_server::{BlockPos, BlockSink, ChunkColumn, ChunkStore, Saved
 use mako_physics::floor_double;
 use mako_render::MeshQueue;
 use mako_world::light::light_alone;
-use mako_world::{BlockState, Column, ColumnPos, Section, World};
+use mako_world::{
+    BlockState, Column, ColumnPos, SECTION_VOLUME, SECTIONS_PER_COLUMN, Section, World,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::chunk_ram::{self, RamStats, RamStore};
@@ -493,10 +495,14 @@ fn chunk_of(value: f64) -> i32 {
 }
 
 pub fn column_from_chunk(chunk: &ChunkColumn) -> Column {
+    let mut sink = ColumnSink {
+        blocks: std::array::from_fn(|_| None),
+    };
+    chunk.export_non_air(&mut sink);
     let mut column = Column::empty();
-    chunk.export_non_air(&mut ColumnSink {
-        column: &mut column,
-    });
+    for (slot, blocks) in column.sections.iter_mut().zip(sink.blocks) {
+        *slot = blocks.map(Section::from_states);
+    }
     column
 }
 
@@ -511,23 +517,22 @@ pub fn world_from_arena(arena: &mako_integrated_server::PrewarmedArena) -> World
     world
 }
 
-struct ColumnSink<'a> {
-    column: &'a mut Column,
+struct ColumnSink {
+    blocks: [Option<Box<[BlockState; SECTION_VOLUME]>>; SECTIONS_PER_COLUMN],
 }
 
-impl BlockSink for ColumnSink<'_> {
+impl BlockSink for ColumnSink {
     fn set_block(&mut self, pos: BlockPos, state: u16) {
         if !(0..256).contains(&pos.y) {
             return;
         }
-        let section = &mut self.column.sections[(pos.y >> 4) as usize];
-        let section = section.get_or_insert_with(Section::empty);
-        section.set(
+        let blocks = self.blocks[(pos.y >> 4) as usize]
+            .get_or_insert_with(|| Box::new([BlockState::AIR; SECTION_VOLUME]));
+        blocks[Section::index(
             pos.x.rem_euclid(16) as usize,
             (pos.y & 15) as usize,
             pos.z.rem_euclid(16) as usize,
-            BlockState(state),
-        );
+        )] = BlockState(state);
     }
 }
 
@@ -1184,6 +1189,220 @@ mod tests {
         }
         assert_ne!(sink, 1);
     }
+    fn summary(samples: &mut [Duration]) -> String {
+        samples.sort_unstable();
+        let at = |q: f64| samples[((samples.len() - 1) as f64 * q).round() as usize];
+        format!(
+            "median {:.2} p99 {:.2} worst {:.2} ms",
+            at(0.5).as_secs_f64() * 1e3,
+            at(0.99).as_secs_f64() * 1e3,
+            at(1.0).as_secs_f64() * 1e3
+        )
+    }
+
+    struct Steady {
+        frames: Vec<Duration>,
+        prepare: Duration,
+        draw_calls: u64,
+        visible: u64,
+        quads: u64,
+    }
+
+    impl Steady {
+        fn print(&mut self, name: &str, renderer: &mako_render::Renderer) {
+            let n = self.frames.len() as f64;
+            let total: f64 = self.frames.iter().map(Duration::as_secs_f64).sum();
+            self.frames.sort_unstable_by(|a, b| b.cmp(a));
+            let low = self.frames[..(self.frames.len() / 100).max(1)]
+                .iter()
+                .map(Duration::as_secs_f64)
+                .sum::<f64>()
+                / (self.frames.len() / 100).max(1) as f64;
+            let gpu = renderer.gpu_timings();
+            println!(
+                "  {name}: {:.0} FPS (1% low {:.0}), prepare {:.0} us, {:.0} draws, {:.0} sections, {:.2} M quads, GPU {:.2} ms ({})",
+                n / total,
+                1.0 / low,
+                self.prepare.as_secs_f64() * 1e6 / n,
+                self.draw_calls as f64 / n,
+                self.visible as f64 / n,
+                self.quads as f64 / n / 1e6,
+                gpu.avg_frame_ms,
+                gpu.sections
+                    .iter()
+                    .filter(|s| s.avg_ms >= 0.05)
+                    .map(|s| format!("{} {:.2}", s.name, s.avg_ms))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "measurement on the GPU without a window, run with --release --ignored --nocapture"]
+    fn render_distance_load_and_frames() {
+        let view: u8 = std::env::var("MAKO_LOAD_VIEW")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(32);
+        let backends = mako_render::backend_candidates()[0];
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends,
+            flags: mako_render::instance_flags(),
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let mut renderer = pollster::block_on(mako_render::Renderer::offscreen(
+            &instance,
+            (2560, 1440),
+            &mako_render::checker_atlas(),
+        ))
+        .expect("offscreen renderer");
+        println!(
+            "{} ({:?})",
+            renderer.adapter_info().name,
+            renderer.adapter_info().backend
+        );
+        renderer
+            .world_mut()
+            .set_render_distance(Some(u32::from(view)));
+        let mut queue = MeshQueue::default();
+        let started = Instant::now();
+        let (mut session, mut world, spawn) = open(Terrain::new(0), ChunkStore::default(), None);
+        let mut initial = Vec::new();
+        for (pos, _) in world.columns() {
+            for y in 0..16 {
+                initial.push(mako_world::SectionPos {
+                    x: pos.x,
+                    y,
+                    z: pos.z,
+                });
+            }
+        }
+        queue.push(&initial);
+        session.set_view(view);
+        let eye = glam::Vec3::new(spawn[0] as f32, spawn[1] as f32 + 1.62, spawn[2] as f32);
+        let mut camera = mako_render::Camera::new(eye, 0.0, -0.1);
+        let mut frames = Vec::new();
+        let mut renders = Vec::new();
+        let mut pumps = Vec::new();
+        let mut ready = [None, None, None];
+        let mut settled = None;
+        let mut intakes = Vec::new();
+        let mut relit = Vec::new();
+        while started.elapsed() < Duration::from_secs(180) {
+            let frame = Instant::now();
+            session.grow(spawn[0], spawn[2]);
+            session.deliver(|(cx, cz, column)| {
+                world.insert_lit_column(ColumnPos { x: cx, z: cz }, column, &mut relit);
+                queue.push(&relit);
+                relit.clear();
+            });
+            intakes.push(frame.elapsed());
+            if settled.is_none() && session.settled() {
+                settled = Some(started.elapsed());
+            }
+            let render = Instant::now();
+            renderer.render(&camera);
+            renders.push(render.elapsed());
+            let pump = Instant::now();
+            queue.pump(&world, renderer.world_mut(), eye, Duration::from_millis(2));
+            pumps.push(pump.elapsed());
+            for (slot, radius) in ready.iter_mut().take(2).zip([8, 12]) {
+                if slot.is_none()
+                    && session.square_ready(&world, &queue, (spawn[0], spawn[2]), radius)
+                {
+                    *slot = Some(started.elapsed());
+                }
+            }
+            if ready[2].is_none() && session.settled() && queue.is_empty() {
+                ready[2] = Some(started.elapsed());
+            }
+            frames.push(frame.elapsed());
+            if ready[2].is_some() {
+                break;
+            }
+        }
+        println!(
+            "view {view}: r8 {:?} r12 {:?} full {:?}, {} load frames",
+            ready[0],
+            ready[1],
+            ready[2],
+            frames.len()
+        );
+        println!("  load frame  {}", summary(&mut frames));
+        println!("  terrain settled {settled:?}");
+        println!("  load intake {}", summary(&mut intakes));
+        println!("  load render {}", summary(&mut renders));
+        println!("  load pump   {}", summary(&mut pumps));
+        let stats = renderer.world().stats();
+        println!(
+            "  resident: {} sections, {:.1} M vertices, {} pages",
+            stats.sections,
+            stats.resident_vertices as f64 / 1e6,
+            stats.pages
+        );
+        if let Some(path) = std::env::var_os("MAKO_LOAD_CAPTURE") {
+            let image = renderer.capture(&camera).expect("capture");
+            let shot = mako_render::Screenshot {
+                width: image.width,
+                height: image.height,
+                rgba: image.rgba,
+            };
+            crate::screenshot::write_png(std::path::Path::new(&path), &shot).expect("png");
+        }
+        renderer.set_gpu_timing(true);
+        for turning in [false, true] {
+            for _ in 0..30 {
+                renderer.render(&camera);
+            }
+            renderer.reset_gpu_timings();
+            let mut steady = Steady {
+                frames: Vec::new(),
+                prepare: Duration::ZERO,
+                draw_calls: 0,
+                visible: 0,
+                quads: 0,
+            };
+            for _ in 0..400 {
+                if turning {
+                    camera.yaw += 0.01;
+                }
+                let frame = Instant::now();
+                renderer.render(&camera);
+                steady.frames.push(frame.elapsed());
+                steady.prepare += renderer.last_timings().prepare;
+                let stats = renderer.world().stats();
+                steady.draw_calls += u64::from(stats.draw_calls);
+                steady.visible += u64::from(stats.visible_sections);
+                steady.quads += stats.drawn_quads;
+            }
+            steady.print(if turning { "turning" } else { "still" }, &renderer);
+        }
+    }
+
+    #[test]
+    #[ignore = "measurement, run with --release --ignored --nocapture"]
+    fn column_generation_cost() {
+        let terrain = Terrain::new(0);
+        let (mut generate, mut light) = (Duration::ZERO, Duration::ZERO);
+        let count = 256;
+        for i in 0..count {
+            let (cx, cz) = (i % 16 + 40, i / 16 - 30);
+            let t = Instant::now();
+            let column = column_at(&terrain, None, cx, cz);
+            generate += t.elapsed();
+            let t = Instant::now();
+            let column = light_alone(column);
+            light += t.elapsed();
+            assert!(column.sections.iter().any(Option::is_some));
+        }
+        println!(
+            "per column: generate {:.2} ms, light {:.2} ms",
+            generate.as_secs_f64() * 1e3 / f64::from(count),
+            light.as_secs_f64() * 1e3 / f64::from(count)
+        );
+    }
+
     #[test]
     fn an_edited_column_comes_back_through_the_terrain_threads() {
         let (mut session, mut world, spawn) = open(Terrain::new(0), ChunkStore::default(), None);

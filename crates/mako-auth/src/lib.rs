@@ -4,6 +4,7 @@ mod microsoft;
 mod minecraft;
 #[cfg(test)]
 mod mock;
+mod redact;
 mod secret;
 mod session;
 mod skin;
@@ -20,6 +21,7 @@ pub use browser::BrowserSignIn;
 pub use error::{AuthError, XboxProblem};
 pub use microsoft::{DeviceCode, MicrosoftTokens, Poll, SCOPE};
 pub use minecraft::{Account, Profile};
+pub use redact::redact;
 pub use secret::Secret;
 pub use session::{GameSession, HandoffError, MAX_HANDOFF_BYTES};
 pub use skin::texture_hash;
