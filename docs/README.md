@@ -25,6 +25,7 @@ Status: 2026-11-09. Planning. No game code yet.
 | [16-server-mod-control.md](16-server-mod-control.md) | `mako:control`: how servers turn Mako mods off |
 | [17-cosmetics-backend.md](17-cosmetics-backend.md) | Plan: how cosmetics sync between Mako players, accounts, shop |
 | [wishlist.md](wishlist.md) | What players ask for, with sources and priority |
+| [plans/2026-11-18-competitor-ideas.md](plans/2026-11-18-competitor-ideas.md) | Ideas from Horizon, Lunar and other clients (November 2026) |
 | [decisions.md](decisions.md) | Every decision, with date |
 | [risks-and-questions.md](risks-and-questions.md) | Risks and open questions |
 
