@@ -80,6 +80,7 @@ pub enum Page {
     Settings,
     Mod(usize),
     HudEditor,
+    Store,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -489,6 +490,7 @@ enum Hit {
     EditorMods,
     Shop,
     Cosmetics,
+    StoreBuy(usize),
     EditorBlur,
     EditorGuides,
     EditorSnap,
@@ -580,6 +582,7 @@ impl Hit {
             Self::Toggle(_)
                 | Self::Gear(_)
                 | Self::Favorite(_)
+                | Self::StoreBuy(_)
                 | Self::EditHud
                 | Self::WallpaperMode(_)
                 | Self::Preset(..)
@@ -640,6 +643,7 @@ impl Viewport {
 pub struct Outcome {
     pub click: bool,
     pub closed: bool,
+    pub store: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2430,6 +2434,7 @@ impl ModMenu {
                 wheel(&mut self.list_scroll);
                 self.picker = None;
             }
+            Page::Store => {}
         }
     }
 
@@ -2457,6 +2462,7 @@ impl ModMenu {
                 };
             }
             Page::Mod(_) if self.from_editor => self.show(Page::HudEditor),
+            Page::Store => self.show(Page::HudEditor),
             Page::Mod(_) | Page::Settings => self.show(Page::Mods),
         }
         Outcome::default()
@@ -2602,13 +2608,19 @@ impl ModMenu {
             Hit::Backdrop
             | Hit::Search
             | Hit::Card(usize::MAX)
-            | Hit::Shop
-            | Hit::Cosmetics
             | Hit::Picker
             | Hit::Drawer
             | Hit::Help(_)
             | Hit::Slider(_) => outcome.click = false,
             Hit::SidebarPin => self.drawer_pinned = !self.drawer_pinned,
+            Hit::Shop => self.show(Page::Store),
+            Hit::Cosmetics => {
+                self.show(Page::Settings);
+                if let Some(n) = SECTIONS.iter().position(|s| s.0 == Section::Cosmetics) {
+                    self.select_section(n);
+                }
+            }
+            Hit::StoreBuy(i) => outcome.store = crate::store::ITEMS.get(i).map(|item| item.page),
             Hit::Section(n) => {
                 if self.page != Page::Settings {
                     self.show(Page::Settings);
@@ -2850,7 +2862,7 @@ impl ModMenu {
                 ui.set_scale(view.gui());
                 self.draw_editor(ui, view, mods, frame);
             }
-            Page::Mods | Page::Settings | Page::Mod(_) => {
+            Page::Mods | Page::Settings | Page::Mod(_) | Page::Store => {
                 self.animate();
                 self.draw_panel(ui, size, mods, frame);
                 self.set_clip(ui, None);
@@ -3019,6 +3031,7 @@ impl ModMenu {
             Page::Mods => self.draw_mods(ui, body, mods),
             Page::Settings => self.draw_settings(ui, body, mods),
             Page::Mod(i) => self.draw_mod(ui, body, i, mods, frame),
+            Page::Store => self.draw_store(ui, body),
             Page::HudEditor => {}
         }
         self.set_clip(ui, None);
@@ -3521,6 +3534,80 @@ impl ModMenu {
             span,
             self.palette.accent,
             1.25,
+        );
+    }
+
+    fn draw_store(&mut self, ui: &mut Ui, body: Rect) {
+        let items = &crate::store::ITEMS;
+        let columns =
+            (((body.w + GAP) / (CARD_MIN_W + GAP)).floor() as usize).clamp(1, items.len());
+        let card_w = ((body.w - GAP * (columns as f32 - 1.0)) / columns as f32).floor();
+        for (i, item) in items.iter().enumerate() {
+            let card = Rect::new(
+                body.x + (i % columns) as f32 * (card_w + GAP),
+                body.y + (i / columns) as f32 * (CARD_H + GAP),
+                card_w,
+                CARD_H,
+            );
+            let hovered = self.is_hovered(Hit::StoreBuy(i));
+            let Rect { x, y, w, h } = card;
+            if hovered {
+                ui.rect(x, y, w, h, self.palette.card_hover, CARD_RADIUS);
+                ui.stroke(
+                    x,
+                    y,
+                    w,
+                    h,
+                    alpha(self.palette.accent, 0.9),
+                    CARD_RADIUS,
+                    0.8,
+                );
+            } else {
+                ui.stroke(x, y, w, h, self.palette.card_edge, CARD_RADIUS, 0.5);
+            }
+            let pad = 7.0;
+            let name = fit(ui, item.name, 6.6, Weight::SemiBold, w - 2.0 * pad);
+            ui.text(
+                x + pad + 1.0,
+                y + pad + 1.0,
+                &name,
+                6.6,
+                Weight::SemiBold,
+                rgb(TEXT),
+            );
+            let detail = fit(ui, item.detail, 5.0, Weight::Regular, w - 2.0 * pad);
+            let detail_y = y + pad + ui.line_height(6.6) + 3.0;
+            ui.text(
+                x + pad + 1.0,
+                detail_y,
+                &detail,
+                5.0,
+                Weight::Regular,
+                self.palette.muted,
+            );
+            let row_y = y + h - pad - GEAR_BUTTON;
+            let price_y = row_y + (GEAR_BUTTON - ui.line_height(6.0)) / 2.0;
+            ui.text(
+                x + pad + 1.0,
+                price_y,
+                item.price,
+                6.0,
+                Weight::SemiBold,
+                rgb(TEXT),
+            );
+            let buy_w = (w * 0.45).floor();
+            let buy = Rect::new(x + w - pad - buy_w, row_y, buy_w, GEAR_BUTTON);
+            self.button(ui, buy, Hit::StoreBuy(i), "Buy", true);
+        }
+        let note_y = body.y + items.len().div_ceil(columns) as f32 * (CARD_H + GAP) + 4.0;
+        let note = Rect::new(body.x, note_y, body.w, 8.0);
+        centered_text(
+            ui,
+            note,
+            "Buying opens makoclient.com in your browser. The game never sees payment details.",
+            4.8,
+            Weight::Regular,
+            self.palette.muted,
         );
     }
 
@@ -4564,8 +4651,10 @@ impl ModMenu {
             draw(ui, middle, 5.8, color);
             self.push(side, hit);
         }
-        let hint = if self.is_hovered(Hit::Shop) || self.is_hovered(Hit::Cosmetics) {
-            "Coming soon."
+        let hint = if self.is_hovered(Hit::Shop) {
+            "Store"
+        } else if self.is_hovered(Hit::Cosmetics) {
+            "Cosmetics"
         } else if self.elements.is_empty() {
             EMPTY
         } else {

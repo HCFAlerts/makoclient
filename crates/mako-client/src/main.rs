@@ -84,6 +84,7 @@ mod snapshot;
 mod sound;
 mod statistics;
 mod stats_data;
+mod store;
 mod survival;
 mod tab_complete;
 mod telemetry;
