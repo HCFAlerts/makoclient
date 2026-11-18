@@ -1,0 +1,84 @@
+name: Anticheat
+
+on:
+  pull_request:
+    paths:
+      - 'crates/mako-client/**'
+      - 'crates/mako-protocol/**'
+      - 'crates/mako-physics/**'
+      - 'crates/mako-world/**'
+      - 'crates/mako-inventory/**'
+      - 'tools/anticheat/**'
+      - 'tools/anticheat-test.sh'
+      - 'tools/grim-server.sh'
+      - 'tools/grim-report.sh'
+      - '.github/workflows/anticheat.yml'
+  schedule:
+    - cron: '30 2 * * *'
+  workflow_dispatch:
+    inputs:
+      scenarios:
+        description: 'Comma separated scenarios (empty = all)'
+        required: false
+        default: ''
+      repeat_hit_stand:
+        description: 'Extra hit-stand runs'
+        required: false
+        default: '10'
+
+concurrency:
+  group: grim
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  grim:
+    runs-on: [self-hosted, grim]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: false
+      - run: git clean -ffdx -e target -e .local
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Scenarios
+        id: list
+        env:
+          SCENARIOS: ${{ inputs.scenarios }}
+          REPEAT: ${{ inputs.repeat_hit_stand || '10' }}
+        run: |
+          if [ -n "$SCENARIOS" ]; then
+            list="$SCENARIOS"
+          else
+            list="idle,walk,sprint,sprint-jump,strafe-circle,sneak-edge,stairs,jump-spam,swing"
+            for f in tools/anticheat/scenarios/*.route; do list="$list,$(basename "$f" .route)"; done
+          fi
+          for _ in $(seq 1 "$REPEAT"); do list="$list,hit-stand"; done
+          echo "scenarios=$list" >> "$GITHUB_OUTPUT"
+      - name: Run against Grim
+        id: run
+        run: |
+          set +e
+          bash tools/anticheat-test.sh --scenarios "${{ steps.list.outputs.scenarios }}" 2>&1 | tee anticheat.txt
+          echo "code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '## Grim anticheat run'
+            echo
+            echo '```'
+            sed -n '/^SCENARIO /,/^$/p' anticheat.txt
+            echo '```'
+          } > summary.md
+          cat summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Comment on the PR
+        if: always() && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh pr comment "${{ github.event.pull_request.number }}" --repo "${{ github.repository }}" --body-file summary.md
+      - name: Fail on flags or client errors
+        run: exit "${{ steps.run.outputs.code }}"
