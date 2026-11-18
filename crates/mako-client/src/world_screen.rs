@@ -45,6 +45,7 @@ enum Mode {
 enum Action {
     Play,
     CreateNew,
+    Recreate,
     Rename,
     Delete,
     Cancel,
@@ -216,7 +217,15 @@ impl WorldScreen {
                     item(
                         cx + 4.0,
                         h - 28.0,
-                        150.0,
+                        72.0,
+                        "Re-Create".into(),
+                        self.playable(),
+                        Action::Recreate,
+                    ),
+                    item(
+                        cx + 82.0,
+                        h - 28.0,
+                        72.0,
                         "Cancel".into(),
                         true,
                         Action::Cancel,
@@ -406,6 +415,19 @@ impl WorldScreen {
                     focus: 0,
                 };
             }
+            (Action::Recreate, Mode::List) if playable => {
+                if let Some(entry) = self.selected_entry()
+                    && let Ok(meta) = &entry.meta
+                {
+                    self.mode = Mode::Create {
+                        name: Field::new(&format!("Copy of {}", meta.name), MAX_NAME_CHARS),
+                        seed: Field::new(&meta.seed.to_string(), 20),
+                        game_mode: meta.game_mode,
+                        focus: 0,
+                    };
+                    self.message = None;
+                }
+            }
             (Action::Rename, Mode::List) if playable => {
                 if let Some(entry) = self.selected_entry()
                     && let Ok(meta) = &entry.meta
@@ -531,7 +553,7 @@ impl WorldScreen {
                     );
                 }
                 list.draw_front(ui, self.scroll);
-                font.draw_centered(ui, w / 2.0, 12.0, "Select World", rgb(WHITE));
+                font.draw_centered(ui, w / 2.0, 20.0, "Select World", rgb(WHITE));
                 if let Some(message) = &self.message {
                     let shown = fit(ui, font, &capital(message), w - 20.0);
                     font.draw_centered(ui, w / 2.0, 22.0, &shown, rgb(RED));
@@ -701,6 +723,52 @@ mod tests {
             screen.key(KeyCode::Backspace, None, SIZE);
         }
         screen.key(KeyCode::KeyA, Some(text), SIZE);
+    }
+
+    #[test]
+    fn recreate_opens_create_with_the_copy_name_seed_and_mode() {
+        let (_guard, mut screen) = screen();
+        screen
+            .saves
+            .create("Hills", 12345, GameMode::Creative, 0)
+            .expect("create");
+        screen.refresh();
+        screen.selected = Some(0);
+        press(&mut screen, "Re-Create");
+        let Mode::Create {
+            name,
+            seed,
+            game_mode,
+            ..
+        } = &screen.mode
+        else {
+            panic!("expected the create screen");
+        };
+        assert_eq!(name.text, "Copy of Hills");
+        assert_eq!(seed.text, "12345");
+        assert_eq!(*game_mode, GameMode::Creative);
+    }
+
+    #[test]
+    fn list_buttons_sit_in_the_vanilla_places() {
+        let (_guard, screen) = screen();
+        let rects: Vec<_> = screen
+            .items(SIZE)
+            .into_iter()
+            .map(|i| (i.label, i.rect.x, i.rect.y, i.rect.w))
+            .collect();
+        let cx = SIZE.0 / 2.0;
+        assert_eq!(
+            rects,
+            [
+                ("Play Selected World".to_string(), cx - 154.0, 188.0, 150.0),
+                ("Create New World".to_string(), cx + 4.0, 188.0, 150.0),
+                ("Rename".to_string(), cx - 154.0, 212.0, 72.0),
+                ("Delete".to_string(), cx - 76.0, 212.0, 72.0),
+                ("Re-Create".to_string(), cx + 4.0, 212.0, 72.0),
+                ("Cancel".to_string(), cx + 82.0, 212.0, 72.0),
+            ]
+        );
     }
 
     #[test]
