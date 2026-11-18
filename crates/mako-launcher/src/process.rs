@@ -7,6 +7,7 @@ use mako_auth::GameSession;
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
+use crate::client_log::{self, ClientLog};
 use crate::preferences::Preferences;
 use crate::versions;
 
@@ -158,12 +159,15 @@ impl ClientProcess {
         if !executable.is_file() {
             bail!("Client executable was not found. Build mako-client beside the launcher first.");
         }
-        let output = std::fs::File::create(log).context("Could not create the client log.")?;
+        let sink = ClientLog::create(log, client_log::LIMIT)
+            .context("Could not create the client log.")?;
+        let (reader, writer) = std::io::pipe().context("Could not create the client log.")?;
         let mut command = Command::new(executable);
         command
             .args(args)
-            .stdout(output.try_clone()?)
-            .stderr(output);
+            .stdout(writer.try_clone()?)
+            .stderr(writer);
+        std::thread::spawn(move || client_log::pump(reader, sink));
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

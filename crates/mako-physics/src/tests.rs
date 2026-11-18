@@ -1250,6 +1250,30 @@ fn fly_speed_scales_climb_and_horizontal_flight() {
 }
 
 #[test]
+fn fly_boost_stacks_on_sprint_flight_only_in_creative_and_spectator() {
+    let world = flat_world();
+    let fly = |gamemode: u8, boost: f32, input: &Input| {
+        let mut p = flying_player(&world, 0.05);
+        p.set_gamemode(gamemode);
+        p.abilities.allow_flying = true;
+        p.set_flying(true);
+        p.set_fly_boost(boost);
+        run(&mut p, &world, input, 20);
+        p.z - 0.5
+    };
+    let creative = fly(1, 1.0, &sprint());
+    let boosted = fly(1, 2.0, &sprint());
+    assert!(
+        boosted > creative * 1.9 && boosted < creative * 2.1,
+        "{creative} {boosted}"
+    );
+    let spectator = fly(3, 1.0, &sprint());
+    assert!(fly(3, 2.0, &sprint()) > spectator * 1.9);
+    assert_eq!(fly(1, 2.0, &walk()), fly(1, 1.0, &walk()));
+    assert_eq!(fly(0, 2.0, &sprint()), fly(0, 1.0, &sprint()));
+}
+
+#[test]
 fn double_tap_jump_toggles_flight_and_reports_it_once() {
     let world = flat_world();
     let mut p = settled(&world);

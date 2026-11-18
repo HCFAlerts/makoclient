@@ -1405,6 +1405,7 @@ dialog::backdrop {
 }
 #consent-dialog {
   width: min(30rem, calc(100vw - 48px));
+  border: 1px solid var(--edge);
 }
 .consent-actions {
   gap: 0.75rem;

@@ -2313,6 +2313,9 @@ impl App {
     }
 
     fn run_physics(&mut self, dt: f32) -> Result<()> {
+        self.sim
+            .player
+            .set_fly_boost(self.mods.fly_boost(self.net.is_some()));
         let mut input = if self.sleeping.is_some() || self.camera_entity.is_some() {
             mako_physics::Input::default()
         } else {
@@ -3575,7 +3578,7 @@ impl App {
                 if let Screen::ConfirmLink(url) = self.hud.screen.clone()
                     && let Err(error) = links::open(&url)
                 {
-                    log::warn!("cannot open {url}: {error}");
+                    log::warn!("cannot open {}: {error}", mako_auth::redact(&url));
                 }
                 self.open_screen(Screen::Playing);
             }
@@ -3603,10 +3606,10 @@ impl App {
                 if self.hud.chat_links_prompt() {
                     self.open_screen(Screen::ConfirmLink(url.clone()));
                 } else if let Err(error) = links::open(url) {
-                    log::warn!("cannot open {url}: {error}");
+                    log::warn!("cannot open {}: {error}", mako_auth::redact(url));
                 }
             }
-            Click::OpenUrl(url) => log::warn!("refusing to open {url}"),
+            Click::OpenUrl(url) => log::warn!("refusing to open {}", mako_auth::redact(url)),
             Click::RunCommand(command) => self.send_chat(command),
             Click::SuggestCommand(text) => {
                 self.tab_completion.reset();
