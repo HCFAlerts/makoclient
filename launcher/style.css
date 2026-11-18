@@ -1123,7 +1123,7 @@ img.entry-icon {
   display: grid;
   grid-template-columns: repeat(
     auto-fill,
-    minmax(min(100%, max(22rem, (100% - 2rem) / 3)), 1fr)
+    minmax(min(100%, 30rem), 1fr)
   );
   align-content: start;
   gap: 1rem;
@@ -1140,7 +1140,27 @@ img.entry-icon {
   border-radius: var(--radius-lg);
 }
 label.setting-card {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.5rem;
+  padding: 1.25rem 1.5rem;
   cursor: pointer;
+  transition: background-color 0.16s;
+}
+label.setting-card:hover {
+  background: var(--surface-2);
+}
+label.setting-card .setting-control {
+  flex: none;
+  flex-wrap: nowrap;
+  gap: 0.625rem;
+}
+label.setting-card .state-label {
+  min-width: 1.5rem;
+}
+.setting-card.about {
+  grid-column: 1 / -1;
 }
 .settings-group {
   grid-column: 1 / -1;
@@ -1348,11 +1368,14 @@ input[type="checkbox"]:disabled {
   width: 1rem;
   height: 1rem;
 }
-.about dl div {
+.about dl {
   display: flex;
-  justify-content: space-between;
-  gap: 1rem;
-  padding: 0.375rem 0;
+  flex-wrap: wrap;
+  gap: 0.5rem 3rem;
+}
+.about dl div {
+  display: grid;
+  gap: 0.125rem;
   font-size: 0.9375rem;
 }
 .about dt {
