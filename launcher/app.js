@@ -229,6 +229,7 @@ function updateSession() {
   launch.dataset.state = phase;
   $("#launch-label").textContent = label;
   $("#servers-launch").disabled = launch.disabled;
+  $("#singleplayer").disabled = launch.disabled;
   $("#launch-status").hidden = !session.running;
   $("#session-status").textContent = `Running • ${state.preferences.game_version}`;
   $("#stop").disabled = busy;
@@ -843,6 +844,7 @@ async function launch(start = "launch_client") {
 
 $("#launch").addEventListener("click", () => launch("launch_client"));
 $("#servers-launch").addEventListener("click", () => launch("launch_client"));
+$("#singleplayer").addEventListener("click", () => launch("launch_singleplayer"));
 
 $("#stop").addEventListener("click", async () => {
   if (preview) {
