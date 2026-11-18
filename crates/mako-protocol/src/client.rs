@@ -40,8 +40,8 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(10);
 const PLAY_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_LOGIN_PACKETS: usize = 16;
-const BRAND_CHANNEL: &str = "MC|Brand";
-const BRAND: &str = "mako";
+pub const BRAND_CHANNEL: &str = "MC|Brand";
+pub const BRAND: &str = "vanilla";
 const VIEW_DISTANCE: i8 = 8;
 
 const LIGHTNING_KIND: u8 = 1;
@@ -1292,7 +1292,7 @@ impl ReadLoop {
     }
 }
 
-fn brand_message() -> Result<serverbound::PluginMessage> {
+pub fn brand_message() -> Result<serverbound::PluginMessage> {
     let mut data = Vec::new();
     write_string(&mut data, BRAND, 255)?;
     Ok(serverbound::PluginMessage {
