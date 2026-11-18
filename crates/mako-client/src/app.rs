@@ -2313,6 +2313,9 @@ impl App {
     }
 
     fn run_physics(&mut self, dt: f32) -> Result<()> {
+        self.sim
+            .player
+            .set_fly_boost(self.mods.fly_boost(self.net.is_some()));
         let mut input = if self.sleeping.is_some() || self.camera_entity.is_some() {
             mako_physics::Input::default()
         } else {

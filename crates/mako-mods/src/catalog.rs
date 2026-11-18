@@ -548,6 +548,25 @@ pub const BUILTIN: &[ModInfo] = &[
         ],
     },
     ModInfo {
+        id: crate::FLY_BOOST,
+        name: "Creative fly boost",
+        description: "Flies faster in creative when you hold sprint.",
+        category: Category::PvpHud,
+        new: true,
+        hud: None,
+        settings: &[range(
+            "multiplier",
+            "Speed multiplier",
+            "Extra speed on top of vanilla sprint flight. Servers must allow this feature.",
+            (
+                crate::fly_boost::MIN_MULTIPLIER,
+                crate::fly_boost::MAX_MULTIPLIER,
+                0.5,
+            ),
+            crate::fly_boost::DEFAULT_MULTIPLIER,
+        )],
+    },
+    ModInfo {
         id: crate::ITEM_COUNTER,
         name: "Item counter",
         description: "Counts one item across your inventory and hotbar.",
