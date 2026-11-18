@@ -1914,7 +1914,7 @@ mod tests {
         let received = server.join().unwrap();
         let brand = serverbound::PluginMessage::decode(&received[1]).unwrap();
         assert_eq!(brand.channel, "MC|Brand");
-        assert_eq!(read_string(&mut &brand.data[..], 255).unwrap(), "mako");
+        assert_eq!(read_string(&mut &brand.data[..], 255).unwrap(), BRAND);
         let settings = ClientSettings::decode(&received[0]).unwrap();
         assert_eq!(
             settings,
