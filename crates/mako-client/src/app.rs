@@ -6715,7 +6715,7 @@ fn shadow_ground(world: &World, position: Vec3) -> Option<f32> {
     None
 }
 
-fn attack_targets(
+pub(crate) fn attack_targets(
     entities: &Entities,
     vehicle: Option<i32>,
 ) -> impl Iterator<Item = AttackTarget> + '_ {

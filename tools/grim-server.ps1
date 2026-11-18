@@ -1,6 +1,7 @@
 param(
   [int]$Port = 25571,
   [string]$McVersion = "",
+  [string[]]$Ops = @("Bot", "Target"),
   [switch]$AcceptEula,
   [switch]$Background,
   [switch]$Update,
@@ -156,8 +157,20 @@ $wanted = [ordered]@{
   "white-list" = "false"
   "enforce-whitelist" = "false"
   "motd" = "Mako Grim test server"
+  "server-ip" = "127.0.0.1"
 }
 foreach ($k in $wanted.Keys) { Set-Property $props $k $wanted[$k] }
+
+function Get-OfflineUuid($player) {
+  $md5 = [System.Security.Cryptography.MD5]::Create()
+  $b = $md5.ComputeHash([System.Text.Encoding]::UTF8.GetBytes("OfflinePlayer:$player"))
+  $b[6] = ($b[6] -band 0x0f) -bor 0x30
+  $b[8] = ($b[8] -band 0x3f) -bor 0x80
+  $h = ($b | ForEach-Object { $_.ToString("x2") }) -join ""
+  return "$($h.Substring(0,8))-$($h.Substring(8,4))-$($h.Substring(12,4))-$($h.Substring(16,4))-$($h.Substring(20,12))"
+}
+$opEntries = @($Ops | ForEach-Object { [ordered]@{ uuid = (Get-OfflineUuid $_); name = $_; level = 4; bypassesPlayerLimit = $false } })
+ConvertTo-Json -InputObject $opEntries | Set-Content (Join-Path $dir "ops.json")
 $legacy = $lock.minecraft -like "1.8.*"
 if ($legacy) {
   Set-Property $props "level-type" "FLAT"
@@ -255,6 +268,13 @@ $punish = Join-Path $dir "plugins\GrimAC\punishments.yml"
 $pl = @(Get-Content $punish) | Where-Object { $_ -notmatch '^\s*-\s*"\d+:\d+\s+(kick|ban|tempban|ipban)\b' }
 $pl = $pl | ForEach-Object { $_ -replace '^(\s*-\s*")\d+:\d+(\s+\[alert\]")', '${1}1:1${2}' }
 Set-Content $punish $pl
+
+$spigot = Join-Path $dir "spigot.yml"
+if (Test-Path $spigot) {
+  $sp = @(Get-Content $spigot)
+  $sp = $sp | ForEach-Object { if ($_ -match '^(\s+)enable-spam-exclusions:') { "$($Matches[1])enable-spam-exclusions: true" } elseif ($_ -match '^(\s+)-\s*/skill\s*$') { "$($Matches[1])- /" } else { $_ } }
+  Set-Content $spigot $sp
+}
 
 if ($Background) {
   if (Test-Path $log) { Remove-Item $log -Force }

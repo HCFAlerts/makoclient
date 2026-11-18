@@ -6,15 +6,17 @@ mc_override=""
 background=0
 update=0
 stop=0
+ops="Bot,Target"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --ops) ops="$2"; shift 2 ;;
     --port) port="$2"; shift 2 ;;
     --mc-version) mc_override="$2"; shift 2 ;;
     --background) background=1; shift ;;
     --update) update=1; shift ;;
     --stop) stop=1; shift ;;
-    *) echo "usage: grim-server.sh [--port N] [--mc-version V|latest] [--background] [--update] [--stop]" >&2; exit 2 ;;
+    *) echo "usage: grim-server.sh [--port N] [--mc-version V|latest] [--background] [--update] [--stop] [--ops A,B]" >&2; exit 2 ;;
   esac
 done
 
@@ -174,6 +176,24 @@ set_property enforce-secure-profile false
 set_property white-list false
 set_property enforce-whitelist false
 set_property motd "Mako Grim test server"
+set_property server-ip 127.0.0.1
+
+offline_uuid() {
+  local h v6 v8
+  h="$(printf 'OfflinePlayer:%s' "$1" | md5sum | cut -c1-32)"
+  v6=$(( (0x${h:12:2} & 0x0f) | 0x30 ))
+  v8=$(( (0x${h:16:2} & 0x3f) | 0x80 ))
+  printf '%s-%s-%02x%s-%02x%s-%s' "${h:0:8}" "${h:8:4}" "$v6" "${h:14:2}" "$v8" "${h:18:2}" "${h:20:12}"
+}
+
+ops_json="["
+ops_sep=""
+IFS=',' read -r -a op_names <<< "$ops"
+for op_name in "${op_names[@]}"; do
+  ops_json+="${ops_sep}{\"uuid\":\"$(offline_uuid "$op_name")\",\"name\":\"${op_name}\",\"level\":4,\"bypassesPlayerLimit\":false}"
+  ops_sep=","
+done
+printf '%s]\n' "$ops_json" > ops.json
 if [[ "$mc" == 1.8.* ]]; then
   set_property level-type FLAT
   flat_settings='3;minecraft:bedrock,127*minecraft:stone,2*minecraft:dirt,minecraft:grass;1;'
@@ -262,6 +282,10 @@ set_yaml "$grim_config" Simulation max-advantage -1
 
 punish="$dir/plugins/GrimAC/punishments.yml"
 sed -i -E '/^[[:space:]]*-[[:space:]]*"[0-9]+:[0-9]+[[:space:]]+(kick|ban|tempban|ipban)([[:space:]]|")/d; s/^([[:space:]]*-[[:space:]]*")[0-9]+:[0-9]+([[:space:]]+\[alert\]")/\11:1\2/' "$punish"
+
+if [[ -f spigot.yml ]]; then
+  sed -i -E 's/^([[:space:]]+)enable-spam-exclusions:.*/\1enable-spam-exclusions: true/; s/^([[:space:]]+)-[[:space:]]*\/skill[[:space:]]*$/\1- \//' spigot.yml
+fi
 
 if [[ "$background" == 1 ]]; then
   rm -f "$log"

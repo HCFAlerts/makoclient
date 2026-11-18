@@ -190,8 +190,14 @@ fn main() -> Result<()> {
 
     if has("--headless") {
         let scenario_name = value("--bot");
-        if connect.is_none() && scenario_name.is_none() {
-            bail!("--headless needs --connect <host[:port]> or --bot <scenario>");
+        let route_path = value("--bot-route");
+        let route = route_path
+            .map(|path| bot::route::Route::load(std::path::Path::new(path)))
+            .transpose()?;
+        if connect.is_none() && scenario_name.is_none() && route.is_none() {
+            bail!(
+                "--headless needs --connect <host[:port]>, --bot <scenario> or --bot-route <file>"
+            );
         }
         let scenario_name = scenario_name.unwrap_or("idle");
         let scenario = bot::Scenario::parse(scenario_name)?;
@@ -199,12 +205,13 @@ fn main() -> Result<()> {
             .map(str::parse)
             .transpose()
             .context("invalid --seconds")?
-            .unwrap_or(15);
+            .unwrap_or(if route.is_some() { 600 } else { 15 });
         return headless::run(&headless::Config {
             target: connect.as_ref(),
             seconds,
             scenario,
-            scenario_name,
+            scenario_name: route_path.unwrap_or(scenario_name),
+            route: route.as_ref(),
         });
     }
 

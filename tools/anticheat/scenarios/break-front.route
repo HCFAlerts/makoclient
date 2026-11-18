@@ -1,0 +1,10 @@
+# Break a dirt wall in front: upper row at pitch 0, then the lower row at pitch 25.
+chat /effect Bot clear
+3
+chat /clear Bot
+3
+chat /tp Bot 201.5 131 120.5 -90 0
+40
+80 lhold
+1 pitch=25
+100 lhold

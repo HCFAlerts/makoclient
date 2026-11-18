@@ -1,0 +1,12 @@
+# Sprint off a ledge into an 11 block pit, take fall damage, then walk and jump in the pit.
+chat /effect Bot clear
+3
+chat /effect Bot 6 1 4
+3
+chat /tp Bot 200.5 131 80.5 -90 0
+30
+30 forward sprint
+30
+20 forward
+20 jump
+20 forward jump
