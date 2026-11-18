@@ -62,7 +62,7 @@ pub enum AuthError {
     SignInExpired,
     #[error("{}", .0.message())]
     Xbox(XboxProblem),
-    #[error("Mojang has not approved this app yet, so Minecraft sign-in does not work yet.")]
+    #[error("Mojang refused Minecraft sign-in for this app. Update the launcher and try again.")]
     NotApproved,
     #[error("Too many sign-in attempts. Wait a few minutes and try again.")]
     RateLimited,

@@ -10,6 +10,8 @@ The setup already exists. Full description: `docs/04-compatibility-and-performan
 - `tools/anticheat-test.ps1` / `.sh`: runs every `--bot` scenario and prints a table.
 - `tools/grim-report.ps1` / `.sh`: counts flags per check in a log range.
 
+Automated runs: the `Anticheat` workflow (`.github/workflows/anticheat.yml`) runs every scenario plus 10 extra `hit-stand` runs on the self-hosted runner `mako-runner` (LXC 110 on the Proxmox host, labels `mako` and `grim`). It runs on pull requests that touch the client, protocol, physics, world or inventory crates, nightly at 02:30 UTC, and by hand (Actions > Anticheat > Run workflow, with scenarios and the number of extra `hit-stand` runs). The result table goes to the job summary and as a comment on the PR; any flag fails the job. The runner has `MAKO_ACCEPT_EULA=1` in `/home/runner/actions-runner/.env`: the founder accepted the Minecraft EULA for this runner on 2026-11-18. The runner reads `.env` only when its service starts.
+
 Why Paper 1.8.8: most big 1.8 PvP networks run a 1.8.8 server fork, and the 1.8.9 client joins it natively, with no ViaVersion between. A newer Paper with ViaVersion changes the packets the server sees. Use `-McVersion latest` for that second setup.
 
 Java: Paper 1.8.8 runs on Java 25 (installed here) with `java.nio` and `java.lang` opened. No Java 8 needed.
@@ -109,3 +111,21 @@ Not done: repeat runs for Reach, GitHub issues, .sh scripts untested on Linux.
 
 Two full runs (before and after merging main) gave 0 flags in all 23 route scenarios and all 9 basic scenarios. The only flag seen was in the first hit-stand run: Reach 3.02170 and 3.00523 blocks (type=player). Tracked in a GitHub issue.
 
+
+### Scenarios from the Grim 1.8.9 compatibility plan (2026-11-18)
+
+Added from section 3 of `docs/plans/2026-11-18-grim-189-compatibility.md`. Not yet run on the runner; the first PR run posts the results. Two new Target routes: `strafe` (moves sideways, stands, is teleported by the server) and `web-attack` (hits the Bot from the east).
+
+| Scenario (plan rank) | What it does | Target checks |
+| --- | --- | --- |
+| idle-turn (1) | stands 45 ticks, then small turns of 1 and 2 mouse counts on tick 20 and in alternating ticks | BadPacketsE/V, AimDuplicateLook |
+| sprint-hit-miss (2) | sprint 6 ticks, click, forward 4 ticks: aimed hit, facing away (miss), standing hit | PacketOrderB, Simulation, sprint checks |
+| moving-target (3) | looks away, turns onto a strafing, still and server-teleported Target in one tick, clicks the next | Reach, Hitboxes |
+| correction-walk (4) | walks and turns, `/tp` with relative or absolute position and angles, keeps walking and selects a slot | BadPacketsN, Post, Simulation |
+| sword-block (7) | slot change, sword use, attack while using, release, attack again; against air and against a player | PacketOrderE/I/M, MultiActionsA/E, NoSlow |
+| dig-cancel (9) | digs a dirt row, turns to the next row, releases, switches to a shovel, digs until it breaks | WrongBreak, PositionBreakB, FastBreak, NoSwingBreak |
+| stair-sneak (10) | walks up stairs onto the plateau, sneaks to its edges sideways and diagonally, walks off; mirrored from the other end | Simulation, GroundSpoof, Phase |
+| kb-web (11) | walks into the cobweb lane while the Target hits it, so knockback arrives while entering the web | AntiKB, Simulation |
+| land-jump (12) | falls 4 blocks with jump held (jump on the first grounded tick), with different delays and while turning | NoFall, GroundSpoof, Simulation |
+
+Not expressible with the current route language: rank 5 (needs a command to stall a frame or the network for N ms), rank 6 (needs window click and close commands plus a barrier on the game thread), rank 8 (needs a place command with a chosen face and cursor, and server-side rejection of a placement), rank 13 (needs raw mouse counts, a sensitivity setting and two frames per tick), rank 14 (needs a server running ViaVersion; the world part is only `/setblock`). Parts of ranks 1 and 3 that need sub-0.03 pushes or a rejected move are also missing.

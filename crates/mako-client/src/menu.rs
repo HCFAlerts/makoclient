@@ -328,6 +328,8 @@ fn load_default_icon() -> Option<Image> {
     }
 }
 
+const SCAN_DOTS: [&str; 4] = ["O o o", "o O o", "o o O", "o O o"];
+
 struct Item {
     rect: Rect,
     label: Cow<'static, str>,
@@ -752,6 +754,16 @@ impl Menu {
             enabled,
             id,
         };
+        let translated =
+            |x: f32, y: f32, width: f32, key: &str, fallback: &'static str, enabled, id| Item {
+                rect: Rect::new(x, y, width, BUTTON_H),
+                label: self
+                    .lang
+                    .get(key)
+                    .map_or(Cow::Borrowed(fallback), |text| Cow::Owned(text.to_owned())),
+                enabled,
+                id,
+            };
         match &self.page {
             Page::Title => {
                 let top = (h / 4.0 + 48.0).min(h - 141.0).max(42.0);
@@ -816,27 +828,69 @@ impl Menu {
                 let row1 = h - 52.0;
                 let row2 = h - 28.0;
                 vec![
-                    item(cx - 154.0, row1, 100.0, "Join Server", join, Action::Join),
-                    item(
+                    translated(
+                        cx - 154.0,
+                        row1,
+                        100.0,
+                        "selectServer.select",
+                        "Join Server",
+                        join,
+                        Action::Join,
+                    ),
+                    translated(
                         cx - 50.0,
                         row1,
                         100.0,
+                        "selectServer.direct",
                         "Direct Connect",
                         true,
                         Action::Direct,
                     ),
-                    item(
+                    translated(
                         cx + 54.0,
                         row1,
                         100.0,
-                        "Add Server",
+                        "selectServer.add",
+                        "Add server",
                         self.servers.len() < MAX_SERVERS,
                         Action::Add,
                     ),
-                    item(cx - 154.0, row2, 70.0, "Edit", selected, Action::Edit),
-                    item(cx - 76.0, row2, 70.0, "Delete", selected, Action::Delete),
-                    item(cx + 4.0, row2, 70.0, "Refresh", true, Action::Refresh),
-                    item(cx + 80.0, row2, 75.0, "Cancel", true, Action::Back),
+                    translated(
+                        cx - 154.0,
+                        row2,
+                        70.0,
+                        "selectServer.edit",
+                        "Edit",
+                        selected,
+                        Action::Edit,
+                    ),
+                    translated(
+                        cx - 76.0,
+                        row2,
+                        70.0,
+                        "selectServer.delete",
+                        "Delete",
+                        selected,
+                        Action::Delete,
+                    ),
+                    translated(
+                        cx + 4.0,
+                        row2,
+                        70.0,
+                        "selectServer.refresh",
+                        "Refresh",
+                        true,
+                        Action::Refresh,
+                    ),
+                    translated(
+                        cx + 80.0,
+                        row2,
+                        75.0,
+                        "gui.cancel",
+                        "Cancel",
+                        true,
+                        Action::Back,
+                    ),
                 ]
             }
             Page::Edit { address, packs, .. } => vec![
@@ -1400,20 +1454,22 @@ impl Menu {
                     self.draw_saved(ui, font, drag.row, row);
                 }
                 list.draw_front(ui, self.scroll);
-                font.draw_centered(ui, w / 2.0, 12.0, "Play Multiplayer", rgb(WHITE));
+                let title = self
+                    .lang
+                    .get("multiplayer.title")
+                    .unwrap_or("Play Multiplayer");
+                font.draw_centered(ui, w / 2.0, 20.0, title, rgb(WHITE));
             }
             Page::Edit {
                 name,
                 address,
                 focus,
-                index,
                 ..
             } => {
-                let title = if index.is_some() {
-                    "Edit Server Info"
-                } else {
-                    "Add Server"
-                };
+                let title = self
+                    .lang
+                    .get("addServer.title")
+                    .unwrap_or("Edit Server Info");
                 font.draw_centered(ui, w / 2.0, 17.0, title, rgb(WHITE));
                 let fields = Self::fields(size, &self.page);
                 font.draw(
@@ -1455,11 +1511,12 @@ impl Menu {
                     .get(*index)
                     .map(|entry| entry.name.as_str())
                     .unwrap_or_default();
-                let warning = self
-                    .lang
-                    .get("selectServer.deleteWarning")
-                    .unwrap_or("'%s' will be lost forever! (A long time!)")
-                    .replacen("%s", name, 1);
+                let warning = format!(
+                    "'{name}' {}",
+                    self.lang
+                        .get("selectServer.deleteWarning")
+                        .unwrap_or("will be lost forever! (A long time!)")
+                );
                 font.draw_centered(ui, w / 2.0, 70.0, question, rgb(WHITE));
                 font.draw_centered(ui, w / 2.0, 90.0, &warning, rgb(WHITE));
             }
@@ -1520,18 +1577,14 @@ impl Menu {
             self.draw_saved(ui, font, slot, row);
             self.draw_arrows(ui, slot, row);
         } else if slot == self.servers.len() {
-            let dots = ".".repeat((elapsed / 400 % 4) as usize);
             let scanning = self
                 .lang
                 .get("lanServer.scanning")
                 .unwrap_or("Scanning for games on your local network");
-            font.draw(
-                ui,
-                row.x + 4.0,
-                row.y + 12.0,
-                &format!("{scanning}{dots}"),
-                rgb(GRAY),
-            );
+            let cx = row.x + row.w / 2.0;
+            font.draw_centered(ui, cx, row.y + 12.0, scanning, rgb(WHITE));
+            let dots = SCAN_DOTS[(elapsed / 300 % 4) as usize];
+            font.draw_centered(ui, cx, row.y + 21.0, dots, rgb(DARK_GRAY));
         } else if let Some(index) = self.lan_slot(slot) {
             self.draw_lan(ui, font, &self.lan_games()[index], row);
         }
@@ -1842,7 +1895,7 @@ mod tests {
         let mut m = menu();
         assert_eq!(click_label(&mut m, size, "Multiplayer"), None);
         assert!(matches!(m.page, Page::Servers { selected: None }));
-        click_label(&mut m, size, "Add Server");
+        click_label(&mut m, size, "Add server");
         let lang = Arc::new(Translations::default());
         for c in "play.example.net".chars() {
             m.key(KeyCode::KeyA, Some(&c.to_string()), false, &lang);

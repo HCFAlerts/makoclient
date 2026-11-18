@@ -16,7 +16,7 @@ use crate::daylight::{
     weathered_sun_brightness,
 };
 use crate::entities::{EntityMesh, EntityRenderer};
-use crate::first_person::{camera_bob, hand_bob_correction, hand_projection, view_roll};
+use crate::first_person::{Bobbing, camera_bob, hand_bob_correction, hand_projection, view_roll};
 use crate::frame_arena::FrameArena;
 use crate::frame_uniforms::FrameUniforms;
 use crate::gpu_timing::{GpuTimer, GpuTimings, Readback, Section, TimingMode};
@@ -109,8 +109,7 @@ pub struct Renderer {
     shadow_renderer: ShadowRenderer,
     entity_shadows: bool,
     view_bobbing: bool,
-    view_walked: f32,
-    view_bob: f32,
+    view_bob: Bobbing,
     view_roll: f32,
     panorama: PanoramaRenderer,
     panorama_active: bool,
@@ -721,8 +720,7 @@ impl Renderer {
             shadow_renderer,
             entity_shadows: true,
             view_bobbing: true,
-            view_walked: 0.0,
-            view_bob: 0.0,
+            view_bob: Bobbing::default(),
             view_roll: 0.0,
             panorama,
             panorama_active: false,
@@ -1028,9 +1026,8 @@ impl Renderer {
         self.view_roll = degrees;
     }
 
-    pub fn set_view_bob(&mut self, walked: f32, bob: f32) {
-        self.view_walked = walked;
-        self.view_bob = bob;
+    pub fn set_view_bob(&mut self, bobbing: Bobbing) {
+        self.view_bob = bobbing;
     }
 
     pub fn set_panorama_textures(&mut self, faces: &[Image; 6]) -> bool {
@@ -1305,8 +1302,7 @@ impl Renderer {
             (None, None) => view,
         };
         let aspect = self.config.width as f32 / self.config.height as f32;
-        let bob = view_roll(self.view_roll)
-            * camera_bob(self.view_bobbing, self.view_walked, self.view_bob);
+        let bob = view_roll(self.view_roll) * camera_bob(self.view_bobbing, self.view_bob);
         let view_proj =
             camera.view_proj_reaching(aspect, bob, world_far(self.world.render_distance()));
         let far_chunks = (self.sky_state.dimension == Dimension::Overworld)
@@ -1457,7 +1453,7 @@ impl Renderer {
             &mut self.frame_arena,
             &(hand_projection(aspect)
                 * view_roll(self.view_roll)
-                * hand_bob_correction(self.view_bobbing, self.view_walked, self.view_bob)),
+                * hand_bob_correction(self.view_bobbing, self.view_bob)),
             &self.hand_entities,
         );
         let merge_overlay = blur.is_none()
