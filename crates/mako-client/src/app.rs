@@ -1560,6 +1560,16 @@ impl App {
                 return;
             }
         };
+        let saved = read_tiles(&save_dir).and_then(|tiles| Ok((tiles, read_player(&save_dir)?)));
+        let (saved_tiles, player_data) = match saved {
+            Ok(saved) => saved,
+            Err(error) => {
+                log::warn!("cannot open the world {folder}: {error}");
+                self.menu
+                    .show_world_error(format!("Cannot open the world: {error}"));
+                return;
+            }
+        };
         let save = match WorldSave::start(
             save_dir.clone(),
             meta.clone(),
@@ -1572,20 +1582,6 @@ impl App {
                 self.menu
                     .show_world_error("Cannot start the save thread".into());
                 return;
-            }
-        };
-        let saved_tiles = match read_tiles(&save_dir) {
-            Ok(tiles) => tiles,
-            Err(error) => {
-                log::warn!("cannot read the tiles of {folder}: {error}");
-                SavedTiles::default()
-            }
-        };
-        let player_data = match read_player(&save_dir) {
-            Ok(data) => data,
-            Err(error) => {
-                log::warn!("cannot read the player of {folder}: {error}");
-                PlayerData::default()
             }
         };
         let resume = meta.player.filter(|_| !player_data.dead);
@@ -6861,6 +6857,23 @@ mod tests {
         app.sim.spawn(SPAWN.0, SPAWN.1, SPAWN.2, SPAWN.3, SPAWN.4);
         app.sim.sync_camera(&mut app.camera);
         app
+    }
+
+    #[test]
+    fn a_world_with_unreadable_player_or_tile_files_stays_closed_and_untouched() {
+        for file in ["player.json", "tiles.json"] {
+            let root = tempfile::tempdir().unwrap();
+            let saves = Saves::new(Some(root.path().to_path_buf()));
+            let (folder, _) = saves.create("Damaged", 1, GameMode::Survival, 0).unwrap();
+            let path = saves.dir(&folder).unwrap().join(file);
+            std::fs::write(&path, b"{ not json").unwrap();
+            let mut app = zoom_app();
+            app.in_game = false;
+            app.enter_world_in(&saves, &folder);
+            assert!(!app.in_game, "{file}");
+            assert!(app.world_save.is_none(), "{file}");
+            assert_eq!(std::fs::read(&path).unwrap(), b"{ not json", "{file}");
+        }
     }
 
     #[test]
