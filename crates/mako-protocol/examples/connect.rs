@@ -3,6 +3,8 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 use mako_protocol::client::{ServerEvent, connect_offline};
+use mako_protocol::play::ClientPacket;
+use mako_protocol::play::serverbound::PlayerPositionAndLook;
 use mako_protocol::status::description_to_plain_text;
 
 fn chat_text(json: &str) -> String {
@@ -84,6 +86,17 @@ fn main() -> ExitCode {
                 ..
             }) => {
                 println!("position: {x:.2} {y:.2} {z:.2} yaw {yaw:.1} pitch {pitch:.1}");
+                let confirm = PlayerPositionAndLook {
+                    x,
+                    y,
+                    z,
+                    yaw,
+                    pitch,
+                    on_ground: false,
+                };
+                if let Err(error) = connection.send(ClientPacket::PositionAndLook(confirm)) {
+                    eprintln!("cannot confirm teleport: {error}");
+                }
             }
             Ok(ServerEvent::ChunkLoaded(..)) => {
                 chunks_loaded += 1;
