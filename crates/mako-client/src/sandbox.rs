@@ -1322,6 +1322,27 @@ mod tests {
         }
         assert_ne!(sink, 1);
     }
+    fn find_cave(world: &World, eye: glam::Vec3) -> Option<glam::Vec3> {
+        let (ex, ez) = (eye.x.floor() as i32, eye.z.floor() as i32);
+        for r in (0..96).step_by(3) {
+            for (dx, dz) in [(r, 0), (-r, 0), (0, r), (0, -r), (r, r), (-r, -r)] {
+                let (x, z) = (ex + dx, ez + dz);
+                for y in 12..56 {
+                    let open = (0..3).all(|h| world.block(x, y + h, z) == BlockState::AIR);
+                    let roof = (8..24).all(|h| world.block(x, y + h, z) != BlockState::AIR);
+                    if open && roof && world.block(x, y - 1, z) != BlockState::AIR {
+                        return Some(glam::Vec3::new(
+                            x as f32 + 0.5,
+                            y as f32 + 1.62,
+                            z as f32 + 0.5,
+                        ));
+                    }
+                }
+            }
+        }
+        None
+    }
+
     fn summary(samples: &mut [Duration]) -> String {
         samples.sort_unstable();
         let at = |q: f64| samples[((samples.len() - 1) as f64 * q).round() as usize];
@@ -1487,46 +1508,81 @@ mod tests {
         if let Some(dir) = std::env::var_os("MAKO_LOAD_CAPTURE") {
             let dir = std::path::PathBuf::from(dir);
             std::fs::create_dir_all(&dir).expect("capture folder");
-            let views = [
-                (0.0, 0.0, -0.1),
-                (1.57, 0.0, -0.1),
-                (3.14, 0.0, -0.1),
-                (4.71, 0.0, -0.1),
-                (0.7, 0.0, -0.9),
-                (2.0, 60.0, -0.6),
-                (0.5, -30.0, 0.0),
-                (5.5, -12.0, 0.2),
+            let mut views = vec![
+                (eye, 0.0, -0.1),
+                (eye, 1.57, -0.1),
+                (eye, 3.14, -0.1),
+                (eye, 4.71, -0.1),
+                (eye, 0.7, -0.9),
+                (eye + glam::Vec3::Y * 60.0, 2.0, -0.6),
+                (eye + glam::Vec3::Y * -30.0, 0.5, 0.0),
+                (eye + glam::Vec3::Y * -12.0, 5.5, 0.2),
             ];
-            for (index, (yaw, lift, pitch)) in views.into_iter().enumerate() {
-                let shot_camera =
-                    mako_render::Camera::new(eye + glam::Vec3::Y * lift, yaw, pitch);
+            if let Some(cave) = find_cave(&world, eye) {
+                println!("  cave at {cave}");
+                for yaw in [0.0, 1.57, 3.14, 4.71] {
+                    views.push((cave, yaw, -0.2));
+                }
+            }
+            let differ = |a: &[u8], b: &[u8]| {
+                a.chunks_exact(4)
+                    .zip(b.chunks_exact(4))
+                    .filter(|(a, b)| a != b)
+                    .count()
+            };
+            for (index, (at, yaw, pitch)) in views.into_iter().enumerate() {
+                let shot_camera = mako_render::Camera::new(at, yaw, pitch);
                 let mut shots = Vec::new();
-                for gpu in [true, false] {
+                for (name, gpu, occlusion) in [
+                    ("gpu", true, true),
+                    ("cpu", false, true),
+                    ("all", false, false),
+                    ("gpufrustum", true, false),
+                ] {
                     renderer.world_mut().set_gpu_culling(gpu);
+                    renderer.set_occlusion_culling(occlusion);
                     for _ in 0..3 {
                         renderer.render(&shot_camera);
                     }
                     let image = renderer.capture(&shot_camera).expect("capture");
-                    let name = format!("{}-{index}.png", if gpu { "gpu" } else { "cpu" });
                     let shot = mako_render::Screenshot {
                         width: image.width,
                         height: image.height,
                         rgba: image.rgba,
                     };
-                    crate::screenshot::write_png(&dir.join(name), &shot).expect("png");
+                    crate::screenshot::write_png(&dir.join(format!("{name}-{index}.png")), &shot)
+                        .expect("png");
                     shots.push(shot.rgba);
                 }
-                let differ = shots[0]
+                renderer.set_occlusion_culling(true);
+                println!(
+                    "  view {index}: pixels differing from no occlusion culling: GPU {}, CPU {}, GPU frustum only {}",
+                    differ(&shots[0], &shots[2]),
+                    differ(&shots[1], &shots[2]),
+                    differ(&shots[3], &shots[2])
+                );
+                let mask: Vec<u8> = shots[0]
                     .chunks_exact(4)
-                    .zip(shots[1].chunks_exact(4))
-                    .filter(|(a, b)| a != b)
-                    .count();
-                println!("  view {index}: {differ} pixels differ between GPU and CPU culling");
+                    .zip(shots[2].chunks_exact(4))
+                    .flat_map(|(a, b)| {
+                        if a == b {
+                            [0, 0, 0, 255]
+                        } else {
+                            [255, 0, 0, 255]
+                        }
+                    })
+                    .collect();
+                let mask = mako_render::Screenshot {
+                    width: 2560,
+                    height: 1440,
+                    rgba: mask,
+                };
+                crate::screenshot::write_png(&dir.join(format!("diff-{index}.png")), &mask)
+                    .expect("png");
             }
-            renderer.world_mut().set_gpu_culling(true);
-        }
-        if std::env::var_os("MAKO_GPU_CULL").is_some_and(|v| v == "0") {
-            renderer.world_mut().set_gpu_culling(false);
+            renderer
+                .world_mut()
+                .set_gpu_culling(std::env::var_os("MAKO_GPU_CULL").is_none_or(|v| v != "0"));
         }
         renderer.set_gpu_timing(true);
         for turning in [false, true] {

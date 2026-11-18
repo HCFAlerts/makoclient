@@ -719,7 +719,7 @@ impl WorldRenderer {
             ranked_forward: Vec3::ZERO,
             view_turns: 0,
             cull,
-            gpu_culling: true,
+            gpu_culling: std::env::var_os("MAKO_GPU_CULL").is_none_or(|v| v != "0"),
             culling_now: false,
             translucent: Vec::new(),
             translucent_at: Vec::new(),
@@ -1805,6 +1805,7 @@ mod tests {
         let mut encoder = r.device.create_command_encoder(&Default::default());
         r.cull_early(&mut encoder);
         let _ = r.cull_late(&mut encoder);
+        r.queue.raw().submit([encoder.finish()]);
         r.remove_section(pos(0));
         assert_eq!(r.translucent, vec![1]);
         assert_eq!(r.translucent_at[1], 0);

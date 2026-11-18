@@ -201,7 +201,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     } else {
         var seen = inside;
-        if seen && (params.hiz.w & 1u) != 0u && occluded(mn, mx) {
+        if seen && (params.hiz.w & 1u) != 0u && occluded(mn - vec3<f32>(1.0), mx + vec3<f32>(1.0)) {
             seen = false;
             atomicAdd(&counts[STAT_OCCLUDED], 1u);
         }

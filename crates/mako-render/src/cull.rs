@@ -287,6 +287,7 @@ impl GpuCull {
             stats: CullStats::default(),
         };
         cull.grow_pages(MIN_PAGES);
+        cull.grow_slots(MIN_SLOTS);
         cull
     }
 
