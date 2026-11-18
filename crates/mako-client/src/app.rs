@@ -5093,33 +5093,41 @@ impl App {
         self.world.border.warning_strength(player.x, player.z, now)
     }
 
-    fn frame_maps(&mut self) -> Vec<FrameMap> {
+    fn frame_maps(&mut self, eye: Vec3) -> Vec<FrameMap> {
         if !self.mobs_loaded {
             return Vec::new();
         }
+        let mut framed: Vec<(f32, i32, i32)> = self
+            .world
+            .entities
+            .iter()
+            .filter_map(|(id, entity)| {
+                let EntityKind::Object { kind, .. } = entity.kind else {
+                    return None;
+                };
+                let worn = entity.equipment[SLOT_HELD]?;
+                if kind != OBJECT_ITEM_FRAME || worn.item != ITEM_FILLED_MAP {
+                    return None;
+                }
+                let (x, y, z) = entity.smoothed_position();
+                let distance = Vec3::new(x as f32, y as f32, z as f32).distance_squared(eye);
+                Some((distance, *id, i32::from(worn.damage)))
+            })
+            .collect();
+        framed.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut maps = Vec::new();
-        for (id, entity) in self.world.entities.iter() {
-            let EntityKind::Object { kind, .. } = entity.kind else {
+        for (_, entity, map_id) in framed {
+            let Some(map) = self.world.maps.get(map_id) else {
                 continue;
             };
-            if kind != OBJECT_ITEM_FRAME {
-                continue;
-            }
-            let Some(worn) = entity.equipment[SLOT_HELD] else {
+            let Some((slot, upload)) = self.map_slots.acquire(map_id, map.revision, 1) else {
                 continue;
             };
-            if worn.item != ITEM_FILLED_MAP {
-                continue;
-            }
-            let Some(map) = self.world.maps.get(i32::from(worn.damage)) else {
-                continue;
-            };
-            let (slot, upload) = self.map_slots.acquire(i32::from(worn.damage), map.revision);
             if upload && let Some(gfx) = &self.gfx {
                 gfx.renderer.set_map_texture(slot, self.map_slots.rgba(map));
             }
             maps.push(FrameMap {
-                entity: *id,
+                entity,
                 slot,
                 icons: self.map_slots.take_icons(map),
             });
@@ -5131,7 +5139,9 @@ impl App {
         let Some(map) = self.world.maps.get(id) else {
             return;
         };
-        let (slot, upload) = self.map_slots.acquire(id, map.revision);
+        let Some((slot, upload)) = self.map_slots.acquire(id, map.revision, 0) else {
+            return;
+        };
         if upload && let Some(gfx) = &self.gfx {
             gfx.renderer.set_map_texture(slot, self.map_slots.rgba(map));
         }
@@ -5563,6 +5573,7 @@ impl App {
         profiling::finish_frame!();
         profiling::scope!("frame");
         let now = Instant::now();
+        self.map_slots.begin_frame();
         let elapsed = now.duration_since(self.last_frame).as_secs_f32();
         let dt = elapsed.min(0.1);
         self.last_frame = now;
@@ -5800,7 +5811,7 @@ impl App {
             .map_or(Lighting::FULL, |gfx| gfx.renderer.world().lighting());
         self.push_players(&mut figures, &render_camera, lighting);
         self.push_mobs(&mut figures, lighting, &render_camera);
-        let frame_maps = self.frame_maps();
+        let frame_maps = self.frame_maps(render_camera.position);
         self.push_objects(&mut figures, lighting, &render_camera, &frame_maps);
         self.push_leashes(&mut figures, lighting, &render_camera);
         self.push_fire(&mut figures, &render_camera);
