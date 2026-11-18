@@ -378,6 +378,22 @@ impl Hud {
         self.push_chat_styled(&pieces, position, now);
     }
 
+    pub fn replace_screenshot_line(&mut self, path: &std::path::Path, spans: Vec<Span>) {
+        let pieces: Vec<Styled> = spans
+            .into_iter()
+            .map(|span| Styled {
+                span,
+                click: None,
+                hover: None,
+            })
+            .collect();
+        self.chat.replace_where(
+            &self.font,
+            |click| matches!(click, Click::Screenshot(_, target) if target == path),
+            &pieces,
+        );
+    }
+
     pub fn push_chat_styled(&mut self, pieces: &[Styled], position: i8, now: Instant) {
         self.chat.push(&self.font, pieces, position, now);
     }
