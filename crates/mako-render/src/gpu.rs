@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -497,7 +497,7 @@ async fn open_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Que
         | wgpu::Features::MULTI_DRAW_INDIRECT_COUNT
         | TimingMode::features())
         & adapter.features();
-    Ok(adapter
+    let (device, queue) = adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("mako"),
             required_features: optional,
@@ -506,7 +506,24 @@ async fn open_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Que
             },
             ..Default::default()
         })
-        .await?)
+        .await?;
+    device.set_device_lost_callback(|reason, message| {
+        if !matches!(reason, wgpu::DeviceLostReason::Unknown) {
+            return;
+        }
+        let text = format!("graphics device lost: {message}");
+        log::error!("{text}");
+        if let Some(handler) = DEVICE_LOST_HANDLER.get() {
+            handler(&text);
+        }
+    });
+    Ok((device, queue))
+}
+
+static DEVICE_LOST_HANDLER: OnceLock<fn(&str)> = OnceLock::new();
+
+pub fn set_device_lost_handler(handler: fn(&str)) {
+    let _ = DEVICE_LOST_HANDLER.set(handler);
 }
 
 fn check_atlas(atlas: &BlockAtlas) -> Result<(), RenderError> {
