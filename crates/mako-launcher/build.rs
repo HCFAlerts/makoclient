@@ -14,6 +14,8 @@ const COMMANDS: &[&str] = &[
     "sign_out",
     "stop_client",
     "read_client_log",
+    "read_crash_report",
+    "open_crash_report",
     "check_for_updates",
     "install_update",
 ];

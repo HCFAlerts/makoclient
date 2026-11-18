@@ -1430,6 +1430,14 @@ dialog::backdrop {
   width: min(30rem, calc(100vw - 48px));
   border: 1px solid var(--edge);
 }
+#crash-dialog {
+  width: min(30rem, calc(100vw - 48px));
+  border: 1px solid var(--edge);
+}
+#crash-file {
+  margin-top: 0;
+  overflow-wrap: anywhere;
+}
 .consent-actions {
   gap: 0.75rem;
 }

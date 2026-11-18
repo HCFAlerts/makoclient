@@ -179,9 +179,8 @@ mod tests {
 
     #[test]
     fn server_and_ip_addresses_are_removed() {
-        let text = text_of(
-            "connecting to play.example.net:25565\nlost 192.168.0.12:25565 and 8.8.8.8\n",
-        );
+        let text =
+            text_of("connecting to play.example.net:25565\nlost 192.168.0.12:25565 and 8.8.8.8\n");
         assert!(!text.contains("example.net"));
         assert!(!text.contains("192.168"));
         assert!(!text.contains("8.8.8.8"));

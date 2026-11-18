@@ -31,7 +31,7 @@ For a browser-only visual preview: `node tools/serve.mjs launcher 4322`. Launch 
 - Session: prevent duplicate client launches, detect exit status, stop a running client and launch again.
 - Client log: the latest 16 KB of client output, reloaded every second while the log is open.
 - Instance Settings: vertical sync for the selected version (and checker textures in the Dev build).
-- The launcher window hides while the game runs and comes back when the game exits, also after a crash.
+- The launcher window hides while the game runs and comes back when the game exits, also after a crash. After a crash it shows "The game crashed" with Open report and Copy report (browser preview: `?session=crashed`, add `&sharing` for the sent text).
 - Closing the launcher leaves the client running. Stopping a client from the launcher terminates that process.
 
 Preferences are stored in Tauri's per-user application config directory under `eu.makomc.launcher/preferences.json`. Client output is written to `client.log` in Tauri's application log directory. Invalid preferences fall back to defaults with a visible warning; the original file is retained until the user saves changes.
