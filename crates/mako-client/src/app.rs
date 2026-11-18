@@ -5538,7 +5538,8 @@ impl App {
                     .lang
                     .get("screenshot.success")
                     .unwrap_or("Saved screenshot as %s");
-                let pieces = screenshot_actions::line(pattern, &path);
+                let upload = crate::screenshot_upload::is_configured();
+                let pieces = screenshot_actions::line(pattern, &path, upload);
                 self.hud.push_chat_styled(&pieces, 1, now);
                 log::info!("saved screenshot {}", path.display());
             }

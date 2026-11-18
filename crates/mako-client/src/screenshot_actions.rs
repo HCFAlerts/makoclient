@@ -15,6 +15,7 @@ use crate::screenshot_panel::Publisher;
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const WHITE: u32 = 0xffffff;
 const GRAY: u32 = 0xaaaaaa;
+const DISABLED: u32 = 0x555555;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -79,6 +80,7 @@ pub struct ScreenshotActions {
     publisher: Publisher,
     links: HashMap<PathBuf, String>,
     uploading: HashSet<PathBuf>,
+    upload_enabled: bool,
     sender: Sender<Finished>,
     finished: Receiver<Finished>,
 }
@@ -104,7 +106,7 @@ fn plain(text: &str, color: u32) -> Option<Styled> {
     (!text.is_empty()).then(|| piece(text, color, Format::default(), None, ""))
 }
 
-pub fn line(pattern: &str, path: &Path) -> Vec<Styled> {
+pub fn line(pattern: &str, path: &Path, upload_enabled: bool) -> Vec<Styled> {
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -125,13 +127,23 @@ pub fn line(pattern: &str, path: &Path) -> Vec<Styled> {
     for action in Action::ALL {
         out.extend(plain(" ", WHITE));
         out.extend(plain("[", GRAY));
-        out.push(piece(
-            action.label(),
-            action.color(),
-            Format::default(),
-            Some(Click::Screenshot(action, path.to_owned())),
-            action.hover(),
-        ));
+        if action == Action::Upload && !upload_enabled {
+            out.push(piece(
+                action.label(),
+                DISABLED,
+                Format::default(),
+                None,
+                "Coming soon",
+            ));
+        } else {
+            out.push(piece(
+                action.label(),
+                action.color(),
+                Format::default(),
+                Some(Click::Screenshot(action, path.to_owned())),
+                action.hover(),
+            ));
+        }
         out.extend(plain("]", GRAY));
     }
     out
@@ -169,9 +181,15 @@ impl ScreenshotActions {
             publisher,
             links: HashMap::new(),
             uploading: HashSet::new(),
+            upload_enabled: true,
             sender,
             finished,
         }
+    }
+
+    pub fn with_upload(mut self, enabled: bool) -> Self {
+        self.upload_enabled = enabled;
+        self
     }
 
     pub fn system() -> Self {
@@ -180,6 +198,7 @@ impl ScreenshotActions {
             crate::links::open_file,
             Arc::new(crate::screenshot_upload::publish),
         )
+        .with_upload(crate::screenshot_upload::is_configured())
     }
 
     pub fn run(&mut self, action: Action, path: &Path) -> Option<Update> {
@@ -222,6 +241,9 @@ impl ScreenshotActions {
                 }
             }
             Action::Upload => {
+                if !self.upload_enabled {
+                    return None;
+                }
                 if let Some(link) = self.links.get(path) {
                     return Some(Update::Link(link.clone()));
                 }
@@ -351,7 +373,7 @@ mod tests {
     #[test]
     fn the_chat_line_has_four_clickable_actions_with_hover_text() {
         let path = PathBuf::from("/shots/2026-11-18_10.00.00.png");
-        let pieces = line("Saved screenshot as %s", &path);
+        let pieces = line("Saved screenshot as %s", &path, true);
         let text: String = pieces.iter().map(|p| p.span.text.as_str()).collect();
         assert_eq!(
             text,
@@ -382,8 +404,41 @@ mod tests {
     }
 
     #[test]
+    fn a_disabled_upload_is_grey_with_coming_soon_and_does_nothing() {
+        let path = PathBuf::from("/shots/a.png");
+        let pieces = line("Saved screenshot as %s", &path, false);
+        let upload = pieces
+            .iter()
+            .find(|p| p.span.text == "Upload")
+            .expect("upload piece");
+        assert!(upload.click.is_none());
+        assert_eq!(upload.span.color, rgb(DISABLED));
+        match upload.hover.as_deref() {
+            Some(Hover::Text(spans)) => assert_eq!(chat::plain(spans), "Coming soon"),
+            other => panic!("unexpected hover {other:?}"),
+        }
+        assert_eq!(pieces.iter().filter(|p| p.click.is_some()).count(), 4);
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        let mut actions = actions(
+            idle_sink(),
+            Arc::new(move |_: &Screenshot| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Ok("https://example.com/s/abc".to_owned())
+            }),
+            no_open,
+        )
+        .with_upload(false);
+        assert_eq!(actions.run(Action::Upload, &path), None);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(actions.poll(), None);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
     fn a_pattern_without_a_placeholder_still_builds_a_line() {
-        let pieces = line("Saved", Path::new("/a/b.png"));
+        let pieces = line("Saved", Path::new("/a/b.png"), true);
         assert_eq!(pieces[0].span.text, "Saved");
         assert!(pieces.iter().any(|p| p.span.text == "b.png"));
     }
