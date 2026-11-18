@@ -2,11 +2,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use mako_particles::spawn::{BLOCK_CRACK, BLOCK_DUST, ITEM_CRACK, SLIME, SNOWBALL};
-use mako_particles::{ParticleSystem, Setting, Sprite};
+use mako_particles::{BlockTexture, ParticleSystem, Setting, Sprite};
 use mako_physics::Player;
 use mako_protocol::play::particle::Particle as ParticlePacket;
 use mako_render::BlockTiles;
+use mako_render::biome_colors::{self, Kind};
+use mako_world::blocks::{render_tables, tint};
 use mako_world::inventory::Effects;
+use mako_world::model_state;
 use mako_world::{BlockState, EntityKind, SLOT_HELD, World, mob_size, object_size};
 
 use crate::items::{ItemIcons, ParticleIcon};
@@ -15,6 +18,7 @@ const ANIMATION_CRITICAL: u8 = 4;
 const ANIMATION_MAGIC_CRITICAL: u8 = 5;
 const CRITICAL_EMITTER_CAP: usize = 256;
 const BLINDNESS: u8 = 15;
+const GRASS_BLOCK: u16 = 2;
 const SHARPNESS: i16 = 16;
 const SMITE: i16 = 17;
 const BANE_OF_ARTHROPODS: i16 = 18;
@@ -126,6 +130,42 @@ pub struct Particles {
     eating: HashMap<i32, Eating>,
 }
 
+fn block_tint(world: &World, at: [i32; 3], state: BlockState) -> [f32; 3] {
+    let white = [255; 3];
+    let slot = match render_tables().state(state).tint[2] {
+        tint::NONE => model_state::model_tint(state.id()),
+        slot => slot,
+    };
+    let kind = match slot {
+        tint::GRASS => Some(Kind::Grass),
+        tint::FOLIAGE => Some(Kind::Foliage),
+        _ => None,
+    };
+    let colour = if state.id() == GRASS_BLOCK || slot == tint::NONE {
+        white
+    } else if slot == tint::DYNAMIC {
+        model_state::dynamic_tint(state).unwrap_or(white)
+    } else if let Some((kind, colors)) = kind.zip(biome_colors::installed()) {
+        colors.blended(kind, at, |x, z| world.biome_at(x, z))
+    } else {
+        tint::color(slot)
+    };
+    colour.map(|channel| f32::from(channel) / 255.0)
+}
+
+fn block_texture(
+    tiles: Option<&BlockTiles>,
+    world: &World,
+    at: [i32; 3],
+    state: BlockState,
+) -> Option<BlockTexture> {
+    let rect = tiles?.rect(state)?;
+    Some(BlockTexture {
+        rect,
+        tint: block_tint(world, at, state),
+    })
+}
+
 fn item_sprite(
     tiles: Option<&BlockTiles>,
     items: &ItemIcons,
@@ -138,7 +178,10 @@ fn item_sprite(
         }),
         ParticleIcon::Block => {
             let state = BlockState::new(item, (damage & 15) as u8);
-            tiles?.rect(state).map(|rect| Sprite::Block { rect })
+            tiles?.rect(state).map(|rect| Sprite::Block {
+                rect,
+                tint: [1.0; 3],
+            })
         }
     }
 }
@@ -146,13 +189,17 @@ fn item_sprite(
 fn packet_sprite(
     tiles: Option<&BlockTiles>,
     items: &ItemIcons,
+    world: &World,
+    position: [f32; 3],
     id: i32,
     data: [i32; 2],
 ) -> Option<Sprite> {
     match id {
-        BLOCK_CRACK | BLOCK_DUST => tiles?
-            .rect(state_from_data(data[0]))
-            .map(|rect| Sprite::Block { rect }),
+        BLOCK_CRACK | BLOCK_DUST => {
+            let at = position.map(|v| v.floor() as i32);
+            block_texture(tiles, world, at, state_from_data(data[0]))
+                .map(|BlockTexture { rect, tint }| Sprite::Block { rect, tint })
+        }
         ITEM_CRACK => item_sprite(
             tiles,
             items,
@@ -452,18 +499,32 @@ impl Particles {
         self.tiles.as_ref()?.rect(state)
     }
 
-    pub fn broke(&mut self, block: [i32; 3], state: BlockState) {
-        let texture = self.texture(state);
+    fn block_texture(
+        &self,
+        world: &World,
+        at: [i32; 3],
+        state: BlockState,
+    ) -> Option<BlockTexture> {
+        block_texture(self.tiles.as_ref(), world, at, state)
+    }
+
+    pub fn broke(&mut self, world: &World, block: [i32; 3], state: BlockState) {
+        let texture = self.block_texture(world, block, state);
         mako_particles::break_block(&mut self.system, block, texture);
     }
 
-    pub fn hit(&mut self, block: [i32; 3], state: BlockState, face: u8) {
-        let texture = self.texture(state);
+    pub fn hit(&mut self, world: &World, block: [i32; 3], state: BlockState, face: u8) {
+        let texture = self.block_texture(world, block, state);
         mako_particles::hit_block(&mut self.system, block, face, texture);
     }
 
-    pub fn sprint(&mut self, feet: [f64; 3], motion: [f64; 3], below: BlockState) {
-        let texture = self.texture(below);
+    pub fn sprint(&mut self, world: &World, feet: [f64; 3], motion: [f64; 3], below: BlockState) {
+        let at = [
+            feet[0].floor() as i32,
+            (feet[1] - 0.2).floor() as i32,
+            feet[2].floor() as i32,
+        ];
+        let texture = self.block_texture(world, at, below);
         mako_particles::sprint_dust(&mut self.system, feet, motion, texture);
     }
 
@@ -474,12 +535,12 @@ impl Particles {
                     let tiles = self.tiles.as_ref();
                     let items = &self.items;
                     mako_particles::from_packet(&mut self.system, packet, eye, |id, data| {
-                        packet_sprite(tiles, items, id, data)
+                        packet_sprite(tiles, items, world, packet.position, id, data)
                     });
                 }
                 ParticleEvent::World { id, position, data } => {
                     let texture = match *id {
-                        2001 => self.texture(state_from_data(*data)),
+                        2001 => self.block_texture(world, *position, state_from_data(*data)),
                         _ => None,
                     };
                     mako_particles::world_effect(&mut self.system, *id, *position, *data, texture);
@@ -505,6 +566,136 @@ mod tests {
     use mako_particles::Sprite;
     use mako_world::{Enchantment, FixedPos, ItemStack, inventory::HOTBAR_START};
     use serde_json::Value;
+
+    fn tile(name: &str) -> [f32; 4] {
+        let rect = mako_render::checker_atlas().tiles[name];
+        [rect.u0, rect.v0, rect.u1, rect.v1]
+    }
+
+    fn broken_texture(state: BlockState) -> BlockTexture {
+        let mut particles = Particles::new();
+        particles.set_tiles(BlockTiles::new(&mako_render::checker_atlas()));
+        particles
+            .block_texture(&World::new(), [0, 64, 0], state)
+            .unwrap()
+    }
+
+    #[test]
+    fn break_particles_use_the_particle_texture_of_each_block() {
+        for (id, meta, name) in [
+            (1, 0, "stone"),
+            (2, 0, "dirt"),
+            (3, 0, "dirt"),
+            (12, 0, "sand"),
+            (12, 1, "red_sand"),
+            (17, 0, "log_oak"),
+            (17, 1, "log_spruce"),
+            (17, 4, "log_oak"),
+            (18, 0, "leaves_oak"),
+            (20, 0, "glass"),
+            (16, 0, "coal_ore"),
+            (56, 0, "diamond_ore"),
+            (35, 14, "wool_colored_red"),
+            (5, 2, "planks_birch"),
+        ] {
+            let texture = broken_texture(BlockState::new(id, meta));
+            assert_eq!(texture.rect, tile(name), "{id}:{meta} {name}");
+        }
+    }
+
+    #[test]
+    fn crafting_tables_furnaces_and_mushroom_blocks_use_their_vanilla_particle() {
+        assert_eq!(
+            broken_texture(BlockState::new(58, 0)).rect,
+            tile("crafting_table_front")
+        );
+        for facing in 2..=5 {
+            assert_eq!(
+                broken_texture(BlockState::new(61, facing)).rect,
+                tile("furnace_front_off")
+            );
+            assert_eq!(
+                broken_texture(BlockState::new(62, facing)).rect,
+                tile("furnace_front_on")
+            );
+        }
+        assert_eq!(
+            broken_texture(BlockState::new(99, 14)).rect,
+            tile("mushroom_block_inside")
+        );
+    }
+
+    #[test]
+    fn different_blocks_never_share_one_particle_texture() {
+        let rects: Vec<_> = [1, 2, 12, 17, 18, 20, 16]
+            .into_iter()
+            .map(|id| broken_texture(BlockState::new(id, 0)).rect)
+            .collect();
+        for (i, a) in rects.iter().enumerate() {
+            for b in &rects[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+    }
+
+    #[test]
+    fn untinted_blocks_and_grass_blocks_keep_the_plain_tint() {
+        for (id, meta) in [(1, 0), (2, 0), (3, 0), (12, 0), (17, 0), (20, 0), (16, 0)] {
+            assert_eq!(
+                broken_texture(BlockState::new(id, meta)).tint,
+                [1.0; 3],
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn leaves_and_tall_grass_take_the_biome_tint() {
+        let colour = |channels: [u8; 3]| channels.map(|c| f32::from(c) / 255.0);
+        assert_eq!(
+            broken_texture(BlockState::new(18, 1)).tint,
+            colour(tint::color(tint::SPRUCE))
+        );
+        assert_eq!(
+            broken_texture(BlockState::new(18, 2)).tint,
+            colour(tint::color(tint::BIRCH))
+        );
+        assert_eq!(
+            broken_texture(BlockState::new(18, 0)).tint,
+            colour(tint::color(tint::FOLIAGE))
+        );
+        assert_eq!(
+            broken_texture(BlockState::new(31, 1)).tint,
+            colour(tint::color(tint::GRASS))
+        );
+        assert_eq!(broken_texture(BlockState::new(31, 0)).tint, [1.0; 3]);
+    }
+
+    #[test]
+    fn world_effect_and_packet_particles_carry_the_block_texture() {
+        let mut particles = Particles::new();
+        particles.set_tiles(BlockTiles::new(&mako_render::checker_atlas()));
+        let world = World::new();
+        let data = 12 | (1 << 12);
+        particles.apply(
+            &[ParticleEvent::World {
+                id: 2001,
+                position: [3, 70, 3],
+                data,
+            }],
+            [3.0, 70.0, 3.0],
+            &world,
+        );
+        assert_eq!(particles.system.len(), 64);
+        let expected = tile("red_sand");
+        for p in particles.system.particles() {
+            let Sprite::Block { rect, .. } = p.sprite else {
+                panic!("not a block sprite")
+            };
+            assert!(rect[0] >= expected[0] && rect[2] <= expected[2] + 1e-6);
+            assert!(rect[1] >= expected[1] && rect[3] <= expected[3] + 1e-6);
+        }
+    }
 
     #[test]
     fn block_data_splits_id_and_meta() {

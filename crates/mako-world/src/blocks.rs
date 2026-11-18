@@ -351,6 +351,7 @@ pub struct StateRender {
     pub top_half: bool,
     pub group: u16,
     pub tex: [u16; 6],
+    pub particle: u16,
     pub overlay: [u16; 6],
     pub tint: [u8; 6],
 }
@@ -362,6 +363,7 @@ static UNSUPPORTED_STATE: StateRender = StateRender {
     top_half: false,
     group: 0,
     tex: [0; 6],
+    particle: 0,
     overlay: [0; 6],
     tint: [0; 6],
 };
@@ -467,6 +469,7 @@ impl Interner {
 #[derive(Clone, Copy)]
 struct Look {
     tex: [u16; 6],
+    particle: u16,
     overlay: [u16; 6],
     tint: [u8; 6],
 }
@@ -474,9 +477,27 @@ struct Look {
 impl Look {
     const NONE: Look = Look {
         tex: [0; 6],
+        particle: 0,
         overlay: [0; 6],
         tint: [0; 6],
     };
+
+    fn particle(self) -> u16 {
+        if self.particle != 0 {
+            self.particle
+        } else {
+            self.tex
+                .iter()
+                .copied()
+                .max_by_key(|tex| self.tex.iter().filter(|other| *other == tex).count())
+                .unwrap_or(0)
+        }
+    }
+
+    fn with_particle(mut self, tex: u16) -> Self {
+        self.particle = tex;
+        self
+    }
 
     fn all(tex: u16) -> Self {
         Self {
@@ -537,7 +558,13 @@ fn dispenser(t: &mut impl FnMut(&str) -> u16, prefix: &str, meta: u8) -> Look {
     match meta & 7 {
         0 => look.tex[DOWN] = vertical,
         1 => look.tex[UP] = vertical,
-        _ => look.tex[horizontal_facing(meta)] = horizontal,
+        _ => {
+            look.tex[horizontal_facing(meta)] = horizontal;
+            look.particle = horizontal;
+        }
+    }
+    if look.particle == 0 {
+        look.particle = side;
     }
     look
 }
@@ -546,12 +573,13 @@ fn furnace(t: &mut impl FnMut(&str) -> u16, lit: bool, meta: u8) -> Look {
     let top = t("furnace_top");
     let side = t("furnace_side");
     let mut look = Look::column(top, side, top);
-    look.tex[horizontal_facing(meta)] = t(if lit {
+    let front = t(if lit {
         "furnace_front_on"
     } else {
         "furnace_front_off"
     });
-    look
+    look.tex[horizontal_facing(meta)] = front;
+    look.with_particle(front)
 }
 
 fn pumpkin(t: &mut impl FnMut(&str) -> u16, lit: bool, meta: u8) -> Look {
@@ -564,12 +592,13 @@ fn pumpkin(t: &mut impl FnMut(&str) -> u16, lit: bool, meta: u8) -> Look {
         2 => NORTH,
         _ => EAST,
     };
-    look.tex[front] = t(if lit {
+    let face = t(if lit {
         "pumpkin_face_on"
     } else {
         "pumpkin_face_off"
     });
-    look
+    look.tex[front] = face;
+    look.with_particle(face)
 }
 
 fn mushroom_block(t: &mut impl FnMut(&str) -> u16, skin: &str, meta: u8) -> Look {
@@ -602,7 +631,7 @@ fn mushroom_block(t: &mut impl FnMut(&str) -> u16, skin: &str, meta: u8) -> Look
         15 => look = Look::all(stem),
         _ => {}
     }
-    look
+    look.with_particle(inside)
 }
 
 fn sandstone(t: &mut impl FnMut(&str) -> u16, prefix: &str, meta: u8) -> Look {
@@ -674,6 +703,7 @@ fn look(b: &mut Interner, id: u16, meta: u8) -> Look {
         2 => {
             let mut look = Look::column(t("grass_top"), t("grass_side"), t("dirt"));
             let overlay = t("grass_side_overlay");
+            look.particle = t("dirt");
             look.tint[UP] = tint::GRASS;
             for f in SIDES {
                 look.overlay[f] = overlay;
@@ -891,6 +921,15 @@ fn group_of(id: u16, meta: u8) -> u16 {
     }
 }
 
+fn unrendered_particle(id: u16) -> Option<&'static str> {
+    match id {
+        54 | 63 | 68 | 146 | 176 | 177 => Some("planks_oak"),
+        130 => Some("obsidian"),
+        144 => Some("soul_sand"),
+        _ => None,
+    }
+}
+
 fn build_tables() -> RenderTables {
     let mut interner = Interner::new();
     let mut states = Vec::with_capacity(BLOCK_COUNT * 16);
@@ -903,6 +942,10 @@ fn build_tables() -> RenderTables {
             } else {
                 Look::NONE
             };
+            let particle = match unrendered_particle(id) {
+                Some(name) if !rendered => interner.id(name),
+                _ => look.particle(),
+            };
             states.push(StateRender {
                 kind: block.kind,
                 occludes: block.occludes,
@@ -910,6 +953,7 @@ fn build_tables() -> RenderTables {
                 top_half: id == 175 && meta & 8 != 0,
                 group: group_of(id, meta),
                 tex: look.tex,
+                particle,
                 overlay: look.overlay,
                 tint: look.tint,
             });
@@ -1071,6 +1115,69 @@ mod tests {
                     );
                 } else {
                     assert!(s.tex.iter().all(|&tex| tex == 0));
+                }
+            }
+        }
+    }
+
+    fn particle(id: u16, meta: u8) -> &'static str {
+        let tables = render_tables();
+        tables.texture_name(tables.state(BlockState::new(id, meta)).particle)
+    }
+
+    #[test]
+    fn particle_textures_follow_the_vanilla_models() {
+        assert_eq!(particle(1, 0), "stone");
+        assert_eq!(particle(1, 1), "stone_granite");
+        assert_eq!(particle(2, 0), "dirt");
+        assert_eq!(particle(3, 0), "dirt");
+        assert_eq!(particle(3, 1), "coarse_dirt");
+        assert_eq!(particle(12, 0), "sand");
+        assert_eq!(particle(12, 1), "red_sand");
+        assert_eq!(particle(13, 0), "gravel");
+        assert_eq!(particle(17, 0), "log_oak");
+        assert_eq!(particle(17, 4), "log_oak");
+        assert_eq!(particle(17, 9), "log_spruce");
+        assert_eq!(particle(18, 0), "leaves_oak");
+        assert_eq!(particle(18, 1), "leaves_spruce");
+        assert_eq!(particle(20, 0), "glass");
+        for (id, ore) in [
+            (14, "gold_ore"),
+            (15, "iron_ore"),
+            (16, "coal_ore"),
+            (56, "diamond_ore"),
+        ] {
+            assert_eq!(particle(id, 0), ore);
+        }
+        assert_eq!(particle(24, 0), "sandstone_normal");
+        assert_eq!(particle(46, 0), "tnt_side");
+        assert_eq!(particle(58, 0), "crafting_table_front");
+        assert_eq!(particle(54, 2), "planks_oak");
+        assert_eq!(particle(130, 4), "obsidian");
+    }
+
+    #[test]
+    fn oriented_blocks_use_their_front_as_the_particle_texture() {
+        for facing in 2..=5 {
+            assert_eq!(particle(61, facing), "furnace_front_off");
+            assert_eq!(particle(62, facing), "furnace_front_on");
+            assert_eq!(particle(23, facing), "dispenser_front_horizontal");
+            assert_eq!(particle(158, facing), "dropper_front_horizontal");
+        }
+        assert_eq!(particle(23, 0), "furnace_side");
+        assert_eq!(particle(86, 0), "pumpkin_face_off");
+        assert_eq!(particle(91, 2), "pumpkin_face_on");
+        assert_eq!(particle(99, 14), "mushroom_block_inside");
+    }
+
+    #[test]
+    fn every_rendered_state_has_a_particle_texture() {
+        let t = render_tables();
+        for id in 0..BLOCK_COUNT as u16 {
+            for meta in 0..16 {
+                let s = t.state(BlockState::new(id, meta));
+                if !matches!(s.kind, RenderKind::Air | RenderKind::Unsupported) {
+                    assert_ne!(s.particle, 0, "{} meta {meta}", block_def(id).name);
                 }
             }
         }

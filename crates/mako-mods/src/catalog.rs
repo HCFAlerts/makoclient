@@ -47,6 +47,7 @@ pub enum SettingKind {
 pub struct SettingDef {
     pub key: &'static str,
     pub label: &'static str,
+    pub help: &'static str,
     pub kind: SettingKind,
 }
 
@@ -67,41 +68,123 @@ impl ModInfo {
     }
 }
 
-const fn toggle(key: &'static str, label: &'static str, default: bool) -> SettingDef {
+const fn toggle(
+    key: &'static str,
+    label: &'static str,
+    help: &'static str,
+    default: bool,
+) -> SettingDef {
     SettingDef {
         key,
         label,
+        help,
         kind: SettingKind::Toggle { default },
     }
 }
 
-const fn color(key: &'static str, label: &'static str, default: u32, alpha: bool) -> SettingDef {
+const fn color(
+    key: &'static str,
+    label: &'static str,
+    help: &'static str,
+    default: u32,
+    alpha: bool,
+) -> SettingDef {
     SettingDef {
         key,
         label,
+        help,
         kind: SettingKind::Color { default, alpha },
     }
 }
 
-const fn key(label: &'static str, default: i32) -> SettingDef {
+const fn key(label: &'static str, help: &'static str, default: KeyBind) -> SettingDef {
     SettingDef {
         key: "key",
         label,
-        kind: SettingKind::Key {
-            default: KeyBind::single(default),
+        help,
+        kind: SettingKind::Key { default },
+    }
+}
+
+const fn range(
+    key: &'static str,
+    label: &'static str,
+    help: &'static str,
+    (min, max, step): (f32, f32, f32),
+    default: f32,
+) -> SettingDef {
+    SettingDef {
+        key,
+        label,
+        help,
+        kind: SettingKind::Range {
+            min,
+            max,
+            step,
+            default,
         },
     }
 }
 
-const BACKGROUND: SettingDef = toggle("background", "Background", true);
-const NO_BACKGROUND: SettingDef = toggle("background", "Background", false);
-const BLUR: SettingDef = toggle("blur", "Blur behind", false);
-const BACKGROUND_COLOR: SettingDef =
-    color("background_color", "Background color", 0x0f121799, true);
-const TEXT_COLOR: SettingDef = color("text_color", "Text color", 0xffffffff, false);
-const BORDER: SettingDef = toggle("border", "Border", false);
-const BORDER_COLOR: SettingDef = color("border_color", "Border color", 0xffffff66, true);
-const MATCH_THEME: SettingDef = toggle("match_theme", "Match theme", false);
+const fn choice(
+    key: &'static str,
+    label: &'static str,
+    help: &'static str,
+    options: &'static [&'static str],
+) -> SettingDef {
+    SettingDef {
+        key,
+        label,
+        help,
+        kind: SettingKind::Choice {
+            options,
+            default: 0,
+        },
+    }
+}
+
+const BACKGROUND_HELP: &str = "Draws a dark box behind the text so it is easy to read.";
+const BACKGROUND: SettingDef = toggle("background", "Background", BACKGROUND_HELP, true);
+const NO_BACKGROUND: SettingDef = toggle("background", "Background", BACKGROUND_HELP, false);
+const BLUR: SettingDef = toggle(
+    "blur",
+    "Blur behind",
+    "Blurs the game behind the box. Costs a little frame time while it is on.",
+    false,
+);
+const BACKGROUND_COLOR: SettingDef = color(
+    "background_color",
+    "Background color",
+    "Color and see-through amount of the box behind the text.",
+    0x0f121799,
+    true,
+);
+const TEXT_COLOR: SettingDef = color(
+    "text_color",
+    "Text color",
+    "Color of the text and icons.",
+    0xffffffff,
+    false,
+);
+const BORDER: SettingDef = toggle(
+    "border",
+    "Border",
+    "Draws a thin line around the box.",
+    false,
+);
+const BORDER_COLOR: SettingDef = color(
+    "border_color",
+    "Border color",
+    "Color of the line around the box.",
+    0xffffff66,
+    true,
+);
+const MATCH_THEME: SettingDef = toggle(
+    "match_theme",
+    "Match theme",
+    "Draws labels and the border in your menu accent color.",
+    false,
+);
 
 pub const STYLE_KEYS: &[&str] = &[
     "background",
@@ -131,9 +214,24 @@ pub const BUILTIN: &[ModInfo] = &[
         new: false,
         hud: Some((1.0, 0.0)),
         settings: &[
-            toggle("mouse", "Show mouse buttons", true),
-            toggle("space", "Show space bar", true),
-            toggle("mouse_cps", "Show CPS on mouse buttons", false),
+            toggle(
+                "mouse",
+                "Show mouse buttons",
+                "Adds the left and right mouse buttons under the keys.",
+                true,
+            ),
+            toggle(
+                "space",
+                "Show space bar",
+                "Adds a bar that lights up when you jump.",
+                true,
+            ),
+            toggle(
+                "mouse_cps",
+                "Show CPS on mouse buttons",
+                "Writes your clicks per second on the mouse buttons.",
+                false,
+            ),
             BACKGROUND,
             BLUR,
             BACKGROUND_COLOR,
@@ -151,7 +249,12 @@ pub const BUILTIN: &[ModInfo] = &[
         new: false,
         hud: Some((0.0, 0.072)),
         settings: &[
-            toggle("right", "Show right clicks", true),
+            toggle(
+                "right",
+                "Show right clicks",
+                "Shows right clicks next to left clicks.",
+                true,
+            ),
             BACKGROUND,
             BLUR,
             BACKGROUND_COLOR,
@@ -186,8 +289,18 @@ pub const BUILTIN: &[ModInfo] = &[
         new: false,
         hud: Some((1.0, 0.92)),
         settings: &[
-            toggle("durability", "Show durability", true),
-            toggle("held", "Show held item", true),
+            toggle(
+                "durability",
+                "Show durability",
+                "Shows how many uses each piece has left.",
+                true,
+            ),
+            toggle(
+                "held",
+                "Show held item",
+                "Adds the item in your hand under the armor.",
+                true,
+            ),
             NO_BACKGROUND,
             BLUR,
             BACKGROUND_COLOR,
@@ -205,7 +318,12 @@ pub const BUILTIN: &[ModInfo] = &[
         new: false,
         hud: Some((0.0, 0.7)),
         settings: &[
-            toggle("icons", "Show icons", true),
+            toggle(
+                "icons",
+                "Show icons",
+                "Shows the effect icon next to its name.",
+                true,
+            ),
             NO_BACKGROUND,
             BLUR,
             BACKGROUND_COLOR,
@@ -223,7 +341,12 @@ pub const BUILTIN: &[ModInfo] = &[
         new: false,
         hud: Some((0.0, 0.25)),
         settings: &[
-            toggle("facing", "Show facing", true),
+            toggle(
+                "facing",
+                "Show facing",
+                "Adds the direction you look at under the position.",
+                true,
+            ),
             BACKGROUND,
             BLUR,
             BACKGROUND_COLOR,
@@ -241,7 +364,12 @@ pub const BUILTIN: &[ModInfo] = &[
         new: false,
         hud: Some((0.0, 0.4825)),
         settings: &[
-            toggle("status", "Show status text", true),
+            toggle(
+                "status",
+                "Show status text",
+                "Shows a short line on screen while the toggle is on.",
+                true,
+            ),
             NO_BACKGROUND,
             BLUR,
             BACKGROUND_COLOR,
@@ -259,16 +387,23 @@ pub const BUILTIN: &[ModInfo] = &[
         new: true,
         hud: None,
         settings: &[
-            SettingDef {
-                key: "mode",
-                label: "Key mode",
-                kind: SettingKind::Choice {
-                    options: FREELOOK_MODES,
-                    default: 0,
-                },
-            },
-            key("Key", crate::keys::LEFT_ALT),
-            toggle("third_person", "Third person view", true),
+            choice(
+                "mode",
+                "Key mode",
+                "Hold the key, press it once to turn on and off, or snap to the back view.",
+                FREELOOK_MODES,
+            ),
+            key(
+                "Key",
+                "The key or mouse button that starts freelook.",
+                KeyBind::single(crate::keys::LEFT_ALT),
+            ),
+            toggle(
+                "third_person",
+                "Third person view",
+                "Switches to the back view while you look around.",
+                true,
+            ),
         ],
     },
     ModInfo {
@@ -279,9 +414,24 @@ pub const BUILTIN: &[ModInfo] = &[
         new: true,
         hud: Some((0.0, 0.1441)),
         settings: &[
-            toggle("label", "Show ping label", false),
-            toggle("latency_colors", "Color by latency", false),
-            toggle("hide_unavailable", "Hide when unavailable", false),
+            toggle(
+                "label",
+                "Show ping label",
+                "Writes \"ms\" after the number.",
+                false,
+            ),
+            toggle(
+                "latency_colors",
+                "Color by latency",
+                "Green for a good connection, yellow and red for a slow one.",
+                false,
+            ),
+            toggle(
+                "hide_unavailable",
+                "Hide when unavailable",
+                "Hides the box when the server sends no ping.",
+                false,
+            ),
             BACKGROUND,
             BLUR,
             BACKGROUND_COLOR,
@@ -299,14 +449,12 @@ pub const BUILTIN: &[ModInfo] = &[
         new: true,
         hud: Some((0.0, 0.4234)),
         settings: &[
-            SettingDef {
-                key: "format",
-                label: "Display",
-                kind: SettingKind::Choice {
-                    options: &["Name + axis", "Compass", "Degrees"],
-                    default: 0,
-                },
-            },
+            choice(
+                "format",
+                "Display",
+                "Shows the direction as a name with its axis, a compass point or degrees.",
+                &["Name + axis", "Compass", "Degrees"],
+            ),
             BACKGROUND,
             BLUR,
             BACKGROUND_COLOR,
@@ -324,53 +472,45 @@ pub const BUILTIN: &[ModInfo] = &[
         new: true,
         hud: None,
         settings: &[
-            SettingDef {
-                key: "shape",
-                label: "Shape",
-                kind: SettingKind::Choice {
-                    options: &["Cross", "Gapped cross", "Dot"],
-                    default: 0,
-                },
-            },
-            SettingDef {
-                key: "size",
-                label: "Size",
-                kind: SettingKind::Range {
-                    min: 2.0,
-                    max: 10.0,
-                    step: 1.0,
-                    default: 5.0,
-                },
-            },
-            SettingDef {
-                key: "color",
-                label: "Color",
-                kind: SettingKind::Choice {
-                    options: &["White", "Red", "Green", "Cyan", "Yellow"],
-                    default: 0,
-                },
-            },
-            SettingDef {
-                key: "thickness",
-                label: "Line thickness",
-                kind: SettingKind::Range {
-                    min: 1.0,
-                    max: 3.0,
-                    step: 0.5,
-                    default: 1.0,
-                },
-            },
-            SettingDef {
-                key: "gap",
-                label: "Center gap",
-                kind: SettingKind::Range {
-                    min: 1.0,
-                    max: 5.0,
-                    step: 0.5,
-                    default: 1.0,
-                },
-            },
-            toggle("outline", "Black outline", false),
+            choice(
+                "shape",
+                "Shape",
+                "The form of the crosshair until you draw your own.",
+                &["Cross", "Gapped cross", "Dot"],
+            ),
+            range(
+                "size",
+                "Size",
+                "How long the crosshair lines are.",
+                (2.0, 10.0, 1.0),
+                5.0,
+            ),
+            choice(
+                "color",
+                "Color",
+                "Color of the crosshair.",
+                &["White", "Red", "Green", "Cyan", "Yellow"],
+            ),
+            range(
+                "thickness",
+                "Line thickness",
+                "How thick the crosshair lines are.",
+                (1.0, 3.0, 0.5),
+                1.0,
+            ),
+            range(
+                "gap",
+                "Center gap",
+                "Empty space in the middle of the cross.",
+                (1.0, 5.0, 0.5),
+                1.0,
+            ),
+            toggle(
+                "outline",
+                "Black outline",
+                "Adds a dark edge so the crosshair shows on bright blocks.",
+                false,
+            ),
         ],
     },
     ModInfo {
@@ -381,19 +521,30 @@ pub const BUILTIN: &[ModInfo] = &[
         new: true,
         hud: None,
         settings: &[
-            key("Zoom key", crate::keys::KEY_C),
-            SettingDef {
-                key: "fov_percent",
-                label: "Starting field of view",
-                kind: SettingKind::Range {
-                    min: 10.0,
-                    max: 75.0,
-                    step: 5.0,
-                    default: crate::zoom::DEFAULT_FOV_PERCENT,
-                },
-            },
-            toggle("scroll", "Scroll to adjust", true),
-            toggle("smooth", "Smooth transition", true),
+            key(
+                "Zoom key",
+                "Hold this key or mouse button to zoom.",
+                KeyBind::single(crate::keys::KEY_C),
+            ),
+            range(
+                "fov_percent",
+                "Starting field of view",
+                "How far you zoom in at first. Lower is closer.",
+                (10.0, 75.0, 5.0),
+                crate::zoom::DEFAULT_FOV_PERCENT,
+            ),
+            toggle(
+                "scroll",
+                "Scroll to adjust",
+                "The mouse wheel zooms in and out while you hold the key.",
+                true,
+            ),
+            toggle(
+                "smooth",
+                "Smooth transition",
+                "Eases into the zoom instead of jumping.",
+                true,
+            ),
         ],
     },
     ModInfo {
@@ -404,14 +555,12 @@ pub const BUILTIN: &[ModInfo] = &[
         new: true,
         hud: Some((1.0, 0.3364)),
         settings: &[
-            SettingDef {
-                key: "item",
-                label: "Item",
-                kind: SettingKind::Choice {
-                    options: COUNTER_ITEMS,
-                    default: 0,
-                },
-            },
+            choice(
+                "item",
+                "Item",
+                "The item that is counted in your inventory and hotbar.",
+                COUNTER_ITEMS,
+            ),
             BACKGROUND,
             BLUR,
             BACKGROUND_COLOR,
@@ -446,7 +595,12 @@ pub const BUILTIN: &[ModInfo] = &[
         new: true,
         hud: Some((0.5, 0.0)),
         settings: &[
-            toggle("hide_zero", "Hide at 0", false),
+            toggle(
+                "hide_zero",
+                "Hide at 0",
+                "Shows the counter only during a combo.",
+                false,
+            ),
             BACKGROUND,
             BLUR,
             BACKGROUND_COLOR,
@@ -464,16 +618,24 @@ pub const BUILTIN: &[ModInfo] = &[
         new: true,
         hud: None,
         settings: &[
-            SettingDef {
-                key: "display",
-                label: "Display",
-                kind: SettingKind::Choice {
-                    options: &["Hearts", "Number"],
-                    default: 0,
-                },
-            },
-            toggle("players", "Show on players", true),
-            toggle("mobs", "Show above mobs", true),
+            choice(
+                "display",
+                "Display",
+                "Shows health as hearts or as a number.",
+                &["Hearts", "Number"],
+            ),
+            toggle(
+                "players",
+                "Show on players",
+                "Shows health under the name tags of other players.",
+                true,
+            ),
+            toggle(
+                "mobs",
+                "Show above mobs",
+                "Shows health above mobs too.",
+                true,
+            ),
         ],
     },
     ModInfo {
@@ -484,26 +646,20 @@ pub const BUILTIN: &[ModInfo] = &[
         new: true,
         hud: Some((0.5, 0.25)),
         settings: &[
-            SettingDef {
-                key: "pearl_seconds",
-                label: "Ender pearl timer (0 = off)",
-                kind: SettingKind::Range {
-                    min: 0.0,
-                    max: 60.0,
-                    step: 1.0,
-                    default: 15.0,
-                },
-            },
-            SettingDef {
-                key: "apple_seconds",
-                label: "Golden apple timer (0 = off)",
-                kind: SettingKind::Range {
-                    min: 0.0,
-                    max: 60.0,
-                    step: 1.0,
-                    default: 0.0,
-                },
-            },
+            range(
+                "pearl_seconds",
+                "Ender pearl timer (0 = off)",
+                "Seconds the timer runs after you throw an ender pearl.",
+                (0.0, 60.0, 1.0),
+                15.0,
+            ),
+            range(
+                "apple_seconds",
+                "Golden apple timer (0 = off)",
+                "Seconds the timer runs after you eat a golden apple.",
+                (0.0, 60.0, 1.0),
+                0.0,
+            ),
             BACKGROUND,
             BLUR,
             BACKGROUND_COLOR,
@@ -521,15 +677,18 @@ pub const BUILTIN: &[ModInfo] = &[
         new: true,
         hud: Some((0.5, 0.1)),
         settings: &[
-            SettingDef {
-                key: "format",
-                label: "Time format",
-                kind: SettingKind::Choice {
-                    options: &["24-hour", "12-hour"],
-                    default: 0,
-                },
-            },
-            toggle("seconds", "Show seconds", false),
+            choice(
+                "format",
+                "Time format",
+                "Shows the time as 14:30 or as 2:30 PM.",
+                &["24-hour", "12-hour"],
+            ),
+            toggle(
+                "seconds",
+                "Show seconds",
+                "Adds seconds to the time.",
+                false,
+            ),
             BACKGROUND,
             BLUR,
             BACKGROUND_COLOR,
@@ -547,7 +706,12 @@ pub const BUILTIN: &[ModInfo] = &[
         new: true,
         hud: Some((0.0, 0.93)),
         settings: &[
-            toggle("singleplayer", "Show Singleplayer", false),
+            toggle(
+                "singleplayer",
+                "Show Singleplayer",
+                "Shows the word Singleplayer when you play alone.",
+                false,
+            ),
             BACKGROUND,
             BLUR,
             BACKGROUND_COLOR,
@@ -582,7 +746,12 @@ pub const BUILTIN: &[ModInfo] = &[
         new: true,
         hud: Some((0.0, 0.5375)),
         settings: &[
-            toggle("status", "Show status text", true),
+            toggle(
+                "status",
+                "Show status text",
+                "Shows a short line on screen while the toggle is on.",
+                true,
+            ),
             NO_BACKGROUND,
             BLUR,
             BACKGROUND_COLOR,
@@ -599,16 +768,13 @@ pub const BUILTIN: &[ModInfo] = &[
         category: Category::Visual,
         new: true,
         hud: None,
-        settings: &[SettingDef {
-            key: "strength",
-            label: "Tilt strength",
-            kind: SettingKind::Range {
-                min: 0.0,
-                max: 100.0,
-                step: 5.0,
-                default: 100.0,
-            },
-        }],
+        settings: &[range(
+            "strength",
+            "Tilt strength",
+            "100 % is the normal tilt, 0 % turns it off.",
+            (0.0, 100.0, 5.0),
+            100.0,
+        )],
     },
     ModInfo {
         id: crate::BLOCK_OUTLINE,
@@ -618,19 +784,33 @@ pub const BUILTIN: &[ModInfo] = &[
         new: true,
         hud: None,
         settings: &[
-            color("color", "Outline color", 0x00000066, true),
-            SettingDef {
-                key: "thickness",
-                label: "Line thickness",
-                kind: SettingKind::Range {
-                    min: 1.0,
-                    max: 5.0,
-                    step: 0.5,
-                    default: 2.0,
-                },
-            },
-            toggle("fill", "Fill selected faces", false),
-            color("fill_color", "Fill color", 0xffffff33, true),
+            color(
+                "color",
+                "Outline color",
+                "Color of the lines around the block you look at.",
+                0x00000066,
+                true,
+            ),
+            range(
+                "thickness",
+                "Line thickness",
+                "How thick the outline lines are.",
+                (1.0, 5.0, 0.5),
+                2.0,
+            ),
+            toggle(
+                "fill",
+                "Fill selected faces",
+                "Tints the faces of the block you look at.",
+                false,
+            ),
+            color(
+                "fill_color",
+                "Fill color",
+                "Color of the tint on the faces.",
+                0xffffff33,
+                true,
+            ),
         ],
     },
     ModInfo {
@@ -641,8 +821,18 @@ pub const BUILTIN: &[ModInfo] = &[
         new: true,
         hud: None,
         settings: &[
-            toggle("no_sprint", "Hide sprint FOV change", true),
-            toggle("no_effects", "Hide speed and slowness FOV change", true),
+            toggle(
+                "no_sprint",
+                "Hide sprint FOV change",
+                "Your view does not widen when you sprint.",
+                true,
+            ),
+            toggle(
+                "no_effects",
+                "Hide speed and slowness FOV change",
+                "Your view does not change with speed or slowness effects.",
+                true,
+            ),
         ],
     },
     ModInfo {
@@ -653,17 +843,20 @@ pub const BUILTIN: &[ModInfo] = &[
         new: true,
         hud: None,
         settings: &[
-            color("color", "Flash color", 0xff0000ff, false),
-            SettingDef {
-                key: "strength",
-                label: "Flash strength",
-                kind: SettingKind::Range {
-                    min: 0.0,
-                    max: 100.0,
-                    step: 5.0,
-                    default: 30.0,
-                },
-            },
+            color(
+                "color",
+                "Flash color",
+                "Color of the flash on a hurt player or mob.",
+                0xff0000ff,
+                false,
+            ),
+            range(
+                "strength",
+                "Flash strength",
+                "How strong the flash is. 30 % is the normal flash.",
+                (0.0, 100.0, 5.0),
+                30.0,
+            ),
         ],
     },
     ModInfo {
@@ -673,7 +866,12 @@ pub const BUILTIN: &[ModInfo] = &[
         category: Category::Visual,
         new: true,
         hud: None,
-        settings: &[toggle("skin", "Hide skin (show Steve or Alex)", false)],
+        settings: &[toggle(
+            "skin",
+            "Hide skin (show Steve or Alex)",
+            "Shows the default skin for you instead of your own.",
+            false,
+        )],
     },
     ModInfo {
         id: crate::GLINT_COLOR,
@@ -683,18 +881,26 @@ pub const BUILTIN: &[ModInfo] = &[
         new: true,
         hud: None,
         settings: &[
-            color("color", "Color", crate::glint::DEFAULT_COLOR, false),
-            SettingDef {
-                key: "strength",
-                label: "Strength",
-                kind: SettingKind::Range {
-                    min: 20.0,
-                    max: 200.0,
-                    step: 10.0,
-                    default: crate::glint::DEFAULT_STRENGTH,
-                },
-            },
-            toggle("shiny_potions", "Shiny potions", false),
+            color(
+                "color",
+                "Color",
+                "Color of the shine on enchanted items.",
+                crate::glint::DEFAULT_COLOR,
+                false,
+            ),
+            range(
+                "strength",
+                "Strength",
+                "How bright the shine is.",
+                (20.0, 200.0, 10.0),
+                crate::glint::DEFAULT_STRENGTH,
+            ),
+            toggle(
+                "shiny_potions",
+                "Shiny potions",
+                "Adds the shine to every potion.",
+                false,
+            ),
         ],
     },
     ModInfo {
@@ -704,16 +910,17 @@ pub const BUILTIN: &[ModInfo] = &[
         category: Category::Visual,
         new: true,
         hud: None,
-        settings: &[SettingDef {
-            key: "strength",
-            label: "Strength",
-            kind: SettingKind::Range {
-                min: crate::motion_blur::MIN_STRENGTH,
-                max: crate::motion_blur::MAX_STRENGTH,
-                step: 1.0,
-                default: crate::motion_blur::DEFAULT_STRENGTH,
-            },
-        }],
+        settings: &[range(
+            "strength",
+            "Strength",
+            "How long the trail of old frames stays.",
+            (
+                crate::motion_blur::MIN_STRENGTH,
+                crate::motion_blur::MAX_STRENGTH,
+                1.0,
+            ),
+            crate::motion_blur::DEFAULT_STRENGTH,
+        )],
     },
     ModInfo {
         id: crate::FULLBRIGHT,
@@ -723,23 +930,18 @@ pub const BUILTIN: &[ModInfo] = &[
         new: true,
         hud: None,
         settings: &[
-            SettingDef {
-                key: "brightness",
-                label: "Brightness",
-                kind: SettingKind::Range {
-                    min: 10.0,
-                    max: 100.0,
-                    step: 5.0,
-                    default: 100.0,
-                },
-            },
-            SettingDef {
-                key: "key",
-                label: "Toggle key",
-                kind: SettingKind::Key {
-                    default: KeyBind::NONE,
-                },
-            },
+            range(
+                "brightness",
+                "Brightness",
+                "How much light is added. 100 % is full light.",
+                (10.0, 100.0, 5.0),
+                100.0,
+            ),
+            key(
+                "Toggle key",
+                "A key that turns fullbright on and off in game.",
+                KeyBind::NONE,
+            ),
         ],
     },
     ModInfo {
@@ -750,15 +952,36 @@ pub const BUILTIN: &[ModInfo] = &[
         new: true,
         hud: None,
         settings: &[
-            toggle("block_hit", "Swing while blocking", true),
+            toggle(
+                "block_hit",
+                "Swing while blocking",
+                "Your sword swings when you click while blocking.",
+                true,
+            ),
             toggle(
                 "first_person_items",
                 "1.7 item positions (first person)",
+                "Holds the sword, bow and rod like in 1.7.",
                 true,
             ),
-            toggle("third_person_item", "1.7 held item (third person)", true),
-            toggle("armour_tint", "Red armor when hurt", false),
-            toggle("eating", "1.7 eating and drinking", true),
+            toggle(
+                "third_person_item",
+                "1.7 held item (third person)",
+                "Other players hold items like in 1.7.",
+                true,
+            ),
+            toggle(
+                "armour_tint",
+                "Red armor when hurt",
+                "Armor turns red with the body when hit.",
+                false,
+            ),
+            toggle(
+                "eating",
+                "1.7 eating and drinking",
+                "Uses the 1.7 eating and drinking motion.",
+                true,
+            ),
         ],
     },
 ];
@@ -782,6 +1005,12 @@ mod tests {
             let keys: HashSet<_> = info.settings.iter().map(|s| s.key).collect();
             assert_eq!(keys.len(), info.settings.len(), "{}", info.id);
             for setting in info.settings {
+                assert!(
+                    !setting.help.is_empty() && setting.help.len() <= 90,
+                    "{} {}",
+                    info.id,
+                    setting.key
+                );
                 match setting.kind {
                     SettingKind::Choice { options, default } => assert!(default < options.len()),
                     SettingKind::Range {

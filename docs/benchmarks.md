@@ -471,3 +471,354 @@ Same save and settings as above, a fresh copy of the save for every run, 8 s aft
 | 3 | 1087 | 0.209 | 286 | 1145 | 0.078 | 303 |
 
 The frame build is 0.12-0.13 ms cheaper, but FPS rises only about 5 %, because this iGPU is the limit in the world scene: `gpu wait` grew from 0.25 to 0.34 ms. A faster GPU (the Windows PC) should show more of the CPU saving; measure there with the same tool.
+
+## Windows FPS and world start (2026-11-15, issue #169)
+
+Machine: Windows 11, Ryzen 7 5800X (16 logical CPUs), Radeon RX 6650 XT (driver 32.0.21045.16010), window 1280x720, D3D12, Immediate with the 1 ms present pacer, release build with `dev`. Scene: the founder's singleplayer save (`MAKO_FRAME_STATS_WORLD`, still scene, 8 s after 8 s warm-up, a fresh copy of the config for every run) with the founder's options: render distance 32, Max Framerate unlimited, VSync off, far terrain off. Command: `MAKO_FRAME_STATS=1 MAKO_FRAME_STATS_WORLD="New World" MAKO_FRAME_STATS_WINDOW=1280x720 mako-client --no-vsync`. Runs of the same build differ a lot on this PC (one setting gave 2406 and 5710 FPS in two runs), so the numbers below are single runs unless said otherwise; compare the large steps, not small ones.
+
+### Where the frame went (before)
+
+| scene | FPS | 1 % low | 0.1 % low |
+| --- | --- | --- | --- |
+| world, main `4222d63` | 3297 | 586 | 249 |
+| demo world, main | 4562 | 738 | 265 |
+
+- CPU: the main thread and the render thread were each at about 100 % of one core, the other threads idle (12.5 % of all 16 CPUs). So the client was not waiting on a cap or vsync; it was bound by two serial threads. This is the "never above 10 % CPU" the founder saw.
+- `encoder.finish()` on the main thread took about 140 µs per frame and was not in the stage table (now shown as `finish`). About 50 µs of it was wgpu's indirect draw validation (a compute pass that checks every multi-draw-indirect argument). An empty encoder costs 1.6 µs, one empty pass 10 µs, a pass with the depth buffer 11-16 µs; the real frame still costs 66 µs with every draw skipped, so most of the rest is fixed wgpu work per command buffer.
+- `uploads` (renderer prepare, 0.10 ms) included about 0.04 ms of waiting: every buffer write waited until the render thread had finished submitting and presenting the previous frame.
+- Present is not the limit here: it runs on the render thread and only once per millisecond (about 900 presents per second); its mean cost is 0.02-0.04 ms per drawn frame.
+- Vulkan vs D3D12, same build, indirect validation off: 2757 vs 4287 FPS (Vulkan spends more in acquire and present). D3D12 stays the default.
+
+### Changes and results
+
+| step | FPS | 1 % low | 0.1 % low |
+| --- | --- | --- | --- |
+| before | 3297 | 586 | 249 |
+| indirect draw validation off in release builds | 4287 | 1448 | 757 |
+| + `finish()` on an encode thread, writes queued with the frame, acquire waits only for the previous present | 4858, 5052 | 1358, 1476 | 972, 1022 |
+| same build, 320x180 window | 9249 | 1755 | 830 |
+
+- Queue depth: three queued frames instead of two gave 4815 FPS but a 1 % low of 370 (more frames waiting in the GPU queue), so two stay. Two vs three GPU frames in flight made no clear difference (5635, 5652 vs 4061, 5710).
+- GUI item models (hotbar blocks) are now drawn in the main pass instead of three extra passes when no blur is active: `finish()` 87 to 78 µs, within noise in FPS.
+- Final interleaved series at the end of the day (the PC was slower then, other work was running): before 1899, 2186, 2113 FPS; after 2903, 3686, 2725 FPS (+27 % to +69 %).
+- None of these changes is visible: same frames, same pixels, same 20 Hz ticks and packets.
+
+### What limits FPS now
+
+- At 1280x720 the frame is GPU-bound (about 0.2 ms): 320x180 nearly doubles the FPS. Skipping single parts (temporary switch, not committed) raised FPS by 40-57 % each for terrain, entities, clouds and the HUD. Clouds follow the render distance (32 here), so the fancy cloud ring is large and drawn twice (depth pass, then colour), like vanilla; a smaller ring would change the look, so it is not done.
+- CPU per frame: `finish` about 80 µs on the encode thread, buffer writes plus `submit` about 80 µs on the render thread (123 KB of frame data in 5 writes per frame, mostly entity and HUD vertices). 10,000 FPS needs both under 100 µs and a GPU frame under 100 µs.
+- Not measured: why runs of the same build differ by up to 2x (GPU clocks, DWM composition mode and overlays are the suspects; PresentMon is not installed on this PC), borderless fullscreen at 1280x720 (fullscreen runs at the monitor size, so it is not comparable), input latency, the benchmark mode itself (written after the founder asked to stop measuring).
+
+### Singleplayer world start
+
+Release, three runs each, from the start of `enter_world` to the first frame drawn in the world and to all chunks around the player (5 chunk view) being generated and meshed. Log lines: `world start: opened in X ms, first frame after Y ms` and `world start: terrain around the player ready after Z ms`. Since `perf/playable-in-1s` there are two more lines, `world start: chunks within 8 of the player meshed and uploaded after X ms` (and the same for 12); `--benchmark` prints them as `world start: radius 8 ready after X ms, ...` and saves them under `world_start` in the result file.
+
+| world | opened | first frame | terrain ready |
+| --- | --- | --- | --- |
+| existing save, before | 99-104 ms | 115-135 ms | 274-325 ms |
+| existing save, after | 51-60 ms | 72-83 ms | 176-189 ms |
+| new world, before | 130-198 ms | 155-236 ms | 339-441 ms |
+| new world, after | 56-57 ms | 82-95 ms | 168-170 ms |
+
+Change: the 7x7 chunks around the player are generated on several threads when the world opens, the rest of the view on up to four terrain threads instead of one, and the spawn position is searched once instead of twice (terrain v2 generates whole chunks while searching). Far terrain was off in these runs.
+
+### Benchmark mode
+
+```
+mako-client --benchmark [--seconds 60] [--warmup 10] [--size 1280x720] [--fullscreen] [--backend dx12|vulkan|gl|metal] [--no-mobs] [--far <chunks>]
+```
+
+The launcher has a **Benchmark** button next to Singleplayer that starts the same run with the defaults. Like singleplayer it needs a signed-in account that owns Java Edition (the Dev build also runs it offline).
+
+- Scene: a fresh local world (seed 1808009, terrain v2, creative) created in `<config>/benchmark/worlds` for every run, the player at the world spawn looking straight south, the HUD on, the player's own video options (render distance, clouds, smooth lighting). VSync and the Max Framerate cap are off for the run, and the window losing focus does not pause it. Nothing is sent to any server. `--no-mobs` spawns no animals or monsters in the benchmark world, to measure the engine alone; normal play is unchanged. `--far <chunks>` sets Far Terrain for this run only (0 is off, up to 10000); without it the player's own Far Terrain option is used. The JSON records `scene.far_distance` and a `far_terrain` block (resident and drawn tiles, triangles, draw calls, GPU bytes).
+- Output: a summary on stdout (in the launcher's client log) and a JSON file `<config>/benchmark/results/benchmark-<unix time>.json` (on Windows `%APPDATA%\mako-client\benchmark\results`). The file has the version, build hash (when `MAKO_BUILD_HASH` was set at build time), seed, average FPS, 1 % and 0.1 % lows, p99 and worst frame, a frame time histogram, frames for every second, presents per second, GPU name, vendor id, driver, backend, present mode, resolution, window mode, CPU name and the number of logical CPUs.
+- FPS counts every drawn frame (as the title bar and F3 do); presents per second are the frames handed to the screen.
+- Backend: on Windows try the default (D3D12) first, then `--backend vulkan`; on NVIDIA and Intel the faster one can differ from AMD, so run both. `--backend` also works without `--benchmark`.
+- Linux: a bare Xorg session without a compositor is the fastest path (Immediate). XWayland also offers Immediate. Native Wayland only offers Immediate when the compositor has `wp_tearing_control_v1`; without it the client uses Mailbox with the present pacer (see above). On Windows a borderless fullscreen window can get independent flip (direct scan-out) while a normal window is composed by DWM; check the present path with PresentMon when comparing numbers.
+
+## GPU timing per section and GPU cuts (2026-11-15, issue #169)
+
+Measured on 2026-11-15 on the RX 6650 XT PC. All FPS numbers in this section are from a background window with Roblox running in the foreground (checked with GetForegroundWindow during every run: foreground window `Roblox`, not Mako; occlusion was not measured). They are not representative and must not be compared with the earlier ~5k numbers. Windows throttles background and occluded windows (EcoQoS, DWM, present path); this is a likely cause of the unexplained 2x run-to-run variance seen earlier (for example 5k vs 11k). Confirm with a foreground run later.
+
+### GPU timing
+
+Every frame stats run (`MAKO_FRAME_STATS=1 ...`) and every `--benchmark` run now times the frame on the GPU with timestamp queries. `MAKO_GPU_TIMING=0` turns it off (to check that the timestamps themselves do not cost FPS).
+
+- Mode `per section` (D3D12 and Vulkan on desktop GPUs, needs `TIMESTAMP_QUERY_INSIDE_PASSES`): a timestamp after each part of the world pass and after the later passes. Sections: sky, far terrain, terrain opaque, terrain cutout, entities (boxes, entity shadows, entity models), block entities (tile entities, cracks, block outline), translucent, weather, clouds, particles (with beacon beams), hand (with the water overlay), hud and text (with GUI item models), post and blur (motion blur, menu blur, panorama).
+- Mode `per pass` (timestamps only at pass begin and end): only `world pass`, `hand` and `hud and text`.
+- Mode `unsupported`: no GPU table.
+- Results are read back 1 to 8 frames late from a ring of 8 readback buffers that are mapped on the render thread after submit, so nothing waits for the GPU. Frames without a free buffer count as `frames not measured`.
+- Since 2026-11-16 only one frame in eight is timed (averages stay valid; `frames` counts the timed frames, and the max is the worst timed frame). This cuts the timestamp, resolve and readback work from the other seven frames, so benchmark FPS is closer to normal play, which never times the GPU. Results before this date carry the full per-frame cost.
+- Output: a `gpu section` table after the CPU stage table (mean ms per frame, max ms, share of the GPU frame), the same in the benchmark stdout summary, and `result.gpu` in the benchmark JSON (`mode`, `frames`, `skipped_frames`, `avg_frame_ms`, `max_frame_ms`, `sections[]` with `name`, `avg_ms`, `max_ms`, `share_percent`).
+- Timestamps inside a pass are a guide, not exact: the GPU overlaps work, so a section can look cheaper or dearer than it is. Compare sections between runs, and check a cut by FPS too.
+
+### GPU and CPU cuts (all on by default, none changes the picture)
+
+- Sky after solid terrain: the sky now draws at a depth just in front of the far plane, after opaque and cutout terrain, with a depth test, so sky pixels behind terrain are skipped. With far terrain on, the old order stays.
+- Fancy clouds: faces now wind outward and back faces are culled in both cloud passes (unless the camera is inside a cloud), so about half the cloud triangles are not rasterized. The depth pre-pass uses an empty fragment shader. The two passes stay: the second blends at 80 % alpha and needs the depth of the nearest cloud face, like vanilla.
+- Terrain: opaque and cutout are timed apart. They were already drawn front to back, opaque without `discard`, with one multi-draw-indirect call per page and pass.
+- World prepare: when the camera and the sections did not change since the last frame, the visible list, draw groups and indirect commands are reused (only the indirect upload repeats). This helps the still benchmark scene most. The quad count for F3 no longer walks every section a second time when multi-draw is on.
+- HUD: samples at mip level 0 explicitly (all HUD textures have one mip). The HUD was already one batched draw.
+- Small CPU items: the entity shadow vertex list is reused instead of allocated every frame; the tile entity uniform is not written when there are no tile entities.
+
+### Results (2026-11-15, background window, Roblox running, not representative)
+
+Release build with `dev,frame-log`, 1280x720, D3D12, `--no-vsync`, singleplayer save `New World` (render distance 32, still scene, 8 s after 8 s warm-up, fresh config copy per run). The log showed `gpu timing: per section`. No shader, WGSL or validation errors in any run.
+
+| run | GPU timing | FPS | 1% low | 0.1% low | gpu frame avg |
+|---|---|---|---|---|---|
+| 1 | on | 3041 | 286 | 185 | 0.221 ms |
+| 1 | off | 4220 | 347 | 297 | none |
+| 2 | on | 2722 | 277 | 184 | 0.248 ms |
+| 2 | off | 4085 | 320 | 236 | none |
+| 3 | on | 3930 | 317 | 254 | 0.162 ms |
+| 3 | off | 2904 | 255 | 156 | none |
+| mean | on | 3231 | | | |
+| mean | off | 3736 | | | |
+
+The spread inside one setting is larger than the gap between settings, so no conclusion about the cost of the timestamps is possible from a background window. Repeat in the foreground.
+
+`gpu section` table, run 1 (timing on):
+
+```
+gpu section        mean ms    max ms   share
+sky                 0.0034    1.6621    1.5%
+terrain opaque      0.0442    1.1390   20.0%
+terrain cutout      0.0826    2.1157   37.4%
+entities            0.0001    0.0007    0.0%
+block entities      0.0001    0.0411    0.0%
+translucent         0.0002    0.3452    0.1%
+weather             0.0001    0.0002    0.0%
+clouds              0.0040    0.4918    1.8%
+particles           0.0001    0.0003    0.0%
+hand                0.0085    0.4004    3.8%
+hud and text        0.0196    0.3548    8.9%
+post and blur       0.0585    1.7812   26.4%
+```
+
+Terrain cutout, post and blur, and terrain opaque cost the most in runs 1 to 3; clouds are about 0.004 ms, far below terrain.
+
+`mako-client --benchmark --seconds 20` (background window, Roblox in the foreground): average 3823 FPS, 1% low 328, 0.1% low 236, p99 2.672 ms, worst 6.93 ms. 76453 frames rendered, 721 presents per second (about 14,400 presented). `result.gpu` in `benchmark-*.json`: mode `per section`, 76458 frames, 0 skipped, avg 0.143 ms, max 4.60 ms. Shares: sky 6.2 %, terrain opaque 21.1 %, terrain cutout 14.5 %, clouds 4.1 %, hand 6.3 %, hud and text 8.0 %, post and blur 38.4 % (0.055 ms with no blur active; worth a look). The launcher Benchmark path was not run (needs clicks).
+
+### What to measure
+
+1. Same build, `MAKO_GPU_TIMING=0` vs default: FPS should be the same within noise.
+2. The `gpu section` table at 1280x720: expect the sum near the 0.2 ms GPU frame seen before; clouds should be lower than terrain now.
+3. FPS vs the 4858-5052 FPS run above (same scene and command).
+4. Look at the sky at sunrise and sunset, stars at night, the sun and moon behind hills, fancy clouds from below, from above and from inside a cloud: nothing should look different from the previous build.
+
+## Foreground, full power (2026-11-15, issue #169)
+
+Machine: Windows 11, Ryzen 7 5800X, Radeon RX 6650 XT, monitor 2560x1440, D3D12, Immediate with the 1 ms present pacer. Release build with `dev,frame-log`, `--no-vsync`, Roblox and Valorant closed, normal priority, all cores. Branch = `perf/windows-fps-169` at `09d5740`. Main = `5207adf` (built in a separate worktree with its own target folder, same features, removed afterwards). Every run: a fresh copy of the config, the Mako window brought to the front with `SetForegroundWindow`, and `GetForegroundWindow` sampled about every 0.7 s. Every run was 100 % foreground except where noted. World runs: singleplayer save `New World` (render distance 32, still scene), 8 s warm-up, 10 s recorded. Runs were interleaved (branch with GPU timing, main, branch without GPU timing).
+
+An earlier set of series was thrown away: the runner kept `MAKO_*` variables from one run in the next (for example `MAKO_GPU_TIMING=0` and `MAKO_FRAME_STATS_WORLD` leaked into later runs, so GPU timing was off and the demo scene was not the demo). All numbers below are from a clean series where every run starts with no `MAKO_*` variables left over.
+
+### Top FPS
+
+14268 FPS: demo scene, 1280x720, branch (GPU timing on). Next: 12221 in the benchmark scene at 1280x720 (earlier series, GPU timing off). Singleplayer `New World` at 1280x720 stays near 4400-5000.
+
+### Singleplayer world, 1280x720 (3 interleaved rounds)
+
+| run | FPS | 1 % low | 0.1 % low |
+|---|---|---|---|
+| branch, GPU timing on, 1 | 4497 | 1559 | 785 |
+| branch, GPU timing on, 2 | 4387 | 1088 | 649 |
+| branch, GPU timing on, 3 | 4414 | 1041 | 592 |
+| branch, GPU timing off, 1 (25/26 foreground samples) | 4996 | 1944 | 1061 |
+| branch, GPU timing off, 2 | 4406 | 1554 | 707 |
+| branch, GPU timing off, 3 | 4657 | 1821 | 829 |
+| main, 1 (18/26 foreground samples, window lost focus) | 2606 | 518 | 208 |
+| main, 2 | 3316 | 1331 | 699 |
+| main, 3 | 3431 | 1288 | 655 |
+
+| | mean FPS | mean 1 % low |
+|---|---|---|
+| branch, timing on | 4433 | 1229 |
+| branch, timing off | 4686 | 1773 |
+| main (runs 2 and 3) | 3374 | 1310 |
+
+The branch is about 31 % faster than main (timing on) and 39 % faster (timing off). The GPU timestamps cost about 5 % of FPS and make the 1 % low worse (the readback adds rare 2 ms frames; `gpu max` is about 2 ms in these runs); the FPS spread inside one setting is about as large as the gap, so treat 5 % as an upper estimate. Presented frames are 880-910 per second in all of them.
+
+`gpu section` table, branch, timing on, run 2 (the sum is 0.1418 ms; `post and blur` is below 0.0001 ms and not listed):
+
+```
+gpu section        mean ms    max ms   share
+sky                 0.0049    1.5409    3.5%
+terrain opaque      0.0897    0.2371   63.3%
+terrain cutout      0.0360    1.9529   25.4%
+entities            0.0014    0.1930    1.0%
+block entities      0.0012    0.1895    0.8%
+translucent         0.0002    0.1570    0.1%
+weather             0.0001    0.0008    0.0%
+clouds              0.0034    0.1878    2.4%
+particles           0.0001    0.0041    0.1%
+hand                0.0024    0.1570    1.7%
+hud and text        0.0024    0.1480    1.7%
+```
+
+The GPU frame averaged 0.141-0.142 ms in all three runs (about 62 % of the 0.23 ms frame time). Terrain opaque and cutout are 89 % of it.
+
+### Other scenes (branch, timing on)
+
+| scene | run | FPS | 1 % low | 0.1 % low | presented/s | gpu frame avg |
+|---|---|---|---|---|---|---|
+| world, borderless fullscreen 2560x1440 | 1 | 4339 | 1530 | 585 | 1597 | 0.087 ms |
+| world, borderless fullscreen 2560x1440 | 2 | 2383 | 550 | 174 | 1399 | 0.274 ms |
+| world, 320x180 window | 1 | 4700 | 1848 | 820 | 890 | 0.056 ms |
+| world, 320x180 window | 2 | 4833 | 1885 | 827 | 890 | 0.031 ms |
+| world, 320x180 window | 3 | 4880 | 1809 | 785 | 899 | 0.048 ms |
+| demo scene, 1280x720, branch | 1 | 10378 | 2251 | 1260 | 946 | 0.061 ms |
+| demo scene, 1280x720, branch | 2 | 14268 | 2883 | 1465 | 960 | 0.032 ms |
+| demo scene, 1280x720, main | 1 | 8409 | 2744 | 1601 | 948 | none |
+| demo scene, 1280x720, main | 2 | 8478 | 2685 | 1537 | 947 | none |
+
+- The demo scene is `MAKO_FRAME_STATS=1 MAKO_FRAME_STATS_DEMO=1 MAKO_FRAME_STATS_WINDOW=1280x720`. Branch mean 12323 FPS against 8444 for main (+46 %). The founder's ~11k in the old demo is reproduced on the branch (and 8.4k on main), so the demo is much cheaper than the singleplayer world.
+- 320x180 gives no gain over 1280x720 any more (4804 against 4433-4686). Earlier (background window) it nearly doubled FPS. The GPU frame is now 0.03-0.14 ms, so the frame is bound by the CPU side (about 0.2 ms: `build: hud`, `submit`, `uploads`, `finish`), not by pixels.
+- Fullscreen run 1 (4339) is as fast as the window; run 2 (2383) is the slow state of the same bimodal behaviour seen in other scenes. In fullscreen about 1400-1600 frames per second are presented (not 900), so the 1 ms present pacer does not limit it the same way.
+- `gpu section` in the demo (run 2): sky 22.5 %, terrain opaque 51.2 %, clouds 10.7 %, hand 6.6 %, hud and text 7.3 %, terrain cutout 0.8 %. In fullscreen (run 1): terrain opaque 42.0 %, sky 31.4 %, hand 8.2 %, clouds 7.4 %, terrain cutout 6.1 %.
+
+### `mako-client --benchmark --seconds 30` (foreground 57/57 samples both runs, 1280x720, window, Immediate, timing on)
+
+| run | FPS | 1 % low | 0.1 % low | p99 | worst | frames | presents/s | result.gpu |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 8826 | 2014 | 1130 | 0.306 ms | 2.75 ms | 264787 | 940 | per section, 264788 frames, 0 skipped, avg 0.0704 ms, max 1.95 ms |
+| 2 | 6339 | 2378 | 1070 | 0.270 ms | 3.01 ms | 190169 | 928 | per section, 190171 frames, 0 skipped, avg 0.0457 ms, max 1.92 ms |
+
+Shares: run 1 sky 11.8 %, terrain opaque 27.1 %, terrain cutout 47.9 %, clouds 4.9 %, hand 3.7 %, hud and text 2.8 %. Run 2 sky 17.4 %, terrain opaque 43.2 %, terrain cutout 18.9 %, clouds 7.3 %, hand 5.9 %, hud and text 4.1 %. Rendered frames are about 7 to 9 times the presented ones. Earlier benchmark runs in the discarded series (GPU timing off by mistake) gave 7314, 12221, 8614, 8624 and 8448 FPS, so the benchmark spans 6.3k to 12.2k in the foreground.
+
+### Foreground against covered window (world, 1280x720, branch, timing on)
+
+| run | FPS | 1 % low | 0.1 % low | foreground samples |
+|---|---|---|---|---|
+| foreground 1 | 4888 | 1888 | 831 | 26/26 |
+| foreground 2 | 4849 | 1996 | 934 | 26/26 |
+| covered (maximized Notepad on top) 1 | 3275 | 770 | 528 | 5/25 |
+| covered 2 | 4152 | 2060 | 1204 | 5/25 |
+
+Covered mean 3714 FPS against 4869 in the foreground (-24 %, range -15 % to -33 %); the lost-focus main run (2606) is in line. So the background or occluded penalty is confirmed but it is about 1.3x, not 2x. It does not explain 5k against 11k: in the foreground the same build still went from 6.3k to 12.2k (benchmark), 10.4k to 14.3k (demo) and 2.4k to 4.3k (fullscreen) between runs of the same setting, while the world at 1280x720 stays tight (4387-4996). The cause of the bimodal runs is still unknown (GPU clock state and DWM presentation mode are the suspects; PresentMon is not installed).
+
+### Notes
+
+- No shader, WGSL or validation errors and no panics in any run of the clean series.
+- Not measured: PresentMon (present path, independent flip in fullscreen), Vulkan, input latency.
+
+## Run-to-run swing (2026-11-15, issue #169)
+
+Same PC (Ryzen 7 5800X, RX 6650 XT, 2560x1440 monitor, power plan High performance), D3D12, Immediate with the 1 ms present pacer, release build with `dev,frame-log`, `mako-client --benchmark --seconds 30` (10 s warm-up, 1280x720 window) unless noted. Every run: no `MAKO_*` variables left over, the window pushed to the front with `SetForegroundWindow` and `GetForegroundWindow` sampled every 0.7 s (57 samples per run), `typeperf` sampling `% Processor Performance`, `% Processor Time` and GPU 3D use every second. Config: the founder's own (`%APPDATA%\mako-client`, mods file `offline-MakoDev.json`) unless "fresh" (a copy of `options.txt`, `servers.json`, `settings.json` only, no mods file, like the earlier series).
+
+### What was logged
+
+- New in frame stats and the benchmark (`result.threads` in the JSON, `thread main|encode|render:` lines on stderr): for the main, `mako-encode` and `mako-render` threads, which logical CPU they ran on (`GetCurrentProcessorNumber`, sampled every 16th frame), how often the CPU changed between samples (`moves`) and how often the thread went to sleep after its 300 µs spin (`sleeps`).
+- New in the benchmark (`world` in the JSON, `terrain:` line on stdout): terrain sections, visible, occluded, quads and draw calls at the end of the run.
+- A temporary timer inside the `build: hud` stage (the scene build on the main thread, not committed) and a temporary count of the mobs drawn per frame.
+
+### Threads, power throttling, timers: no effect
+
+| setting (same build, founder config) | runs (FPS) |
+| --- | --- |
+| default | 5965, 5815, 5684, 6336, 6063, 6538, 5770 |
+| process affinity one logical CPU per core (`0x5555`, no SMT sharing) | 5826, 5523 |
+| process priority High | 6322, 6288 |
+| main, encode, render pinned to CPUs 2, 4, 6 | 5968, 5824 |
+| thread priority above normal + thread and process EcoQoS off + `timeBeginPeriod(1)` | 4784 (window lost focus, 22/57), 6212 |
+| all of the above | 5914, 5840 |
+
+- The threads move a lot (the render thread changes CPU at about 6 of 10 samples), main and encode often share core 0 (CPUs 0/1) or core 4 (CPUs 8/9), sleeps are rare (under 2,500 in 30 s for 180,000 frames). None of this matched the fast or slow runs, and none of the settings moved the result outside the spread. CPU `% Processor Performance` was 116-122 % in every run. So no thread or power API change was committed.
+
+### The variable that matches: animals in view
+
+`build: hud` (the scene build: entities, mobs, hand, shadows) was the stage that changed between the old fast and slow runs (earlier series, fresh config):
+
+| old run | FPS | `build: hud` mean |
+| --- | --- | --- |
+| E_bench_2 | 12221 | 0.026 ms |
+| L_bench_1 | 10657 | 0.041 ms |
+| R_bench_1 | 8826 | 0.030 ms |
+| E_bench_1 | 7314 | 0.088 ms |
+| R_bench_2 | 6339 | 0.105 ms |
+
+Inside it, only `push_mobs` changed. Mobs drawn per frame, with the blur fix below:
+
+| run | FPS | mobs drawn per frame | `push_mobs` mean |
+| --- | --- | --- | --- |
+| M4 | 8764 | 15.3 | 0.043 ms |
+| M2 | 7021 | 25.0 | 0.075 ms |
+| M3 | 6556 | 24.8 | 0.088 ms |
+| M1 | 5656 | 36.9 | 0.109 ms |
+
+Each visible mob costs about 3 µs of main-thread CPU per frame (the model is built on the CPU like vanilla). The benchmark world creates its animals when chunks are generated, from a random generator seeded by the clock and fed chunk by chunk in the order the terrain threads finish, so every run had a different herd in front of the camera. This is the 2x swing in the benchmark (and the demo-free world scenes with mobs walking in and out of view), not Windows scheduling.
+
+Fix (`c5667f2`): each chunk's animals now come from a generator seeded by a session seed and the chunk position, so the order the chunks arrive in no longer matters (like vanilla, where chunk animals depend on the world seed and chunk position). The benchmark uses a fixed session seed (the world seed). Normal play keeps a clock seed.
+
+### Second cut: region blur that was never drawn
+
+The founder's FPS counter has `blur: true` and `background: false`. With any HUD mod set to blur, the frame ran the blur (two blur passes, a copy pass, no merged overlay) although nothing sampled the blurred image: `finish` on the encode thread was 0.088 ms with the founder's config against 0.037 ms with a fresh one, and `post and blur` was 0.049 ms of GPU time (46 % of the GPU frame). Now the region blur only runs when the HUD actually draws a blurred panel this frame (`a542b03`). Same pixels.
+
+### Before and after (interleaved, founder config, foreground 57/57 in every run)
+
+| build | runs (FPS) | min | max | mean |
+| --- | --- | --- | --- | --- |
+| before (`bd5e5a9` + thread log) | 5734, 5006, 6252, 6265 | 5006 | 6265 | 5814 |
+| after (`c5667f2`) | 3902, 6902, 7035, 6798 | 3902 | 7035 | 6159 |
+| after, without the GPU outlier | 6902, 7035, 6798 | 6798 | 7035 | 6912 |
+| after, separate series (`P4`, same code) | 6851, 6960, 6940, 6868 | 6851 | 6960 | 6905 |
+| after, separate series with terrain stats (foreground 57/57) | 6893, 6900 | | | |
+
+- The same mobs now: 24-26 drawn per frame in every after run (before: 15 to 37).
+- 7 of 8 after runs land at 6.8-7.0k (spread under 3.5 %). The founder config is now +19 % (6912 against 5814 mean) on top of the steadier number.
+- Fresh config without the mods file, blur fix only, random mobs: 9744 and 10206 FPS.
+
+### Still open: a rare slow GPU state for terrain
+
+One run in eight (`AB-B1`, 3902 FPS) was GPU-bound: GPU frame 0.194 ms instead of 0.045 ms, all of it terrain (`terrain cutout` 0.127 ms instead of 0.0086 ms, `terrain opaque` 0.054 instead of 0.0195 ms), while sky, clouds and HUD were as fast as usual. So it is not the GPU clock (that would slow every section). It held for the whole run. Before the fix the same happens: cutout 0.030-0.034 ms in `AB-A1` and `AB-A2`, 0.0085 in `AB-A3` and `AB-A4`, and earlier runs showed cutout at 18-48 % of the GPU frame. In the terrain-stats series, 5 of 6 runs ended with 88 visible and about 148 occluded sections (68,000 quads, cutout 0.0086 ms) and one ended with 76 visible and 20 occluded sections (cutout 0.0198 ms), so the visibility (cave culling) result or the terrain itself (trees across chunk borders) differs between runs. The `terrain:` line in the benchmark now records this per run; the next step is to log it per second and compare a slow and a fast run.
+
+The last four runs of that series (`T3` to `T6`) lost the foreground (22, 32, 0 and 0 of 57 samples) because the PC was in use, so measuring stopped there.
+
+## CPU frame cuts without measurement (2026-11-16, issue #169)
+
+The founder was using the PC, so these changes are checked only by unit tests and by byte-identical offscreen screenshots (`--screenshot` before and after for `mobs`, `mobs-farm`, `particles`, `clouds-fancy`, `clouds-sunset`, `weather-rain`, `weather-thunder`, `lighting`, `hand-block-new`, `inventory-hud`, `mods-hud`; `tiles` differs between two runs of the same build because the beacon beam animates with wall time, and looks the same). **Not measured yet:** run interleaved benchmarks (`--benchmark --no-mobs`, at least 4 runs each, foreground only) before and after each change.
+
+- `--no-mobs` benchmark option: no animals or monsters spawn in the benchmark world, to measure the engine alone.
+- Fewer buffer writes per frame. Every `queue.write_buffer` makes wgpu create a staging buffer, and the render thread applies the deferred writes before submit. The UI screen uniform (written every frame because of the glint clock), the cloud, tile entity, entity shadow and particle uniforms now live in the shared frame uniform buffer (one write), and shadow vertices and particle instances go into the frame arena (one write). A still frame with clouds now has 2 buffer writes instead of 4; with shadows, particles and tile entities, 2 instead of up to 12.
+- Entity shadows used the raw queue, so their writes skipped the deferred write list and could reach the GPU before the previous frame was submitted. They now go through the frame buffers like the rest.
+- GPU timing in benchmark and frame stats runs times one frame in eight (see GPU timing above).
+
+## Input latency log (2026-11-16, issue #169): not measured yet
+
+Tool only; no numbers have been recorded with it yet.
+
+Build with the dev-only `frame-log` feature and set `MAKO_LATENCY_OUT=<file.csv>`. The run keeps VSync and Max Framerate from the options (unlike `MAKO_BENCH_OUT`), starts counting at the first in-game frame and closes the client after `MAKO_LATENCY_SECONDS` (default 20) following `MAKO_LATENCY_WARMUP` (default 0) seconds. Example in PowerShell: `$env:MAKO_LATENCY_OUT='latency.csv'; cargo run --release -p mako-client --features dev,frame-log -- --no-vsync`, then join a world, move the mouse and load chunks. It can run together with `MAKO_FRAME_STATS=1`, which adds the GPU time per section.
+
+One CSV row per frame that was shown (present call returned on the render thread):
+
+- `frame_ms`: time since the previous shown frame.
+- `input_to_present_ms`: first input event (mouse motion, key or mouse button) the frame used, to present returning. Input from frames that were drawn but not shown counts for the next shown frame. Empty when the frame had no new input.
+- `input_age_ms`: that input event to the camera read.
+- `camera_to_present_ms`: camera read to present returning.
+- `pump_ms`: mesh queue time since the previous shown frame (it now runs after the frame is handed to the render thread).
+- `acquire_ms`, `draw_ms`, `wait_ms`: main thread: surface acquire, uploads plus encoding, time blocked on the frame threads.
+- `submit_ms`: hand-off to the frame threads until submit returned (encode thread `finish`, queueing, deferred writes, submit).
+- `present_ms`: the present call.
+- `unshown_frames`: frames drawn but not shown since the previous shown frame (present pacer).
+- `mesh_pending`: mesh queue length.
+
+The header has the adapter, backend, present mode, VSync, the frame cap and summaries (count, mean, median, p99, max) for all, loading (mesh queue not empty) and idle frames.
+
+This is not input to photon. The OS input stack, the compositor, frames queued in the driver and scanout are outside it; measure those with PresentMon or a camera.
+## One-chunk terrain and the FPS numbers since 2026-11-15 (issue #169)
+
+Every release build since 4ecbf2e turned off wgpu's indirect draw validation. On D3D12 wgpu only gives `@builtin(instance_index)` the `first_instance` of an indirect draw when that pass runs (see the `VALIDATION_INDIRECT_CALL` docs in wgpu-types). The terrain shader reads the section origin by instance index, so every section used slot 0's origin and all terrain was drawn on top of one chunk. The stats still counted the sections as drawn. Fixed in 0c10b0f: validation stays on whenever the instance can pick D3D12 (it is off only for Vulkan-only instances).
+
+So every release FPS number after 4ecbf2e, on this branch and on `test/dev-2026-11-16`, is from a frame without real terrain, including the 9-11k FPS runs. The three runs of 2026-11-16 11:57-11:58 (8696, 9275, 9169 FPS) also had 0 sections: the benchmark world did not open (`cannot remove the previous benchmark world`), and the run measured the empty scene.
+
+`mako-client --benchmark --seconds 10 --warmup 8 --no-mobs`, 1280x720 window, D3D12, Immediate, RX 6650 XT, `test/dev-2026-11-16` with the fix merged, no `MAKO_*` variables, the founder's apps (Discord, Medal) running:
+
+| Build | Terrain on screen | Sections / visible / quads | FPS |
+|---|---|---|---|
+| validation off (before the fix), 5 s | no, sky only | 629 / 88 / 68042 | 14428 |
+| fix, run 1 | yes | 634 / 90 / 70228 | 2306 (outlier, 1 % low 154) |
+| fix, run 2 | yes | 629 / 87 / 68041 | 6590 |
+| fix, run 4 | yes | 683 / 95 / 67669 | 6817 |
+| fix, run 5 | yes | 795 / 92 / 46248 | 9226 |
+
+With real terrain the build runs at 6.6-6.8k FPS in the usual scene (629-683 sections). Runs 4 and 5 loaded a different set of sections, so the benchmark scene is not fixed yet: the drawn quad count is now in the result and must match before two runs are compared.

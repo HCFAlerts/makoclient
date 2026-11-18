@@ -339,6 +339,11 @@ impl Hud {
         self.chat.links_prompt()
     }
 
+    #[cfg(test)]
+    pub fn chat_message_texts(&self) -> Vec<String> {
+        self.chat.message_texts()
+    }
+
     pub fn can_send_chat(&self, text: &str) -> bool {
         self.chat.can_send(text)
     }

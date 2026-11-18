@@ -83,10 +83,14 @@ impl Target {
     }
 }
 
+pub fn protocol_view_distance(chunks: u8) -> i8 {
+    chunks.min(crate::game_options::MAX_VANILLA_RENDER_DISTANCE) as i8
+}
+
 fn open(target: &Target) -> Result<Connection> {
     let mut config = ClientConfig::default();
     if let Some(chunks) = target.view_distance {
-        config.view_distance = i8::try_from(chunks).unwrap_or(i8::MAX);
+        config.view_distance = protocol_view_distance(chunks);
     }
     let Some(session) = &target.session else {
         return Ok(connect_offline_with(
@@ -1339,7 +1343,7 @@ fn merge(existing: Option<Column>, update: Column) -> Column {
 }
 
 fn mark_column(pos: ColumnPos, out: &mut Vec<SectionPos>) {
-    for (dx, dz) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+    for (dx, dz) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (dx, dz))) {
         for y in 0..SECTIONS_PER_COLUMN as i32 {
             out.push(SectionPos {
                 x: pos.x + dx,
@@ -1632,9 +1636,10 @@ mod tests {
     fn column_marks_neighbours() {
         let mut out = Vec::new();
         mark_column(ColumnPos { x: 2, z: -3 }, &mut out);
-        assert_eq!(out.len(), 5 * SECTIONS_PER_COLUMN);
+        assert_eq!(out.len(), 9 * SECTIONS_PER_COLUMN);
         assert!(out.contains(&SectionPos { x: 3, y: 15, z: -3 }));
         assert!(out.contains(&SectionPos { x: 2, y: 0, z: -4 }));
+        assert!(out.contains(&SectionPos { x: 1, y: 3, z: -2 }));
     }
 
     #[test]

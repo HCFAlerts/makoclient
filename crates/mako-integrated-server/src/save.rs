@@ -854,6 +854,27 @@ mod tests {
     }
 
     #[test]
+    fn chunks_at_far_and_negative_coordinates_round_trip() {
+        let spots = [
+            (1000, 1000),
+            (-1000, 50),
+            (-1_000_000, -1_000_000),
+            (i32::MAX / 16, i32::MIN / 16),
+            (i32::MIN, i32::MAX),
+        ];
+        let mut store = ChunkStore::default();
+        for (index, (cx, cz)) in spots.into_iter().enumerate() {
+            store.insert(cx, cz, chunk(16 + index as u16));
+        }
+        let loaded = ChunkStore::decode(&store.encode()).expect("decode");
+        assert_eq!(loaded, store);
+        for (index, (cx, cz)) in spots.into_iter().enumerate() {
+            assert_eq!(loaded.get(cx, cz), Some(&chunk(16 + index as u16)));
+        }
+        assert!(loaded.get(1000, -1000).is_none());
+    }
+
+    #[test]
     fn truncated_and_flipped_chunk_files_are_errors() {
         let bytes = store().encode();
         for cut in [0, 3, 9, 12, bytes.len() / 2, bytes.len() - 1] {

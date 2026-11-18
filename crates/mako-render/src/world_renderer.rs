@@ -28,6 +28,7 @@ const VERTEX_SIZE: u64 = std::mem::size_of::<PackedVertex>() as u64;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SECTION_EXTENT: f32 = 16.0;
 const INDIRECT_STRIDE: u64 = std::mem::size_of::<DrawIndexedIndirect>() as u64;
+const REGION_CHUNKS: i32 = 8;
 
 pub fn vertex_page_len(device_type: wgpu::DeviceType, max_buffer_size: u64) -> u32 {
     let want = match device_type {
@@ -51,6 +52,55 @@ struct DrawIndexedIndirect {
     first_index: u32,
     base_vertex: i32,
     first_instance: u32,
+}
+
+struct Region {
+    slots: Vec<u32>,
+    min_y: i32,
+    max_y: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    Outside,
+    Partial,
+    Inside,
+}
+
+fn region_of(pos: SectionPos) -> (i32, i32) {
+    (
+        pos.x.div_euclid(REGION_CHUNKS),
+        pos.z.div_euclid(REGION_CHUNKS),
+    )
+}
+
+fn region_reach(region: (i32, i32), eye: Vec3, chunks: Option<u32>) -> Reach {
+    let Some(chunks) = chunks else {
+        return Reach::Inside;
+    };
+    let chunks = i64::from(chunks);
+    let span = |index: i32, eye: f32| {
+        let eye = (eye / SECTION_EXTENT).floor() as i64;
+        let low = i64::from(index) * i64::from(REGION_CHUNKS);
+        let high = low + i64::from(REGION_CHUNKS) - 1;
+        let near = if eye < low {
+            low - eye
+        } else if eye > high {
+            eye - high
+        } else {
+            0
+        };
+        (near, (low - eye).abs().max((high - eye).abs()))
+    };
+    let (near_x, far_x) = span(region.0, eye.x);
+    let (near_z, far_z) = span(region.1, eye.z);
+    if near_x.max(near_z) > chunks {
+        Reach::Outside
+    } else if far_x.max(far_z) <= chunks {
+        Reach::Inside
+    } else {
+        Reach::Partial
+    }
 }
 
 struct DrawGroup {
@@ -107,6 +157,7 @@ struct GpuSection {
 struct Visible {
     dist: f32,
     slot: u32,
+    page: u32,
     faces: u8,
 }
 
@@ -128,7 +179,10 @@ pub struct WorldRenderer {
     slots: Vec<Option<GpuSection>>,
     free_slots: Vec<u32>,
     lookup: HashMap<SectionPos, u32>,
+    regions: HashMap<(i32, i32), Region>,
+    resident_vertices: u64,
     visible: Vec<Visible>,
+    by_page: Vec<Visible>,
     occlusion: Occlusion,
     occlusion_enabled: bool,
     render_distance: Option<u32>,
@@ -149,6 +203,8 @@ pub struct WorldRenderer {
     indirect: Vec<DrawIndexedIndirect>,
     draw_groups: [Vec<DrawGroup>; 3],
     stats: WorldStats,
+    generation: u64,
+    prepared: Option<(Mat4, Vec3, u64)>,
 }
 
 pub fn within_render_distance(pos: SectionPos, eye: Vec3, chunks: Option<u32>) -> bool {
@@ -565,7 +621,10 @@ impl WorldRenderer {
             slots: Vec::new(),
             free_slots: Vec::new(),
             lookup: HashMap::new(),
+            regions: HashMap::new(),
+            resident_vertices: 0,
             visible: Vec::new(),
+            by_page: Vec::new(),
             occlusion: Occlusion::default(),
             occlusion_enabled: true,
             render_distance: None,
@@ -586,6 +645,8 @@ impl WorldRenderer {
             indirect: Vec::new(),
             draw_groups: [Vec::new(), Vec::new(), Vec::new()],
             stats: WorldStats::default(),
+            generation: 0,
+            prepared: None,
         }
     }
 
@@ -653,7 +714,12 @@ impl WorldRenderer {
     }
 
     pub fn update_section(&mut self, pos: SectionPos, mesh: SectionMesh) {
+        self.upload_section(pos, &mesh);
+    }
+
+    pub fn upload_section(&mut self, pos: SectionPos, mesh: &SectionMesh) {
         profiling::scope!("update_section");
+        self.generation += 1;
         self.occlusion.record(pos, mesh.connectivity);
         if mesh.is_empty() || mesh.quad_count() > MAX_QUADS_PER_SECTION as usize {
             self.drop_resident(pos);
@@ -678,6 +744,14 @@ impl WorldRenderer {
                     }
                 };
                 self.lookup.insert(pos, slot);
+                let region = self.regions.entry(region_of(pos)).or_insert(Region {
+                    slots: Vec::new(),
+                    min_y: pos.y,
+                    max_y: pos.y,
+                });
+                region.slots.push(slot);
+                region.min_y = region.min_y.min(pos.y);
+                region.max_y = region.max_y.max(pos.y);
                 slot
             }
         };
@@ -706,6 +780,7 @@ impl WorldRenderer {
             u64::from(slot) * (PALETTE_SIZE * 4) as u64,
             bytemuck::cast_slice(&mesh.tints),
         );
+        self.resident_vertices += u64::from(len);
         self.slots[slot as usize] = Some(GpuSection {
             pos,
             min,
@@ -724,7 +799,10 @@ impl WorldRenderer {
     }
 
     pub fn set_occlusion_culling(&mut self, enabled: bool) {
-        self.occlusion_enabled = enabled;
+        if self.occlusion_enabled != enabled {
+            self.occlusion_enabled = enabled;
+            self.generation += 1;
+        }
     }
 
     pub fn set_fog(&self, fog: &FogUniform) {
@@ -733,7 +811,11 @@ impl WorldRenderer {
     }
 
     pub fn set_render_distance(&mut self, chunks: Option<u32>) {
-        self.render_distance = chunks;
+        if self.render_distance != chunks {
+            self.render_distance = chunks;
+            self.occlusion.set_view_chunks(chunks);
+            self.generation += 1;
+        }
     }
 
     pub fn set_sun_brightness(&mut self, brightness: f32) {
@@ -851,6 +933,7 @@ impl WorldRenderer {
     }
 
     pub fn clear(&mut self) {
+        self.generation += 1;
         self.occlusion.clear();
         let resident: Vec<SectionPos> = self.resident_positions().collect();
         for pos in resident {
@@ -859,6 +942,7 @@ impl WorldRenderer {
     }
 
     pub fn remove_section(&mut self, pos: SectionPos) {
+        self.generation += 1;
         self.occlusion.forget(pos);
         self.drop_resident(pos);
     }
@@ -870,11 +954,19 @@ impl WorldRenderer {
         self.release_allocation(slot);
         self.slots[slot as usize] = None;
         self.free_slots.push(slot);
+        let key = region_of(pos);
+        if let Some(region) = self.regions.get_mut(&key) {
+            region.slots.retain(|s| *s != slot);
+            if region.slots.is_empty() {
+                self.regions.remove(&key);
+            }
+        }
     }
 
     fn release_allocation(&mut self, slot: u32) {
         if let Some(s) = self.slots[slot as usize].take() {
             self.pages[s.page as usize].free.free(s.offset, s.len);
+            self.resident_vertices -= u64::from(s.len);
         }
     }
 
@@ -918,6 +1010,12 @@ impl WorldRenderer {
             extra: self.light_extra(),
         };
         uniforms.set(Slot::World, bytemuck::bytes_of(&uniform));
+        let key = (*view_proj, eye, self.generation);
+        if self.prepared == Some(key) {
+            self.reupload_indirect(arena);
+            return;
+        }
+        self.prepared = Some(key);
         let frustum = Frustum::from_view_proj(view_proj);
         self.visible.clear();
         let reached = if self.occlusion_enabled {
@@ -926,33 +1024,95 @@ impl WorldRenderer {
             None
         };
         let occlusion_active = reached.is_some();
-        let mut resident = 0u64;
-        let mut sections = 0u32;
+        let resident = self.resident_vertices;
+        let sections = self.lookup.len() as u32;
         let mut occluded = 0u32;
-        for (slot, section) in self.slots.iter().enumerate() {
-            let Some(s) = section else { continue };
-            sections += 1;
-            resident += u64::from(s.len);
-            if !within_render_distance(s.pos, eye, self.render_distance) {
+        for (&key, region) in &self.regions {
+            let reach = region_reach(key, eye, self.render_distance);
+            if reach == Reach::Outside {
                 continue;
             }
-            if !frustum.intersects_aabb(s.min, s.min + Vec3::splat(SECTION_EXTENT)) {
+            let extent = SECTION_EXTENT * REGION_CHUNKS as f32;
+            let min = Vec3::new(
+                key.0 as f32 * extent,
+                region.min_y as f32 * SECTION_EXTENT,
+                key.1 as f32 * extent,
+            );
+            let max = Vec3::new(
+                min.x + extent,
+                (region.max_y + 1) as f32 * SECTION_EXTENT,
+                min.z + extent,
+            );
+            if !frustum.intersects_aabb(min, max) {
                 continue;
             }
-            if reached.is_some_and(|r| !r.contains(s.pos)) {
-                occluded += 1;
-                continue;
+            for &slot in &region.slots {
+                let Some(s) = &self.slots[slot as usize] else {
+                    continue;
+                };
+                if reach == Reach::Partial
+                    && !within_render_distance(s.pos, eye, self.render_distance)
+                {
+                    continue;
+                }
+                if !frustum.intersects_aabb(s.min, s.min + Vec3::splat(SECTION_EXTENT)) {
+                    continue;
+                }
+                if reached.is_some_and(|r| !r.contains(s.pos)) {
+                    occluded += 1;
+                    continue;
+                }
+                let center = s.min + Vec3::splat(SECTION_EXTENT * 0.5);
+                self.visible.push(Visible {
+                    dist: (center - eye).length_squared(),
+                    slot,
+                    page: s.page,
+                    faces: facing_mask(eye, s.min, s.min + Vec3::splat(SECTION_EXTENT)),
+                });
             }
-            let center = s.min + Vec3::splat(SECTION_EXTENT * 0.5);
-            self.visible.push(Visible {
-                dist: (center - eye).length_squared(),
-                slot: slot as u32,
-                faces: facing_mask(eye, s.min, s.min + Vec3::splat(SECTION_EXTENT)),
-            });
         }
         self.visible
             .sort_unstable_by(|a, b| a.dist.total_cmp(&b.dist));
+        self.by_page.clear();
+        self.by_page.extend_from_slice(&self.visible);
+        self.by_page.sort_by_key(|v| v.page);
 
+        let (draw_calls, quads) = if self.multi_draw {
+            let groups = self.build_indirect(arena);
+            let quads = self
+                .indirect
+                .iter()
+                .map(|draw| u64::from(draw.index_count / 6))
+                .sum();
+            (groups, quads)
+        } else {
+            self.count_direct_draws()
+        };
+        self.stats = WorldStats {
+            sections,
+            resident_vertices: resident,
+            pages: self.pages.len() as u32,
+            gpu_bytes: self.pages.len() as u64 * u64::from(self.page_vertices) * VERTEX_SIZE,
+            visible_sections: self.visible.len() as u32,
+            culled_sections: sections - self.visible.len() as u32 - occluded,
+            occluded_sections: occluded,
+            occlusion_active,
+            draw_calls,
+            drawn_quads: quads,
+        };
+    }
+
+    fn reupload_indirect(&mut self, arena: &mut FrameArena) {
+        if !self.multi_draw || self.indirect.is_empty() {
+            return;
+        }
+        self.indirect_slice = arena.upload(bytemuck::cast_slice(&self.indirect));
+        if self.indirect_slice.is_none() {
+            self.prepared = None;
+        }
+    }
+
+    fn count_direct_draws(&self) -> (u32, u64) {
         let mut draw_calls = 0;
         let mut quads = 0u64;
         for v in &self.visible {
@@ -966,21 +1126,7 @@ impl WorldRenderer {
                 }
             }
         }
-        if self.multi_draw {
-            draw_calls = self.build_indirect(arena);
-        }
-        self.stats = WorldStats {
-            sections,
-            resident_vertices: resident,
-            pages: self.pages.len() as u32,
-            gpu_bytes: self.pages.len() as u64 * u64::from(self.page_vertices) * VERTEX_SIZE,
-            visible_sections: self.visible.len() as u32,
-            culled_sections: sections - self.visible.len() as u32 - occluded,
-            occluded_sections: occluded,
-            occlusion_active,
-            draw_calls,
-            drawn_quads: quads,
-        };
+        (draw_calls, quads)
     }
 
     fn push_section_draws(&mut self, kind: usize, v: &Visible) {
@@ -1028,8 +1174,8 @@ impl WorldRenderer {
                     self.push_section_draws(kind, &v);
                 }
             } else {
-                for i in 0..self.visible.len() {
-                    let v = self.visible[i];
+                for i in 0..self.by_page.len() {
+                    let v = self.by_page[i];
                     self.push_section_draws(kind, &v);
                 }
             }
@@ -1038,17 +1184,24 @@ impl WorldRenderer {
         if !self.indirect.is_empty() {
             self.indirect_slice = arena.upload(bytemuck::cast_slice(&self.indirect));
             if self.indirect_slice.is_none() {
+                self.prepared = None;
                 for groups in &mut self.draw_groups {
                     groups.clear();
                 }
             }
         }
+
         self.draw_groups.iter().map(|g| g.len() as u32).sum()
     }
 
-    pub fn draw_solid(&self, pass: &mut wgpu::RenderPass<'_>) {
-        profiling::scope!("world draw solid");
-        self.draw_kinds(pass, 0..2);
+    pub fn draw_opaque(&self, pass: &mut wgpu::RenderPass<'_>) {
+        profiling::scope!("world draw opaque");
+        self.draw_kinds(pass, 0..1);
+    }
+
+    pub fn draw_cutout(&self, pass: &mut wgpu::RenderPass<'_>) {
+        profiling::scope!("world draw cutout");
+        self.draw_kinds(pass, 1..2);
     }
 
     pub fn draw_translucent(&self, pass: &mut wgpu::RenderPass<'_>) {
@@ -1109,7 +1262,7 @@ impl WorldRenderer {
             if kind == 2 {
                 self.visible.iter().rev().for_each(&mut draw);
             } else {
-                self.visible.iter().for_each(&mut draw);
+                self.by_page.iter().for_each(&mut draw);
             }
         }
     }
@@ -1288,6 +1441,122 @@ mod tests {
         assert_eq!(r.render_distance(), Some(2));
         r.prepare(&mut uniforms, &mut arena, &view, Vec3::new(-8.0, 8.0, 8.0));
         assert_eq!(r.stats().visible_sections, 2);
+    }
+
+    #[test]
+    fn region_reach_matches_every_chunk_inside_it() {
+        for eye in [
+            Vec3::new(0.5, 70.0, 0.5),
+            Vec3::new(-130.0, 70.0, 260.0),
+            Vec3::new(1000.0, 70.0, -5.0),
+        ] {
+            for chunks in [Some(0), Some(3), Some(12), Some(64), None] {
+                for rx in -12..12 {
+                    for rz in -12..12 {
+                        let inside: Vec<bool> = (0..REGION_CHUNKS)
+                            .flat_map(|dx| (0..REGION_CHUNKS).map(move |dz| (dx, dz)))
+                            .map(|(dx, dz)| {
+                                let pos = SectionPos {
+                                    x: rx * REGION_CHUNKS + dx,
+                                    y: 4,
+                                    z: rz * REGION_CHUNKS + dz,
+                                };
+                                within_render_distance(pos, eye, chunks)
+                            })
+                            .collect();
+                        let expected = if inside.iter().all(|i| *i) {
+                            Reach::Inside
+                        } else if inside.iter().any(|i| *i) {
+                            Reach::Partial
+                        } else {
+                            Reach::Outside
+                        };
+                        assert_eq!(region_reach((rx, rz), eye, chunks), expected);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn region_culling_keeps_exactly_the_sections_a_full_scan_keeps() {
+        let mut r = renderer();
+        r.set_occlusion_culling(false);
+        let mut placed = Vec::new();
+        for x in (-40..40).step_by(3) {
+            for z in (-40..40).step_by(5) {
+                let pos = SectionPos {
+                    x,
+                    y: (x + z).rem_euclid(6),
+                    z,
+                };
+                r.update_section(pos, quad());
+                placed.push(pos);
+            }
+        }
+        for pos in placed.iter().step_by(7) {
+            r.remove_section(*pos);
+        }
+        let mut uniforms = FrameUniforms::new(&r.device);
+        let mut arena = FrameArena::new(&r.device);
+        let eye = Vec3::new(30.0, 40.0, -70.0);
+        for (distance, forward) in [
+            (Some(12), Vec3::X),
+            (Some(30), Vec3::new(-1.0, -0.3, 1.0).normalize()),
+            (None, Vec3::Z),
+        ] {
+            r.set_render_distance(distance);
+            let view = Mat4::perspective_rh(1.2, 1.6, 0.05, 4000.0)
+                * Mat4::look_to_rh(eye, forward, Vec3::Y);
+            r.prepare(&mut uniforms, &mut arena, &view, eye);
+            let frustum = Frustum::from_view_proj(&view);
+            let expected = r
+                .resident_positions()
+                .filter(|pos| within_render_distance(*pos, eye, distance))
+                .filter(|pos| {
+                    let min = Vec3::new(pos.x as f32, pos.y as f32, pos.z as f32) * 16.0;
+                    frustum.intersects_aabb(min, min + Vec3::splat(16.0))
+                })
+                .count();
+            assert!(expected > 0);
+            assert_eq!(r.stats().visible_sections as usize, expected);
+            assert_eq!(r.stats().sections as usize, r.section_count());
+            assert_eq!(r.stats().resident_vertices, 4 * r.section_count() as u64);
+        }
+        for pos in &placed {
+            r.remove_section(*pos);
+        }
+        assert!(r.regions.is_empty());
+        assert_eq!(r.resident_vertices, 0);
+    }
+
+    #[test]
+    fn a_far_render_distance_reaches_far_sections() {
+        let mut r = renderer();
+        r.update_section(pos(0), empty(Connectivity::OPEN));
+        r.update_section(pos(60), empty(Connectivity::OPEN));
+        assert!(!reaches(&mut r, 0, 50));
+        r.set_render_distance(Some(64));
+        assert!(reaches(&mut r, 0, 50));
+    }
+
+    #[test]
+    fn solid_draws_are_grouped_by_vertex_page() {
+        let mut r = renderer();
+        r.page_vertices = 8;
+        r.multi_draw = true;
+        r.set_occlusion_culling(false);
+        for x in [0, 5, 1, 4, 2, 3] {
+            r.update_section(pos(x), quad());
+        }
+        assert_eq!(r.pages.len(), 3);
+        let mut uniforms = FrameUniforms::new(&r.device);
+        let mut arena = FrameArena::new(&r.device);
+        let view = Mat4::perspective_rh(1.2, 1.0, 0.05, 1000.0)
+            * Mat4::look_to_rh(Vec3::new(-8.0, 8.0, 8.0), Vec3::X, Vec3::Y);
+        r.prepare(&mut uniforms, &mut arena, &view, Vec3::new(-8.0, 8.0, 8.0));
+        assert_eq!(r.stats().visible_sections, 6);
+        assert_eq!(r.stats().draw_calls, 3);
     }
 
     #[test]

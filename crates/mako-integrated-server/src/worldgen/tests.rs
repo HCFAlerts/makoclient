@@ -319,6 +319,25 @@ fn version_one_through_the_selector_matches_the_pinned_hashes() {
 }
 
 #[test]
+fn version_two_through_the_selector_matches_the_pinned_hashes() {
+    use crate::overworld::Terrain;
+    let terrain = Terrain::with_generator(12345, 2);
+    let hashes: Vec<u64> = [(0, 0), (3, -2), (-7, 5), (11, 11)]
+        .iter()
+        .map(|&(cx, cz)| hash(&terrain.chunk(cx, cz)))
+        .collect();
+    assert_eq!(
+        hashes,
+        vec![
+            10_869_922_023_091_250_265,
+            12_947_369_116_309_495_959,
+            3_478_979_378_549_522_375,
+            15_332_129_782_175_633_534,
+        ]
+    );
+}
+
+#[test]
 fn tree_blocks_do_not_depend_on_generation_order_and_trees_are_never_cut() {
     let terrain = TerrainV2::new(8);
     let (bx, bz) = chunks_in(&terrain, 4, 1)[0];
@@ -358,4 +377,79 @@ fn tree_blocks_do_not_depend_on_generation_order_and_trees_are_never_cut() {
         }
     }
     assert!(leaves > 20, "{leaves} leaves");
+}
+
+#[test]
+fn small_surface_holes_from_the_carver_open_into_caves() {
+    let salt = 0;
+    let g = Gen::new(salt);
+    let span = 6i32;
+    let mut plain = std::collections::HashMap::new();
+    let mut carved = std::collections::HashMap::new();
+    for cz in -span..span {
+        for cx in -span..span {
+            let biomes = super::biome_map(&g, cx, cz);
+            let region = Region::new(&g, cx, cz);
+            let mut blocks = Blocks::new(cx, cz);
+            let tops = region.fill(&mut blocks);
+            surface::apply(&g, &mut blocks, &biomes, &tops);
+            let mut cut = Blocks::new(cx, cz);
+            let tops = region.fill(&mut cut);
+            surface::apply(&g, &mut cut, &biomes, &tops);
+            carve::carve(salt, &mut cut);
+            plain.insert((cx, cz), blocks);
+            carved.insert((cx, cz), cut);
+        }
+    }
+    let at = |m: &std::collections::HashMap<(i32, i32), Blocks>, x: i32, y: i32, z: i32| {
+        m.get(&(x.div_euclid(16), z.div_euclid(16)))
+            .map_or(1, |b| b.get(x, y, z))
+    };
+    let top = |m: &std::collections::HashMap<(i32, i32), Blocks>, x: i32, z: i32| {
+        (0..256).rev().find(|&y| at(m, x, y, z) != 0).unwrap_or(0)
+    };
+    let lo = -span * 16 + 1;
+    let hi = span * 16 - 1;
+    let mut pits = 0;
+    for z in lo..hi {
+        for x in lo..hi {
+            let h = top(&carved, x, z);
+            if h == top(&plain, x, z) {
+                continue;
+            }
+            let walls = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                .iter()
+                .filter(|(dx, dz)| top(&carved, x + dx, z + dz) >= h + 2)
+                .count();
+            if walls < 3 {
+                continue;
+            }
+            pits += 1;
+            let mut seen = std::collections::HashSet::new();
+            let mut stack = vec![[x, h + 1, z]];
+            while let Some(p) = stack.pop() {
+                if seen.len() > 200 || !seen.insert(p) {
+                    continue;
+                }
+                for d in [
+                    [1, 0, 0],
+                    [-1, 0, 0],
+                    [0, 1, 0],
+                    [0, -1, 0],
+                    [0, 0, 1],
+                    [0, 0, -1],
+                ] {
+                    let n = [p[0] + d[0], p[1] + d[1], p[2] + d[2]];
+                    if (n[0] - x).abs() > 12 || (n[2] - z).abs() > 12 || n[1] < 1 {
+                        continue;
+                    }
+                    if at(&carved, n[0], n[1], n[2]) == 0 && at(&plain, n[0], n[1], n[2]) != 0 {
+                        stack.push(n);
+                    }
+                }
+            }
+            assert!(seen.len() >= 12, "closed pit at {x} {z}");
+        }
+    }
+    assert!(pits > 0);
 }
