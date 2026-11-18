@@ -1,0 +1,31 @@
+# target: follow
+# Sprint hit versus sprint miss versus standing hit (plan rank 2).
+# Sprint forward 6 ticks, click once, keep forward held 4 ticks. First aimed at the Target (hit), then facing away (miss),
+# then standing still and aimed (hit without sprint).
+# Targets: PacketOrderB, Simulation, sprint checks (sprint transition after attack, velocity after attack).
+chat /effect Bot clear
+3
+chat /clear Bot
+3
+chat /tp Bot 218.5 131 -40.5 90 0
+40
+repeat 6
+6 forward sprint aim=player
+1 forward sprint aim=player lclick
+4 forward sprint aim=player
+5 aim=player
+end
+repeat 6
+1 yaw=-90 pitch=0
+5 forward sprint
+1 forward sprint lclick
+4 forward sprint
+5
+chat /tp Bot 218.5 131 -40.5 90 0
+10
+end
+repeat 6
+6 aim=player
+1 aim=player lclick
+4 aim=player
+end

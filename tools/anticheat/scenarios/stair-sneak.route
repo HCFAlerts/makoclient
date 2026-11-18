@@ -1,0 +1,26 @@
+# Sneak from a stair onto an edge, and mirrored (plan rank 10).
+# Walk up the stairs lane onto the one block wide plateau, sneak sideways and diagonally to its exposed edges, release and walk off.
+# The second half comes from the other end (descending stairs, facing west) so left and right are swapped.
+# Targets: Simulation, GroundSpoof, Phase (feet position on edges, eye height change, first falling tick).
+chat /effect Bot clear
+3
+chat /tp Bot 200.5 131 0.5 -90 0
+30
+36 forward
+10 left sneak
+10 forward left sneak
+10 sneak
+10 right sneak
+5 sneak
+15 left
+40
+chat /tp Bot 216.5 131 0.5 90 0
+30
+36 forward
+10 left sneak
+10 forward left sneak
+10 sneak
+10 right sneak
+5 sneak
+15 left
+40
