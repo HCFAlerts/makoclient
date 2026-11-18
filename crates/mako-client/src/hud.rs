@@ -78,6 +78,7 @@ const SCORE_YELLOW: u32 = 0xffff55;
 const YES_NO_W: f32 = 150.0;
 
 struct Button {
+    key: &'static str,
     label: &'static str,
     action: MenuAction,
     x: f32,
@@ -87,6 +88,7 @@ struct Button {
 
 const BUTTONS: [Button; 5] = [
     Button {
+        key: "menu.returnToGame",
         label: "Back to Game",
         action: MenuAction::Resume,
         x: -100.0,
@@ -94,20 +96,23 @@ const BUTTONS: [Button; 5] = [
         width: 200.0,
     },
     Button {
+        key: "menu.options",
         label: "Options...",
         action: MenuAction::Options,
         x: -100.0,
-        y: 56.0,
-        width: 200.0,
+        y: 80.0,
+        width: 98.0,
     },
     Button {
+        key: "menu.disconnect",
         label: "Disconnect",
         action: MenuAction::Quit,
         x: -100.0,
-        y: 80.0,
+        y: 104.0,
         width: 200.0,
     },
     Button {
+        key: "gui.achievements",
         label: "Achievements",
         action: MenuAction::Achievements,
         x: -100.0,
@@ -115,6 +120,7 @@ const BUTTONS: [Button; 5] = [
         width: 98.0,
     },
     Button {
+        key: "gui.stats",
         label: "Statistics",
         action: MenuAction::Statistics,
         x: 2.0,
@@ -122,6 +128,15 @@ const BUTTONS: [Button; 5] = [
         width: 98.0,
     },
 ];
+
+const SHARE_TO_LAN: Button = Button {
+    key: "menu.shareToLan",
+    label: "Open to LAN",
+    action: MenuAction::Pause,
+    x: 2.0,
+    y: 80.0,
+    width: 98.0,
+};
 
 struct DeathButton {
     key: &'static str,
@@ -1030,23 +1045,32 @@ impl Hud {
 
     fn pause_menu(&self, ui: &mut Ui, size: (f32, f32)) {
         widgets::dim(ui);
+        let title = self.text("menu.game", "Game menu");
         self.font
-            .draw_centered(ui, size.0 / 2.0, 40.0, "Game menu", rgb(WHITE));
+            .draw_centered(ui, size.0 / 2.0, 40.0, &title, rgb(WHITE));
         for button in &BUTTONS {
             let label = if self.local && button.action == MenuAction::Quit {
-                "Quit to Title"
+                self.text("menu.returnToMenu", "Save and Quit to Title")
             } else {
-                button.label
+                self.text(button.key, button.label)
             };
             widgets::button(
                 ui,
                 &self.font,
                 Self::button_rect(size, button),
-                label,
+                &label,
                 true,
                 self.cursor,
             );
         }
+        widgets::button(
+            ui,
+            &self.font,
+            Self::button_rect(size, &SHARE_TO_LAN),
+            &self.text(SHARE_TO_LAN.key, SHARE_TO_LAN.label),
+            false,
+            self.cursor,
+        );
     }
 }
 
@@ -1137,6 +1161,36 @@ mod tests {
         let quit = Hud::button_rect(size, &BUTTONS[2]);
         hud.set_cursor(quit.x + 1.0, quit.y + 1.0);
         assert_eq!(hud.click(size), Some(MenuAction::Quit));
+    }
+
+    #[test]
+    fn pause_menu_uses_the_vanilla_rows() {
+        let size = (426.0, 240.0);
+        let top = 60.0;
+        let rows: Vec<(f32, f32, f32)> = BUTTONS
+            .iter()
+            .chain([&SHARE_TO_LAN])
+            .map(|b| {
+                let rect = Hud::button_rect(size, b);
+                (rect.x - 213.0, rect.y - top, rect.w)
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (-100.0, 8.0, 200.0),
+                (-100.0, 80.0, 98.0),
+                (-100.0, 104.0, 200.0),
+                (-100.0, 32.0, 98.0),
+                (2.0, 32.0, 98.0),
+                (2.0, 80.0, 98.0),
+            ]
+        );
+        let mut hud = hud();
+        hud.screen = Screen::Paused;
+        let lan = Hud::button_rect(size, &SHARE_TO_LAN);
+        hud.set_cursor(lan.x + 1.0, lan.y + 1.0);
+        assert_eq!(hud.click(size), None);
     }
 
     #[test]
