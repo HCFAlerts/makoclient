@@ -6,6 +6,7 @@ mod cinematic;
 mod combat;
 mod dig;
 mod dragon;
+mod drop_look;
 mod dropped;
 mod fall;
 mod lift;
@@ -36,6 +37,9 @@ pub use combat::{
 };
 pub use dig::{can_harvest_with, hardness, is_diggable, tool_wear};
 pub use dragon::{DragonPart, dragon_parts};
+pub use drop_look::{
+    copy_offsets, hover_start, item_bob, item_spin_degrees, orb_color, stack_copies,
+};
 pub use dropped::DroppedItem;
 pub use fall::{fall_damage, landing_multiplier};
 pub use lift::push_up_from_blocks;

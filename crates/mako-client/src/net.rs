@@ -41,8 +41,13 @@ use mako_world::{
     BlockState, Column, ColumnPos, Effect, Inventory, SECTIONS_PER_COLUMN, SectionPos, World,
 };
 use mako_world::{
-    Border, EntityKind, ItemStack, MapIcon, MapPatch, MetaValue, TileData, TileKind, Worn,
+    Border, EntityKind, ItemStack, MapIcon, MapPatch, MetaValue, SLOT_HELD, TileData, TileKind,
+    Worn,
 };
+
+use crate::survival::Pickup;
+
+const MAX_PICKUP_FLIGHTS: usize = 64;
 
 const MAX_EVENTS_PER_POLL: usize = 4096;
 const MAX_CHAT_CHARS: usize = mako_protocol::play::serverbound::MAX_CHAT_CHARS;
@@ -241,6 +246,7 @@ pub struct Changes {
     pub own_flags: Option<u8>,
     pub entity_events: Vec<(i32, EntityEvent)>,
     pub sounds: Vec<NetSound>,
+    pub pickups: Vec<(i32, Pickup)>,
     pub ui: Vec<UiEvent>,
     pub plugin: Vec<(String, Vec<u8>)>,
     pub effects: Vec<(u8, i8, i32)>,
@@ -493,13 +499,33 @@ impl NetSession {
             }
             ServerEvent::Map(map) => apply_map(world, map),
             ServerEvent::WorldBorder(action) => apply_border(&mut world.border, action),
-            ServerEvent::ItemCollected { collected, .. } => {
+            ServerEvent::ItemCollected {
+                collected,
+                collector,
+            } => {
                 if let Some(entity) = world.entities.get(collected) {
                     let (x, y, z) = entity.pos.to_blocks();
                     changes.sounds.push(NetSound::Pickup {
                         at: [x, y, z],
                         orb: matches!(entity.kind, EntityKind::XpOrb { .. }),
                     });
+                    let at = [x, y, z];
+                    let flight = match entity.kind {
+                        EntityKind::XpOrb { count } => Some(Pickup::Orb { at, value: count }),
+                        EntityKind::Object { .. } => {
+                            entity.equipment[SLOT_HELD].map(|worn| Pickup::Item {
+                                at,
+                                worn,
+                                count: entity.count,
+                            })
+                        }
+                        _ => None,
+                    };
+                    if let Some(flight) = flight
+                        && changes.pickups.len() < MAX_PICKUP_FLIGHTS
+                    {
+                        changes.pickups.push((collector, flight));
+                    }
                     world.entities.remove(collected);
                 }
             }

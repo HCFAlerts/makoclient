@@ -228,17 +228,19 @@ impl Survival {
         self.clock.tick();
         self.inhabited.tick(world, [player.x, player.z]);
         self.tiles.tick(world, &mut self.dirty);
-        if !self.is_survival() || self.vitals.is_dead() {
-            return 0;
-        }
-        let armor = worn_armor(world);
-        self.land(world, player, armor);
-        self.exert(player);
-        self.vitals.tick(surroundings(world, player), armor);
-        player.food_level = self.vitals.food();
-        if self.vitals.is_dead() {
-            self.die(world, player);
-            return 0;
+        if self.is_survival() {
+            if self.vitals.is_dead() {
+                return 0;
+            }
+            let armor = worn_armor(world);
+            self.land(world, player, armor);
+            self.exert(player);
+            self.vitals.tick(surroundings(world, player), armor);
+            player.food_level = self.vitals.food();
+            if self.vitals.is_dead() {
+                self.die(world, player);
+                return 0;
+            }
         }
         let picked = self.drops.tick(
             &mut world.entities,
@@ -830,6 +832,47 @@ mod tests {
         assert_eq!(level, 1);
         assert!((bar - 2.0 / 9.0).abs() < 1e-5);
         assert!(survival.take_orb_sounds() >= 1);
+    }
+
+    #[test]
+    fn a_creative_player_picks_up_items_and_orbs_after_the_delay() {
+        let mut world = world();
+        let mut survival = Survival::new(Mode::Creative, SPAWN, None);
+        let mut player = standing(70.0);
+        let spot = [0.5, 70.0, 0.5];
+        survival.drop_stack(&mut world, ItemStack::new(4, 3, 0), spot);
+        survival.award_experience(&mut world, spot, 9);
+        for _ in 0..PICKUP_DELAY - 1 {
+            survival.tick(&mut world, &mut player, |_| Some(spot));
+        }
+        assert_eq!(dropped_items(&world), vec![(4, 3)]);
+        for _ in 0..8 {
+            survival.tick(&mut world, &mut player, |_| Some(spot));
+        }
+        assert!(dropped_items(&world).is_empty());
+        assert_eq!(orb_value(&world), 0);
+        let stored = world
+            .inventory
+            .slot(HOTBAR_START)
+            .map(|s| (s.item, s.count));
+        assert_eq!(stored, Some((4, 3)));
+        assert_eq!(survival.experience().1, 1);
+        assert_eq!(survival.take_pickups().len(), 4);
+    }
+
+    #[test]
+    fn a_thrown_item_waits_forty_ticks_before_anyone_can_take_it() {
+        let mut world = world();
+        let mut survival = Survival::new(Mode::Creative, SPAWN, None);
+        let mut player = standing(70.0);
+        survival.toss(&mut world, ItemStack::new(4, 1, 0), &player);
+        let spot = [player.x, player.y + 0.3, player.z];
+        for _ in 0..DEATH_PICKUP_DELAY - 1 {
+            survival.tick(&mut world, &mut player, |_| Some(spot));
+        }
+        assert_eq!(dropped_items(&world).len(), 1);
+        survival.tick(&mut world, &mut player, |_| Some(spot));
+        assert!(dropped_items(&world).is_empty());
     }
 
     #[test]

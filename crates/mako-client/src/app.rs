@@ -128,10 +128,16 @@ const HORSE_FLAGS_META: usize = 16;
 const HORSE_SADDLED: i32 = 4;
 const BURP_VOLUME: f32 = 0.5;
 const BURP_PITCH: f32 = 1.0;
-const POP_VOLUME: f32 = 0.2;
-const POP_PITCH: f32 = 1.4;
+const COLLECT_VOLUME: f32 = 0.2;
 const ORB_VOLUME: f32 = 0.1;
-const ORB_PITCH: f32 = 0.9;
+
+fn collect_pitch(first: f32, second: f32) -> f32 {
+    ((first - second) * 0.7 + 1.0) * 2.0
+}
+
+fn orb_pitch(first: f32, second: f32) -> f32 {
+    0.5 * ((first - second) * 0.7 + 1.8)
+}
 const EFFECT_WATER_BREATHING: u8 = 13;
 const INVISIBILITY: u8 = 14;
 const OWN_FLAG_INVISIBLE: u8 = 0x20;
@@ -2053,6 +2059,9 @@ impl App {
         for sound in &changes.sounds {
             self.sounds.net(sound, own);
         }
+        for (collector, pickup) in std::mem::take(&mut changes.pickups) {
+            self.flights.add_for(collector, pickup);
+        }
         self.particles.apply(&changes.particles, own, &self.world);
         for (json, position) in &changes.chat {
             let mut pieces = chat::parse_styled(json, &self.lang);
@@ -2487,21 +2496,16 @@ impl App {
                         });
                         broken.extend(survival.take_dirty());
                         flights.add(survival.take_pickups());
-                        if picked > 0 {
-                            sounds.named(
-                                "random.pop",
-                                [player.x, player.y, player.z],
-                                POP_VOLUME,
-                                POP_PITCH,
-                            );
+                        let here = [player.x, player.y, player.z];
+                        for _ in 0..picked {
+                            let pitch = collect_pitch(sounds.roll(), sounds.roll());
+                            sounds.named("random.pop", here, COLLECT_VOLUME, pitch);
                         }
                         for _ in 0..survival.take_orb_sounds() {
-                            sounds.named(
-                                "random.orb",
-                                [player.x, player.y, player.z],
-                                ORB_VOLUME,
-                                ORB_PITCH,
-                            );
+                            let pitch = orb_pitch(sounds.roll(), sounds.roll());
+                            sounds.named("random.orb", here, ORB_VOLUME, pitch);
+                            let pitch = collect_pitch(sounds.roll(), sounds.roll());
+                            sounds.named("random.orb", here, COLLECT_VOLUME, pitch);
                         }
                         let mut blasted = Vec::new();
                         mobs.tick(world, player, survival, &mut blasted);
@@ -4426,9 +4430,9 @@ impl App {
                 EntityKind::Object { kind, data } => match kind {
                     OBJECT_ITEM => {
                         let Some(held) = &held else { continue };
-                        let phase = (*id as f32) * 1.7;
-                        let spin = age / 20.0 + phase;
-                        let bob = (age / 10.0 + phase).sin() * 0.1 + 0.1;
+                        let hover = mako_physics::hover_start(*id);
+                        let spin = mako_physics::item_spin_degrees(age, hover).to_radians();
+                        let bob = mako_physics::item_bob(age, hover);
                         let lamp = lamp_at(pos + Vec3::Y * 0.3);
                         mesh.item_entity(pos, spin, bob, entity.count, held, lamp);
                     }
@@ -4569,7 +4573,22 @@ impl App {
             return;
         }
         let player = &self.sim.player;
-        for frame in self.flights.frames([player.x, player.y, player.z]) {
+        let own_id = self.net.as_ref().and_then(|net| net.own_entity_id());
+        let at_collector = |id: i32| {
+            if own_id == Some(id) {
+                return Some([player.x, player.y, player.z]);
+            }
+            let sample = self.animator.get(id)?.sample(t);
+            Some([
+                f64::from(sample.position.x),
+                f64::from(sample.position.y),
+                f64::from(sample.position.z),
+            ])
+        };
+        for frame in self
+            .flights
+            .frames([player.x, player.y, player.z], at_collector)
+        {
             let pos = Vec3::new(frame.at[0] as f32, frame.at[1] as f32, frame.at[2] as f32);
             if let Some(value) = frame.orb {
                 let lamp = lighting.at(&self.world, pos + Vec3::Y * 0.2);
@@ -5821,7 +5840,8 @@ impl App {
         };
         self.animator.advance(dt, &self.world.entities);
         self.finish_deaths();
-        let own_pull = self.sim.is_active().then(|| {
+        let pulls = matches!(self.gamemode, 0 | 2);
+        let own_pull = (self.sim.is_active() && pulls).then(|| {
             let p = &self.sim.player;
             [p.x, p.y + f64::from(p.eye_height()) / 2.0, p.z]
         });
