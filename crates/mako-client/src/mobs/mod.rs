@@ -228,6 +228,7 @@ pub struct Mobs {
     born: Vec<(Species, [f64; 3])>,
     grown: Vec<i32>,
     rng: Rng,
+    spawn_rng: Rng,
     chunk_seed: u64,
     next: i32,
     ticks: u64,
@@ -298,6 +299,7 @@ impl Mobs {
             born: Vec::new(),
             grown: Vec::new(),
             rng,
+            spawn_rng: Rng::new(chunk_seed ^ 0xA5A5_5A5A_C3C3_3C3C),
             chunk_seed,
             next: 0,
             ticks: 0,
@@ -456,7 +458,13 @@ impl Mobs {
                 darkness,
                 room: limit + 1 - present,
             };
-            cycle(world, &mut self.rng, &round, &mut self.scratch, &mut born);
+            cycle(
+                world,
+                &mut self.spawn_rng,
+                &round,
+                &mut self.scratch,
+                &mut born,
+            );
             for &(species, spot) in &born {
                 self.add(species, spot);
             }
