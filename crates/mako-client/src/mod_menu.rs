@@ -56,6 +56,9 @@ const SNAP_GAP: f32 = 2.0;
 const CARD_RADIUS: f32 = 6.0;
 const CARD_FOCUS: isize = 3;
 const GAP: f32 = 10.0;
+const STORE_CARD_H: f32 = 68.0;
+const STORE_BUTTON_W: f32 = 56.0;
+const STORE_BUTTON_H: f32 = 20.0;
 const HANDLE: f32 = 4.0;
 const PANEL_RADIUS: f32 = 10.0;
 const ROW_H: f32 = 26.0;
@@ -2972,7 +2975,13 @@ impl ModMenu {
             if self.themes_only && hit != Hit::TabSettings {
                 continue;
             }
-            let open = if self.themes_only { 1.0 } else { open };
+            let open = if self.themes_only {
+                1.0
+            } else if self.page == Page::Store {
+                0.0
+            } else {
+                open
+            };
             let label_w = TAB.width(ui, label);
             let rect = Rect::new(
                 x,
@@ -3552,15 +3561,33 @@ impl ModMenu {
 
     fn draw_store(&mut self, ui: &mut Ui, body: Rect) {
         let items = &crate::store::ITEMS;
+        ui.text(
+            body.x + 1.0,
+            body.y,
+            "Store",
+            8.0,
+            Weight::SemiBold,
+            rgb(TEXT),
+        );
+        let subtitle_y = body.y + ui.line_height(8.0) + 1.0;
+        ui.text(
+            body.x + 1.0,
+            subtitle_y,
+            "Beta access and extras for Mako Client.",
+            5.2,
+            Weight::Regular,
+            self.palette.muted,
+        );
+        let top = subtitle_y + ui.line_height(5.2) + GAP + 2.0;
         let columns =
             (((body.w + GAP) / (CARD_MIN_W + GAP)).floor() as usize).clamp(1, items.len());
         let card_w = ((body.w - GAP * (columns as f32 - 1.0)) / columns as f32).floor();
         for (i, item) in items.iter().enumerate() {
             let card = Rect::new(
                 body.x + (i % columns) as f32 * (card_w + GAP),
-                body.y + (i / columns) as f32 * (CARD_H + GAP),
+                top + (i / columns) as f32 * (STORE_CARD_H + GAP),
                 card_w,
-                CARD_H,
+                STORE_CARD_H,
             );
             let hovered = self.is_hovered(Hit::StoreBuy(i));
             let Rect { x, y, w, h } = card;
@@ -3578,47 +3605,48 @@ impl ModMenu {
             } else {
                 ui.stroke(x, y, w, h, self.palette.card_edge, CARD_RADIUS, 0.5);
             }
-            let pad = 7.0;
-            let name = fit(ui, item.name, 6.6, Weight::SemiBold, w - 2.0 * pad);
+            let pad = 10.0;
+            let name = fit(ui, item.name, 6.8, Weight::SemiBold, w - 2.0 * pad);
+            ui.text(x + pad, y + pad, &name, 6.8, Weight::SemiBold, rgb(TEXT));
+            let detail = fit(ui, item.detail, 5.2, Weight::Regular, w - 2.0 * pad);
+            let detail_y = y + pad + ui.line_height(6.8) + 3.0;
             ui.text(
-                x + pad + 1.0,
-                y + pad + 1.0,
-                &name,
-                6.6,
-                Weight::SemiBold,
-                rgb(TEXT),
-            );
-            let detail = fit(ui, item.detail, 5.0, Weight::Regular, w - 2.0 * pad);
-            let detail_y = y + pad + ui.line_height(6.6) + 3.0;
-            ui.text(
-                x + pad + 1.0,
+                x + pad,
                 detail_y,
                 &detail,
-                5.0,
+                5.2,
                 Weight::Regular,
                 self.palette.muted,
             );
-            let row_y = y + h - pad - GEAR_BUTTON;
-            let price_y = row_y + (GEAR_BUTTON - ui.line_height(6.0)) / 2.0;
+            let row_y = y + h - pad - STORE_BUTTON_H;
+            let price_y = row_y + (STORE_BUTTON_H - ui.line_height(7.0)) / 2.0;
             ui.text(
-                x + pad + 1.0,
+                x + pad,
                 price_y,
                 item.price,
-                6.0,
+                7.0,
                 Weight::SemiBold,
                 rgb(TEXT),
             );
-            let buy_w = (w * 0.45).floor();
-            let buy = Rect::new(x + w - pad - buy_w, row_y, buy_w, GEAR_BUTTON);
+            let buy = Rect::new(
+                x + w - pad - STORE_BUTTON_W,
+                row_y,
+                STORE_BUTTON_W,
+                STORE_BUTTON_H,
+            );
             self.button(ui, buy, Hit::StoreBuy(i), "Buy", true);
         }
-        let note_y = body.y + items.len().div_ceil(columns) as f32 * (CARD_H + GAP) + 4.0;
-        let note = Rect::new(body.x, note_y, body.w, 8.0);
+        let note = Rect::new(
+            body.x,
+            body.y + body.h - ui.line_height(5.0),
+            body.w,
+            ui.line_height(5.0),
+        );
         centered_text(
             ui,
             note,
             "Buying opens makoclient.com in your browser. The game never sees payment details.",
-            4.8,
+            5.0,
             Weight::Regular,
             self.palette.muted,
         );
