@@ -1506,13 +1506,14 @@ mod tests {
             stats.pages
         );
         if let Some(dir) = std::env::var_os("MAKO_LOAD_CAPTURE") {
+            use std::f32::consts::{FRAC_PI_2, PI};
             let dir = std::path::PathBuf::from(dir);
             std::fs::create_dir_all(&dir).expect("capture folder");
             let mut views = vec![
                 (eye, 0.0, -0.1),
-                (eye, 1.57, -0.1),
-                (eye, 3.14, -0.1),
-                (eye, 4.71, -0.1),
+                (eye, FRAC_PI_2, -0.1),
+                (eye, PI, -0.1),
+                (eye, 3.0 * FRAC_PI_2, -0.1),
                 (eye, 0.7, -0.9),
                 (eye + glam::Vec3::Y * 60.0, 2.0, -0.6),
                 (eye + glam::Vec3::Y * -30.0, 0.5, 0.0),
@@ -1520,13 +1521,15 @@ mod tests {
             ];
             if let Some(cave) = find_cave(&world, eye) {
                 println!("  cave at {cave}");
-                for yaw in [0.0, 1.57, 3.14, 4.71] {
+                for yaw in [0.0, FRAC_PI_2, PI, 3.0 * FRAC_PI_2] {
                     views.push((cave, yaw, -0.2));
                 }
             }
             let differ = |a: &[u8], b: &[u8]| {
-                a.chunks_exact(4)
-                    .zip(b.chunks_exact(4))
+                a.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(b.as_chunks::<4>().0)
                     .filter(|(a, b)| a != b)
                     .count()
             };
@@ -1555,15 +1558,27 @@ mod tests {
                     shots.push(shot.rgba);
                 }
                 renderer.set_occlusion_culling(true);
+                renderer.world_mut().set_gpu_culling(true);
+                let mut unstable = 0;
+                for round in 0..6 {
+                    for _ in 0..=round % 2 {
+                        renderer.render(&shot_camera);
+                    }
+                    let image = renderer.capture(&shot_camera).expect("capture");
+                    unstable = unstable.max(differ(&image.rgba, &shots[0]));
+                }
                 println!(
-                    "  view {index}: pixels differing from no occlusion culling: GPU {}, CPU {}, GPU frustum only {}",
+                    "  view {index}: pixels differing from no occlusion culling: GPU {}, CPU {}, GPU frustum only {}; GPU frame to frame {}",
                     differ(&shots[0], &shots[2]),
                     differ(&shots[1], &shots[2]),
-                    differ(&shots[3], &shots[2])
+                    differ(&shots[3], &shots[2]),
+                    unstable
                 );
                 let mask: Vec<u8> = shots[0]
-                    .chunks_exact(4)
-                    .zip(shots[2].chunks_exact(4))
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(shots[2].as_chunks::<4>().0)
                     .flat_map(|(a, b)| {
                         if a == b {
                             [0, 0, 0, 255]

@@ -11,12 +11,12 @@ use crate::queue_gate::GatedQueue;
 pub const RECORD_BYTES: u64 = 128;
 const COMMAND_BYTES: u64 = 20;
 const STAT_WORDS: u64 = 4;
-const WORKGROUP: u32 = 64;
 const HIZ_GROUP: u32 = 8;
 const MIN_SLOTS: u32 = 4096;
 const MIN_PAGES: u32 = 8;
 const DRAWS_PER_SECTION: u32 = 4;
 const COMMAND_SLACK: u32 = 256;
+const LIST_SLACK: u32 = 64;
 const STATS_EVERY: u64 = 8;
 const STAT_SLOTS: usize = 4;
 const FREE: u8 = 0;
@@ -82,9 +82,16 @@ pub struct GpuCull {
     slot_cap: u32,
     page_cap: u32,
     command_cap: u32,
+    order: wgpu::Buffer,
+    order_cap: u32,
     sections: Vec<[u32; 2]>,
     place: Vec<[u32; 2]>,
     place_dirty: bool,
+    lists: Vec<Vec<u32>>,
+    list_at: Vec<u32>,
+    list_place: Vec<[u32; 2]>,
+    list_dirty: bool,
+    info: Vec<[u32; 8]>,
     hiz: Option<Hiz>,
     bind_group: Option<wgpu::BindGroup>,
     slots: u32,
@@ -203,6 +210,7 @@ impl GpuCull {
                 storage_entry(4, false),
                 storage_entry(5, false),
                 texture_entry(6, wgpu::TextureSampleType::Float { filterable: false }),
+                storage_entry(7, true),
             ],
         });
         let pipelines = [0.0, 1.0].map(|phase| {
@@ -274,9 +282,16 @@ impl GpuCull {
             slot_cap: 0,
             page_cap: 0,
             command_cap: 0,
+            order: storage(device, "cull order", 16, wgpu::BufferUsages::empty()),
+            order_cap: 4,
             sections: Vec::new(),
             place: Vec::new(),
             place_dirty: true,
+            lists: Vec::new(),
+            list_at: Vec::new(),
+            list_place: Vec::new(),
+            list_dirty: true,
+            info: Vec::new(),
             hiz: None,
             bind_group: None,
             slots: 0,
@@ -320,11 +335,14 @@ impl GpuCull {
         }
         self.page_cap = cap;
         self.sections.resize(cap as usize, [0; 2]);
+        self.lists.resize_with(cap as usize, Vec::new);
+        self.list_place.resize(cap as usize, [0; 2]);
+        self.list_dirty = true;
         self.place = vec![[0; 2]; 2 * cap as usize];
         self.places = storage(
             &self.device,
-            "cull places",
-            2 * u64::from(cap) * 8,
+            "cull pages",
+            u64::from(cap) * 32,
             wgpu::BufferUsages::empty(),
         );
         self.counts = storage(
@@ -349,55 +367,144 @@ impl GpuCull {
         );
     }
 
-    pub fn count_section(&mut self, page: u32, counts: [u32; 3], added: bool) {
+    pub fn add_section(&mut self, queue: &GatedQueue, slot: u32, page: u32, counts: [u32; 3]) {
+        if counts[0] + counts[1] == 0 {
+            return;
+        }
         self.grow_pages(page + 1);
         let entry = &mut self.sections[page as usize];
         for (kind, sections) in entry.iter_mut().enumerate() {
             if counts[kind] == 0 {
                 continue;
             }
-            if added {
-                *sections += 1;
-                let place = self.place[kind * self.page_cap as usize + page as usize];
-                if *sections * DRAWS_PER_SECTION > place[1] {
-                    self.place_dirty = true;
-                }
-            } else {
+            *sections += 1;
+            let place = self.place[kind * self.page_cap as usize + page as usize];
+            if *sections * DRAWS_PER_SECTION > place[1] {
+                self.place_dirty = true;
+            }
+        }
+        if self.list_at.len() <= slot as usize {
+            self.list_at.resize(slot as usize + 1, u32::MAX);
+        }
+        let list = &mut self.lists[page as usize];
+        let at = list.len() as u32;
+        list.push(slot);
+        self.list_at[slot as usize] = at;
+        let [start, cap] = self.list_place[page as usize];
+        if at >= cap {
+            self.list_dirty = true;
+        } else if !self.list_dirty {
+            queue.write_buffer(
+                &self.order,
+                u64::from(start + at) * 4,
+                bytemuck::bytes_of(&slot),
+            );
+        }
+    }
+
+    pub fn remove_section(&mut self, queue: &GatedQueue, slot: u32, page: u32, counts: [u32; 3]) {
+        if counts[0] + counts[1] == 0 {
+            return;
+        }
+        let entry = &mut self.sections[page as usize];
+        for (kind, sections) in entry.iter_mut().enumerate() {
+            if counts[kind] != 0 {
                 *sections = sections.saturating_sub(1);
+            }
+        }
+        let Some(at) = self.list_at.get_mut(slot as usize) else {
+            return;
+        };
+        let at = std::mem::replace(at, u32::MAX);
+        let list = &mut self.lists[page as usize];
+        if at as usize >= list.len() {
+            return;
+        }
+        list.swap_remove(at as usize);
+        if let Some(&moved) = list.get(at as usize) {
+            self.list_at[moved as usize] = at;
+            if !self.list_dirty {
+                let start = self.list_place[page as usize][0];
+                queue.write_buffer(
+                    &self.order,
+                    u64::from(start + at) * 4,
+                    bytemuck::bytes_of(&moved),
+                );
             }
         }
     }
 
     fn lay_out(&mut self, queue: &GatedQueue) {
-        if !self.place_dirty {
-            return;
-        }
-        self.place_dirty = false;
-        let mut base = 0u32;
         let cap = self.page_cap as usize;
-        for kind in 0..2 {
-            for page in 0..cap {
-                let sections = self.sections[page][kind];
-                let room = if sections == 0 {
-                    0
-                } else {
-                    sections * DRAWS_PER_SECTION * 5 / 4 + COMMAND_SLACK
-                };
-                self.place[kind * cap + page] = [base, room];
-                base += room;
+        if self.place_dirty {
+            self.place_dirty = false;
+            let mut base = 0u32;
+            for kind in 0..2 {
+                for page in 0..cap {
+                    let sections = self.sections[page][kind];
+                    let room = if sections == 0 {
+                        0
+                    } else {
+                        sections * DRAWS_PER_SECTION * 5 / 4 + COMMAND_SLACK
+                    };
+                    self.place[kind * cap + page] = [base, room];
+                    base += room;
+                }
+            }
+            if base > self.command_cap {
+                self.command_cap = base.next_power_of_two();
+                self.commands = storage(
+                    &self.device,
+                    "cull draws",
+                    2 * u64::from(self.command_cap) * COMMAND_BYTES,
+                    wgpu::BufferUsages::INDIRECT,
+                );
+                self.bind_group = None;
             }
         }
-        if base > self.command_cap {
-            self.command_cap = base.next_power_of_two();
-            self.commands = storage(
-                &self.device,
-                "cull draws",
-                2 * u64::from(self.command_cap) * COMMAND_BYTES,
-                wgpu::BufferUsages::INDIRECT,
-            );
-            self.bind_group = None;
+        if self.list_dirty {
+            self.list_dirty = false;
+            let mut start = 0u32;
+            for (page, list) in self.lists.iter().enumerate() {
+                let room = list.len() as u32 * 5 / 4 + LIST_SLACK;
+                self.list_place[page] = [start, room];
+                start += room;
+            }
+            if start > self.order_cap {
+                self.order_cap = start.next_power_of_two();
+                self.order = storage(
+                    &self.device,
+                    "cull order",
+                    u64::from(self.order_cap) * 4,
+                    wgpu::BufferUsages::empty(),
+                );
+                self.bind_group = None;
+            }
+            let mut order = vec![0u32; start as usize];
+            for (list, [start, _]) in self.lists.iter().zip(&self.list_place) {
+                order[*start as usize..*start as usize + list.len()].copy_from_slice(list);
+            }
+            queue.write_buffer(&self.order, 0, bytemuck::cast_slice(&order));
         }
-        queue.write_buffer(&self.places, 0, bytemuck::cast_slice(&self.place));
+        self.info.clear();
+        for page in 0..self.pages as usize {
+            let [start, _] = self.list_place[page];
+            let [base0, room0] = self.place[page];
+            let [base1, room1] = self.place[cap + page];
+            self.info.push([
+                start,
+                self.lists[page].len() as u32,
+                0,
+                0,
+                base0,
+                room0,
+                base1,
+                room1,
+            ]);
+        }
+        if !self.info.is_empty() {
+            queue.write_buffer(&self.places, 0, bytemuck::cast_slice(&self.info));
+        }
     }
 
     pub fn set_depth(&mut self, depth: &wgpu::TextureView, width: u32, height: u32) {
@@ -488,9 +595,9 @@ impl GpuCull {
         occlusion: bool,
     ) {
         self.grow_pages(pages);
-        self.lay_out(queue);
         self.slots = slots;
         self.pages = pages;
+        self.lay_out(queue);
         self.occlusion = occlusion;
         self.collect_stats();
         let Some(hiz) = &self.hiz else {
@@ -529,6 +636,10 @@ impl GpuCull {
                         binding: 6,
                         resource: wgpu::BindingResource::TextureView(&hiz.full),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: self.order.as_entire_binding(),
+                    },
                 ],
             }));
         }
@@ -560,7 +671,7 @@ impl GpuCull {
         });
         pass.set_pipeline(&self.pipelines[0]);
         pass.set_bind_group(0, bind_group, &[]);
-        pass.dispatch_workgroups(self.slots.div_ceil(WORKGROUP).max(1), 1, 1);
+        pass.dispatch_workgroups(self.pages.max(1), 1, 1);
     }
 
     pub fn cull_late(&mut self, encoder: &mut wgpu::CommandEncoder) -> Option<Readback> {
@@ -592,7 +703,7 @@ impl GpuCull {
             }
             pass.set_pipeline(&self.pipelines[1]);
             pass.set_bind_group(0, bind_group, &[]);
-            pass.dispatch_workgroups(self.slots.div_ceil(WORKGROUP).max(1), 1, 1);
+            pass.dispatch_workgroups(self.pages.max(1), 1, 1);
         }
         self.frame += 1;
         if !self.frame.is_multiple_of(STATS_EVERY) {
@@ -629,6 +740,11 @@ impl GpuCull {
             slot.buffer.unmap();
             slot.state.store(FREE, Ordering::Release);
         }
+    }
+
+    #[cfg(test)]
+    pub fn listed(&self, page: u32) -> &[u32] {
+        &self.lists[page as usize]
     }
 
     pub fn stats(&self) -> CullStats {

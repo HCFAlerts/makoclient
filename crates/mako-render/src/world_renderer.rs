@@ -1063,7 +1063,7 @@ impl WorldRenderer {
         let Some(cull) = &mut self.cull else {
             return;
         };
-        cull.count_section(s.page, s.counts, true);
+        cull.add_section(&self.queue, slot, s.page, s.counts);
         if cull.needs_slots(self.slots.len() as u32) {
             cull.grow_slots(self.slots.len() as u32);
             let records: Vec<Record> = self
@@ -1179,7 +1179,7 @@ impl WorldRenderer {
             self.palettes.free(s.palette.0, s.palette.1);
             self.resident_vertices -= u64::from(s.len);
             if let Some(cull) = &mut self.cull {
-                cull.count_section(s.page, s.counts, false);
+                cull.remove_section(&self.queue, slot, s.page, s.counts);
             }
             if s.counts[2] > 0 {
                 self.untrack_translucent(slot);
@@ -1806,9 +1806,15 @@ mod tests {
         r.cull_early(&mut encoder);
         let _ = r.cull_late(&mut encoder);
         r.queue.raw().submit([encoder.finish()]);
+        let listed = |r: &WorldRenderer| r.cull.as_ref().map(|c| c.listed(0).to_vec());
+        assert_eq!(listed(&r), Some(vec![0, 1, 2]));
         r.remove_section(pos(0));
         assert_eq!(r.translucent, vec![1]);
         assert_eq!(r.translucent_at[1], 0);
+        assert_eq!(listed(&r), Some(vec![2, 1]));
+        r.update_section(pos(1), quad());
+        assert_eq!(r.translucent, Vec::<u32>::new());
+        assert_eq!(listed(&r).map(|l| l.len()), Some(2));
     }
 
     #[test]
