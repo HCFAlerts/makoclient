@@ -670,7 +670,10 @@ impl NetSession {
                 id,
                 delta,
                 on_ground,
-            } => world.entities.move_relative(id, delta, on_ground),
+            } => {
+                world.entities.move_relative(id, delta, on_ground);
+                push_object_up(world, id);
+            }
             ServerEvent::EntityLooked {
                 id,
                 yaw,
@@ -683,7 +686,10 @@ impl NetSession {
                 yaw,
                 pitch,
                 on_ground,
-            } => world.entities.teleport(id, pos, yaw, pitch, on_ground),
+            } => {
+                world.entities.teleport(id, pos, yaw, pitch, on_ground);
+                push_object_up(world, id);
+            }
             ServerEvent::EntityHeadLook { id, head_yaw } => world.entities.head_look(id, head_yaw),
             ServerEvent::EntityFlags { id, flags } => {
                 if self.joined && id == self.entity_id {
@@ -1966,5 +1972,29 @@ mod tests {
             drop_packets(1, true, false)[0].encode().unwrap(),
             vec![0x07, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         );
+    }
+}
+
+const OBJECT_PRIMED_TNT: u8 = 50;
+const OBJECT_FALLING_BLOCK: u8 = 70;
+
+fn push_object_up(world: &mut World, id: i32) {
+    let Some(entity) = world.entities.get(id) else {
+        return;
+    };
+    let EntityKind::Object { kind, .. } = entity.kind else {
+        return;
+    };
+    if kind != OBJECT_PRIMED_TNT && kind != OBJECT_FALLING_BLOCK {
+        return;
+    }
+    let Some(size) = mako_world::object_size(kind) else {
+        return;
+    };
+    let (x, y, z) = entity.smoothed_position();
+    let bb = mako_physics::entity_box(x, y, z, size.width, size.height);
+    let mut scratch = Vec::new();
+    if let Some(dy) = mako_physics::push_up_from_blocks(world, &bb, &mut scratch) {
+        world.entities.lift_smoothed(id, dy);
     }
 }
