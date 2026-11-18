@@ -46,6 +46,7 @@ const GUI_DEPTH_RANGE: f32 = 1000.0;
 const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const SKY_NEAR: f32 = 0.1;
 const SKY_FAR: f32 = 4000.0;
+const MIB: u64 = 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RenderError {
@@ -498,6 +499,9 @@ async fn open_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Que
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("mako"),
             required_features: optional,
+            memory_hints: wgpu::MemoryHints::Manual {
+                suballocated_device_memory_block_size: 4 * MIB..32 * MIB,
+            },
             ..Default::default()
         })
         .await?)

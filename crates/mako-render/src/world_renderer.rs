@@ -62,6 +62,15 @@ pub(crate) fn instance_ids(device: &wgpu::Device, count: u32) -> wgpu::Buffer {
     })
 }
 
+fn page_buffer(device: &wgpu::Device, vertices: u32) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("section vertices"),
+        size: u64::from(vertices) * VERTEX_SIZE,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
 pub fn vertex_page_len(device_type: wgpu::DeviceType, max_buffer_size: u64) -> u32 {
     let want = match device_type {
         wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::Cpu => PAGE_VERTICES_INTEGRATED,
@@ -210,6 +219,7 @@ pub struct WorldRenderer {
     atlas: BlockAtlas,
     terrain: TerrainSettings,
     pages: Vec<Page>,
+    spare_page: Option<std::sync::mpsc::Receiver<wgpu::Buffer>>,
     palettes: FreeList,
     slots: Vec<Option<GpuSection>>,
     free_slots: Vec<u32>,
@@ -658,6 +668,7 @@ impl WorldRenderer {
             atlas: atlas.clone(),
             terrain,
             pages: Vec::new(),
+            spare_page: None,
             palettes: FreeList::new(PALETTE_ENTRIES),
             slots: Vec::new(),
             free_slots: Vec::new(),
@@ -1027,24 +1038,50 @@ impl WorldRenderer {
     }
 
     fn allocate(&mut self, len: u32) -> Option<(usize, u32)> {
-        for (i, page) in self.pages.iter_mut().enumerate() {
-            if let Some(offset) = page.free.alloc(len) {
-                return Some((i, offset));
+        let found = self
+            .pages
+            .iter_mut()
+            .enumerate()
+            .find_map(|(i, page)| page.free.alloc(len).map(|offset| (i, offset)));
+        let found = match found {
+            Some(found) => Some(found),
+            None if len <= self.page_vertices => {
+                let buffer = self.take_page_buffer();
+                let mut free = FreeList::new(self.page_vertices);
+                let offset = free.alloc(len)?;
+                self.pages.push(Page { buffer, free });
+                Some((self.pages.len() - 1, offset))
             }
+            None => None,
+        };
+        self.keep_spare_page(len);
+        found
+    }
+
+    fn keep_spare_page(&mut self, len: u32) {
+        let capacity = self.pages.len() as u64 * u64::from(self.page_vertices);
+        let headroom = capacity.saturating_sub(self.resident_vertices + u64::from(len));
+        if self.spare_page.is_some() || headroom >= u64::from(self.page_vertices / 2) {
+            return;
         }
-        if len > self.page_vertices {
-            return None;
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        let device = self.device.clone();
+        let vertices = self.page_vertices;
+        let spawned = std::thread::Builder::new()
+            .name("vertex page".into())
+            .spawn(move || {
+                let _ = send.send(page_buffer(&device, vertices));
+            });
+        if spawned.is_ok() {
+            self.spare_page = Some(receive);
         }
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("section vertices"),
-            size: u64::from(self.page_vertices) * VERTEX_SIZE,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let mut free = FreeList::new(self.page_vertices);
-        let offset = free.alloc(len)?;
-        self.pages.push(Page { buffer, free });
-        Some((self.pages.len() - 1, offset))
+    }
+
+    fn take_page_buffer(&mut self) -> wgpu::Buffer {
+        self.spare_page
+            .take()
+            .and_then(|spare| spare.recv().ok())
+            .unwrap_or_else(|| page_buffer(&self.device, self.page_vertices))
     }
 
     pub fn prepare(&mut self, uniforms: &mut FrameUniforms, view_proj: &Mat4, eye: Vec3) {

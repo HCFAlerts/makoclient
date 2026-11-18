@@ -20,7 +20,7 @@ const SUBMIT_BUDGET: Duration = Duration::from_micros(1500);
 enum Job {
     Mesh {
         epoch: u64,
-        snap: SectionSnapshot,
+        snap: Box<SectionSnapshot>,
         settings: TerrainSettings,
     },
     Free(Box<SectionMesh>),
@@ -339,7 +339,7 @@ impl MeshQueue {
             };
             let job = Job::Mesh {
                 epoch,
-                snap,
+                snap: Box::new(snap),
                 settings: self.settings,
             };
             if jobs.send(job).is_err() {
