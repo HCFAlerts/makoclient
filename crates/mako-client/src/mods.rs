@@ -358,6 +358,7 @@ mod tests {
             mako_mods::DIRECTION,
             mako_mods::ITEM_COUNTER,
             mako_mods::PLAYTIME,
+            mako_mods::DAY_COUNTER,
             mako_mods::COMBO,
             mako_mods::CLOCK,
             mako_mods::SERVER_ADDRESS,
@@ -371,7 +372,7 @@ mod tests {
         }
         mods.receive(
             control::CHANNEL,
-            br#"{"v":1,"type":"disable","mods":["ping","direction","item_counter","playtime","combo_counter","clock","server_address","memory","health_indicator"]}"#,
+            br#"{"v":1,"type":"disable","mods":["ping","direction","item_counter","playtime","day_counter","combo_counter","clock","server_address","memory","health_indicator"]}"#,
         );
         assert!(ids.iter().all(|id| !mods.active(id)));
         mods.leave_server();

@@ -588,6 +588,23 @@ pub const BUILTIN: &[ModInfo] = &[
         ],
     },
     ModInfo {
+        id: crate::DAY_COUNTER,
+        name: "Day counter",
+        description: "Shows the in-game day, counted like the F3 screen.",
+        category: Category::PvpHud,
+        new: true,
+        hud: Some((1.0, 0.5625)),
+        settings: &[
+            BACKGROUND,
+            BLUR,
+            BACKGROUND_COLOR,
+            TEXT_COLOR,
+            BORDER,
+            BORDER_COLOR,
+            MATCH_THEME,
+        ],
+    },
+    ModInfo {
         id: crate::COMBO,
         name: "Combo counter",
         description: "Counts your hits on players in a row without taking damage.",
