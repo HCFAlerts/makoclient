@@ -169,6 +169,7 @@ pub struct Player<R: Ruleset = V189> {
     jump_ticks: i32,
     sprint_toggle_timer: i32,
     jump_movement_factor: f32,
+    fly_boost: f32,
     ai_move_speed: f32,
     last_x: f64,
     last_y: f64,
@@ -259,6 +260,7 @@ impl<R: Ruleset> Player<R> {
             jump_ticks: 0,
             sprint_toggle_timer: 0,
             jump_movement_factor: SPEED_IN_AIR,
+            fly_boost: 1.0,
             ai_move_speed: WALK_SPEED,
             last_x: 0.0,
             last_y: 0.0,
@@ -383,6 +385,10 @@ impl<R: Ruleset> Player<R> {
         if !creative {
             self.abilities.flying = spectator;
         }
+    }
+
+    pub fn set_fly_boost(&mut self, multiplier: f32) {
+        self.fly_boost = multiplier;
     }
 
     pub fn set_flying(&mut self, flying: bool) {
@@ -597,7 +603,16 @@ impl<R: Ruleset> Player<R> {
         if self.abilities.flying {
             let saved_y = self.motion_y;
             let saved = self.jump_movement_factor;
-            let factor = if self.sprinting { 2.0f32 } else { 1.0f32 };
+            let boost = if self.abilities.creative_mode || self.spectator {
+                self.fly_boost
+            } else {
+                1.0f32
+            };
+            let factor = if self.sprinting {
+                2.0f32 * boost
+            } else {
+                1.0f32
+            };
             self.jump_movement_factor = self.abilities.fly_speed * factor;
             self.travel(world, strafe, forward);
             self.motion_y = saved_y * 0.6;

@@ -448,6 +448,15 @@ impl SectionMesh {
     pub fn quad_count(&self) -> usize {
         self.vertices.len() / 4
     }
+
+    pub fn used_tints(&self) -> &[u32] {
+        let len = self
+            .tints
+            .iter()
+            .rposition(|&tint| tint != WHITE_TINT)
+            .map_or(1, |last| last + 1);
+        &self.tints[..len]
+    }
 }
 
 const fn pad_index(x: usize, y: usize, z: usize) -> usize {
@@ -457,8 +466,8 @@ const fn pad_index(x: usize, y: usize, z: usize) -> usize {
 #[derive(Clone)]
 pub struct SectionSnapshot {
     pub pos: SectionPos,
-    padded: Box<[BlockState; PAD_VOLUME]>,
-    light: Box<[u8; PAD_VOLUME]>,
+    around: [Option<Section>; 27],
+    outside: u8,
     biomes: Box<[u8; BIOME_PAD * BIOME_PAD]>,
     pots: Vec<(u16, u8)>,
 }
@@ -479,18 +488,25 @@ fn load_pots(out: &mut Vec<(u16, u8)>, world: &World, pos: SectionPos) {
 }
 
 pub fn snapshot_section(world: &World, pos: SectionPos) -> Option<SectionSnapshot> {
-    let section = world.section(pos).filter(|s| !s.is_empty())?;
-    let mut padded = Box::new([BlockState::AIR; PAD_VOLUME]);
-    let mut light = Box::new([0u8; PAD_VOLUME]);
-    load_padded(&mut padded, &mut light, world, pos, section);
+    world.section(pos).filter(|s| !s.is_empty())?;
+    let around = std::array::from_fn(|slot| {
+        let slot = slot as i32;
+        world
+            .section(SectionPos {
+                x: pos.x + slot % 3 - 1,
+                y: pos.y + slot / 9 - 1,
+                z: pos.z + slot / 3 % 3 - 1,
+            })
+            .cloned()
+    });
     let mut biomes = Box::new([mako_world::biome::PLAINS; BIOME_PAD * BIOME_PAD]);
     load_biomes(&mut biomes, world, pos);
     let mut pots = Vec::new();
     load_pots(&mut pots, world, pos);
     Some(SectionSnapshot {
         pos,
-        padded,
-        light,
+        around,
+        outside: world.default_sky_light() << 4,
         biomes,
         pots,
     })
@@ -527,28 +543,14 @@ fn load_biomes(out: &mut [u8; BIOME_PAD * BIOME_PAD], world: &World, pos: Sectio
 fn load_padded(
     padded: &mut [BlockState; PAD_VOLUME],
     light: &mut [u8; PAD_VOLUME],
-    world: &World,
-    pos: SectionPos,
-    section: &Section,
+    around: &[Option<Section>; 27],
+    outside: u8,
 ) {
-    let mut around: [Option<&Section>; 27] = [None; 27];
-    for dy in -1..=1i32 {
-        for dz in -1..=1i32 {
-            for dx in -1..=1i32 {
-                let slot = ((dy + 1) * 9 + (dz + 1) * 3 + (dx + 1)) as usize;
-                around[slot] = if (dx, dy, dz) == (0, 0, 0) {
-                    Some(section)
-                } else {
-                    world.section(SectionPos {
-                        x: pos.x + dx,
-                        y: pos.y + dy,
-                        z: pos.z + dz,
-                    })
-                };
-            }
-        }
-    }
-
+    let Some(section) = &around[13] else {
+        padded.fill(BlockState::AIR);
+        light.fill(outside);
+        return;
+    };
     let blocks = section.blocks();
     for y in 0..SECTION_SIZE {
         for z in 0..SECTION_SIZE {
@@ -563,7 +565,6 @@ fn load_padded(
         }
     }
 
-    let outside = world.default_sky_light() << 4;
     let side = |a: usize| match a {
         0 => (0usize, SECTION_SIZE - 1),
         a if a > SECTION_SIZE => (2, 0),
@@ -578,7 +579,7 @@ fn load_padded(
             for px in (0..PAD).step_by(step) {
                 let (sx, lx) = side(px);
                 let i = py * PAD_LAYER + pz * PAD + px;
-                match around[sy * 9 + sz * 3 + sx] {
+                match &around[sy * 9 + sz * 3 + sx] {
                     Some(sec) => {
                         let cell = Section::index(lx, ly, lz);
                         padded[i] = sec.blocks()[cell];
@@ -655,8 +656,12 @@ impl Mesher {
     }
 
     pub fn mesh_snapshot(&mut self, snap: &SectionSnapshot) -> SectionMesh {
-        self.padded.copy_from_slice(&*snap.padded);
-        self.light.copy_from_slice(&*snap.light);
+        load_padded(
+            &mut self.padded,
+            &mut self.light,
+            &snap.around,
+            snap.outside,
+        );
         self.tinter.begin(&snap.biomes, snap.pos);
         self.pots.clear();
         self.pots.extend_from_slice(&snap.pots);

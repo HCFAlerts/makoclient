@@ -1433,6 +1433,19 @@ fn mod_icon(ui: &mut Ui, id: &str, (cx, cy): (f32, f32), r: f32, color: Color) {
             ui.line((cx, cy), p(0.0, -0.56), w, color);
             ui.line((cx, cy), p(0.4, 0.2), w, color);
         }
+        mako_mods::STOPWATCH => {
+            ring(ui, (cx, cy + 0.1 * r), 0.74 * r, w, 0.0, TAU, color);
+            ui.line(p(0.0, 0.1), p(0.0, -0.36), w, color);
+            ui.line(p(0.0, -0.64), p(0.0, -0.9), w, color);
+            ui.line(p(-0.24, -0.9), p(0.24, -0.9), w, color);
+        }
+        mako_mods::DAY_COUNTER => {
+            ring(ui, (cx, cy), 0.42 * r, w, 0.0, TAU, color);
+            for i in 0..8 {
+                let (dy, dx) = (i as f32 * TAU / 8.0).sin_cos();
+                ui.line(p(dx * 0.62, dy * 0.62), p(dx * 0.9, dy * 0.9), w, color);
+            }
+        }
         mako_mods::COOLDOWNS => {
             ui.line(p(-0.6, -0.8), p(0.6, -0.8), w, color);
             ui.line(p(-0.6, 0.8), p(0.6, 0.8), w, color);
@@ -4842,6 +4855,8 @@ mod tests {
                 ping: None,
                 item_count: None,
                 playtime: 0,
+                day: None,
+                stopwatch: std::time::Duration::ZERO,
                 combo: 0,
                 ender_pearl: None,
                 golden_apple: None,

@@ -6,7 +6,7 @@ Code and marketing run **in parallel**. Fast pace: AI writes most of the code.
 
 AI writes code fast. These things wait on the world, not on code:
 
-- **Mojang approval:** weeks. That is why it is in phase 0.
+- **Mojang approval:** done. The Azure app is approved (confirmed 2026-11-18).
 - **Anticheat testing:** hundreds of hours with alt accounts. Cannot be shortened.
 - **Differential tests:** every physics rule must match exactly. Writing is fast; tuning to exact numbers takes time.
 - **Human review:** someone has to try every change.
@@ -57,7 +57,7 @@ AI writes code fast. These things wait on the world, not on code:
 - [x] AI rules (`AGENTS.md`, `CLAUDE.md`), commit hook
 - [ ] CI (Windows + Linux), once there is code
 - [x] Website: pixel-art background, logo, banners (`brand/`, `web/`)
-- [ ] Website: waitlist
+- [ ] Website: waitlist (form and `services/waitlist-worker` built; the founder deploys them)
 - [ ] Buy the domain (`makoclient.com` or `makoclient.gg`)
 - [ ] `@makoclient` on TikTok, YouTube and X
 - [ ] Discord server

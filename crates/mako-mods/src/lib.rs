@@ -5,6 +5,7 @@ mod config;
 pub mod control;
 mod cooldown;
 mod crosshair;
+mod fly_boost;
 mod freelook;
 mod glint;
 pub mod keys;
@@ -13,6 +14,7 @@ mod nick;
 mod old_animations;
 mod sneak;
 mod sprint;
+mod stopwatch;
 mod zoom;
 
 pub use catalog::{
@@ -28,6 +30,7 @@ pub use config::{
 pub use control::{ControlError, ServerPolicy};
 pub use cooldown::{Cooldown, Cooldowns, ENDER_PEARL, GOLDEN_APPLE, length as cooldown_length};
 pub use crosshair::{CROSSHAIR_GRID, CrosshairPixels};
+pub use fly_boost::multiplier as fly_boost_multiplier;
 pub use freelook::FreeLook;
 pub use glint::{GlintStyle, VANILLA_TINT, is_shiny_potion, tint as glint_tint};
 pub use keys::{Capture, KeyBind, KeyCapture};
@@ -39,6 +42,7 @@ pub use nick::{
 pub use old_animations::{OldAnimations, block_hit_swing};
 pub use sneak::SneakToggle;
 pub use sprint::SprintToggle;
+pub use stopwatch::Stopwatch;
 pub use zoom::Zoom;
 
 pub const KEYSTROKES: &str = "keystrokes";
@@ -56,6 +60,8 @@ pub const CUSTOM_CROSSHAIR: &str = "custom_crosshair";
 pub const ZOOM: &str = "zoom";
 pub const ITEM_COUNTER: &str = "item_counter";
 pub const PLAYTIME: &str = "playtime";
+pub const DAY_COUNTER: &str = "day_counter";
+pub const STOPWATCH: &str = "stopwatch";
 pub const RECONNECT: &str = "reconnect";
 pub const COMBO: &str = "combo_counter";
 pub const CLOCK: &str = "clock";
@@ -72,3 +78,4 @@ pub const GLINT_COLOR: &str = "glint_color";
 pub const MOTION_BLUR: &str = "motion_blur";
 pub const OLD_ANIMATIONS: &str = "old_animations";
 pub const FULLBRIGHT: &str = "fullbright";
+pub const FLY_BOOST: &str = "fly_boost";

@@ -72,7 +72,7 @@ fn in_water(world: &World, bb: &Aabb) -> bool {
     false
 }
 
-fn collect(world: &World, bb: &Aabb, out: &mut Vec<Aabb>) {
+pub(crate) fn collect(world: &World, bb: &Aabb, out: &mut Vec<Aabb>) {
     out.clear();
     for x in floor_double(bb.min_x)..floor_double(bb.max_x + 1.0) {
         for z in floor_double(bb.min_z)..floor_double(bb.max_z + 1.0) {
