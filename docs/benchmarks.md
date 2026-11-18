@@ -822,3 +822,16 @@ So every release FPS number after 4ecbf2e, on this branch and on `test/dev-2026-
 | fix, run 5 | yes | 795 / 92 / 46248 | 9226 |
 
 With real terrain the build runs at 6.6-6.8k FPS in the usual scene (629-683 sections). Runs 4 and 5 loaded a different set of sections, so the benchmark scene is not fixed yet: the drawn quad count is now in the result and must match before two runs are compared.
+
+## Render distance 64 load and FPS (2026-11-18, issues #200 and #215)
+
+`mako-client --benchmark --no-mobs`, 2560x1440 window, RX 6650 XT, D3D12, two runs each, before = `main` at 692d360, after = `perf/rd64-fast`. Two headless bots from another task ran at the same time. "Full view" is the benchmark's "full view ready" time; FPS, 1 % low and worst frame are from the 60 s measured part.
+
+| Render distance | Build | Full view | Radius 8 | FPS | 1 % low | Worst frame | GPU per frame |
+|---|---|---|---|---|---|---|---|
+| 32 | before | 3.9 / 3.7 s | 279 / 312 ms | 582 / 587 | 147 / 149 | 8.4 / 8.0 ms | 1.67 ms |
+| 32 | after | 2.4 / 2.4 s | 375 / 361 ms | 1132 / 1125 | 259 / 258 | 5.2 / 5.0 ms | 0.88 ms |
+| 64 | before | 34.4 / 39.0 s | 352 / 353 ms | 167 / 151 | 47 / 36 | 29.9 / 43.8 ms | 3.89 ms |
+| 64 | after | 8.3 / 8.8 s | 329 / 335 ms | 458 / 471 | 86 / 110 | 106.7 / 19.1 ms | 2.06 ms |
+
+Headless (`sandbox::tests::render_distance_load_and_frames`, release, `MAKO_LOAD_VIEW`): with the 256 MiB heap every fifth vertex page the load pump's worst frame was 20 ms at render distance 32; with pages made on the `vertex page` thread in 4 to 32 MiB blocks it was 5 ms on an idle PC (worst load frame 22 to 9 ms). With other builds running both numbers are noisy (pump worst 16 to 18 ms). At render distance 64 the GPU still draws about 6.8 M quads per frame from the spawn view; GPU occlusion culling and the far horizon (#215) are the next steps.

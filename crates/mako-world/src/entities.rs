@@ -363,6 +363,12 @@ impl Entities {
         }
     }
 
+    pub fn lift_smoothed(&mut self, id: i32, dy: f64) {
+        if let Some(e) = self.by_id.get_mut(&id) {
+            e.lift_smoothed(dy);
+        }
+    }
+
     pub fn tick_smoothing(&mut self) {
         for (id, e) in &mut self.by_id {
             if e.kind

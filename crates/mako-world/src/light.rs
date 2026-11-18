@@ -1,4 +1,4 @@
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use rustc_hash::FxHashMap;
 
@@ -25,7 +25,7 @@ const DIRS: [[i32; 3]; 6] = [
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LightData {
     Uniform(u8),
-    Packed(Box<[u8; LIGHT_BYTES]>),
+    Packed(Arc<[u8; LIGHT_BYTES]>),
 }
 
 impl LightData {
@@ -34,7 +34,7 @@ impl LightData {
         if first & 15 == first >> 4 && bytes.iter().all(|&b| b == first) {
             Self::Uniform(first & 15)
         } else {
-            Self::Packed(Box::new(*bytes))
+            Self::Packed(Arc::new(*bytes))
         }
     }
 
@@ -50,11 +50,11 @@ impl LightData {
         match self {
             Self::Uniform(current) if *current == level => {}
             Self::Uniform(current) => {
-                let mut bytes = Box::new([*current * 0x11; LIGHT_BYTES]);
+                let mut bytes = [*current * 0x11; LIGHT_BYTES];
                 write_nibble(&mut bytes, index, level);
-                *self = Self::Packed(bytes);
+                *self = Self::Packed(Arc::new(bytes));
             }
-            Self::Packed(bytes) => write_nibble(bytes, index, level),
+            Self::Packed(bytes) => write_nibble(Arc::make_mut(bytes), index, level),
         }
     }
 

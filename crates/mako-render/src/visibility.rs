@@ -57,7 +57,7 @@ mod tests {
     use mako_world::{BlockState, Column, ColumnPos, SectionPos, World};
 
     use super::*;
-    use crate::mesher::{Mesher, PASS_OPAQUE, PASS_TRANSLUCENT};
+    use crate::mesher::{Mesher, PASS_CUTOUT, PASS_OPAQUE, PASS_TRANSLUCENT};
     use crate::vertex::PackedVertex;
 
     fn runs(counts: [u32; FACE_SLOTS], mask: u8) -> Vec<(u32, u32)> {
@@ -109,6 +109,8 @@ mod tests {
         }
         w.set_block(5, 9, 5, stone);
         w.set_block(6, 9, 5, stone);
+        w.set_block(9, 10, 9, BlockState::new(18, 0));
+        w.set_block(10, 10, 9, BlockState::new(18, 0));
         w
     }
 
@@ -140,7 +142,7 @@ mod tests {
         }
         for eye in eyes {
             let mask = facing_mask(eye, min, max);
-            for pass in [PASS_OPAQUE, PASS_TRANSLUCENT] {
+            for pass in [PASS_OPAQUE, PASS_CUTOUT, PASS_TRANSLUCENT] {
                 let counts = mesh.face_counts[pass];
                 let pass_start: usize = mesh.counts[..pass].iter().sum::<u32>() as usize;
                 let mut drawn = vec![false; mesh.vertices.len()];

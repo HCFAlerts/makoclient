@@ -135,6 +135,7 @@ struct LodGpu {
     tile_data: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     vertices: wgpu::Buffer,
+    ids: wgpu::Buffer,
     indices: wgpu::Buffer,
     indirect: Option<wgpu::Buffer>,
     capacity: LodCapacity,
@@ -173,6 +174,7 @@ impl LodGpu {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let ids = crate::world_renderer::instance_ids(device, capacity.slots.max(1));
         let indices = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("lod indices"),
             size: capacity.index_bytes,
@@ -250,11 +252,14 @@ impl LodGpu {
                 module: &shader,
                 entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: VERTEX_SIZE,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Uint8x4, 1 => Unorm8x4],
-                })],
+                buffers: &[
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: VERTEX_SIZE,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Uint8x4, 1 => Unorm8x4],
+                    }),
+                    Some(crate::world_renderer::TILE_ID_LAYOUT),
+                ],
             },
             primitive: Default::default(),
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -289,6 +294,7 @@ impl LodGpu {
             tile_data,
             bind_group,
             vertices,
+            ids,
             indices,
             indirect,
             capacity,
@@ -610,6 +616,7 @@ impl LodRenderer {
         pass.set_pipeline(&gpu.pipeline);
         pass.set_bind_group(0, &gpu.bind_group, &[]);
         pass.set_vertex_buffer(0, gpu.vertices.slice(..));
+        pass.set_vertex_buffer(1, gpu.ids.slice(..));
         pass.set_index_buffer(gpu.indices.slice(..), wgpu::IndexFormat::Uint16);
         match &gpu.indirect {
             Some(indirect) => {

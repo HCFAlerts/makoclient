@@ -23,7 +23,7 @@ struct Tile {
 struct VertexInput {
     @location(0) grid: vec4<u32>,
     @location(1) color: vec4<f32>,
-    @builtin(instance_index) tile: u32,
+    @location(2) tile: u32,
 };
 
 struct VertexOutput {

@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use mako_mods::{
     BUILTIN, ClickRate, Combo, Cooldown, Cooldowns, FreeLook, ModConfig, RECONNECT, ServerPolicy,
-    SneakToggle, SprintToggle, Zoom, control,
+    SneakToggle, SprintToggle, Stopwatch, Zoom, control,
 };
 use mako_protocol::play::ClientPacket;
 use mako_protocol::play::serverbound::PluginMessage;
@@ -34,6 +34,7 @@ pub struct Mods {
     pub left_clicks: ClickRate,
     pub right_clicks: ClickRate,
     pub combo: Combo,
+    pub stopwatch: Stopwatch,
     pub cooldowns: Cooldowns,
     pub memory: ProcessMemory,
     pub crosshair: Option<Crosshair>,
@@ -104,6 +105,7 @@ impl Mods {
             left_clicks: ClickRate::default(),
             right_clicks: ClickRate::default(),
             combo: Combo::default(),
+            stopwatch: Stopwatch::default(),
             cooldowns: Cooldowns::default(),
             memory: ProcessMemory::default(),
             crosshair: None,
@@ -128,6 +130,14 @@ impl Mods {
 
     pub fn active(&self, id: &str) -> bool {
         self.config.enabled(id) && self.policy.allows(id)
+    }
+
+    pub fn fly_boost(&self, online: bool) -> f32 {
+        let server_allows = !online || self.policy.permits(mako_mods::FLY_BOOST);
+        mako_mods::fly_boost_multiplier(
+            &self.config,
+            self.policy.allows(mako_mods::FLY_BOOST) && server_allows,
+        )
     }
 
     pub fn nick(&self) -> Option<&str> {
@@ -351,6 +361,37 @@ mod tests {
     }
 
     #[test]
+    fn fly_boost_is_off_on_servers_until_the_server_allows_it() {
+        let mut config = ModConfig::default();
+        config.set_enabled(mako_mods::FLY_BOOST, true);
+        assert!(config.set_value(
+            mako_mods::FLY_BOOST,
+            "multiplier",
+            mako_mods::SettingValue::Number(3.0)
+        ));
+        let mut mods = Mods::new(config, None);
+        assert_eq!(mods.fly_boost(false), 3.0);
+        assert_eq!(mods.fly_boost(true), 1.0);
+        mods.receive(
+            control::CHANNEL,
+            br#"{"v":1,"type":"allow","mods":["fly_boost"]}"#,
+        );
+        assert_eq!(mods.fly_boost(true), 3.0);
+        mods.receive(
+            control::CHANNEL,
+            br#"{"v":1,"type":"disable","mods":[{"id":"fly_boost","reason":"No."}]}"#,
+        );
+        assert_eq!(mods.fly_boost(true), 1.0);
+        mods.receive(
+            control::CHANNEL,
+            br#"{"v":1,"type":"allow","mods":["fly_boost"]}"#,
+        );
+        mods.leave_server();
+        assert_eq!(mods.fly_boost(false), 3.0);
+        assert_eq!(mods.fly_boost(true), 1.0);
+    }
+
+    #[test]
     fn server_can_disable_new_hud_mods() {
         let mut mods = Mods::new(ModConfig::default(), None);
         let ids = [
@@ -358,6 +399,8 @@ mod tests {
             mako_mods::DIRECTION,
             mako_mods::ITEM_COUNTER,
             mako_mods::PLAYTIME,
+            mako_mods::DAY_COUNTER,
+            mako_mods::STOPWATCH,
             mako_mods::COMBO,
             mako_mods::CLOCK,
             mako_mods::SERVER_ADDRESS,
@@ -371,7 +414,7 @@ mod tests {
         }
         mods.receive(
             control::CHANNEL,
-            br#"{"v":1,"type":"disable","mods":["ping","direction","item_counter","playtime","combo_counter","clock","server_address","memory","health_indicator"]}"#,
+            br#"{"v":1,"type":"disable","mods":["ping","direction","item_counter","playtime","day_counter","stopwatch","combo_counter","clock","server_address","memory","health_indicator"]}"#,
         );
         assert!(ids.iter().all(|id| !mods.active(id)));
         mods.leave_server();

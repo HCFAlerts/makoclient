@@ -170,6 +170,11 @@ impl Entity {
         self.server_update(if close { current } else { target }, Some(look), true);
     }
 
+    pub fn lift_smoothed(&mut self, dy: f64) {
+        self.smooth.pos[1] += dy;
+        self.smooth.target[1] += dy;
+    }
+
     pub(crate) fn server_velocity(&mut self, velocity: [i16; 3]) {
         let v = velocity.map(|v| f64::from(v) / VELOCITY_SCALE);
         self.smooth.velocity = v;

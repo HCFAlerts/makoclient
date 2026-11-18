@@ -21,7 +21,7 @@ use mako_protocol::client::ClientSettingsConfig;
 use mako_protocol::codec::Position;
 use mako_protocol::play::{clientbound::ResourcePackSend, serverbound::ResourcePackResult};
 use mako_render::crack::Crack;
-use mako_render::first_person::{HandUse, camera_bob, view_roll};
+use mako_render::first_person::{Bobbing, HandUse, camera_bob, view_roll};
 use mako_render::objects::{arrow_direction, tnt_flash, tnt_swell, wobble_degrees};
 use mako_render::player_model::first_person_display_matrix;
 use mako_render::sections_affected_by;
@@ -118,6 +118,7 @@ const JOIN_STAGE_TIMEOUT: Duration = Duration::from_secs(25);
 const SMOKE_FRAMES: u32 = 120;
 const BENCHMARK_SHOT_FRAMES: u32 = 120;
 const MAX_HEALTH: f32 = 20.0;
+const DAY_TICKS: u64 = 24_000;
 const UNKNOWN_COMMAND: &str = "Unknown command. Try /help for a list of commands.";
 const LOCAL_PLAYER_UUID: u128 = 0;
 const OWN_DEATH_TICKS: f32 = 20.0;
@@ -362,6 +363,7 @@ pub struct App {
     server_reduced_debug: bool,
     music_context: Option<MusicContext>,
     day: DayClock,
+    server_day: Option<u64>,
     cloud_ticks: f64,
     torch_flicker: mako_render::TorchFlicker,
     eye_fog: mako_render::daylight::EyeFog,
@@ -987,7 +989,11 @@ impl App {
             container_shown: false,
             clipboard: crate::clipboard::SystemClipboard::new(),
             item_icons: Arc::default(),
-            menu: Menu::new(&options.name),
+            menu: {
+                let mut menu = Menu::new(&options.name);
+                menu.set_direct_address(game_options.last_server.replace('_', ":"));
+                menu
+            },
             in_game: false,
             session_started_at: now,
             connecting: None,
@@ -1073,6 +1079,7 @@ impl App {
             server_reduced_debug: false,
             music_context: None,
             day: DayClock::default(),
+            server_day: None,
             cloud_ticks: 0.0,
             torch_flicker: mako_render::TorchFlicker::new(0x4D41_4B4F_464C_494B),
             eye_fog: mako_render::daylight::EyeFog::default(),
@@ -1164,7 +1171,7 @@ impl App {
             let instance = wgpu::Instance::new(
                 wgpu::InstanceDescriptor {
                     backends,
-                    flags: mako_render::instance_flags(backends),
+                    flags: mako_render::instance_flags(),
                     ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window.clone()))
                 }
                 .with_env(),
@@ -1807,6 +1814,7 @@ impl App {
         self.view_bob.reset();
         self.view_hurt.reset();
         self.day = DayClock::default();
+        self.server_day = None;
         self.dimension = Dimension::default();
         self.weather.clear();
         self.credits = false;
@@ -1844,7 +1852,14 @@ impl App {
 
     fn menu_event(&mut self, event: MenuEvent, event_loop: &ActiveEventLoop) {
         match event {
-            MenuEvent::Connect(target) => self.start_connect(target),
+            MenuEvent::Connect(target) => {
+                let last = self.menu.direct_address().replace(':', "_");
+                if self.game_options.last_server != last {
+                    self.game_options.last_server = last;
+                    self.save_options();
+                }
+                self.start_connect(target)
+            }
             MenuEvent::Demo => self.enter_demo(),
             MenuEvent::PlayWorld(folder) => self.enter_world(&folder),
             MenuEvent::Quit => event_loop.exit(),
@@ -1927,6 +1942,7 @@ impl App {
         }
         if let Some(time_of_day) = changes.time_of_day {
             self.day.set(time_of_day);
+            self.server_day = Some(time_of_day.unsigned_abs() / DAY_TICKS);
         }
         if let Some(spawn) = changes.spawn {
             self.spawn_point = Some(spawn);
@@ -2297,6 +2313,9 @@ impl App {
     }
 
     fn run_physics(&mut self, dt: f32) -> Result<()> {
+        self.sim
+            .player
+            .set_fly_boost(self.mods.fly_boost(self.net.is_some()));
         let mut input = if self.sleeping.is_some() || self.camera_entity.is_some() {
             mako_physics::Input::default()
         } else {
@@ -2722,7 +2741,7 @@ impl App {
                         .filter(|_| world.inventory.held().is_some_and(|s| s.item == ITEM_BOW))
                         .map(|ticks| ticks.max - ticks.remaining);
                     fov_ease.tick(fov::player_target(player, bow_ticks, &visual));
-                    view_bob.tick(player, riding);
+                    view_bob.tick(player, riding, dead);
                     view_hurt.tick(dead);
                     match net {
                         Some(net) => net.send_tick(output),
@@ -3543,7 +3562,7 @@ impl App {
                 if let Screen::ConfirmLink(url) = self.hud.screen.clone()
                     && let Err(error) = links::open(&url)
                 {
-                    log::warn!("cannot open {url}: {error}");
+                    log::warn!("cannot open {}: {error}", mako_auth::redact(&url));
                 }
                 self.open_screen(Screen::Playing);
             }
@@ -3571,10 +3590,10 @@ impl App {
                 if self.hud.chat_links_prompt() {
                     self.open_screen(Screen::ConfirmLink(url.clone()));
                 } else if let Err(error) = links::open(url) {
-                    log::warn!("cannot open {url}: {error}");
+                    log::warn!("cannot open {}: {error}", mako_auth::redact(url));
                 }
             }
-            Click::OpenUrl(url) => log::warn!("refusing to open {url}"),
+            Click::OpenUrl(url) => log::warn!("refusing to open {}", mako_auth::redact(url)),
             Click::RunCommand(command) => self.send_chat(command),
             Click::SuggestCommand(text) => {
                 self.tab_completion.reset();
@@ -3730,6 +3749,15 @@ impl App {
         if !synthetic
             && pressed
             && !repeat
+            && self.mods.active(mako_mods::STOPWATCH)
+            && self.mod_key(mako_mods::STOPWATCH, code, pressed)
+        {
+            self.mods.stopwatch.press(Instant::now());
+            return true;
+        }
+        if !synthetic
+            && pressed
+            && !repeat
             && self.mod_key(mako_mods::FULLBRIGHT, code, pressed)
             && self.mods.toggle(mako_mods::FULLBRIGHT)
         {
@@ -3787,6 +3815,8 @@ impl App {
             ping,
             item_count: self.hud_item_count(),
             playtime: self.session_started_at.elapsed().as_secs(),
+            day: self.hud_day(),
+            stopwatch: self.mods.stopwatch.elapsed(now),
             combo,
             ender_pearl: self
                 .mods
@@ -3925,9 +3955,8 @@ impl App {
             let (w, h) = gfx.renderer.size();
             w as f32 / h.max(1) as f32
         });
-        let (walked, bob) = self.view_bob_sample();
         let eye = view_roll(self.view_roll_sample())
-            * camera_bob(self.game_options.view_bobbing, walked, bob);
+            * camera_bob(self.game_options.view_bobbing, self.view_bob_sample());
         Frustum::from_view_proj(&camera.view_proj_with(aspect, eye))
     }
 
@@ -3939,11 +3968,11 @@ impl App {
         }
     }
 
-    fn view_bob_sample(&self) -> (f32, f32) {
+    fn view_bob_sample(&self) -> Bobbing {
         if self.in_game && self.physics_active() && !self.view_perspective().is_third() {
             self.view_bob.sample(self.sim.alpha() as f32)
         } else {
-            (0.0, 0.0)
+            Bobbing::default()
         }
     }
 
@@ -5035,12 +5064,10 @@ impl App {
         };
         mesh.set_lamp(lighting.at(&self.world, self.sim.eye_position()));
         let ticks = self.clicker.use_ticks();
-        let (walked, bob) = self.view_bob_sample();
         let pose = hand::pose(
             &self.hand,
             sample.swing,
-            walked,
-            bob,
+            self.view_bob_sample(),
             ticks,
             self.mods.visual.old,
         );
@@ -5271,8 +5298,18 @@ impl App {
                 survival.inhabited_ticks(chunk),
                 moon,
             ),
-            total / 24_000,
+            total / DAY_TICKS,
         ))
+    }
+
+    fn hud_day(&self) -> Option<u64> {
+        if !self.in_game {
+            return None;
+        }
+        match &self.survival {
+            Some(survival) => Some(survival.total_ticks() / DAY_TICKS),
+            None => self.server_day,
+        }
     }
 
     fn push_debug_boxes(&self, boxes: &mut Boxes) {
@@ -5751,6 +5788,8 @@ impl App {
         let info = self.hud_info();
         let ping = self.hud_ping();
         let item_count = self.hud_item_count();
+        let day = self.hud_day();
+        let stopwatch = self.mods.stopwatch.elapsed(now);
         let combo = self.mods.combo.value(now);
         let memory = self.hud_memory(now);
         self.hud.advance(dt, &info);
@@ -5832,7 +5871,7 @@ impl App {
         self.push_border(&mut figures, &render_camera);
         self.push_hand(&mut hand, lighting, dt);
         self.push_shadows(&mut shadows);
-        let (walked, bob) = self.view_bob_sample();
+        let bobbing = self.view_bob_sample();
         let roll = self.view_roll_sample();
         let outline = self.outline_target();
         let own_crack = if self.in_game {
@@ -5879,7 +5918,7 @@ impl App {
             t_phase = Instant::now();
         }
         *gfx.renderer.shadows_mut() = shadows;
-        gfx.renderer.set_view_bob(walked, bob);
+        gfx.renderer.set_view_bob(bobbing);
         gfx.renderer.set_view_roll(roll);
         let (width, height) = gfx.renderer.size();
         let scale = scale_for(width, height, self.game_options.gui_scale);
@@ -5912,6 +5951,8 @@ impl App {
             playtime: now
                 .saturating_duration_since(self.session_started_at)
                 .as_secs(),
+            day,
+            stopwatch,
             combo,
             ender_pearl: self
                 .mods
@@ -7118,6 +7159,26 @@ mod tests {
         app.options_menu = OptionsMenu::new();
         app.focus_lost();
         assert_eq!(app.hud.screen, Screen::Paused);
+    }
+
+    #[test]
+    fn the_stopwatch_key_starts_stops_and_resets_only_when_enabled() {
+        let mut app = zoom_app();
+        let mouse = LookTrigger::Mouse(MouseButton::Back);
+        assert!(app.mods.config.set_value(
+            mako_mods::STOPWATCH,
+            "key",
+            SettingValue::Key(back_button())
+        ));
+        assert!(!app.playing_bind(mouse, true, false, false));
+        assert!(!app.mods.stopwatch.is_running());
+        app.mods.toggle(mako_mods::STOPWATCH);
+        assert!(app.playing_bind(mouse, true, false, false));
+        assert!(app.mods.stopwatch.is_running());
+        app.playing_bind(mouse, true, true, false);
+        assert!(app.mods.stopwatch.is_running());
+        assert!(app.playing_bind(mouse, true, false, false));
+        assert!(!app.mods.stopwatch.is_running());
     }
 
     #[test]
