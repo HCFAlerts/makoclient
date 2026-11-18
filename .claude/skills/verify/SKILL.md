@@ -42,7 +42,8 @@ Settings (environment variables):
 
 - `MAKO_VERIFY_JOBS`: cargo `-j` value. Default 4. Use 2 when another build runs.
 - `MAKO_VERIFY_MIN_FPS`: FPS floor. Default 1000.
-- `MAKO_VERIFY_TOOLCHAIN` (Windows): for example `stable-x86_64-pc-windows-gnu` when Visual Studio Build Tools are missing.
+- `MAKO_VERIFY_TOOLCHAIN` (Windows): for example `stable-x86_64-pc-windows-gnu`, to force a toolchain for cargo.
+- Windows without Visual Studio Build Tools: if `RUSTUP_TOOLCHAIN` is not set and no MSVC linker is found, the script sets `RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-gnu` and prints one line about it.
 
 ## Checks
 
