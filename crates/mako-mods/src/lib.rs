@@ -56,6 +56,7 @@ pub const CUSTOM_CROSSHAIR: &str = "custom_crosshair";
 pub const ZOOM: &str = "zoom";
 pub const ITEM_COUNTER: &str = "item_counter";
 pub const PLAYTIME: &str = "playtime";
+pub const DAY_COUNTER: &str = "day_counter";
 pub const RECONNECT: &str = "reconnect";
 pub const COMBO: &str = "combo_counter";
 pub const CLOCK: &str = "clock";

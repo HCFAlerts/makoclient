@@ -118,6 +118,7 @@ const JOIN_STAGE_TIMEOUT: Duration = Duration::from_secs(25);
 const SMOKE_FRAMES: u32 = 120;
 const BENCHMARK_SHOT_FRAMES: u32 = 120;
 const MAX_HEALTH: f32 = 20.0;
+const DAY_TICKS: u64 = 24_000;
 const UNKNOWN_COMMAND: &str = "Unknown command. Try /help for a list of commands.";
 const LOCAL_PLAYER_UUID: u128 = 0;
 const OWN_DEATH_TICKS: f32 = 20.0;
@@ -362,6 +363,7 @@ pub struct App {
     server_reduced_debug: bool,
     music_context: Option<MusicContext>,
     day: DayClock,
+    server_day: Option<u64>,
     cloud_ticks: f64,
     torch_flicker: mako_render::TorchFlicker,
     eye_fog: mako_render::daylight::EyeFog,
@@ -1073,6 +1075,7 @@ impl App {
             server_reduced_debug: false,
             music_context: None,
             day: DayClock::default(),
+            server_day: None,
             cloud_ticks: 0.0,
             torch_flicker: mako_render::TorchFlicker::new(0x4D41_4B4F_464C_494B),
             eye_fog: mako_render::daylight::EyeFog::default(),
@@ -1807,6 +1810,7 @@ impl App {
         self.view_bob.reset();
         self.view_hurt.reset();
         self.day = DayClock::default();
+        self.server_day = None;
         self.dimension = Dimension::default();
         self.weather.clear();
         self.credits = false;
@@ -1927,6 +1931,7 @@ impl App {
         }
         if let Some(time_of_day) = changes.time_of_day {
             self.day.set(time_of_day);
+            self.server_day = Some(time_of_day.unsigned_abs() / DAY_TICKS);
         }
         if let Some(spawn) = changes.spawn {
             self.spawn_point = Some(spawn);
@@ -3787,6 +3792,7 @@ impl App {
             ping,
             item_count: self.hud_item_count(),
             playtime: self.session_started_at.elapsed().as_secs(),
+            day: self.hud_day(),
             combo,
             ender_pearl: self
                 .mods
@@ -5268,8 +5274,18 @@ impl App {
                 survival.inhabited_ticks(chunk),
                 moon,
             ),
-            total / 24_000,
+            total / DAY_TICKS,
         ))
+    }
+
+    fn hud_day(&self) -> Option<u64> {
+        if !self.in_game {
+            return None;
+        }
+        match &self.survival {
+            Some(survival) => Some(survival.total_ticks() / DAY_TICKS),
+            None => self.server_day,
+        }
     }
 
     fn push_debug_boxes(&self, boxes: &mut Boxes) {
@@ -5748,6 +5764,7 @@ impl App {
         let info = self.hud_info();
         let ping = self.hud_ping();
         let item_count = self.hud_item_count();
+        let day = self.hud_day();
         let combo = self.mods.combo.value(now);
         let memory = self.hud_memory(now);
         self.hud.advance(dt, &info);
@@ -5909,6 +5926,7 @@ impl App {
             playtime: now
                 .saturating_duration_since(self.session_started_at)
                 .as_secs(),
+            day,
             combo,
             ender_pearl: self
                 .mods
