@@ -192,26 +192,137 @@ fn emit(slot: u32, record: Record, kind: u32, mask: u32, first: u32, room: u32, 
     return runs;
 }
 
+
 const GROUP: u32 = 256u;
+const BATCH: u32 = 2048u;
+const NONE: u32 = 0xFFFFFFFFu;
 
 var<workgroup> sums: array<u32, 256>;
+var<workgroup> batch: array<u32, 2048>;
+var<workgroup> filled: u32;
+
+fn scan(lane: u32, value: u32) -> vec2<u32> {
+    sums[lane] = value;
+    workgroupBarrier();
+    for (var step = 1u; step < GROUP; step <<= 1u) {
+        var add = 0u;
+        if lane >= step {
+            add = sums[lane - step];
+        }
+        workgroupBarrier();
+        sums[lane] += add;
+        workgroupBarrier();
+    }
+    let result = vec2<u32>(sums[lane] - value, sums[GROUP - 1u]);
+    workgroupBarrier();
+    return result;
+}
+
+fn distance_key(slot: u32) -> f32 {
+    let d = records[slot].min + vec3<f32>(8.0) - params.eye.xyz;
+    return d.x * d.x + d.y * d.y + d.z * d.z;
+}
+
+fn sooner(a: u32, b: u32) -> bool {
+    if a == NONE {
+        return false;
+    }
+    if b == NONE {
+        return true;
+    }
+    let ka = distance_key(a);
+    let kb = distance_key(b);
+    if ka != kb {
+        return ka < kb;
+    }
+    return a < b;
+}
+
+fn flush(lane: u32, page: u32, done: ptr<function, vec2<u32>>) {
+    let n = workgroupUniformLoad(&filled);
+    if n == 0u {
+        return;
+    }
+    var size = 2u;
+    while size < n {
+        size <<= 1u;
+    }
+    for (var base = 0u; base < size; base += GROUP) {
+        let i = base + lane;
+        if i >= n && i < size {
+            batch[i] = NONE;
+        }
+    }
+    workgroupBarrier();
+    for (var k = 2u; k <= size; k <<= 1u) {
+        for (var j = k >> 1u; j > 0u; j >>= 1u) {
+            for (var base = 0u; base < size; base += GROUP) {
+                let i = base + lane;
+                let partner = i ^ j;
+                if i < size && partner > i {
+                    let a = batch[i];
+                    let b = batch[partner];
+                    let up = (i & k) == 0u;
+                    if (up && sooner(b, a)) || (!up && sooner(a, b)) {
+                        batch[i] = b;
+                        batch[partner] = a;
+                    }
+                }
+            }
+            workgroupBarrier();
+        }
+    }
+    let info = pages[page];
+    let command_base = phase * params.pages.z;
+    for (var chunk = 0u; chunk < n; chunk += GROUP) {
+        let e = chunk + lane;
+        var slot = 0u;
+        var record: Record;
+        var mask = 0u;
+        var want = 0u;
+        if e < n {
+            slot = batch[e];
+            record = records[slot];
+            mask = facing(params.eye.xyz, record.min, record.min + vec3<f32>(16.0));
+            want = emit(slot, record, 0u, mask, 0u, 0u, false)
+                | (emit(slot, record, 1u, mask, 0u, 0u, false) << 16u);
+        }
+        let s = scan(lane, want);
+        if e < n {
+            atomicAdd(&counts[STAT_VISIBLE], 1u);
+            atomicAdd(&counts[STAT_DRAWS], (want & 0xFFFFu) + (want >> 16u));
+            emit(slot, record, 0u, mask, command_base + info.commands.x + (*done).x + (s.x & 0xFFFFu), command_base + info.commands.x + info.commands.y, true);
+            emit(slot, record, 1u, mask, command_base + info.commands.z + (*done).y + (s.x >> 16u), command_base + info.commands.z + info.commands.w, true);
+        }
+        *done += vec2<u32>(s.y & 0xFFFFu, s.y >> 16u);
+    }
+    workgroupBarrier();
+    if lane == 0u {
+        filled = 0u;
+    }
+    workgroupBarrier();
+}
 
 @compute @workgroup_size(256)
 fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
     let page = group.x;
     let info = pages[page];
     let total = info.list.y;
-    let command_base = phase * params.pages.z;
     var done = vec2<u32>(0u);
+    if lane == 0u {
+        filled = 0u;
+    }
+    workgroupBarrier();
     for (var chunk = 0u; chunk < total; chunk += GROUP) {
+        if workgroupUniformLoad(&filled) > BATCH - GROUP {
+            flush(lane, page, &done);
+        }
         let i = chunk + lane;
         var draw = false;
         var slot = 0u;
-        var record: Record;
-        var mask = 0u;
         if i < total {
             slot = order[info.list.x + i];
-            record = records[slot];
+            let record = records[slot];
             if record.counts[0] + record.counts[1] != 0u {
                 let mn = record.min;
                 let mx = mn + vec3<f32>(16.0);
@@ -228,36 +339,20 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
                     draw = seen && visible[slot] == 0u;
                     visible[slot] = select(0u, 1u, seen);
                 }
-                mask = facing(params.eye.xyz, mn, mx);
             }
         }
-        var want = 0u;
+        let s = scan(lane, select(0u, 1u, draw));
+        let at = workgroupUniformLoad(&filled);
         if draw {
-            want = emit(slot, record, 0u, mask, 0u, 0u, false)
-                | (emit(slot, record, 1u, mask, 0u, 0u, false) << 16u);
+            batch[at + s.x] = slot;
         }
-        sums[lane] = want;
         workgroupBarrier();
-        for (var step = 1u; step < GROUP; step <<= 1u) {
-            var add = 0u;
-            if lane >= step {
-                add = sums[lane - step];
-            }
-            workgroupBarrier();
-            sums[lane] += add;
-            workgroupBarrier();
+        if lane == 0u {
+            filled = at + s.y;
         }
-        let before = sums[lane] - want;
-        let all = sums[GROUP - 1u];
-        if draw {
-            atomicAdd(&counts[STAT_VISIBLE], 1u);
-            atomicAdd(&counts[STAT_DRAWS], (want & 0xFFFFu) + (want >> 16u));
-            emit(slot, record, 0u, mask, command_base + info.commands.x + done.x + (before & 0xFFFFu), command_base + info.commands.x + info.commands.y, true);
-            emit(slot, record, 1u, mask, command_base + info.commands.z + done.y + (before >> 16u), command_base + info.commands.z + info.commands.w, true);
-        }
-        done += vec2<u32>(all & 0xFFFFu, all >> 16u);
         workgroupBarrier();
     }
+    flush(lane, page, &done);
     if lane == 0u {
         let pages_cap = params.pages.y;
         atomicStore(&counts[FIRST_COUNT + (phase * 2u) * pages_cap + page], min(done.x, info.commands.y));
