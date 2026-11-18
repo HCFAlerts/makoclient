@@ -32,6 +32,8 @@ const defaults = {
   update_channel: "stable",
   game_version: "1.8.9",
   enabled_mods: [],
+  analytics: null,
+  crash_reports: true,
 };
 
 const previewCatalogue = {
@@ -157,6 +159,8 @@ function fillSettings(includeName = true) {
   $("#checker").checked = preferences.checker;
   $("#instance-checker").checked = preferences.checker;
   $("#auto-update").checked = preferences.auto_update;
+  $("#crash-reports").checked = preferences.crash_reports ?? true;
+  $("#analytics").checked = preferences.analytics === true;
   const channel = preferences.update_channel ?? "stable";
   for (const radio of document.querySelectorAll("input[name=update-channel]"))
     radio.checked = radio.value === channel;
@@ -901,7 +905,7 @@ $("#close-instance").addEventListener("click", () =>
 );
 
 for (const dialog of document.querySelectorAll("dialog")) {
-  if (dialog === accountDrawer) continue;
+  if (dialog === accountDrawer || dialog.id === "consent-dialog") continue;
   dialog.addEventListener("click", (event) => {
     if (event.target === dialog) dialog.close();
   });
@@ -926,6 +930,14 @@ if (appWindow) {
 $("#whats-new").addEventListener("click", () => $("#build-dialog").showModal());
 $("#close-build").addEventListener("click", () => $("#build-dialog").close());
 $("#build-done").addEventListener("click", () => $("#build-dialog").close());
+
+const consent = $("#consent-dialog");
+function answerConsent(analytics) {
+  consent.close();
+  saveSetting("analytics", analytics, "usage statistics");
+}
+$("#consent-allow").addEventListener("click", () => answerConsent(true));
+$("#consent-decline").addEventListener("click", () => answerConsent(false));
 
 function saveSetting(key, value, label) {
   if (!state || pending !== null) return;
@@ -965,6 +977,8 @@ const settings = {
   checker: ["checker", "checker textures"],
   "instance-checker": ["checker", "checker textures"],
   "auto-update": ["auto_update", "automatic updates"],
+  "crash-reports": ["crash_reports", "crash reports"],
+  analytics: ["analytics", "usage statistics"],
 };
 for (const [id, [key, label]] of Object.entries(settings)) {
   const control = document.getElementById(id);
@@ -1073,6 +1087,7 @@ try {
   if (state.warning) notice(state.warning, true);
   renderPreferences();
   fillSettings();
+  if (state.preferences.analytics == null) consent.showModal();
   if (state.updated_to)
     notify(`Updated to Mako Launcher ${state.updated_to}.`, 8000);
   document.body.dataset.ready = "true";

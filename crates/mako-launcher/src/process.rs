@@ -81,6 +81,12 @@ pub fn arguments(
     if preferences.checker && crate::account::DEV_BUILD {
         args.push("--checker".into());
     }
+    if preferences.analytics == Some(true) {
+        args.push("--analytics".into());
+    }
+    if !preferences.crash_reports {
+        args.push("--no-crash-reports".into());
+    }
     match start {
         Start::Multiplayer => {}
         Start::Singleplayer => args.push("--singleplayer".into()),
@@ -318,6 +324,33 @@ mod tests {
         assert!(arguments(&preferences, None, Start::Multiplayer).is_err());
         preferences.game_version = "--headless".into();
         assert!(arguments(&preferences, None, Start::Multiplayer).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn privacy_flags_follow_the_players_choices() -> Result<()> {
+        let base = ["--name", "MakoDev", "--game-version", "1.8.9"];
+        let args = |analytics, crash_reports| {
+            arguments(
+                &Preferences {
+                    analytics,
+                    crash_reports,
+                    ..Preferences::default()
+                },
+                None,
+                Start::Multiplayer,
+            )
+        };
+        assert_eq!(args(None, true)?, base);
+        assert_eq!(args(Some(false), true)?, base);
+        let mut expected = base.to_vec();
+        expected.push("--analytics");
+        assert_eq!(args(Some(true), true)?, expected);
+        let mut expected = base.to_vec();
+        expected.push("--no-crash-reports");
+        assert_eq!(args(None, false)?, expected);
+        expected.insert(base.len(), "--analytics");
+        assert_eq!(args(Some(true), false)?, expected);
         Ok(())
     }
 }
