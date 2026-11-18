@@ -1,6 +1,6 @@
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use glam::Vec3;
@@ -2516,6 +2516,8 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             .as_ref()
             .map(|(mods, _)| hud_mods::item_count(&mods.config, &inventory)),
         playtime: 754,
+        day: Some(12),
+        stopwatch: Duration::from_millis(83_450),
         combo: 12,
         ender_pearl: None,
         golden_apple: None,

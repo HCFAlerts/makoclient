@@ -78,65 +78,57 @@ const SCORE_YELLOW: u32 = 0xffff55;
 const YES_NO_W: f32 = 150.0;
 
 struct Button {
-    key: &'static str,
     label: &'static str,
-    action: MenuAction,
+    action: Option<MenuAction>,
     x: f32,
     y: f32,
     width: f32,
 }
 
-const BUTTONS: [Button; 5] = [
+const BUTTONS: [Button; 6] = [
     Button {
-        key: "menu.returnToGame",
         label: "Back to Game",
-        action: MenuAction::Resume,
+        action: Some(MenuAction::Resume),
         x: -100.0,
         y: 8.0,
         width: 200.0,
     },
     Button {
-        key: "menu.options",
         label: "Options...",
-        action: MenuAction::Options,
+        action: Some(MenuAction::Options),
         x: -100.0,
         y: 80.0,
         width: 98.0,
     },
     Button {
-        key: "menu.disconnect",
+        label: "Open to LAN",
+        action: None,
+        x: 2.0,
+        y: 80.0,
+        width: 98.0,
+    },
+    Button {
         label: "Disconnect",
-        action: MenuAction::Quit,
+        action: Some(MenuAction::Quit),
         x: -100.0,
         y: 104.0,
         width: 200.0,
     },
     Button {
-        key: "gui.achievements",
         label: "Achievements",
-        action: MenuAction::Achievements,
+        action: Some(MenuAction::Achievements),
         x: -100.0,
         y: 32.0,
         width: 98.0,
     },
     Button {
-        key: "gui.stats",
         label: "Statistics",
-        action: MenuAction::Statistics,
+        action: Some(MenuAction::Statistics),
         x: 2.0,
         y: 32.0,
         width: 98.0,
     },
 ];
-
-const SHARE_TO_LAN: Button = Button {
-    key: "menu.shareToLan",
-    label: "Open to LAN",
-    action: MenuAction::Pause,
-    x: 2.0,
-    y: 80.0,
-    width: 98.0,
-};
 
 struct DeathButton {
     key: &'static str,
@@ -487,7 +479,7 @@ impl Hud {
             Screen::Paused => BUTTONS
                 .iter()
                 .find(|button| Self::button_rect(size, button).contains(self.cursor))
-                .map(|button| button.action),
+                .and_then(|button| button.action),
             Screen::Achievements
                 if !self.stats.pending() && Map::done(size).contains(self.cursor) =>
             {
@@ -1045,32 +1037,23 @@ impl Hud {
 
     fn pause_menu(&self, ui: &mut Ui, size: (f32, f32)) {
         widgets::dim(ui);
-        let title = self.text("menu.game", "Game menu");
         self.font
-            .draw_centered(ui, size.0 / 2.0, 40.0, &title, rgb(WHITE));
+            .draw_centered(ui, size.0 / 2.0, 40.0, "Game menu", rgb(WHITE));
         for button in &BUTTONS {
-            let label = if self.local && button.action == MenuAction::Quit {
-                self.text("menu.returnToMenu", "Save and Quit to Title")
+            let label = if self.local && button.action == Some(MenuAction::Quit) {
+                "Save and Quit to Title"
             } else {
-                self.text(button.key, button.label)
+                button.label
             };
             widgets::button(
                 ui,
                 &self.font,
                 Self::button_rect(size, button),
-                &label,
-                true,
+                label,
+                button.action.is_some(),
                 self.cursor,
             );
         }
-        widgets::button(
-            ui,
-            &self.font,
-            Self::button_rect(size, &SHARE_TO_LAN),
-            &self.text(SHARE_TO_LAN.key, SHARE_TO_LAN.label),
-            false,
-            self.cursor,
-        );
     }
 }
 
@@ -1158,39 +1141,35 @@ mod tests {
         hud.set_cursor(options.x + 5.0, options.y + 5.0);
         assert!(!hud.button_hovered(size));
         hud.screen = Screen::Paused;
-        let quit = Hud::button_rect(size, &BUTTONS[2]);
+        let lan = Hud::button_rect(size, &BUTTONS[2]);
+        hud.set_cursor(lan.x + 1.0, lan.y + 1.0);
+        assert_eq!(hud.click(size), None);
+        let quit = Hud::button_rect(size, &BUTTONS[3]);
         hud.set_cursor(quit.x + 1.0, quit.y + 1.0);
         assert_eq!(hud.click(size), Some(MenuAction::Quit));
     }
 
     #[test]
-    fn pause_menu_uses_the_vanilla_rows() {
-        let size = (426.0, 240.0);
-        let top = 60.0;
-        let rows: Vec<(f32, f32, f32)> = BUTTONS
+    fn pause_buttons_sit_in_the_vanilla_places() {
+        let size = (427.0, 240.0);
+        let rects: Vec<_> = BUTTONS
             .iter()
-            .chain([&SHARE_TO_LAN])
-            .map(|b| {
-                let rect = Hud::button_rect(size, b);
-                (rect.x - 213.0, rect.y - top, rect.w)
+            .map(|button| {
+                let r = Hud::button_rect(size, button);
+                (button.label, r.x, r.y, r.w)
             })
             .collect();
         assert_eq!(
-            rows,
+            rects,
             [
-                (-100.0, 8.0, 200.0),
-                (-100.0, 80.0, 98.0),
-                (-100.0, 104.0, 200.0),
-                (-100.0, 32.0, 98.0),
-                (2.0, 32.0, 98.0),
-                (2.0, 80.0, 98.0),
+                ("Back to Game", 113.0, 68.0, 200.0),
+                ("Options...", 113.0, 140.0, 98.0),
+                ("Open to LAN", 215.0, 140.0, 98.0),
+                ("Disconnect", 113.0, 164.0, 200.0),
+                ("Achievements", 113.0, 92.0, 98.0),
+                ("Statistics", 215.0, 92.0, 98.0),
             ]
         );
-        let mut hud = hud();
-        hud.screen = Screen::Paused;
-        let lan = Hud::button_rect(size, &SHARE_TO_LAN);
-        hud.set_cursor(lan.x + 1.0, lan.y + 1.0);
-        assert_eq!(hud.click(size), None);
     }
 
     #[test]
@@ -1198,10 +1177,10 @@ mod tests {
         let mut hud = hud();
         let size = (427.0, 240.0);
         hud.screen = Screen::Paused;
-        for button in &BUTTONS[3..5] {
+        for button in &BUTTONS[4..6] {
             let rect = Hud::button_rect(size, button);
             hud.set_cursor(rect.x + 1.0, rect.y + 1.0);
-            assert_eq!(hud.click(size), Some(button.action));
+            assert_eq!(hud.click(size), button.action);
         }
     }
 

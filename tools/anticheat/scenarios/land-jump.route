@@ -1,0 +1,34 @@
+# Landing, then jumping on the first grounded tick (plan rank 12).
+# Falls 4 blocks onto flat ground with jump already held, so the jump fires on the first grounded tick. Repeated with different waiting
+# times before the jump key goes down, and while turning during the landing. Resistance removes fall damage.
+# Targets: NoFall, GroundSpoof, Simulation (last airborne report, landing ground bit, first upward movement).
+chat /effect Bot clear
+3
+chat /effect Bot 11 100000 4
+3
+chat /tp Bot 200.5 131 90.5 -90 0
+30
+repeat 3
+chat /tp Bot 200.5 135 90.5 -90 0
+3
+30 jump
+10
+end
+repeat 3
+chat /tp Bot 200.5 135 90.5 -90 0
+9
+30 jump
+10
+end
+repeat 3
+chat /tp Bot 200.5 135 90.5 -90 0
+3
+30 jump turn=3
+10
+end
+repeat 3
+chat /tp Bot 200.5 135 90.5 -90 0
+3
+30 jump forward sprint turn=-3
+10
+end
