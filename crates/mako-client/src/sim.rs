@@ -117,7 +117,7 @@ impl Sim {
         );
     }
 
-    fn ready(&self, world: &World) -> bool {
+    pub fn ready(&self, world: &World) -> bool {
         let chunk = ColumnPos {
             x: mako_physics::floor_double(self.player.x) >> 4,
             z: mako_physics::floor_double(self.player.z) >> 4,

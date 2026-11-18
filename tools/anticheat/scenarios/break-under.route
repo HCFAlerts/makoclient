@@ -1,0 +1,8 @@
+# Stand on a dirt column and dig straight down while falling through it.
+chat /effect Bot clear
+3
+chat /clear Bot
+3
+chat /tp Bot 204.5 135 130.5 -90 90
+40
+120 lhold

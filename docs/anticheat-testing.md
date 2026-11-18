@@ -70,3 +70,11 @@ The bot only sends movement input and arm swings. These are missing, in order of
 4. Fall and damage: the bot must accept knockback and fall damage and keep moving. Needs a start height (server command or teleport).
 5. Knockback: a target that hits the bot, so the client velocity handling is tested.
 6. A route format for bot scenarios (file or CLI list) so new scenarios do not need a code change.
+
+## Route scenarios (issue #214)
+
+Run: `toolsnticheat-test.ps1` builds the world from `tools/anticheat/world.route`, then runs every scenario in `tools/anticheat/scenarios/`. `--bot-route <file>` runs one route. Route format: one line per segment, `<ticks> <tokens>`; tokens: forward back left right jump sneak sprint lhold rhold lclick[=N] rclick[=N] yaw=F pitch=F turn=F aim=player slot=N. `chat <text>` sends chat or a command. `repeat N` ... `end` loops. `# target: <name>` starts a second client (Target) from `tools/anticheat/targets/<name>.route`.
+
+One full run on 2026-11-17 (Paper 1.8.8, GrimAC 2.3.74): 0 flags in all 23 route scenarios. An earlier hit-stand run had 2 Reach flags (3.0217 and 3.0052 blocks). It did not repeat after the bot picked targets before entity smoothing, like app.rs. Needs repeat runs.
+
+Not done: repeat runs for Reach, GitHub issues, .sh scripts untested on Linux.

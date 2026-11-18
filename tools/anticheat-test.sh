@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-scenarios=(idle walk sprint sprint-jump strafe-circle sneak-edge stairs jump-spam)
+scenarios=()
 port=25571
 seconds=20
 name=Bot
+target_name=Target
 keep_running=0
+skip_world=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -13,8 +15,10 @@ while [[ $# -gt 0 ]]; do
     --port) port="$2"; shift 2 ;;
     --seconds) seconds="$2"; shift 2 ;;
     --name) name="$2"; shift 2 ;;
+    --target-name) target_name="$2"; shift 2 ;;
     --keep-running) keep_running=1; shift ;;
-    *) echo "usage: anticheat-test.sh [--scenarios a,b,c] [--port N] [--seconds N] [--name NAME] [--keep-running]" >&2; exit 2 ;;
+    --skip-world) skip_world=1; shift ;;
+    *) echo "usage: anticheat-test.sh [--scenarios a,b,c] [--port N] [--seconds N] [--name NAME] [--target-name NAME] [--keep-running] [--skip-world]" >&2; exit 2 ;;
   esac
 done
 
@@ -23,7 +27,13 @@ dir="$root/.local/grim-server"
 log="$dir/logs/latest.log"
 pid_file="$dir/server.pid"
 runs="$dir/runs"
+routes="$root/tools/anticheat"
 mkdir -p "$runs"
+
+if [[ ${#scenarios[@]} -eq 0 ]]; then
+  scenarios=(idle walk sprint sprint-jump strafe-circle sneak-edge stairs jump-spam swing)
+  for f in "$routes"/scenarios/*.route; do scenarios+=("$(basename "$f" .route)"); done
+fi
 
 server_running() {
   [[ -f "$pid_file" ]] || return 1
@@ -38,7 +48,9 @@ if ! server_running; then
   started_here=1
 fi
 
+target_pid=""
 cleanup() {
+  if [[ -n "$target_pid" ]]; then kill "$target_pid" 2>/dev/null || true; fi
   if [[ "$started_here" == 1 && "$keep_running" == 0 ]]; then
     "$root/tools/grim-server.sh" --stop
   elif [[ "$keep_running" == 1 ]]; then
@@ -57,47 +69,73 @@ grep -q "Done (" "$log" 2>/dev/null || { echo "timed out waiting for 'Done' in $
 
 cd "$root"
 cargo build -q -p mako-client
+exe="${CARGO_TARGET_DIR:-$root/target}/debug/mako-client"
 
-if grep -qs '"--bot"' crates/mako-client/src/*.rs; then
-  plan=()
-  for s in "${scenarios[@]}"; do plan+=("$s|--bot $s --seconds $seconds"); done
-else
-  echo "client has no --bot yet: running a plain join instead"
-  plan=("plain|--seconds 15")
+if [[ "$skip_world" == 0 ]]; then
+  echo "building the test world"
+  "$exe" --connect "localhost:$port" --name "$name" --headless --bot-route "$routes/world.route" > "$runs/world.client.log" 2>&1 \
+    || { echo "world builder client failed; see $runs/world.client.log" >&2; exit 1; }
+  sleep 2
 fi
+
+report_of() {
+  local marker="$1" player="$2" out="$3" code=0
+  "$root/tools/grim-report.sh" --from-line "$marker" --player "$player" > "$out" 2>&1 || code=$?
+  local flags checks
+  flags="$(sed -n 's/^flags: \([0-9][0-9]*\)$/\1/p' "$out" | head -1)"
+  checks="$(sed -n 's/^  \([A-Za-z0-9]*\) *\([0-9][0-9]*\)$/\1=\2/p' "$out" | tr '\n' ' ')"
+  echo "${flags:-0}|$checks"
+}
 
 exit_code=0
 rows=()
-for entry in "${plan[@]}"; do
-  scenario="${entry%%|*}"
-  extra="${entry#*|}"
+for scenario in "${scenarios[@]}"; do
   echo "scenario: $scenario"
+  route_file="$routes/scenarios/$scenario.route"
+  target_route=""
+  if [[ -f "$route_file" ]]; then
+    target_key="$(sed -n 's/^#[[:space:]]*target:[[:space:]]*\([^[:space:]]*\).*/\1/p' "$route_file" | head -1)"
+    [[ -n "$target_key" ]] && target_route="$routes/targets/$target_key.route"
+  fi
   marker="$(wc -l < "$log")"
+  if [[ -n "$target_route" ]]; then
+    "$exe" --connect "localhost:$port" --name "$target_name" --headless --bot-route "$target_route" --seconds 120 > "$runs/$scenario.target.log" 2>&1 &
+    target_pid=$!
+    sleep 6
+  fi
   client_exit=0
-  # shellcheck disable=SC2086
-  cargo run -q -p mako-client -- --connect "localhost:$port" --name "$name" --headless $extra > "$runs/$scenario.client.log" 2>&1 || client_exit=$?
+  if [[ -f "$route_file" ]]; then
+    "$exe" --connect "localhost:$port" --name "$name" --headless --bot-route "$route_file" > "$runs/$scenario.client.log" 2>&1 || client_exit=$?
+  else
+    "$exe" --connect "localhost:$port" --name "$name" --headless --bot "$scenario" --seconds "$seconds" > "$runs/$scenario.client.log" 2>&1 || client_exit=$?
+  fi
+  if [[ -n "$target_pid" ]]; then
+    kill "$target_pid" 2>/dev/null || true
+    wait "$target_pid" 2>/dev/null || true
+    target_pid=""
+  fi
   sleep 3
 
-  report_exit=0
-  "$root/tools/grim-report.sh" --from-line "$marker" --player "$name" > "$runs/$scenario.report.txt" 2>&1 || report_exit=$?
-
-  flags="$(sed -n 's/^flags: \([0-9][0-9]*\)$/\1/p' "$runs/$scenario.report.txt" | head -1)"
-  max_offset="$(sed -n 's/.*max \([0-9.]*\),.*/\1/p' "$runs/$scenario.report.txt" | head -1)"
-  checks="$(sed -n 's/^  \([A-Za-z0-9]*\) *\([0-9][0-9]*\)$/\1=\2/p' "$runs/$scenario.report.txt" | head -3 | tr '\n' ' ')"
+  bot="$(report_of "$marker" "$name" "$runs/$scenario.report.txt")"
+  tgt="0|"
+  [[ -n "$target_route" ]] && tgt="$(report_of "$marker" "$target_name" "$runs/$scenario.target-report.txt")"
+  bot_flags="${bot%%|*}"; bot_checks="${bot#*|}"
+  tgt_flags="${tgt%%|*}"; tgt_checks="${tgt#*|}"
+  actions="$(sed -n 's/^route actions: //p' "$runs/$scenario.client.log" | head -1)"
 
   if [[ "$client_exit" != 0 ]]; then
-    status="CLIENT ERROR"; exit_code=2
-  elif [[ "$report_exit" != 0 ]]; then
+    status="CLIENT_ERROR"; exit_code=2
+  elif (( bot_flags + tgt_flags > 0 )); then
     status="FLAGGED"; [[ "$exit_code" -lt 1 ]] && exit_code=1
   else
     status="clean"
   fi
-  rows+=("$scenario|$status|${flags:-0}|${max_offset:--}|$checks")
+  rows+=("$scenario|$status|$bot_flags|${bot_checks:--}|$tgt_flags|${tgt_checks:--}|${actions:--}")
 done
 
 echo
 {
-  echo "SCENARIO|STATUS|FLAGS|MAX_OFFSET|CHECKS"
+  echo "SCENARIO|STATUS|BOT_FLAGS|BOT_CHECKS|TARGET_FLAGS|TARGET_CHECKS|ACTIONS"
   printf '%s\n' "${rows[@]}"
 } | column -t -s '|'
 echo

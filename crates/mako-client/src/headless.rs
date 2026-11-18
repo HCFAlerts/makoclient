@@ -1,21 +1,240 @@
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use mako_physics::{ClickAction, ClickEnv, ClickInput, Clicker, DigStatus, pick};
 use mako_render::mesh_sections;
-use mako_world::World;
+use mako_world::{EntityKind, World};
 
+use crate::app::attack_targets;
+use crate::bot::route::{Frame, Route, steer};
 use crate::bot::{Scenario, Summary};
 use crate::demo::{SPAWN, demo_world};
-use crate::net::{NetSession, Target};
+use crate::net::{NetSession, Target, WindowUpdate};
 use crate::sim::Sim;
 
 const TICK: Duration = Duration::from_millis(50);
+const ROUTE_TAIL_TICKS: u64 = 40;
+const AIM_HEIGHT: f64 = 1.3;
+const TRACE_TICKS: u64 = 20;
 
 pub struct Config<'a> {
     pub target: Option<&'a Target>,
     pub seconds: u64,
     pub scenario: Scenario,
     pub scenario_name: &'a str,
+    pub route: Option<&'a Route>,
+}
+
+#[derive(Debug, Default)]
+struct Tally {
+    swings: u64,
+    attacks: u64,
+    dig_starts: u64,
+    dig_finishes: u64,
+    placements: u64,
+    item_uses: u64,
+    chats: u64,
+}
+
+struct Clicking {
+    clicker: Clicker,
+    pick_boxes: Vec<mako_physics::Aabb>,
+    blockers: Vec<mako_physics::Aabb>,
+    actions: Vec<ClickAction>,
+    tally: Tally,
+}
+
+impl Clicking {
+    fn new() -> Self {
+        Self {
+            clicker: Clicker::default(),
+            pick_boxes: Vec::new(),
+            blockers: Vec::new(),
+            actions: Vec::new(),
+            tally: Tally::default(),
+        }
+    }
+}
+
+fn nearest_other_player(world: &World, from: [f64; 3], own: Option<i32>) -> Option<[f64; 3]> {
+    world
+        .entities
+        .iter()
+        .filter(|(id, entity)| {
+            Some(**id) != own && matches!(entity.kind, EntityKind::Player { .. })
+        })
+        .map(|(_, entity)| {
+            let (x, y, z) = entity.smoothed_position();
+            [x, y, z]
+        })
+        .min_by(|a, b| {
+            let da = (a[0] - from[0]).hypot(a[2] - from[2]);
+            let db = (b[0] - from[0]).hypot(b[2] - from[2]);
+            da.total_cmp(&db)
+        })
+}
+
+fn apply_windows(world: &mut World, updates: Vec<WindowUpdate>) {
+    for update in updates {
+        match update {
+            WindowUpdate::SetSlot {
+                window_id: 0,
+                slot,
+                item,
+            } => {
+                if let Ok(slot) = usize::try_from(slot) {
+                    world.inventory.set_slot(slot, item);
+                }
+            }
+            WindowUpdate::Items {
+                window_id: 0,
+                items,
+            } => {
+                for (slot, item) in items.into_iter().enumerate() {
+                    world.inventory.set_slot(slot, item);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn route_tick(
+    frame: &Frame,
+    world: &mut World,
+    sim: &mut Sim,
+    net: &mut Option<NetSession>,
+    clicking: &mut Clicking,
+) -> Result<Option<mako_physics::TickOutput>> {
+    if let Some(message) = &frame.chat {
+        if let Some(net) = net {
+            net.send_chat(message)?;
+        }
+        clicking.tally.chats += 1;
+    }
+    if let Some(slot) = frame.slot {
+        world.inventory.select(slot);
+    }
+    let own = net.as_ref().and_then(|net| net.own_entity_id());
+    let eye = sim.player.eye_position();
+    let target = nearest_other_player(world, eye, own).map(|[x, y, z]| [x, y + AIM_HEIGHT, z]);
+    steer(&mut sim.player, frame, target);
+    if let Some(slot) = clicking.clicker.sync_slot(world.inventory.selected())
+        && let Some(net) = net
+    {
+        net.send_held_slot(slot)?;
+    }
+    let player = &sim.player;
+    let picked = pick(
+        world,
+        player.eye_position(),
+        player.head_yaw,
+        player.pitch,
+        false,
+        attack_targets(&world.entities, None),
+        &mut clicking.pick_boxes,
+    );
+    clicking.blockers.clear();
+    clicking
+        .blockers
+        .extend(attack_targets(&world.entities, None).map(|target| target.bb));
+    let env = ClickEnv {
+        creative: false,
+        on_ground: player.on_ground,
+        eye: player.eye_position(),
+        food: player.food_level,
+        player_box: player.bb,
+        blockers: &clicking.blockers,
+        sneaking: player.sneaking,
+        yaw: player.yaw,
+        pitch: player.pitch,
+        adventure: false,
+        local: false,
+        own_id: own,
+        own_uuid: net.as_ref().and_then(|net| net.uuid()),
+    };
+    let input = ClickInput {
+        clicks: u32::from(frame.left_click),
+        held: frame.left_held,
+        use_clicks: u32::from(frame.right_click),
+        use_held: frame.right_held,
+    };
+    clicking.actions.clear();
+    clicking
+        .clicker
+        .tick(world, &picked, input, &env, &mut clicking.actions);
+    world.entities.tick_smoothing();
+    clicking.clicker.drain_sounds().for_each(drop);
+    clicking.clicker.drain_particles().for_each(drop);
+    clicking.clicker.drain_destroyed().for_each(drop);
+    for action in clicking.actions.drain(..) {
+        match action {
+            ClickAction::Swing => {
+                clicking.tally.swings += 1;
+                if let Some(net) = net {
+                    net.send_swing()?;
+                }
+            }
+            ClickAction::Attack { id, player: other } => {
+                clicking.tally.attacks += 1;
+                if let Some(net) = net {
+                    net.send_attack(id)?;
+                }
+                sim.player.attack(other);
+            }
+            ClickAction::Dig {
+                status,
+                block,
+                face,
+            } => {
+                match status {
+                    DigStatus::Start => clicking.tally.dig_starts += 1,
+                    DigStatus::Finish => clicking.tally.dig_finishes += 1,
+                    DigStatus::Abort => {}
+                }
+                if let Some(net) = net {
+                    net.send_dig(status, block, face)?;
+                }
+            }
+            ClickAction::UseOnBlock {
+                block,
+                face,
+                cursor,
+                stack,
+            } => {
+                clicking.tally.placements += 1;
+                if let Some(net) = net {
+                    net.send_use_on_block(block, face, cursor, stack)?;
+                }
+            }
+            ClickAction::UseItem { stack } => {
+                clicking.tally.item_uses += 1;
+                if let Some(net) = net {
+                    net.send_use_item(stack)?;
+                }
+            }
+            ClickAction::ReleaseUse => {
+                if let Some(net) = net {
+                    net.send_release_use()?;
+                }
+            }
+            ClickAction::InteractAt { id, hit } => {
+                if let Some(net) = net {
+                    net.send_interact(id, Some(hit))?;
+                }
+            }
+            ClickAction::Interact { id } => {
+                if let Some(net) = net {
+                    net.send_interact(id, None)?;
+                }
+            }
+            ClickAction::Turn { yaw, pitch } => sim.player.set_rotation(yaw, pitch),
+            ClickAction::Changed { .. } => {}
+        }
+    }
+    let mut tick_input = frame.input;
+    tick_input.using_item = clicking.clicker.is_using();
+    Ok(sim.tick(world, &tick_input))
 }
 
 pub fn run(config: &Config) -> Result<()> {
@@ -26,6 +245,7 @@ pub fn run(config: &Config) -> Result<()> {
         world = demo_world();
         sim.spawn(SPAWN.0, SPAWN.1, SPAWN.2, SPAWN.3, SPAWN.4);
     }
+    let mut clicking = Clicking::new();
     let deadline = Instant::now() + Duration::from_secs(config.seconds);
     let mut next_tick = Instant::now();
     let mut tick_number = 0u64;
@@ -34,10 +254,19 @@ pub fn run(config: &Config) -> Result<()> {
     let mut quads = 0usize;
     let mut mesh_time = Duration::ZERO;
     while Instant::now() < deadline {
+        if let Some(route) = config.route
+            && tick_number >= route.len() + ROUTE_TAIL_TICKS
+        {
+            break;
+        }
         if let Some(net) = &mut net {
-            let changes = net.poll(&mut world)?;
+            let mut changes = net.poll(&mut world)?;
             if changes.respawned {
                 sim.respawn();
+            }
+            apply_windows(&mut world, std::mem::take(&mut changes.windows));
+            if changes.health.is_some_and(|health| health <= 0.0) {
+                net.send_respawn()?;
             }
             if let Some(gamemode) = changes.gamemode {
                 sim.set_gamemode(gamemode);
@@ -65,17 +294,52 @@ pub fn run(config: &Config) -> Result<()> {
             if next_tick < now {
                 next_tick = now + TICK;
             }
-            let input = config.scenario.input(tick_number, &mut sim.player);
-            let before = (sim.player.x, sim.player.z);
-            if let Some(output) = sim.tick(&world, &input) {
-                if let Some(net) = &mut net {
-                    if config.scenario.swings(tick_number) {
-                        net.send_swing()?;
+            if let Some(route) = config.route {
+                if let Some(frame) = route.frame(tick_number).filter(|_| sim.ready(&world)) {
+                    let before = (sim.player.x, sim.player.z);
+                    if let Some(output) =
+                        route_tick(frame, &mut world, &mut sim, &mut net, &mut clicking)?
+                    {
+                        if let Some(net) = &mut net {
+                            net.send_tick(&output)?;
+                        }
+                        summary.record(&sim.player, &output, before);
+                        if tick_number.is_multiple_of(TRACE_TICKS) {
+                            let p = &sim.player;
+                            log::info!(
+                                "route tick {tick_number}: pos {:.3} {:.3} {:.3} yaw {:.1} pitch {:.1} ground {}",
+                                p.x,
+                                p.y,
+                                p.z,
+                                p.yaw,
+                                p.pitch,
+                                p.on_ground
+                            );
+                        }
+                        tick_number += 1;
                     }
-                    net.send_tick(&output)?;
+                } else if tick_number >= route.len() {
+                    let input = mako_physics::Input::default();
+                    if let Some(output) = sim.tick(&world, &input) {
+                        if let Some(net) = &mut net {
+                            net.send_tick(&output)?;
+                        }
+                        tick_number += 1;
+                    }
                 }
-                summary.record(&sim.player, &output, before);
-                tick_number += 1;
+            } else {
+                let input = config.scenario.input(tick_number, &mut sim.player);
+                let before = (sim.player.x, sim.player.z);
+                if let Some(output) = sim.tick(&world, &input) {
+                    if let Some(net) = &mut net {
+                        if config.scenario.swings(tick_number) {
+                            net.send_swing()?;
+                        }
+                        net.send_tick(&output)?;
+                    }
+                    summary.record(&sim.player, &output, before);
+                    tick_number += 1;
+                }
             }
         }
         std::thread::sleep(Duration::from_millis(1));
@@ -100,6 +364,13 @@ pub fn run(config: &Config) -> Result<()> {
         );
     } else {
         println!("headless ok: offline demo world");
+    }
+    if config.route.is_some() {
+        let t = &clicking.tally;
+        println!(
+            "route actions: {} chats, {} swings, {} attacks, {} dig starts, {} dig finishes, {} placements, {} item uses",
+            t.chats, t.swings, t.attacks, t.dig_starts, t.dig_finishes, t.placements, t.item_uses
+        );
     }
     summary.print(config.scenario_name, &sim.player);
     Ok(())

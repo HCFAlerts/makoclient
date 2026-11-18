@@ -1,0 +1,85 @@
+# Builds the anticheat test lanes with server commands. Needs op for the Bot account.
+# Every lane starts at x=200 and runs east; lane i uses z = 10 * i. Ground top block is y=130.
+chat /effect Bot clear
+3
+chat /tp Bot 212.5 131 65.5 0 0
+100
+# stairs lane z=0: up (east-ascending), plateau, down
+chat /setblock 203 131 0 stone_stairs 0
+3
+chat /setblock 204 131 0 stone
+3
+chat /setblock 204 132 0 stone_stairs 0
+3
+chat /fill 205 131 0 205 132 0 stone
+3
+chat /setblock 205 133 0 stone_stairs 0
+3
+chat /fill 206 131 0 206 133 0 stone
+3
+chat /setblock 206 134 0 stone_stairs 0
+3
+chat /fill 207 131 0 209 134 0 stone
+3
+chat /fill 210 131 0 210 133 0 stone
+3
+chat /setblock 210 134 0 stone_stairs 1
+3
+chat /fill 211 131 0 211 132 0 stone
+3
+chat /setblock 211 133 0 stone_stairs 1
+3
+chat /setblock 212 131 0 stone
+3
+chat /setblock 212 132 0 stone_stairs 1
+3
+chat /setblock 213 131 0 stone_stairs 1
+3
+# slab lane z=10: three slabs in a row, a full block, two slabs, three slabs
+chat /fill 203 131 10 205 131 10 stone_slab 0
+3
+chat /setblock 208 131 10 stone
+3
+chat /fill 210 131 10 211 131 10 stone_slab 0
+3
+chat /fill 214 131 10 216 131 10 stone_slab 0
+3
+# edge platform lane z=20
+chat /fill 203 131 19 206 131 21 stone
+3
+# pool lane z=30
+chat /fill 203 127 28 216 130 32 water
+3
+# ladder tower lane z=40: ladder on the west face (meta 4)
+chat /fill 205 131 40 205 140 40 stone
+3
+chat /fill 204 131 40 204 140 40 ladder 4
+3
+# ice lane z=50
+chat /fill 203 130 48 225 130 52 ice
+3
+# soul sand lane z=60
+chat /fill 203 130 58 225 130 62 soul_sand
+3
+# cobweb lane z=70
+chat /fill 206 131 68 208 132 72 web
+3
+# pit lane z=80: 3 wide, 11 deep
+chat /fill 206 120 78 208 130 82 air
+3
+# bridge platforms at y=140, lanes z=100 and z=110; earlier bridges are cleared first
+chat /fill 203 140 95 240 142 115 air
+3
+chat /fill 203 140 99 205 140 101 stone
+3
+chat /fill 203 140 109 205 140 111 stone
+3
+# dirt wall lane z=120 and dirt column lane z=130 (dug holes are refilled)
+chat /fill 203 131 120 206 132 120 dirt
+3
+chat /fill 204 125 130 204 134 130 dirt
+3
+# pillar lane z=140: earlier pillars are cleared
+chat /fill 204 131 140 204 160 140 air
+3
+40
