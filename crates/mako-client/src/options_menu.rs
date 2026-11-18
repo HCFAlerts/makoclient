@@ -903,8 +903,8 @@ impl OptionsMenu {
             Page::Main => ("Options", 15.0),
             Page::Video => ("Video Settings", 5.0),
             Page::Skin => ("Skin Customization", 20.0),
-            Page::Chat => ("Chat Settings", 20.0),
-            Page::Language => ("Language", 16.0),
+            Page::Chat => ("Chat Settings...", 20.0),
+            Page::Language => ("Language...", 16.0),
             _ => ("Controls", 8.0),
         };
         font.draw_centered(ui, cx, title_y, title, rgb(WHITE));
@@ -968,18 +968,11 @@ impl OptionsMenu {
                     .get(i)
                     .is_some_and(|(code, _)| *code == options.lang);
                 if selected {
-                    let y = widget.rect.y + 2.0;
-                    let h = widget.rect.h - 4.0;
-                    ui.rect(cx - 110.0, y, 220.0, h, rgb(0), 0.0);
-                    ui.stroke(cx - 110.0, y, 220.0, h, rgb(0x808080), 0.0, 1.0);
+                    let y = widget.rect.y;
+                    ui.rect(cx - 110.0, y - 2.0, 220.0, 18.0, rgb(0x808080), 0.0);
+                    ui.rect(cx - 109.0, y - 1.0, 218.0, 16.0, rgb(0), 0.0);
                 }
-                font.draw_centered(
-                    ui,
-                    cx,
-                    widget.rect.y + (widget.rect.h - 8.0) / 2.0,
-                    &widget.label,
-                    rgb(WHITE),
-                );
+                font.draw_centered(ui, cx, widget.rect.y + 1.0, &widget.label, rgb(WHITE));
             }
             Id::Bind(action) => {
                 widgets::button(ui, font, widget.rect, "", true, self.cursor);
