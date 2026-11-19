@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod account;
+mod beta;
 mod client_log;
 mod crash;
 mod keychain;
@@ -221,6 +222,23 @@ fn remove_account(state: State<'_, Mutex<Launcher>>, uuid: String) -> CommandRes
             .map_err(anyhow::Error::msg)?;
         launcher.snapshot()
     })
+}
+
+#[tauri::command]
+fn recheck_beta(state: State<'_, Mutex<Launcher>>) -> CommandResult {
+    with_launcher(state, |launcher| {
+        launcher.accounts.recheck_beta();
+        launcher.snapshot()
+    })
+}
+
+#[tauri::command]
+fn open_beta_page(
+    state: State<'_, Mutex<Launcher>>,
+    page: String,
+) -> std::result::Result<(), String> {
+    let name = with_launcher(state, |launcher| Ok(launcher.accounts.active_name()))?;
+    account::open_site(&page, name.as_deref())
 }
 
 #[tauri::command]
@@ -459,6 +477,7 @@ fn main() -> Result<()> {
                 keychain::TokenStore::new(Box::new(keychain::SystemKeychain)),
                 app.path().app_cache_dir().ok().map(|dir| dir.join("skins")),
                 config_path.with_file_name("accounts.json").into(),
+                config_path.with_file_name("entitlements.json").into(),
             ));
             app.manage(Mutex::new(Launcher {
                 preferences,
@@ -478,7 +497,7 @@ fn main() -> Result<()> {
             accounts.restore();
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, launch_singleplayer,sign_in, cancel_sign_in, sign_out, switch_account, remove_account, stop_client, read_client_log, read_crash_report, open_crash_report, check_for_updates, install_update])
+        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, launch_singleplayer,sign_in, cancel_sign_in, sign_out, switch_account, remove_account, recheck_beta, open_beta_page, stop_client, read_client_log, read_crash_report, open_crash_report, check_for_updates, install_update])
         .run(tauri::generate_context!())
         .context("Could not run Mako launcher.")
 }

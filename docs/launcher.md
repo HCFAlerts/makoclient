@@ -383,3 +383,13 @@ The client sends nothing by itself. The launcher passes the player's choices as 
 
 - **Servers.** The launcher keeps no server list: saved servers and the server browser live in the game's Multiplayer screen. The page has the ocean header strip, a Launch Mako button and three cards (server browser, direct connect, saved servers) that say where each lives.
 - **Mods.** The launcher does not store mod settings (they are per player, in the game), so the page shows no switches. It has the storm header strip, a "Change these in game: Right Shift" line, category filters (All, PvP HUD, Visual, Performance, with counts) and one card per built-in mod with its category and one line of description. The list in `launcher/app.js` (`MODS`) copies `crates/mako-mods/src/catalog.rs`; update both when a mod is added. Peakstone mods are plain text "coming soon", not a link.
+
+## Beta gate: 2026-11-19
+
+- After sign-in the launcher logs in to our account Worker (`crates/mako-launcher/src/beta.rs`, `mako-auth/src/backend.rs`): `GET /v1/config`, then the session-server login (the launcher calls Mojang `join` itself, the Worker only learns the name and a random server id), then `GET /v1/me`. No Microsoft or Minecraft token is sent to us. Our token lives in memory only, is reused for up to 50 minutes and is never written to disk.
+- `beta_gate` off (default): nothing changes. `beta_gate` on and no `beta` entitlement: Play, Singleplayer and Launch Mako are replaced by "Get beta access" (opens `makoclient.com/beta.html` with the player name filled in), "Join the waitlist" and "I already have it. Check again." The launcher also re-checks when the window comes back to the front. Launch is refused in the Rust code too, not only hidden.
+- While the first answer is pending, Play shows "Checking beta access..." and is disabled.
+- Offline: the last result per account is cached in `entitlements.json` (config folder, no tokens, at most 32 accounts). A verified player is never locked out when the backend is down. A player the launcher has never verified is locked out only if the last known gate was on.
+- The Dev build ignores the gate.
+- Browser preview fixtures: `?account=signed-in&beta=locked`, `beta=checking`, add `&offline` for the offline text.
+- Not done yet: the launcher does not pass our token to the game.

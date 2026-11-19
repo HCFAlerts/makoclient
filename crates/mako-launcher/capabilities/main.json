@@ -17,6 +17,8 @@
     "allow-sign-in",
     "allow-cancel-sign-in",
     "allow-sign-out",
+    "allow-recheck-beta",
+    "allow-open-beta-page",
     "allow-stop-client",
     "allow-read-client-log",
     "allow-read-crash-report",

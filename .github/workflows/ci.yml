@@ -38,6 +38,8 @@ jobs:
         working-directory: services/waitlist-worker
       - run: node --test
         working-directory: services/bench-worker
+      - run: node --test
+        working-directory: services/account-worker
       - run: cargo build --workspace
       - run: cargo clippy --workspace --all-targets
       - uses: taiki-e/install-action@v2

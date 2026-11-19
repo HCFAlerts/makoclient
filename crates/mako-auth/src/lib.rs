@@ -1,3 +1,4 @@
+mod backend;
 mod browser;
 mod error;
 mod microsoft;
@@ -17,6 +18,7 @@ use reqwest::StatusCode;
 use reqwest::blocking::{Client, RequestBuilder};
 use serde::de::DeserializeOwned;
 
+pub use backend::{BackendConfig, Me};
 pub use browser::BrowserSignIn;
 pub use error::{AuthError, XboxProblem};
 pub use microsoft::{DeviceCode, MicrosoftTokens, Poll, SCOPE};
@@ -39,6 +41,7 @@ pub struct Endpoints {
     pub session_join: String,
     pub session_profile: String,
     pub textures: String,
+    pub backend: String,
 }
 
 impl Default for Endpoints {
@@ -51,6 +54,7 @@ impl Default for Endpoints {
             session_join: "https://sessionserver.mojang.com/session/minecraft/join".into(),
             session_profile: "https://sessionserver.mojang.com/session/minecraft/profile/".into(),
             textures: "https://textures.minecraft.net/texture/".into(),
+            backend: "https://account.makoclient.com".into(),
         }
     }
 }
@@ -65,6 +69,7 @@ impl Endpoints {
             session_join: format!("{base}/session/minecraft/join"),
             session_profile: format!("{base}/session/minecraft/profile/"),
             textures: format!("{base}/texture/"),
+            backend: base.to_string(),
         }
     }
 }

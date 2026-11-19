@@ -9,6 +9,7 @@ use base64::Engine;
 use mako_auth::{Account, Auth, AuthError, Endpoints, GameSession};
 use serde::Serialize;
 
+use crate::beta::{self, Beta};
 use crate::keychain::TokenStore;
 use crate::roster::Roster;
 
@@ -17,6 +18,9 @@ const REFRESH_MARGIN: Duration = Duration::from_secs(60 * 60);
 const MAX_SKIN_BYTES: u64 = 256 * 1024;
 const NO_SIGN_IN: &str =
     "This build of the launcher has no Microsoft sign-in, so it cannot start the game.";
+const BETA_REQUIRED: &str =
+    "Beta access is needed to play right now. Choose Get beta access, or join the waitlist.";
+const BETA_CHECKING: &str = "Checking your beta access. Try again in a moment.";
 const KEYCHAIN_REMOVE: &str = "The saved sign-in could not be removed from the system keychain.";
 const SIGN_IN_TO_PLAY: &str =
     "Sign in with a Microsoft account that owns Minecraft: Java Edition to play.";
@@ -74,6 +78,7 @@ pub struct View {
     pub accounts: Vec<Listed>,
     pub dev_build: bool,
     pub warning: Option<String>,
+    pub beta: beta::View,
     #[serde(flatten)]
     pub phase: Phase,
 }
@@ -94,6 +99,7 @@ pub struct Accounts {
     store: TokenStore,
     skin_cache: Option<PathBuf>,
     roster_path: Option<PathBuf>,
+    beta: Arc<Beta>,
     inner: Mutex<Inner>,
 }
 
@@ -170,6 +176,29 @@ fn open_microsoft(url: &str) -> Result<(), AuthError> {
     {
         return Err(AuthError::BrowserUnavailable);
     }
+    spawn_browser(url.as_str())
+}
+
+pub const BETA_PAGE: &str = "https://makoclient.com/beta.html";
+pub const WAITLIST_PAGE: &str = "https://makoclient.com/#waitlist";
+
+fn valid_player_name(name: &str) -> bool {
+    (1..=16).contains(&name.len()) && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
+pub fn open_site(page: &str, name: Option<&str>) -> Result<(), String> {
+    let url = match (page, name) {
+        ("beta", Some(name)) if valid_player_name(name) => {
+            format!("{BETA_PAGE}#name={name}")
+        }
+        ("beta", _) => BETA_PAGE.to_string(),
+        ("waitlist", _) => WAITLIST_PAGE.to_string(),
+        _ => return Err("That page is not known.".into()),
+    };
+    spawn_browser(&url).map_err(|error| error.to_string())
+}
+
+fn spawn_browser(url: &str) -> Result<(), AuthError> {
     let mut command = if cfg!(windows) {
         let mut command = Command::new("rundll32");
         command.arg("url.dll,FileProtocolHandler");
@@ -180,7 +209,7 @@ fn open_microsoft(url: &str) -> Result<(), AuthError> {
         Command::new("xdg-open")
     };
     let mut child = command
-        .arg(url.as_str())
+        .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -200,11 +229,13 @@ impl Accounts {
         store: TokenStore,
         skin_cache: Option<PathBuf>,
         roster_path: Option<PathBuf>,
+        beta_path: Option<PathBuf>,
     ) -> Self {
         let roster = roster_path.as_deref().map(Roster::load).unwrap_or_default();
         Self {
             client_id,
             dev_build,
+            beta: Arc::new(Beta::new(endpoints.clone(), beta_path)),
             endpoints,
             store,
             skin_cache,
@@ -260,6 +291,14 @@ impl Accounts {
             accounts,
             dev_build: self.dev_build,
             warning,
+            beta: if self.dev_build {
+                beta::View {
+                    state: beta::State::Open,
+                    offline: false,
+                }
+            } else {
+                self.beta.view()
+            },
             phase,
         }
     }
@@ -271,6 +310,13 @@ impl Accounts {
                 .unwrap_or(false)
         {
             return Ok(None);
+        }
+        if !self.dev_build {
+            match self.beta.view().state {
+                beta::State::Open => {}
+                beta::State::Checking => return Err(BETA_CHECKING.into()),
+                beta::State::Locked => return Err(BETA_REQUIRED.into()),
+            }
         }
         self.session_for_launch().map(Some)
     }
@@ -353,18 +399,25 @@ impl Accounts {
             .skin_url
             .as_deref()
             .and_then(|url| self.head(url));
-        self.with(|inner| {
-            if inner.attempt != attempt {
-                return;
-            }
-            inner.phase = Phase::SignedIn {
-                name: account.profile.name.clone(),
-                uuid: account.profile.uuid.clone(),
-                head,
-            };
-            inner.account = Some(account);
-            inner.warning = warning;
-        });
+        let session = GameSession::from_account(&account);
+        let current = self
+            .with(|inner| {
+                if inner.attempt != attempt {
+                    return false;
+                }
+                inner.phase = Phase::SignedIn {
+                    name: account.profile.name.clone(),
+                    uuid: account.profile.uuid.clone(),
+                    head,
+                };
+                inner.account = Some(account);
+                inner.warning = warning;
+                true
+            })
+            .unwrap_or(false);
+        if current && !self.dev_build {
+            self.beta.start(session, false);
+        }
         true
     }
 
@@ -466,7 +519,28 @@ impl Accounts {
         }
     }
 
+    pub fn recheck_beta(&self) {
+        if self.dev_build {
+            return;
+        }
+        let session = self
+            .with(|inner| inner.account.as_ref().map(GameSession::from_account))
+            .flatten();
+        if let Some(session) = session {
+            self.beta.start(session, true);
+        }
+    }
+
+    pub fn active_name(&self) -> Option<String> {
+        self.with(|inner| match &inner.phase {
+            Phase::SignedIn { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .flatten()
+    }
+
     pub fn sign_out(self: &Arc<Self>) -> Result<(), String> {
+        self.beta.forget();
         match self.active_id() {
             Some(uuid) => self.remove_account(&uuid),
             None => {
@@ -493,6 +567,7 @@ impl Accounts {
         self.persist_roster();
         let deleted = self.store.delete(Some(uuid));
         if was_active {
+            self.beta.forget();
             self.next_attempt(Phase::SignedOut);
             self.with(|inner| {
                 inner.account = None;
@@ -513,6 +588,7 @@ impl Accounts {
             return Err("That account is not in the list.".into());
         }
         self.persist_roster();
+        self.beta.forget();
         self.with(|inner| {
             inner.account = None;
             inner.warning = None;
@@ -647,7 +723,7 @@ mod tests {
     fn only_dev_builds_start_the_game_without_an_owner() {
         assert_eq!(DEV_BUILD, cfg!(feature = "dev"));
         let store = || TokenStore::new(Box::new(MemoryItems::default()));
-        let normal = Accounts::new(None, false, Endpoints::default(), store(), None, None);
+        let normal = Accounts::new(None, false, Endpoints::default(), store(), None, None, None);
         assert_eq!(normal.launch_session(), Err(NO_SIGN_IN.to_string()));
         assert!(!normal.view().dev_build);
         let signed_out = Accounts::new(
@@ -657,12 +733,13 @@ mod tests {
             store(),
             None,
             None,
+            None,
         );
         assert_eq!(
             signed_out.launch_session(),
             Err(SIGN_IN_TO_PLAY.to_string())
         );
-        let dev = Accounts::new(None, true, Endpoints::default(), store(), None, None);
+        let dev = Accounts::new(None, true, Endpoints::default(), store(), None, None, None);
         assert_eq!(dev.launch_session(), Ok(None));
         assert!(dev.view().dev_build);
     }
@@ -727,6 +804,7 @@ mod tests {
             Endpoints::local(&mock.base),
             TokenStore::new(Box::new(MemoryItems::default())),
             Some(cache.clone()),
+            None,
             None,
         );
         let fetched = accounts
@@ -835,6 +913,7 @@ mod tests {
             TokenStore::new(Box::new(items.clone())),
             None,
             roster.map(Path::to_path_buf),
+            None,
         ))
     }
 
@@ -902,6 +981,7 @@ mod tests {
             true,
             Endpoints::local(&mock.base),
             TokenStore::new(Box::new(MemoryItems::default())),
+            None,
             None,
             None,
         ));

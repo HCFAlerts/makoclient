@@ -217,8 +217,27 @@ function renderSessionNotice(session) {
   sessionNotice = message;
 }
 
+function betaState() {
+  const current = account();
+  if (current.dev_build || current.phase !== "signed_in") return "open";
+  return current.beta?.state ?? "open";
+}
+
+function renderBetaGate() {
+  const gate = betaState();
+  const locked = gate === "locked";
+  $("#beta-gate").hidden = !locked;
+  $(".launch-main").hidden = locked;
+  $(".launch-row").hidden = locked;
+  $("#servers-launch").hidden = locked;
+  $("#beta-gate-text").textContent = account().beta?.offline
+    ? "Could not reach the beta server. Check your connection."
+    : "Beta access is needed to play right now.";
+}
+
 function launchLabel(session) {
   if (session.running) return ["running", "Running"];
+  if (betaState() === "checking") return ["starting", "Checking beta access..."];
   if (pending === "launch" || launchAfterSignIn)
     return ["starting", "Launching..."];
   return ["idle", "Play"];
@@ -230,8 +249,12 @@ function updateSession() {
   const busy = actionBusy();
   const [phase, label] = launchLabel(session);
   const launch = $("#launch");
+  renderBetaGate();
   launch.disabled =
-    (busy && !launchAfterSignIn) || !state.client_available || session.running;
+    (busy && !launchAfterSignIn) ||
+    !state.client_available ||
+    session.running ||
+    betaState() === "checking";
   launch.dataset.state = phase;
   $("#launch-label").textContent = label;
   $("#servers-launch").disabled = launch.disabled;
@@ -835,7 +858,7 @@ async function launch(start = "launch_client") {
       await accountAction("sign_in");
     return;
   }
-  if (actionBusy()) return;
+  if (actionBusy() || betaState() !== "open") return;
   if (preview) {
     state.session = {
       running: true,
@@ -857,6 +880,32 @@ async function launch(start = "launch_client") {
 $("#launch").addEventListener("click", () => launch("launch_client"));
 $("#servers-launch").addEventListener("click", () => launch("launch_client"));
 $("#singleplayer").addEventListener("click", () => launch("launch_singleplayer"));
+
+async function openBetaPage(target) {
+  if (preview) {
+    notify("The browser preview cannot open pages.");
+    return;
+  }
+  try {
+    await invoke("open_beta_page", { page: target });
+  } catch (error) {
+    notice(errorText(error), true);
+  }
+}
+
+$("#beta-buy").addEventListener("click", () => openBetaPage("beta"));
+$("#beta-waitlist").addEventListener("click", () => openBetaPage("waitlist"));
+$("#beta-recheck").addEventListener("click", async () => {
+  if (preview) {
+    notify("The browser preview has no beta server.");
+    return;
+  }
+  try {
+    await invoke("recheck_beta");
+  } catch (error) {
+    notice(errorText(error), true);
+  }
+});
 
 $("#stop").addEventListener("click", async () => {
   if (preview) {
@@ -1232,6 +1281,12 @@ function previewState() {
       available: true,
       dev_build: previewOptions.has("dev"),
       warning: null,
+      beta: {
+        state: ["locked", "checking"].includes(previewOptions.get("beta"))
+          ? previewOptions.get("beta")
+          : "open",
+        offline: previewOptions.has("offline"),
+      },
       ...previewAccount(
         { "signed-in": "sign_in", waiting: "waiting" }[
           previewOptions.get("account")
@@ -1254,7 +1309,10 @@ try {
     if (!document.hidden) refresh();
   }, STATE_POLL);
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) refresh();
+    if (document.hidden) return;
+    refresh();
+    if (betaState() === "locked" && !preview)
+      invoke("recheck_beta").catch(() => {});
   });
 } catch (error) {
   notice(`Launcher could not initialize: ${errorText(error)}`, true);
