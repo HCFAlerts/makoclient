@@ -149,11 +149,6 @@ impl WorldBanners {
         self.generation += 1;
     }
 
-    pub fn clear(&mut self) {
-        self.ready.clear();
-        self.owners.clear();
-    }
-
     pub fn slot(&mut self, key: u64, upload: impl FnOnce(usize) -> bool) -> Option<usize> {
         if self.owners.is_empty() {
             self.owners = vec![None; TILE_BANNER_SLOTS];
