@@ -56,6 +56,7 @@ pub struct ClientProcess {
     started: Option<SystemTime>,
     crash_dir: Option<PathBuf>,
     crash_report: Option<PathBuf>,
+    previous_report: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,6 +117,7 @@ impl ClientProcess {
     fn find_crash_report(&self) -> Option<PathBuf> {
         let since = self.started?.checked_sub(CLOCK_GRACE)?;
         crash::latest_report(self.crash_dir.as_deref()?, since)
+            .filter(|report| Some(report) != self.previous_report.as_ref())
     }
 
     pub fn status(&mut self) -> Result<Session> {
@@ -150,6 +152,10 @@ impl ClientProcess {
             Stdio::null()
         });
         self.crash_report = None;
+        self.previous_report = self
+            .crash_dir
+            .as_deref()
+            .and_then(|dir| crash::latest_report(dir, SystemTime::UNIX_EPOCH));
         self.started = Some(SystemTime::now());
         let mut child = command.spawn().context("Could not start the client.")?;
         if let Some(session) = session {
