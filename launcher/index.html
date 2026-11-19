@@ -234,21 +234,35 @@
         aria-labelledby="servers-heading"
         hidden
       >
-        <div class="mods-intro">
-          <span class="servers-mark" data-icon="server"></span>
-          <h1 id="servers-heading">Server browser and saved servers</h1>
-          <p>
-            Open Multiplayer on the game’s title screen to browse servers, join
-            one directly or manage your saved servers.
-          </p>
-          <div class="intro-actions">
-            <button class="btn accent" id="servers-launch" type="button">
-              <span data-icon="play"></span>Launch Mako
-            </button>
-            <button class="link" type="button" data-page="play">
-              Back to Play
-            </button>
-          </div>
+        <div class="page-strip" data-art="ocean" data-focus="300,150" data-top="40" aria-hidden="true"></div>
+        <div class="page-head">
+          <h1 id="servers-heading">Servers</h1>
+          <button class="btn accent" id="servers-launch" type="button">
+            <span data-icon="play"></span>Launch Mako
+          </button>
+        </div>
+        <p class="page-lede">
+          Servers live in the game. Open Multiplayer on the title screen.
+        </p>
+        <div class="settings-grid">
+          <article class="setting-card">
+            <div class="setting-head">
+              <span>Server browser</span>
+              <small>Multiplayer on the title screen lists the servers you can join</small>
+            </div>
+          </article>
+          <article class="setting-card">
+            <div class="setting-head">
+              <span>Direct connect</span>
+              <small>Type an address and join that server at once</small>
+            </div>
+          </article>
+          <article class="setting-card">
+            <div class="setting-head">
+              <span>Saved servers</span>
+              <small>Add, edit and remove the servers you play on</small>
+            </div>
+          </article>
         </div>
       </section>
       <section
@@ -257,21 +271,33 @@
         aria-labelledby="mods-heading"
         hidden
       >
-        <div class="mods-intro">
-          <div class="peakstone">
-            <img
-              src="assets/peakstone.svg"
-              alt="Peakstone"
-              width="44"
-              height="44"
-            />
-            <span aria-hidden="true">Peakstone</span>
-          </div>
-          <h1 id="mods-heading">Mods are coming soon</h1>
+        <div class="page-strip" data-art="storm" data-focus="120,80" data-top="40" aria-hidden="true"></div>
+        <div class="page-head">
+          <h1 id="mods-heading">Mods</h1>
+          <p class="page-note">Peakstone mods are coming soon</p>
+        </div>
+        <div class="mods-howto">
+          <kbd>Right Shift</kbd>
           <p>
-            Servers can turn off any mod, and no mod gives an unfair advantage.
+            Change these in game. Press Right Shift, then choose Mods. All mods
+            are off until you turn them on. Servers can turn off any mod.
           </p>
         </div>
+        <div class="mods-toolbar" role="group" aria-label="Filter by category">
+          <button class="filter-button" type="button" data-filter="all" aria-pressed="true">
+            All <span></span>
+          </button>
+          <button class="filter-button" type="button" data-filter="PvP HUD" aria-pressed="false">
+            PvP HUD <span></span>
+          </button>
+          <button class="filter-button" type="button" data-filter="Visual" aria-pressed="false">
+            Visual <span></span>
+          </button>
+          <button class="filter-button" type="button" data-filter="Performance" aria-pressed="false">
+            Performance <span></span>
+          </button>
+        </div>
+        <ul class="mod-grid" id="mod-grid" aria-label="Built-in mods"></ul>
       </section>
       <section
         id="page-settings"
