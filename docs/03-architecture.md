@@ -34,7 +34,7 @@ One Cargo workspace. One job per crate.
 | --- | --- |
 | `mako-protocol` | Packet encode/decode. One module per version (`v47` = 1.8.9). |
 | `mako-net` | Server connection: TCP (tokio), AES/CFB8 encryption, zlib compression, login. (Today in `mako-protocol`: `client` and `crypto`.) |
-| `mako-auth` | Login: Microsoft browser sign-in with PKCE or device code → Xbox Live → XSTS → Minecraft token → ownership → profile, and the Mojang session join. Blocking `reqwest` with the platform TLS. The keychain store lives in the launcher (`keychain.rs`). |
+| `mako-auth` | Login: Microsoft browser sign-in with PKCE or device code → Xbox Live → XSTS → Minecraft token → ownership → profile, and the Mojang session join. Also the backend login to `account.makoclient.com` (`backend.rs`: config, session-server login, `/v1/me`). Blocking `reqwest` with the platform TLS. The keychain store lives in the launcher (`keychain.rs`). |
 | `mako-world` | World state: chunks, blocks, entities, later inventory. Version-independent. (Planned name was `mako-core`.) |
 | `mako-physics` | Movement and collision. Rules per version. Java float math. |
 | `mako-particles` | Particle simulation (motion, collision, lifetime, colour, sprite) and the render batch fill. Tick rules are fitted from oracle recordings and checked by `mako-difftest/tests/particles_189.rs`. |
