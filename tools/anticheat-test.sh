@@ -8,6 +8,7 @@ name=Bot
 target_name=Target
 keep_running=0
 skip_world=0
+grim_channel=release
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -18,7 +19,8 @@ while [[ $# -gt 0 ]]; do
     --target-name) target_name="$2"; shift 2 ;;
     --keep-running) keep_running=1; shift ;;
     --skip-world) skip_world=1; shift ;;
-    *) echo "usage: anticheat-test.sh [--scenarios a,b,c] [--port N] [--seconds N] [--name NAME] [--target-name NAME] [--keep-running] [--skip-world]" >&2; exit 2 ;;
+    --grim-channel) grim_channel="$2"; shift 2 ;;
+    *) echo "usage: anticheat-test.sh [--scenarios a,b,c] [--port N] [--seconds N] [--name NAME] [--target-name NAME] [--keep-running] [--skip-world] [--grim-channel release|alpha]" >&2; exit 2 ;;
   esac
 done
 
@@ -44,7 +46,7 @@ server_running() {
 
 started_here=0
 if ! server_running; then
-  "$root/tools/grim-server.sh" --background --port "$port"
+  "$root/tools/grim-server.sh" --background --port "$port" --grim-channel "$grim_channel"
   started_here=1
 fi
 
@@ -139,5 +141,21 @@ echo
   printf '%s\n' "${rows[@]}"
 } | column -t -s '|'
 echo
+for row in "${rows[@]}"; do
+  IFS='|' read -r scenario status _ <<< "$row"
+  [[ "$status" == FLAGGED ]] || continue
+  for report in "$runs/$scenario.report.txt" "$runs/$scenario.target-report.txt"; do
+    if [[ -f "$report" ]] && grep -q '^flags: [1-9]' "$report"; then
+      echo "== $(basename "$report")"
+      cat "$report"
+      echo
+    fi
+  done
+  if [[ -f "$runs/$scenario.client.log" ]]; then
+    echo "== $scenario.client.log, knockback lines"
+    grep -a 'knockback at route tick' "$runs/$scenario.client.log" | head -n 300 || true
+    echo
+  fi
+done
 echo "per-scenario client logs and reports: $runs"
 exit "$exit_code"

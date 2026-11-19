@@ -1,7 +1,9 @@
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use mako_physics::{ClickAction, ClickEnv, ClickInput, Clicker, DigStatus, pick};
+use mako_physics::{
+    ClickAction, ClickEnv, ClickInput, Clicker, DigStatus, Player, TickOutput, pick,
+};
 use mako_render::mesh_sections;
 use mako_world::{EntityKind, World};
 
@@ -9,13 +11,14 @@ use crate::app::attack_targets;
 use crate::bot::route::{Frame, Route, steer};
 use crate::bot::{Scenario, Summary};
 use crate::demo::{SPAWN, demo_world};
-use crate::net::{NetSession, Target, WindowUpdate};
+use crate::net::{NetSession, PlayerUpdate, Target, WindowUpdate};
 use crate::sim::Sim;
 
 const TICK: Duration = Duration::from_millis(50);
 const ROUTE_TAIL_TICKS: u64 = 40;
 const AIM_HEIGHT: f64 = 1.3;
 const TRACE_TICKS: u64 = 20;
+const KNOCKBACK_TRACE_TICKS: u32 = 6;
 
 pub struct Config<'a> {
     pub target: Option<&'a Target>,
@@ -237,6 +240,22 @@ fn route_tick(
     Ok(sim.tick(world, &tick_input))
 }
 
+fn log_knockback(tick: u64, phase: &str, p: &Player, output: Option<&TickOutput>) {
+    log::info!(
+        "knockback at route tick {tick} {phase}: pos {:.6} {:.6} {:.6} motion {:.6} {:.6} {:.6} ground {} web {} sprint {} packet {:?}",
+        p.x,
+        p.y,
+        p.z,
+        p.motion_x,
+        p.motion_y,
+        p.motion_z,
+        p.on_ground,
+        p.in_web(),
+        p.sprinting,
+        output.map(|o| o.packet)
+    );
+}
+
 pub fn run(config: &Config) -> Result<()> {
     let mut world = World::new();
     let mut net = config.target.map(NetSession::connect).transpose()?;
@@ -253,6 +272,7 @@ pub fn run(config: &Config) -> Result<()> {
     let mut sections = 0usize;
     let mut quads = 0usize;
     let mut mesh_time = Duration::ZERO;
+    let mut knockback_trace = 0u32;
     while Instant::now() < deadline {
         if let Some(route) = config.route
             && tick_number >= route.len() + ROUTE_TAIL_TICKS
@@ -279,6 +299,16 @@ pub fn run(config: &Config) -> Result<()> {
                 sim.player.food_level = food;
             }
             for update in &changes.player {
+                if let PlayerUpdate::SetMotion(motion) = update {
+                    log_knockback(tick_number, "velocity", &sim.player, None);
+                    log::info!(
+                        "knockback at route tick {tick_number}: set motion {:.6} {:.6} {:.6}",
+                        motion[0],
+                        motion[1],
+                        motion[2]
+                    );
+                    knockback_trace = KNOCKBACK_TRACE_TICKS;
+                }
                 sim.apply(update);
             }
             if !changes.dirty.is_empty() {
@@ -305,6 +335,10 @@ pub fn run(config: &Config) -> Result<()> {
                             net.send_tick(&output)?;
                         }
                         summary.record(&sim.player, &output, before);
+                        if knockback_trace > 0 {
+                            knockback_trace -= 1;
+                            log_knockback(tick_number, "tick", &sim.player, Some(&output));
+                        }
                         if tick_number.is_multiple_of(TRACE_TICKS) {
                             let p = &sim.player;
                             log::info!(

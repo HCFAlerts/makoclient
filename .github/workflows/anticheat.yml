@@ -33,6 +33,10 @@ on:
         description: 'Extra hit-stand runs'
         required: false
         default: '10'
+      grim_channel:
+        description: 'GrimAC channel: release or alpha'
+        required: false
+        default: 'release'
 
 concurrency:
   group: grim
@@ -68,9 +72,11 @@ jobs:
           echo "scenarios=$list" >> "$GITHUB_OUTPUT"
       - name: Run against Grim
         id: run
+        env:
+          GRIM_CHANNEL: ${{ inputs.grim_channel || 'release' }}
         run: |
           set +e
-          bash tools/anticheat-test.sh --scenarios "${{ steps.list.outputs.scenarios }}" 2>&1 | tee anticheat.txt
+          bash tools/anticheat-test.sh --scenarios "${{ steps.list.outputs.scenarios }}" --grim-channel "$GRIM_CHANNEL" 2>&1 | tee anticheat.txt
           echo "code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
       - name: Summary
         if: always()

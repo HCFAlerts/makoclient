@@ -7,16 +7,18 @@ background=0
 update=0
 stop=0
 ops="Bot,Target"
+grim_channel="${MAKO_GRIM_CHANNEL:-release}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --ops) ops="$2"; shift 2 ;;
     --port) port="$2"; shift 2 ;;
     --mc-version) mc_override="$2"; shift 2 ;;
+    --grim-channel) grim_channel="$2"; shift 2 ;;
     --background) background=1; shift ;;
     --update) update=1; shift ;;
     --stop) stop=1; shift ;;
-    *) echo "usage: grim-server.sh [--port N] [--mc-version V|latest] [--background] [--update] [--stop] [--ops A,B]" >&2; exit 2 ;;
+    *) echo "usage: grim-server.sh [--port N] [--mc-version V|latest] [--background] [--update] [--stop] [--ops A,B] [--grim-channel release|alpha]" >&2; exit 2 ;;
   esac
 done
 
@@ -61,18 +63,24 @@ if id="$(running_pid)"; then
   exit 1
 fi
 
+case "$grim_channel" in
+  release) grim_types='["release"]' ;;
+  alpha) grim_types='["release","beta","alpha"]' ;;
+  *) echo "--grim-channel must be release or alpha" >&2; exit 2 ;;
+esac
+
 mkdir -p "$dir/plugins"
 cd "$dir"
 
 fetch() { curl -fsSL -A "$ua" "$@"; }
 
 wanted_mc="${mc_override:-1.8.8}"
-if [[ -f "$lock_file" && "$update" == 0 && "$(jq -r '.minecraft' "$lock_file")" == "$wanted_mc" ]]; then
+if [[ -f "$lock_file" && "$update" == 0 && "$(jq -r '.minecraft' "$lock_file")" == "$wanted_mc" && "$(jq -r '.grim_channel // "release"' "$lock_file")" == "$grim_channel" ]]; then
   lock="$(cat "$lock_file")"
 else
   echo "resolving versions"
   grim_all="$(fetch 'https://api.modrinth.com/v2/project/grimac/version?loaders=%5B%22paper%22%5D')"
-  grim_games="$(printf '%s' "$grim_all" | jq -c '[.[] | select(.version_type == "release")][0].game_versions // empty')"
+  grim_games="$(printf '%s' "$grim_all" | jq -c --argjson t "$grim_types" '[.[] | select(.version_type as $v | $t | index($v))][0].game_versions // empty')"
   [[ -n "$grim_games" ]] || { echo "no GrimAC release found on Modrinth" >&2; exit 1; }
   if [[ "$wanted_mc" != latest ]]; then
     printf '%s' "$grim_games" | jq -e --arg v "$wanted_mc" 'index($v)' >/dev/null || { echo "GrimAC release does not list Minecraft $wanted_mc" >&2; exit 1; }
@@ -88,12 +96,16 @@ else
   build="$(fetch "https://fill.papermc.io/v3/projects/paper/versions/$mc/builds/latest")"
   channel="$(printf '%s' "$build" | jq -r '.channel')"
   [[ "$channel" == "STABLE" ]] || { echo "latest Paper $mc build is $channel, not STABLE" >&2; exit 1; }
-  lock="$(printf '%s' "$build" | jq --arg mc "$mc" '{minecraft: $mc, paper: {build: .id, filename: .downloads["server:default"].name, url: .downloads["server:default"].url, sha256: .downloads["server:default"].checksums.sha256}, plugins: []}')"
+  lock="$(printf '%s' "$build" | jq --arg mc "$mc" --arg ch "$grim_channel" '{minecraft: $mc, grim_channel: $ch, paper: {build: .id, filename: .downloads["server:default"].name, url: .downloads["server:default"].url, sha256: .downloads["server:default"].checksums.sha256}, plugins: []}')"
   slugs=(grimac viaversion viabackwards viarewind)
   [[ "$mc" == 1.8.* ]] && slugs=(grimac)
   for slug in "${slugs[@]}"; do
     versions="$(fetch "https://api.modrinth.com/v2/project/$slug/version?loaders=%5B%22paper%22%5D&game_versions=%5B%22$mc%22%5D")"
-    pick="$(printf '%s' "$versions" | jq -c '([.[] | select(.version_type == "release")][0]) // ([.[] | select(.version_type == "beta")][0]) // empty')"
+    if [[ "$slug" == grimac ]]; then
+      pick="$(printf '%s' "$versions" | jq -c --argjson t "$grim_types" '[.[] | select(.version_type as $v | $t | index($v))][0] // empty')"
+    else
+      pick="$(printf '%s' "$versions" | jq -c '([.[] | select(.version_type == "release")][0]) // ([.[] | select(.version_type == "beta")][0]) // empty')"
+    fi
     [[ -n "$pick" ]] || { echo "no release or beta of $slug for paper $mc on Modrinth" >&2; exit 1; }
     entry="$(printf '%s' "$pick" | jq --arg slug "$slug" '(.files | map(select(.primary))[0] // .files[0]) as $f | {slug: $slug, version: .version_number, filename: $f.filename, url: $f.url, sha512: $f.hashes.sha512}')"
     lock="$(printf '%s' "$lock" | jq --argjson e "$entry" '.plugins += [$e]')"
