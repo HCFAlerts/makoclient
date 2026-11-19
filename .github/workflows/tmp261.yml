@@ -1,0 +1,20 @@
+name: tmp261
+on:
+  push:
+    branches: [fix/261-net-test]
+jobs:
+  threaded:
+    runs-on: [self-hosted, mako]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: |
+          for i in 1 2 3 4 5; do
+            RUST_BACKTRACE=1 cargo test -p mako-client --bin mako-client 2>&1 | tail -60 || true
+          done
