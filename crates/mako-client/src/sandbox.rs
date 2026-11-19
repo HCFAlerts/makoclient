@@ -8,7 +8,7 @@ use mako_physics::floor_double;
 use mako_render::MeshQueue;
 use mako_world::light::light_alone;
 use mako_world::{
-    BlockState, Column, ColumnPos, SECTION_VOLUME, SECTIONS_PER_COLUMN, Section, World,
+    BlockState, Column, ColumnPos, SECTION_VOLUME, SECTIONS_PER_COLUMN, Section, SectionPos, World,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -22,10 +22,15 @@ const UNLOAD_MARGIN: i32 = 2;
 const LOD_NEAR_CHUNKS: u32 = 3;
 const MAX_WORKERS: usize = 16;
 const INTAKE_BUDGET: Duration = Duration::from_millis(2);
+const NEAR_FIRST: i32 = 13;
+const LOOK_MARGIN: f64 = 0.15;
+const TURN_COS: f64 = 0.966;
+const RERANK_EVERY: Duration = Duration::from_millis(100);
 
 type Delivery = (i32, i32, Column);
 type Job = (i32, i32, Option<SavedChunk>, Option<u64>);
 type Parcel = (i32, i32, u64, Box<Column>);
+type Order = Reverse<(bool, i32, i32, i32, i32)>;
 
 enum Work {
     Park(Parcel),
@@ -91,6 +96,8 @@ pub struct Practice {
     ram_on: bool,
     ram_report: bool,
     ram_hits: u64,
+    look: Option<Look>,
+    ranked: Option<(Look, Instant)>,
     shared: Arc<Shared>,
 }
 
@@ -274,6 +281,8 @@ pub fn open(
         ram_on: ram_cap > 0,
         ram_report: false,
         ram_hits: 0,
+        look: None,
+        ranked: None,
         shared,
     };
     (session, world, start)
@@ -372,6 +381,63 @@ fn spawn_workers(terrain: Terrain, shared: &Arc<Shared>) {
 }
 
 impl Practice {
+    pub fn set_look(&mut self, look: Look) {
+        self.look = Some(look);
+    }
+
+    fn turned(&self) -> bool {
+        let Some(look) = &self.look else {
+            return false;
+        };
+        match &self.ranked {
+            Some((ranked, at)) => look.turned_from(ranked) && at.elapsed() >= RERANK_EVERY,
+            None => true,
+        }
+    }
+
+    fn rerank(&mut self) {
+        let mut jobs = std::mem::take(
+            &mut self
+                .shared
+                .board
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .jobs,
+        );
+        let look = self.look;
+        jobs.sort_by_cached_key(|job| order(self.center, look.as_ref(), job.0, job.1));
+        self.ranked = look.map(|look| (look, Instant::now()));
+        let mut board = self
+            .shared
+            .board
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        jobs.append(&mut board.jobs);
+        board.jobs = jobs;
+        drop(board);
+        self.shared.wake.notify_all();
+    }
+
+    pub fn view_ready(
+        &self,
+        world: &World,
+        meshing: &MeshQueue,
+        look: &Look,
+        sees: impl Fn(SectionPos) -> bool,
+    ) -> bool {
+        let (cx, cz) = (chunk_of(look.x), chunk_of(look.z));
+        let view = self.view;
+        let wanted =
+            |pos: SectionPos| (pos.x - cx).abs() <= view && (pos.z - cz).abs() <= view && sees(pos);
+        let loaded = (-view..=view).all(|dz| {
+            (-view..=view).all(|dx| {
+                let (x, z) = (cx + dx, cz + dz);
+                !look.sees(x, z) || world.column(ColumnPos { x, z }).is_some()
+            })
+        });
+        loaded && !meshing.has_work_where(wanted)
+    }
+
     pub fn grow(&mut self, x: f64, z: f64) -> Vec<(i32, i32)> {
         let cx = chunk_of(x);
         let cz = chunk_of(z);
@@ -384,6 +450,8 @@ impl Practice {
             self.ram_report = true;
             removed = self.unload_far();
             self.refill();
+        } else if self.turned() {
+            self.rerank();
         }
         let before = self.arrived.len();
         self.arrived.append(
@@ -460,10 +528,10 @@ impl Practice {
             }
         }
         self.outstanding += self.wanted.len();
-        self.wanted.sort_unstable_by_key(|&(x, z)| {
-            let (dx, dz) = ((x - cx).abs(), (z - cz).abs());
-            Reverse((dx.max(dz), dx + dz, x, z))
-        });
+        let look = self.look;
+        self.wanted
+            .sort_unstable_by_key(|&(x, z)| order(self.center, look.as_ref(), x, z));
+        self.ranked = look.map(|look| (look, Instant::now()));
     }
 
     fn publish(&mut self) {
@@ -488,6 +556,59 @@ impl Practice {
         );
         self.shared.wake.notify_all();
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Look {
+    pub x: f64,
+    pub z: f64,
+    pub dir: [f64; 2],
+    pub cos_half: f64,
+}
+
+impl Look {
+    pub fn new(x: f64, z: f64, yaw: f32, half_fov: f32) -> Self {
+        let (sin, cos) = f64::from(yaw).sin_cos();
+        let half = (f64::from(half_fov) + LOOK_MARGIN).min(std::f64::consts::PI);
+        Self {
+            x,
+            z,
+            dir: [-sin, -cos],
+            cos_half: half.cos(),
+        }
+    }
+
+    pub fn sees(&self, cx: i32, cz: i32) -> bool {
+        let (ex, ez) = (chunk_of(self.x), chunk_of(self.z));
+        if (cx - ex).abs() <= 1 && (cz - ez).abs() <= 1 {
+            return true;
+        }
+        let x0 = f64::from(cx) * 16.0 - self.x;
+        let z0 = f64::from(cz) * 16.0 - self.z;
+        [
+            (0.0, 0.0),
+            (16.0, 0.0),
+            (0.0, 16.0),
+            (16.0, 16.0),
+            (8.0, 8.0),
+        ]
+        .iter()
+        .any(|&(ox, oz)| {
+            let (vx, vz) = (x0 + ox, z0 + oz);
+            vx * self.dir[0] + vz * self.dir[1] >= vx.hypot(vz) * self.cos_half
+        })
+    }
+
+    fn turned_from(&self, other: &Self) -> bool {
+        self.dir[0] * other.dir[0] + self.dir[1] * other.dir[1] < TURN_COS
+    }
+}
+
+fn order(center: (i32, i32), look: Option<&Look>, x: i32, z: i32) -> Order {
+    let (dx, dz) = ((x - center.0).abs(), (z - center.1).abs());
+    let near = dx.max(dz) <= NEAR_FIRST;
+    let later = !near && look.is_some_and(|look| !look.sees(x, z));
+    Reverse((later, dx.max(dz), dx + dz, x, z))
 }
 
 fn chunk_of(value: f64) -> i32 {
@@ -595,6 +716,18 @@ mod tests {
 
     fn arrivals(session: &mut Practice) -> Vec<Delivery> {
         std::iter::from_fn(|| session.next_arrival()).collect()
+    }
+
+    #[test]
+    fn columns_in_view_load_before_nearer_columns_behind() {
+        let look = Look::new(8.0, 8.0, 0.0, 0.9);
+        assert!(look.sees(0, -30));
+        assert!(!look.sees(0, 20));
+        assert!(look.sees(0, 1));
+        let center = (0, 0);
+        assert!(order(center, Some(&look), 0, -30) > order(center, Some(&look), 0, 20));
+        assert!(order(center, Some(&look), 0, 5) > order(center, Some(&look), 0, -30));
+        assert!(order(center, None, 0, 20) > order(center, None, 0, -30));
     }
 
     #[test]
@@ -1189,6 +1322,27 @@ mod tests {
         }
         assert_ne!(sink, 1);
     }
+    fn find_cave(world: &World, eye: glam::Vec3) -> Option<glam::Vec3> {
+        let (ex, ez) = (eye.x.floor() as i32, eye.z.floor() as i32);
+        for r in (0..96).step_by(3) {
+            for (dx, dz) in [(r, 0), (-r, 0), (0, r), (0, -r), (r, r), (-r, -r)] {
+                let (x, z) = (ex + dx, ez + dz);
+                for y in 12..56 {
+                    let open = (0..3).all(|h| world.block(x, y + h, z) == BlockState::AIR);
+                    let roof = (8..24).all(|h| world.block(x, y + h, z) != BlockState::AIR);
+                    if open && roof && world.block(x, y - 1, z) != BlockState::AIR {
+                        return Some(glam::Vec3::new(
+                            x as f32 + 0.5,
+                            y as f32 + 1.62,
+                            z as f32 + 0.5,
+                        ));
+                    }
+                }
+            }
+        }
+        None
+    }
+
     fn summary(samples: &mut [Duration]) -> String {
         samples.sort_unstable();
         let at = |q: f64| samples[((samples.len() - 1) as f64 * q).round() as usize];
@@ -1282,6 +1436,10 @@ mod tests {
         session.set_view(view);
         let eye = glam::Vec3::new(spawn[0] as f32, spawn[1] as f32 + 1.62, spawn[2] as f32);
         let mut camera = mako_render::Camera::new(eye, 0.0, -0.1);
+        let half_fov = ((camera.fov_y * 0.5).tan() * 2560.0 / 1440.0).atan();
+        let look = Look::new(spawn[0], spawn[2], camera.yaw, half_fov);
+        session.set_look(look);
+        let mut front = None;
         let mut frames = Vec::new();
         let mut renders = Vec::new();
         let mut pumps = Vec::new();
@@ -1314,6 +1472,11 @@ mod tests {
                     *slot = Some(started.elapsed());
                 }
             }
+            if front.is_none()
+                && session.view_ready(&world, &queue, &look, |pos| renderer.world().sees(pos))
+            {
+                front = Some(started.elapsed());
+            }
             if ready[2].is_none() && session.settled() && queue.is_empty() {
                 ready[2] = Some(started.elapsed());
             }
@@ -1323,9 +1486,10 @@ mod tests {
             }
         }
         println!(
-            "view {view}: r8 {:?} r12 {:?} full {:?}, {} load frames",
+            "view {view}: r8 {:?} r12 {:?} front {:?} full {:?}, {} load frames",
             ready[0],
             ready[1],
+            front,
             ready[2],
             frames.len()
         );
@@ -1341,14 +1505,99 @@ mod tests {
             stats.resident_vertices as f64 / 1e6,
             stats.pages
         );
-        if let Some(path) = std::env::var_os("MAKO_LOAD_CAPTURE") {
-            let image = renderer.capture(&camera).expect("capture");
-            let shot = mako_render::Screenshot {
-                width: image.width,
-                height: image.height,
-                rgba: image.rgba,
+        if let Some(dir) = std::env::var_os("MAKO_LOAD_CAPTURE") {
+            use std::f32::consts::{FRAC_PI_2, PI};
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).expect("capture folder");
+            let mut views = vec![
+                (eye, 0.0, -0.1),
+                (eye, FRAC_PI_2, -0.1),
+                (eye, PI, -0.1),
+                (eye, 3.0 * FRAC_PI_2, -0.1),
+                (eye, 0.7, -0.9),
+                (eye + glam::Vec3::Y * 60.0, 2.0, -0.6),
+                (eye + glam::Vec3::Y * -30.0, 0.5, 0.0),
+                (eye + glam::Vec3::Y * -12.0, 5.5, 0.2),
+            ];
+            if let Some(cave) = find_cave(&world, eye) {
+                println!("  cave at {cave}");
+                for yaw in [0.0, FRAC_PI_2, PI, 3.0 * FRAC_PI_2] {
+                    views.push((cave, yaw, -0.2));
+                }
+            }
+            let differ = |a: &[u8], b: &[u8]| {
+                a.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(b.as_chunks::<4>().0)
+                    .filter(|(a, b)| a != b)
+                    .count()
             };
-            crate::screenshot::write_png(std::path::Path::new(&path), &shot).expect("png");
+            for (index, (at, yaw, pitch)) in views.into_iter().enumerate() {
+                let shot_camera = mako_render::Camera::new(at, yaw, pitch);
+                let mut shots = Vec::new();
+                for (name, gpu, occlusion) in [
+                    ("gpu", true, true),
+                    ("cpu", false, true),
+                    ("all", false, false),
+                    ("gpufrustum", true, false),
+                ] {
+                    renderer.world_mut().set_gpu_culling(gpu);
+                    renderer.set_occlusion_culling(occlusion);
+                    for _ in 0..3 {
+                        renderer.render(&shot_camera);
+                    }
+                    let image = renderer.capture(&shot_camera).expect("capture");
+                    let shot = mako_render::Screenshot {
+                        width: image.width,
+                        height: image.height,
+                        rgba: image.rgba,
+                    };
+                    crate::screenshot::write_png(&dir.join(format!("{name}-{index}.png")), &shot)
+                        .expect("png");
+                    shots.push(shot.rgba);
+                }
+                renderer.set_occlusion_culling(true);
+                renderer.world_mut().set_gpu_culling(true);
+                let mut unstable = 0;
+                for round in 0..6 {
+                    for _ in 0..=round % 2 {
+                        renderer.render(&shot_camera);
+                    }
+                    let image = renderer.capture(&shot_camera).expect("capture");
+                    unstable = unstable.max(differ(&image.rgba, &shots[0]));
+                }
+                println!(
+                    "  view {index}: pixels differing from no occlusion culling: GPU {}, CPU {}, GPU frustum only {}; GPU frame to frame {}",
+                    differ(&shots[0], &shots[2]),
+                    differ(&shots[1], &shots[2]),
+                    differ(&shots[3], &shots[2]),
+                    unstable
+                );
+                let mask: Vec<u8> = shots[0]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(shots[2].as_chunks::<4>().0)
+                    .flat_map(|(a, b)| {
+                        if a == b {
+                            [0, 0, 0, 255]
+                        } else {
+                            [255, 0, 0, 255]
+                        }
+                    })
+                    .collect();
+                let mask = mako_render::Screenshot {
+                    width: 2560,
+                    height: 1440,
+                    rgba: mask,
+                };
+                crate::screenshot::write_png(&dir.join(format!("diff-{index}.png")), &mask)
+                    .expect("png");
+            }
+            renderer
+                .world_mut()
+                .set_gpu_culling(std::env::var_os("MAKO_GPU_CULL").is_none_or(|v| v != "0"));
         }
         renderer.set_gpu_timing(true);
         for turning in [false, true] {

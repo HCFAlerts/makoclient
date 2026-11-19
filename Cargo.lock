@@ -3375,6 +3375,7 @@ dependencies = [
  "glam",
  "log",
  "mako-assets",
+ "mako-physics",
  "mako-sysmem",
  "mako-world",
  "pollster",

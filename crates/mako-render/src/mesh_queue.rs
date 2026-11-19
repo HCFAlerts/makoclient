@@ -16,6 +16,8 @@ const UPLOAD_ALL: usize = 8;
 const MAX_WORKERS: usize = 8;
 const PARK_TIMEOUT: Duration = Duration::from_millis(250);
 const SUBMIT_BUDGET: Duration = Duration::from_micros(1500);
+const NEAR_FIRST: i32 = 12;
+const DEMOTIONS_PER_POP: usize = 2048;
 
 enum Job {
     Mesh {
@@ -47,7 +49,7 @@ pub fn mesh_worker_count() -> usize {
     mako_sysmem::background::budget().min(MAX_WORKERS)
 }
 
-type Rank = Reverse<(u32, i32, i32, i32)>;
+type Rank = Reverse<(bool, u32, i32, i32, i32)>;
 
 #[derive(Default)]
 pub struct MeshQueue {
@@ -60,6 +62,7 @@ pub struct MeshQueue {
     arrived: VecDeque<Outcome>,
     taken: Vec<(SectionPos, bool)>,
     center: Option<[i32; 3]>,
+    turns: u64,
     epoch: u64,
     settings: TerrainSettings,
     jobs: Option<Sender<Job>>,
@@ -84,6 +87,10 @@ fn rank(center: [i32; 3], pos: SectionPos) -> u32 {
     u32::try_from(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).unwrap_or(u32::MAX)
 }
 
+fn entry(center: [i32; 3], pos: SectionPos, later: bool) -> Rank {
+    Reverse((later, rank(center, pos), pos.x, pos.y, pos.z))
+}
+
 fn neighbours_loaded(world: &World, pos: SectionPos) -> bool {
     (-1..=1).all(|dz| {
         (-1..=1).all(|dx| {
@@ -103,8 +110,7 @@ impl MeshQueue {
         for &pos in positions {
             self.parked.remove(&pos);
             if self.pending.insert(pos, false).is_none() {
-                self.order
-                    .push(Reverse((rank(center, pos), pos.x, pos.y, pos.z)));
+                self.order.push(entry(center, pos, false));
             }
         }
     }
@@ -118,13 +124,16 @@ impl MeshQueue {
     }
 
     pub fn has_work_near(&self, center: ColumnPos, radius: i32) -> bool {
-        let near = |pos: &SectionPos| {
+        self.has_work_where(|pos| {
             (pos.x - center.x).abs() <= radius && (pos.z - center.z).abs() <= radius
-        };
-        self.pending.keys().any(near)
-            || self.parked.iter().any(near)
-            || self.in_flight.iter().any(near)
-            || self.ready.iter().any(|(_, pos, _)| near(pos))
+        })
+    }
+
+    pub fn has_work_where(&self, mut wanted: impl FnMut(SectionPos) -> bool) -> bool {
+        self.pending.keys().any(|&pos| wanted(pos))
+            || self.parked.iter().any(|&pos| wanted(pos))
+            || self.in_flight.iter().any(|&pos| wanted(pos))
+            || self.ready.iter().any(|(_, pos, _)| wanted(*pos))
     }
 
     pub fn clear(&mut self) {
@@ -137,25 +146,41 @@ impl MeshQueue {
         self.epoch = self.epoch.wrapping_add(1);
     }
 
-    fn follow(&mut self, eye: Vec3) {
+    fn follow(&mut self, eye: Vec3, turns: u64) {
         let center = section_of(eye);
-        if self.center == Some(center) {
+        if self.center == Some(center) && self.turns == turns {
             return;
         }
         self.center = Some(center);
+        self.turns = turns;
         let mut order = std::mem::take(&mut self.order).into_vec();
         order.clear();
-        order.extend(
-            self.pending
-                .keys()
-                .map(|&pos| Reverse((rank(center, pos), pos.x, pos.y, pos.z))),
-        );
+        order.extend(self.pending.keys().map(|&pos| entry(center, pos, false)));
         self.order = BinaryHeap::from(order);
     }
 
-    fn pop(&mut self) -> Option<(SectionPos, bool)> {
-        while let Some(Reverse((_, x, y, z))) = self.order.pop() {
+    fn comes_first(&self, view: &WorldRenderer, pos: SectionPos) -> bool {
+        let center = self.center.unwrap_or_default();
+        ((pos.x - center[0]).abs() <= NEAR_FIRST && (pos.z - center[2]).abs() <= NEAR_FIRST)
+            || view.sees(pos)
+    }
+
+    fn pop(&mut self, view: Option<&WorldRenderer>) -> Option<(SectionPos, bool)> {
+        let center = self.center.unwrap_or_default();
+        let mut demoted = 0;
+        while let Some(Reverse((later, _, x, y, z))) = self.order.pop() {
             let pos = SectionPos { x, y, z };
+            if !self.pending.contains_key(&pos) {
+                continue;
+            }
+            if !later && view.is_some_and(|view| !self.comes_first(view, pos)) {
+                self.order.push(entry(center, pos, true));
+                demoted += 1;
+                if demoted >= DEMOTIONS_PER_POP {
+                    return None;
+                }
+                continue;
+            }
             if let Some(forced) = self.pending.remove(&pos) {
                 return Some((pos, forced));
             }
@@ -166,15 +191,14 @@ impl MeshQueue {
     fn requeue(&mut self, pos: SectionPos, forced: bool) {
         let center = self.center.unwrap_or_default();
         if self.pending.insert(pos, forced).is_none() {
-            self.order
-                .push(Reverse((rank(center, pos), pos.x, pos.y, pos.z)));
+            self.order.push(entry(center, pos, false));
         }
     }
 
     pub fn take_nearest(&mut self, eye: Vec3, count: usize, out: &mut Vec<SectionPos>) {
-        self.follow(eye);
+        self.follow(eye, self.turns);
         for _ in 0..count {
-            let Some((pos, _)) = self.pop() else {
+            let Some((pos, _)) = self.pop(None) else {
                 break;
             };
             out.push(pos);
@@ -320,7 +344,7 @@ impl MeshQueue {
         let mut sent = 0;
         let started = Instant::now();
         while sent < want && started.elapsed() < SUBMIT_BUDGET {
-            let Some((pos, forced)) = self.pop() else {
+            let Some((pos, forced)) = self.pop(Some(renderer)) else {
                 break;
             };
             if self.in_flight.contains(&pos) {
@@ -380,7 +404,7 @@ impl MeshQueue {
         profiling::scope!("mesh queue");
         self.ensure_workers();
         let start = Instant::now();
-        self.follow(eye);
+        self.follow(eye, renderer.view_turns());
         self.unpark_expired(start);
         self.collect();
         let applied = self.upload(renderer, budget, start);
@@ -615,6 +639,24 @@ mod tests {
         queue.pump(&world, &mut renderer, Vec3::ZERO, Duration::ZERO);
         assert!(!queue.parked.contains(&pos));
         assert!(queue.in_flight.contains(&pos));
+    }
+
+    #[test]
+    fn sections_in_view_come_before_nearer_sections_behind() {
+        let mut renderer = noop_renderer();
+        let mut uniforms = crate::frame_uniforms::FrameUniforms::new(&renderer.device_for_tests());
+        let eye = Vec3::new(8.0, 8.0, 8.0);
+        let view = glam::Mat4::perspective_rh(1.22, 16.0 / 9.0, 0.05, 2000.0)
+            * glam::Mat4::look_to_rh(eye, Vec3::NEG_Z, Vec3::Y);
+        renderer.prepare(&mut uniforms, &view, eye);
+        let ahead = SectionPos { x: 0, y: 0, z: -30 };
+        let behind = SectionPos { x: 0, y: 0, z: 20 };
+        let mut queue = MeshQueue::default();
+        queue.follow(eye, renderer.view_turns());
+        queue.push(&[behind, ahead]);
+        assert_eq!(queue.pop(Some(&renderer)).map(|(pos, _)| pos), Some(ahead));
+        assert_eq!(queue.pop(Some(&renderer)).map(|(pos, _)| pos), Some(behind));
+        assert_eq!(queue.pop(Some(&renderer)), None);
     }
 
     #[test]

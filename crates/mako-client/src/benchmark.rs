@@ -209,6 +209,7 @@ fn start_json(start: Option<Report>) -> serde_json::Value {
     for (radius, at) in start.near {
         out.insert(format!("radius_{radius}_ms"), json!(at.map(ms)));
     }
+    out.insert("front_ms".into(), json!(start.front.map(ms)));
     out.insert("terrain_ms".into(), json!(start.terrain.map(ms)));
     out.insert(
         "load_frames".into(),
@@ -233,6 +234,10 @@ fn start_line(start: &Report) -> String {
             None => format!("radius {radius} not reached"),
         })
         .collect();
+    parts.push(match start.front {
+        Some(at) => format!("front view ready after {:.0} ms", ms(at)),
+        None => "front view not ready".into(),
+    });
     parts.push(match start.terrain {
         Some(at) => format!("full view ready after {:.0} ms", ms(at)),
         None => "full view not ready".into(),
@@ -440,16 +445,18 @@ mod tests {
     fn world_start_times_name_each_radius() {
         let start = Report {
             near: [(8, Some(std::time::Duration::from_millis(500))), (12, None)],
+            front: Some(std::time::Duration::from_millis(900)),
             terrain: None,
             load: None,
         };
         assert_eq!(
             start_line(&start),
-            "world start: radius 8 ready after 500 ms, radius 12 not reached, full view not ready"
+            "world start: radius 8 ready after 500 ms, radius 12 not reached, front view ready after 900 ms, full view not ready"
         );
         let json = start_json(Some(start));
         assert_eq!(json["radius_8_ms"], json!(500.0));
         assert!(json["radius_12_ms"].is_null());
+        assert_eq!(json["front_ms"], json!(900.0));
         assert!(json["load_frames"].is_null());
     }
 

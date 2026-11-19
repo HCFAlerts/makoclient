@@ -9,9 +9,15 @@ use crate::mob_parts::{ARMOR_STAND, BOAT, MINECART, Part};
 use crate::player_model::{
     ARMOUR_SLOTS, Joint, PlayerPose, display_matrix, hand_matrix, root_matrix,
 };
+use mako_physics::{copy_offsets, orb_color, stack_copies};
 use mako_world::SkinModel;
 
 const HURT_TINT: f32 = 0.3;
+const ITEM_LIFT: f32 = 0.25;
+const FLAT_ITEM_SIZE: f32 = 0.5;
+const BLOCK_ITEM_SIZE: f32 = 0.25;
+const ORB_SIZE: f32 = 0.3;
+const ORB_LIFT: f32 = 0.1;
 const LEASH_SEGMENTS: usize = 24;
 const LINE_SEGMENTS: usize = 16;
 const ARROW_SCALE: f32 = 0.05625;
@@ -94,16 +100,6 @@ pub fn xp_icon(count: i16) -> u8 {
         7..=16 => 2,
         3..=6 => 1,
         _ => 0,
-    }
-}
-
-pub fn stack_copies(count: u8) -> usize {
-    match count {
-        0..=1 => 1,
-        2..=5 => 2,
-        6..=20 => 3,
-        21..=40 => 4,
-        _ => 5,
     }
 }
 
@@ -439,25 +435,18 @@ impl EntityMesh {
             (col * 16 + 16) as f32,
             (row * 16 + 16) as f32,
         ];
-        let f = age / 2.0;
-        let color = [
-            ((f).sin() + 1.0) * 0.5,
-            1.0,
-            ((f + 4.188_79).sin() + 1.0) * 0.1,
-            1.0,
-        ];
-        let scale = 0.3 * (0.5 + f32::from(xp_icon(count) % 4) * 0.1 + 0.5);
+        let [red, green, blue] = orb_color(age).map(|channel| f32::from(channel) / 255.0);
         let lit = [
-            color[0] * lamp[0].max(0.75),
-            color[1] * lamp[1].max(0.75),
-            color[2] * lamp[2].max(0.75),
+            red * lamp[0].max(0.75),
+            green * lamp[1].max(0.75),
+            blue * lamp[2].max(0.75),
             1.0,
         ];
         self.front_quad(
-            center + Vec3::Y * 0.1,
+            center + Vec3::Y * (ORB_LIFT + ORB_SIZE * 0.25),
             right,
             up,
-            (scale, scale),
+            (ORB_SIZE / 2.0, ORB_SIZE / 2.0),
             origin,
             rect,
             lit,
@@ -488,18 +477,19 @@ impl EntityMesh {
         held: &HeldItem<'_>,
         lamp: [f32; 3],
     ) {
-        let size = 0.5;
-        let lift = if held.model.block { 0.15 } else { 0.25 };
+        let flat = !held.model.block;
+        let size = if flat {
+            FLAT_ITEM_SIZE
+        } else {
+            BLOCK_ITEM_SIZE
+        };
         let copies = stack_copies(count);
-        for i in 0..copies {
-            let offset = if i == 0 {
-                Vec3::ZERO
-            } else {
-                let k = i as f32;
-                Vec3::new((k * 2.3).sin() * 0.1, 0.0, (k * 1.7).cos() * 0.1)
-            };
-            let m = Mat4::from_translation(base + Vec3::Y * (lift + bob) + offset)
-                * Mat4::from_rotation_y(spin)
+        let offsets = copy_offsets(copies, flat);
+        let turned = Mat4::from_translation(base + Vec3::Y * (ITEM_LIFT + bob))
+            * Mat4::from_rotation_y(spin);
+        for offset in offsets.iter().take(copies) {
+            let m = turned
+                * Mat4::from_translation(Vec3::from(*offset))
                 * Mat4::from_scale(Vec3::splat(size))
                 * Mat4::from_translation(Vec3::splat(-0.5));
             self.held_lit(m, held, lamp, 0.0);
@@ -891,11 +881,94 @@ mod tests {
         assert_eq!(xp_icon(32000), 10);
     }
 
+    fn unit_model(block: bool) -> mako_assets::HeldModel {
+        let face = |z: f32| mako_assets::HeldQuad {
+            corners: [[0.0, 1.0, z], [1.0, 1.0, z], [1.0, 0.0, z], [0.0, 0.0, z]],
+            uv: [[0.0, 0.0]; 4],
+            normal: [0.0, 0.0, 1.0],
+            tint: mako_assets::TINT_NONE,
+        };
+        mako_assets::HeldModel {
+            quads: if block {
+                vec![face(0.0), face(1.0)]
+            } else {
+                vec![face(0.5), face(0.5)]
+            },
+            block,
+            third_person: Default::default(),
+            first_person: Default::default(),
+        }
+    }
+
+    fn extent(mesh: &EntityMesh) -> (Vec3, Vec3) {
+        mesh.positions().fold(
+            (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
+            |(low, high), p| (low.min(p), high.max(p)),
+        )
+    }
+
+    fn drawn(model: &mako_assets::HeldModel, spin: f32, bob: f32, count: u8) -> EntityMesh {
+        let held = HeldItem {
+            model,
+            enchanted: false,
+            uv_shift: [0.0; 2],
+            tints: [[1.0; 4]; 5],
+        };
+        let mut mesh = EntityMesh::default();
+        mesh.item_entity(Vec3::ZERO, spin, bob, count, &held, [1.0; 3]);
+        mesh
+    }
+
     #[test]
-    fn item_stacks_draw_one_to_five_copies() {
-        let counts = [1, 2, 5, 6, 20, 21, 40, 41, 64];
-        let copies: Vec<_> = counts.into_iter().map(stack_copies).collect();
-        assert_eq!(copies, [1, 2, 2, 3, 3, 4, 4, 5, 5]);
+    fn a_dropped_block_is_a_quarter_wide_and_a_flat_item_half_wide() {
+        let (low, high) = extent(&drawn(&unit_model(true), 0.0, 0.0, 1));
+        assert!((high.x - low.x - 0.25).abs() < 1e-5);
+        assert!((high.y - low.y - 0.25).abs() < 1e-5);
+        let (low, high) = extent(&drawn(&unit_model(false), 0.0, 0.0, 1));
+        assert!((high.x - low.x - 0.5).abs() < 1e-5);
+        assert!((high.y - low.y - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn the_bob_lifts_the_item_and_the_spin_turns_it() {
+        let flat = unit_model(false);
+        let (low, _) = extent(&drawn(&flat, 0.0, 0.0, 1));
+        let (raised, _) = extent(&drawn(&flat, 0.0, 0.2, 1));
+        assert!(low.y.abs() < 1e-5);
+        assert!((raised.y - 0.2).abs() < 1e-5);
+        let (_, facing) = extent(&drawn(&flat, 0.0, 0.0, 1));
+        let (_, turned) = extent(&drawn(&flat, std::f32::consts::FRAC_PI_2, 0.0, 1));
+        assert!(facing.x > 0.2 && turned.x < 0.01);
+        assert!(turned.z > 0.2 && facing.z < 0.01);
+    }
+
+    #[test]
+    fn a_full_flat_stack_is_layered_and_a_full_block_stack_scatters() {
+        let flat = drawn(&unit_model(false), 0.0, 0.0, 64);
+        assert_eq!(flat.quad_count(), 10);
+        let (low, high) = extent(&flat);
+        assert!(
+            (high.z - low.z - 4.0 * 0.0234375).abs() < 1e-5,
+            "{}",
+            high.z - low.z
+        );
+        let block = drawn(&unit_model(true), 0.0, 0.0, 64);
+        let (low, high) = extent(&block);
+        assert!(high.x - low.x > 0.25);
+    }
+
+    #[test]
+    fn the_orb_keeps_one_size_for_every_value() {
+        let draw = |count: i16, age: f32| {
+            let mut mesh = EntityMesh::default();
+            mesh.xp_orb(Vec3::ZERO, count, age, Vec3::X, Vec3::Y, [1.0; 3]);
+            mesh
+        };
+        let (low, high) = extent(&draw(1, 0.0));
+        let (big_low, big_high) = extent(&draw(2477, 0.0));
+        assert!((high.x - low.x - 0.3).abs() < 1e-5);
+        assert_eq!(high - low, big_high - big_low);
+        assert_eq!(draw(1, 0.0).quad_count(), 1);
     }
 
     #[test]
