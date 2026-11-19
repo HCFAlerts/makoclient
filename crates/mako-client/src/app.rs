@@ -158,6 +158,10 @@ const PLAYER_HEIGHT: f32 = 1.8;
 const PLAYER_BORDER: f32 = 0.1;
 const NAME_TAG_RANGE: f32 = 64.0;
 const SNEAKING_NAME_TAG_RANGE: f32 = 32.0;
+const STAND_FLAGS_META: usize = 10;
+const STAND_SMALL: i32 = 1;
+const STAND_MARKER: i32 = 16;
+const STAND_HEIGHT: f32 = 1.975;
 const FREELOOK_HOLD: usize = 0;
 const FREELOOK_SNAP: usize = 2;
 const BELOW_NAME_RANGE: f32 = 10.0;
@@ -4327,12 +4331,7 @@ impl App {
         if name.is_none() && health.is_none() {
             return;
         }
-        let viewer = if self.sim.is_active() {
-            let p = &self.sim.player;
-            Vec3::new(p.x as f32, p.y as f32, p.z as f32)
-        } else {
-            camera.position
-        };
+        let viewer = self.label_viewer(camera);
         if top.distance_squared(viewer) >= NAME_TAG_RANGE * NAME_TAG_RANGE {
             return;
         }
@@ -4364,6 +4363,59 @@ impl App {
                 false,
             );
         }
+    }
+
+    fn label_viewer(&self, camera: &Camera) -> Vec3 {
+        if self.sim.is_active() {
+            let p = &self.sim.player;
+            Vec3::new(p.x as f32, p.y as f32, p.z as f32)
+        } else {
+            camera.position
+        }
+    }
+
+    fn push_stand_label(
+        &self,
+        mesh: &mut EntityMesh,
+        id: i32,
+        entity: &Entity,
+        pos: Vec3,
+        camera: &Camera,
+    ) {
+        if entity.meta_int(META_ALWAYS_NAME) != 1 {
+            return;
+        }
+        let Some(name) = self.world.entities.custom_name(id) else {
+            return;
+        };
+        if pos.distance_squared(self.label_viewer(camera)) >= NAME_TAG_RANGE * NAME_TAG_RANGE {
+            return;
+        }
+        let flags = entity.meta_int(STAND_FLAGS_META);
+        let full = object_size(OBJECT_ARMOR_STAND).map_or(STAND_HEIGHT, |size| size.height);
+        let height = if flags & STAND_MARKER != 0 {
+            0.0
+        } else if flags & STAND_SMALL != 0 {
+            full * 0.5
+        } else {
+            full
+        };
+        let forward = camera.forward();
+        let right = forward.cross(Vec3::Y).normalize_or_zero();
+        let up = right.cross(forward).normalize_or_zero();
+        let line = pos + Vec3::Y * (height + mako_render::player_model::NAME_TAG_LIFT);
+        let spans = crate::chat::legacy(name, rgb(0xffffff));
+        mesh.label_decorated(
+            line,
+            right,
+            up,
+            spans_width(&self.font, &spans),
+            (
+                colored_glyphs(&self.font, &spans),
+                span_lines(&self.font, &spans),
+            ),
+            false,
+        );
     }
 
     fn beam_target(&self, guardian: &Entity, t: f32) -> Option<(Vec3, f32)> {
@@ -4567,10 +4619,12 @@ impl App {
                             small: flags & 1 != 0,
                             arms: flags & 4 != 0,
                             base: flags & 8 == 0,
+                            visible: !entity.is_invisible(),
                             armour: gear::armour_from(&entity.equipment),
                             hurt,
                         };
                         mesh.armor_stand(&stand, held.as_ref(), lamp_at(pos + Vec3::Y));
+                        self.push_stand_label(mesh, *id, entity, pos, camera);
                     }
                     _ => {}
                 },
@@ -5161,10 +5215,12 @@ impl App {
         self.world.border.warning_strength(player.x, player.z, now)
     }
 
-    fn frame_maps(&mut self, eye: Vec3) -> Vec<FrameMap> {
+    fn frame_maps(&mut self, camera: &Camera) -> Vec<FrameMap> {
         if !self.mobs_loaded {
             return Vec::new();
         }
+        let eye = camera.position;
+        let frustum = self.view_frustum(camera);
         let mut framed: Vec<(f32, i32, i32)> = self
             .world
             .entities
@@ -5178,8 +5234,12 @@ impl App {
                     return None;
                 }
                 let (x, y, z) = entity.smoothed_position();
-                let distance = Vec3::new(x as f32, y as f32, z as f32).distance_squared(eye);
-                Some((distance, *id, i32::from(worn.damage)))
+                let at = Vec3::new(x as f32, y as f32, z as f32);
+                if !frustum.intersects_aabb(at - Vec3::splat(OBJECT_CULL), at + Vec3::splat(OBJECT_CULL))
+                {
+                    return None;
+                }
+                Some((at.distance_squared(eye), *id, i32::from(worn.damage)))
             })
             .collect();
         framed.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -5916,7 +5976,7 @@ impl App {
             .map_or(Lighting::FULL, |gfx| gfx.renderer.world().lighting());
         self.push_players(&mut figures, &render_camera, lighting);
         self.push_mobs(&mut figures, lighting, &render_camera);
-        let frame_maps = self.frame_maps(render_camera.position);
+        let frame_maps = self.frame_maps(&render_camera);
         self.push_objects(&mut figures, lighting, &render_camera, &frame_maps);
         self.push_leashes(&mut figures, lighting, &render_camera);
         self.push_fire(&mut figures, &render_camera);

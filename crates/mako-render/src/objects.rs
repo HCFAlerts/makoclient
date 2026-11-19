@@ -139,6 +139,7 @@ pub struct StandInstance {
     pub small: bool,
     pub arms: bool,
     pub base: bool,
+    pub visible: bool,
     pub armour: [Option<Armour>; ARMOUR_SLOTS],
     pub hurt: bool,
 }
@@ -798,7 +799,7 @@ impl EntityMesh {
         let extra = [1.0, if stand.hurt { HURT_TINT } else { 0.0 }];
         let color = [lamp[0], lamp[1], lamp[2], 1.0];
         for (i, (part, joint)) in ARMOR_STAND.iter().zip(&joints).enumerate() {
-            if (i == 9 && !stand.base) || ((i == 2 || i == 3) && !stand.arms) {
+            if !stand.visible || (i == 9 && !stand.base) || ((i == 2 || i == 3) && !stand.arms) {
                 continue;
             }
             let m = root * joint.matrix();
@@ -1096,6 +1097,7 @@ mod tests {
             small: false,
             arms,
             base,
+            visible: true,
             armour: [None; ARMOUR_SLOTS],
             hurt: false,
         };
@@ -1104,6 +1106,27 @@ mod tests {
         let mut bare = EntityMesh::default();
         bare.armor_stand(&stand(false, false), None, [1.0; 3]);
         assert_eq!(full.quad_count() - bare.quad_count(), 18);
+    }
+
+    #[test]
+    fn invisible_armor_stand_draws_no_body_parts() {
+        let mut stand = StandInstance {
+            position: Vec3::ZERO,
+            yaw: 0.0,
+            pose: mako_world::STAND_DEFAULT_POSE,
+            small: false,
+            arms: true,
+            base: true,
+            visible: false,
+            armour: [None; ARMOUR_SLOTS],
+            hurt: false,
+        };
+        let mut mesh = EntityMesh::default();
+        mesh.armor_stand(&stand, None, [1.0; 3]);
+        assert_eq!(mesh.quad_count(), 0);
+        stand.visible = true;
+        mesh.armor_stand(&stand, None, [1.0; 3]);
+        assert!(mesh.quad_count() > 0);
     }
 
     #[test]

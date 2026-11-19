@@ -71,7 +71,7 @@ fn fs_main(v: VertexOut) -> @location(0) vec4<f32> {
     return vec4<f32>(mix(shaded, fog.color_end.rgb, f), base.a * v.color.a);
 }
 
-const SHEET_SIZE: vec2<f32> = vec2<f32>(1024.0, 4608.0);
+const SHEET_SIZE: vec2<f32> = vec2<f32>(1024.0, 5504.0);
 const GLINT_ORIGIN: vec2<f32> = vec2<f32>(0.0, 4160.0);
 
 @fragment

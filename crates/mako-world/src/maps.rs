@@ -2,7 +2,7 @@ use rustc_hash::FxHashMap;
 
 pub const MAP_SIZE: usize = 128;
 pub const MAP_PIXELS: usize = MAP_SIZE * MAP_SIZE;
-pub const MAX_MAPS: usize = 256;
+pub const MAX_MAPS: usize = 1024;
 
 const SHADES: [u32; 4] = [180, 220, 255, 135];
 
@@ -79,6 +79,7 @@ pub struct MapData {
     pub icons: Vec<MapIcon>,
     colors: Box<[u8; MAP_PIXELS]>,
     pub revision: u32,
+    stamp: u64,
 }
 
 impl MapData {
@@ -88,6 +89,7 @@ impl MapData {
             icons: Vec::new(),
             colors: Box::new([0; MAP_PIXELS]),
             revision: 0,
+            stamp: 0,
         }
     }
 
@@ -118,6 +120,7 @@ pub fn pixel_rgba(code: u8, index: usize) -> [u8; 4] {
 #[derive(Debug, Default)]
 pub struct Maps {
     maps: FxHashMap<i32, MapData>,
+    clock: u64,
 }
 
 impl Maps {
@@ -137,9 +140,18 @@ impl Maps {
         patch: Option<MapPatch<'_>>,
     ) -> bool {
         if !self.maps.contains_key(&id) && self.maps.len() >= MAX_MAPS {
-            return false;
+            let oldest = self
+                .maps
+                .iter()
+                .min_by_key(|(_, map)| map.stamp)
+                .map(|(&id, _)| id);
+            if let Some(oldest) = oldest {
+                self.maps.remove(&oldest);
+            }
         }
+        self.clock += 1;
         let map = self.maps.entry(id).or_insert_with(MapData::new);
+        map.stamp = self.clock;
         map.scale = scale;
         map.icons.clear();
         map.icons.extend(icons);
@@ -214,13 +226,30 @@ mod tests {
     }
 
     #[test]
-    fn the_map_count_is_bounded() {
+    fn the_map_count_is_bounded_and_the_oldest_map_goes_first() {
         let mut maps = Maps::default();
         for id in 0..MAX_MAPS as i32 {
             assert!(maps.update(id, 0, std::iter::empty(), None));
         }
-        assert!(!maps.update(-1, 0, std::iter::empty(), None));
         assert!(maps.update(0, 0, std::iter::empty(), None));
+        assert!(maps.update(-1, 0, std::iter::empty(), None));
+        assert!(maps.get(-1).is_some());
+        assert!(maps.get(0).is_some());
+        assert!(maps.get(1).is_none());
+        assert_eq!(maps.maps.len(), MAX_MAPS);
+    }
+
+    #[test]
+    fn a_wall_of_maps_keeps_every_picture() {
+        let mut maps = Maps::default();
+        for id in 0..300 {
+            let data = vec![(id % 60) as u8 * 4 + 2; MAP_PIXELS];
+            maps.update(id, 0, std::iter::empty(), Some(patch(0, 0, 128, 128, &data)));
+        }
+        for id in 0..300 {
+            let map = maps.get(id).unwrap();
+            assert!(map.colors().iter().all(|&c| c == (id % 60) as u8 * 4 + 2));
+        }
     }
 
     fn scaled(rgb: [u32; 3], shade: u32) -> [u8; 4] {

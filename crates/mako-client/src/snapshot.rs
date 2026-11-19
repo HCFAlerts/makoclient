@@ -1806,6 +1806,7 @@ fn objects_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, texture
                     small: i == 4,
                     arms,
                     base,
+                    visible: true,
                     armour,
                     hurt: false,
                 };
@@ -1894,6 +1895,7 @@ fn objects_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, texture
                 small: false,
                 arms: true,
                 base: true,
+                visible: true,
                 armour,
                 hurt: false,
             };
