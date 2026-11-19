@@ -2496,6 +2496,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         horizon_view(&terrain, name).map(|view| (name, view))
     }) {
         renderer.set_render_distance(Some(u32::from(view.exact)));
+        if std::env::var_os("MAKO_DIAG_NOOCC").is_some_and(|v| v == "1") {
+            renderer.set_occlusion_culling(false);
+        }
         camera.position = Vec3::new(view.at[0] as f32, view.at[1] as f32, view.at[2] as f32);
         camera.yaw = view.yaw;
         camera.pitch = view.pitch;

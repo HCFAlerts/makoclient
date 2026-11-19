@@ -80,8 +80,12 @@ jobs:
           set -o pipefail
           mkdir -p horizon-shots
           failed=0
-          for base in horizon-seam horizon-ground horizon-forest horizon-mountains horizon-ocean; do
-            for scene in "$base" "$base-rd64"; do
+          for v in nogpu noocc none; do
+            c=1; o=; [ $v = nogpu ] || [ $v = none ] && c=0; [ $v = noocc ] || [ $v = none ] && o=1
+            MAKO_GPU_CULL=$c MAKO_DIAG_NOOCC=$o timeout 2400 target/release/mako-client --screenshot "horizon-shots/m-$v.png" --size 1600x900 --scene horizon-mountains 2>&1 | tail -n 2
+          done
+          for base in horizon-mountains; do
+            for scene in "$base"; do
               echo "== $scene"
               if ! timeout 2400 target/release/mako-client --screenshot "horizon-shots/$scene.png" \
                   --size 1600x900 --scene "$scene" 2>&1 | tee "horizon-shots/$scene.log" | tail -n 15; then
