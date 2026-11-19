@@ -105,3 +105,15 @@ Marketing: "A mod can never steal your account."
   - The client keeps a small outbox (`<config>/telemetry/outbox`, at most 50 files) and sends it on the next start. Debug and Dev builds never send.
 - The website loads no third-party scripts, fonts or trackers.
 - The website waitlist posts to our own Worker, `waitlist.makoclient.com` (`services/waitlist-worker`, D1 created with the EU jurisdiction). It stores only the email address, the sign-up time and a confirmed flag; no IP address, user agent or name. Leaving deletes the row at once. A hidden honeypot field and a per-IP rate limit replace a third-party captcha. Workers Logs are off for this Worker. Nothing is mailed to the list until double opt-in exists ([plans/2026-11-18-store-and-beta-access.md](plans/2026-11-18-store-and-beta-access.md)).
+- Benchmark results from testers go to our own Worker, `bench.makoclient.com` (`services/bench-worker`, D1 `mako-bench-eu` in the EU). Only after the tester presses Send. See the next section.
+
+## Benchmark results
+
+Issue #292. The hidden benchmark (`Ctrl+Shift+B` on the Play page; the launcher side is not built yet) sends one result per run, and only after the tester has seen the exact data and pressed Send.
+
+- Sent: client version, optional nickname (letters, digits, `_`, `-`, space; at most 32 characters), OS version, CPU name and core count, RAM size, GPU name and driver, resolution, refresh rate, and the run results (FPS average, 1 % and 0.1 % lows, p99 and worst frame time, GPU ms, load times, render distance, run label).
+- Stored: a random result id, the receive time (Unix seconds), those fields, and the runs as JSON text.
+- Not stored: IP address, user agent, referrer, cookies or any other header, account name, Minecraft UUID, token, hardware ID or install id. The IP address is used only as the key of an in-memory rate limit (5 requests per minute), never written anywhere.
+- Workers Logs are off for this Worker. Request bodies are never logged.
+- The Worker refuses bodies over 8 KiB, unknown or missing fields and wrong types or ranges (400), and any content type except `application/json` (415). It sends no CORS headers, so browsers from other sites cannot post.
+- Rows stay until the founder deletes them. No automatic deletion yet; add one before the results are shown publicly, and say so in this section.
