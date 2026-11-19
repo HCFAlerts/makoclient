@@ -39,7 +39,7 @@ on:
         default: 'release'
 
 concurrency:
-  group: grim
+  group: ${{ github.event_name == 'workflow_dispatch' && format('grim-dispatch-{0}', github.run_id) || 'grim' }}
   cancel-in-progress: false
 
 permissions:
