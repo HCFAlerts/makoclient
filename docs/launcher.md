@@ -393,3 +393,9 @@ The client sends nothing by itself. The launcher passes the player's choices as 
 - The Dev build ignores the gate.
 - Browser preview fixtures: `?account=signed-in&beta=locked`, `beta=checking`, add `&offline` for the offline text.
 - Not done yet: the launcher does not pass our token to the game.
+
+## Release 0.1.8 and the real update test: 2026-11-19
+
+- Release 0.1.8 was built on the Windows PC from `main` (`tools\package-launcher-windows.ps1 -Release -Channel experimental`, then `-Channel stable`) and published with `tools\publish-updates.ps1` to `https://updates.makoclient.com`. Both channels serve 0.1.8; the stable installer downloaded from the host has the same SHA-256 as the local file.
+- Update tested on Windows 11 over real HTTPS: the signed 0.1.7 installer from the stable channel was installed, the channel was set to Experimental, and the launcher was started. It found 0.1.8, downloaded it, verified the signature, installed it by itself and restarted as "Mako Launcher 0.1.8". The game then started from the new install, and a singleplayer world opened.
+- Finding: 0.1.7 was installed as "Mako Client" (folder `%LOCALAPPDATA%\Mako Client`), but 0.1.8 uses the product name "Mako Launcher" (commit 8d685e4e). The update therefore installs into `%LOCALAPPDATA%\Mako Launcher` and leaves the old "Mako Client" install, shortcut and Apps entry behind. Users who update from a release older than the rename keep a second, outdated copy until they remove it.
