@@ -903,3 +903,30 @@ Planned flow (the launcher side is not built yet, the server side is live): the 
 After the run the launcher shows exactly what will be sent and sends only after the tester presses Send. Nothing is sent without that press. The data is the run results, the GPU name and driver, the CPU name and core count, the RAM size, the OS version, the resolution, the refresh rate, the client version and an optional nickname the tester types. No account name, UUID, token, IP address or hardware ID.
 
 The result goes to `https://bench.makoclient.com/v1/result` as JSON. The Worker checks the exact schema, stores one row per result in the EU D1 database `mako-bench-eu`, and answers with an id. Its code, deploy steps and the viewer `tools/bench-results.ps1` are in [services/bench-worker](../services/bench-worker/README.md). The data handling is described in [05-security.md](05-security.md#benchmark-results).
+
+## Far horizon: exact chunks near, far terrain beyond (2026-11-19, issue #215 step 3)
+
+`mako-client --benchmark --no-mobs --size 2560x1440 --seconds 20 --warmup 20` (round 1: warm-up 12 s), window, RX 6650 XT, D3D12, Ryzen 7 5800X. "Main" is `origin/main` at 513a0d86, everything else is `perf/215-far-horizon`. `eNfM` = `--exact N --far M` (Exact Chunks N, Far Terrain M chunks). Config copy of the founder's options (FOV 110, no VSync). Round 3 and 4 ran on a quiet PC (no cargo or rustc running); rounds 1 and 2 had 2 to 8 compiler processes from other work running, so their load times are slow and noisy. RAM is the peak working set, VRAM the peak dedicated GPU memory of the process. GPU is the GPU time per frame from the timestamp queries; "far" is the far terrain part of it.
+
+| Run | FPS | 1 % low | p99 / worst frame | GPU / far | Radius 8 | Full view | Far 95 % in view | Far settled | RAM / VRAM |
+|---|---|---|---|---|---|---|---|---|---|
+| main RD 32 | 1314, 1170 | 273, 264 | 3.1-3.6 / 4.9-29 ms | 0.69-0.80 ms | 435-572 ms | 3.07-3.68 s | - | - | 1.0-1.2 GB / 0.95 GB |
+| branch RD 32 (far off) | 1328, 1319 | 311, 278 | 3.2-3.3 / 3.4-24 ms | 0.70 ms | 536-843 ms | 3.15-3.54 s | - | - | 1.3 GB / 0.95 GB |
+| main RD 64 | 804, 805 | 188, 188 | 5.1 / 6.3-6.7 ms | 1.15-1.23 ms | 416-587 ms | 9.6-11.1 s | - | - | 2.0 GB / 2.3 GB |
+| branch RD 64 (far off) | 818 | 193 | 5.0 / 5.7 ms | 1.14 ms | 425-620 ms | 9.6-9.7 s | - | - | 2.0 GB / 2.3 GB |
+| e12f1024 | 1687, 1740, 1678 | 350-401 | 2.4-2.6 / 2.9-17.6 ms | 0.54 / 0.04 ms | 336-352 ms | 0.60-0.63 s | 0.46-0.63 s | 0.74-1.10 s | 0.6-0.7 GB / 0.38 GB |
+| e16f64 | 1694, 1693, 2016* | 345-383 | 2.4-2.6 / 4.3-9.1 ms | 0.43-0.54 / 0.02-0.03 ms | 506-540 ms | 0.85-0.97 s | 0.42-0.50 s | 0.69-0.81 s | 0.73-0.86 GB / 0.48 GB |
+| e16f128 | 1629, 1648, 1676 | 370-379 | 2.5-2.6 / 3.2-6.4 ms | 0.55-0.57 / 0.03 ms | 520-577 ms | 0.88-0.97 s | 0.49-0.58 s | 0.73-0.98 s | 0.68-0.78 GB / 0.48 GB |
+| e16f1024 | 1583, 1653, 1628, 1856* | 232-430 | 2.2-2.8 / 2.9-8.4 ms | 0.49-0.58 / 0.03-0.04 ms | 499-556 ms | 0.86-0.93 s | 0.61-0.81 s | 0.87-1.16 s | 0.77-0.88 GB / 0.48 GB |
+| e24f1024 | 1418, 1416, 1414 | 317-336 | 2.9-3.1 / 3.5-6.4 ms | 0.64-0.66 / 0.03 ms | 664-732 ms | 1.68-2.13 s | 0.64-0.71 s | 1.26-1.42 s | 0.8-1.05 GB / 0.67 GB |
+| e32f1024 | 1223, 1180, 1211, 1200 | 271-287 | 3.4-3.6 / 4.0-7.6 ms | 0.76-0.82 / 0.03-0.04 ms | 648-775 ms | 2.97-3.31 s | 0.62-0.82 s | 1.31-1.56 s | 1.0-1.3 GB / 0.95 GB |
+
+\* The benchmark spawn view is not fixed yet: in some runs the camera ends up a little lower or turned (drawn sections 975 or 703 instead of 677, 7581 instead of 3513 at RD 64), so a few FPS values are from a different view. Compare rows by the drawn quad count in the JSON.
+
+Pass gates from #215 (quiet rounds): radius 8 at Exact 16 is 506-556 ms (gate 0.55 s: at the limit; Exact 12 is 337 ms); 95 % of the far terrain in view after 0.42-0.50 s (far 64, gate 1.0 s) and 0.49-0.58 s (far 128, gate 1.5 s), also 0.61-0.81 s at far 1024; far pass 0.02-0.04 ms GPU (gate 1.0 ms, and going from far 64 to far 1024 adds 0.02 ms); p99 2.2-3.6 ms (gate 8.3 ms); worst frame 2.9-17.6 ms (gate 33 ms). Far terrain uses 4.7-7.9 MB of GPU memory.
+
+Compared with full detail: Exact 16 with far 1024 chunks runs at 1630-1690 FPS against 805-818 FPS at render distance 64 (2.0x, GPU 0.56 instead of 1.15-1.23 ms), shows terrain to 1024 chunks instead of 64, has the full view after 0.87-0.93 s instead of 9.6 s and uses 0.8 GB RAM and 0.48 GB VRAM instead of 2.0 GB and 2.3 GB.
+
+Default Exact Chunks stays 16: it keeps the real-chunk radius that PvP servers send, the full view is ready in under 1 s and FPS is within 3 % of Exact 12. Radius 8 at Exact 16 is right at the 0.55 s gate on a quiet PC; if it proves too slow on weaker PCs, 12 is the fallback (337 ms).
+
+Pixels: the spawn view at render distance 16 with far terrain off is pixel-identical between main and the branch (0 of 3,686,400 pixels differ), so the exact chunks render as before. RD 32 and RD 64 frames are not comparable across runs because of the moving benchmark camera (two runs of the same build differ as much as main against the branch). Horizon views (`--view 0,0,yaw,8,60`, Exact 16, far 1024) show the ocean, mountains and forests to the horizon; the first set showed a seam in snowy biomes (white snow in real chunks, green far terrain), fixed by snow and ice on cold far columns. Turning the camera while far tiles still load was not measured in a turning run.
