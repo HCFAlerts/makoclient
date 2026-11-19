@@ -141,30 +141,32 @@ mod tests {
     fn a_slot_used_in_this_frame_is_never_taken_by_another_map() {
         let mut slots = MapSlots::default();
         slots.begin_frame();
-        let first: Vec<_> = (0..9).map(|id| slots.acquire(id, 1, 0)).collect();
-        assert!(first[..8].iter().all(Option::is_some));
-        assert_eq!(first[8], None);
+        let n = i32::from(MAP_SLOTS);
+        let first: Vec<_> = (0..=n).map(|id| slots.acquire(id, 1, 0)).collect();
+        assert!(first[..n as usize].iter().all(Option::is_some));
+        assert_eq!(first[n as usize], None);
         slots.begin_frame();
-        let second: Vec<_> = (0..9).map(|id| slots.acquire(id, 1, 0)).collect();
+        let second: Vec<_> = (0..=n).map(|id| slots.acquire(id, 1, 0)).collect();
         assert_eq!(
-            second[..8],
-            first[..8]
+            second[..n as usize],
+            first[..n as usize]
                 .iter()
                 .map(|s| s.map(|(slot, _)| (slot, false)))
                 .collect::<Vec<_>>()[..]
         );
-        assert_eq!(second[8], None);
+        assert_eq!(second[n as usize], None);
     }
 
     #[test]
     fn spare_slots_stay_free_for_the_held_map() {
         let mut slots = MapSlots::default();
         slots.begin_frame();
-        for id in 0..7 {
+        let n = i32::from(MAP_SLOTS);
+        for id in 0..n - 1 {
             assert!(slots.acquire(id, 1, 1).is_some());
         }
-        assert_eq!(slots.acquire(7, 1, 1), None);
-        assert_eq!(slots.acquire(42, 1, 0), Some((7, true)));
+        assert_eq!(slots.acquire(n - 1, 1, 1), None);
+        assert_eq!(slots.acquire(1000, 1, 0), Some(((n - 1) as u16, true)));
     }
 
     #[test]
