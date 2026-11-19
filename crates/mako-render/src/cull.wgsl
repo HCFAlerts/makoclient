@@ -231,7 +231,7 @@ fn test(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
         if records[slot].counts[0] + records[slot].counts[1] != 0u {
             let mn = records[slot].min;
             let mx = mn + vec3<f32>(16.0);
-            let inside = ((params.hiz.w & 4u) != 0u || in_distance(mn)) && ((params.hiz.w & 2u) != 0u || in_frustum(mn, mx));
+            let inside = ((params.hiz.w & 4u) != 0u || in_distance(mn)) && ((params.hiz.w & 2u) != 0u || ((params.hiz.w & 128u) != 0u && slot < 4096u) || ((params.hiz.w & 256u) != 0u && slot >= 4096u) || in_frustum(mn, mx));
             var draw = false;
             if phase == 0u {
                 draw = inside && visible[slot] != 0u;
