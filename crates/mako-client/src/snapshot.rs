@@ -767,6 +767,7 @@ fn tile_blocks(world: &mut World) {
                 kind: 4,
                 rotation: ((x - 3) * 5 + 6) as u8,
                 owner: None,
+                texture: None,
             },
         );
     }
@@ -2564,6 +2565,21 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     if tiles_scene {
         let mut view = crate::tile_view::TileView::load(&atlas, &renderer);
         view.sync(&world, &mut renderer, 0.5, camera.position.to_array());
+        let reader = camera.position.to_array();
+        let start = std::time::Instant::now();
+        for tick in 0..=20 {
+            view.animate_books(start + Duration::from_millis(50 * tick), |centre| {
+                crate::tile_view::nearest_reader(centre, [reader])
+            });
+        }
+        view.push_models(
+            renderer.entities_mut(),
+            &world,
+            reader,
+            textured,
+            |_| None,
+            |_| [1.0; 3],
+        );
     }
     let custom = load_custom(&renderer, scene)?;
     let mut mod_scene = mods_scene(scene);

@@ -1,15 +1,21 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use mako_assets::{BlockAtlas, MinecraftDir, banner_slot_origin};
-use mako_render::{Renderer, StaticMesh, TileBuilder, TileVertex};
-use mako_world::World;
+use glam::Vec3;
+use mako_assets::{BlockAtlas, MinecraftDir, banner_slot_origin, tile_banner_rect};
+use mako_render::tile_mesh::spawner_transform;
+use mako_render::{
+    EntityMesh, MobInstance, MobLook, Renderer, StaticMesh, TileBuilder, TileVertex, mob_kind,
+};
+use mako_world::{TileData, World};
 
-use crate::banner_tex::BannerSlots;
+use crate::banner_tex::{BannerSlots, BannerSpec, WorldBanners};
+use crate::table_books::{READ_RANGE, TableBooks};
 
 const REBUILD_INTERVAL: Duration = Duration::from_millis(250);
 const MOVE_REBUILD: f32 = 32.0;
 const BEACON_INTERVAL: Duration = Duration::from_secs(4);
+const MODEL_RANGE: f32 = 64.0;
 
 pub struct TileView {
     started: Instant,
@@ -19,6 +25,8 @@ pub struct TileView {
     version: Option<(u64, usize)>,
     built_at: Option<(Instant, [f32; 3])>,
     drew_dynamic: bool,
+    banners: WorldBanners,
+    books: TableBooks,
 }
 
 impl Default for TileView {
@@ -31,6 +39,8 @@ impl Default for TileView {
             version: None,
             built_at: None,
             drew_dynamic: false,
+            banners: WorldBanners::default(),
+            books: TableBooks::default(),
         }
     }
 }
@@ -50,6 +60,28 @@ fn needs_rebuild(
     let dx = eye[0] - center[0];
     let dz = eye[2] - center[2];
     changed || dx * dx + dz * dz >= MOVE_REBUILD * MOVE_REBUILD
+}
+
+pub fn nearest_reader(
+    centre: [f32; 3],
+    readers: impl IntoIterator<Item = [f32; 3]>,
+) -> Option<[f32; 3]> {
+    readers
+        .into_iter()
+        .map(|at| {
+            let d = [at[0] - centre[0], at[1] - centre[1], at[2] - centre[2]];
+            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2], at)
+        })
+        .filter(|(distance, _)| *distance <= READ_RANGE * READ_RANGE)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, at)| at)
+}
+
+fn near(at: [i32; 3], eye: [f32; 3]) -> bool {
+    let dx = at[0] as f32 + 0.5 - eye[0];
+    let dy = at[1] as f32 + 0.5 - eye[1];
+    let dz = at[2] as f32 + 0.5 - eye[2];
+    dx * dx + dy * dy + dz * dz <= MODEL_RANGE * MODEL_RANGE
 }
 
 impl TileView {
@@ -110,14 +142,22 @@ impl TileView {
             now,
             eye,
         ) {
-            builder.build_static(world, &mut self.mesh, eye);
+            let banners = &mut self.banners;
+            banners.begin();
+            let renderer_ref = &*renderer;
+            builder.build_static(world, &mut self.mesh, eye, |base, patterns| {
+                let spec = BannerSpec::placed(base, patterns);
+                banners.slot(spec.key(), |slot| {
+                    tile_banner_rect(slot)
+                        .zip(spec.compose(builder.sheet()))
+                        .is_some_and(|(rect, image)| renderer_ref.set_tile_region(rect, &image))
+                })
+            });
             renderer.set_tiles_static(&self.mesh.opaque, &self.mesh.beams);
             self.version = Some(version);
             self.built_at = Some((now, eye));
         }
-        let animated = world.tiles.animating_count() > 0
-            || !self.mesh.books.is_empty()
-            || !self.mesh.spawners.is_empty();
+        let animated = world.tiles.animating_count() > 0 || !self.mesh.banners.is_empty();
         if animated {
             builder.build_dynamic(world, &self.mesh, partial, ticks, eye, &mut self.dynamic);
             renderer.set_tiles_dynamic(&self.dynamic);
@@ -126,6 +166,57 @@ impl TileView {
             renderer.set_tiles_dynamic(&self.dynamic);
         }
         self.drew_dynamic = animated;
+    }
+
+    pub fn animate_books(&mut self, now: Instant, reader: impl Fn([f32; 3]) -> Option<[f32; 3]>) {
+        self.books.update(now, &self.mesh.books, reader);
+    }
+
+    pub fn push_models(
+        &self,
+        mesh: &mut EntityMesh,
+        world: &World,
+        eye: [f32; 3],
+        mobs: bool,
+        skin: impl Fn(&str) -> Option<u16>,
+        lamp: impl Fn(Vec3) -> [f32; 3],
+    ) {
+        if self.builder.is_none() {
+            return;
+        }
+        let shown = |at: &[i32; 3]| mobs && near(*at, eye);
+        for &at in self.mesh.books.iter().filter(|at| shown(*at)) {
+            let Some((yaw, pose)) = self.books.pose(at) else {
+                continue;
+            };
+            let table = Vec3::new(at[0] as f32, at[1] as f32, at[2] as f32);
+            mesh.set_lamp(lamp(table + Vec3::new(0.5, 0.9, 0.5)));
+            mesh.table_book(table, yaw, &pose);
+        }
+        mesh.set_lamp([1.0; 3]);
+        let time = self.books.ticks();
+        for &(at, id) in self.mesh.spawners.iter().filter(|(at, _)| shown(at)) {
+            let Some(kind) = mob_kind(id) else {
+                continue;
+            };
+            let centre = Vec3::new(at[0] as f32 + 0.5, at[1] as f32 + 0.5, at[2] as f32 + 0.5);
+            let mut mob = MobInstance::new(kind, MobLook::default(), Vec3::ZERO);
+            mob.age = time;
+            mob.light = lamp(centre);
+            mesh.spawner_mob(&mob, spawner_transform(at, id, time));
+        }
+        for (at, matrix) in self.mesh.heads.iter().filter(|(at, _)| near(*at, eye)) {
+            let texture = match world.tiles.get(*at).map(|tile| &tile.data) {
+                Some(TileData::Skull {
+                    texture: Some(url), ..
+                }) => skin(url),
+                _ => None,
+            };
+            let centre = Vec3::new(at[0] as f32 + 0.5, at[1] as f32 + 0.5, at[2] as f32 + 0.5);
+            mesh.set_lamp(lamp(centre));
+            mesh.skull_head(*matrix, texture);
+        }
+        mesh.set_lamp([1.0; 3]);
     }
 }
 
@@ -145,5 +236,20 @@ mod tests {
         assert!(needs_rebuild(built, true, later, eye));
         assert!(!needs_rebuild(built, false, later, [5.0, 64.0, 5.0]));
         assert!(needs_rebuild(built, false, later, [40.0, 64.0, 0.0]));
+    }
+
+    #[test]
+    fn the_nearest_reader_within_reach_is_chosen() {
+        let centre = [0.5, 64.5, 0.5];
+        let readers = [[2.5, 64.5, 0.5], [1.5, 64.5, 0.5], [0.5, 64.5, 10.0]];
+        assert_eq!(nearest_reader(centre, readers), Some([1.5, 64.5, 0.5]));
+        assert_eq!(nearest_reader(centre, [[0.5, 64.5, 10.0]]), None);
+        assert_eq!(nearest_reader(centre, []), None);
+    }
+
+    #[test]
+    fn models_are_only_pushed_close_to_the_camera() {
+        assert!(near([0, 64, 0], [0.5, 64.5, 0.5]));
+        assert!(!near([0, 64, 0], [0.5, 64.5, MODEL_RANGE + 2.0]));
     }
 }

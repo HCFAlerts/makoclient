@@ -39,6 +39,7 @@ const SNEAK_HELD_DROP: f32 = 0.203_125;
 const GHOST_ALPHA: f32 = 0.15;
 const BLOCK_ON_HEAD: f32 = 0.625;
 const SKULL_ON_HEAD: f32 = 0.593_75;
+const SKULL_HAT_GROW: f32 = 0.25;
 const MAP_ART_TOP: u32 = MAP_TOP + MAP_SLOT_ROWS * MAP_PIXELS;
 const BORDER_ORIGIN: (u32, u32) = (0, MAP_ART_TOP);
 pub const BORDER_TEXTURE_SIZE: u32 = 256;
@@ -117,15 +118,16 @@ pub(crate) struct EntityVertex {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Layer {
     Model = 0,
-    SeeThrough = 1,
-    DepthOnly = 2,
-    Label = 3,
-    Glint = 4,
-    Emissive = 5,
-    Border = 6,
+    Translucent = 1,
+    SeeThrough = 2,
+    DepthOnly = 3,
+    Label = 4,
+    Glint = 5,
+    Emissive = 6,
+    Border = 7,
 }
 
-const LAYERS: usize = 7;
+const LAYERS: usize = 8;
 const GLINT_SCALE: f32 = 3.0;
 const GLINT_VANILLA_TINT: [f32; 3] = [0.5, 0.25, 0.8];
 const GLINT_SCROLL: [f32; 2] = [0.07, 0.025];
@@ -727,8 +729,44 @@ impl EntityMesh {
         }
     }
 
+    pub fn skull_head(&mut self, matrix: Mat4, skin: Option<u16>) {
+        let origin = skin.map_or(STEVE_ORIGIN, slot_origin);
+        let head = SkinBox {
+            part: PartKind::Head,
+            uv: [0.0, 0.0],
+            origin: Vec3::new(-4.0, -8.0, -4.0),
+            size: Vec3::splat(8.0),
+            inflate: 0.0,
+            outer: false,
+            mirror: false,
+        };
+        let hat = SkinBox {
+            uv: [32.0, 0.0],
+            inflate: SKULL_HAT_GROW,
+            outer: true,
+            ..head
+        };
+        for b in [head, hat] {
+            self.skin_box(&b, matrix, Mat3::IDENTITY, origin, [1.0; 4], [1.0, 0.0]);
+        }
+    }
+
     pub(crate) fn skin_box(
         &mut self,
+        b: &SkinBox,
+        m: Mat4,
+        light: Mat3,
+        origin: (u32, u32),
+        base: Color,
+        extra: [f32; 2],
+    ) {
+        self.layered_box(Layer::Model, b, m, light, origin, base, extra);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn layered_box(
+        &mut self,
+        layer: Layer,
         b: &SkinBox,
         m: Mat4,
         light: Mat3,
@@ -753,7 +791,7 @@ impl EntityMesh {
                 sheet_uv(origin, u1, v1),
                 sheet_uv(origin, u0, v1),
             ];
-            self.quad(Layer::Model, corners, uv, color, extra);
+            self.quad(layer, corners, uv, color, extra);
             if self.glint_on {
                 let local = face.corners.map(|c| c * PIXEL);
                 self.glint_quad(corners, local, uv);
@@ -1381,6 +1419,12 @@ impl EntityRenderer {
                 Some(wgpu::Face::Back),
                 wgpu::CompareFunction::LessEqual,
                 true,
+            ),
+            make(
+                "translucent entity layers",
+                None,
+                wgpu::CompareFunction::LessEqual,
+                false,
             ),
             make(
                 "labels see-through",

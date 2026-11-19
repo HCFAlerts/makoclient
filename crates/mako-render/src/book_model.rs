@@ -1,4 +1,4 @@
-use glam::{Mat4, Vec3};
+use glam::{Mat3, Mat4, Vec3};
 use mako_assets::MobTexture;
 
 use crate::entities::EntityMesh;
@@ -14,6 +14,11 @@ const OPEN_SHIFT: Vec3 = Vec3::new(0.2, 0.1, 0.25);
 const OPEN_TURN: f32 = 90.0;
 const LOOK_DOWN: f32 = 25.0;
 const UNIT: f32 = 16.0;
+const TABLE_TOP: f32 = 0.75;
+const TABLE_BOB_LIFT: f32 = 0.1;
+const TABLE_BOB_RATE: f32 = 0.1;
+const TABLE_BOB_REACH: f32 = 0.01;
+const TABLE_TILT: f32 = 80.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BookPose {
@@ -37,25 +42,36 @@ fn book_box(uv: [f32; 2], origin: [f32; 3], size: [f32; 3]) -> SkinBox {
 
 impl EntityMesh {
     pub fn gui_book(&mut self, (x, y): (f32, f32), scale: f32, pose: &BookPose) {
-        let open = pose.open.clamp(0.0, 1.0);
-        let spread = ((pose.time * SPREAD_RATE).sin() * SPREAD_WOBBLE + SPREAD_BASE) * open;
-        let closed = 1.0 - open;
+        let closed = 1.0 - pose.open.clamp(0.0, 1.0);
         let gui = Mat4::from_translation(Vec3::new(x, y, BOOK_DEPTH))
             * Mat4::from_scale(Vec3::new(scale, -scale, scale))
             * Mat4::from_translation(OPEN_SHIFT * closed)
             * Mat4::from_rotation_x(LOOK_DOWN.to_radians())
             * Mat4::from_rotation_y((-closed * OPEN_TURN - OPEN_TURN).to_radians())
             * Mat4::from_rotation_x(std::f32::consts::PI);
+        self.book_boxes(gui, pose, inventory_light());
+    }
+
+    pub fn table_book(&mut self, table: Vec3, yaw: f32, pose: &BookPose) {
+        let bob = TABLE_BOB_LIFT + (pose.time * TABLE_BOB_RATE).sin() * TABLE_BOB_REACH;
+        let base = Mat4::from_translation(table + Vec3::new(0.5, TABLE_TOP + bob, 0.5))
+            * Mat4::from_rotation_y(-yaw)
+            * Mat4::from_rotation_z(TABLE_TILT.to_radians());
+        self.book_boxes(base, pose, Mat3::IDENTITY);
+    }
+
+    fn book_boxes(&mut self, base: Mat4, pose: &BookPose, light: Mat3) {
+        let open = pose.open.clamp(0.0, 1.0);
+        let spread = ((pose.time * SPREAD_RATE).sin() * SPREAD_WOBBLE + SPREAD_BASE) * open;
         let pivot = |sign: f32, angle: f32| {
-            gui * Mat4::from_translation(Vec3::new(sign * spread.sin(), 0.0, 0.0) / UNIT)
+            base * Mat4::from_translation(Vec3::new(sign * spread.sin(), 0.0, 0.0) / UNIT)
                 * Mat4::from_rotation_y(angle)
         };
         let sweep = |angle: f32| {
-            gui * Mat4::from_translation(Vec3::new(angle.sin(), 0.0, 0.0) / UNIT)
+            base * Mat4::from_translation(Vec3::new(angle.sin(), 0.0, 0.0) / UNIT)
                 * Mat4::from_rotation_y(angle)
         };
         let origin = texture_origin(MobTexture::EnchantBook);
-        let light = inventory_light();
         let white = [1.0; 4];
         let extra = [1.0, 0.0];
         let t = SHEET_THICKNESS;
@@ -71,7 +87,7 @@ impl EntityMesh {
             ),
             (
                 book_box([12.0, 0.0], [-1.0, -5.0, 0.0], [2.0, 10.0, t]),
-                gui,
+                base,
             ),
             (
                 book_box([0.0, 10.0], [0.0, -4.0, -0.99], [5.0, 8.0, 1.0]),
@@ -95,7 +111,6 @@ impl EntityMesh {
         }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,5 +172,27 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_ne!(last(&a), last(&b));
+    }
+
+    #[test]
+    fn the_table_book_floats_above_the_table_and_turns_with_its_yaw() {
+        let mut a = EntityMesh::default();
+        let mut b = EntityMesh::default();
+        let table = Vec3::new(10.0, 64.0, -3.0);
+        a.table_book(table, 0.0, &pose(1.0));
+        b.table_book(table, 1.0, &pose(1.0));
+        let positions = |mesh: &EntityMesh| -> Vec<[f32; 3]> {
+            mesh.batches[Layer::Model as usize]
+                .vertices
+                .iter()
+                .map(|v| v.pos)
+                .collect()
+        };
+        assert_eq!(positions(&a).len(), 7 * 6 * 4);
+        assert_ne!(positions(&a), positions(&b));
+        for [x, y, z] in positions(&a) {
+            assert!((x - 10.5).abs() < 0.6 && (z + 2.5).abs() < 0.6);
+            assert!(y > 64.3 && y < 65.3, "{y}");
+        }
     }
 }

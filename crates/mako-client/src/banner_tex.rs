@@ -1,14 +1,12 @@
 use std::collections::{HashMap, HashSet};
 
-use mako_assets::{BANNER_CELL, BANNER_SLOTS, Image, TileSheet};
+use mako_assets::{BANNER_CELL, BANNER_SLOTS, Image, TILE_BANNER_SLOTS, TileSheet};
 use mako_protocol::nbt::{Nbt, read_root};
 use mako_render::tile_mesh::{dye_color, pattern_file};
 use mako_world::{BannerLook, ItemStack};
 
 const MAX_LAYERS: usize = 16;
 const BASE_MASK: &str = "base";
-const MASK_THRESHOLD: u8 = 128;
-const MASK_ALPHA_MIN: u8 = 26;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct BannerSpec {
@@ -38,6 +36,18 @@ impl BannerSpec {
             .int("Base")
             .map_or((stack.damage & 15) as u8, |base| (base & 15) as u8);
         Some(Self { base, layers })
+    }
+
+    pub fn placed(base: u8, patterns: &[(String, u8)]) -> Self {
+        let layers = patterns
+            .iter()
+            .filter_map(|(code, color)| Some((pattern_file(code)?, color & 15)))
+            .take(MAX_LAYERS)
+            .collect();
+        Self {
+            base: base & 15,
+            layers,
+        }
     }
 
     pub fn from_look(look: &BannerLook) -> Option<Self> {
@@ -85,13 +95,13 @@ impl BannerSpec {
                 out[dst..dst + 4].copy_from_slice(sheet.image.rgba.get(src..src + 4)?);
             }
         }
+        let cloth = out.clone();
         let layers = std::iter::once((BASE_MASK, self.base)).chain(self.layers.iter().copied());
         for (file, color) in layers {
             let Some(mask) = sheet.rect(&format!("banner/{file}")) else {
                 continue;
             };
-            let [r, g, b] = dye_color(color);
-            let paint = [(r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8, 255];
+            let dye = dye_color(color);
             for y in 0..mask.height.min(BANNER_CELL) as usize {
                 for x in 0..mask.width.min(BANNER_CELL) as usize {
                     let src = (((mask.y as usize + y) * sheet.image.width as usize)
@@ -101,10 +111,8 @@ impl BannerSpec {
                     let Some(texel) = sheet.image.rgba.get(src..src + 4) else {
                         continue;
                     };
-                    if texel[0] >= MASK_THRESHOLD && texel[3] >= MASK_ALPHA_MIN {
-                        let dst = (y * cell + x) * 4;
-                        out[dst..dst + 4].copy_from_slice(&paint);
-                    }
+                    let dst = (y * cell + x) * 4;
+                    paint_layer(&mut out[dst..dst + 4], &cloth[dst..dst + 4], texel, dye);
                 }
             }
         }
@@ -113,6 +121,61 @@ impl BannerSpec {
             height: BANNER_CELL,
             rgba: out,
         })
+    }
+}
+
+fn paint_layer(out: &mut [u8], cloth: &[u8], mask: &[u8], dye: [f32; 3]) {
+    let weight = f32::from(mask[0]) / 255.0 * f32::from(mask[3]) / 255.0;
+    if weight <= 0.0 {
+        return;
+    }
+    for c in 0..3 {
+        let painted = f32::from(cloth[c]) * dye[c];
+        let blended = f32::from(out[c]) * (1.0 - weight) + painted * weight;
+        out[c] = blended.round().clamp(0.0, 255.0) as u8;
+    }
+    out[3] = out[3].max(mask[3]);
+}
+
+#[derive(Debug, Default)]
+pub struct WorldBanners {
+    ready: HashMap<u64, usize>,
+    owners: Vec<Option<(u64, u64)>>,
+    generation: u64,
+}
+
+impl WorldBanners {
+    pub fn begin(&mut self) {
+        self.generation += 1;
+    }
+
+    pub fn clear(&mut self) {
+        self.ready.clear();
+        self.owners.clear();
+    }
+
+    pub fn slot(&mut self, key: u64, upload: impl FnOnce(usize) -> bool) -> Option<usize> {
+        if self.owners.is_empty() {
+            self.owners = vec![None; TILE_BANNER_SLOTS];
+        }
+        let generation = self.generation;
+        if let Some(&slot) = self.ready.get(&key) {
+            self.owners[slot] = Some((key, generation));
+            return Some(slot);
+        }
+        let slot = self
+            .owners
+            .iter()
+            .position(|owner| owner.is_none_or(|(_, used)| used < generation))?;
+        if let Some((old, _)) = self.owners[slot].take() {
+            self.ready.remove(&old);
+        }
+        if !upload(slot) {
+            return None;
+        }
+        self.ready.insert(key, slot);
+        self.owners[slot] = Some((key, generation));
+        Some(slot)
     }
 }
 
@@ -231,7 +294,7 @@ mod tests {
             rgba: vec![0; 8 * 4 * 4],
         };
         for i in 0..4 * 4 {
-            image.rgba[i * 4..i * 4 + 4].copy_from_slice(&[10, 10, 10, 255]);
+            image.rgba[i * 4..i * 4 + 4].copy_from_slice(&[255, 255, 255, 255]);
         }
         let mut rects = HashMap::new();
         rects.insert(
@@ -265,6 +328,10 @@ mod tests {
         }
     }
 
+    fn byte(value: f32) -> u8 {
+        (value * 255.0).round() as u8
+    }
+
     #[test]
     fn compose_paints_the_base_colour_through_the_mask() {
         let spec = BannerSpec {
@@ -274,14 +341,62 @@ mod tests {
         let out = spec.compose(&sheet()).expect("image");
         assert_eq!((out.width, out.height), (BANNER_CELL, BANNER_CELL));
         let [r, g, b] = dye_color(1);
-        assert_eq!(
-            out.rgba[0..4],
-            [(r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8, 255]
-        );
+        assert_eq!(out.rgba[0..4], [byte(r), byte(g), byte(b), 255]);
         let outside = (10 * BANNER_CELL as usize + 10) * 4;
         assert_eq!(out.rgba[outside + 3], 0);
     }
 
+    #[test]
+    fn layers_keep_the_cloth_shading_and_blend_by_mask_strength() {
+        let cloth = [200, 100, 50, 255];
+        let mut out = cloth;
+        paint_layer(&mut out, &cloth, &[255, 255, 255, 255], [1.0, 0.5, 0.0]);
+        assert_eq!(out, [200, 50, 0, 255]);
+        let mut half = cloth;
+        paint_layer(&mut half, &cloth, &[128, 128, 128, 255], [0.0, 0.0, 0.0]);
+        assert_eq!(half, [100, 50, 25, 255]);
+        let mut untouched = cloth;
+        paint_layer(&mut untouched, &cloth, &[0, 0, 0, 255], [0.0; 3]);
+        paint_layer(&mut untouched, &cloth, &[255, 255, 255, 0], [0.0; 3]);
+        assert_eq!(untouched, cloth);
+    }
+
+    #[test]
+    fn placed_banners_always_get_a_spec_and_drop_unknown_patterns() {
+        let plain = BannerSpec::placed(14, &[]);
+        assert_eq!((plain.base, plain.layers.len()), (14, 0));
+        let patterns: Vec<(String, u8)> = (0..40)
+            .map(|i| (if i % 2 == 0 { "bs" } else { "nope" }.to_string(), 17))
+            .collect();
+        let spec = BannerSpec::placed(31, &patterns);
+        assert_eq!(spec.base, 15);
+        assert_eq!(spec.layers.len(), MAX_LAYERS);
+        assert!(
+            spec.layers
+                .iter()
+                .all(|&(file, color)| file == "stripe_bottom" && color == 1)
+        );
+        assert_ne!(plain.key(), spec.key());
+    }
+
+    #[test]
+    fn world_banner_slots_are_reused_and_recycled_between_builds() {
+        let mut slots = WorldBanners::default();
+        slots.begin();
+        assert_eq!(slots.slot(1, |_| true), Some(0));
+        assert_eq!(slots.slot(1, |_| panic!("already uploaded")), Some(0));
+        assert_eq!(slots.slot(2, |_| false), None);
+        assert_eq!(slots.slot(2, |_| true), Some(1));
+        for key in 3..TILE_BANNER_SLOTS as u64 + 1 {
+            assert!(slots.slot(key, |_| true).is_some());
+        }
+        assert_eq!(slots.slot(9999, |_| true), None);
+        slots.begin();
+        assert_eq!(slots.slot(2, |_| panic!("kept")), Some(1));
+        let reused = slots.slot(9999, |_| true).unwrap();
+        assert_ne!(reused, 1);
+        assert_eq!(slots.slot(1, |_| true).map(|s| s != reused), Some(true));
+    }
     #[test]
     fn slots_queue_once_and_recycle_round_robin() {
         let mut slots = BannerSlots::default();

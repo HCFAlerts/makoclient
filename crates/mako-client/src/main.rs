@@ -89,6 +89,7 @@ mod stats_data;
 mod store;
 mod survival;
 mod tab_complete;
+mod table_books;
 mod telemetry;
 mod text;
 mod text_field;

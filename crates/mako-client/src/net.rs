@@ -1386,9 +1386,11 @@ fn apply_sign(world: &mut World, position: [i32; 3], lines: [String; 4]) {
     world.tiles.set_data(position, TileData::Sign { lines });
 }
 
+const MAX_SIGN_CHARS: usize = 384;
+
 fn sign_line(json: &str) -> String {
     let translations = Translations::default();
-    chat::plain(&chat::parse(json, &translations))
+    chat::sign_text(&chat::parse(json, &translations), MAX_SIGN_CHARS)
 }
 
 fn apply_respawn(world: &mut World, changes: &mut Changes, from: i32, to: i32) {

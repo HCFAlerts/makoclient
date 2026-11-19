@@ -4722,6 +4722,36 @@ impl App {
         })
     }
 
+    fn animate_table_books(&mut self) {
+        let own = self.sim.is_active().then(|| {
+            let p = &self.sim.player;
+            [p.x as f32, p.y as f32, p.z as f32]
+        });
+        let entities = &self.world.entities;
+        self.tile_view.animate_books(Instant::now(), |centre| {
+            let others = entities.iter().filter_map(|(_, entity)| match entity.kind {
+                EntityKind::Player { .. } => {
+                    let (x, y, z) = entity.pos.to_blocks();
+                    Some([x as f32, y as f32, z as f32])
+                }
+                _ => None,
+            });
+            crate::tile_view::nearest_reader(centre, own.into_iter().chain(others))
+        });
+    }
+
+    fn push_tile_models(&self, mesh: &mut EntityMesh, lighting: Lighting, camera: &Camera) {
+        let skins = &self.skins;
+        self.tile_view.push_models(
+            mesh,
+            &self.world,
+            camera.position.to_array(),
+            self.mobs_loaded,
+            |url| skins.texture(Kind::Skin, url),
+            |at| lighting.at(&self.world, at),
+        );
+    }
+
     fn push_leashes(&self, mesh: &mut EntityMesh, lighting: Lighting, camera: &Camera) {
         if !self.mobs_loaded {
             return;
@@ -5984,6 +6014,7 @@ impl App {
             .set_shiny_potions(self.mods.visual.glint.shiny_potions);
         self.push_entities(&mut boxes, dt);
         self.push_debug_boxes(&mut boxes);
+        self.animate_table_books();
         let lighting = self
             .gfx
             .as_ref()
@@ -5993,6 +6024,7 @@ impl App {
         let frame_maps = self.frame_maps(&render_camera);
         self.push_objects(&mut figures, lighting, &render_camera, &frame_maps);
         self.push_leashes(&mut figures, lighting, &render_camera);
+        self.push_tile_models(&mut figures, lighting, &render_camera);
         self.push_fire(&mut figures, &render_camera);
         self.push_border(&mut figures, &render_camera);
         self.push_hand(&mut hand, lighting, dt);

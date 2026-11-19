@@ -205,6 +205,36 @@ pub fn plain(spans: &[Span]) -> String {
     spans.iter().map(|s| s.text.as_str()).collect()
 }
 
+pub fn sign_text(spans: &[Span], max_chars: usize) -> String {
+    let white = rgb(WHITE);
+    let mut out = String::new();
+    let mut used = 0;
+    let (mut color, mut bold) = ('r', false);
+    for span in spans {
+        let code = NAMED
+            .iter()
+            .find(|(_, _, value)| span.color != white && rgb(*value) == span.color)
+            .map_or('r', |(_, code, _)| *code);
+        if code != color || (bold && !span.format.bold) {
+            out.push('§');
+            out.push(code);
+            (color, bold) = (code, false);
+        }
+        if span.format.bold && !bold {
+            out.push_str("§l");
+            bold = true;
+        }
+        for c in span.text.chars().filter(|c| *c != '§') {
+            if used >= max_chars {
+                return out;
+            }
+            out.push(c);
+            used += 1;
+        }
+    }
+    out
+}
+
 pub fn linkify(pieces: &[Styled]) -> Vec<Styled> {
     let mut out = Vec::new();
     for piece in pieces {
@@ -567,6 +597,17 @@ mod tests {
         Translations::parse(
             "# comment\nchat.type.text=<%s> %s\nmultiplayer.player.joined=%s joined the game\nswap=%2$s then %1$s\n",
         )
+    }
+
+    #[test]
+    fn sign_text_keeps_colours_and_bold_as_legacy_codes() {
+        let plain = parse("\"Hi\"", &lang());
+        assert_eq!(sign_text(&plain, 64), "Hi");
+        let json = r#"{"text":"","extra":[{"text":"Play","color":"red","bold":true},{"text":" now"},{"text":"!","color":"white"}]}"#;
+        assert_eq!(sign_text(&parse(json, &lang()), 64), "§c§lPlay§r now!");
+        assert_eq!(sign_text(&parse(json, &lang()), 3), "§c§lPla");
+        let legacy = parse("\"§aGo\"", &lang());
+        assert_eq!(sign_text(&legacy, 64), "§aGo");
     }
 
     #[test]

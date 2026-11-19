@@ -1164,6 +1164,10 @@ impl Renderer {
         self.tiles.set_sheet(&self.queue, image)
     }
 
+    pub fn set_tile_region(&self, rect: mako_assets::SheetRect, image: &Image) -> bool {
+        self.tiles.set_region(&self.queue, rect, image)
+    }
+
     pub fn set_tiles_static(&mut self, opaque: &[TileVertex], beams: &[TileVertex]) {
         self.tiles
             .upload_static(&self.device, &self.queue, opaque, beams);
