@@ -896,3 +896,10 @@ Two earlier versions were not pixel-identical: appending draws with atomics made
 ### Shader compile time on D3D12
 
 FXC compiled a version with a bitonic sort in workgroup memory in 60-140 s and one workgroup prefix scan in 2.8 s. The final kernels have no workgroup barriers and all culling pipelines compile in about 0.3 s (`cull::tests::cull_shaders_compile_quickly`, release, ignored test).
+## Hidden benchmark for testers (issue #292)
+
+Planned flow (the launcher side is not built yet, the server side is live): the launcher starts the same run as `--benchmark` with `Ctrl+Shift+B` on the Play page. The button is hidden in official builds. The scene and settings are fixed so results compare across PCs: the same seed and world, the same camera path, a native resolution pass and a fixed 1920x1080 pass, render distance 32 and 64, culling on. Each run records FPS average, 1 % and 0.1 % lows, p99 and worst frame time, GPU ms and load times.
+
+After the run the launcher shows exactly what will be sent and sends only after the tester presses Send. Nothing is sent without that press. The data is the run results, the GPU name and driver, the CPU name and core count, the RAM size, the OS version, the resolution, the refresh rate, the client version and an optional nickname the tester types. No account name, UUID, token, IP address or hardware ID.
+
+The result goes to `https://bench.makoclient.com/v1/result` as JSON. The Worker checks the exact schema, stores one row per result in the EU D1 database `mako-bench-eu`, and answers with an id. Its code, deploy steps and the viewer `tools/bench-results.ps1` are in [services/bench-worker](../services/bench-worker/README.md). The data handling is described in [05-security.md](05-security.md#benchmark-results).
