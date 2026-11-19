@@ -2,8 +2,8 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Mat4, Vec3};
 use mako_assets::{
     ARMOUR_HEIGHT, ARMOUR_TEXTURES, ARMOUR_WIDTH, GLINT_SIZE, GUI_ATLAS_HEIGHT, GUI_ATLAS_SIZE,
-    GUI_FONT, HeldModel, Image, MOB_AREA_HEIGHT, MOB_ORIGINS, MOB_TEXTURE_COUNT, MOB_TEXTURES,
-    TINT_NONE,
+    GUI_FONT, GUI_ICONS, HeldModel, Image, MOB_AREA_HEIGHT, MOB_ORIGINS, MOB_TEXTURE_COUNT,
+    MOB_TEXTURES, TINT_NONE,
 };
 use mako_world::SkinModel;
 use wgpu::util::DeviceExt;
@@ -11,9 +11,10 @@ use wgpu::util::DeviceExt;
 use crate::daylight::FogUniform;
 use crate::frame_arena::{ArenaSlice, FrameArena};
 use crate::frame_uniforms::{FrameUniforms, Slot};
+use crate::hearts::{self, HeartBar};
 use crate::player_model::{
-    ARMOUR_OVERLAY_GROW, ARMOUR_SLOTS, CAPE_BOX, CapeSwing, InventoryLook, PIXEL, PartKind,
-    PlayerPose, Skeleton, SkinBox, armour_boxes, armour_layer, box_faces, cape_matrix,
+    ARMOUR_OVERLAY_GROW, ARMOUR_SLOTS, CAPE_BOX, CapeSwing, INVENTORY_DEPTH, InventoryLook, PIXEL,
+    PartKind, PlayerPose, Skeleton, SkinBox, armour_boxes, armour_layer, box_faces, cape_matrix,
     corpse_root_matrix, display_matrix, entity_shade, hand_matrix, inventory_light,
     inventory_matrix, old_held_matrix, render_feet, root_matrix, skin_boxes, sleep_root_matrix,
 };
@@ -869,56 +870,83 @@ impl EntityMesh {
         color: Color,
         sneaking: bool,
     ) {
-        let s = NAME_TAG_SCALE;
         let anchor = if sneaking {
-            anchor - up * (SNEAK_LABEL_SHIFT * s)
+            anchor - up * (SNEAK_LABEL_SHIFT * NAME_TAG_SCALE)
         } else {
             anchor
         };
-        let at = |x: f32, y: f32| anchor + right * (x * s) - up * (y * s);
+        self.health_label_at(
+            anchor,
+            right * NAME_TAG_SCALE,
+            up * NAME_TAG_SCALE,
+            content,
+            color,
+        );
+    }
+
+    pub fn gui_health_label(
+        &mut self,
+        (x, y): (f32, f32),
+        scale: f32,
+        content: HealthLabel<impl Iterator<Item = (u8, f32)> + Clone>,
+        color: Color,
+    ) {
+        self.health_label_at(
+            Vec3::new(x, y, INVENTORY_DEPTH),
+            Vec3::X * scale,
+            Vec3::NEG_Y * scale,
+            content,
+            color,
+        );
+    }
+
+    fn health_label_at(
+        &mut self,
+        anchor: Vec3,
+        right: Vec3,
+        up: Vec3,
+        content: HealthLabel<impl Iterator<Item = (u8, f32)> + Clone>,
+        color: Color,
+    ) {
+        let at = |x: f32, y: f32| anchor + right * x - up * y;
         let rect =
             |x0: f32, y0: f32, x1: f32, y1: f32| [at(x0, y0), at(x1, y0), at(x1, y1), at(x0, y1)];
-        let width = match &content {
-            HealthLabel::Hearts(count) => (*count as f32 * HEART_ADVANCE - 1.0).max(0.0),
-            HealthLabel::Number { width, .. } => *width,
-        };
-        let half = (width / 2.0).trunc();
-        self.quad(
-            Layer::DepthOnly,
-            rect(-half - 1.0, -1.0, half + 1.0, 8.0),
-            [[0.0; 2]; 4],
-            LABEL_BACKGROUND,
-            [0.0, 0.0],
-        );
         match content {
-            HealthLabel::Hearts(count) => {
-                for heart in 0..count {
-                    let left = -half + heart as f32 * HEART_ADVANCE;
-                    for (row, bits) in HEART.iter().enumerate() {
-                        let lit = |column: usize| bits >> (HEART_WIDTH - 1 - column) & 1 == 1;
-                        let y = 1.0 + row as f32;
-                        let mut column = 0;
-                        while column < HEART_WIDTH {
-                            if !lit(column) {
-                                column += 1;
-                                continue;
-                            }
-                            let start = column;
-                            while column < HEART_WIDTH && lit(column) {
-                                column += 1;
-                            }
-                            self.quad(
-                                Layer::Label,
-                                rect(left + start as f32, y, left + column as f32, y + 1.0),
-                                [[0.0; 2]; 4],
-                                color,
-                                [0.0, 0.0],
-                            );
-                        }
+            HealthLabel::Hearts(bar) => {
+                for row in 0..bar.rows() {
+                    let half = bar.row_width(row) / 2.0;
+                    let y = -(row as f32 * hearts::ROW_HEIGHT);
+                    self.quad(
+                        Layer::DepthOnly,
+                        rect(-half - 1.0, y, half + 1.0, y + hearts::ROW_HEIGHT),
+                        [[0.0; 2]; 4],
+                        LABEL_BACKGROUND,
+                        [0.0, 0.0],
+                    );
+                }
+                for slot in bar.icons().rev() {
+                    let x = slot.column as f32 * hearts::ADVANCE - bar.row_width(slot.row) / 2.0;
+                    let y = -(slot.row as f32 * hearts::ROW_HEIGHT);
+                    let corners = rect(x, y, x + hearts::SIZE, y + hearts::SIZE);
+                    self.heart_icon(corners, hearts::EMPTY_ICON, [1.0; 4]);
+                    if let Some(fill) = slot.fill {
+                        self.heart_icon(
+                            corners,
+                            fill,
+                            if slot.tintable { color } else { [1.0; 4] },
+                        );
                     }
                 }
             }
-            HealthLabel::Number { glyphs, .. } => {
+            HealthLabel::Text { width, glyphs } => {
+                let half = (width / 2.0).trunc();
+                self.quad(
+                    Layer::DepthOnly,
+                    rect(-half - 1.0, -1.0, half + 1.0, 8.0),
+                    [[0.0; 2]; 4],
+                    LABEL_BACKGROUND,
+                    [0.0, 0.0],
+                );
                 self.text(
                     Layer::Label,
                     &rect,
@@ -928,6 +956,24 @@ impl EntityMesh {
                 );
             }
         }
+    }
+
+    fn heart_icon(&mut self, corners: [Vec3; 4], u: u8, color: Color) {
+        let origin = (GUI_ICONS.x, GUI_TOP + GUI_ICONS.y);
+        let u = f32::from(u);
+        let end = u + hearts::SIZE;
+        self.quad(
+            Layer::Label,
+            corners,
+            [
+                sheet_uv(origin, u, 0.0),
+                sheet_uv(origin, end, 0.0),
+                sheet_uv(origin, end, hearts::SIZE),
+                sheet_uv(origin, u, hearts::SIZE),
+            ],
+            color,
+            [if color == [1.0; 4] { 1.0 } else { 2.0 }, 0.0],
+        );
     }
 
     fn lines(
@@ -985,15 +1031,9 @@ impl EntityMesh {
     }
 }
 
-const HEART_WIDTH: usize = 7;
-const HEART_ADVANCE: f32 = 8.0;
-const HEART: [u8; 7] = [
-    0b0110110, 0b1111111, 0b1111111, 0b1111111, 0b0111110, 0b0011100, 0b0001000,
-];
-
 pub enum HealthLabel<G> {
-    Hearts(u32),
-    Number { width: f32, glyphs: G },
+    Hearts(HeartBar),
+    Text { width: f32, glyphs: G },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2266,7 +2306,7 @@ mod tests {
                 Vec3::ZERO,
                 Vec3::X,
                 Vec3::Y,
-                HealthLabel::Number {
+                HealthLabel::Text {
                     width: 12.0,
                     glyphs: [(b'1', 0.0), (b'2', 6.0)].into_iter(),
                 },
@@ -2277,7 +2317,12 @@ mod tests {
                 Vec3::ZERO,
                 Vec3::X,
                 Vec3::Y,
-                HealthLabel::Hearts::<std::iter::Empty<(u8, f32)>>(3),
+                HealthLabel::Hearts::<std::iter::Empty<(u8, f32)>>(HeartBar::new(
+                    3.0,
+                    20.0,
+                    0.0,
+                    hearts::HeartColor::Normal,
+                )),
                 [1.0; 4],
                 sneaking,
             );
@@ -2291,20 +2336,34 @@ mod tests {
     }
 
     #[test]
-    fn hearts_are_drawn_as_solid_quads_in_the_given_colour() {
+    fn heart_coloring_only_tints_filled_normal_icons() {
         let mut mesh = EntityMesh::default();
         let colour = [1.0, 0.0, 0.0, 1.0];
         mesh.health_label(
             Vec3::ZERO,
             Vec3::X,
             Vec3::Y,
-            HealthLabel::Hearts::<std::iter::Empty<(u8, f32)>>(2),
+            HealthLabel::Hearts::<std::iter::Empty<(u8, f32)>>(HeartBar::new(
+                2.0,
+                2.0,
+                0.0,
+                hearts::HeartColor::Normal,
+            )),
             colour,
             false,
         );
         let label = &mesh.batches[Layer::Label as usize];
-        assert!(!label.vertices.is_empty());
-        assert!(label.vertices.iter().all(|v| v.color == colour));
+        assert_eq!(label.vertices.len(), 8);
+        assert!(
+            label.vertices[..4]
+                .iter()
+                .all(|v| v.color == [1.0; 4] && v.extra[0] == 1.0)
+        );
+        assert!(
+            label.vertices[4..]
+                .iter()
+                .all(|v| v.color == colour && v.extra[0] == 2.0)
+        );
     }
 
     #[test]
@@ -2407,6 +2466,27 @@ mod tests {
         assert!((italic[1].pos[0] - (8.0 + 1.0) * s).abs() < 1e-6);
         assert!((italic[2].pos[0] - (8.0 - 1.0) * s).abs() < 1e-6);
         assert!((italic[3].pos[0] + s).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_half_heart_uses_the_gui_icon_sheet() {
+        let mut mesh = EntityMesh::default();
+        mesh.health_label(
+            Vec3::ZERO,
+            Vec3::X,
+            Vec3::Y,
+            HealthLabel::Hearts::<std::iter::Empty<(u8, f32)>>(HeartBar::new(
+                1.0,
+                20.0,
+                0.0,
+                hearts::HeartColor::Normal,
+            )),
+            [1.0; 4],
+            false,
+        );
+        let expected = sheet_uv((0, GUI_TOP), 317.0, 0.0);
+        let hearts = &mesh.batches[Layer::Label as usize].vertices;
+        assert!(hearts.iter().any(|v| v.extra[0] > 0.5 && v.uv == expected));
     }
 
     #[test]

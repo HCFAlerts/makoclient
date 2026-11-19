@@ -1976,6 +1976,30 @@ fn mobs_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str) {
     }
 }
 
+fn health_mob_scene(renderer: &mut Renderer, font: &BitmapFont) {
+    let position = Vec3::new(SPAWN.0 as f32 - 2.0, SPAWN.1 as f32, SPAWN.2 as f32 + 5.0);
+    let mut zombie = MobInstance::new(MobKind::Zombie, MobLook::default(), position);
+    zombie.body_yaw = 160.0;
+    let mesh = renderer.entities_mut();
+    mesh.mob(&zombie);
+    crate::health_tag::HealthTag {
+        vitals: crate::health_tag::Vitals {
+            health: 7.0,
+            max_health: Some(20.0),
+            absorption: 0.0,
+            color: mako_render::hearts::HeartColor::Normal,
+        },
+        style: crate::health_tag::Style::read(&mako_mods::ModConfig::default()),
+    }
+    .draw_world(
+        mesh,
+        font,
+        position + Vec3::Y * 2.3,
+        (Vec3::NEG_X, Vec3::Y),
+        false,
+    );
+}
+
 const LIQUID_FLOW_SPAWN: (f64, f64, f64, f32, f32) = (-16.5, 76.0, 0.5, 90.0, 28.0);
 
 fn liquid_flow_world() -> World {
@@ -2451,6 +2475,9 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             mobs_scene(&mut renderer, &icons, name);
         }
     }
+    if scene.name == Some("health-tag-mob") {
+        health_mob_scene(&mut renderer, &font);
+    }
     if let Some(options) = video_scene_options(scene.name) {
         load_cloud_texture(&mut renderer);
         load_shadow_texture(&mut renderer);
@@ -2599,7 +2626,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     let ui = renderer.ui_mut();
     if let Some((mods, Some(menu))) = &mut mod_scene {
         ui.begin(width, height, scale);
-        menu.draw(ui, view, mods, &frame);
+        let _ = menu.draw(ui, view, mods, &frame);
         let index_of = |id: &str| mako_mods::BUILTIN.iter().position(|info| info.id == id);
         match scene.name {
             Some("mods-keybind") => {
@@ -2712,6 +2739,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         let crosshair = mod_scene.as_ref().and_then(|(mods, _)| mods.crosshair);
         hud.draw(ui, &info, &inventory, Instant::now(), crosshair);
     }
+    let mut health_preview = None;
     if let Some((mods, menu)) = &mut mod_scene {
         let live = menu.as_ref().is_some_and(|menu| menu.shows_hud());
         if menu.is_none() || live {
@@ -2723,7 +2751,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             hud_mods::draw_all(ui, &mods.config, |id| mods.active(id), &shown, &mut layout);
         }
         if let Some(menu) = menu {
-            menu.draw(ui, view, mods, &frame);
+            health_preview = menu.draw(ui, view, mods, &frame);
         }
     }
     if scene.name == Some("screenshot-panel") {
@@ -2818,6 +2846,19 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             &Arc::new(Translations::default()),
         );
         title.pump_icons(&renderer);
+    }
+    if let Some((preview, (mods, _))) = health_preview.zip(mod_scene.as_ref()) {
+        preview.draw(
+            renderer.gui_entities_mut(),
+            &font,
+            mods,
+            &crate::skins::Look {
+                model: SkinModel::Classic,
+                skin: custom.0,
+                cape: None,
+            },
+            textured,
+        );
     }
     if let Some((anchor, pose)) = containers.book() {
         renderer

@@ -17,6 +17,7 @@ pub mod frame_uniforms;
 pub mod frustum;
 pub mod gpu;
 pub mod gpu_timing;
+pub mod hearts;
 pub mod lod;
 pub mod lod_cache;
 pub mod lod_layout;

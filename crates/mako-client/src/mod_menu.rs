@@ -17,7 +17,7 @@ use crate::game_options::{GameOptions, Slider};
 use crate::hud_mods::{self, HudFrame};
 use crate::keybinds::{RESERVED_CODE, bind_label, code_label};
 use crate::menu_theme::Palette;
-use crate::mod_preview;
+use crate::mod_preview::{self, HealthPreview};
 use crate::mods::Mods;
 use crate::smooth_scroll::{SmoothScroll, wheel_lines};
 use crate::widgets::{Field, Rect};
@@ -2844,9 +2844,15 @@ impl ModMenu {
         self.push(rect, hit);
     }
 
-    pub fn draw(&mut self, ui: &mut Ui, view: Viewport, mods: &Mods, frame: &HudFrame) {
+    pub fn draw(
+        &mut self,
+        ui: &mut Ui,
+        view: Viewport,
+        mods: &Mods,
+        frame: &HudFrame,
+    ) -> Option<HealthPreview> {
         if !self.open {
-            return;
+            return None;
         }
         self.palette = Palette::new(mods.config.accent);
         let base = ui.scale();
@@ -2870,7 +2876,7 @@ impl ModMenu {
         self.paint_grid = None;
         ui.set_scale(menu);
         let size = ui.size();
-        match self.page {
+        let preview = match self.page {
             Page::HudEditor => {
                 let opacity = self.hub_fade();
                 let start = ui.vertex_count();
@@ -2879,15 +2885,18 @@ impl ModMenu {
                 ui.fade_since(start, opacity);
                 ui.set_scale(view.gui());
                 self.draw_editor(ui, view, mods, frame);
+                None
             }
             Page::Mods | Page::Settings | Page::Mod(_) | Page::Store => {
                 self.animate();
-                self.draw_panel(ui, size, mods, frame);
+                let preview = self.draw_panel(ui, size, mods, frame, base);
                 self.set_clip(ui, None);
+                preview
             }
-        }
+        };
         self.restore_focus(previous_focus);
         ui.set_scale(base);
+        preview
     }
 
     fn focus_hit(&self) -> Option<Hit> {
@@ -2914,7 +2923,14 @@ impl ModMenu {
         }
     }
 
-    fn draw_panel(&mut self, ui: &mut Ui, (w, h): (f32, f32), mods: &Mods, frame: &HudFrame) {
+    fn draw_panel(
+        &mut self,
+        ui: &mut Ui,
+        (w, h): (f32, f32),
+        mods: &Mods,
+        frame: &HudFrame,
+        gui_scale: f32,
+    ) -> Option<HealthPreview> {
         self.push(Rect::new(0.0, 0.0, w, h), Hit::Backdrop);
         let pw = (w - 48.0).clamp(300.0, 600.0);
         let ph = (h - 44.0).clamp(200.0, 340.0);
@@ -3051,10 +3067,11 @@ impl ModMenu {
             p.x + p.w - PAD - (left + PAD),
             p.y + p.h - PAD - top,
         );
+        let mut preview = None;
         match self.page {
             Page::Mods => self.draw_mods(ui, body, mods),
             Page::Settings => self.draw_settings(ui, body, mods),
-            Page::Mod(i) => self.draw_mod(ui, body, i, mods, frame),
+            Page::Mod(i) => preview = self.draw_mod(ui, body, i, mods, frame, gui_scale),
             Page::Store => self.draw_store(ui, body),
             Page::HudEditor => {}
         }
@@ -3068,6 +3085,7 @@ impl ModMenu {
             None if self.help_visible() => self.draw_help(ui, mods, frame),
             None => {}
         }
+        preview
     }
 
     fn help_anchor(&self, help: Help) -> Option<Rect> {
@@ -4310,7 +4328,15 @@ impl ModMenu {
         }
     }
 
-    fn draw_mod(&mut self, ui: &mut Ui, body: Rect, index: usize, mods: &Mods, frame: &HudFrame) {
+    fn draw_mod(
+        &mut self,
+        ui: &mut Ui,
+        body: Rect,
+        index: usize,
+        mods: &Mods,
+        frame: &HudFrame,
+        gui_scale: f32,
+    ) -> Option<HealthPreview> {
         let info = &BUILTIN[index];
         let back = Rect::new(body.x, body.y, 20.0, 20.0);
         if self.is_focused(Hit::Back) {
@@ -4380,7 +4406,7 @@ impl ModMenu {
 
         if info.id == CUSTOM_CROSSHAIR {
             self.draw_crosshair(ui, Rect::new(body.x, y, body.w, body.y + body.h - y), mods);
-            return;
+            return None;
         }
         let column = (body.w * 0.58).floor();
         let list = Rect::new(body.x, y, column, body.y + body.h - y);
@@ -4456,9 +4482,17 @@ impl ModMenu {
         }
         if info.id == mako_mods::ZOOM {
             zoom_controls(ui, well, mods, self.palette);
-            return;
+            return None;
         }
-        preview(ui, well, info, mods, frame, self.palette.muted);
+        let health = if info.id == mako_mods::HEALTH_INDICATOR {
+            ui.split_for_models();
+            Some(fitted(ui, well, HealthPreview::SIZE, 4.0, |ui, origin| {
+                HealthPreview::new(ui, origin, self.cursor, gui_scale)
+            }))
+        } else {
+            preview(ui, well, info, mods, frame, self.palette.muted);
+            None
+        };
         ui.text(
             well.x + 7.0,
             well.y + 4.0,
@@ -4467,6 +4501,7 @@ impl ModMenu {
             Weight::Regular,
             self.palette.muted,
         );
+        health
     }
 
     fn draw_setting(&mut self, ui: &mut Ui, row: Rect, index: usize, slot: usize, mods: &Mods) {
@@ -4918,13 +4953,13 @@ fn preview(ui: &mut Ui, well: Rect, info: &ModInfo, mods: &Mods, frame: &HudFram
     }
 }
 
-fn fitted(
+fn fitted<R>(
     ui: &mut Ui,
     well: Rect,
     (w, h): (f32, f32),
     most: f32,
-    paint: impl FnOnce(&mut Ui, (f32, f32)),
-) {
+    paint: impl FnOnce(&mut Ui, (f32, f32)) -> R,
+) -> R {
     let center = (well.x + well.w / 2.0, well.y + well.h / 2.0);
     let base = ui.scale();
     let raw = ((well.w - 12.0) / w).min((well.h - 10.0) / h).min(most);
@@ -4933,8 +4968,9 @@ fn fitted(
     let x = (center.0 - dw / 2.0) * base;
     let y = (center.1 - dh / 2.0) * base;
     ui.set_scale(base * fit);
-    paint(ui, (x.round() / (base * fit), y.round() / (base * fit)));
+    let painted = paint(ui, (x.round() / (base * fit), y.round() / (base * fit)));
     ui.set_scale(base);
+    painted
 }
 
 #[cfg(test)]
@@ -5003,7 +5039,7 @@ mod tests {
         let mut ui = Ui::new();
         ui.begin(VIEW.width, VIEW.height, 3.0);
         menu.anim_tick = Some(Instant::now());
-        menu.draw(&mut ui, VIEW, mods, &fixture.frame());
+        let _ = menu.draw(&mut ui, VIEW, mods, &fixture.frame());
         assert_eq!(ui.scale(), 3.0);
     }
 
@@ -5787,7 +5823,7 @@ mod tests {
         };
         let mut ui = Ui::new();
         ui.begin(small.width, small.height, 2.0);
-        menu.draw(&mut ui, small, &mods, &frame);
+        let _ = menu.draw(&mut ui, small, &mods, &frame);
         let max = menu.list_scroll.max();
         assert!(max > LINE_STEP, "{max}");
         menu.scroll(lines(-1.0), false, small, &mut mods, &frame);
@@ -6127,7 +6163,7 @@ mod tests {
         let mut ui = Ui::new();
         ui.begin(VIEW.width, VIEW.height, 3.0);
         menu.anim_tick = Some(Instant::now());
-        menu.draw(&mut ui, VIEW, mods, &fixture.frame());
+        let _ = menu.draw(&mut ui, VIEW, mods, &fixture.frame());
         ui.vertex_count()
     }
 

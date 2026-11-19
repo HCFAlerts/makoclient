@@ -6,7 +6,9 @@ use mako_world::{Entity, EntityKind};
 
 use crate::entities::{EntityMesh, MOB_TOP};
 use crate::mob_parts::*;
-use crate::player_model::{Joint, PIXEL, PartKind, SkinBox, death_tilt};
+use crate::player_model::{
+    InventoryLook, Joint, PIXEL, PartKind, SkinBox, death_tilt, inventory_matrix,
+};
 
 const LIFT: f32 = 1.507_812_5;
 const LIMB_FREQUENCY: f32 = 0.6662;
@@ -1011,6 +1013,27 @@ impl EntityMesh {
     }
 
     pub fn mob(&mut self, p: &MobInstance) {
+        self.mob_transformed(p, None);
+    }
+
+    pub fn inventory_mob(
+        &mut self,
+        mob: &MobInstance,
+        (x, y): (f32, f32),
+        (mouse_dx, mouse_dy): (f32, f32),
+        scale: f32,
+    ) {
+        let look = InventoryLook::new(mouse_dx, mouse_dy);
+        let mob = MobInstance {
+            body_yaw: look.body_yaw,
+            head_yaw: look.body_yaw + look.head_yaw,
+            head_pitch: look.head_pitch,
+            ..*mob
+        };
+        self.mob_transformed(&mob, Some(inventory_matrix(x, y, scale, look)));
+    }
+
+    fn mob_transformed(&mut self, p: &MobInstance, transform: Option<Mat4>) {
         let mut spec = spec_for(p.kind, &p.look);
         let whole_baby = p.look.baby && spec.baby == Baby::Whole;
         if whole_baby {
@@ -1019,6 +1042,7 @@ impl EntityMesh {
         let mut rig = Rig::new(spec.parts);
         animate(&mut rig, p);
         let root = root_matrix(p, spec.scale);
+        let root = transform.map_or(root, |transform| transform * root);
         let babied = if p.look.baby {
             baby_matrices(spec.baby)
         } else {

@@ -1,16 +1,22 @@
-use mako_mods::SettingValue;
-use mako_render::{Color, Ui, rgb, rgba};
-use mako_world::{Enchantment, ItemStack};
+use glam::Vec3;
+use mako_mods::{HEALTH_INDICATOR, SettingValue};
+use mako_render::hearts::HeartColor;
+use mako_render::{
+    ARMOUR_SLOTS, Color, EntityMesh, HealthLabel, MobInstance, MobKind, MobLook, PlayerInstance,
+    PlayerPose, Ui, rgb, rgba,
+};
+use mako_world::{Enchantment, ItemStack, SKIN_PARTS_ALL};
 
+use crate::font::BitmapFont;
 use crate::health_tag;
 use crate::hud_mods::HudFrame;
 use crate::mods::Mods;
+use crate::skins::Look;
 
 const SKIN: u32 = 0xb4845f;
 const HAIR: u32 = 0x3b2a1a;
 const SHIRT: u32 = 0x00a8a8;
 const PANTS: u32 = 0x3c3ca8;
-const ZOMBIE: u32 = 0x4f8a3c;
 const DIRT: u32 = 0x866043;
 const GRASS: u32 = 0x5d9c3a;
 const STONE: u32 = 0x7d7d7d;
@@ -25,7 +31,6 @@ const BOW: u16 = 261;
 
 pub fn size(id: &str) -> Option<(f32, f32)> {
     Some(match id {
-        mako_mods::HEALTH_INDICATOR => (120.0, 58.0),
         mako_mods::HIT_COLOUR => (90.0, 48.0),
         mako_mods::NICK_HIDER => (90.0, 50.0),
         mako_mods::BLOCK_OUTLINE => (104.0, 44.0),
@@ -40,7 +45,6 @@ pub fn size(id: &str) -> Option<(f32, f32)> {
 pub fn paint(ui: &mut Ui, id: &str, mods: &Mods, frame: &HudFrame, (ox, oy): (f32, f32)) {
     let mut p = Painter { ui, ox, oy, frame };
     match id {
-        mako_mods::HEALTH_INDICATOR => health(&mut p, mods),
         mako_mods::HIT_COLOUR => hit_colour(&mut p, mods),
         mako_mods::NICK_HIDER => nick(&mut p, mods),
         mako_mods::BLOCK_OUTLINE => outline(&mut p, mods),
@@ -129,28 +133,97 @@ fn packed(rgba_value: u32) -> Color {
     rgba(rgba_value >> 8, (rgba_value & 0xff) as f32 / 255.0)
 }
 
-fn health_spans(health: f32, max: f32, hearts: bool) -> Vec<(String, u32)> {
-    let mut buffer = itoa::Buffer::new();
-    let text = health_tag::text(health, hearts, &mut buffer).to_string();
-    vec![(text, health_tag::color(health, Some(max)))]
+#[derive(Debug, Clone, Copy)]
+pub struct HealthPreview {
+    origin: (f32, f32),
+    scale: f32,
+    mouse: (f32, f32),
 }
 
-fn health(p: &mut Painter, mods: &Mods) {
-    let id = mako_mods::HEALTH_INDICATOR;
-    let hearts = mods.config.choice(id, "display") == 0;
-    let (player, mob) = (30.0, 90.0);
-    let body = 26.0;
-    p.figure(player, body, SKIN, Some(HAIR), None);
-    p.figure(mob, body, ZOMBIE, None, None);
-    let name = vec![("Steve".to_string(), 0xffffff)];
-    if mods.config.flag(id, "players") {
-        p.tag(player, 2.0, &name);
-        p.tag(player, 14.0, &health_spans(17.0, 20.0, hearts));
-    } else {
-        p.tag(player, 14.0, &name);
+impl HealthPreview {
+    pub const SIZE: (f32, f32) = (176.0, 76.0);
+
+    pub fn new(ui: &Ui, (x, y): (f32, f32), mouse: (f32, f32), gui_scale: f32) -> Self {
+        let scale = ui.scale();
+        Self {
+            origin: (x * scale / gui_scale, y * scale / gui_scale),
+            scale: scale / gui_scale,
+            mouse: (mouse.0 / scale - x, mouse.1 / scale - y),
+        }
     }
-    if mods.config.flag(id, "mobs") {
-        p.tag(mob, 14.0, &health_spans(7.0, 20.0, hearts));
+
+    pub fn draw(
+        self,
+        mesh: &mut EntityMesh,
+        font: &BitmapFont,
+        mods: &Mods,
+        look: &Look,
+        textured: bool,
+    ) {
+        let player = PlayerInstance {
+            position: Vec3::ZERO,
+            body_yaw: 0.0,
+            pose: PlayerPose::default(),
+            model: look.model,
+            textured,
+            hurt: false,
+            death: 0.0,
+            skin: look.skin,
+            cape: None,
+            layers: SKIN_PARTS_ALL,
+            local: true,
+            armour: [None; ARMOUR_SLOTS],
+        };
+        let mob = MobInstance::new(MobKind::Zombie, MobLook::default(), Vec3::ZERO);
+        let at = |x, y| {
+            (
+                self.origin.0 + x * self.scale,
+                self.origin.1 + y * self.scale,
+            )
+        };
+        let mouse = |x: f32| {
+            (
+                (x - self.mouse.0).clamp(-55.0, 55.0),
+                (36.0 - self.mouse.1).clamp(-45.0, 45.0),
+            )
+        };
+        let (left, right) = (45.0, 131.0);
+        let model_scale = self.scale * 25.0;
+        mesh.inventory_player(&player, at(left, 72.0), mouse(left), model_scale);
+        mesh.inventory_mob(&mob, at(right, 72.0), mouse(right), model_scale);
+        let style = health_tag::Style::read(&mods.config);
+        let players = mods.config.flag(HEALTH_INDICATOR, "players");
+        let name = if look.skin.is_some() {
+            "Player"
+        } else {
+            "Steve"
+        };
+        mesh.gui_health_label(
+            at(left, if players { 2.0 } else { 14.0 }),
+            self.scale,
+            HealthLabel::Text {
+                width: font.width(name),
+                glyphs: font.glyph_positions(name),
+            },
+            [1.0; 4],
+        );
+        for (x, health, shown) in [
+            (left, 17.0, players),
+            (right, 7.0, mods.config.flag(HEALTH_INDICATOR, "mobs")),
+        ] {
+            if shown {
+                health_tag::HealthTag {
+                    vitals: health_tag::Vitals {
+                        health,
+                        max_health: Some(20.0),
+                        absorption: 0.0,
+                        color: HeartColor::Normal,
+                    },
+                    style,
+                }
+                .draw_gui(mesh, font, at(x, 14.0), self.scale);
+            }
+        }
     }
 }
 
@@ -272,6 +345,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_health_preview_keeps_models_when_mob_hearts_are_disabled() {
+        let preview = HealthPreview {
+            origin: (0.0, 0.0),
+            scale: 1.0,
+            mouse: (88.0, 36.0),
+        };
+        let font = BitmapFont::from_atlas(&[]);
+        let look = Look {
+            model: mako_world::SkinModel::Classic,
+            skin: None,
+            cape: None,
+        };
+        let mut mods = Mods::new(mako_mods::ModConfig::default(), None);
+        let mut mesh = EntityMesh::default();
+        preview.draw(&mut mesh, &font, &mods, &look, true);
+        let with_hearts = mesh.quad_count();
+        mesh.clear();
+        mods.config
+            .set_value(HEALTH_INDICATOR, "mobs", SettingValue::Bool(false));
+        preview.draw(&mut mesh, &font, &mods, &look, true);
+        assert_eq!(with_hearts - mesh.quad_count(), 15);
+        assert!(mesh.quad_count() > 72);
+    }
+
+    #[test]
     fn every_scene_mod_exists_and_has_no_hud_element() {
         for info in mako_mods::BUILTIN {
             if size(info.id).is_some() {
@@ -279,7 +377,6 @@ mod tests {
             }
         }
         for id in [
-            mako_mods::HEALTH_INDICATOR,
             mako_mods::HIT_COLOUR,
             mako_mods::NICK_HIDER,
             mako_mods::BLOCK_OUTLINE,

@@ -683,6 +683,12 @@ pub const BUILTIN: &[ModInfo] = &[
                 &["Hearts", "Number"],
             ),
             toggle(
+                "color_by_health",
+                "Color by health",
+                "Colors the display green, yellow, or red as health changes.",
+                false,
+            ),
+            toggle(
                 "players",
                 "Show on players",
                 "Shows health under the name tags of other players.",
