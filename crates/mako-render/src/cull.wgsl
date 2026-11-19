@@ -54,6 +54,29 @@ fn in_distance(mn: vec3<f32>) -> bool {
 }
 
 fn in_frustum(mn: vec3<f32>, mx: vec3<f32>) -> bool {
+    if (params.hiz.w & 64u) != 0u {
+        var out_mask = 63u;
+        for (var c = 0u; c < 8u; c++) {
+            let corner = vec3<f32>(
+                select(mn.x, mx.x, (c & 1u) != 0u),
+                select(mn.y, mx.y, (c & 2u) != 0u),
+                select(mn.z, mx.z, (c & 4u) != 0u),
+            );
+            let q = params.view_proj * vec4<f32>(corner, 1.0);
+            var m = 0u;
+            m |= select(0u, 1u, q.x >= -q.w);
+            m |= select(0u, 2u, q.x <= q.w);
+            m |= select(0u, 4u, q.y >= -q.w);
+            m |= select(0u, 8u, q.y <= q.w);
+            m |= select(0u, 16u, q.z >= 0.0);
+            m |= select(0u, 32u, q.z <= q.w);
+            out_mask &= ~m;
+            if q.w <= 0.0 {
+                out_mask &= ~15u;
+            }
+        }
+        return out_mask == 0u;
+    }
     var inside = true;
     let count = select(6u, 4u, (params.hiz.w & 32u) != 0u);
     for (var i = 0u; i < count; i++) {
