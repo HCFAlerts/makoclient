@@ -8,6 +8,7 @@ pub mod lan;
 pub mod nbt;
 pub mod packet;
 pub mod play;
+pub mod recording;
 pub mod slot;
 pub mod status;
 pub mod tile_data;
