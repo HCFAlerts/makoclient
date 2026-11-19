@@ -6352,7 +6352,7 @@ impl App {
                             self.options.benchmark.as_ref(),
                             s,
                             &gfx.renderer,
-                            gfx.window.fullscreen().is_some(),
+                            &gfx.window,
                             &self.game_options,
                             shot.as_ref(),
                             self.world_start
@@ -6779,7 +6779,7 @@ fn finish_benchmark(
     settings: Option<&crate::benchmark::Settings>,
     stats: &crate::framestats::FrameStats,
     renderer: &Renderer,
-    fullscreen: bool,
+    window: &Window,
     options: &GameOptions,
     shot: Option<&mako_render::Screenshot>,
     start: Option<crate::world_start::Report>,
@@ -6793,7 +6793,8 @@ fn finish_benchmark(
         adapter: renderer.adapter_info(),
         present_mode: renderer.present_mode(),
         size: renderer.size(),
-        fullscreen,
+        fullscreen: window.fullscreen().is_some(),
+        refresh_millihertz: refresh_millihertz(window),
         render_distance: options.render_distance,
         far_distance: options.far_distance,
         summary,
@@ -6809,6 +6810,7 @@ fn finish_benchmark(
         }
     };
     crate::benchmark::print(&run, path.as_deref());
+    crate::benchmark::upload(&run);
 }
 
 fn change_dimension(
