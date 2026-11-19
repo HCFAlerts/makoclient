@@ -92,7 +92,7 @@ export function startScene(canvas) {
   };
 
   const twinkles = [];
-  while (twinkles.length < 36) {
+  while (twinkles.length < 20) {
     const x = Math.floor(rand() * W);
     const y = Math.floor((1 - Math.sqrt(rand())) * (HORIZON - 30));
     if (Math.hypot(x - MOON.x, y - MOON.y) < MOON.r * 2.8) continue;
@@ -101,13 +101,11 @@ export function startScene(canvas) {
       y,
       speed: 0.15 + rand() * 0.45,
       phase: rand() * Math.PI * 2,
-      big: twinkles.length < 4,
+      big: twinkles.length < 3,
     });
   }
   const clouds = [
-    { ...makeCloud(rand, 130, 4), y: 20, speed: 0.35, offset: 40 },
-    { ...makeCloud(rand, 170, 5), y: 70, speed: 0.55, offset: 400 },
-    { ...makeCloud(rand, 110, 3), y: 94, speed: 0.8, offset: 230 },
+    { ...makeCloud(rand, 170, 5), y: 70, speed: 0.45, offset: 400 },
   ];
   const glints = [];
   let meteor = null;
