@@ -1141,7 +1141,7 @@ $("#build-done").addEventListener("click", () => $("#build-dialog").close());
 const consent = $("#consent-dialog");
 function answerConsent(analytics) {
   consent.close();
-  saveSetting("analytics", analytics, "usage statistics");
+  saveSetting("analytics", analytics, "usage statistics and benchmark results");
 }
 $("#consent-allow").addEventListener("click", () => answerConsent(true));
 $("#consent-decline").addEventListener("click", () => answerConsent(false));
@@ -1185,7 +1185,7 @@ const settings = {
   "instance-checker": ["checker", "checker textures"],
   "auto-update": ["auto_update", "automatic updates"],
   "crash-reports": ["crash_reports", "crash reports"],
-  analytics: ["analytics", "usage statistics"],
+  analytics: ["analytics", "usage statistics and benchmark results"],
 };
 for (const [id, [key, label]] of Object.entries(settings)) {
   const control = document.getElementById(id);

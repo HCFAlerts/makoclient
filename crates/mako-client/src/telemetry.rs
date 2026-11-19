@@ -325,17 +325,37 @@ fn remove_kind(outbox: &Path, kind: &str) {
     }
 }
 
+pub fn analytics_allowed() -> bool {
+    SENDS && CONSENT.get().is_some_and(|consent| consent.analytics)
+}
+
+pub fn post_json(url: &str, body: Vec<u8>) -> bool {
+    let Some(client) = http_client() else {
+        return false;
+    };
+    client
+        .post(url)
+        .header(CONTENT_TYPE, "application/json")
+        .body(body)
+        .send()
+        .is_ok_and(|response| response.status().is_success())
+}
+
+fn http_client() -> Option<reqwest::blocking::Client> {
+    reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()
+}
+
 fn send_outbox(outbox: &Path, endpoint: &str) -> usize {
     let files = entries(outbox);
     if files.is_empty() {
         return 0;
     }
-    let Ok(client) = reqwest::blocking::Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(20))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-    else {
+    let Some(client) = http_client() else {
         return 0;
     };
     let mut sent = 0;
