@@ -9,6 +9,7 @@ class MathOracle {
             case "trig" -> trig();
             case "sqrt" -> roots();
             case "floor" -> floors();
+            case "skylight" -> skylight();
             default -> throw new IllegalArgumentException(args[0]);
         }
         OUT.flush();
@@ -30,6 +31,33 @@ class MathOracle {
                 Float.NEGATIVE_INFINITY, Float.NaN
         }) {
             trigCase(table, value);
+        }
+    }
+
+    private static void skylight() throws IOException {
+        float[] table = new float[65536];
+        for (int i = 0; i < table.length; i++) {
+            table[i] = (float) Math.sin(i * Math.PI * 2.0 / table.length);
+        }
+        for (long time = 0; time < 48000; time++) {
+            int i = (int) (time % 24000L);
+            float f = ((float) i + 1.0f) / 24000.0f - 0.25f;
+            if (f < 0.0f) {
+                f += 1.0f;
+            }
+            if (f > 1.0f) {
+                f -= 1.0f;
+            }
+            float f1 = f;
+            f = 1.0f - (float) ((Math.cos((double) f * Math.PI) + 1.0D) / 2.0D);
+            f = f1 + (f - f1) / 3.0f;
+            float cos = table[(int) (f * (float) Math.PI * 2.0f * 10430.378f + 16384.0f) & 65535];
+            float g = 1.0f - (cos * 2.0f + 0.5f);
+            g = Math.max(0.0f, Math.min(1.0f, g));
+            g = 1.0f - g;
+            g = 1.0f - g;
+            OUT.writeLong(time);
+            OUT.writeInt((int) (g * 11.0f));
         }
     }
 

@@ -177,7 +177,7 @@ pub fn eligible_chunks(world: &World, at: [f64; 3], out: &mut Vec<(i32, i32)>) {
 }
 
 pub fn sky_darkness(time: u64) -> u8 {
-    ((1.0 - brightness(celestial_angle(time as f64))) * 11.0) as u8
+    mako_physics::skylight_subtracted(time)
 }
 
 pub fn is_day(time: u64) -> bool {
