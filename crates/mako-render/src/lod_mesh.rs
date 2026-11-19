@@ -168,6 +168,7 @@ fn rgb_f(color: [u8; 3]) -> [f32; 3] {
 }
 
 const PALETTE_STATES: usize = 256 << 4;
+const HOLE_SHADE: f32 = 0.3;
 
 #[derive(Debug, Clone)]
 pub struct LodPalette {
@@ -210,6 +211,7 @@ fn texture_average(atlas: &BlockAtlas, name: &str) -> Option<[u8; 3]> {
     let y1 = ((rect.v1 * height).round().max(0.0) as u32).min(image.height);
     let mut sum = [0u64; 3];
     let mut count = 0u64;
+    let mut holes = 0u64;
     for y in y0..y1 {
         for x in x0..x1 {
             let at = ((y * image.width + x) * 4) as usize;
@@ -217,6 +219,7 @@ fn texture_average(atlas: &BlockAtlas, name: &str) -> Option<[u8; 3]> {
                 continue;
             };
             if pixel[3] < 128 {
+                holes += 1;
                 continue;
             }
             for (total, value) in sum.iter_mut().zip(pixel) {
@@ -225,7 +228,9 @@ fn texture_average(atlas: &BlockAtlas, name: &str) -> Option<[u8; 3]> {
             count += 1;
         }
     }
-    (count > 0).then(|| sum.map(|total| (total / count) as u8))
+    let opaque = count as f32 / (count + holes).max(1) as f32;
+    let shade = opaque + (1.0 - opaque) * HOLE_SHADE;
+    (count > 0).then(|| sum.map(|total| ((total / count) as f32 * shade) as u8))
 }
 
 fn tint_color(kind: u8, biome: u8) -> [u8; 3] {
