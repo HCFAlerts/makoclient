@@ -14,7 +14,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - run: cargo test -p mako-client --bin mako-client --no-run
       - run: |
           for i in 1 2 3 4 5; do
-            RUST_BACKTRACE=1 cargo test -p mako-client --bin mako-client 2>&1 | tail -60 || true
+            RUST_BACKTRACE=1 taskset -c 0 cargo test -p mako-client --bin mako-client net:: -- --test-threads=32 2>&1 | grep -E "test result|FAILED|panicked|failed" || true
           done
+      - run: |
+          RUST_BACKTRACE=1 taskset -c 0,1 cargo test -p mako-client --bin mako-client 2>&1 | grep -E "test result|FAILED|panicked|failed|^  " | tail -60 || true
