@@ -5112,6 +5112,7 @@ impl App {
             ticks,
             self.mods.visual.old,
         );
+        let light = pose.light(self.sim.player.yaw);
         let Some(worn) = self.hand.shown().copied() else {
             let look = self.own_look();
             mesh.hand_arm(
@@ -5121,6 +5122,7 @@ impl App {
                     skin: look.skin,
                     textured: self.skins_loaded,
                     sleeve: true,
+                    light,
                 },
             );
             return;
@@ -5132,6 +5134,7 @@ impl App {
                 skin: look.skin,
                 textured: self.skins_loaded,
                 sleeve: true,
+                light,
             };
             let arms = pose.map_arms();
             mesh.hand_arm(arms.right, &arm);
@@ -5146,9 +5149,8 @@ impl App {
             _ => self.item_icons.held(&worn),
         };
         if let Some(held) = held {
-            let matrix = pose.item()
-                * first_person_display_matrix(&held.model.first_person, held.model.block);
-            mesh.hand_item(matrix, &held);
+            let matrix = pose.item() * first_person_display_matrix(&held.model.first_person);
+            mesh.hand_item(matrix, &held, light);
         }
     }
 

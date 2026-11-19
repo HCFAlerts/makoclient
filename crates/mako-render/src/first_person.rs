@@ -1,6 +1,7 @@
 use std::f32::consts::PI;
 
-use glam::{Mat4, Vec3};
+use glam::{Mat3, Mat4, Vec3};
+use mako_physics::{cos, sin, sqrt_float};
 
 pub const HAND_FOV_DEGREES: f32 = 70.0;
 pub const HAND_NEAR: f32 = 0.05;
@@ -9,7 +10,7 @@ const SWAY_SCALE: f32 = 0.1;
 const MAP_SCALE: f32 = 0.38;
 const BOW_FULL_TICKS: f32 = 20.0;
 const EAT_FADE_START: f32 = 0.8;
-const EAT_EXPONENT: i32 = 27;
+const EAT_EXPONENT: f64 = 27.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum HandUse {
@@ -90,10 +91,10 @@ pub fn bob_matrix(bobbing: Bobbing) -> Mat4 {
         tilt,
     } = bobbing;
     let phase = -walked * PI;
-    let (sin, cos) = phase.sin_cos();
-    shift(sin * bob * 0.5, -(cos * bob).abs(), 0.0)
-        * rot_z(sin * bob * 3.0)
-        * rot_x(((phase - 0.2).cos() * bob).abs() * 5.0)
+    let side = sin(phase) * bob;
+    shift(side * 0.5, -(cos(phase) * bob).abs(), 0.0)
+        * rot_z(side * 3.0)
+        * rot_x((cos(phase - 0.2) * bob).abs() * 5.0)
         * rot_x(tilt)
 }
 
@@ -124,11 +125,11 @@ pub fn hand_bob_correction(enabled: bool, bobbing: Bobbing) -> Mat4 {
 }
 
 fn swing_terms(swing: f32) -> (f32, f32, f32) {
-    let root = swing.max(0.0).sqrt();
+    let root = sqrt_float(swing.max(0.0));
     (
-        (swing * swing * PI).sin(),
-        (root * PI).sin(),
-        (root * PI * 2.0).sin(),
+        sin(swing * swing * PI),
+        sin(root * PI),
+        sin(root * PI * 2.0),
     )
 }
 
@@ -145,11 +146,11 @@ fn item_base(lowered: f32, swing: f32) -> Mat4 {
 
 fn eat_shake(remaining: f32, total: f32, old: bool) -> Mat4 {
     let fraction = remaining / total.max(1.0);
-    let mut bounce = ((remaining / 4.0) * PI).cos().abs() * 0.1;
+    let mut bounce = cos(remaining / 4.0 * PI).abs() * 0.1;
     if fraction >= EAT_FADE_START {
         bounce = 0.0;
     }
-    let tuck = 1.0 - fraction.powi(EAT_EXPONENT);
+    let tuck = 1.0 - f64::from(fraction).powf(EAT_EXPONENT) as f32;
     if old {
         return shift(0.0, bounce, 0.0)
             * shift(tuck * OLD_EAT_PULL.0, tuck * OLD_EAT_PULL.1, 0.0)
@@ -184,6 +185,7 @@ pub fn bow_pull(drawn: f32) -> f32 {
 }
 
 fn bow_pose(drawn: f32, old: bool) -> Mat4 {
+    let drawn = drawn - 1.0;
     let pull = bow_pull(drawn);
     let mut m = if old {
         rot_z(-10.0) * rot_y(-8.0) * shift(-0.55, 0.0, 0.0)
@@ -191,13 +193,17 @@ fn bow_pose(drawn: f32, old: bool) -> Mat4 {
         rot_z(-18.0) * rot_y(-12.0) * rot_x(-8.0) * shift(-0.9, 0.2, 0.0)
     };
     if pull > 0.1 {
-        m *= shift(0.0, ((drawn - 0.1) * 1.3).sin() * 0.01 * (pull - 0.1), 0.0);
+        m *= shift(0.0, sin((drawn - 0.1) * 1.3) * (pull - 0.1) * 0.01, 0.0);
     }
-    m * shift(0.0, 0.0, pull * 0.1)
-        * rot_z(-335.0)
+    m *= shift(0.0, 0.0, pull * 0.1);
+    let stretch = Mat4::from_scale(Vec3::new(1.0, 1.0, 1.0 + pull * 0.2));
+    if !old {
+        return m * stretch;
+    }
+    m * rot_z(-335.0)
         * rot_y(-50.0)
         * shift(0.0, 0.5, 0.0)
-        * Mat4::from_scale(Vec3::new(1.0, 1.0, 1.0 + pull * 0.2))
+        * stretch
         * shift(0.0, -0.5, 0.0)
         * rot_y(50.0)
         * rot_z(335.0)
@@ -209,6 +215,10 @@ fn map_tilt(pitch: f32) -> f32 {
 }
 
 impl HandPose {
+    pub fn light(&self, yaw: f32) -> Mat3 {
+        Mat3::from_mat4(bob_matrix(self.bobbing) * rot_x(self.pitch) * rot_y(yaw)).transpose()
+    }
+
     fn bob(&self) -> Mat4 {
         bob_matrix(self.bobbing)
             * rot_x(self.sway[0] * SWAY_SCALE)
@@ -218,7 +228,7 @@ impl HandPose {
     pub fn arm(&self) -> Mat4 {
         let (curve, arc, wave) = swing_terms(self.swing);
         self.bob()
-            * shift(-0.3 * arc, 0.4 * wave, -0.4 * (self.swing * PI).sin())
+            * shift(-0.3 * arc, 0.4 * wave, -0.4 * sin(self.swing * PI))
             * shift(0.64, -0.6, -0.72)
             * shift(0.0, self.lowered * -0.6, 0.0)
             * rot_y(45.0)
@@ -235,7 +245,7 @@ impl HandPose {
         let (_, arc, wave) = swing_terms(self.swing);
         let tilt = map_tilt(self.pitch);
         self.bob()
-            * shift(-arc * 0.4, wave * 0.2, -(self.swing * PI).sin() * 0.2)
+            * shift(-arc * 0.4, wave * 0.2, -sin(self.swing * PI) * 0.2)
             * shift(0.0, 0.04, -0.72)
             * shift(0.0, self.lowered * -1.2, 0.0)
             * shift(0.0, tilt * -0.5, 0.0)
@@ -265,27 +275,57 @@ impl HandPose {
 
     pub fn item(&self) -> Mat4 {
         let (_, arc, wave) = swing_terms(self.swing);
-        let carried = shift(-arc * 0.4, wave * 0.2, -(self.swing * PI).sin() * 0.2);
+        let swing_offset = shift(-arc * 0.4, wave * 0.2, -sin(self.swing * PI) * 0.2);
         let style = self.style;
         let held = match self.using {
-            HandUse::None if style.old_rod => item_base(self.lowered, self.swing) * rod_pose(),
-            HandUse::None => item_base(self.lowered, self.swing),
-            HandUse::Block => {
-                let swing = if style.block_swing { self.swing } else { 0.0 };
-                item_base(self.lowered, swing) * block_pose(style.old_block)
+            HandUse::None => {
+                let held = swing_offset * item_base(self.lowered, self.swing);
+                if style.old_rod {
+                    held * rod_pose()
+                } else {
+                    held
+                }
             }
+            HandUse::Block if style.block_swing => {
+                swing_offset * item_base(self.lowered, self.swing) * block_pose(style.old_block)
+            }
+            HandUse::Block => item_base(self.lowered, 0.0) * block_pose(style.old_block),
             HandUse::Eat { remaining, total } => {
-                item_base(self.lowered, 0.0) * eat_shake(remaining, total, style.old_eat)
+                eat_shake(remaining, total, style.old_eat) * item_base(self.lowered, 0.0)
             }
             HandUse::Bow { drawn } => item_base(self.lowered, 0.0) * bow_pose(drawn, style.old_bow),
         };
-        self.bob() * carried * held
+        self.bob() * held
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hand_light_tracks_the_camera_turn_and_walk() {
+        let light = Vec3::new(0.2, 1.0, -0.7).normalize();
+        let turned = HandPose {
+            pitch: 30.0,
+            ..HandPose::default()
+        };
+        let walking = HandPose {
+            bobbing: bobbing(0.31, 0.08),
+            ..HandPose::default()
+        };
+        assert!(
+            (turned.light(45.0).transpose() * light - Vec3::new(-0.285831, 0.9573879, -0.04134032))
+                .length()
+                < 2.0e-6
+        );
+        assert!(
+            (walking.light(0.0).transpose() * light
+                - Vec3::new(0.16449556, 0.80941105, -0.56373304))
+            .length()
+                < 2.0e-6
+        );
+    }
 
     fn bobbing(walked: f32, amount: f32) -> Bobbing {
         Bobbing {
