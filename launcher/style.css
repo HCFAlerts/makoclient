@@ -175,6 +175,9 @@ svg {
 [data-art="dusk"] {
   background-image: url("assets/dusk.png");
 }
+[data-art="storm"] {
+  background-image: url("assets/storm.png");
+}
 
 .topbar {
   flex: none;
@@ -1033,62 +1036,120 @@ img.entry-icon {
 
 .servers-page,
 .mods-page {
-  align-items: center;
-  justify-content: center;
-  padding-bottom: 4.5rem;
+  padding: 0.5rem 0 1.5rem;
 }
-.mods-intro {
-  display: grid;
-  justify-items: center;
-  gap: 0.75rem;
-  max-width: 36rem;
-  text-align: center;
+.page-strip {
+  flex: none;
+  height: clamp(7rem, 17vh, 11rem);
+  border-radius: var(--radius-lg);
 }
-.mods-intro h1 {
-  font-family: var(--brand-font);
-  font-size: 1.5rem;
-  font-weight: 600;
-  line-height: 1.25;
-}
-.peakstone {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.625rem;
-  margin-bottom: 0.75rem;
-  font-family: var(--brand-font);
-  font-size: 1.75rem;
-  font-weight: 700;
-}
-.peakstone img {
-  image-rendering: pixelated;
-}
-.mods-intro p {
+.page-lede,
+.page-note {
   color: var(--muted);
   font-size: 0.9375rem;
 }
-.servers-mark {
-  display: grid;
-  place-items: center;
-  width: 3.5rem;
-  height: 3.5rem;
-  margin-bottom: 0.5rem;
-  background: var(--surface-2);
-  border: 1px solid var(--edge);
-  border-radius: var(--radius-lg);
-  color: var(--accent-bright);
+.page-note {
+  font-size: 0.875rem;
 }
-.servers-mark svg {
-  width: 1.75rem;
-  height: 1.75rem;
+.servers-page .btn svg {
+  fill: currentColor;
 }
-.intro-actions {
+.mods-howto {
   display: flex;
   align-items: center;
-  gap: 1.5rem;
-  margin-top: 1rem;
+  gap: 1rem 1.25rem;
+  flex-wrap: wrap;
+  padding: 1rem 1.5rem;
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  border-radius: var(--radius-lg);
 }
-.intro-actions .btn svg {
-  fill: currentColor;
+.mods-howto p {
+  color: var(--soft);
+  font-size: 0.9375rem;
+}
+kbd {
+  flex: none;
+  padding: 0.25rem 0.625rem;
+  background: var(--surface-3);
+  border: 1px solid var(--edge);
+  border-bottom-width: 2px;
+  border-radius: 6px;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+.mods-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
+}
+.filter-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.25rem 0;
+  color: var(--muted);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  transition: color 0.16s;
+}
+.filter-button span {
+  color: var(--muted);
+  font-size: 0.8125rem;
+  font-weight: 400;
+}
+.filter-button:hover {
+  color: var(--text);
+}
+.filter-button[aria-pressed="true"] {
+  color: var(--text);
+  text-shadow: 0 0 12px rgba(7, 114, 254, 0.55);
+}
+.filter-button[aria-pressed="true"] span {
+  color: var(--accent-bright);
+}
+.filter-button:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 4px;
+  border-radius: 4px;
+}
+.mod-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr));
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.mod-card {
+  display: grid;
+  align-content: start;
+  gap: 0.375rem;
+  min-width: 0;
+  padding: 1rem 1.25rem 1.125rem;
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  border-radius: var(--radius-lg);
+}
+.mod-card h3 {
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.mod-card p {
+  color: var(--muted);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+}
+.mod-category {
+  color: var(--accent-bright);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 
 .settings-page {

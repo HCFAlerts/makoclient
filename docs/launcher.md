@@ -371,3 +371,8 @@ The client sends nothing by itself. The launcher passes the player's choices as 
 - `analytics` (default unset): usage statistics need consent. On first start, while the preference is unset, the launcher shows a dialog "Help improve Mako" that lists what is shared (game version, OS, graphics card, FPS, play time, random install ID) and what never is (name, account, IP address, servers, chat). "No thanks" and "Allow" are equal-sized buttons, nothing is pre-ticked and nothing is sent before an answer. The answer is saved as `true` or `false`. Closing the dialog with Escape saves nothing, so it asks again next start.
 - Settings, Privacy, "Share anonymous usage statistics" changes the answer later. It shows Off while unset. When on, the launcher passes `--analytics`; unset or off passes nothing.
 - Old preference files without these fields load as unset and crash reports on.
+
+## Servers and Mods pages: 2026-11-19
+
+- **Servers.** The launcher keeps no server list: saved servers and the server browser live in the game's Multiplayer screen. The page has the ocean header strip, a Launch Mako button and three cards (server browser, direct connect, saved servers) that say where each lives.
+- **Mods.** The launcher does not store mod settings (they are per player, in the game), so the page shows no switches. It has the storm header strip, a "Change these in game: Right Shift" line, category filters (All, PvP HUD, Visual, Performance, with counts) and one card per built-in mod with its category and one line of description. The list in `launcher/app.js` (`MODS`) copies `crates/mako-mods/src/catalog.rs`; update both when a mod is added. Peakstone mods are plain text "coming soon", not a link.
