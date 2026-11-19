@@ -2,8 +2,8 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Mat4, Vec3};
 use mako_assets::{
     ARMOUR_HEIGHT, ARMOUR_TEXTURES, ARMOUR_WIDTH, GLINT_SIZE, GUI_ATLAS_HEIGHT, GUI_ATLAS_SIZE,
-    GUI_FONT, GUI_ICONS, HeldModel, Image, MOB_AREA_HEIGHT, MOB_ORIGINS, MOB_TEXTURE_COUNT,
-    MOB_TEXTURES, TINT_NONE,
+    GUI_FONT, GUI_GALACTIC, GUI_GLYPH_TOP, GUI_ICONS, HeldModel, Image, MOB_AREA_HEIGHT,
+    MOB_ORIGINS, MOB_TEXTURE_COUNT, MOB_TEXTURES, TINT_NONE,
 };
 use mako_world::SkinModel;
 use wgpu::util::DeviceExt;
@@ -32,13 +32,17 @@ const MAP_TOP: u32 = GLINT_TOP + GLINT_SIZE;
 const MAP_COLUMNS: u32 = SHEET_WIDTH / MAP_PIXELS;
 const MAP_SLOT_ROWS: u32 = MAP_SLOTS as u32 / MAP_COLUMNS;
 const MAP_AREA_HEIGHT: u32 = MAP_SLOT_ROWS * MAP_PIXELS + BORDER_TEXTURE_SIZE;
-pub const SHEET_HEIGHT: u32 = MAP_TOP + MAP_AREA_HEIGHT;
+const BANNER_BAND_TOP: u32 = GUI_GALACTIC.y;
+const BANNER_BAND_HEIGHT: u32 = GUI_GLYPH_TOP - GUI_GALACTIC.y;
+const BANNER_TOP: u32 = MAP_TOP + MAP_AREA_HEIGHT;
+pub const SHEET_HEIGHT: u32 = BANNER_TOP + BANNER_BAND_HEIGHT;
 pub const MAP_SLOTS: u16 = 64;
 pub const MAP_PIXELS: u32 = 128;
 const SNEAK_HELD_DROP: f32 = 0.203_125;
 const GHOST_ALPHA: f32 = 0.15;
 const BLOCK_ON_HEAD: f32 = 0.625;
 const SKULL_ON_HEAD: f32 = 0.593_75;
+const SKULL_HAT_GROW: f32 = 0.25;
 const MAP_ART_TOP: u32 = MAP_TOP + MAP_SLOT_ROWS * MAP_PIXELS;
 const BORDER_ORIGIN: (u32, u32) = (0, MAP_ART_TOP);
 pub const BORDER_TEXTURE_SIZE: u32 = 256;
@@ -117,15 +121,16 @@ pub(crate) struct EntityVertex {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Layer {
     Model = 0,
-    SeeThrough = 1,
-    DepthOnly = 2,
-    Label = 3,
-    Glint = 4,
-    Emissive = 5,
-    Border = 6,
+    Translucent = 1,
+    SeeThrough = 2,
+    DepthOnly = 3,
+    Label = 4,
+    Glint = 5,
+    Emissive = 6,
+    Border = 7,
 }
 
-const LAYERS: usize = 7;
+const LAYERS: usize = 8;
 const GLINT_SCALE: f32 = 3.0;
 const GLINT_VANILLA_TINT: [f32; 3] = [0.5, 0.25, 0.8];
 const GLINT_SCROLL: [f32; 2] = [0.07, 0.025];
@@ -270,6 +275,14 @@ impl Default for EntityMesh {
             armour_hurt: false,
             ghost: false,
         }
+    }
+}
+
+fn held_uv(u: f32, v: f32) -> [f32; 2] {
+    if v >= BANNER_BAND_TOP as f32 {
+        sheet_uv((0, BANNER_TOP - BANNER_BAND_TOP), u, v)
+    } else {
+        sheet_uv((0, GUI_TOP), u, v)
     }
 }
 
@@ -719,7 +732,7 @@ impl EntityMesh {
             ];
             let corners = q.corners.map(|c| m.transform_point3(Vec3::from(c)));
             let [du, dv] = held.uv_shift;
-            let uv = q.uv.map(|[u, v]| sheet_uv((0, GUI_TOP), u + du, v + dv));
+            let uv = q.uv.map(|[u, v]| held_uv(u + du, v + dv));
             self.quad(Layer::Model, corners, uv, color, [1.0, hurt]);
             if held.enchanted {
                 self.glint_quad(corners, q.corners.map(Vec3::from), uv);
@@ -727,8 +740,44 @@ impl EntityMesh {
         }
     }
 
+    pub fn skull_head(&mut self, matrix: Mat4, skin: Option<u16>) {
+        let origin = skin.map_or(STEVE_ORIGIN, slot_origin);
+        let head = SkinBox {
+            part: PartKind::Head,
+            uv: [0.0, 0.0],
+            origin: Vec3::new(-4.0, -8.0, -4.0),
+            size: Vec3::splat(8.0),
+            inflate: 0.0,
+            outer: false,
+            mirror: false,
+        };
+        let hat = SkinBox {
+            uv: [32.0, 0.0],
+            inflate: SKULL_HAT_GROW,
+            outer: true,
+            ..head
+        };
+        for b in [head, hat] {
+            self.skin_box(&b, matrix, Mat3::IDENTITY, origin, [1.0; 4], [1.0, 0.0]);
+        }
+    }
+
     pub(crate) fn skin_box(
         &mut self,
+        b: &SkinBox,
+        m: Mat4,
+        light: Mat3,
+        origin: (u32, u32),
+        base: Color,
+        extra: [f32; 2],
+    ) {
+        self.layered_box(Layer::Model, b, m, light, origin, base, extra);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn layered_box(
+        &mut self,
+        layer: Layer,
         b: &SkinBox,
         m: Mat4,
         light: Mat3,
@@ -753,7 +802,7 @@ impl EntityMesh {
                 sheet_uv(origin, u1, v1),
                 sheet_uv(origin, u0, v1),
             ];
-            self.quad(Layer::Model, corners, uv, color, extra);
+            self.quad(layer, corners, uv, color, extra);
             if self.glint_on {
                 let local = face.corners.map(|c| c * PIXEL);
                 self.glint_quad(corners, local, uv);
@@ -1383,6 +1432,12 @@ impl EntityRenderer {
                 true,
             ),
             make(
+                "translucent entity layers",
+                None,
+                wgpu::CompareFunction::LessEqual,
+                false,
+            ),
+            make(
                 "labels see-through",
                 None,
                 wgpu::CompareFunction::Always,
@@ -1540,6 +1595,25 @@ impl EntityRenderer {
             (0, GUI_TOP),
             Region::image(GUI_ATLAS_SIZE, GUI_ATLAS_SIZE),
         );
+        true
+    }
+
+    pub fn set_gui_region(&self, queue: &GatedQueue, x: u32, y: u32, image: &Image) -> bool {
+        let (width, height) = (image.width, image.height);
+        let valid = width > 0
+            && height > 0
+            && width <= GUI_ATLAS_SIZE.saturating_sub(x)
+            && image.rgba.len() == (width * height * 4) as usize;
+        if !valid {
+            return false;
+        }
+        let layout = Region::image(width, height);
+        if y + height <= GUI_ATLAS_SIZE {
+            self.write_region(queue, &image.rgba, (x, GUI_TOP + y), layout);
+        } else if y >= BANNER_BAND_TOP && y + height <= GUI_GLYPH_TOP {
+            let top = BANNER_TOP + y - BANNER_BAND_TOP;
+            self.write_region(queue, &image.rgba, (x, top), layout);
+        }
         true
     }
 
@@ -2153,16 +2227,27 @@ mod tests {
 
     #[test]
     fn the_sheet_height_matches_the_shader_constant() {
-        assert_eq!(SHEET_HEIGHT, 5504);
+        assert_eq!(SHEET_HEIGHT, 5760);
     }
 
+    #[test]
+    fn held_banner_textures_come_from_the_banner_band_below_the_maps() {
+        let band = BANNER_BAND_TOP as f32;
+        let [_, v] = held_uv(192.0, band + 64.0);
+        assert_eq!((v * SHEET_HEIGHT as f32).round(), (BANNER_TOP + 64) as f32);
+        let [_, v] = held_uv(10.0, 384.0);
+        assert_eq!((v * SHEET_HEIGHT as f32).round(), (GUI_TOP + 384) as f32);
+        const { assert!(BANNER_TOP + BANNER_BAND_HEIGHT == SHEET_HEIGHT) };
+        const { assert!(BANNER_BAND_TOP >= GUI_ATLAS_SIZE) };
+    }
     #[test]
     fn the_sheet_leaves_room_for_armour_and_the_gui_copy() {
         const { assert!(ARMOUR_TOP + 32 <= GUI_TOP) };
         assert_eq!(MOB_TOP, GUI_TOP + GUI_ATLAS_SIZE);
         assert_eq!(GLINT_TOP, MOB_TOP + MOB_AREA_HEIGHT);
         assert_eq!(MAP_TOP, GLINT_TOP + GLINT_SIZE);
-        assert_eq!(SHEET_HEIGHT, MAP_TOP + MAP_AREA_HEIGHT);
+        assert_eq!(BANNER_TOP, MAP_TOP + MAP_AREA_HEIGHT);
+        assert_eq!(SHEET_HEIGHT, BANNER_TOP + BANNER_BAND_HEIGHT);
         assert!(BORDER_ORIGIN.1 + BORDER_TEXTURE_SIZE <= SHEET_HEIGHT);
         assert!(MAP_ICONS_ORIGIN.0 + MAP_PIXELS <= SHEET_WIDTH);
         assert!(armour_origin(ARMOUR_TEXTURES - 1).0 + ARMOUR_WIDTH <= SHEET_WIDTH);

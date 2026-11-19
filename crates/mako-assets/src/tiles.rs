@@ -4,6 +4,11 @@ use crate::{BlockAtlas, Error, Image, Result, VersionJar, decode_png};
 
 pub const TILE_SHEET_WIDTH: u32 = 2048;
 pub const TILE_SHEET_HEIGHT: u32 = 1024;
+pub const TILE_PACK_HEIGHT: u32 = 512;
+pub const TILE_BANNER_CELL: u32 = 64;
+const TILE_BANNER_COLUMNS: u32 = TILE_SHEET_WIDTH / TILE_BANNER_CELL;
+pub const TILE_BANNER_SLOTS: usize =
+    (TILE_BANNER_COLUMNS * ((TILE_SHEET_HEIGHT - TILE_PACK_HEIGHT) / TILE_BANNER_CELL)) as usize;
 const GUTTER: u32 = 1;
 const FONT_CELL: u32 = 8;
 const TEXTURES: &str = "assets/minecraft/textures/";
@@ -96,6 +101,19 @@ impl TileSheet {
     }
 }
 
+pub fn tile_banner_rect(slot: usize) -> Option<SheetRect> {
+    if slot >= TILE_BANNER_SLOTS {
+        return None;
+    }
+    let slot = slot as u32;
+    Some(SheetRect {
+        x: slot % TILE_BANNER_COLUMNS * TILE_BANNER_CELL,
+        y: TILE_PACK_HEIGHT + slot / TILE_BANNER_COLUMNS * TILE_BANNER_CELL,
+        width: TILE_BANNER_CELL,
+        height: TILE_BANNER_CELL,
+    })
+}
+
 pub fn font_widths(font: &Image) -> [u8; 128] {
     let mut widths = [FONT_CELL as u8; 128];
     if font.width < FONT_CELL * 16 || font.height < FONT_CELL * 8 {
@@ -140,7 +158,7 @@ pub fn pack_sheet(mut entries: Vec<(String, Image)>) -> Option<TileSheet> {
             y += row + GUTTER;
             row = 0;
         }
-        if y + image.height > TILE_SHEET_HEIGHT || image.width > TILE_SHEET_WIDTH {
+        if y + image.height > TILE_PACK_HEIGHT || image.width > TILE_SHEET_WIDTH {
             return None;
         }
         for line in 0..image.height {
@@ -295,6 +313,28 @@ mod tests {
             )])
             .is_none()
         );
+    }
+
+    #[test]
+    fn banner_slots_fill_the_band_below_the_packed_textures() {
+        assert_eq!(TILE_BANNER_SLOTS, 256);
+        let first = tile_banner_rect(0).unwrap();
+        assert_eq!((first.x, first.y), (0, TILE_PACK_HEIGHT));
+        let last = tile_banner_rect(TILE_BANNER_SLOTS - 1).unwrap();
+        assert_eq!(last.x + last.width, TILE_SHEET_WIDTH);
+        assert_eq!(last.y + last.height, TILE_SHEET_HEIGHT);
+        assert!(tile_banner_rect(TILE_BANNER_SLOTS).is_none());
+        let tall: Vec<_> = (0..20)
+            .map(|i| (format!("t{i}"), solid(TILE_SHEET_WIDTH, 64, 1)))
+            .collect();
+        let packed = pack_sheet(tall[..7].to_vec()).unwrap();
+        assert!(
+            packed
+                .rects
+                .values()
+                .all(|r| r.y + r.height <= TILE_PACK_HEIGHT)
+        );
+        assert!(pack_sheet(tall).is_none());
     }
 
     #[test]

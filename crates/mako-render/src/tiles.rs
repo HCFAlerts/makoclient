@@ -1,6 +1,6 @@
 use bytemuck::{Pod, Zeroable};
 use glam::Mat4;
-use mako_assets::{Image, TILE_SHEET_HEIGHT, TILE_SHEET_WIDTH};
+use mako_assets::{Image, SheetRect, TILE_SHEET_HEIGHT, TILE_SHEET_WIDTH};
 
 use crate::daylight::FogUniform;
 use crate::frame_uniforms::{FrameUniforms, Slot};
@@ -246,6 +246,41 @@ impl TileRenderer {
                 texture: &self.sheet,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &image.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(image.width * 4),
+                rows_per_image: Some(image.height),
+            },
+            wgpu::Extent3d {
+                width: image.width,
+                height: image.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        true
+    }
+
+    pub fn set_region(&self, queue: &GatedQueue, rect: SheetRect, image: &Image) -> bool {
+        if image.width != rect.width
+            || image.height != rect.height
+            || rect.x + rect.width > TILE_SHEET_WIDTH
+            || rect.y + rect.height > TILE_SHEET_HEIGHT
+            || image.rgba.len() != (image.width * image.height * 4) as usize
+        {
+            return false;
+        }
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.sheet,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: rect.x,
+                    y: rect.y,
+                    z: 0,
+                },
                 aspect: wgpu::TextureAspect::All,
             },
             &image.rgba,

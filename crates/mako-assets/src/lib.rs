@@ -38,8 +38,8 @@ pub use skin::{
 pub use store::AssetStore;
 pub use tile_items::{BANNER_TEXTURE_AT, SIGN_TEXTURE_AT};
 pub use tiles::{
-    BANNER_PATTERNS, SheetRect, TILE_SHEET_HEIGHT, TILE_SHEET_WIDTH, TileSheet, font_widths,
-    pack_sheet,
+    BANNER_PATTERNS, SheetRect, TILE_BANNER_SLOTS, TILE_SHEET_HEIGHT, TILE_SHEET_WIDTH, TileSheet,
+    font_widths, pack_sheet, tile_banner_rect,
 };
 pub use unicode_font::{
     GLYPH_CELL, GLYPH_CELL_BYTES, GLYPH_COUNT, GLYPH_SIZES_PATH, GlyphSizes, glyph_cell,

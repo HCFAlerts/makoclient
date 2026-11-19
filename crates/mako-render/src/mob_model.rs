@@ -4,7 +4,7 @@ use glam::{Mat3, Mat4, Vec3};
 use mako_assets::MobTexture;
 use mako_world::{Entity, EntityKind};
 
-use crate::entities::{EntityMesh, MOB_TOP};
+use crate::entities::{EntityMesh, Layer, MOB_TOP};
 use crate::mob_parts::*;
 use crate::player_model::{
     InventoryLook, Joint, PIXEL, PartKind, SkinBox, death_tilt, inventory_matrix,
@@ -1016,6 +1016,10 @@ impl EntityMesh {
         self.mob_transformed(p, None);
     }
 
+    pub fn spawner_mob(&mut self, p: &MobInstance, transform: Mat4) {
+        self.mob_transformed(p, Some(transform));
+    }
+
     pub fn inventory_mob(
         &mut self,
         mob: &MobInstance,
@@ -1170,7 +1174,15 @@ impl EntityMesh {
             let base = [light[0], light[1], light[2], 1.0];
             for part in &SLIME_OUTER {
                 for cube in part.cubes {
-                    self.skin_box(&cube_box(cube), root, Mat3::IDENTITY, main, base, extra);
+                    self.layered_box(
+                        Layer::Translucent,
+                        &cube_box(cube),
+                        root,
+                        Mat3::IDENTITY,
+                        main,
+                        base,
+                        extra,
+                    );
                 }
             }
         }
@@ -1357,6 +1369,20 @@ mod tests {
         p.look.size = 4;
         big.mob(&p);
         assert!(vertical_range(&big).1 > vertical_range(&small).1 + 1.0);
+    }
+
+    #[test]
+    fn the_slime_gel_is_drawn_see_through_over_the_inner_body() {
+        let mut mesh = EntityMesh::default();
+        let mut p = instance(MobKind::Slime);
+        p.look.size = 2;
+        mesh.mob(&p);
+        let quads = |layer: Layer| mesh.batches[layer as usize].indices.len() / 6;
+        assert_eq!(quads(Layer::Translucent), 6);
+        assert_eq!(quads(Layer::Model), 4 * 6);
+        let mut magma = EntityMesh::default();
+        magma.mob(&instance(MobKind::MagmaCube));
+        assert_eq!(magma.batches[Layer::Translucent as usize].indices.len(), 0);
     }
 
     #[test]
