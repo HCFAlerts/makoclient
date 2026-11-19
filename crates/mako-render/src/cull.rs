@@ -771,7 +771,17 @@ impl GpuCull {
                 render_distance.map_or(-1, |d| i32::try_from(d).unwrap_or(i32::MAX)),
                 0,
             ],
-            hiz: [hiz.size.0, hiz.size.1, hiz.levels, u32::from(occlusion)],
+            hiz: [
+                hiz.size.0,
+                hiz.size.1,
+                hiz.levels,
+                u32::from(occlusion)
+                    | (std::env::var("MAKO_DIAG_CULL")
+                        .ok()
+                        .and_then(|v| v.parse::<u32>().ok())
+                        .unwrap_or(0)
+                        << 1),
+            ],
             pages: [
                 pages,
                 self.page_cap,
