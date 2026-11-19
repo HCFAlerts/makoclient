@@ -64,6 +64,7 @@ const ART = {
   breach: [240, 135],
   isle: [240, 135],
   dusk: [240, 135],
+  storm: [240, 135],
 };
 function fitArt(element) {
   const size = ART[element.dataset.art];
@@ -997,6 +998,76 @@ for (const dialog of document.querySelectorAll("dialog")) {
     if (event.target === dialog) dialog.close();
   });
 }
+
+const MODS = [
+  ["Keystrokes", "PvP HUD", "Shows your movement keys and mouse buttons."],
+  ["CPS", "PvP HUD", "Shows your clicks per second."],
+  ["FPS", "PvP HUD", "Shows your frames per second."],
+  ["Armor status", "PvP HUD", "Shows your armor and its durability."],
+  ["Potion status", "PvP HUD", "Shows active potion effects and their time left."],
+  ["Coordinates", "PvP HUD", "Shows your position and facing direction."],
+  ["Toggle sprint", "PvP HUD", "Press sprint once to keep sprinting."],
+  ["Freelook", "Visual", "Look around without turning your player."],
+  ["Ping", "PvP HUD", "Shows your server-reported latency."],
+  ["Direction", "PvP HUD", "Shows your heading as a direction, compass point or degrees."],
+  ["Custom crosshair", "Visual", "Customize the aiming mark at the center of your screen."],
+  ["Zoom", "Visual", "Magnifies your view while you hold the zoom key."],
+  ["Creative fly boost", "PvP HUD", "Flies faster in creative when you hold sprint."],
+  ["Item counter", "PvP HUD", "Counts one item across your inventory and hotbar."],
+  ["Playtime", "PvP HUD", "Shows how long you have been in this session."],
+  ["Day counter", "PvP HUD", "Shows the in-game day, counted like the F3 screen."],
+  ["Stopwatch", "PvP HUD", "A stopwatch on a key: press to start, again to stop, again to reset."],
+  ["Combo counter", "PvP HUD", "Counts your hits on players in a row without taking damage."],
+  ["Health indicator", "PvP HUD", "Shows the health of other players under their name tag and above mobs."],
+  ["Cooldowns", "PvP HUD", "Shows a timer after you throw an ender pearl or eat a golden apple."],
+  ["Clock", "PvP HUD", "Shows the local time."],
+  ["Server address", "PvP HUD", "Shows the address of the server you joined."],
+  ["Memory", "Performance", "Shows how much memory the game process uses."],
+  ["Toggle sneak", "PvP HUD", "Press sneak once to keep sneaking."],
+  ["Hurt cam", "Visual", "Scales the camera tilt when you take damage."],
+  ["Block outline", "Visual", "Changes the colour, thickness and fill of the block selection outline."],
+  ["FOV changer", "Visual", "Stops sprinting and speed effects from changing your field of view."],
+  ["Hit colour", "Visual", "Changes the colour and strength of the red flash on hurt entities."],
+  ["Nick hider", "Visual", "Replaces your own name with a custom text on your screen. Servers never see it."],
+  ["Glint color", "Visual", "Changes the color of the enchantment glint."],
+  ["Motion blur", "Visual", "Blends each frame of the world with the one before it."],
+  ["Fullbright", "Visual", "Lights up dark caves and nights so you can see everything."],
+  ["1.7 animations", "Visual", "Brings back the 1.7 look of blocking, held items and eating. Drawing only."],
+];
+const modGrid = $("#mod-grid");
+const modFilters = document.querySelectorAll(".filter-button");
+
+function renderMods(filter) {
+  modGrid.replaceChildren(
+    ...MODS.filter(([, category]) => filter === "all" || category === filter).map(
+      ([name, category, description]) => {
+        const item = document.createElement("li");
+        item.className = "mod-card";
+        const tag = document.createElement("span");
+        tag.className = "mod-category";
+        tag.textContent = category;
+        const title = document.createElement("h3");
+        title.textContent = name;
+        const text = document.createElement("p");
+        text.textContent = description;
+        item.append(tag, title, text);
+        return item;
+      },
+    ),
+  );
+}
+
+for (const button of modFilters) {
+  const count = button.dataset.filter === "all"
+    ? MODS.length
+    : MODS.filter(([, category]) => category === button.dataset.filter).length;
+  button.querySelector("span").textContent = count;
+  button.addEventListener("click", () => {
+    for (const other of modFilters) other.setAttribute("aria-pressed", String(other === button));
+    renderMods(button.dataset.filter);
+  });
+}
+renderMods("all");
 
 document.querySelectorAll("[data-page]").forEach((button) => {
   button.addEventListener("click", () => page(button.dataset.page));

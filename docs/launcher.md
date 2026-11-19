@@ -377,4 +377,9 @@ The client sends nothing by itself. The launcher passes the player's choices as 
 - When the game ends, the launcher looks in the client's `crash-reports` folder (`MAKO_CONFIG_DIR`, `%APPDATA%\mako-client`, `~/.config/mako-client`) for a `crash-*.txt` file written since the start. Session state then carries `crash` (the file name).
 - The launcher shows the dialog "The game crashed" once per report. "Open report" opens the file in the default app (`open_crash_report`). "Copy report" copies the text, read up to 256 KB (`read_crash_report`).
 - The dialog says whether the report is sent. It is sent only when "Send crash reports automatically" is on and the build is not Dev. The launcher has no upload code: the client puts the error text and backtrace into its telemetry outbox and sends it on the next start (see `docs/05-security.md`).
-- Not tested: the dialog in WebKitGTK on Linux and on a real crash on Windows.
+- Tested: a Dev client crashed on purpose on Windows wrote a report with no tokens. Not tested: the dialog in the native launcher window on Windows and in WebKitGTK on Linux.
+
+## Servers and Mods pages: 2026-11-19
+
+- **Servers.** The launcher keeps no server list: saved servers and the server browser live in the game's Multiplayer screen. The page has the ocean header strip, a Launch Mako button and three cards (server browser, direct connect, saved servers) that say where each lives.
+- **Mods.** The launcher does not store mod settings (they are per player, in the game), so the page shows no switches. It has the storm header strip, a "Change these in game: Right Shift" line, category filters (All, PvP HUD, Visual, Performance, with counts) and one card per built-in mod with its category and one line of description. The list in `launcher/app.js` (`MODS`) copies `crates/mako-mods/src/catalog.rs`; update both when a mod is added. Peakstone mods are plain text "coming soon", not a link.

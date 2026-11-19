@@ -543,12 +543,11 @@ pub fn display_matrix(display: &ItemDisplay) -> Mat4 {
     display_transform(display) * Mat4::from_translation(Vec3::splat(-0.5))
 }
 
-pub fn first_person_display_matrix(display: &ItemDisplay, block: bool) -> Mat4 {
-    let outer = if block { 2.0 } else { 1.0 };
-    Mat4::from_scale(Vec3::splat(outer))
-        * display_transform(display)
-        * Mat4::from_scale(Vec3::splat(0.5))
-        * Mat4::from_translation(Vec3::splat(-0.5))
+pub fn first_person_display_matrix(display: &ItemDisplay) -> Mat4 {
+    display_matrix(&ItemDisplay {
+        translation: display.translation.map(|offset| offset * 2.0),
+        ..*display
+    })
 }
 
 const OLD_HELD_SCALE: f32 = 1.18;
@@ -683,26 +682,19 @@ mod tests {
     }
 
     #[test]
-    fn first_person_items_are_half_size_and_blocks_keep_their_size() {
+    fn first_person_display_doubles_the_offset_in_block_units() {
         let display = ItemDisplay {
             rotation: [0.0, -135.0, 25.0],
             translation: [0.0, 0.25, 0.125],
             scale: [1.7, 1.7, 1.7],
         };
-        let flat = first_person_display_matrix(&display, false);
-        let span = flat.transform_point3(Vec3::ONE) - flat.transform_point3(Vec3::ZERO);
+        let first = first_person_display_matrix(&display);
+        let span = first.transform_point3(Vec3::ONE) - first.transform_point3(Vec3::ZERO);
         let full = display_matrix(&display).transform_point3(Vec3::ONE)
             - display_matrix(&display).transform_point3(Vec3::ZERO);
-        assert!(close(span * 2.0, full), "{span} {full}");
-        assert!(close(
-            flat.transform_point3(Vec3::splat(0.5)),
-            Vec3::new(0.0, 0.25, 0.125)
-        ));
-        let block = first_person_display_matrix(&display, true);
-        let span = block.transform_point3(Vec3::ONE) - block.transform_point3(Vec3::ZERO);
         assert!(close(span, full), "{span} {full}");
         assert!(close(
-            block.transform_point3(Vec3::splat(0.5)),
+            first.transform_point3(Vec3::splat(0.5)),
             Vec3::new(0.0, 0.5, 0.25)
         ));
     }

@@ -217,6 +217,28 @@ impl ChatView {
         .collect()
     }
 
+    pub fn replace_where(
+        &mut self,
+        font: &BitmapFont,
+        matches: impl Fn(&Click) -> bool,
+        pieces: &[Styled],
+    ) {
+        let mut changed = false;
+        for message in &mut self.messages {
+            if message
+                .pieces
+                .iter()
+                .any(|piece| piece.click.as_deref().is_some_and(&matches))
+            {
+                message.pieces = pieces.to_vec();
+                changed = true;
+            }
+        }
+        if changed {
+            self.rebuild(font);
+        }
+    }
+
     fn rebuild(&mut self, font: &BitmapFont) {
         let mut lines = VecDeque::new();
         for message in &self.messages {
@@ -539,6 +561,41 @@ mod tests {
         let mut short = filled(5);
         short.scroll_by(3);
         assert_eq!(short.scroll_position(), 0);
+    }
+
+    #[test]
+    fn a_message_with_a_matching_click_is_replaced_in_place() {
+        let mut view = ChatView::default();
+        let path = std::path::PathBuf::from("/shots/a.png");
+        let action = Click::Screenshot(crate::screenshot_actions::Action::Delete, path.clone());
+        let line = vec![Styled {
+            span: Span {
+                text: "[Delete]".into(),
+                color: rgb(0xff5555),
+                format: Default::default(),
+            },
+            click: Some(Arc::new(action)),
+            hover: None,
+        }];
+        let now = Instant::now();
+        view.push(&font(), &message("before"), 0, now);
+        view.push(&font(), &line, 0, now);
+        view.push(&font(), &message("after"), 0, now);
+        view.replace_where(
+            &font(),
+            |click| matches!(click, Click::Screenshot(_, target) if *target == path),
+            &message("Screenshot deleted"),
+        );
+        assert_eq!(view.len(), 3);
+        assert_eq!(
+            view.message_texts(),
+            ["before", "Screenshot deleted", "after"]
+        );
+        view.replace_where(&font(), |_| true, &message("again"));
+        assert_eq!(
+            view.message_texts(),
+            ["before", "Screenshot deleted", "after"]
+        );
     }
 
     #[test]

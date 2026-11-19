@@ -95,6 +95,7 @@ use crate::projectiles::{Projectiles, shaken_pitch};
 use crate::sandbox::{self, Practice};
 use crate::saves::{PlayerSample, WorldSave};
 use crate::screenshot;
+use crate::screenshot_actions::{self, ScreenshotActions};
 use crate::screenshot_panel::{Outcome, ScreenshotPanel};
 use crate::server_ui::{invisible_to_viewer, name_tag_visible};
 use crate::settings::Settings;
@@ -333,6 +334,7 @@ pub struct App {
     capture_requested: bool,
     benchmark_shot_wait: Option<u32>,
     screenshot_panel: ScreenshotPanel,
+    screenshot_actions: ScreenshotActions,
     wallpaper: crate::wallpaper::Loader,
     panorama_loaded: bool,
     fps: u32,
@@ -1038,6 +1040,7 @@ impl App {
             capture_requested: false,
             benchmark_shot_wait: None,
             screenshot_panel: ScreenshotPanel::system(),
+            screenshot_actions: ScreenshotActions::system(),
             wallpaper: crate::wallpaper::Loader::default(),
             panorama_loaded: false,
             fps: 0,
@@ -3614,6 +3617,10 @@ impl App {
                 }
             }
             Click::OpenUrl(url) => log::warn!("refusing to open {}", mako_auth::redact(url)),
+            Click::Screenshot(action, path) => {
+                let update = self.screenshot_actions.run(*action, path);
+                self.apply_screenshot_update(update);
+            }
             Click::RunCommand(command) => self.send_chat(command),
             Click::SuggestCommand(text) => {
                 self.tab_completion.reset();
@@ -5112,6 +5119,7 @@ impl App {
             ticks,
             self.mods.visual.old,
         );
+        let light = pose.light(self.sim.player.yaw);
         let Some(worn) = self.hand.shown().copied() else {
             let look = self.own_look();
             mesh.hand_arm(
@@ -5121,6 +5129,7 @@ impl App {
                     skin: look.skin,
                     textured: self.skins_loaded,
                     sleeve: true,
+                    light,
                 },
             );
             return;
@@ -5132,6 +5141,7 @@ impl App {
                 skin: look.skin,
                 textured: self.skins_loaded,
                 sleeve: true,
+                light,
             };
             let arms = pose.map_arms();
             mesh.hand_arm(arms.right, &arm);
@@ -5146,9 +5156,8 @@ impl App {
             _ => self.item_icons.held(&worn),
         };
         if let Some(held) = held {
-            let matrix = pose.item()
-                * first_person_display_matrix(&held.model.first_person, held.model.block);
-            mesh.hand_item(matrix, &held);
+            let matrix = pose.item() * first_person_display_matrix(&held.model.first_person);
+            mesh.hand_item(matrix, &held, light);
         }
     }
 
@@ -5527,17 +5536,13 @@ impl App {
             .map(|gfx| gfx.renderer.ui_mut().size());
         match self.screenshot_panel.update(now, size) {
             Some(Outcome::Saved(path)) => {
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
                 let pattern = self
                     .lang
                     .get("screenshot.success")
                     .unwrap_or("Saved screenshot as %s");
-                let text = pattern.replacen("%s", &name, 1);
-                let spans = chat::legacy(&text, mako_render::rgb(0xffffff));
-                self.hud.push_chat(spans, 1, now);
+                let upload = crate::screenshot_upload::is_configured();
+                let pieces = screenshot_actions::line(pattern, &path, upload);
+                self.hud.push_chat_styled(&pieces, 1, now);
                 log::info!("saved screenshot {}", path.display());
             }
             Some(Outcome::Failed(error)) => {
@@ -5550,6 +5555,33 @@ impl App {
                 let text = format!("Screenshot link copied: {link}");
                 self.hud
                     .push_chat(chat::legacy(&text, mako_render::rgb(0xffffff)), 1, now);
+            }
+            None => {}
+        }
+    }
+
+    fn update_screenshot_actions(&mut self) {
+        while let Some(update) = self.screenshot_actions.poll() {
+            self.apply_screenshot_update(Some(update));
+        }
+    }
+
+    fn apply_screenshot_update(&mut self, update: Option<screenshot_actions::Update>) {
+        let now = Instant::now();
+        match update {
+            Some(screenshot_actions::Update::Notice(text)) => {
+                let spans = chat::legacy(&text, mako_render::rgb(0xffffff));
+                self.hud.push_chat(spans, 1, now);
+            }
+            Some(screenshot_actions::Update::Link(link)) => {
+                mako_inventory::text_edit::Clipboard::set(&mut self.clipboard, &link);
+                let text = format!("Screenshot link copied: {link}");
+                let spans = chat::legacy(&text, mako_render::rgb(0xffffff));
+                self.hud.push_chat(spans, 1, now);
+            }
+            Some(screenshot_actions::Update::Deleted(path)) => {
+                let spans = chat::legacy("Screenshot deleted", mako_render::rgb(0xffffff));
+                self.hud.replace_screenshot_line(&path, spans);
             }
             None => {}
         }
@@ -6275,6 +6307,7 @@ impl App {
             }
         }
         self.update_screenshot_panel(Instant::now());
+        self.update_screenshot_actions();
         self.finish_screenshot(event_loop);
         if self.options.smoke && self.frames >= SMOKE_FRAMES {
             event_loop.exit();

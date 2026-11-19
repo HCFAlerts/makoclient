@@ -13,6 +13,7 @@ mako-mods.workspace = true
 mako-particles.workspace = true
 mako-physics.workspace = true
 mako-protocol.workspace = true
+mako-render.workspace = true
 mako-world.workspace = true
 serde_json.workspace = true
 

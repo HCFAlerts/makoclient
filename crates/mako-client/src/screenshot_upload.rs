@@ -8,7 +8,11 @@ use serde::Deserialize;
 
 use crate::links;
 
-pub const UPLOAD_URL: &str = "https://shots.makoclient.com/upload";
+pub const UPLOAD_URL: Option<&str> = None;
+
+pub fn is_configured() -> bool {
+    UPLOAD_URL.is_some()
+}
 
 const MAX_PNG: usize = 8 * 1024 * 1024;
 const MAX_REPLY: u64 = 4096;
@@ -23,7 +27,10 @@ pub fn publish(shot: &Screenshot) -> Result<String, String> {
         log::warn!("cannot encode the screenshot: {error:#}");
         "Cannot prepare the picture".to_owned()
     })?;
-    upload(UPLOAD_URL, png)
+    let Some(endpoint) = UPLOAD_URL else {
+        return Err("Coming soon".to_owned());
+    };
+    upload(endpoint, png)
 }
 
 pub fn upload(endpoint: &str, png: Vec<u8>) -> Result<String, String> {
@@ -234,6 +241,6 @@ mod tests {
 
     #[test]
     fn the_real_endpoint_is_https() {
-        assert!(UPLOAD_URL.starts_with("https://"));
+        assert!(UPLOAD_URL.is_none_or(|url| url.starts_with("https://")));
     }
 }
