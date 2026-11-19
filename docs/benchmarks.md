@@ -930,3 +930,22 @@ Compared with full detail: Exact 16 with far 1024 chunks runs at 1630-1690 FPS a
 Default Exact Chunks stays 16: it keeps the real-chunk radius that PvP servers send, the full view is ready in under 1 s and FPS is within 3 % of Exact 12. Radius 8 at Exact 16 is right at the 0.55 s gate on a quiet PC; if it proves too slow on weaker PCs, 12 is the fallback (337 ms).
 
 Pixels: the spawn view at render distance 16 with far terrain off is pixel-identical between main and the branch (0 of 3,686,400 pixels differ), so the exact chunks render as before. RD 32 and RD 64 frames are not comparable across runs because of the moving benchmark camera (two runs of the same build differ as much as main against the branch). Horizon views (`--view 0,0,yaw,8,60`, Exact 16, far 1024) show the ocean, mountains and forests to the horizon; the first set showed a seam in snowy biomes (white snow in real chunks, green far terrain), fixed by snow and ice on cold far columns. Turning the camera while far tiles still load was not measured in a turning run.
+
+### Blocky far terrain (2026-11-19, founder feedback "does not look like Minecraft")
+
+The smooth heightfield was replaced by block columns: flat tops at whole block heights, vertical walls with surface, filler and stone bands, Minecraft face shading, 1-block cells right at the exact chunks (Exact Chunks 16), real block textures on 1- and 2-block cells and blocky trees (floating leaf boxes and log trunks near the player, solid leaf-over-log columns further out). Not measured on a GPU yet; the founder stopped local builds and benchmarks. Estimates from the plan and the mesher, to be replaced by a run on the PC:
+
+| Item | Heightfield (measured above) | Blocks (estimate, needs a GPU run) |
+|---|---|---|
+| Tiles per plan, Exact 16 / far 1024 | about 300 | about 600 (bigger near rings around the 240-block hole) |
+| Cells per plan | about 115,000 | about 320,000 (1-block band 36-60 blocks wide, 2-block cells to about 336, 4-block to about 576 blocks) |
+| Surface samples per plan | about 1.8 M | about 2.5 M (+40 %, 1 sample per 1-block cell, 4 per 2- and 4-block cell) |
+| Drawn primitives | 2 triangles per cell | about 2 quads per cell after merging equal neighbours (tops, walls, crown boxes), 2 triangles each |
+| GPU memory | 4.7-7.9 MB | quad buffer about 30 MB reserved at far 1024 (16 bytes per quad), plus a 4-level copy of the block atlas (a few MB) |
+| Far pass GPU | 0.02-0.04 ms | expected well under 0.5 ms: about 2-3x the primitives, and textured fragments on the nearest rings only (gate 1.0 ms) |
+| Far 95 % in view | 0.61-0.81 s | needs a run; the extra samples are mostly near rings that are queued first in the view cone (gate 1.0 s) |
+| p99 / worst frame | 2.2-3.6 / 2.9-17.6 ms | needs a run; uploads stay at 24 tiles per frame (gates 8.3 / 33 ms) |
+
+Exact chunks are drawn after the far terrain with a depth reset, as before, so pixels covered by real chunks do not change; this needs the pixel check on the PC (`--view` spawn at render distance 16 with far off, and the horizon views).
+
+Screenshots without the PC: `mako-client --screenshot out.png --size 1600x900 --scene horizon-seam` (also `horizon-ground`, `horizon-forest`, `horizon-mountains`, `horizon-ocean`) loads Exact Chunks 16 around a found spot of seed 0, builds far terrain to 512 chunks and saves one frame. The opt-in workflow "Horizon shots" (add the label `horizon-shots` to a pull request) runs them on the self-hosted runner with lavapipe and uploads the PNGs as a 7-day artifact.
