@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use mako_render::{Color, rgb};
@@ -131,6 +132,7 @@ pub enum Click {
     OpenUrl(String),
     RunCommand(String),
     SuggestCommand(String),
+    Screenshot(crate::screenshot_actions::Action, PathBuf),
 }
 
 #[derive(Debug, Clone, PartialEq)]

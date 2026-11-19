@@ -72,6 +72,7 @@ mod sandbox;
 mod saves;
 mod scoreboard_ui;
 mod screenshot;
+mod screenshot_actions;
 mod screenshot_panel;
 mod screenshot_upload;
 mod server_ui;
