@@ -148,6 +148,7 @@ pub struct HandArm {
     pub skin: Option<u16>,
     pub textured: bool,
     pub sleeve: bool,
+    pub light: Mat3,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -671,32 +672,28 @@ impl EntityMesh {
             if b.part != part || (b.outer && !(textured && arm.sleeve)) {
                 continue;
             }
-            self.skin_box(&b, m, Mat3::IDENTITY, origin, base, extra);
+            self.skin_box(&b, m, arm.light, origin, base, extra);
         }
     }
 
     pub fn held_item(&mut self, m: Mat4, held: &HeldItem<'_>, light: Mat3, hurt: f32) {
-        self.held_quads(m, held, Some(light), hurt);
+        self.held_quads(m, held, light * Mat3::from_mat4(m), hurt);
     }
 
     pub fn held_lit(&mut self, m: Mat4, held: &HeldItem<'_>, lamp: [f32; 3], hurt: f32) {
         let before = std::mem::replace(&mut self.lamp, lamp);
-        self.held_quads(m, held, Some(Mat3::IDENTITY), hurt);
+        self.held_quads(m, held, Mat3::from_mat4(m), hurt);
         self.lamp = before;
     }
 
-    pub fn hand_item(&mut self, m: Mat4, held: &HeldItem<'_>) {
-        self.held_quads(m, held, None, 0.0);
+    pub fn hand_item(&mut self, m: Mat4, held: &HeldItem<'_>, light: Mat3) {
+        let normals = light * Mat3::from_mat4(m).inverse().transpose();
+        self.held_quads(m, held, normals, 0.0);
     }
 
-    fn held_quads(&mut self, m: Mat4, held: &HeldItem<'_>, light: Option<Mat3>, hurt: f32) {
+    fn held_quads(&mut self, m: Mat4, held: &HeldItem<'_>, normals: Mat3, hurt: f32) {
         for q in &held.model.quads {
-            let shade = light.map_or(1.0, |light| {
-                let normal = m
-                    .transform_vector3(Vec3::from(q.normal))
-                    .normalize_or_zero();
-                entity_shade(light * normal)
-            });
+            let shade = entity_shade(normals * Vec3::from(q.normal));
             let tint = if q.tint == TINT_NONE {
                 [1.0; 4]
             } else {
@@ -1950,6 +1947,7 @@ mod tests {
             skin: None,
             textured: true,
             sleeve,
+            light: Mat3::IDENTITY,
         };
         let mut mesh = EntityMesh::default();
         mesh.hand_arm(Mat4::IDENTITY, &arm(SkinModel::Classic, false));
@@ -1983,6 +1981,7 @@ mod tests {
             skin: None,
             textured: true,
             sleeve: false,
+            light: Mat3::IDENTITY,
         };
         let model = sword();
         let held = HeldItem {
@@ -1993,11 +1992,11 @@ mod tests {
         };
         let mut lit = EntityMesh::default();
         lit.hand_arm(Mat4::IDENTITY, &arm);
-        lit.hand_item(Mat4::IDENTITY, &held);
+        lit.hand_item(Mat4::IDENTITY, &held, Mat3::IDENTITY);
         let mut dark = EntityMesh::default();
         dark.set_lamp([0.25, 0.5, 0.125]);
         dark.hand_arm(Mat4::IDENTITY, &arm);
-        dark.hand_item(Mat4::IDENTITY, &held);
+        dark.hand_item(Mat4::IDENTITY, &held, Mat3::IDENTITY);
         let (lit, dark) = (model_colors(&lit), model_colors(&dark));
         assert_eq!(lit.len(), dark.len());
         assert!(!lit.is_empty());

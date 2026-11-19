@@ -1022,9 +1022,9 @@ fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: 
         ..HandStyle::default()
     };
     let using = match name {
-        "hand-block-old" | "hand-block-new" => HandUse::Block,
+        "hand-block-old" | "hand-block-new" | "hand-block-hit" => HandUse::Block,
         "hand-bow-old" | "hand-bow-new" => HandUse::Bow { drawn: 14.0 },
-        "hand-eat-old" | "hand-eat-new" => HandUse::Eat {
+        "hand-eat-old" | "hand-eat-new" | "hand-drink" => HandUse::Eat {
             remaining: 12.0,
             total: 32.0,
         },
@@ -1033,9 +1033,16 @@ fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: 
     let pose = HandPose {
         style: old,
         using,
+        lowered: if name == "hand-equip" { 0.25 } else { 0.0 },
+        swing: if matches!(name, "hand-swing" | "hand-block-hit") {
+            0.35
+        } else {
+            0.0
+        },
         pitch: if name == "hand-map" { 60.0 } else { 0.0 },
         ..HandPose::default()
     };
+    let light = pose.light(0.0);
     let lighting = renderer.world().lighting();
     let lamp = match name {
         "hand-night" => lighting.light(15, 0),
@@ -1082,6 +1089,7 @@ fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: 
                 skin: None,
                 textured,
                 sleeve: true,
+                light,
             };
             let arms = pose.map_arms();
             mesh.hand_arm(arms.right, &arm);
@@ -1102,9 +1110,16 @@ fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: 
     }
     let worn = match name {
         "hand-sword" | "hand-night" | "hand-cave" | "hand-torch" | "hand-block-old"
-        | "hand-block-new" => Some(Worn::plain(276)),
-        "hand-bow-old" | "hand-bow-new" => Some(Worn::plain(261)),
-        "hand-eat-old" | "hand-eat-new" => Some(Worn::plain(260)),
+        | "hand-block-new" | "hand-block-hit" | "hand-swing" | "hand-equip" => {
+            Some(Worn::plain(276))
+        }
+        "hand-bow-idle" | "hand-bow-old" | "hand-bow-new" => Some(Worn::plain(261)),
+        "hand-apple" | "hand-eat-old" | "hand-eat-new" => Some(Worn::plain(260)),
+        "hand-pickaxe" => Some(Worn::plain(278)),
+        "hand-potion" | "hand-drink" => Some(Worn {
+            damage: 8194,
+            ..Worn::plain(373)
+        }),
         "hand-glint" | "hand-glint-green" => Some(Worn {
             enchanted: true,
             ..Worn::plain(276)
@@ -1130,14 +1145,20 @@ fn hand_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, textured: 
                 skin: None,
                 textured,
                 sleeve: true,
+                light,
             },
         );
         return;
     };
-    if let Some(held) = icons.held(&worn) {
+    let held = match using {
+        HandUse::Bow { drawn } => icons.held_named(crate::hand::bow_model(drawn), &worn),
+        _ => icons.held(&worn),
+    };
+    if let Some(held) = held {
         mesh.hand_item(
-            pose.item() * first_person_display_matrix(&held.model.first_person, held.model.block),
+            pose.item() * first_person_display_matrix(&held.model.first_person),
             &held,
+            light,
         );
     }
 }
@@ -2477,7 +2498,13 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
     if let Some(
         name @ ("hand-empty"
         | "hand-sword"
+        | "hand-pickaxe"
         | "hand-block"
+        | "hand-apple"
+        | "hand-bow-idle"
+        | "hand-potion"
+        | "hand-swing"
+        | "hand-equip"
         | "hand-chest"
         | "hand-skull"
         | "hand-banner"
@@ -2490,9 +2517,11 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         | "hand-glint-green"
         | "hand-block-old"
         | "hand-block-new"
+        | "hand-block-hit"
         | "hand-bow-old"
         | "hand-bow-new"
         | "hand-eat-old"
+        | "hand-drink"
         | "hand-eat-new"),
     ) = scene.name
     {
