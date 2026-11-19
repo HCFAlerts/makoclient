@@ -244,7 +244,12 @@ mod tests {
         let mut maps = Maps::default();
         for id in 0..300 {
             let data = vec![(id % 60) as u8 * 4 + 2; MAP_PIXELS];
-            maps.update(id, 0, std::iter::empty(), Some(patch(0, 0, 128, 128, &data)));
+            maps.update(
+                id,
+                0,
+                std::iter::empty(),
+                Some(patch(0, 0, 128, 128, &data)),
+            );
         }
         for id in 0..300 {
             let map = maps.get(id).unwrap();

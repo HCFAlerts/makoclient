@@ -11,13 +11,25 @@ struct Entry {
     frame: u64,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct MapSlots {
     entries: [Option<Entry>; MAP_SLOTS as usize],
     clock: u64,
     frame: u64,
     pixels: Vec<u8>,
     icons: Vec<MapCardIcon>,
+}
+
+impl Default for MapSlots {
+    fn default() -> Self {
+        Self {
+            entries: std::array::from_fn(|_| None),
+            clock: 0,
+            frame: 0,
+            pixels: Vec::new(),
+            icons: Vec::new(),
+        }
+    }
 }
 
 impl MapSlots {

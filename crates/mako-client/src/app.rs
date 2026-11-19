@@ -5235,7 +5235,8 @@ impl App {
                 }
                 let (x, y, z) = entity.smoothed_position();
                 let at = Vec3::new(x as f32, y as f32, z as f32);
-                if !frustum.intersects_aabb(at - Vec3::splat(OBJECT_CULL), at + Vec3::splat(OBJECT_CULL))
+                if !frustum
+                    .intersects_aabb(at - Vec3::splat(OBJECT_CULL), at + Vec3::splat(OBJECT_CULL))
                 {
                     return None;
                 }
