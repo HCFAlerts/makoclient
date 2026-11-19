@@ -1468,7 +1468,7 @@ fn horizon_view(terrain: &mako_integrated_server::Terrain, name: &str) -> Option
             (eye(x, z, 30.0), 0.0, -0.12)
         }
         "horizon-mountains" => {
-            let (x, z) = find(&|x, z| terrain.surface(x, z).height >= 120)?;
+            let (x, z) = find(&|x, z| terrain.surface(x, z).height >= 96)?;
             (eye(x, z + 300, 20.0), 0.0, 0.02)
         }
         "horizon-ocean" => {
