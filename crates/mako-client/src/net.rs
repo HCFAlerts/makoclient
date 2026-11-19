@@ -1568,6 +1568,7 @@ mod tests {
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
+            stream.set_nodelay(true).unwrap();
             let mut s = Server {
                 reader: BufReader::new(stream.try_clone().unwrap()),
                 stream,
@@ -1602,13 +1603,10 @@ mod tests {
                 flags: 0,
             });
             let before_poll = [s.read_id(), s.read_id()];
-            s.stream
-                .set_read_timeout(Some(Duration::from_millis(300)))
-                .unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            s.stream.set_nonblocking(true).unwrap();
             let early = s.codec.read_frame(&mut s.reader).is_ok();
-            s.stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
+            s.stream.set_nonblocking(false).unwrap();
             polled_tx.send(()).unwrap();
             let after_poll = [s.read(), s.read()];
             let _ = finish_rx.recv();
@@ -1618,14 +1616,13 @@ mod tests {
         let mut net = NetSession::connect(&target).unwrap();
         let mut world = World::new();
         let mut teleported = false;
-        let mut waited = std::time::Instant::now();
-        while polled_rx.try_recv().is_err() {
-            assert!(waited.elapsed() < Duration::from_secs(5));
-            std::thread::sleep(Duration::from_millis(5));
+        if let Err(error) = polled_rx.recv_timeout(Duration::from_secs(5)) {
+            panic!("the server did not reach the poll point: {error}");
         }
-        waited = std::time::Instant::now();
+        let waited = std::time::Instant::now();
         while !teleported {
             assert!(waited.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(1));
             let changes = net.poll(&mut world).unwrap();
             teleported = changes
                 .player
