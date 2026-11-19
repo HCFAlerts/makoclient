@@ -1806,10 +1806,16 @@ fn objects_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, texture
                     small: i == 4,
                     arms,
                     base,
+                    visible: true,
                     armour,
                     hurt: false,
                 };
-                mesh.armor_stand(&stand, if i == 3 { sword.as_ref() } else { None }, day);
+                mesh.armor_stand(
+                    &stand,
+                    if i == 3 { sword.as_ref() } else { None },
+                    None,
+                    day,
+                );
             }
         }
         "objects-projectiles" => {
@@ -1894,10 +1900,11 @@ fn objects_scene(renderer: &mut Renderer, icons: &ItemIcons, name: &str, texture
                 small: false,
                 arms: true,
                 base: true,
+                visible: true,
                 armour,
                 hurt: false,
             };
-            mesh.armor_stand(&stand, icons.held(&sword).as_ref(), day);
+            mesh.armor_stand(&stand, icons.held(&sword).as_ref(), None, day);
             let mut player = snapshot_player(
                 Vec3::new(x + 2.0, lift, z + 4.0),
                 170.0,

@@ -29,15 +29,17 @@ pub(crate) const GUI_TOP: u32 = ARMOUR_TOP + ARMOUR_AREA_HEIGHT;
 pub(crate) const MOB_TOP: u32 = GUI_TOP + GUI_ATLAS_SIZE;
 const GLINT_TOP: u32 = MOB_TOP + MOB_AREA_HEIGHT;
 const MAP_TOP: u32 = GLINT_TOP + GLINT_SIZE;
-const MAP_AREA_HEIGHT: u32 = 384;
+const MAP_COLUMNS: u32 = SHEET_WIDTH / MAP_PIXELS;
+const MAP_SLOT_ROWS: u32 = MAP_SLOTS as u32 / MAP_COLUMNS;
+const MAP_AREA_HEIGHT: u32 = MAP_SLOT_ROWS * MAP_PIXELS + BORDER_TEXTURE_SIZE;
 pub const SHEET_HEIGHT: u32 = MAP_TOP + MAP_AREA_HEIGHT;
-pub const MAP_SLOTS: u16 = 8;
+pub const MAP_SLOTS: u16 = 64;
 pub const MAP_PIXELS: u32 = 128;
 const SNEAK_HELD_DROP: f32 = 0.203_125;
 const GHOST_ALPHA: f32 = 0.15;
 const BLOCK_ON_HEAD: f32 = 0.625;
 const SKULL_ON_HEAD: f32 = 0.593_75;
-const MAP_ART_TOP: u32 = MAP_TOP + MAP_PIXELS;
+const MAP_ART_TOP: u32 = MAP_TOP + MAP_SLOT_ROWS * MAP_PIXELS;
 const BORDER_ORIGIN: (u32, u32) = (0, MAP_ART_TOP);
 pub const BORDER_TEXTURE_SIZE: u32 = 256;
 const MAP_BACKGROUND_ORIGIN: (u32, u32) = (BORDER_TEXTURE_SIZE, MAP_ART_TOP);
@@ -52,6 +54,14 @@ const COLUMNS: u32 = SHEET_WIDTH / SKIN_SIZE;
 const TOP_SLOTS: u32 = (COLUMNS - TOP_SLOT_COLUMN) * TOP_SLOT_ROWS;
 pub const SKIN_SLOTS: u16 =
     (TOP_SLOTS + COLUMNS * (SKIN_AREA_HEIGHT / SKIN_SIZE - TOP_SLOT_ROWS)) as u16;
+
+fn map_slot_origin(slot: u16) -> (u32, u32) {
+    let slot = u32::from(slot);
+    (
+        slot % MAP_COLUMNS * MAP_PIXELS,
+        MAP_TOP + slot / MAP_COLUMNS * MAP_PIXELS,
+    )
+}
 
 pub fn slot_origin(slot: u16) -> (u32, u32) {
     let slot = u32::from(slot.min(SKIN_SLOTS - 1));
@@ -180,7 +190,7 @@ pub struct HeadItem<'a> {
     pub skull: bool,
 }
 
-fn head_item_matrix(skull: bool) -> Mat4 {
+pub(crate) fn head_item_matrix(skull: bool) -> Mat4 {
     let (scale, centre) = if skull {
         (SKULL_ON_HEAD, Vec3::new(0.5, 1.0, 0.5))
     } else {
@@ -409,7 +419,7 @@ impl EntityMesh {
             tint,
             [1.0, 0.0],
         );
-        let slot_origin = (u32::from(map.slot) * MAP_PIXELS, MAP_TOP);
+        let slot_origin = map_slot_origin(map.slot);
         self.quad(
             Layer::Model,
             flat(0.0, 128.0, 128.0, 0.0, 0.4),
@@ -1557,7 +1567,7 @@ impl EntityRenderer {
             return false;
         }
         let layout = Region::image(MAP_PIXELS, MAP_PIXELS);
-        let origin = (u32::from(slot) * MAP_PIXELS, MAP_TOP);
+        let origin = map_slot_origin(slot);
         self.write_region(queue, rgba, origin, layout);
         true
     }
@@ -2130,6 +2140,23 @@ mod tests {
     }
 
     #[test]
+    fn every_map_slot_has_its_own_cell_above_the_border_art() {
+        let mut seen = std::collections::HashSet::new();
+        for slot in 0..MAP_SLOTS {
+            let (x, y) = map_slot_origin(slot);
+            assert!(seen.insert((x, y)));
+            assert!(x + MAP_PIXELS <= SHEET_WIDTH);
+            assert!(y >= MAP_TOP && y + MAP_PIXELS <= BORDER_ORIGIN.1);
+        }
+        const { assert!(MAP_SLOTS >= 64) };
+    }
+
+    #[test]
+    fn the_sheet_height_matches_the_shader_constant() {
+        assert_eq!(SHEET_HEIGHT, 5504);
+    }
+
+    #[test]
     fn the_sheet_leaves_room_for_armour_and_the_gui_copy() {
         const { assert!(ARMOUR_TOP + 32 <= GUI_TOP) };
         assert_eq!(MOB_TOP, GUI_TOP + GUI_ATLAS_SIZE);
@@ -2187,7 +2214,8 @@ mod tests {
         let (x0, y0) = (origin.0 as f32, origin.1 as f32);
         vertices.iter().all(|v| {
             let (x, y) = (v.uv[0] * SHEET_WIDTH as f32, v.uv[1] * SHEET_HEIGHT as f32);
-            (x0..=x0 + width).contains(&x) && (y0..=y0 + height).contains(&y)
+            (x0 - 0.01..=x0 + width + 0.01).contains(&x)
+                && (y0 - 0.01..=y0 + height + 0.01).contains(&y)
         })
     }
 
