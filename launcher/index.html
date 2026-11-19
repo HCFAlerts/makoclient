@@ -160,6 +160,7 @@
                 hidden
               ></ul>
             </div>
+            <div class="quick-servers" id="quick-servers" hidden></div>
           </div>
           <div class="hero-corner start">
             <div class="launch-status" id="launch-status" hidden>
@@ -191,21 +192,52 @@
               Changelog <span data-icon="arrow"></span>
             </button>
           </div>
-          <div class="release-strip">
-            <button class="release-entry" type="button" data-page="servers">
-              <span class="entry-icon" data-icon="server"></span
-              ><span class="entry-text">Server browser and saved servers</span
-              ><span data-icon="arrow"></span>
+          <div class="news-grid">
+            <button class="news-card" type="button" data-news="changelog">
+              <span
+                class="news-art"
+                data-art="breach"
+                data-focus="150,48"
+                aria-hidden="true"
+              ></span
+              ><span class="news-body"
+                ><span class="news-tag">Update</span
+                ><span class="news-title" id="news-release"
+                  >Mako Launcher 0.1.0</span
+                ><span class="news-text"
+                  >Microsoft sign-in, automatic updates and a new Play page.</span
+                ></span
+              >
             </button>
-            <button class="release-entry" type="button" data-page="mods">
-              <img
-                class="entry-icon"
-                src="assets/peakstone.svg"
-                alt=""
-                width="24"
-                height="24"
-              /><span class="entry-text">Peakstone Mods</span
-              ><span data-icon="arrow"></span>
+            <button class="news-card" type="button" data-page="servers">
+              <span
+                class="news-art"
+                data-art="isle"
+                data-focus="118,52"
+                aria-hidden="true"
+              ></span
+              ><span class="news-body"
+                ><span class="news-tag">In game</span
+                ><span class="news-title">Server browser</span
+                ><span class="news-text"
+                  >Browse, join and save servers from the title screen.</span
+                ></span
+              >
+            </button>
+            <button class="news-card" type="button" data-page="mods">
+              <span
+                class="news-art"
+                data-art="dusk"
+                data-focus="80,78"
+                aria-hidden="true"
+              ></span
+              ><span class="news-body"
+                ><span class="news-tag">Coming soon</span
+                ><span class="news-title">Peakstone Mods</span
+                ><span class="news-text"
+                  >Fair mods that any server can turn off.</span
+                ></span
+              >
             </button>
           </div>
         </section>

@@ -12,6 +12,7 @@ base64.workspace = true
 keyring = "4.2"
 mako-assets.workspace = true
 mako-auth.workspace = true
+mako-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tauri = "2.12.5"

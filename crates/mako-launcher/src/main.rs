@@ -6,6 +6,7 @@ mod mods;
 mod preferences;
 mod process;
 mod roster;
+mod servers;
 mod update;
 mod versions;
 
@@ -126,6 +127,39 @@ fn client_running(app: &tauri::AppHandle) -> bool {
 
 #[tauri::command]
 async fn launch_client(app: tauri::AppHandle, state: State<'_, Mutex<Launcher>>) -> CommandResult {
+    start_client(app, state, None).await
+}
+
+#[tauri::command]
+async fn join_server(
+    app: tauri::AppHandle,
+    state: State<'_, Mutex<Launcher>>,
+    address: String,
+) -> CommandResult {
+    if !servers::valid_address(&address) {
+        return Err("That server address is not valid.".into());
+    }
+    start_client(app, state, Some(address)).await
+}
+
+#[tauri::command]
+fn saved_servers() -> Vec<servers::Saved> {
+    servers::load(servers::game_config_dir().as_deref())
+}
+
+#[tauri::command]
+async fn ping_server(address: String) -> std::result::Result<servers::Reach, String> {
+    tauri::async_runtime::spawn_blocking(move || servers::ping(&address))
+        .await
+        .map_err(|_| "Could not reach the server.".to_string())?
+        .map_err(|error| format!("{error:#}"))
+}
+
+async fn start_client(
+    app: tauri::AppHandle,
+    state: State<'_, Mutex<Launcher>>,
+    connect: Option<String>,
+) -> CommandResult {
     let accounts = with_launcher(state.clone(), |launcher| {
         if launcher.updates.installing() {
             anyhow::bail!("Wait for the launcher update to finish.");
@@ -143,7 +177,7 @@ async fn launch_client(app: tauri::AppHandle, state: State<'_, Mutex<Launcher>>)
     let snapshot = with_launcher(state, |launcher| {
         launcher.launch_in_progress = false;
         let session = session.map_err(anyhow::Error::msg)?;
-        let args = process::arguments(&launcher.preferences, session.as_ref())?;
+        let args = process::arguments(&launcher.preferences, session.as_ref(), connect.as_deref())?;
         launcher.process.launch(
             &launcher.client_path,
             &launcher.log_path,
@@ -422,7 +456,7 @@ fn main() -> Result<()> {
             accounts.restore();
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, sign_in, cancel_sign_in, sign_out, switch_account, remove_account, stop_client, read_client_log, check_for_updates, install_update])
+        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, join_server, saved_servers, ping_server, sign_in, cancel_sign_in, sign_out, switch_account, remove_account, stop_client, read_client_log, check_for_updates, install_update])
         .run(tauri::generate_context!())
         .context("Could not run Mako launcher.")
 }

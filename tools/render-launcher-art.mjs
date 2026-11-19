@@ -161,7 +161,7 @@ function ocean() {
   function drawStars() {
     const clear = MOON.r * 2.7;
     const bright = [];
-    for (let i = 0; i < 150; i++) {
+    for (let i = 0; i < 230; i++) {
       const x = Math.floor(random() * W);
       const y = Math.floor((1 - Math.sqrt(random())) * (HORIZON - 14));
       const roll = random();
@@ -369,6 +369,34 @@ function ocean() {
     }
   }
 
+  function drawMilkyWay() {
+    for (let y = 0; y < HORIZON - 20; y++) {
+      const v = y / HORIZON;
+      for (let x = 0; x < W; x++) {
+        const center = 118 - x * 0.34 + (noise(x / 44, 0.5, 77) - 0.5) * 14;
+        const off = Math.abs(y - center) / 20;
+        if (off > 1) continue;
+        const moon = distance(x, y, MOON.x, MOON.y) / (MOON.r * 3.4);
+        if (moon < 1) continue;
+        const fade = Math.min(1, (330 - x) / 90) * Math.min(1, moon - 1 + 0.3);
+        if (fade <= 0) continue;
+        const cloud = noise(x / 22, y / 12, 501);
+        const k = smooth(1 - off) * cloud * fade;
+        if (k < 0.2) continue;
+        const glow = Math.max(0, 1 - distance(x, y, MOON.x, MOON.y) / 130);
+        const base = v * (0.62 + 0.38 * v) + glow * glow * 0.16;
+        put(x, y, band(SKY, base + k * 0.2, x, y));
+      }
+    }
+    for (let i = 0; i < 90; i++) {
+      const x = Math.floor(random() * 330);
+      const center = 118 - x * 0.34 + (noise(x / 44, 0.5, 77) - 0.5) * 14;
+      const y = Math.round(center + (random() + random() - 1) * 16);
+      if (y < 0 || y > HORIZON - 20) continue;
+      put(x, y, STAR[2]);
+    }
+  }
+
   function drawLighthouse() {
     const { x: cx, base } = LIGHTHOUSE;
     const LIT = ["#b4c6de", "#21436f"];
@@ -414,6 +442,7 @@ function ocean() {
   }
 
   drawSky();
+  drawMilkyWay();
   drawStars();
   drawMoon();
   const haze = ridge([

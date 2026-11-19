@@ -3305,6 +3305,7 @@ dependencies = [
  "keyring",
  "mako-assets",
  "mako-auth",
+ "mako-protocol",
  "serde",
  "serde_json",
  "tauri",

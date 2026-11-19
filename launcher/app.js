@@ -22,7 +22,10 @@ let polling = false;
 let updateNotice = null;
 let sessionNotice = null;
 let launchAfterSignIn = false;
-let startAfterSignIn = "launch_client";
+let startAfterSignIn = null;
+let savedServers = [];
+const serverReach = new Map();
+const SERVER_POLL = 60000;
 
 const defaults = {
   player_name: "MakoDev",
@@ -233,6 +236,9 @@ function updateSession() {
   $("#session-status").textContent = `Running • ${state.preferences.game_version}`;
   $("#stop").disabled = busy;
   $("#game-version").disabled = busy || session.running;
+  document.querySelectorAll(".quick-server").forEach((button) => {
+    button.disabled = launch.disabled;
+  });
   renderSessionNotice(session);
   renderUpdate();
   for (const input of settingInputs()) {
@@ -294,6 +300,7 @@ function renderUpdate() {
   $("#about-version").textContent = version;
   $("#footer-version").textContent = `Mako Launcher ${version}`;
   $("#build-title").textContent = `Changelog · ${version}`;
+  $("#news-release").textContent = `Mako Launcher ${version}`;
   const badge = environment(version);
   $("#env-badge").hidden = !badge;
   if (badge) {
@@ -600,10 +607,10 @@ function resumeLaunch(current) {
   if (!launchAfterSignIn || pending !== null) return;
   if (current.phase === "signed_in") {
     launchAfterSignIn = false;
-    const start = startAfterSignIn;
-    startAfterSignIn = "launch_client";
+    const next = startAfterSignIn ?? { command: "launch_client" };
+    startAfterSignIn = null;
     if (accountDrawer.open) accountDrawer.close();
-    setTimeout(() => launch(start));
+    setTimeout(() => launch(next.command, next.args));
   } else if (["signed_out", "failed"].includes(current.phase)) {
     launchAfterSignIn = false;
   }
@@ -815,11 +822,11 @@ async function save(preferences) {
   if (!state.warning && !preview) notice(null);
 }
 
-async function launch(start = "launch_client") {
+async function launch(command = "launch_client", args = undefined) {
   if (state.session.running) return;
   if (needsSignIn()) {
     launchAfterSignIn = true;
-    startAfterSignIn = start;
+    startAfterSignIn = { command, args };
     openAccountDrawer();
     updateSession();
     if (["signed_out", "failed"].includes(account().phase))
@@ -832,12 +839,98 @@ async function launch(start = "launch_client") {
     updateSession();
     return;
   }
-  await run(
-    "launch",
-    start,
-    undefined,
-    () => notice(null),
+  await run("launch", command, args, () => notice(null));
+}
+
+const previewServers = [
+  { name: "Local test server", address: "127.0.0.1:25570", icon: null },
+  { name: "Practice", address: "practice.example", icon: null },
+  { name: "Bridge duels", address: "duels.example", icon: null },
+];
+
+function reachText(reach) {
+  if (reach === undefined) return ["checking", "Checking…"];
+  if (reach === null) return ["offline", "Offline"];
+  const players = reach.online.toLocaleString("en-US");
+  return ["online", `${players} online`];
+}
+
+function serverButton(server) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "quick-server";
+  const reach = serverReach.get(server.address);
+  button.title = reach
+    ? `Join ${server.address} · ${reach.latency_ms} ms`
+    : `Join ${server.address}`;
+  button.dataset.address = server.address;
+  const icon = document.createElement(server.icon ? "img" : "span");
+  icon.className = "server-icon";
+  if (server.icon) {
+    icon.src = server.icon;
+    icon.alt = "";
+  } else icon.dataset.icon = "server";
+  const name = document.createElement("span");
+  name.className = "server-name";
+  name.textContent = server.name || server.address;
+  const meta = document.createElement("span");
+  meta.className = "server-meta";
+  const [phase, label] = reachText(reach);
+  meta.dataset.state = phase;
+  meta.textContent = label;
+  button.append(icon, name, meta);
+  button.addEventListener("click", () =>
+    launch("join_server", { address: server.address }),
   );
+  return button;
+}
+
+function renderServers() {
+  const box = $("#quick-servers");
+  if (savedServers.length === 0) {
+    const empty = document.createElement("button");
+    empty.type = "button";
+    empty.className = "quick-empty";
+    empty.textContent = "No saved servers yet";
+    empty.title = "Save servers in the game's Multiplayer screen to join them from here";
+    empty.addEventListener("click", () => page("servers"));
+    box.replaceChildren(empty);
+  } else box.replaceChildren(...savedServers.map(serverButton));
+  decorate(box);
+  box.hidden = false;
+  updateSession();
+}
+
+async function pingServers() {
+  await Promise.all(
+    savedServers.map(async ({ address }) => {
+      try {
+        serverReach.set(
+          address,
+          preview
+            ? { online: 3 + address.length * 37, max: 500, latency_ms: 24 }
+            : await invoke("ping_server", { address }),
+        );
+      } catch {
+        serverReach.set(address, null);
+      }
+    }),
+  );
+  renderServers();
+}
+
+async function loadServers() {
+  try {
+    savedServers = preview
+      ? previewOptions.has("servers")
+        ? previewServers
+        : []
+      : await invoke("saved_servers");
+  } catch {
+    savedServers = [];
+  }
+  renderServers();
+  await pingServers();
 }
 
 $("#launch").addEventListener("click", () => launch("launch_client"));
@@ -921,6 +1014,9 @@ if (appWindow) {
   $("#window-close").addEventListener("click", () => appWindow.close());
 }
 $("#whats-new").addEventListener("click", () => $("#build-dialog").showModal());
+$("[data-news=changelog]").addEventListener("click", () =>
+  $("#build-dialog").showModal(),
+);
 $("#close-build").addEventListener("click", () => $("#build-dialog").close());
 $("#build-done").addEventListener("click", () => $("#build-dialog").close());
 
@@ -1073,6 +1169,10 @@ try {
   if (state.updated_to)
     notify(`Updated to Mako Launcher ${state.updated_to}.`, 8000);
   document.body.dataset.ready = "true";
+  loadServers();
+  setInterval(() => {
+    if (!document.hidden && document.body.dataset.page === "play") loadServers();
+  }, SERVER_POLL);
   setInterval(() => {
     if (!document.hidden) refresh();
   }, STATE_POLL);
