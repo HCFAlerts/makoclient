@@ -185,7 +185,7 @@ impl TileView {
             return;
         }
         let shown = |at: &[i32; 3]| mobs && near(*at, eye);
-        for &at in self.mesh.books.iter().filter(|at| shown(*at)) {
+        for &at in self.mesh.books.iter().filter(|at| shown(at)) {
             let Some((yaw, pose)) = self.books.pose(at) else {
                 continue;
             };

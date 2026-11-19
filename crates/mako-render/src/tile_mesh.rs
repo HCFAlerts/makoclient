@@ -1410,7 +1410,7 @@ mod tests {
     fn banner_swing_stays_small_repeats_and_differs_by_position() {
         for i in 0..200 {
             let angle = banner_swing([3, 70, -9], i as f32 * 0.7);
-            assert!(angle <= -0.0025 * PI + 1e-6 && angle >= -0.0225 * PI - 1e-6);
+            assert!((-0.0225 * PI - 1e-6..=-0.0025 * PI + 1e-6).contains(&angle));
         }
         let a = banner_swing([1, 64, 1], 12.5);
         assert!((a - banner_swing([1, 64, 1], 112.5)).abs() < 1e-5);
