@@ -403,7 +403,7 @@ pub fn run(
         "lod": app.lod_end.map(|lod| json!({
             "resident_tiles": lod.resident_tiles,
             "gpu_mb": lod.gpu_bytes as f64 / 1048576.0,
-            "vertices": lod.vertices,
+            "quads": lod.quads,
             "avg_drawn_tiles": app.lod_drawn as f64 / stats_frames,
             "avg_drawn_triangles": app.lod_triangles as f64 / stats_frames,
             "built_tiles": lod.built_tiles,
