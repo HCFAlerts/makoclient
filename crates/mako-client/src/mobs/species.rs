@@ -15,6 +15,10 @@ const ITEM_COOKED_CHICKEN: u16 = 366;
 const ITEM_ROTTEN_FLESH: u16 = 367;
 const ITEM_STRING: u16 = 287;
 const ITEM_SPIDER_EYE: u16 = 375;
+const ITEM_DYE: u16 = 351;
+const ITEM_RAW_RABBIT: u16 = 411;
+const ITEM_COOKED_RABBIT: u16 = 412;
+const ITEM_RABBIT_HIDE: u16 = 415;
 const BLOCK_WOOL: u16 = 35;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -27,6 +31,12 @@ pub enum Species {
     Skeleton,
     Creeper,
     Spider,
+    Squid,
+    Wolf,
+    Mooshroom,
+    Ocelot,
+    Horse,
+    Rabbit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,8 +63,22 @@ impl Species {
         Species::Creeper,
         Species::Spider,
     ];
-    pub const PASSIVE: [Species; 4] =
-        [Species::Sheep, Species::Pig, Species::Chicken, Species::Cow];
+    pub const ALL: [Species; 14] = [
+        Species::Pig,
+        Species::Cow,
+        Species::Sheep,
+        Species::Chicken,
+        Species::Zombie,
+        Species::Skeleton,
+        Species::Creeper,
+        Species::Spider,
+        Species::Squid,
+        Species::Wolf,
+        Species::Mooshroom,
+        Species::Ocelot,
+        Species::Horse,
+        Species::Rabbit,
+    ];
 
     pub fn entity_kind(self) -> u8 {
         match self {
@@ -66,14 +90,27 @@ impl Species {
             Self::Sheep => 91,
             Self::Cow => 92,
             Self::Chicken => 93,
+            Self::Squid => 94,
+            Self::Wolf => 95,
+            Self::Mooshroom => 96,
+            Self::Ocelot => 98,
+            Self::Horse => 100,
+            Self::Rabbit => 101,
         }
     }
 
     pub fn from_entity_kind(kind: u8) -> Option<Self> {
-        Self::HOSTILE
+        Self::ALL
             .into_iter()
-            .chain(Self::PASSIVE)
             .find(|species| species.entity_kind() == kind)
+    }
+
+    pub fn is_aquatic(self) -> bool {
+        self == Self::Squid
+    }
+
+    pub fn is_ageable(self) -> bool {
+        !self.is_hostile() && self != Self::Squid
     }
 
     pub fn is_hostile(self) -> bool {
@@ -88,9 +125,11 @@ impl Species {
 
     pub fn max_health(self) -> f32 {
         match self {
-            Self::Pig | Self::Cow => 10.0,
-            Self::Sheep => 8.0,
+            Self::Pig | Self::Cow | Self::Mooshroom | Self::Ocelot | Self::Squid => 10.0,
+            Self::Sheep | Self::Wolf => 8.0,
             Self::Chicken => 4.0,
+            Self::Rabbit => 3.0,
+            Self::Horse => 22.0,
             Self::Spider => 16.0,
             Self::Zombie | Self::Skeleton | Self::Creeper => 20.0,
         }
@@ -98,9 +137,12 @@ impl Species {
 
     pub fn speed(self) -> f64 {
         match self {
-            Self::Cow => 0.1,
+            Self::Cow | Self::Mooshroom => 0.1,
+            Self::Horse => 0.11,
             Self::Sheep => 0.115,
             Self::Pig | Self::Chicken => 0.12,
+            Self::Wolf | Self::Ocelot | Self::Rabbit => 0.15,
+            Self::Squid => 0.0,
             Self::Zombie => 0.17,
             Self::Skeleton | Self::Creeper => 0.185,
             Self::Spider => 0.24,
@@ -135,19 +177,14 @@ impl Species {
         }
     }
 
-    pub fn weight(self) -> u32 {
-        match self {
-            Self::Sheep => 12,
-            Self::Pig | Self::Chicken => 10,
-            Self::Cow => 8,
-            _ => 100,
-        }
-    }
-
     pub fn drops(self, colour: u8) -> Vec<Drop> {
         match self {
             Self::Pig => vec![drop(ITEM_PORKCHOP, 1, 3)],
-            Self::Cow => vec![drop(ITEM_LEATHER, 0, 2), drop(ITEM_BEEF, 1, 3)],
+            Self::Cow | Self::Mooshroom => vec![drop(ITEM_LEATHER, 0, 2), drop(ITEM_BEEF, 1, 3)],
+            Self::Horse => vec![drop(ITEM_LEATHER, 0, 2)],
+            Self::Rabbit => vec![drop(ITEM_RABBIT_HIDE, 0, 1), drop(ITEM_RAW_RABBIT, 0, 1)],
+            Self::Squid => vec![drop(ITEM_DYE, 1, 3)],
+            Self::Wolf | Self::Ocelot => Vec::new(),
             Self::Sheep => vec![Drop {
                 item: BLOCK_WOOL,
                 damage: i16::from(colour & 15),
@@ -168,6 +205,7 @@ pub fn cooked(item: u16) -> u16 {
         ITEM_PORKCHOP => ITEM_COOKED_PORKCHOP,
         ITEM_BEEF => ITEM_STEAK,
         ITEM_CHICKEN => ITEM_COOKED_CHICKEN,
+        ITEM_RAW_RABBIT => ITEM_COOKED_RABBIT,
         other => other,
     }
 }

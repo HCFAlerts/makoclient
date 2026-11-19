@@ -69,3 +69,18 @@ fn floor_matches_java_at_integer_boundaries_and_overflow() -> Result {
     }
     Ok(())
 }
+
+#[test]
+fn skylight_subtracted_matches_java_for_two_days() -> Result {
+    let bytes = oracle("skylight", 12, 48000)?;
+    for record in bytes.as_chunks::<12>().0 {
+        let time = u64::from_be_bytes(record[0..8].try_into()?);
+        let expected = i32::from_be_bytes(record[8..12].try_into()?);
+        assert_eq!(
+            i32::from(mako_physics::skylight_subtracted(time)),
+            expected,
+            "time {time}"
+        );
+    }
+    Ok(())
+}

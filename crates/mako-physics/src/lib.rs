@@ -43,7 +43,7 @@ pub use drop_look::{
 pub use dropped::DroppedItem;
 pub use fall::{fall_damage, landing_multiplier};
 pub use lift::push_up_from_blocks;
-pub use math::{cos, floor_double, sin, sqrt_float};
+pub use math::{cos, floor_double, sin, skylight_subtracted, sqrt_float};
 pub use player::{
     Abilities, Effects, EntityAction, Input, MovePacket, Player, SentState, TickOutput,
 };

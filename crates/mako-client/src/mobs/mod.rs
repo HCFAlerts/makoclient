@@ -1,4 +1,5 @@
 mod combat;
+mod egg;
 mod explosion;
 mod sounds;
 mod spawn;
@@ -12,28 +13,38 @@ use mako_physics::{Aabb, Player, Projectile, floor_double};
 use mako_world::{
     Entity, EntityKind, FLAG_BURNING, FixedPos, ItemStack, MetaValue, SLOT_HELD, World, Worn,
 };
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 pub use combat::{attack_wear, is_critical, player_damage};
+pub use egg::{use_on_block, use_on_mob};
 use explosion::{CREEPER_POWER, blast_cells, impact};
 pub use sounds::MobSound;
 use spawn::{
-    FAR_DESPAWN, HOSTILE_CAP, NEAR_DESPAWN, NEAR_DESPAWN_AGE, NEAR_DESPAWN_ODDS, PASSIVE_CAP,
-    PASSIVE_CYCLE, SPAWN_RING, cap, chunk_pack, hostile_pack, is_day, light_at, passive_pack,
-    settle_y, sky_darkness, spawn_area_chunks,
+    Category, FAR_DESPAWN, NEAR_DESPAWN, NEAR_DESPAWN_AGE, NEAR_DESPAWN_ODDS, PASSIVE_CYCLE, Round,
+    cap, category, chunk_packs, cycle, eligible_chunks, is_day, light_at, settle_y, sky_darkness,
 };
 pub use species::Species;
 use species::{ITEM_BOW, cooked, wool_colour};
-use walk::{Body, Drive, Shape, column_loaded, line_of_sight, steer, step, touches_block};
+use walk::{Body, Drive, Shape, column_loaded, line_of_sight, steer, step, swim, touches_block};
 
 use crate::net::EntityEvent;
 use crate::survival::{Damage, Rng, Survival};
 
 const FIRST_ID: i32 = 0x5000_0000;
-const MAX_MOBS: usize = 160;
-const MAX_ANIMALS: usize = 60;
+const MAX_MOBS: usize = 1200;
+const MAX_PARKED: usize = 4000;
+const PARK_EVERY: u64 = 20;
 const MAX_ARROWS: usize = 48;
-const MAX_SAVED: usize = 200;
+const BABY_AGE: i32 = -24_000;
+const MAX_GROWING: i64 = 24_000;
+const SWIM_EVERY: u32 = 40;
+const SWIM_SLOW: f64 = 0.05;
+const SWIM_FAST: f64 = 0.1;
+const SWIM_LIFT: f64 = 0.04;
+const SWIM_LOOKAHEAD: f64 = 5.0;
+const HORSE_VARIANTS: u32 = 7;
+const RABBIT_VARIANTS: u32 = 6;
+const MAX_SAVED: usize = 1000;
 const MAX_POPULATED: usize = 20_000;
 const MAX_COORD: f64 = 3.0e7;
 const FIXED_SCALE: f64 = 32.0;
@@ -73,7 +84,7 @@ const FUSE_TICKS: i32 = 30;
 const FUSE_START: f64 = 3.0;
 const FUSE_HOLD: f64 = 7.0;
 const SPIDER_BRIGHT: u8 = 9;
-const SPAWN_EVERY: u64 = 5;
+const ELIGIBLE_EVERY: u64 = 20;
 const TURN_RATE: f32 = 40.0;
 const VOID: f64 = -64.0;
 const FALL_SAFE: f32 = 3.0;
@@ -108,6 +119,9 @@ struct Mob {
     fuse: i32,
     stuck: u32,
     player_hit: u32,
+    idle: u32,
+    growing: i32,
+    heading: [f64; 3],
     synced: Option<(FixedPos, i8, bool, i32, u8)>,
 }
 
@@ -139,15 +153,23 @@ impl Mob {
             fuse: 0,
             stuck: 0,
             player_hit: 0,
+            idle: 0,
+            growing: 0,
+            heading: [0.0; 3],
             synced: None,
         }
     }
 
+    fn is_baby(&self) -> bool {
+        self.growing < 0
+    }
+
     fn shape(&self) -> Shape {
         let (width, height) = self.species.size();
+        let scale = if self.is_baby() { 0.5 } else { 1.0 };
         Shape {
-            half: width / 2.0,
-            height,
+            half: width * scale / 2.0,
+            height: height * scale,
         }
     }
 
@@ -171,6 +193,8 @@ struct Target {
     eye: [f64; 3],
     body: Aabb,
     alive: bool,
+    present: bool,
+    spawn: [f64; 3],
 }
 
 enum Action {
@@ -198,11 +222,16 @@ pub struct Mobs {
     list: Vec<Mob>,
     arrows: Vec<Arrow>,
     populated: FxHashSet<(i32, i32)>,
+    parked: FxHashMap<(i32, i32), Vec<Mob>>,
+    parked_total: usize,
+    eligible: Vec<(i32, i32)>,
+    born: Vec<(Species, [f64; 3])>,
+    grown: Vec<i32>,
     rng: Rng,
+    spawn_rng: Rng,
     chunk_seed: u64,
     next: i32,
     ticks: u64,
-    chunks: usize,
     scratch: Vec<Aabb>,
     actions: Vec<Action>,
     deaths: Vec<Death>,
@@ -210,6 +239,7 @@ pub struct Mobs {
     sounds: Vec<MobSound>,
     gone: Vec<i32>,
     spawning: bool,
+    hostiles: bool,
 }
 
 impl Default for Mobs {
@@ -263,11 +293,16 @@ impl Mobs {
             list: Vec::new(),
             arrows: Vec::new(),
             populated: FxHashSet::default(),
+            parked: FxHashMap::default(),
+            parked_total: 0,
+            eligible: Vec::new(),
+            born: Vec::new(),
+            grown: Vec::new(),
             rng,
+            spawn_rng: Rng::new(chunk_seed ^ 0xA5A5_5A5A_C3C3_3C3C),
             chunk_seed,
             next: 0,
             ticks: 0,
-            chunks: 0,
             scratch: Vec::new(),
             actions: Vec::new(),
             deaths: Vec::new(),
@@ -275,11 +310,16 @@ impl Mobs {
             sounds: Vec::new(),
             gone: Vec::new(),
             spawning: true,
+            hostiles: true,
         }
     }
 
-    pub fn stop_spawning(&mut self) {
-        self.spawning = false;
+    pub fn set_spawning(&mut self, enabled: bool) {
+        self.spawning = enabled;
+    }
+
+    pub fn set_difficulty(&mut self, difficulty: u8) {
+        self.hostiles = difficulty != 0;
     }
 
     pub fn clear(&mut self) {
@@ -299,10 +339,10 @@ impl Mobs {
         self.sounds.drain(..)
     }
 
-    fn count(&self, hostile: bool) -> usize {
+    fn count(&self, wanted: Category) -> usize {
         self.list
             .iter()
-            .filter(|mob| mob.species.is_hostile() == hostile)
+            .filter(|mob| category(mob.species) == wanted)
             .count()
     }
 
@@ -314,70 +354,123 @@ impl Mobs {
         self.next += 1;
         let yaw = (self.rng.unit() * 360.0) as f32 - 180.0;
         let mut mob = Mob::new(id, species, pos, yaw);
-        if species == Species::Sheep {
-            mob.colour = wool_colour(self.rng.below(1000));
-        }
+        mob.colour = match species {
+            Species::Sheep => wool_colour(self.rng.below(1000)),
+            Species::Horse => self.rng.below(HORSE_VARIANTS) as u8,
+            Species::Rabbit => self.rng.below(RABBIT_VARIANTS) as u8,
+            _ => 0,
+        };
         self.list.push(mob);
         Some(id)
     }
 
-    pub fn populate(&mut self, world: &World, chunk: (i32, i32), time: u64) {
-        if !self.spawning || !self.populated.insert(chunk) || self.count(false) >= MAX_ANIMALS {
+    pub fn spawn_egg(&mut self, species: Species, pos: [f64; 3], baby: bool) -> Option<i32> {
+        let id = self.add(species, pos)?;
+        if baby
+            && species.is_ageable()
+            && let Some(mob) = self.list.iter_mut().find(|mob| mob.id == id)
+        {
+            mob.growing = BABY_AGE;
+        }
+        Some(id)
+    }
+
+    pub fn mob_at(&self, id: i32) -> Option<(Species, [f64; 3])> {
+        self.list
+            .iter()
+            .find(|mob| mob.id == id && mob.alive())
+            .map(|mob| (mob.species, mob.body.pos))
+    }
+
+    pub fn populate(&mut self, world: &World, chunk: (i32, i32)) {
+        if let Some(waiting) = self.parked.remove(&chunk) {
+            self.parked_total -= waiting.len();
+            for mut mob in waiting {
+                if self.list.len() >= MAX_MOBS {
+                    break;
+                }
+                mob.synced = None;
+                self.list.push(mob);
+            }
+        }
+        if !self.spawning || !self.populated.insert(chunk) {
             return;
         }
-        let darkness = sky_darkness(time);
         let mut rng = chunk_rng(self.chunk_seed, chunk);
-        if let Some(pack) = chunk_pack(world, &mut rng, chunk, darkness, &mut self.scratch) {
+        for pack in chunk_packs(world, &mut rng, chunk, &mut self.scratch) {
             for spot in pack.spots {
                 self.add(pack.species, spot);
             }
         }
     }
 
-    fn spawn_cycle(&mut self, world: &World, target: &Target, time: u64) {
-        if !self.spawning {
+    fn park_unloaded(&mut self, world: &mut World) {
+        let loaded = |mob: &Mob| column_loaded(world, mob.body.pos[0], mob.body.pos[2]);
+        if self.list.iter().all(loaded) {
             return;
         }
-        if self.ticks.is_multiple_of(20) {
-            self.chunks = spawn_area_chunks(world, target.pos);
+        let (stay, away): (Vec<Mob>, Vec<Mob>) = std::mem::take(&mut self.list)
+            .into_iter()
+            .partition(|mob| column_loaded(world, mob.body.pos[0], mob.body.pos[2]));
+        self.list = stay;
+        for mut mob in away {
+            world.entities.remove(mob.id);
+            if mob.species.is_hostile() || !mob.alive() || self.parked_total >= MAX_PARKED {
+                continue;
+            }
+            mob.synced = None;
+            let chunk = (
+                floor_double(mob.body.pos[0]) >> 4,
+                floor_double(mob.body.pos[2]) >> 4,
+            );
+            self.parked.entry(chunk).or_default().push(mob);
+            self.parked_total += 1;
+        }
+    }
+
+    fn spawn_cycle(&mut self, world: &World, target: &Target, time: u64) {
+        if !self.spawning || !target.present {
+            return;
+        }
+        if self.ticks.is_multiple_of(ELIGIBLE_EVERY) || self.eligible.is_empty() {
+            eligible_chunks(world, target.pos, &mut self.eligible);
         }
         let darkness = sky_darkness(time);
-        if self.ticks.is_multiple_of(SPAWN_EVERY)
-            && target.alive
-            && self.count(true) < cap(HOSTILE_CAP, self.chunks)
-            && let Some(pack) = hostile_pack(
-                world,
-                &mut self.rng,
-                target.pos,
+        let rounds = [
+            (Category::Monster, self.hostiles),
+            (Category::Water, true),
+            (Category::Creature, self.ticks.is_multiple_of(PASSIVE_CYCLE)),
+        ];
+        let mut born = std::mem::take(&mut self.born);
+        let chunks = std::mem::take(&mut self.eligible);
+        for (wanted, due) in rounds {
+            let limit = cap(wanted.base_cap(), chunks.len());
+            let present = self.count(wanted);
+            if !due || present > limit || self.list.len() >= MAX_MOBS {
+                continue;
+            }
+            born.clear();
+            let round = Round {
+                category: wanted,
+                chunks: &chunks,
+                player: target.pos,
+                spawn: target.spawn,
                 darkness,
+                room: limit + 1 - present,
+            };
+            cycle(
+                world,
+                &mut self.spawn_rng,
+                &round,
                 &mut self.scratch,
-            )
-        {
-            for spot in pack.spots {
-                if self.count(true) < cap(HOSTILE_CAP, self.chunks) {
-                    self.add(pack.species, spot);
-                }
+                &mut born,
+            );
+            for &(species, spot) in &born {
+                self.add(species, spot);
             }
         }
-        if self.ticks.is_multiple_of(PASSIVE_CYCLE)
-            && self.count(false) < cap(PASSIVE_CAP, self.chunks)
-        {
-            let angle = self.rng.unit() * std::f64::consts::TAU;
-            let radius = SPAWN_RING.0 + self.rng.unit() * (SPAWN_RING.1 - SPAWN_RING.0);
-            let x = floor_double(target.pos[0] + angle.cos() * radius);
-            let z = floor_double(target.pos[2] + angle.sin() * radius);
-            if column_loaded(world, f64::from(x), f64::from(z))
-                && let Some(y) = settle_y(world, x, z, floor_double(target.pos[1]), 24, 24)
-                && let Some(pack) =
-                    passive_pack(world, &mut self.rng, [x, y, z], darkness, &mut self.scratch)
-            {
-                for spot in pack.spots {
-                    if self.count(false) < cap(PASSIVE_CAP, self.chunks) {
-                        self.add(pack.species, spot);
-                    }
-                }
-            }
-        }
+        self.born = born;
+        self.eligible = chunks;
     }
 
     pub fn tick(
@@ -394,7 +487,12 @@ impl Mobs {
             eye: player.eye_position(),
             body: player.bb,
             alive: survival.is_survival() && !survival.vitals().is_dead(),
+            present: !survival.vitals().is_dead(),
+            spawn: survival.spawn_cell().map(f64::from),
         };
+        if self.ticks.is_multiple_of(PARK_EVERY) {
+            self.park_unloaded(world);
+        }
         self.spawn_cycle(world, &target, time);
         self.actions.clear();
         let darkness = sky_darkness(time);
@@ -432,21 +530,25 @@ impl Mobs {
         if !column_loaded(world, mob.body.pos[0], mob.body.pos[2]) {
             return;
         }
-        let to_player = distance(mob.body.pos, target.pos);
-        if mob.species.is_hostile()
-            && (to_player > FAR_DESPAWN
-                || (to_player > NEAR_DESPAWN
-                    && mob.age > NEAR_DESPAWN_AGE
-                    && self.rng.one_in(NEAR_DESPAWN_ODDS)))
-        {
+        if mob.species.is_hostile() && self.wears_away(mob, target) {
             mob.gone = true;
             return;
+        }
+        if mob.growing < 0 {
+            mob.growing += 1;
+            if mob.growing == 0 {
+                self.grown.push(mob.id);
+            }
         }
         if mob.body.pos[1] < VOID {
             self.hurt_mob(mob, 4.0);
         }
         self.burn(mob, world, time);
         if !mob.alive() {
+            return;
+        }
+        if mob.species.is_aquatic() {
+            self.swim_about(mob, world, shape);
             return;
         }
         let drive = self.think(mob, world, target, darkness);
@@ -463,6 +565,50 @@ impl Mobs {
         } else {
             mob.stuck = 0;
         }
+    }
+
+    fn wears_away(&mut self, mob: &mut Mob, target: &Target) -> bool {
+        if !self.hostiles {
+            return true;
+        }
+        let to_player = distance(mob.body.pos, target.pos);
+        if to_player > FAR_DESPAWN {
+            return true;
+        }
+        if to_player <= NEAR_DESPAWN {
+            mob.idle = 0;
+            return false;
+        }
+        mob.idle += 1;
+        mob.idle > NEAR_DESPAWN_AGE && self.rng.one_in(NEAR_DESPAWN_ODDS)
+    }
+
+    fn swim_about(&mut self, mob: &mut Mob, world: &World, shape: Shape) {
+        let pos = mob.body.pos;
+        let centre = [pos[0], pos[1] + shape.height / 2.0, pos[2]];
+        let wet_ahead = |heading: [f64; 3]| {
+            let at =
+                [0, 1, 2].map(|axis| floor_double(centre[axis] + heading[axis] * SWIM_LOOKAHEAD));
+            matches!(world.block(at[0], at[1], at[2]).id(), 8 | 9)
+        };
+        if mob.heading == [0.0; 3] || mob.age.is_multiple_of(SWIM_EVERY) || !wet_ahead(mob.heading)
+        {
+            mob.heading = [0.0; 3];
+            for _ in 0..4 {
+                let angle = self.rng.unit() * std::f64::consts::TAU;
+                let speed = SWIM_SLOW + self.rng.unit() * (SWIM_FAST - SWIM_SLOW);
+                let lift = (self.rng.unit() - 0.5) * 2.0 * SWIM_LIFT;
+                let candidate = [angle.cos() * speed, lift, angle.sin() * speed];
+                if wet_ahead(candidate) {
+                    mob.heading = candidate;
+                    break;
+                }
+            }
+        }
+        if mob.heading != [0.0; 3] {
+            mob.yaw = turn(mob.yaw, facing(mob.heading[0], mob.heading[2]), TURN_RATE);
+        }
+        swim(world, &mut self.scratch, shape, &mut mob.body, mob.heading);
     }
 
     fn burn(&mut self, mob: &mut Mob, world: &World, time: u64) {
@@ -510,8 +656,13 @@ impl Mobs {
             sounds::hurt_event(mob.species)
         };
         let (first, second) = (self.rng.unit() as f32, self.rng.unit() as f32);
-        self.sounds
-            .push(sounds::sound(event, mob.body.pos, false, first, second));
+        self.sounds.push(sounds::sound(
+            event,
+            mob.body.pos,
+            mob.is_baby(),
+            first,
+            second,
+        ));
         if mob.health <= 0.0 {
             self.kill(mob);
         }
@@ -996,8 +1147,14 @@ impl Mobs {
                 if mob.species == Species::Skeleton {
                     entity.equipment[SLOT_HELD] = Some(Worn::plain(ITEM_BOW));
                 }
-                if mob.species == Species::Sheep {
-                    entity.meta[16] = i32::from(mob.colour);
+                match mob.species {
+                    Species::Sheep => entity.meta[16] = i32::from(mob.colour),
+                    Species::Horse => entity.meta[20] = i32::from(mob.colour),
+                    Species::Rabbit => entity.meta[18] = i32::from(mob.colour),
+                    _ => {}
+                }
+                if mob.is_baby() {
+                    entity.meta[12] = mob.growing;
                 }
                 if !world.entities.spawn(id, entity) {
                     continue;
@@ -1016,12 +1173,16 @@ impl Mobs {
             }
             mob.synced = Some(state);
         }
+        for id in self.grown.drain(..) {
+            world.entities.apply_meta(id, 12, MetaValue::Int(0));
+        }
     }
 
     pub fn saved(&self, near: [f64; 3]) -> SavedMobs {
         let mut mobs: Vec<(f64, SavedMob)> = self
             .list
             .iter()
+            .chain(self.parked.values().flatten())
             .filter(|mob| mob.alive())
             .map(|mob| {
                 (
@@ -1034,6 +1195,7 @@ impl Mobs {
                         colour: i64::from(mob.colour),
                         burning: i64::from(mob.burning),
                         age: i64::from(mob.age),
+                        growing: i64::from(mob.growing),
                     },
                 )
             })
@@ -1076,8 +1238,14 @@ impl Mobs {
             if let Some(restored) = self.list.iter_mut().find(|m| m.id == id) {
                 restored.health = (mob.health as f32).min(species.max_health());
                 restored.yaw = wrap(mob.yaw as f32);
-                restored.colour = if species == Species::Sheep {
-                    mob.colour.clamp(0, 15) as u8
+                restored.colour = match species {
+                    Species::Sheep => mob.colour.clamp(0, 15) as u8,
+                    Species::Horse => mob.colour.clamp(0, i64::from(HORSE_VARIANTS) - 1) as u8,
+                    Species::Rabbit => mob.colour.clamp(0, i64::from(RABBIT_VARIANTS) - 1) as u8,
+                    _ => 0,
+                };
+                restored.growing = if species.is_ageable() {
+                    mob.growing.clamp(-MAX_GROWING, 0) as i32
                 } else {
                     0
                 };
@@ -1102,5 +1270,7 @@ fn knock_player(player: &mut Player, from: [f64; 3]) {
     player.on_ground = false;
 }
 
+#[cfg(test)]
+mod natural_tests;
 #[cfg(test)]
 mod tests;

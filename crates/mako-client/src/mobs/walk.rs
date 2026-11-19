@@ -194,6 +194,50 @@ pub fn step(
     result
 }
 
+pub fn swim(
+    world: &World,
+    scratch: &mut Vec<Aabb>,
+    shape: Shape,
+    body: &mut Body,
+    heading: [f64; 3],
+) {
+    let wet = bounds(body.pos, shape).contract(0.001, 0.4, 0.001);
+    body.in_water = touches_block(world, &wet, &[8, 9]);
+    if !body.in_water {
+        let _ = step(world, scratch, shape, body, Drive::default());
+        return;
+    }
+    let wanted = heading;
+    let mut bb = bounds(body.pos, shape);
+    collect(
+        world,
+        &bb.add_coord(wanted[0], wanted[1], wanted[2]),
+        scratch,
+    );
+    let mut moved = wanted;
+    for b in scratch.iter() {
+        moved[1] = b.calculate_y_offset(&bb, moved[1]);
+    }
+    bb = bb.offset(0.0, moved[1], 0.0);
+    for b in scratch.iter() {
+        moved[0] = b.calculate_x_offset(&bb, moved[0]);
+    }
+    bb = bb.offset(moved[0], 0.0, 0.0);
+    for b in scratch.iter() {
+        moved[2] = b.calculate_z_offset(&bb, moved[2]);
+    }
+    bb = bb.offset(0.0, 0.0, moved[2]);
+    body.pos = [
+        (bb.min_x + bb.max_x) / 2.0,
+        bb.min_y,
+        (bb.min_z + bb.max_z) / 2.0,
+    ];
+    body.vel = moved;
+    body.on_ground = false;
+    body.against_wall = moved[0] != wanted[0] || moved[2] != wanted[2];
+    body.fall = 0.0;
+}
+
 fn solid(world: &World, x: i32, y: i32, z: i32) -> bool {
     blocks_movement(world.block(x, y, z).id())
 }
