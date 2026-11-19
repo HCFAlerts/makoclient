@@ -134,3 +134,12 @@ Not expressible with the current route language: rank 5 (needs a command to stal
 
 Seven oracle scenarios (`kb_web_twice_*`) were recorded with the real 1.8.9 client on the Proxmox runner (Oracle traces workflow, run 44706209728). They cover the case behind the Grim flags: after a first knockback the player floats inside the web, falls about 0.004 blocks per tick, so the vanilla client sends only on-ground packets without a position, and then a second Entity Velocity arrives (2, 4 or 6 ticks later, with or without W held, and once pushing deeper into the web). The movement difftest replays them in `mako-physics` tick for tick, including every packet. If they match, Mako sends Grim the same packets as vanilla in this case, and the kb-web flags are a Grim false positive (see GrimAnticheat/Grim#522).
 
+### kb-web and Grim (issue #242, 2026-11-19)
+
+Run against a newer Grim with `tools/anticheat-test.sh --grim-channel alpha` (or the `grim_channel` input of the Anticheat workflow). Flagged scenarios now print Grim's flag lines and the Bot's `knockback at route tick` trace (position, motion, ground, web flag and the movement packet for 6 ticks after each Entity Velocity).
+
+Results for kb-web only: GrimAC 2.3.74 (run 44617222914) Simulation=8 AntiKB=3; GrimAC 2.3.75-47e82df alpha (run 44617217544) Simulation=3 AntiKB=1. Offsets are 0.0063 to 0.0251.
+
+Every flag burst follows the same case: the Bot floats inside the web (knocked up into it, or hit again while floating), moves less than 0.03 per tick, so it sends only on-ground packets for 4 or 5 ticks, and a new Entity Velocity arrives in that state. Hits that land while the Bot stands in the web, or outside it, do not flag.
+
+Mako matches vanilla here: velocity replaces motion before the tick, the web flag from the last move scales that motion (x/z by 0.25, y by 0.05) and zeroes it, and the 0.03 position rule is the same. The 18 `kb_web_*` oracle traces (#249) confirm this tick by tick. The alpha flags less, so this is Grim's 0.03 handling in cobwebs (see GrimAnticheat/Grim#522, still open). No physics change. The second-velocity case is covered by the `kb_web_twice_*` traces above.
