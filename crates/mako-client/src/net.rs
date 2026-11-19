@@ -62,6 +62,7 @@ pub struct Target {
     pub session: Option<GameSession>,
     pub view_distance: Option<u8>,
     pub client_settings: Option<ClientSettingsConfig>,
+    pub record_packets: bool,
 }
 
 impl Target {
@@ -77,6 +78,7 @@ impl Target {
             session: None,
             view_distance: None,
             client_settings: None,
+            record_packets: false,
         })
     }
 
@@ -93,8 +95,35 @@ pub fn protocol_view_distance(chunks: u8) -> i8 {
     chunks.min(crate::game_options::MAX_VANILLA_RENDER_DISTANCE) as i8
 }
 
+fn recording_file(target: &Target) -> Option<std::path::PathBuf> {
+    let dir = crate::menu::config_dir()?.join("recordings");
+    let server: String = format!("{}-{}", target.host, target.port)
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(64)
+        .collect();
+    let stamp = crate::screenshot::file_stem(std::time::SystemTime::now());
+    let mut path = dir.join(format!("{server}-{stamp}.makorec"));
+    for n in 1..100 {
+        if !path.exists() {
+            break;
+        }
+        path = dir.join(format!("{server}-{stamp}_{n}.makorec"));
+    }
+    Some(path)
+}
+
 fn open(target: &Target) -> Result<Connection> {
     let mut config = ClientConfig::default();
+    if target.record_packets {
+        config.record_to = recording_file(target);
+    }
     if let Some(chunks) = target.view_distance {
         config.view_distance = protocol_view_distance(chunks);
     }
@@ -310,6 +339,8 @@ pub struct NetSession {
     stats: NetStats,
     channels: crate::plugin_channels::PluginChannels,
     pose: Pose,
+    recording: Option<std::path::PathBuf>,
+    record_failed: bool,
 }
 
 impl NetSession {
@@ -325,6 +356,13 @@ impl NetSession {
             target.port,
             target.name
         );
+        let recording = connection
+            .recording_path()
+            .map(std::path::Path::to_path_buf);
+        let record_failed = target.record_packets && recording.is_none();
+        if record_failed {
+            log::warn!("packet recording could not start");
+        }
         Ok(Self {
             uuid: parse_uuid(connection.uuid()),
             connection,
@@ -334,7 +372,23 @@ impl NetSession {
             stats: NetStats::default(),
             channels: Default::default(),
             pose: Pose::default(),
+            recording,
+            record_failed,
         })
+    }
+
+    pub fn recording_start_note(&self) -> Option<String> {
+        match &self.recording {
+            Some(path) => Some(format!("Recording packets to {}", path.display())),
+            None if self.record_failed => Some("Packet recording could not start".into()),
+            None => None,
+        }
+    }
+
+    pub fn recording_stop_note(&self) -> Option<String> {
+        self.recording
+            .as_ref()
+            .map(|path| format!("Packet recording saved to {}", path.display()))
     }
 
     pub fn set_client_settings(&mut self, settings: ClientSettingsConfig) -> Result<()> {

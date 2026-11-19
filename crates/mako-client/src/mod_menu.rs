@@ -235,9 +235,10 @@ enum Section {
     Hud,
     Chat,
     Privacy,
+    Developer,
 }
 
-const SECTIONS: [(Section, &str, &str, Glyph); 6] = [
+const SECTIONS: [(Section, &str, &str, Glyph); 7] = [
     (
         Section::General,
         "General",
@@ -269,6 +270,12 @@ const SECTIONS: [(Section, &str, &str, Glyph); 6] = [
         "Links and debug information",
         Glyph::Shield,
     ),
+    (
+        Section::Developer,
+        "Developer",
+        "Tools for finding bugs",
+        Glyph::Gear,
+    ),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -277,11 +284,13 @@ enum Flag {
     ChatLinks,
     ChatLinksPrompt,
     ReducedDebug,
+    RecordPackets,
 }
 
 impl Flag {
     fn get(self, options: &GameOptions) -> bool {
         match self {
+            Self::RecordPackets => options.record_packets,
             Self::ChatColors => options.chat_colors,
             Self::ChatLinks => options.chat_links,
             Self::ChatLinksPrompt => options.chat_links_prompt,
@@ -291,6 +300,7 @@ impl Flag {
 
     fn flip(self, options: &mut GameOptions) {
         let value = match self {
+            Self::RecordPackets => &mut options.record_packets,
             Self::ChatColors => &mut options.chat_colors,
             Self::ChatLinks => &mut options.chat_links,
             Self::ChatLinksPrompt => &mut options.chat_links_prompt,
@@ -391,6 +401,9 @@ impl Row {
                 Flag::ChatLinks => "Lets you click web links in chat.",
                 Flag::ChatLinksPrompt => "Asks before a clicked link opens in your browser.",
                 Flag::ReducedDebug => "Hides your position and other details on the F3 screen.",
+                Flag::RecordPackets => {
+                    "Saves what the server sends to a file, from your next join. For bug reports."
+                }
             },
             Self::Cycle(cycle) => match cycle {
                 Cycle::FarDistance => "Draws simple land past the normal render distance.",
@@ -427,6 +440,7 @@ impl Row {
                 Flag::ChatLinks => ("Web links", "Links in chat can be clicked"),
                 Flag::ChatLinksPrompt => ("Ask before links", "Confirm before a link opens"),
                 Flag::ReducedDebug => ("Reduced debug info", "Shorter F3 screen"),
+                Flag::RecordPackets => ("Record server packets", "Saves a file on your next join"),
             },
             Self::Cycle(cycle) => match cycle {
                 Cycle::FarDistance => ("Far distance", "Low-detail land past the chunks"),
@@ -465,6 +479,7 @@ fn section_rows(section: Section) -> &'static [Row] {
             Row::Flag(Flag::ChatLinksPrompt),
             Row::Flag(Flag::ReducedDebug),
         ],
+        Section::Developer => &[Row::Flag(Flag::RecordPackets)],
     }
 }
 
@@ -6078,6 +6093,7 @@ mod tests {
             Section::Hud,
             Section::Chat,
             Section::Privacy,
+            Section::Developer,
         ] {
             click(&mut menu, &mut mods, &fixture, section_hit(section));
             for &row in section_rows(section) {

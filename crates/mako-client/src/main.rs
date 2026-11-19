@@ -257,6 +257,7 @@ fn main() -> Result<()> {
         session,
         benchmark,
         backends,
+        record_packets: has("--record-packets"),
     };
 
     let event_loop = EventLoop::new()?;

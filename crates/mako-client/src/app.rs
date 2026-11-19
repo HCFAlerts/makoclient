@@ -199,6 +199,7 @@ pub struct Options {
     pub session: Option<mako_auth::GameSession>,
     pub benchmark: Option<crate::benchmark::Settings>,
     pub backends: Option<wgpu::Backends>,
+    pub record_packets: bool,
 }
 
 struct Gfx {
@@ -1414,6 +1415,7 @@ impl App {
     fn start_connect(&mut self, mut target: Target) {
         target.view_distance = Some(self.game_options.render_distance);
         target.client_settings = Some(self.client_settings());
+        target.record_packets = self.options.record_packets || self.game_options.record_packets;
         let target = target.with_session(self.options.session.clone());
         let (sender, receiver) = channel();
         self.server = Some(format!("{}:{}", target.host, target.port));
@@ -1438,6 +1440,9 @@ impl App {
                 self.menu.page = Page::LoadingTerrain {
                     target: self.server.clone().unwrap_or_default(),
                 };
+                if let Some(note) = self.net.as_ref().and_then(NetSession::recording_start_note) {
+                    self.recording_chat(&note);
+                }
             }
             Ok(Err(error)) => {
                 self.connecting = None;
@@ -1770,7 +1775,19 @@ impl App {
         self.sim.set_gamemode(gamemode);
     }
 
+    fn recording_chat(&mut self, note: &str) {
+        let line = format!("\u{a7}e[Mako]\u{a7}r {note}");
+        self.hud.push_chat(
+            chat::legacy(&line, mako_render::rgb(0xffffff)),
+            1,
+            Instant::now(),
+        );
+    }
+
     fn reset_world(&mut self) {
+        if let Some(note) = self.net.as_ref().and_then(NetSession::recording_stop_note) {
+            self.recording_chat(&note);
+        }
         self.net = None;
         self.sandbox = None;
         self.world_start = None;
@@ -6981,6 +6998,7 @@ mod tests {
             session: None,
             benchmark: None,
             backends: None,
+            record_packets: false,
         });
         app.game_options = GameOptions::default();
         app.mods = Mods::new(ModConfig::default(), None);

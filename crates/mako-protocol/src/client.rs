@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::io::{BufReader, Write};
 use std::net::{Shutdown, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -33,6 +34,7 @@ use crate::play::players::{
 use crate::play::server_ui::{TitleAction, boss_metadata};
 use crate::play::serverbound::{self, ClientSettings};
 use crate::play::{ClientPacket, ClientboundPacket};
+use crate::recording::Recorder;
 use crate::status;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -339,10 +341,11 @@ struct Shared {
     settings: Mutex<ClientSettingsConfig>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientConfig {
     pub view_distance: i8,
     pub read_timeout: Duration,
+    pub record_to: Option<PathBuf>,
 }
 
 impl Default for ClientConfig {
@@ -350,6 +353,7 @@ impl Default for ClientConfig {
         Self {
             view_distance: VIEW_DISTANCE,
             read_timeout: PLAY_READ_TIMEOUT,
+            record_to: None,
         }
     }
 }
@@ -426,6 +430,7 @@ pub struct Connection {
     writer: Option<JoinHandle<()>>,
     uuid: String,
     username: String,
+    recording: Option<PathBuf>,
 }
 
 impl Connection {
@@ -477,6 +482,10 @@ impl Connection {
 
     pub fn uuid(&self) -> &str {
         &self.uuid
+    }
+
+    pub fn recording_path(&self) -> Option<&Path> {
+        self.recording.as_deref()
     }
 
     pub fn username(&self) -> &str {
@@ -631,6 +640,9 @@ fn connect(
 
     stream.set_read_timeout(Some(config.read_timeout))?;
 
+    let recorder = config.record_to.as_deref().and_then(open_recorder);
+    let recording = recorder.as_ref().map(|r| r.path().to_path_buf());
+
     let shared = Arc::new(Shared {
         skipped: AtomicU64::new(0),
         closing: AtomicBool::new(false),
@@ -661,6 +673,7 @@ fn connect(
                 shared: Arc::clone(&shared),
                 dimension: 0,
                 bosses: HashSet::new(),
+                recorder,
             };
             move || ctx.run()
         })?;
@@ -672,9 +685,14 @@ fn connect(
         stream,
         reader: Some(reader_thread),
         writer: Some(writer),
+        recording,
         uuid: success.uuid,
         username: success.name,
     })
+}
+
+fn open_recorder(path: &Path) -> Option<Recorder> {
+    Recorder::create(path).ok()
 }
 
 fn error_reason(error: &Error) -> String {
@@ -719,6 +737,7 @@ struct ReadLoop {
     shared: Arc<Shared>,
     dimension: i32,
     bosses: HashSet<i32>,
+    recorder: Option<Recorder>,
 }
 
 impl ReadLoop {
@@ -738,6 +757,9 @@ impl ReadLoop {
     fn pump(&mut self) -> Result<Option<String>> {
         loop {
             let payload = self.codec.read_frame(&mut self.reader)?;
+            if let Some(recorder) = &self.recorder {
+                recorder.record(&payload);
+            }
             let packet = ClientboundPacket::decode(&payload)?;
             if let Some(reason) = self.handle(packet)? {
                 return Ok(Some(reason));

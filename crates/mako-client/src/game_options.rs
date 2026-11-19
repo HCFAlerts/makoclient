@@ -329,6 +329,7 @@ pub struct GameOptions {
     pub alternate_blocks: bool,
     pub lang: String,
     pub force_unicode_font: bool,
+    pub record_packets: bool,
     pub chat_visibility: ChatVisibility,
     pub chat_colors: bool,
     pub chat_links: bool,
@@ -372,6 +373,7 @@ impl Default for GameOptions {
             alternate_blocks: true,
             lang: "en_US".into(),
             force_unicode_font: false,
+            record_packets: false,
             chat_visibility: ChatVisibility::Shown,
             chat_colors: true,
             chat_links: true,
@@ -848,6 +850,11 @@ impl GameOptions {
                     self.force_unicode_font = v;
                 }
             }
+            "makoRecordPackets" => {
+                if let Some(v) = parse_bool(value) {
+                    self.record_packets = v;
+                }
+            }
             "chatVisibility" => {
                 if let Some(v) = value
                     .trim()
@@ -963,6 +970,7 @@ impl GameOptions {
         line("lastServer", self.last_server.clone());
         line("lang", self.lang.clone());
         line("forceUnicodeFont", self.force_unicode_font.to_string());
+        line("makoRecordPackets", self.record_packets.to_string());
         line("chatVisibility", (self.chat_visibility as u8).to_string());
         line("chatColors", self.chat_colors.to_string());
         line("chatLinks", self.chat_links.to_string());
@@ -1308,6 +1316,7 @@ mod tests {
             alternate_blocks: false,
             lang: "cs_CZ".into(),
             force_unicode_font: true,
+            record_packets: true,
             chat_visibility: ChatVisibility::CommandsOnly,
             chat_colors: false,
             chat_links: false,
@@ -1332,6 +1341,7 @@ mod tests {
         assert!(text.contains("allowBlockAlternatives:false\n"));
         assert!(text.contains("lang:cs_CZ\n"));
         assert!(text.contains("forceUnicodeFont:true\n"));
+        assert!(text.contains("makoRecordPackets:true\n"));
         assert!(text.contains("chatVisibility:1\n"));
         assert!(text.contains("chatColors:false\n"));
         assert!(text.contains("chatLinks:false\n"));
@@ -1355,7 +1365,7 @@ mod tests {
     fn new_bad_values_fall_back_to_defaults_or_clamp() {
         let text = "fancyGraphics:maybe\nao:7\nbobView:\nrenderClouds:fluffy\nparticles:9\n\
                     mipmapLevels:abc\nentityShadows:1\nallowBlockAlternatives:nope\nlang:has space\n\
-                    forceUnicodeFont:2\nchatVisibility:5\nchatColors:yes\nchatLinks:0\n\
+                    forceUnicodeFont:2\nmakoRecordPackets:2\nchatVisibility:5\nchatColors:yes\nchatLinks:0\n\
                     chatLinksPrompt:\nchatOpacity:NaN\nchatScale:inf\nchatWidth:-2\n\
                     chatHeightFocused:abc\nchatHeightUnfocused:99\nreducedDebugInfo:true\n\
                     modelPart_cape:perhaps\nmodelPart_hat:false";
@@ -1371,6 +1381,7 @@ mod tests {
         assert_eq!(options.alternate_blocks, defaults.alternate_blocks);
         assert_eq!(options.lang, defaults.lang);
         assert_eq!(options.force_unicode_font, defaults.force_unicode_font);
+        assert_eq!(options.record_packets, defaults.record_packets);
         assert_eq!(options.chat_visibility, defaults.chat_visibility);
         assert_eq!(options.chat_colors, defaults.chat_colors);
         assert_eq!(options.chat_links, defaults.chat_links);
