@@ -577,6 +577,27 @@
         </button>
       </div>
     </dialog>
+    <dialog id="crash-dialog" aria-labelledby="crash-title" aria-describedby="crash-text">
+      <div class="dialog-heading">
+        <h2 id="crash-title">The game crashed</h2>
+        <button class="icon-button" id="close-crash" aria-label="Close crash message">
+          <span data-icon="close"></span>
+        </button>
+      </div>
+      <div id="crash-text">
+        <p class="dialog-description">
+          Mako Client stopped because of an error. A crash report was saved on
+          this device. Tokens and server addresses are removed from it.
+        </p>
+        <p class="dialog-description" id="crash-sharing"></p>
+        <p class="field-help" id="crash-file"></p>
+        <p class="field-help" id="crash-status" role="status"></p>
+      </div>
+      <div class="dialog-actions consent-actions">
+        <button class="btn" id="crash-open" type="button">Open report</button>
+        <button class="btn accent" id="crash-copy" type="button" autofocus>Copy report</button>
+      </div>
+    </dialog>
     <dialog id="instance-dialog" aria-labelledby="instance-title">
       <div class="dialog-heading">
         <div>

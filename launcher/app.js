@@ -21,6 +21,7 @@ let pollFailed = false;
 let polling = false;
 let updateNotice = null;
 let sessionNotice = null;
+let shownCrash = null;
 let launchAfterSignIn = false;
 let startAfterSignIn = "launch_client";
 
@@ -240,6 +241,7 @@ function updateSession() {
   $("#stop").disabled = busy;
   $("#game-version").disabled = busy || session.running;
   renderSessionNotice(session);
+  maybeShowCrash();
   renderUpdate();
   for (const input of settingInputs()) {
     const devOnly = ["player-name", "checker", "instance-checker"].includes(
@@ -835,7 +837,12 @@ async function launch(start = "launch_client") {
   }
   if (actionBusy()) return;
   if (preview) {
-    state.session = { running: true, exit_code: null, failed: false };
+    state.session = {
+      running: true,
+      exit_code: null,
+      failed: false,
+      crash: null,
+    };
     updateSession();
     return;
   }
@@ -853,7 +860,12 @@ $("#singleplayer").addEventListener("click", () => launch("launch_singleplayer")
 
 $("#stop").addEventListener("click", async () => {
   if (preview) {
-    state.session = { running: false, exit_code: 0, failed: false };
+    state.session = {
+      running: false,
+      exit_code: 0,
+      failed: false,
+      crash: null,
+    };
     updateSession();
     return;
   }
@@ -896,6 +908,81 @@ $("#view-log").addEventListener("click", () => {
 $("#log-dialog").addEventListener("close", stopLogPolling);
 $("#close-log").addEventListener("click", () => $("#log-dialog").close());
 $("#refresh-log").addEventListener("click", () => readLog(true));
+
+const previewCrash = {
+  name: "crash-2026-11-18_12.00.00-client.txt",
+  text: "---- Mako Client crash report ----\nMessage: preview",
+  sharing: previewOptions.has("sharing"),
+};
+const crashDialog = $("#crash-dialog");
+let crashView = null;
+
+async function showCrash(name) {
+  shownCrash = name;
+  crashStatus("");
+  try {
+    crashView = preview ? previewCrash : await invoke("read_crash_report");
+  } catch (error) {
+    notice(errorText(error), true);
+    return;
+  }
+  $("#crash-file").textContent = `Report: ${crashView.name}`;
+  $("#crash-sharing").textContent = crashView.sharing
+    ? "The error text and stack trace are sent to us at the next start, because Send crash reports automatically is on in Settings. We receive no name, account or IP address."
+    : "This report is not sent to us. You can turn on Send crash reports automatically in Settings.";
+  crashDialog.showModal();
+}
+
+function maybeShowCrash() {
+  const name = state?.session.crash;
+  if (name && name !== shownCrash && !crashDialog.open) showCrash(name);
+}
+
+function copyText(text) {
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.style.position = "fixed";
+  area.style.opacity = "0";
+  document.body.append(area);
+  area.select();
+  const copied = document.execCommand("copy");
+  area.remove();
+  if (!copied) throw new Error("Copy is not available.");
+}
+
+function crashStatus(message) {
+  $("#crash-status").textContent = message;
+}
+
+$("#crash-copy").addEventListener("click", async () => {
+  if (!crashView) return;
+  try {
+    if (navigator.clipboard?.writeText)
+      await navigator.clipboard.writeText(crashView.text);
+    else copyText(crashView.text);
+    crashStatus("Crash report copied.");
+  } catch {
+    try {
+      copyText(crashView.text);
+      crashStatus("Crash report copied.");
+    } catch (error) {
+      crashStatus(errorText(error));
+    }
+  }
+});
+$("#crash-open").addEventListener("click", async () => {
+  if (preview) {
+    crashStatus("The browser preview cannot open files.");
+    return;
+  }
+  try {
+    await invoke("open_crash_report");
+    crashStatus("");
+  } catch (error) {
+    crashStatus(errorText(error));
+  }
+});
+$("#close-crash").addEventListener("click", () => crashDialog.close());
 
 $("#instance-settings").addEventListener("click", () => {
   fillSettings(false);
@@ -1130,8 +1217,9 @@ function previewState() {
     client_available: true,
     session: {
       running: session === "running",
-      exit_code: session === "failed" ? 1 : null,
-      failed: session === "failed",
+      exit_code: ["failed", "crashed"].includes(session) ? 1 : null,
+      failed: ["failed", "crashed"].includes(session),
+      crash: session === "crashed" ? previewCrash.name : null,
     },
     warning: null,
     update: {

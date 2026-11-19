@@ -20,6 +20,7 @@ mod clipboard;
 mod containers;
 mod cosmetics;
 mod crash;
+mod crash_log;
 mod crosshair;
 mod debug_screen;
 mod demo;
@@ -122,9 +123,15 @@ fn main() -> Result<()> {
     env_logger::Builder::from_env(
         env_logger::Env::default().default_filter_or("info,wgpu_hal=off,wgpu_core=warn"),
     )
+    .target(env_logger::Target::Pipe(Box::new(crash_log::Tee)))
     .init();
 
     crash::install();
+
+    #[cfg(feature = "dev")]
+    if std::env::var_os("MAKO_TEST_PANIC").is_some() {
+        panic!("test panic requested by MAKO_TEST_PANIC");
+    }
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);

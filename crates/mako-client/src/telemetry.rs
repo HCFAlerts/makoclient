@@ -46,7 +46,7 @@ pub fn set_gpu(info: &wgpu::AdapterInfo) {
     });
 }
 
-fn gpu() -> Gpu {
+pub fn gpu() -> Gpu {
     GPU.get().cloned().unwrap_or_default()
 }
 
@@ -371,7 +371,7 @@ fn send_outbox(outbox: &Path, endpoint: &str) -> usize {
     sent
 }
 
-fn cap(text: &str, max: usize) -> String {
+pub fn cap(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.to_owned();
     }
@@ -382,7 +382,7 @@ fn cap(text: &str, max: usize) -> String {
     text[..end].to_owned()
 }
 
-fn anonymize(text: &str) -> String {
+pub fn anonymize(text: &str) -> String {
     let mut text = mako_auth::redact(text);
     for var in ["HOME", "USERPROFILE"] {
         if let Some(home) = std::env::var_os(var).and_then(|home| home.into_string().ok())

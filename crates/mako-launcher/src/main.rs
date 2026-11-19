@@ -2,6 +2,7 @@
 
 mod account;
 mod client_log;
+mod crash;
 mod keychain;
 mod mods;
 mod preferences;
@@ -244,6 +245,44 @@ fn read_client_log(state: State<'_, Mutex<Launcher>>) -> std::result::Result<Str
     })
 }
 
+#[derive(Serialize)]
+struct CrashView {
+    name: String,
+    text: String,
+    sharing: bool,
+}
+
+fn crash_report_path(launcher: &Launcher) -> Result<PathBuf> {
+    launcher
+        .process
+        .crash_report()
+        .map(PathBuf::from)
+        .context("There is no crash report.")
+}
+
+#[tauri::command]
+fn read_crash_report(state: State<'_, Mutex<Launcher>>) -> std::result::Result<CrashView, String> {
+    with_launcher(state, |launcher| {
+        let path = crash_report_path(launcher)?;
+        Ok(CrashView {
+            name: path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            text: crash::read_report(&path).context("Could not read the crash report.")?,
+            sharing: launcher.preferences.crash_reports && !account::DEV_BUILD,
+        })
+    })
+}
+
+#[tauri::command]
+fn open_crash_report(state: State<'_, Mutex<Launcher>>) -> std::result::Result<(), String> {
+    with_launcher(state, |launcher| {
+        let path = crash_report_path(launcher)?;
+        crash::open_report(&path).context("Could not open the crash report.")
+    })
+}
+
 fn start_update_check(app: &tauri::AppHandle, launcher: &Launcher) -> bool {
     let updates = launcher.updates.clone();
     if !updates.begin_check() {
@@ -428,7 +467,7 @@ fn main() -> Result<()> {
                 log_path: log_directory.join("client.log"),
                 warning,
                 updated_to,
-                process: ClientProcess::default(),
+                process: ClientProcess::with_crash_dir(crash::reports_dir()),
                 launch_in_progress: false,
                 updates,
                 accounts: accounts.clone(),
@@ -439,7 +478,7 @@ fn main() -> Result<()> {
             accounts.restore();
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, launch_singleplayer,sign_in, cancel_sign_in, sign_out, switch_account, remove_account, stop_client, read_client_log, check_for_updates, install_update])
+        .invoke_handler(tauri::generate_handler![get_state, save_preferences, launch_client, launch_singleplayer,sign_in, cancel_sign_in, sign_out, switch_account, remove_account, stop_client, read_client_log, read_crash_report, open_crash_report, check_for_updates, install_update])
         .run(tauri::generate_context!())
         .context("Could not run Mako launcher.")
 }

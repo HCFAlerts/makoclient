@@ -1,6 +1,6 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use mako_auth::GameSession;
@@ -8,11 +8,13 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
 use crate::client_log::{self, ClientLog};
+use crate::crash;
 use crate::preferences::Preferences;
 use crate::versions;
 
 pub const MAIN_WINDOW: &str = "main";
 const EXIT_POLL: Duration = Duration::from_millis(500);
+const CLOCK_GRACE: Duration = Duration::from_secs(2);
 
 pub fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
@@ -44,12 +46,17 @@ pub struct Session {
     pub running: bool,
     pub exit_code: Option<i32>,
     pub failed: bool,
+    pub crash: Option<String>,
 }
 
 #[derive(Default)]
 pub struct ClientProcess {
     child: Option<Child>,
     session: Session,
+    started: Option<SystemTime>,
+    crash_dir: Option<PathBuf>,
+    crash_report: Option<PathBuf>,
+    previous_report: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,16 +103,39 @@ pub fn arguments(
 }
 
 impl ClientProcess {
+    pub fn with_crash_dir(crash_dir: Option<PathBuf>) -> Self {
+        Self {
+            crash_dir,
+            ..Self::default()
+        }
+    }
+
+    pub fn crash_report(&self) -> Option<&Path> {
+        self.crash_report.as_deref()
+    }
+
+    fn find_crash_report(&self) -> Option<PathBuf> {
+        let since = self.started?.checked_sub(CLOCK_GRACE)?;
+        crash::latest_report(self.crash_dir.as_deref()?, since)
+            .filter(|report| Some(report) != self.previous_report.as_ref())
+    }
+
     pub fn status(&mut self) -> Result<Session> {
         if let Some(child) = &mut self.child
             && let Some(status) = child
                 .try_wait()
                 .context("Could not check the client process.")?
         {
+            self.crash_report = self.find_crash_report();
             self.session = Session {
                 running: false,
                 exit_code: status.code(),
                 failed: !status.success(),
+                crash: self
+                    .crash_report
+                    .as_deref()
+                    .and_then(Path::file_name)
+                    .map(|name| name.to_string_lossy().into_owned()),
             };
             self.child = None;
         }
@@ -121,6 +151,12 @@ impl ClientProcess {
         } else {
             Stdio::null()
         });
+        self.crash_report = None;
+        self.previous_report = self
+            .crash_dir
+            .as_deref()
+            .and_then(|dir| crash::latest_report(dir, SystemTime::UNIX_EPOCH));
+        self.started = Some(SystemTime::now());
         let mut child = command.spawn().context("Could not start the client.")?;
         if let Some(session) = session {
             let sent = child
@@ -186,6 +222,7 @@ impl ClientProcess {
                 .context("Could not collect the client exit status.")?;
             self.child = None;
         }
+        self.crash_report = None;
         self.session = Session::default();
         Ok(self.session.clone())
     }
@@ -213,6 +250,14 @@ mod tests {
         match std::env::var("MAKO_FIXTURE_MODE").as_deref() {
             Ok("sleep") => std::thread::sleep(Duration::from_secs(30)),
             Ok("failure") => std::process::exit(23),
+            Ok("crash") => {
+                let dir = std::env::var_os("MAKO_FIXTURE_CRASH_DIR").map(PathBuf::from);
+                if let Some(dir) = dir {
+                    let _ = std::fs::create_dir_all(&dir);
+                    let _ = std::fs::write(dir.join("crash-fixture-client.txt"), "report");
+                }
+                std::process::exit(101);
+            }
             Ok("session") => {
                 let expected = std::env::var("MAKO_FIXTURE_NAME").unwrap_or_default();
                 let read = GameSession::read_from(std::io::stdin().lock());
@@ -251,6 +296,53 @@ mod tests {
             assert_eq!(session.exit_code, Some(code));
             assert_eq!(session.failed, code != 0);
         }
+        Ok(())
+    }
+
+    fn wait_for_session_end(client: &mut ClientProcess) -> Result<Session> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while client.status()?.running && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        client.status()
+    }
+
+    #[test]
+    fn a_crash_report_written_during_the_run_is_reported() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let reports = dir.path().join("crash-reports");
+        let mut client = ClientProcess::with_crash_dir(Some(reports.clone()));
+        let mut command = fixture("crash")?;
+        command.env("MAKO_FIXTURE_CRASH_DIR", &reports);
+        client.start(&mut command, None)?;
+        let session = wait_for_session_end(&mut client)?;
+        assert!(session.failed);
+        assert_eq!(session.crash.as_deref(), Some("crash-fixture-client.txt"));
+        assert_eq!(
+            client.crash_report(),
+            Some(reports.join("crash-fixture-client.txt").as_path())
+        );
+        client.start(&mut fixture("success")?, None)?;
+        assert!(client.crash_report().is_none());
+        let session = wait_for_session_end(&mut client)?;
+        assert!(session.crash.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn an_old_crash_report_is_not_shown_for_a_clean_run() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let old = dir.path().join("crash-old-client.txt");
+        std::fs::write(&old, "old")?;
+        std::fs::File::options()
+            .write(true)
+            .open(&old)?
+            .set_modified(SystemTime::now() - Duration::from_secs(3600))?;
+        let mut client = ClientProcess::with_crash_dir(Some(dir.path().to_path_buf()));
+        client.start(&mut fixture("success")?, None)?;
+        let session = wait_for_session_end(&mut client)?;
+        assert!(!session.failed);
+        assert!(session.crash.is_none());
         Ok(())
     }
 

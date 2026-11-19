@@ -19,6 +19,8 @@
     "allow-sign-out",
     "allow-stop-client",
     "allow-read-client-log",
+    "allow-read-crash-report",
+    "allow-open-crash-report",
     "allow-check-for-updates",
     "allow-install-update"
   ]
