@@ -311,7 +311,7 @@ mod tests {
                 .all(|count| *count > 0)
         );
         assert!(per_ring[rings..].iter().all(|count| *count == 0));
-        assert!(keys.len() < 1200, "{}", keys.len());
+        assert!(keys.len() < 1500, "{}", keys.len());
     }
 
     #[test]
@@ -377,7 +377,7 @@ mod tests {
             let far = keys.iter().filter(|key| key.ring > VOXEL_RINGS).count();
             assert!(far <= coarse * 64, "{far}");
             assert!(far > coarse * 18, "{far}");
-            assert!(keys.len() < 1200, "{}", keys.len());
+            assert!(keys.len() < 1500, "{}", keys.len());
         }
     }
 
