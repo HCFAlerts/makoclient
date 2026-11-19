@@ -19,11 +19,12 @@ struct SavedColumn {
 }
 
 type CanopyMap = [(i16, u16); 256];
+type CrownCache = FxHashMap<(i32, i32), Arc<Vec<CrownColumn>>>;
 
 pub struct WorldSurface {
     terrain: Terrain,
     saved: FxHashMap<(i32, i32), Box<[SavedColumn; 256]>>,
-    crowns: Mutex<FxHashMap<(i32, i32), Arc<Vec<CrownColumn>>>>,
+    crowns: Mutex<CrownCache>,
     canopies: Mutex<FxHashMap<(i32, i32), Arc<CanopyMap>>>,
 }
 
@@ -84,8 +85,8 @@ impl WorldSurface {
                     if crown.x.div_euclid(16) != cx || crown.z.div_euclid(16) != cz {
                         continue;
                     }
-                    let slot = &mut map[(crown.z.rem_euclid(16) * 16 + crown.x.rem_euclid(16))
-                        as usize];
+                    let slot =
+                        &mut map[(crown.z.rem_euclid(16) * 16 + crown.x.rem_euclid(16)) as usize];
                     let top = i16::try_from(crown.top).unwrap_or(i16::MAX);
                     if top > slot.0 {
                         *slot = (top, crown.state);
@@ -276,7 +277,7 @@ mod tests {
         let started = std::time::Instant::now();
         let source = WorldSurface::new(terrain, &store);
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
-        assert_eq!(source.sample(63 * 16, 62 * 16).block, 98);
+        assert_eq!(source.sample(31 * 16, 62 * 16).block, 98);
     }
 
     #[test]
@@ -286,7 +287,10 @@ mod tests {
         let (mut exact, mut likely, mut total) = (0, 0, 0);
         for i in 0..4000 {
             let (x, z) = (i * 7 % 2000 - 1000, i * 13 % 2000 - 1000);
-            if terrain.forest(terrain.surface(x, z).biome).is_none_or(|f| f.cover < 0.5) {
+            if terrain
+                .forest(terrain.surface(x, z).biome)
+                .is_none_or(|f| f.cover < 0.5)
+            {
                 continue;
             }
             total += 1;

@@ -17,7 +17,7 @@ const DEFAULT_SIZE: (u32, u32) = (1280, 720);
 const CREATED_MS: i64 = 0;
 const MAX_FAR_CHUNKS: u16 = 10_000;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub seconds: u64,
     pub warmup: u64,
@@ -50,14 +50,17 @@ impl View {
             return None;
         };
         let inside = |v: f64, limit: f64| v.abs() <= limit;
-        (inside(x, 3.0e7) && inside(z, 3.0e7) && inside(pitch, 90.0) && (0.0..=200.0).contains(&lift))
-            .then_some(Self {
-                x,
-                z,
-                yaw: yaw as f32,
-                pitch: pitch as f32,
-                lift,
-            })
+        (inside(x, 3.0e7)
+            && inside(z, 3.0e7)
+            && inside(pitch, 90.0)
+            && (0.0..=200.0).contains(&lift))
+        .then_some(Self {
+            x,
+            z,
+            yaw: yaw as f32,
+            pitch: pitch as f32,
+            lift,
+        })
     }
 }
 
@@ -96,7 +99,9 @@ impl Settings {
                     v.parse::<u8>()
                         .ok()
                         .filter(|chunks| (2..=max).contains(chunks))
-                        .with_context(|| format!("{flag} must be a number of chunks from 2 to {max}"))
+                        .with_context(|| {
+                            format!("{flag} must be a number of chunks from 2 to {max}")
+                        })
                 })
                 .transpose()
         };

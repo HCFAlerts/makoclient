@@ -9,8 +9,8 @@ use crate::arena::FreeList;
 use crate::daylight::FogUniform;
 use crate::frustum::Frustum;
 use crate::lod_cache::{LodCache, LodWorkers};
-use crate::lod_layout::{LodConfig, RING_HALF_TILES, TileKey, plan, ring_center_tile, ring_count};
 use crate::lod_layout::Rect;
+use crate::lod_layout::{LodConfig, RING_HALF_TILES, TileKey, plan, ring_center_tile, ring_count};
 use crate::lod_mesh::{
     LodPalette, LodVertex, MAX_TILE_VERTICES, SurfaceSource, TileMesh, VERTEX_SIZE, full_layout,
     skirt_drop,
@@ -664,7 +664,11 @@ impl LodRenderer {
             let ready = self.cache.is_ready(key);
             let (low, high) = ready.map_or((UNKNOWN_LOW, UNKNOWN_HIGH), |t| (t.min_y, t.max_y));
             let min = Vec3::new(rel_x as f32, low - camera.y, rel_z as f32);
-            let max = Vec3::new((rel_x + size) as f32, high - camera.y, (rel_z + size) as f32);
+            let max = Vec3::new(
+                (rel_x + size) as f32,
+                high - camera.y,
+                (rel_z + size) as f32,
+            );
             if !frustum.intersects_aabb(min, max) {
                 continue;
             }
@@ -851,7 +855,13 @@ mod tests {
         let mut lod = renderer(true);
         lod.set_source(Some(Arc::new(Hills)));
         lod.set_config(config(256));
-        lod.update(&device, &queue, Vec3::new(100.5, 70.0, 100.5), Vec3::NEG_Z, 1.0);
+        lod.update(
+            &device,
+            &queue,
+            Vec3::new(100.5, 70.0, 100.5),
+            Vec3::NEG_Z,
+            1.0,
+        );
         assert_eq!(lod.stats().retargets, 1);
         for step in 0..50 {
             let t = step as f32 / 50.0;
@@ -864,7 +874,13 @@ mod tests {
             );
         }
         assert_eq!(lod.stats().retargets, 1);
-        lod.update(&device, &queue, Vec3::new(120.0, 70.0, 100.0), Vec3::NEG_Z, 1.0);
+        lod.update(
+            &device,
+            &queue,
+            Vec3::new(120.0, 70.0, 100.0),
+            Vec3::NEG_Z,
+            1.0,
+        );
         assert_eq!(lod.stats().retargets, 2);
     }
 
@@ -916,7 +932,11 @@ mod tests {
         let first_hidden = seen.iter().position(|v| !v).unwrap();
         assert!(first_hidden > 0);
         assert!(seen[first_hidden..].iter().all(|v| !v));
-        assert!(keys[..first_hidden].windows(2).all(|w| w[0].ring <= w[1].ring));
+        assert!(
+            keys[..first_hidden]
+                .windows(2)
+                .all(|w| w[0].ring <= w[1].ring)
+        );
     }
 
     #[test]

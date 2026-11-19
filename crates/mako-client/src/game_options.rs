@@ -1291,7 +1291,10 @@ mod tests {
         assert_eq!(options.exact_distance_label(), "Exact Chunks: 8");
         options.cycle_exact_distance();
         assert_eq!(GameOptions::parse(&options.to_text()).exact_distance, 12);
-        assert_eq!(GameOptions::parse("makoExactDistance:20").exact_distance, 16);
+        assert_eq!(
+            GameOptions::parse("makoExactDistance:20").exact_distance,
+            16
+        );
         assert_eq!(GameOptions::parse("makoExactDistance:3").exact_distance, 8);
         assert_eq!(
             GameOptions::parse("makoExactDistance:200").exact_distance,

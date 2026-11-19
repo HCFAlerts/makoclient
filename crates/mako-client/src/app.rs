@@ -2983,10 +2983,7 @@ impl App {
             return 1.0;
         }
         let feet = self.own_position().map(|v| v.floor() as i32);
-        eye_fog_target(
-            self.brightness_at(feet),
-            u32::from(self.view_chunks()),
-        )
+        eye_fog_target(self.brightness_at(feet), u32::from(self.view_chunks()))
     }
 
     fn water_view(&self, sky: &SkyState) -> Option<mako_render::water_overlay::WaterView> {

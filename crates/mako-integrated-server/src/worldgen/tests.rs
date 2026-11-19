@@ -473,7 +473,10 @@ fn far_tree_crowns_stand_where_the_generator_puts_trees() {
         for lz in 0..16 {
             for lx in 0..16 {
                 let (x, z) = (cx * 16 + lx, cz * 16 + lz);
-                let top = (0..256).rev().find(|&y| column.get(x, y, z) != 0).unwrap_or(0);
+                let top = (0..256)
+                    .rev()
+                    .find(|&y| column.get(x, y, z) != 0)
+                    .unwrap_or(0);
                 let wood = matches!(id_of(column.get(x, top, z)), 17 | 18 | 161 | 162);
                 real_trees += usize::from(wood);
                 if tops.contains_key(&(x, z)) {
@@ -559,7 +562,10 @@ fn far_surface_error_and_cost() {
     for i in 0..100_000 {
         sink += i64::from(g.biome((i * 37) as f32, (i * 11) as f32));
     }
-    println!("biome {:.2} us", t.elapsed().as_secs_f64() * 1e6 / 100_000.0);
+    println!(
+        "biome {:.2} us",
+        t.elapsed().as_secs_f64() * 1e6 / 100_000.0
+    );
     let t = std::time::Instant::now();
     for i in 0..200 {
         sink += terrain.crowns(i * 3 - 300, i - 100).len() as i64;

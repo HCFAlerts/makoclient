@@ -398,10 +398,7 @@ pub fn crowns(g: &Gen, cx: i32, cz: i32, ground: impl Fn(i32, i32) -> i32) -> Ve
         if !(SEA - 1..=140).contains(&top) {
             continue;
         }
-        if !matches!(
-            surface::top_block(g, c.biome, top, c.x, c.z),
-            GRASS | DIRT
-        ) {
+        if !matches!(surface::top_block(g, c.biome, top, c.x, c.z), GRASS | DIRT) {
             continue;
         }
         let first = out.len();

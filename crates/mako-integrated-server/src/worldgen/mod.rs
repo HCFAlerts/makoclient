@@ -52,7 +52,9 @@ impl TerrainV2 {
     }
 
     pub fn crowns(&self, cx: i32, cz: i32) -> Vec<CrownColumn> {
-        features::crowns(&Gen::new(self.salt), cx, cz, |x, z| self.surface(x, z).height)
+        features::crowns(&Gen::new(self.salt), cx, cz, |x, z| {
+            self.surface(x, z).height
+        })
     }
 
     pub fn chunk(&self, cx: i32, cz: i32) -> ChunkColumn {
