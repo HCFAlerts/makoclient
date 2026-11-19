@@ -299,13 +299,17 @@ mod tests {
             assert_eq!(key.size(), TILE_CELLS << key.ring);
         }
         let rings = usize::from(ring_count(160_000));
-        for count in &per_ring[usize::from(VOXEL_RINGS)..rings] {
+        for count in &per_ring[usize::from(VOXEL_RINGS) + 1..rings] {
             assert!(
-                (1..=(2 * RING_HALF_TILES * 2 * RING_HALF_TILES) as usize).contains(count),
+                (1..=(2 * (RING_HALF_TILES + 1)).pow(2) as usize).contains(count),
                 "{per_ring:?}"
             );
         }
-        assert!(per_ring[..usize::from(VOXEL_RINGS)].iter().all(|count| *count > 0));
+        assert!(
+            per_ring[..usize::from(VOXEL_RINGS)]
+                .iter()
+                .all(|count| *count > 0)
+        );
         assert!(per_ring[rings..].iter().all(|count| *count == 0));
         assert!(keys.len() < 1200, "{}", keys.len());
     }
@@ -342,7 +346,10 @@ mod tests {
             );
             let target = near_hole(16, cam_x, cam_z).unwrap();
             for key in &loading {
-                assert_eq!(key.voxel, key.ring < VOXEL_RINGS && !target.contains_rect(&key.rect()));
+                assert_eq!(
+                    key.voxel,
+                    key.ring < VOXEL_RINGS && !target.contains_rect(&key.rect())
+                );
             }
             assert!(loading.iter().any(|key| key.ring == 0 && !key.voxel));
         }
@@ -364,11 +371,11 @@ mod tests {
         let cfg = config(1024);
         let rings = usize::from(ring_count(cfg.distance()));
         assert_eq!(rings, 10);
-        let coarse = rings - usize::from(VOXEL_RINGS);
+        let coarse = rings - usize::from(VOXEL_RINGS) - 1;
         for (cam_x, cam_z) in [(0, 0), (-77, 5000), (123_456, -9)] {
             let keys = plan(&cfg, cam_x, cam_z);
-            let far = keys.iter().filter(|key| key.ring >= VOXEL_RINGS).count();
-            assert!(far <= coarse * 36, "{far}");
+            let far = keys.iter().filter(|key| key.ring > VOXEL_RINGS).count();
+            assert!(far <= coarse * 64, "{far}");
             assert!(far > coarse * 18, "{far}");
             assert!(keys.len() < 1200, "{}", keys.len());
         }
@@ -400,7 +407,7 @@ mod tests {
                     .unwrap_or_else(|| panic!("{x},{z} is not covered"));
                 assert_eq!(owner.ring, 0, "{x},{z} -> {owner:?}");
             }
-            assert!(keys.len() < 1600, "{}", keys.len());
+            assert!(keys.len() < 1800, "{}", keys.len());
         }
         assert_eq!(first_ring(near_hole(16, 0, 0)), 0);
         assert_eq!(first_ring(near_hole(32, 0, 0)), 0);

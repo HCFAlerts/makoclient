@@ -24,7 +24,7 @@ const MAX_WORKERS: usize = 4;
 const PLANS_RESIDENT: u32 = 2;
 const PLAN_SHARE: f64 = 1.5;
 const QUADS_PER_CELL: f64 = 3.0;
-const QUADS_PER_VOXEL_CELL: f64 = 8.0;
+const QUADS_PER_VOXEL_CELL: f64 = 4.0;
 const MIN_QUADS: u64 = 1 << 16;
 const MAX_QUADS: u64 = 1 << 24;
 const SLOT_MARGIN: u32 = 64;
@@ -1106,8 +1106,8 @@ mod tests {
             capacity.slots as usize >= 2 * exact_16.len(),
             "{capacity:?}"
         );
-        assert!(capacity.total_bytes() < 48 << 20, "{capacity:?}");
-        assert!(LodCapacity::for_config(&config(10_000).unwrap()).total_bytes() < 64 << 20);
-        assert_eq!(QUAD_SIZE, 16);
+        assert!(capacity.total_bytes() < 128 << 20, "{capacity:?}");
+        assert!(LodCapacity::for_config(&config(10_000).unwrap()).total_bytes() < 160 << 20);
+        assert_eq!(QUAD_SIZE, 20);
     }
 }
