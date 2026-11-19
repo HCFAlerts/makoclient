@@ -52,11 +52,9 @@ const fn id_attribute(location: u32) -> [wgpu::VertexAttribute; 1] {
 }
 
 const SECTION_ID: [wgpu::VertexAttribute; 1] = id_attribute(1);
-const TILE_ID: [wgpu::VertexAttribute; 1] = id_attribute(2);
 const SECTION_ID_LAYOUT: wgpu::VertexBufferLayout<'static> = id_layout(&SECTION_ID);
-pub(crate) const TILE_ID_LAYOUT: wgpu::VertexBufferLayout<'static> = id_layout(&TILE_ID);
 
-pub(crate) fn instance_ids(device: &wgpu::Device, count: u32) -> wgpu::Buffer {
+fn instance_ids(device: &wgpu::Device, count: u32) -> wgpu::Buffer {
     let ids: Vec<u32> = (0..count).collect();
     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("instance ids"),

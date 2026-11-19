@@ -120,7 +120,7 @@ impl Drop for Allocation {
 }
 
 struct GpuTile {
-    alloc: Allocation,
+    _alloc: Allocation,
     first_quad: u32,
     quad_count: u32,
     min_y: f32,
@@ -460,7 +460,7 @@ impl LodGpu {
             bytemuck::bytes_of(&data),
         );
         Some(GpuTile {
-            alloc,
+            _alloc: alloc,
             first_quad: quads.map_or(0, |(offset, _)| offset),
             quad_count: count,
             min_y: mesh.min_y,
