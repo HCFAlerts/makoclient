@@ -190,7 +190,7 @@ pub struct HeadItem<'a> {
     pub skull: bool,
 }
 
-fn head_item_matrix(skull: bool) -> Mat4 {
+pub(crate) fn head_item_matrix(skull: bool) -> Mat4 {
     let (scale, centre) = if skull {
         (SKULL_ON_HEAD, Vec3::new(0.5, 1.0, 0.5))
     } else {

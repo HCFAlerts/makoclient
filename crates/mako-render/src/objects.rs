@@ -3,11 +3,13 @@ use std::f32::consts::PI;
 use glam::{Mat3, Mat4, Vec3};
 use mako_assets::MobTexture;
 
-use crate::entities::{Armour, EntityMesh, HeldItem, Layer, MAP_PIXELS, MapCard, sheet_uv};
+use crate::entities::{
+    Armour, EntityMesh, HeadItem, HeldItem, Layer, MAP_PIXELS, MapCard, head_item_matrix, sheet_uv,
+};
 use crate::mob_model::{cube_box, texture_origin};
 use crate::mob_parts::{ARMOR_STAND, BOAT, MINECART, Part};
 use crate::player_model::{
-    ARMOUR_SLOTS, Joint, PlayerPose, display_matrix, hand_matrix, root_matrix,
+    ARMOUR_SLOTS, Joint, PartKind, PlayerPose, display_matrix, hand_matrix, root_matrix,
 };
 use mako_physics::{copy_offsets, orb_color, stack_copies};
 use mako_world::SkinModel;
@@ -770,6 +772,7 @@ impl EntityMesh {
         &mut self,
         stand: &StandInstance,
         held: Option<&HeldItem<'_>>,
+        crown: Option<&HeadItem<'_>>,
         lamp: [f32; 3],
     ) {
         let scale = if stand.small { 0.5 } else { 1.0 };
@@ -819,6 +822,15 @@ impl EntityMesh {
             self.held_item(
                 hand * display_matrix(&held.model.third_person),
                 held,
+                Mat3::IDENTITY,
+                extra[1],
+            );
+        }
+        if let Some(crown) = crown {
+            let head = root * skeleton.joint(PartKind::Head).matrix();
+            self.held_item(
+                head * head_item_matrix(crown.skull),
+                &crown.held,
                 Mat3::IDENTITY,
                 extra[1],
             );
@@ -1102,9 +1114,9 @@ mod tests {
             hurt: false,
         };
         let mut full = EntityMesh::default();
-        full.armor_stand(&stand(true, true), None, [1.0; 3]);
+        full.armor_stand(&stand(true, true), None, None, [1.0; 3]);
         let mut bare = EntityMesh::default();
-        bare.armor_stand(&stand(false, false), None, [1.0; 3]);
+        bare.armor_stand(&stand(false, false), None, None, [1.0; 3]);
         assert_eq!(full.quad_count() - bare.quad_count(), 18);
     }
 
@@ -1122,11 +1134,39 @@ mod tests {
             hurt: false,
         };
         let mut mesh = EntityMesh::default();
-        mesh.armor_stand(&stand, None, [1.0; 3]);
+        mesh.armor_stand(&stand, None, None, [1.0; 3]);
         assert_eq!(mesh.quad_count(), 0);
         stand.visible = true;
-        mesh.armor_stand(&stand, None, [1.0; 3]);
+        mesh.armor_stand(&stand, None, None, [1.0; 3]);
         assert!(mesh.quad_count() > 0);
+    }
+
+    #[test]
+    fn an_armor_stand_draws_a_head_item_even_when_invisible() {
+        let stand = StandInstance {
+            position: Vec3::ZERO,
+            yaw: 0.0,
+            pose: mako_world::STAND_DEFAULT_POSE,
+            small: false,
+            arms: true,
+            base: true,
+            visible: false,
+            armour: [None; ARMOUR_SLOTS],
+            hurt: false,
+        };
+        let model = unit_model(true);
+        let crown = HeadItem {
+            held: HeldItem {
+                model: &model,
+                enchanted: false,
+                uv_shift: [0.0; 2],
+                tints: [[1.0; 4]; 5],
+            },
+            skull: true,
+        };
+        let mut mesh = EntityMesh::default();
+        mesh.armor_stand(&stand, None, Some(&crown), [1.0; 3]);
+        assert_eq!(mesh.quad_count(), 2);
     }
 
     #[test]

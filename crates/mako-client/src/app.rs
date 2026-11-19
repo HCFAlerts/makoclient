@@ -4457,7 +4457,14 @@ impl App {
             let sample = motion.sample(t);
             let (bx, by, bz) = entity.pos.to_blocks();
             let block = Vec3::new(bx.floor() as f32, by.floor() as f32, bz.floor() as f32);
-            let simulated = self.projectiles.sample(*id);
+            let riding = entity
+                .vehicle
+                .is_some_and(|vehicle| self.world.entities.get(vehicle).is_some());
+            let simulated = if riding {
+                None
+            } else {
+                self.projectiles.sample(*id)
+            };
             let pos = simulated.map_or(sample.position, |s| {
                 let [x, y, z] = s.position;
                 Vec3::new(x as f32, y as f32, z as f32)
@@ -4623,7 +4630,13 @@ impl App {
                             armour: gear::armour_from(&entity.equipment),
                             hurt,
                         };
-                        mesh.armor_stand(&stand, held.as_ref(), lamp_at(pos + Vec3::Y));
+                        let crown = self.head_item(&entity.equipment);
+                        mesh.armor_stand(
+                            &stand,
+                            held.as_ref(),
+                            crown.as_ref(),
+                            lamp_at(pos + Vec3::Y),
+                        );
                         self.push_stand_label(mesh, *id, entity, pos, camera);
                     }
                     _ => {}

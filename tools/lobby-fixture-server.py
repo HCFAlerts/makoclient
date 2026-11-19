@@ -5,6 +5,8 @@ It joins one client to a flat world and then spawns:
   - a visible armor stand, an invisible one, an invisible one wearing a skull,
     small and marker stands, with and without custom names;
   - hologram lines (invisible stands with a custom name and always-show name);
+  - armor stands holding an iron sword and an apple, dropped items (single, stack of 5 and
+    of 40), an item riding an invisible stand, and item frames holding a sword and empty;
   - a 3x2 wall of item frames with maps; the first three maps arrive before
     the frames, the rest after;
   - a Resource Pack Send that points to a local HTTP zip built here from our own art.
@@ -37,6 +39,10 @@ ARMOR_STAND = 78
 ITEM_FRAME = 71
 FILLED_MAP = 358
 SKULL = 397
+ITEM = 2
+IRON_SWORD = 267
+APPLE = 260
+STONE = 1
 FRAME_Y = 5
 WALL_Z = 12
 COLUMNS, ROWS = 3, 2
@@ -117,7 +123,7 @@ def map_packet(map_id, colour_base, columns=128, rows=128):
     return frame(0x34, body)
 
 
-def stand(eid, x, z, flags=0, name=None, always=True, invisible=False, head=None):
+def stand(eid, x, z, flags=0, name=None, always=True, invisible=False, head=None, held=None):
     packets = [spawn_object(eid, ARMOR_STAND, x, 4, z)]
     entries = [(10, 0, flags)]
     if invisible:
@@ -128,7 +134,38 @@ def stand(eid, x, z, flags=0, name=None, always=True, invisible=False, head=None
     packets.append(metadata(eid, entries))
     if head is not None:
         packets.append(equipment(eid, 4, head))
+    if held is not None:
+        packets.append(equipment(eid, 0, held))
     return packets
+
+
+def attach(eid, vehicle):
+    return frame(0x1B, struct.pack(">iib", eid, vehicle, 0))
+
+
+def dropped(eid, x, y, z, item, count=1, damage=0):
+    return [
+        spawn_object(eid, ITEM, x, y, z, 0, 1),
+        metadata(eid, [(10, 5, slot(item, damage, count))]),
+    ]
+
+
+def items():
+    out = []
+    out += stand(3201, 15.5, 6.5, flags=4, held=IRON_SWORD)
+    out += stand(3202, 17.5, 6.5, flags=4, invisible=True, held=IRON_SWORD)
+    out += stand(3203, 19.5, 6.5, head=SKULL, held=APPLE)
+    out += dropped(3210, 15.5, 4.2, 9.5, IRON_SWORD)
+    out += dropped(3211, 17.5, 4.2, 9.5, APPLE, count=5)
+    out += dropped(3212, 19.5, 4.2, 9.5, STONE, count=40)
+    out += stand(3220, 21.5, 6.5, invisible=True)
+    out += dropped(3221, 21.5, 7.0, 6.5, IRON_SWORD)
+    out.append(attach(3221, 3220))
+    frame_id = 3230
+    out.append(spawn_object(frame_id, ITEM_FRAME, 21.5, FRAME_Y, WALL_Z, 0, 2))
+    out.append(metadata(frame_id, [(8, 5, slot(IRON_SWORD)), (9, 0, 1)]))
+    out.append(spawn_object(frame_id + 1, ITEM_FRAME, 23.5, FRAME_Y, WALL_Z, 0, 2))
+    return out
 
 
 def scene():
@@ -186,7 +223,7 @@ def serve(sock, http_port):
     before, frames, after = wall()
     for packet in before:
         sock.sendall(packet)
-    for packet in scene() + frames:
+    for packet in scene() + items() + frames:
         sock.sendall(packet)
         time.sleep(0.02)
     time.sleep(1.0)
