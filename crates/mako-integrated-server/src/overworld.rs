@@ -88,6 +88,13 @@ impl Terrain {
         }
     }
 
+    pub fn snow_at(&self, biome: u8, y: i32) -> bool {
+        match self.engine {
+            Engine::First(_) => false,
+            Engine::Second(_) => crate::worldgen::cold_at(biome, y),
+        }
+    }
+
     pub fn biome_at(&self, x: i32, z: i32) -> Option<u8> {
         match &self.engine {
             Engine::First(_) => None,

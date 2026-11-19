@@ -11,6 +11,7 @@ pub mod trees;
 use crate::chunk::ChunkColumn;
 use crate::overworld::Surface;
 use blocks::{Blocks, DIRT, GRASS, GRAVEL, MYCELIUM, SAND, SANDSTONE, SNOW_LAYER, id_of, is_plant};
+pub use climate::cold_at;
 use climate::{EXTREME_HILLS, EXTREME_HILLS_PLUS, Gen, SEA, is_water_biome};
 use features::Ctx;
 pub use features::{CrownColumn, Forest, forest};

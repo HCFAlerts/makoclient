@@ -7,6 +7,9 @@ use mako_world::{BlockState, Section};
 use rustc_hash::FxHashMap;
 
 const WATER_IDS: [u16; 2] = [8, 9];
+const SNOW_LAYER: u16 = 78;
+const ICE: u16 = 79;
+const SEA: i32 = 63;
 const NO_TOP: i16 = i16::MIN;
 const EXACT_TREES_UP_TO: i32 = 1;
 const CACHE_CHUNKS: usize = 8192;
@@ -124,6 +127,14 @@ fn canopy(top: i32, state: u16) -> Canopy {
     }
 }
 
+fn snow_on(top: i32) -> Canopy {
+    Canopy {
+        top,
+        block: SNOW_LAYER,
+        data: 0,
+    }
+}
+
 fn spread(x: i32, z: i32) -> f32 {
     let mut h = (x as u32).wrapping_mul(0x9E37_79B1) ^ (z as u32).wrapping_mul(0x85EB_CA77);
     h ^= h >> 15;
@@ -160,12 +171,27 @@ impl SurfaceSource for WorldSurface {
         } else {
             self.likely_canopy(x, z, surface.biome, surface.height)
         };
+        let snowy = |top: i32| self.terrain.snow_at(surface.biome, top + 1);
+        let canopy = canopy.map(|c| if snowy(c.top) { snow_on(c.top) } else { c });
+        let snow =
+            surface.water_level.is_none() && surface.height >= SEA - 1 && snowy(surface.height);
+        let ice = surface.water_level.filter(|&level| snowy(level - 1));
+        let (height, block, data, water_level) = match ice {
+            Some(level) => (level, ICE, 0, None),
+            None if snow => (surface.height, SNOW_LAYER, 0, None),
+            None => (
+                surface.height,
+                surface.block,
+                surface.data,
+                surface.water_level,
+            ),
+        };
         SurfaceSample {
-            height: surface.height,
-            block: surface.block,
-            data: surface.data,
+            height,
+            block,
+            data,
             biome: surface.biome,
-            water_level: surface.water_level,
+            water_level,
             canopy,
         }
     }
@@ -185,6 +211,7 @@ fn saved_surfaces(chunk: &SavedChunk) -> Box<[SavedColumn; 256]> {
     for lz in 0..16 {
         for lx in 0..16 {
             let mut water = NO_TOP;
+            let mut snow = false;
             'column: for (section_y, blocks) in &sections {
                 for ly in (0..16).rev() {
                     let state = BlockState(blocks[Section::index(lx, ly, lz)]);
@@ -198,12 +225,20 @@ fn saved_surfaces(chunk: &SavedChunk) -> Box<[SavedColumn; 256]> {
                         }
                         continue;
                     }
+                    if state.id() == SNOW_LAYER && water == NO_TOP {
+                        snow = true;
+                        continue;
+                    }
                     if tables.opacity(state) == 0 {
                         continue;
                     }
                     out[lz * 16 + lx] = SavedColumn {
                         height: y,
-                        state: state.0,
+                        state: if snow {
+                            BlockState::new(SNOW_LAYER, 0).0
+                        } else {
+                            state.0
+                        },
                         water,
                     };
                     break 'column;
@@ -302,5 +337,32 @@ mod tests {
         assert!(total > 100, "{total}");
         assert!(exact * 4 > total, "{exact} of {total}");
         assert!(likely * 2 > total, "{likely} of {total}");
+    }
+
+    #[test]
+    fn cold_land_is_snow_and_cold_water_is_ice_in_the_distance() {
+        let terrain = Terrain::new(5);
+        let source = WorldSurface::new(terrain, &ChunkStore::default());
+        let (mut snow, mut ice) = (0, 0);
+        for i in 0..20_000 {
+            let (x, z) = (i * 37 % 8000 - 4000, i * 53 % 8000 - 4000);
+            let surface = terrain.surface(x, z);
+            let sample = source.sample_area(x, z, 8);
+            match surface.water_level {
+                Some(level) if terrain.snow_at(surface.biome, level - 1) => {
+                    assert_eq!((sample.block, sample.water_level), (ICE, None));
+                    ice += 1;
+                }
+                None if surface.height >= SEA - 1
+                    && terrain.snow_at(surface.biome, surface.height + 1) =>
+                {
+                    assert_eq!(sample.block, SNOW_LAYER);
+                    snow += 1;
+                }
+                _ => assert_ne!(sample.block, SNOW_LAYER),
+            }
+        }
+        assert!(snow > 50, "{snow}");
+        assert!(ice + snow > 50, "{ice}");
     }
 }
