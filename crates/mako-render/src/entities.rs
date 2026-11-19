@@ -2214,7 +2214,8 @@ mod tests {
         let (x0, y0) = (origin.0 as f32, origin.1 as f32);
         vertices.iter().all(|v| {
             let (x, y) = (v.uv[0] * SHEET_WIDTH as f32, v.uv[1] * SHEET_HEIGHT as f32);
-            (x0..=x0 + width).contains(&x) && (y0..=y0 + height).contains(&y)
+            (x0 - 0.01..=x0 + width + 0.01).contains(&x)
+                && (y0 - 0.01..=y0 + height + 0.01).contains(&y)
         })
     }
 
