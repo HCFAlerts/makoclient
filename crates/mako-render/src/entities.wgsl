@@ -104,7 +104,7 @@ fn fs_emissive(v: VertexOut) -> @location(0) vec4<f32> {
     return vec4<f32>(texel.rgb * v.color.rgb * (1.0 - f), 1.0);
 }
 
-const BORDER_ORIGIN: vec2<f32> = vec2<f32>(0.0, 4352.0);
+const BORDER_ORIGIN: vec2<f32> = vec2<f32>(0.0, 5248.0);
 
 @fragment
 fn fs_border(v: VertexOut) -> @location(0) vec4<f32> {
