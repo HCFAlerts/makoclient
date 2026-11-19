@@ -954,6 +954,9 @@ impl Renderer {
 
     pub fn set_gui_region(&self, x: u32, y: u32, image: &Image) -> bool {
         self.ui_renderer.set_gui_region(&self.queue, x, y, image)
+            && self
+                .entity_renderer
+                .set_gui_region(&self.queue, x, y, image)
     }
 
     pub fn set_motion_blur(&mut self, weight: Option<f32>) {
