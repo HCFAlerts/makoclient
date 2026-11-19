@@ -27,10 +27,10 @@ use mako_render::player_model::first_person_display_matrix;
 use mako_render::sections_affected_by;
 use mako_render::{
     Boxes, Camera, Cape, CapeSwing, CartTilt, CloudSettings, DayClock, Dimension, EntityMesh,
-    Frustum, HandArm, HeadItem, HealthLabel, INVENTORY_MODEL_SCALE, Lighting, MapCard, MapCardIcon,
-    MeshQueue, MobInstance, MobKind, MobLook, PlayerInstance, PlayerPose, Renderer, Shadows,
-    SkyState, StandInstance, TerrainSettings, WeatherState, backend_candidates, checker_atlas,
-    mesh_sections, name_tag_anchor, rgb, rgba,
+    Frustum, HandArm, HeadItem, INVENTORY_MODEL_SCALE, Lighting, MapCard, MapCardIcon, MeshQueue,
+    MobInstance, MobKind, MobLook, PlayerInstance, PlayerPose, Renderer, Shadows, SkyState,
+    StandInstance, TerrainSettings, WeatherState, backend_candidates, checker_atlas, mesh_sections,
+    name_tag_anchor, rgb, rgba,
 };
 use mako_world::blocks::{RenderKind, block_def};
 use mako_world::entities::META_ALWAYS_NAME;
@@ -4193,12 +4193,7 @@ impl App {
         let frustum = self.view_frustum(camera);
         let health = (self.mods.active(mako_mods::HEALTH_INDICATOR)
             && self.mods.config.flag(mako_mods::HEALTH_INDICATOR, "mobs"))
-        .then(|| {
-            self.mods
-                .config
-                .choice(mako_mods::HEALTH_INDICATOR, "display")
-                == 0
-        });
+        .then(|| health_tag::Style::read(&self.mods.config));
         for (id, entity) in self.world.entities.iter() {
             let Some((kind, look)) = MobLook::from_entity(entity) else {
                 continue;
@@ -4272,45 +4267,6 @@ impl App {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn push_health_label(
-        &self,
-        mesh: &mut EntityMesh,
-        anchor: Vec3,
-        (right, up): (Vec3, Vec3),
-        health: f32,
-        max_health: Option<f32>,
-        hearts_style: bool,
-        sneaking: bool,
-    ) {
-        let color = rgb(health_tag::color(health, max_health));
-        match health_tag::heart_count(health, hearts_style) {
-            Some(count) => mesh.health_label(
-                anchor,
-                right,
-                up,
-                HealthLabel::Hearts::<std::iter::Empty<(u8, f32)>>(count),
-                color,
-                sneaking,
-            ),
-            None => {
-                let mut buffer = itoa::Buffer::new();
-                let text = health_tag::text(health, false, &mut buffer);
-                mesh.health_label(
-                    anchor,
-                    right,
-                    up,
-                    HealthLabel::Number {
-                        width: self.font.width(text),
-                        glyphs: self.font.glyph_positions(text),
-                    },
-                    color,
-                    sneaking,
-                );
-            }
-        }
-    }
-
     fn push_mob_label(
         &self,
         mesh: &mut EntityMesh,
@@ -4318,7 +4274,7 @@ impl App {
         entity: &Entity,
         top: Vec3,
         camera: &Camera,
-        hearts_style: Option<bool>,
+        style: Option<health_tag::Style>,
     ) {
         if self.hud.hidden || entity.is_invisible() || self.world.entities.rider_of(id).is_some() {
             return;
@@ -4328,8 +4284,7 @@ impl App {
             .entities
             .custom_name(id)
             .filter(|_| entity.meta_int(META_ALWAYS_NAME) != 0);
-        let health =
-            hearts_style.zip(health_tag::known(entity.reported_health).filter(|h| *h > 0.0));
+        let health = style.zip(health_tag::Vitals::reported(entity).filter(|v| v.health > 0.0));
         if name.is_none() && health.is_none() {
             return;
         }
@@ -4346,17 +4301,15 @@ impl App {
         let right = forward.cross(Vec3::Y).normalize_or_zero();
         let up = right.cross(forward).normalize_or_zero();
         let mut line = top + Vec3::Y * mako_render::player_model::NAME_TAG_LIFT;
-        if let Some((hearts_style, health)) = health {
-            self.push_health_label(
+        if let Some((style, vitals)) = health {
+            let rise = health_tag::HealthTag { vitals, style }.draw_world(
                 mesh,
+                &self.font,
                 line,
                 (right, up),
-                health,
-                entity.max_health,
-                hearts_style,
                 false,
             );
-            line += up * BELOW_NAME_LIFT;
+            line += up * (BELOW_NAME_LIFT + rise);
         }
         if let Some(name) = name {
             let spans = crate::chat::legacy(name, rgb(0xffffff));
@@ -4732,11 +4685,7 @@ impl App {
                 .mods
                 .config
                 .flag(mako_mods::HEALTH_INDICATOR, "players");
-        let hearts_style = self
-            .mods
-            .config
-            .choice(mako_mods::HEALTH_INDICATOR, "display")
-            == 0;
+        let health_style = health_tag::Style::read(&self.mods.config);
         for (id, entity) in self.world.entities.iter() {
             let EntityKind::Player { uuid } = entity.kind else {
                 continue;
@@ -4851,19 +4800,16 @@ impl App {
                 .as_ref()
                 .filter(|_| !sneaking && distance < BELOW_NAME_RANGE * BELOW_NAME_RANGE);
             let mut line = anchor;
-            if let Some(health) = health_tag::known(entity.reported_health)
-                .filter(|_| health_on && !entity.is_invisible())
+            if health_on
+                && !entity.is_invisible()
+                && let Some(vitals) = health_tag::Vitals::reported(entity)
             {
-                self.push_health_label(
-                    mesh,
-                    line,
-                    (right, up),
-                    health,
-                    entity.max_health,
-                    hearts_style,
-                    sneaking,
-                );
-                line += up * BELOW_NAME_LIFT;
+                let rise = health_tag::HealthTag {
+                    vitals,
+                    style: health_style,
+                }
+                .draw_world(mesh, &self.font, line, (right, up), sneaking);
+                line += up * (BELOW_NAME_LIFT + rise);
             }
             if let Some(below) = below {
                 mesh.label_decorated(
@@ -6063,7 +6009,7 @@ impl App {
             height,
             scale_for(width, height, self.game_options.gui_scale),
         );
-        self.mod_menu.draw(ui, view, &self.mods, &frame);
+        let health_preview = self.mod_menu.draw(ui, view, &self.mods, &frame);
         crate::cosmetics::end_frame();
         if let Some(menu) = &self.pack_menu {
             menu.draw(ui, &self.font, &self.lang);
@@ -6089,9 +6035,20 @@ impl App {
                 .any(|id| self.mods.active(id) && self.mods.config.flag(id, "blur"));
         gfx.renderer.set_region_blur(glass);
         let mut gui_models = std::mem::take(gfx.renderer.gui_entities_mut());
-        self.push_inventory_player(&mut gui_models, preview);
-        if let Some((anchor, pose)) = self.containers.book() {
-            gui_models.gui_book(anchor, ENCHANT_BOOK_SCALE, &pose);
+        if let Some(preview) = health_preview {
+            gui_models.clear();
+            preview.draw(
+                &mut gui_models,
+                &self.font,
+                &self.mods,
+                &self.own_skin_look(),
+                self.skins_loaded,
+            );
+        } else {
+            self.push_inventory_player(&mut gui_models, preview);
+            if let Some((anchor, pose)) = self.containers.book() {
+                gui_models.gui_book(anchor, ENCHANT_BOOK_SCALE, &pose);
+            }
         }
         let Some(gfx) = &mut self.gfx else { return };
         *gfx.renderer.gui_entities_mut() = gui_models;

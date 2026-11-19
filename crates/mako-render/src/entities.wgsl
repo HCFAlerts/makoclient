@@ -61,8 +61,14 @@ fn fs_main(v: VertexOut) -> @location(0) vec4<f32> {
     let flash_color = select(fog.hit.rgb, vec3<f32>(1.0, 1.0, 1.0), !hurt);
     let flash = clamp(abs(v.extra.y) * select(1.0, fog.hit.w, hurt), 0.0, 1.0);
     let tinted = mix(base.rgb, flash_color, flash);
+    var shaded = tinted * v.color.rgb;
+    if v.extra.x > 1.5 {
+        let neutral = min(base.r, min(base.g, base.b));
+        let saturation = max(base.r, max(base.g, base.b)) - neutral;
+        shaded = vec3<f32>(neutral) + saturation * v.color.rgb;
+    }
     let f = fog_factor(length(v.rel));
-    return vec4<f32>(mix(tinted * v.color.rgb, fog.color_end.rgb, f), base.a * v.color.a);
+    return vec4<f32>(mix(shaded, fog.color_end.rgb, f), base.a * v.color.a);
 }
 
 const SHEET_SIZE: vec2<f32> = vec2<f32>(1024.0, 4608.0);

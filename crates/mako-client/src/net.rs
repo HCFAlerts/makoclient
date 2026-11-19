@@ -667,6 +667,8 @@ impl NetSession {
                         duration,
                     });
                     changes.effects.push((effect, amplifier, duration));
+                } else if self.joined {
+                    world.entities.set_health_effect(id, effect, duration);
                 }
             }
             ServerEvent::PluginMessage { channel, data } => {
@@ -685,6 +687,8 @@ impl NetSession {
             ServerEvent::EffectRemoved { id, effect } => {
                 if self.joined && id == self.entity_id {
                     world.effects.remove(effect);
+                } else if self.joined {
+                    world.entities.set_health_effect(id, effect, 0);
                 }
             }
             ServerEvent::EntitySpawned { id, entity } => {

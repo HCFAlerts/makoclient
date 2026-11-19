@@ -121,6 +121,7 @@ pub struct Entity {
     pub meta: [i32; META_SLOTS],
     pub max_health: Option<f32>,
     pub reported_health: Option<f32>,
+    health_effect_ticks: [i32; 2],
     pub pose: [[f32; 3]; STAND_PARTS],
     pub velocity: [i16; 3],
     pub velocity_updates: u8,
@@ -150,6 +151,7 @@ impl Entity {
             meta: default_meta(),
             max_health: None,
             reported_health: None,
+            health_effect_ticks: [0; 2],
             pose: STAND_DEFAULT_POSE,
             velocity: [0; 3],
             velocity_updates: 0,
@@ -172,6 +174,13 @@ impl Entity {
 
     pub fn health(&self) -> f32 {
         self.meta_float(META_HEALTH)
+    }
+
+    pub fn health_effects(&self) -> (bool, bool) {
+        (
+            self.health_effect_ticks[0] > 0,
+            self.health_effect_ticks[1] > 0,
+        )
     }
 
     pub fn is_baby(&self) -> bool {
@@ -384,6 +393,9 @@ impl Entities {
                     .record(e.smooth.yaw, e.smooth.pos[1]);
             }
             e.tick_smoothing();
+            for ticks in &mut e.health_effect_ticks {
+                *ticks = (*ticks - 1).max(0);
+            }
         }
     }
 
@@ -428,6 +440,17 @@ impl Entities {
     pub fn set_max_health(&mut self, id: i32, max: f32) {
         if let Some(e) = self.by_id.get_mut(&id) {
             e.max_health = Some(max);
+        }
+    }
+
+    pub fn set_health_effect(&mut self, id: i32, effect: u8, duration: i32) {
+        let slot = match effect {
+            19 => 0,
+            20 => 1,
+            _ => return,
+        };
+        if let Some(entity) = self.by_id.get_mut(&id) {
+            entity.health_effect_ticks[slot] = duration.max(0);
         }
     }
 
@@ -685,6 +708,29 @@ mod meta_tests {
 
     fn at(kind: EntityKind) -> Entity {
         Entity::new(kind, FixedPos { x: 0, y: 0, z: 0 }, 0, 0)
+    }
+
+    #[test]
+    fn health_effects_expire_and_are_removed_by_entity_id() {
+        let mut entities = Entities::default();
+        let player = Entity::new(
+            EntityKind::Player { uuid: 1 },
+            FixedPos { x: 0, y: 0, z: 0 },
+            0,
+            0,
+        );
+        assert!(entities.spawn(1, player));
+        assert!(entities.spawn(2, player));
+        entities.set_health_effect(1, 19, 2);
+        entities.set_health_effect(1, 20, 40);
+        assert_eq!(entities.get(1).unwrap().health_effects(), (true, true));
+        assert_eq!(entities.get(2).unwrap().health_effects(), (false, false));
+        entities.tick_smoothing();
+        assert_eq!(entities.get(1).unwrap().health_effects(), (true, true));
+        entities.tick_smoothing();
+        assert_eq!(entities.get(1).unwrap().health_effects(), (false, true));
+        entities.set_health_effect(1, 20, 0);
+        assert_eq!(entities.get(1).unwrap().health_effects(), (false, false));
     }
 
     #[test]

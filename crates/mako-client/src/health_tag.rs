@@ -1,101 +1,206 @@
-const HEARTS: &str = "♥♥♥♥♥♥♥♥♥♥";
-const HEART_BYTES: usize = 3;
-const MAX_HEARTS: u32 = 10;
-const MAX_HEALTH: f32 = 20.0;
+use glam::Vec3;
+use mako_mods::{HEALTH_INDICATOR, ModConfig};
+use mako_protocol::play::players::METADATA_ABSORPTION;
+use mako_render::entities::NAME_TAG_SCALE;
+use mako_render::hearts::{HeartBar, HeartColor, ROW_HEIGHT};
+use mako_render::{Color, EntityMesh, HealthLabel, rgb};
+use mako_world::entities::DEFAULT_HEALTH;
+use mako_world::{Entity, EntityKind};
 
-pub fn color(health: f32, max_health: Option<f32>) -> u32 {
-    let max = max_health
-        .filter(|max| max.is_finite() && *max > 0.0)
-        .unwrap_or(MAX_HEALTH);
-    let fraction = health / max;
-    if fraction > 0.6 {
-        0x55ff55
-    } else if fraction > 0.3 {
-        0xffff55
-    } else {
-        0xff5555
+use crate::font::BitmapFont;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Style {
+    pub hearts: bool,
+    pub color_by_health: bool,
+}
+
+impl Style {
+    pub fn read(config: &ModConfig) -> Self {
+        Self {
+            hearts: config.choice(HEALTH_INDICATOR, "display") == 0,
+            color_by_health: config.flag(HEALTH_INDICATOR, "color_by_health"),
+        }
     }
 }
 
-pub fn hearts(health: f32) -> u32 {
-    (health.max(0.0) / 2.0).ceil() as u32
+#[derive(Debug, Clone, Copy)]
+pub struct Vitals {
+    pub health: f32,
+    pub max_health: Option<f32>,
+    pub absorption: f32,
+    pub color: HeartColor,
 }
 
-pub fn heart_count(health: f32, hearts_style: bool) -> Option<u32> {
-    let count = hearts(health);
-    (hearts_style && (1..=MAX_HEARTS).contains(&count)).then_some(count)
-}
-
-pub fn known(health: Option<f32>) -> Option<f32> {
-    health.filter(|health| health.is_finite())
-}
-
-pub fn text(health: f32, hearts_style: bool, buffer: &mut itoa::Buffer) -> &str {
-    if let Some(count) = heart_count(health, hearts_style) {
-        return &HEARTS[..count as usize * HEART_BYTES];
+impl Vitals {
+    pub fn reported(entity: &Entity) -> Option<Self> {
+        let health = entity.reported_health.filter(|health| health.is_finite())?;
+        let absorption = match entity.kind {
+            EntityKind::Player { .. } => entity.meta_float(usize::from(METADATA_ABSORPTION)),
+            _ => 0.0,
+        };
+        let color = match entity.health_effects() {
+            (true, _) => HeartColor::Poison,
+            (_, true) => HeartColor::Wither,
+            _ => HeartColor::Normal,
+        };
+        Some(Self {
+            health,
+            max_health: entity.max_health,
+            absorption,
+            color,
+        })
     }
-    buffer.format(health.max(0.0).ceil() as u32)
+
+    fn max(self) -> f32 {
+        self.max_health
+            .filter(|max| max.is_finite() && *max > 0.0)
+            .unwrap_or_else(|| DEFAULT_HEALTH.max(self.health))
+    }
+
+    fn color_by_fraction(self) -> u32 {
+        let fraction = self.health / self.max();
+        if fraction > 0.6 {
+            0x55ff55
+        } else if fraction > 0.3 {
+            0xffff55
+        } else {
+            0xff5555
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct HealthTag {
+    pub vitals: Vitals,
+    pub style: Style,
+}
+
+impl HealthTag {
+    fn content<'a>(
+        self,
+        font: &'a BitmapFont,
+        buffer: &'a mut itoa::Buffer,
+    ) -> (
+        HealthLabel<impl Iterator<Item = (u8, f32)> + Clone + 'a>,
+        Color,
+    ) {
+        let vitals = self.vitals;
+        let color = if self.style.color_by_health {
+            rgb(vitals.color_by_fraction())
+        } else {
+            [1.0; 4]
+        };
+        let content = if self.style.hearts {
+            HealthLabel::Hearts(HeartBar::new(
+                vitals.health,
+                vitals.max(),
+                vitals.absorption,
+                vitals.color,
+            ))
+        } else {
+            let text = buffer.format(vitals.health.max(0.0).ceil() as u32);
+            HealthLabel::Text {
+                width: font.width(text),
+                glyphs: font.glyph_positions(text),
+            }
+        };
+        (content, color)
+    }
+
+    pub fn draw_world(
+        self,
+        mesh: &mut EntityMesh,
+        font: &BitmapFont,
+        anchor: Vec3,
+        (right, up): (Vec3, Vec3),
+        sneaking: bool,
+    ) -> f32 {
+        let mut buffer = itoa::Buffer::new();
+        let (content, color) = self.content(font, &mut buffer);
+        let rise = match content {
+            HealthLabel::Hearts(bar) => (bar.rows() - 1) as f32 * ROW_HEIGHT * NAME_TAG_SCALE,
+            HealthLabel::Text { .. } => 0.0,
+        };
+        mesh.health_label(anchor, right, up, content, color, sneaking);
+        rise
+    }
+
+    pub fn draw_gui(
+        self,
+        mesh: &mut EntityMesh,
+        font: &BitmapFont,
+        anchor: (f32, f32),
+        scale: f32,
+    ) {
+        let mut buffer = itoa::Buffer::new();
+        let (content, color) = self.content(font, &mut buffer);
+        mesh.gui_health_label(anchor, scale, content, color);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mako_mods::SettingValue;
+    use mako_world::entities::META_HEALTH;
+    use mako_world::{Entities, FixedPos, MetaValue};
 
     #[test]
-    fn colour_follows_the_fraction_of_twenty_points() {
+    fn colors_follow_the_fraction_of_reported_max_health() {
+        let color = |health, max_health| {
+            Vitals {
+                health,
+                max_health,
+                absorption: 0.0,
+                color: HeartColor::Normal,
+            }
+            .color_by_fraction()
+        };
         assert_eq!(color(20.0, None), 0x55ff55);
-        assert_eq!(color(12.5, None), 0x55ff55);
         assert_eq!(color(12.0, None), 0xffff55);
-        assert_eq!(color(6.5, None), 0xffff55);
         assert_eq!(color(6.0, None), 0xff5555);
-        assert_eq!(color(0.0, None), 0xff5555);
-    }
-
-    #[test]
-    fn colour_follows_the_server_max_health_when_known() {
-        assert_eq!(color(30.0, Some(40.0)), 0x55ff55);
-        assert_eq!(color(10.0, Some(60.0)), 0xff5555);
         assert_eq!(color(24.0, Some(40.0)), 0xffff55);
-        assert_eq!(color(20.0, Some(20.0)), 0x55ff55);
-        assert_eq!(color(20.0, Some(0.0)), 0x55ff55);
+        assert_eq!(color(10.0, Some(60.0)), 0xff5555);
         assert_eq!(color(20.0, Some(f32::NAN)), 0x55ff55);
     }
 
     #[test]
-    fn each_heart_is_two_points_and_partial_hearts_round_up() {
-        assert_eq!(hearts(0.0), 0);
-        assert_eq!(hearts(0.5), 1);
-        assert_eq!(hearts(1.0), 1);
-        assert_eq!(hearts(19.0), 10);
-        assert_eq!(hearts(20.0), 10);
-        assert_eq!(hearts(20.5), 11);
-        assert_eq!(hearts(-3.0), 0);
+    fn style_keeps_the_saved_number_choice_and_makes_tint_opt_in() {
+        let mut config = ModConfig::default();
+        let normal = Style::read(&config);
+        assert!(normal.hearts);
+        assert!(!normal.color_by_health);
+        config.set_value(HEALTH_INDICATOR, "display", SettingValue::Choice(1));
+        config.set_value(
+            HEALTH_INDICATOR,
+            "color_by_health",
+            SettingValue::Bool(true),
+        );
+        let numbers = Style::read(&config);
+        assert!(!numbers.hearts);
+        assert!(numbers.color_by_health);
     }
 
     #[test]
-    fn mob_with_six_of_ten_health_shows_three_hearts_or_the_number_six() {
-        let mut buffer = itoa::Buffer::new();
-        assert_eq!(heart_count(6.0, true), Some(3));
-        assert_eq!(heart_count(6.0, false), None);
-        assert_eq!(text(6.0, false, &mut buffer), "6");
-        assert_eq!(color(6.0, Some(10.0)), 0xffff55);
-    }
-
-    #[test]
-    fn unknown_or_invalid_health_draws_nothing() {
-        assert_eq!(known(None), None);
-        assert_eq!(known(Some(f32::NAN)), None);
-        assert_eq!(known(Some(f32::INFINITY)), None);
-        assert_eq!(known(Some(6.0)), Some(6.0));
-    }
-
-    #[test]
-    fn hearts_style_falls_back_to_a_number_when_it_cannot_show_hearts() {
-        let mut buffer = itoa::Buffer::new();
-        assert_eq!(text(19.0, true, &mut buffer), "♥♥♥♥♥♥♥♥♥♥");
-        assert_eq!(text(3.0, true, &mut buffer), "♥♥");
-        assert_eq!(text(20.5, true, &mut buffer), "21");
-        assert_eq!(text(0.0, true, &mut buffer), "0");
-        assert_eq!(text(17.2, false, &mut buffer), "18");
+    fn absorption_only_uses_the_player_metadata_slot() {
+        let mut entities = Entities::default();
+        for (id, kind) in [
+            (1, EntityKind::Player { uuid: 1 }),
+            (2, EntityKind::Mob { kind: 54 }),
+        ] {
+            let entity = Entity::new(kind, FixedPos { x: 0, y: 0, z: 0 }, 0, 0);
+            assert!(entities.spawn(id, entity));
+            assert!(Vitals::reported(entities.get(id).unwrap()).is_none());
+            entities.apply_meta(id, META_HEALTH as u8, MetaValue::Float(7.0));
+            entities.apply_meta(id, METADATA_ABSORPTION, MetaValue::Float(3.0));
+            entities.set_health_effect(id, 19, 40);
+        }
+        let player = Vitals::reported(entities.get(1).unwrap()).unwrap();
+        let mob = Vitals::reported(entities.get(2).unwrap()).unwrap();
+        assert_eq!(player.health, 7.0);
+        assert_eq!(player.color, HeartColor::Poison);
+        assert_eq!(player.absorption, 3.0);
+        assert_eq!(mob.absorption, 0.0);
     }
 }

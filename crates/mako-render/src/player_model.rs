@@ -624,7 +624,7 @@ pub fn cape_matrix(root: Mat4, swing: CapeSwing, sneaking: bool) -> Mat4 {
 }
 
 pub const INVENTORY_MODEL_SCALE: f32 = 30.0;
-const INVENTORY_DEPTH: f32 = 50.0;
+pub(crate) const INVENTORY_DEPTH: f32 = 50.0;
 const INVENTORY_LIGHT_TURN: f32 = 135.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
