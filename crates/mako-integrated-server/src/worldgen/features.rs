@@ -380,6 +380,8 @@ pub struct CrownColumn {
     pub z: i32,
     pub top: i32,
     pub state: u16,
+    pub leaves_from: Option<i32>,
+    pub log: Option<u16>,
 }
 
 pub fn crowns(g: &Gen, cx: i32, cz: i32, ground: impl Fn(i32, i32) -> i32) -> Vec<CrownColumn> {
@@ -407,19 +409,30 @@ pub fn crowns(g: &Gen, cx: i32, cz: i32, ground: impl Fn(i32, i32) -> i32) -> Ve
                 return;
             }
             let (x, y, z) = (c.x + off[0], top + off[1], c.z + off[2]);
-            match out[first..].iter_mut().find(|col| col.x == x && col.z == z) {
-                Some(column) if column.top >= y => {}
-                Some(column) => {
-                    column.top = y;
-                    column.state = c.shape.state(part);
-                }
-                None => out.push(CrownColumn {
+            let state = c.shape.state(part);
+            let is_log = matches!(part, TreePart::Log(_));
+            let log = (is_log && off[1] <= 1).then_some(state);
+            let leaves = (!is_log).then_some(y);
+            let Some(column) = out[first..].iter_mut().find(|col| col.x == x && col.z == z) else {
+                out.push(CrownColumn {
                     x,
                     z,
                     top: y,
-                    state: c.shape.state(part),
-                }),
+                    state,
+                    leaves_from: leaves,
+                    log,
+                });
+                return;
+            };
+            if y > column.top {
+                column.top = y;
+                column.state = state;
             }
+            column.log = column.log.or(log);
+            column.leaves_from = match (column.leaves_from, leaves) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
         });
     }
     out

@@ -21,7 +21,22 @@ struct SavedColumn {
     water: i16,
 }
 
-type CanopyMap = [(i16, u16); 256];
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CrownTop {
+    top: i16,
+    state: u16,
+    bottom: i16,
+    log: u16,
+}
+
+const NO_CROWN: CrownTop = CrownTop {
+    top: NO_TOP,
+    state: 0,
+    bottom: NO_TOP,
+    log: 0,
+};
+
+type CanopyMap = [CrownTop; 256];
 type CrownCache = FxHashMap<(i32, i32), Arc<Vec<CrownColumn>>>;
 
 pub struct WorldSurface {
@@ -81,7 +96,8 @@ impl WorldSurface {
         if let Some(found) = lock(&self.canopies).get(&(cx, cz)) {
             return found.clone();
         }
-        let mut map = [(NO_TOP, 0u16); 256];
+        let mut map = [NO_CROWN; 256];
+        let clamp = |y: i32| i16::try_from(y).unwrap_or(i16::MAX);
         for dz in -1..=1 {
             for dx in -1..=1 {
                 for crown in self.chunk_crowns(cx + dx, cz + dz).iter() {
@@ -90,9 +106,25 @@ impl WorldSurface {
                     }
                     let slot =
                         &mut map[(crown.z.rem_euclid(16) * 16 + crown.x.rem_euclid(16)) as usize];
-                    let top = i16::try_from(crown.top).unwrap_or(i16::MAX);
-                    if top > slot.0 {
-                        *slot = (top, crown.state);
+                    let top = clamp(crown.top);
+                    let bottom = clamp(crown.leaves_from.unwrap_or(crown.top));
+                    let log = crown.log.unwrap_or(0);
+                    if slot.top == NO_TOP {
+                        *slot = CrownTop {
+                            top,
+                            state: crown.state,
+                            bottom,
+                            log,
+                        };
+                        continue;
+                    }
+                    if top > slot.top {
+                        slot.top = top;
+                        slot.state = crown.state;
+                    }
+                    slot.bottom = slot.bottom.min(bottom);
+                    if slot.log == 0 {
+                        slot.log = log;
                     }
                 }
             }
@@ -108,13 +140,25 @@ impl WorldSurface {
 
     fn exact_canopy(&self, x: i32, z: i32) -> Option<Canopy> {
         let map = self.canopy_map(x.div_euclid(16), z.div_euclid(16));
-        let (top, state) = map[(z.rem_euclid(16) * 16 + x.rem_euclid(16)) as usize];
-        (top != NO_TOP).then(|| canopy(i32::from(top), state))
+        let crown = map[(z.rem_euclid(16) * 16 + x.rem_euclid(16)) as usize];
+        (crown.top != NO_TOP).then(|| {
+            let mut canopy = canopy(i32::from(crown.top), crown.state);
+            canopy.bottom = i32::from(crown.bottom);
+            canopy.trunk = (crown.log != 0).then(|| {
+                let log = BlockState(crown.log);
+                (log.id(), log.meta())
+            });
+            canopy
+        })
     }
 
     fn likely_canopy(&self, x: i32, z: i32, biome: u8, ground: i32) -> Option<Canopy> {
         let forest = self.terrain.forest(biome)?;
-        (spread(x, z) < forest.cover).then(|| canopy(ground + forest.height, forest.state))
+        (spread(x, z) < forest.cover).then(|| {
+            let mut canopy = canopy(ground + forest.height, forest.state);
+            canopy.bottom = ground + forest.height / 2 + 1;
+            canopy
+        })
     }
 }
 
@@ -122,16 +166,11 @@ fn canopy(top: i32, state: u16) -> Canopy {
     let state = BlockState(state);
     Canopy {
         top,
+        bottom: top,
         block: state.id(),
         data: state.meta(),
-    }
-}
-
-fn snow_on(top: i32) -> Canopy {
-    Canopy {
-        top,
-        block: SNOW_LAYER,
-        data: 0,
+        trunk: None,
+        snowy: false,
     }
 }
 
@@ -172,7 +211,10 @@ impl SurfaceSource for WorldSurface {
             self.likely_canopy(x, z, surface.biome, surface.height)
         };
         let snowy = |top: i32| self.terrain.snow_at(surface.biome, top + 1);
-        let canopy = canopy.map(|c| if snowy(c.top) { snow_on(c.top) } else { c });
+        let canopy = canopy.map(|c| Canopy {
+            snowy: snowy(c.top),
+            ..c
+        });
         let snow =
             surface.water_level.is_none() && surface.height >= SEA - 1 && snowy(surface.height);
         let ice = surface.water_level.filter(|&level| snowy(level - 1));

@@ -5,6 +5,8 @@ pub const RING_HALF_TILES: i32 = 3;
 pub const MAX_RING: u8 = 13;
 pub const LOD_NEAR: f32 = 2.0;
 const TRIM_MARGIN: f64 = 1.2;
+const DETAIL_DISTANCE: i32 = 240;
+const BAND_TILES: i32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Rect {
@@ -102,14 +104,40 @@ pub fn ring_center_tile(ring: u8, cam_x: i32, cam_z: i32) -> (i32, i32) {
     (cam_x.div_euclid(size), cam_z.div_euclid(size))
 }
 
-pub fn ring_rect(ring: u8, cam_x: i32, cam_z: i32) -> Rect {
+pub fn first_ring(hole: Option<Rect>) -> u8 {
+    let Some(hole) = hole else {
+        return 0;
+    };
+    let half = (hole.max_x - hole.min_x).max(hole.max_z - hole.min_z) / 2;
+    let mut ring = 0;
+    while ring < MAX_RING && (DETAIL_DISTANCE << (ring + 1)) <= half {
+        ring += 1;
+    }
+    ring
+}
+
+pub fn ring_half_tiles(ring: u8, cam_x: i32, cam_z: i32, inner: Option<Rect>) -> i32 {
+    let size = TILE_CELLS << ring;
+    let (cx, cz) = ring_center_tile(ring, cam_x, cam_z);
+    let need = inner.map_or(0, |inner| {
+        let below = |low: i32, center: i32| center - low.div_euclid(size);
+        let above = |high: i32, center: i32| (high + size - 1).div_euclid(size) - center;
+        below(inner.min_x, cx)
+            .max(above(inner.max_x, cx))
+            .max(below(inner.min_z, cz))
+            .max(above(inner.max_z, cz))
+    });
+    RING_HALF_TILES.max(need + BAND_TILES)
+}
+
+pub fn ring_rect(ring: u8, cam_x: i32, cam_z: i32, half_tiles: i32) -> Rect {
     let size = TILE_CELLS << ring;
     let (cx, cz) = ring_center_tile(ring, cam_x, cam_z);
     Rect {
-        min_x: (cx - RING_HALF_TILES) * size,
-        min_z: (cz - RING_HALF_TILES) * size,
-        max_x: (cx + RING_HALF_TILES) * size,
-        max_z: (cz + RING_HALF_TILES) * size,
+        min_x: (cx - half_tiles) * size,
+        min_z: (cz - half_tiles) * size,
+        max_x: (cx + half_tiles) * size,
+        max_z: (cz + half_tiles) * size,
     }
 }
 
@@ -156,13 +184,14 @@ pub fn plan(config: &LodConfig, cam_x: i32, cam_z: i32) -> Vec<TileKey> {
     );
     let hole = near_hole(config.near_chunks, cam_x, cam_z);
     let mut inner: Option<Rect> = None;
-    for ring in 0..ring_count(config.distance()) {
-        let rect = ring_rect(ring, cam_x, cam_z);
+    for ring in first_ring(hole)..ring_count(config.distance()) {
+        let half_tiles = ring_half_tiles(ring, cam_x, cam_z, inner.or(hole));
+        let rect = ring_rect(ring, cam_x, cam_z, half_tiles);
         let size = TILE_CELLS << ring;
         let (cx, cz) = ring_center_tile(ring, cam_x, cam_z);
         let first = keys.len();
-        for z in (cz - RING_HALF_TILES)..(cz + RING_HALF_TILES) {
-            for x in (cx - RING_HALF_TILES)..(cx + RING_HALF_TILES) {
+        for z in (cz - half_tiles)..(cz + half_tiles) {
+            for x in (cx - half_tiles)..(cx + half_tiles) {
                 let mut key = TileKey {
                     ring,
                     x,
@@ -249,7 +278,7 @@ mod tests {
 
     #[test]
     fn rings_tile_the_plane_without_gaps_or_overlaps() {
-        for near_chunks in [3, 12, 40] {
+        for near_chunks in [3, 12, 16, 40] {
             rings_cover_the_plane_once(LodConfig {
                 chunks: 600,
                 near_chunks,
@@ -267,6 +296,39 @@ mod tests {
             assert!(keys.len() <= rings * 36, "{}", keys.len());
             assert!(keys.len() > rings * 18, "{}", keys.len());
         }
+    }
+
+    #[test]
+    fn one_block_cells_start_right_at_the_exact_chunks() {
+        for (cam_x, cam_z) in [(0, 0), (37, -500), (-1234, 98765)] {
+            let cfg = LodConfig {
+                chunks: 1024,
+                near_chunks: 16,
+            };
+            let hole = near_hole(cfg.near_chunks, cam_x, cam_z).unwrap();
+            let keys = plan(&cfg, cam_x, cam_z);
+            let ring_zero: Vec<_> = keys.iter().filter(|key| key.ring == 0).collect();
+            assert!(!ring_zero.is_empty());
+            assert!(ring_zero.iter().all(|key| key.cell() == 1));
+            for (x, z) in [
+                (hole.min_x - 1, cam_z),
+                (hole.max_x, cam_z),
+                (cam_x, hole.min_z - 1),
+                (cam_x, hole.max_z),
+                (hole.min_x - 24, hole.min_z - 24),
+            ] {
+                let owner = keys
+                    .iter()
+                    .find(|key| key.rect().contains_point(x, z) && !key.excludes(x, z))
+                    .unwrap_or_else(|| panic!("{x},{z} is not covered"));
+                assert_eq!(owner.ring, 0, "{x},{z} -> {owner:?}");
+            }
+            assert!(keys.len() < 1200, "{}", keys.len());
+        }
+        assert_eq!(first_ring(near_hole(16, 0, 0)), 0);
+        assert_eq!(first_ring(near_hole(32, 0, 0)), 1);
+        assert_eq!(first_ring(near_hole(64, 0, 0)), 2);
+        assert_eq!(first_ring(None), 0);
     }
 
     fn rings_cover_the_plane_once(cfg: LodConfig) {

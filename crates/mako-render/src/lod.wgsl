@@ -13,23 +13,33 @@ struct Fog {
 struct Tile {
     origin: vec2<i32>,
     cell: f32,
-    skirt: f32,
+    pad: f32,
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var<uniform> fog: Fog;
 @group(0) @binding(2) var<storage, read> tiles: array<Tile>;
+@group(0) @binding(3) var<storage, read> materials: array<vec4<f32>>;
+@group(0) @binding(4) var atlas: texture_2d<f32>;
+@group(0) @binding(5) var atlas_sampler: sampler;
 
-struct VertexInput {
-    @location(0) grid: vec4<u32>,
-    @location(1) color: vec4<f32>,
-    @location(2) tile: u32,
+const NO_MATERIAL: u32 = 65535u;
+const HOLE_SHADE: f32 = 0.3;
+
+struct QuadInput {
+    @location(0) cell: vec4<u32>,
+    @location(1) y: vec2<u32>,
+    @location(2) color: vec4<f32>,
+    @location(3) material: vec2<u32>,
 };
 
 struct VertexOutput {
     @builtin(position) clip: vec4<f32>,
     @location(0) color: vec3<f32>,
-    @location(1) rel: vec3<f32>,
+    @location(1) light: vec3<f32>,
+    @location(2) rel: vec3<f32>,
+    @location(3) uv: vec2<f32>,
+    @location(4) @interpolate(flat) material: u32,
 };
 
 fn level_brightness(level: f32) -> f32 {
@@ -51,23 +61,60 @@ fn sky_lightmap() -> vec3<f32> {
     return clamp(c * 0.96 + 0.03, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+fn height(packed: u32) -> f32 {
+    return f32(packed) * (1.0 / 16.0) - 64.0;
+}
+
+fn face_shade(face: u32) -> f32 {
+    switch face {
+        case 0u: { return 1.0; }
+        case 1u: { return 0.5; }
+        case 2u, 3u: { return 0.8; }
+        default: { return 0.6; }
+    }
+}
+
 @vertex
-fn vs_main(in: VertexInput) -> VertexOutput {
-    let tile = tiles[in.tile];
-    var y = f32(in.grid.z | (in.grid.w << 8u)) * (1.0 / 16.0) - 64.0;
-    if in.color.a > 0.5 {
-        y -= tile.skirt;
+fn vs_main(@builtin(vertex_index) index: u32, quad: QuadInput) -> VertexOutput {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0),
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(0.0, 1.0),
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(1.0, 1.0),
+        vec2<f32>(0.0, 1.0),
+    );
+    let corner = corners[index % 6u];
+    let tile = tiles[quad.material.y];
+    let face = quad.cell.w;
+    let run = (f32(quad.cell.x) + corner.x * f32(quad.cell.z)) * tile.cell;
+    let line = f32(quad.cell.y) * tile.cell;
+    let wall = mix(height(quad.y.x), height(quad.y.y), corner.y);
+    var local: vec3<f32>;
+    var uv: vec2<f32>;
+    switch face {
+        case 0u, 1u: {
+            local = vec3<f32>(run, height(quad.y.y), line + corner.y * tile.cell);
+            uv = local.xz;
+        }
+        case 2u, 3u: {
+            local = vec3<f32>(run, wall, line);
+            uv = vec2<f32>(local.x, -local.y);
+        }
+        default: {
+            local = vec3<f32>(line, wall, run);
+            uv = vec2<f32>(local.z, -local.y);
+        }
     }
     let base = vec2<f32>(tile.origin - frame.camera_block.xz) - frame.camera_frac.xz;
-    let rel = vec3<f32>(
-        base.x + f32(in.grid.x) * tile.cell,
-        y - frame.camera_frac.y,
-        base.y + f32(in.grid.y) * tile.cell,
-    );
+    let rel = vec3<f32>(base.x + local.x, local.y - frame.camera_frac.y, base.y + local.z);
     var out: VertexOutput;
     out.clip = frame.view_proj * vec4<f32>(rel, 1.0);
-    out.color = in.color.rgb * sky_lightmap();
+    out.color = quad.color.rgb;
+    out.light = sky_lightmap() * face_shade(face);
     out.rel = rel;
+    out.uv = uv;
+    out.material = quad.material.x;
     return out;
 }
 
@@ -82,16 +129,29 @@ fn fog_factor(distance: f32) -> f32 {
     );
 }
 
+fn sample_tile(rect: vec4<f32>, f: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>) -> vec4<f32> {
+    let size = rect.zw - rect.xy;
+    return textureSampleGrad(atlas, atlas_sampler, rect.xy + f * size, gx * size, gy * size);
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    var normal = normalize(cross(dpdx(in.rel), dpdy(in.rel)));
-    if normal.y < 0.0 {
-        normal = -normal;
+    let gx = dpdx(in.uv);
+    let gy = dpdy(in.uv);
+    var rgb = in.color;
+    if in.material != NO_MATERIAL {
+        let at = in.material * 3u;
+        let flags = materials[at + 2u];
+        let f = fract(in.uv);
+        let texel = sample_tile(materials[at], f, gx, gy);
+        var c = texel.rgb * select(vec3<f32>(1.0), in.color, flags.x > 0.5);
+        if flags.y > 0.5 {
+            let over = sample_tile(materials[at + 1u], f, gx, gy);
+            c = mix(c, over.rgb * in.color, over.a);
+        }
+        rgb = mix(in.color * HOLE_SHADE, c, texel.a);
     }
-    let sun_dir = normalize(vec3<f32>(0.35, 0.85, 0.4));
-    let slope = clamp(dot(normal, sun_dir) / 0.85, 0.0, 1.0);
-    let shade = 0.6 + 0.4 * slope;
-    let rgb = in.color * shade;
-    let fogged = mix(rgb, fog.color_end.rgb, fog_factor(length(in.rel)));
+    let lit = rgb * in.light;
+    let fogged = mix(lit, fog.color_end.rgb, fog_factor(length(in.rel)));
     return vec4<f32>(fogged, 1.0);
 }

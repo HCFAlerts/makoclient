@@ -493,6 +493,9 @@ const PANORAMA_SCENE_SECONDS: f64 = 12.5;
 
 const LOD_SCENE_LIFT: f32 = 60.0;
 const LOD_SCENE_PITCH: f32 = -0.12;
+const HORIZON_EXACT: u8 = 16;
+const HORIZON_FAR: u32 = 512;
+const HORIZON_SEED: i64 = 0;
 
 fn sky_scene(name: Option<&str>) -> Option<(f64, f32, f32)> {
     match name? {
@@ -1418,6 +1421,95 @@ const TERRAIN_SCENES: [(&str, &[u8], f32, f32, f64); 12] = [
 
 type SceneStart = (World, (f64, f64, f64, f32, f32));
 
+#[derive(Debug, Clone, Copy)]
+struct Horizon {
+    at: [f64; 3],
+    yaw: f32,
+    pitch: f32,
+}
+
+fn horizon_view(terrain: &mako_integrated_server::Terrain, name: &str) -> Option<Horizon> {
+    let spawn = terrain.spawn_pos();
+    let (sx, sz) = (spawn[0].floor() as i32, spawn[2].floor() as i32);
+    let find = |want: &dyn Fn(i32, i32) -> bool| {
+        (0..64)
+            .flat_map(|r: i32| (-r..=r).flat_map(move |a| [(a, -r), (a, r), (-r, a), (r, a)]))
+            .map(|(dx, dz)| (sx + dx * 64, sz + dz * 64))
+            .find(|&(x, z)| want(x, z))
+    };
+    let land = |x: i32, z: i32| terrain.surface(x, z).water_level.is_none();
+    let eye = |x: i32, z: i32, lift: f64| {
+        let surface = terrain.surface(x, z);
+        let top = surface
+            .water_level
+            .unwrap_or(surface.height)
+            .max(surface.height);
+        [
+            f64::from(x) + 0.5,
+            f64::from(top) + 1.62 + lift,
+            f64::from(z) + 0.5,
+        ]
+    };
+    let (at, yaw, pitch) = match name {
+        "horizon-seam" => (eye(sx, sz, 24.0), 0.0, -0.16),
+        "horizon-ground" => (eye(sx, sz, 2.0), 0.0, -0.02),
+        "horizon-forest" => {
+            let (x, z) = find(&|x, z| {
+                land(x, z)
+                    && terrain
+                        .forest(terrain.surface(x, z).biome)
+                        .is_some_and(|forest| forest.cover > 0.6)
+                    && [(-256, 0), (256, 0), (0, -256)].iter().all(|(dx, dz)| {
+                        terrain
+                            .forest(terrain.surface(x + dx, z + dz).biome)
+                            .is_some_and(|forest| forest.cover > 0.5)
+                    })
+            })?;
+            (eye(x, z, 30.0), 0.0, -0.12)
+        }
+        "horizon-mountains" => {
+            let (x, z) = find(&|x, z| terrain.surface(x, z).height >= 120)?;
+            (eye(x, z + 300, 20.0), 0.0, 0.02)
+        }
+        "horizon-ocean" => {
+            let (x, z) = find(&|x, z| {
+                [(0, 0), (0, -300), (0, -600)].iter().all(|(dx, dz)| {
+                    let surface = terrain.surface(x + dx, z + dz);
+                    surface
+                        .water_level
+                        .is_some_and(|level| level - surface.height > 6)
+                })
+            })?;
+            (eye(x, z, 16.0), 0.0, -0.08)
+        }
+        _ => return None,
+    };
+    Some(Horizon { at, yaw, pitch })
+}
+
+fn horizon_world(terrain: mako_integrated_server::Terrain, view: &Horizon) -> World {
+    let (mut session, mut world, _) = crate::sandbox::open(
+        terrain,
+        mako_integrated_server::ChunkStore::default(),
+        Some(view.at),
+    );
+    session.set_view(HORIZON_EXACT);
+    let started = Instant::now();
+    let mut relit = Vec::new();
+    while started.elapsed() < Duration::from_secs(900) {
+        session.grow(view.at[0], view.at[2]);
+        session.deliver(|(cx, cz, column)| {
+            world.insert_lit_column(mako_world::ColumnPos { x: cx, z: cz }, column, &mut relit);
+            relit.clear();
+        });
+        if session.settled() && session.lod_near_chunks() >= u32::from(HORIZON_EXACT) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    world
+}
+
 fn terrain_scene(name: &str) -> Option<SceneStart> {
     let &(_, targets, yaw, pitch, lift) = TERRAIN_SCENES.iter().find(|scene| scene.0 == name)?;
     for seed in 1..80 {
@@ -2144,6 +2236,15 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         Some("liquid-flow") => (liquid_flow_world(), LIQUID_FLOW_SPAWN),
         Some("terrain-trees") => trees_world(false),
         Some("terrain-trees-more") => trees_world(true),
+        Some(name) if name.starts_with("horizon-") => {
+            let terrain = mako_integrated_server::Terrain::new(HORIZON_SEED);
+            let view = horizon_view(&terrain, name)
+                .ok_or_else(|| anyhow::anyhow!("no {name} area found"))?;
+            (
+                horizon_world(terrain, &view),
+                (view.at[0], view.at[1], view.at[2], 0.0, 0.0),
+            )
+        }
         Some(name) if name.starts_with("terrain-") => {
             terrain_scene(name).ok_or_else(|| anyhow::anyhow!("no {name} area found"))?
         }
@@ -2335,6 +2436,33 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         anyhow::ensure!(
             renderer.settle_lod(&camera, std::time::Duration::from_secs(120)),
             "the far terrain did not finish building"
+        );
+    }
+    if let Some((name, view)) = scene.name.and_then(|name| {
+        let terrain = mako_integrated_server::Terrain::new(HORIZON_SEED);
+        horizon_view(&terrain, name).map(|view| (name, view))
+    }) {
+        let terrain = mako_integrated_server::Terrain::new(HORIZON_SEED);
+        let source = crate::lod_source::WorldSurface::new(
+            terrain,
+            &mako_integrated_server::ChunkStore::default(),
+        );
+        renderer.set_render_distance(Some(u32::from(HORIZON_EXACT)));
+        renderer.set_lod_source(Some(Arc::new(source)));
+        renderer.set_far_distance(Some(HORIZON_FAR), u32::from(HORIZON_EXACT));
+        camera.position = Vec3::new(view.at[0] as f32, view.at[1] as f32, view.at[2] as f32);
+        camera.yaw = view.yaw;
+        camera.pitch = view.pitch;
+        anyhow::ensure!(
+            renderer.settle_lod(&camera, Duration::from_secs(600)),
+            "the far terrain for {name} did not finish building"
+        );
+        println!(
+            "{name}: camera {:.0} {:.0} {:.0}, far terrain {:?}",
+            view.at[0],
+            view.at[1],
+            view.at[2],
+            renderer.lod_stats()
         );
     }
     let mut info = HudInfo {
