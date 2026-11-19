@@ -127,6 +127,11 @@ fn main() -> Result<()> {
 
     crash::install();
 
+    #[cfg(feature = "dev")]
+    if std::env::var_os("MAKO_TEST_PANIC").is_some() {
+        panic!("test panic requested by MAKO_TEST_PANIC");
+    }
+
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);
     let value = |flag: &str| {

@@ -918,6 +918,7 @@ let crashView = null;
 
 async function showCrash(name) {
   shownCrash = name;
+  crashStatus("");
   try {
     crashView = preview ? previewCrash : await invoke("read_crash_report");
   } catch (error) {
@@ -948,31 +949,36 @@ function copyText(text) {
   if (!copied) throw new Error("Copy is not available.");
 }
 
+function crashStatus(message) {
+  $("#crash-status").textContent = message;
+}
+
 $("#crash-copy").addEventListener("click", async () => {
   if (!crashView) return;
   try {
     if (navigator.clipboard?.writeText)
       await navigator.clipboard.writeText(crashView.text);
     else copyText(crashView.text);
-    notify("Crash report copied.");
+    crashStatus("Crash report copied.");
   } catch {
     try {
       copyText(crashView.text);
-      notify("Crash report copied.");
+      crashStatus("Crash report copied.");
     } catch (error) {
-      notice(errorText(error), true);
+      crashStatus(errorText(error));
     }
   }
 });
 $("#crash-open").addEventListener("click", async () => {
   if (preview) {
-    notify("The browser preview cannot open files.");
+    crashStatus("The browser preview cannot open files.");
     return;
   }
   try {
     await invoke("open_crash_report");
+    crashStatus("");
   } catch (error) {
-    notice(errorText(error), true);
+    crashStatus(errorText(error));
   }
 });
 $("#close-crash").addEventListener("click", () => crashDialog.close());

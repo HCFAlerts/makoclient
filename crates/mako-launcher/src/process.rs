@@ -293,7 +293,7 @@ mod tests {
         Ok(())
     }
 
-    fn wait_for_exit(client: &mut ClientProcess) -> Result<Session> {
+    fn wait_for_session_end(client: &mut ClientProcess) -> Result<Session> {
         let deadline = Instant::now() + Duration::from_secs(10);
         while client.status()?.running && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
@@ -309,7 +309,7 @@ mod tests {
         let mut command = fixture("crash")?;
         command.env("MAKO_FIXTURE_CRASH_DIR", &reports);
         client.start(&mut command, None)?;
-        let session = wait_for_exit(&mut client)?;
+        let session = wait_for_session_end(&mut client)?;
         assert!(session.failed);
         assert_eq!(session.crash.as_deref(), Some("crash-fixture-client.txt"));
         assert_eq!(
@@ -318,7 +318,7 @@ mod tests {
         );
         client.start(&mut fixture("success")?, None)?;
         assert!(client.crash_report().is_none());
-        let session = wait_for_exit(&mut client)?;
+        let session = wait_for_session_end(&mut client)?;
         assert!(session.crash.is_none());
         Ok(())
     }
@@ -334,7 +334,7 @@ mod tests {
             .set_modified(SystemTime::now() - Duration::from_secs(3600))?;
         let mut client = ClientProcess::with_crash_dir(Some(dir.path().to_path_buf()));
         client.start(&mut fixture("success")?, None)?;
-        let session = wait_for_exit(&mut client)?;
+        let session = wait_for_session_end(&mut client)?;
         assert!(!session.failed);
         assert!(session.crash.is_none());
         Ok(())
