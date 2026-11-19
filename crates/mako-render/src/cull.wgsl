@@ -55,10 +55,24 @@ fn in_distance(mn: vec3<f32>) -> bool {
 
 fn in_frustum(mn: vec3<f32>, mx: vec3<f32>) -> bool {
     var inside = true;
-    for (var i = 0u; i < 6u; i++) {
+    let count = select(6u, 4u, (params.hiz.w & 32u) != 0u);
+    for (var i = 0u; i < count; i++) {
         let p = params.planes[i];
-        let far = select(mn, mx, p.xyz >= vec3<f32>(0.0));
-        inside = inside && dot(p.xyz, far) + p.w >= 0.0;
+        if (params.hiz.w & 16u) != 0u {
+            var any_in = false;
+            for (var c = 0u; c < 8u; c++) {
+                let corner = vec3<f32>(
+                    select(mn.x, mx.x, (c & 1u) != 0u),
+                    select(mn.y, mx.y, (c & 2u) != 0u),
+                    select(mn.z, mx.z, (c & 4u) != 0u),
+                );
+                any_in = any_in || dot(p.xyz, corner) + p.w >= 0.0;
+            }
+            inside = inside && any_in;
+        } else {
+            let far = select(mn, mx, p.xyz >= vec3<f32>(0.0));
+            inside = inside && dot(p.xyz, far) + p.w >= 0.0;
+        }
     }
     return inside;
 }
