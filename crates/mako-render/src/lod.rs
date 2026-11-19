@@ -19,14 +19,16 @@ const VIEW_MARGIN: f32 = 0.15;
 const RERANK_TURN: f32 = 0.26;
 const UNKNOWN_LOW: f32 = -64.0;
 const UNKNOWN_HIGH: f32 = 320.0;
-const WORKER_THREADS: usize = 2;
+const MIN_WORKERS: usize = 2;
+const MAX_WORKERS: usize = 4;
 const PLANS_RESIDENT: u32 = 2;
 const PLAN_SHARE: f64 = 1.5;
 const QUADS_PER_CELL: f64 = 3.0;
+const QUADS_PER_VOXEL_CELL: f64 = 8.0;
 const MIN_QUADS: u64 = 1 << 16;
-const MAX_QUADS: u64 = 1 << 23;
+const MAX_QUADS: u64 = 1 << 24;
 const SLOT_MARGIN: u32 = 64;
-const NEAR_CHOICES: [u32; 8] = [0, 8, 12, 16, 24, 32, 48, 64];
+const LOADING_NEAR: u32 = 3;
 const ATLAS_LEVELS: u8 = 4;
 const TILE_DATA_SIZE: u64 = std::mem::size_of::<TileData>() as u64;
 const INDIRECT_SIZE: u64 = std::mem::size_of::<DrawIndirect>() as u64;
@@ -64,22 +66,33 @@ pub struct LodCapacity {
 }
 
 impl LodCapacity {
-    pub fn for_chunks(chunks: u32) -> Self {
-        let (mut tiles, mut cells) = (0usize, 0u64);
-        for near_chunks in NEAR_CHOICES {
+    pub fn for_config(config: &LodConfig) -> Self {
+        let (mut tiles, mut weight) = (0usize, 0.0f64);
+        let exact = config.exact_chunks.max(config.near_chunks);
+        for near_chunks in [LOADING_NEAR, exact.saturating_sub(1), exact] {
             let keys = plan(
                 &LodConfig {
-                    chunks,
                     near_chunks,
+                    ..*config
                 },
                 0,
                 0,
             );
             tiles = tiles.max(keys.len());
-            cells = cells.max(keys.iter().map(|key| u64::from(included_cells(key))).sum());
+            weight = weight.max(
+                keys.iter()
+                    .map(|key| {
+                        let per_cell = if key.voxel {
+                            QUADS_PER_VOXEL_CELL
+                        } else {
+                            QUADS_PER_CELL
+                        };
+                        f64::from(included_cells(key)) * per_cell
+                    })
+                    .sum(),
+            );
         }
-        let quads =
-            ((cells as f64 * QUADS_PER_CELL * PLAN_SHARE) as u64).clamp(MIN_QUADS, MAX_QUADS);
+        let quads = ((weight * PLAN_SHARE) as u64).clamp(MIN_QUADS, MAX_QUADS);
         let slots = (tiles as u32)
             .saturating_mul(PLANS_RESIDENT)
             .saturating_add(SLOT_MARGIN)
@@ -371,6 +384,7 @@ impl LodGpu {
                         1 => Uint16x2,
                         2 => Unorm8x4,
                         3 => Uint16x2,
+                        4 => Uint8x4,
                     ],
                 })],
             },
@@ -533,7 +547,7 @@ impl LodRenderer {
         let same_distance = self
             .config
             .zip(config)
-            .is_some_and(|(a, b)| a.chunks == b.chunks);
+            .is_some_and(|(a, b)| a.chunks == b.chunks && a.exact_chunks == b.exact_chunks);
         self.config = config;
         if same_distance {
             self.anchor = None;
@@ -553,10 +567,11 @@ impl LodRenderer {
         self.starved = false;
         self.stats = LodStats::default();
         if let (Some(source), Some(_)) = (&self.source, &self.config) {
+            let threads = (mako_sysmem::background::budget() / 3).clamp(MIN_WORKERS, MAX_WORKERS);
             self.workers = Some(LodWorkers::spawn(
                 source.clone(),
                 self.palette.clone(),
-                WORKER_THREADS,
+                threads,
             ));
         }
     }
@@ -600,7 +615,7 @@ impl LodRenderer {
                 device,
                 queue,
                 self.formats,
-                LodCapacity::for_chunks(config.chunks),
+                LodCapacity::for_config(&config),
                 self.multi_draw,
                 &self.fog,
                 self.palette.as_deref(),
@@ -908,6 +923,7 @@ mod tests {
         Some(LodConfig {
             chunks,
             near_chunks: 3,
+            exact_chunks: 3,
         })
     }
 
@@ -997,7 +1013,7 @@ mod tests {
             assert!(lod.has_tiles());
             let starts: HashSet<u32> = lod.draws.iter().map(|d| d.first_instance).collect();
             assert_eq!(starts.len(), lod.draws.len());
-            let capacity = LodCapacity::for_chunks(chunks);
+            let capacity = LodCapacity::for_config(&config(chunks).unwrap());
             assert!(
                 lod.draws.iter().all(|d| d.vertex_count == 6
                     && d.first_instance + d.instance_count <= capacity.quads)
@@ -1072,11 +1088,16 @@ mod tests {
 
     #[test]
     fn the_1024_chunk_buffers_stay_small() {
-        let capacity = LodCapacity::for_chunks(1024);
+        let capacity = LodCapacity::for_config(&LodConfig {
+            chunks: 1024,
+            near_chunks: 16,
+            exact_chunks: 16,
+        });
         let exact_16 = plan(
             &LodConfig {
                 chunks: 1024,
                 near_chunks: 16,
+                exact_chunks: 16,
             },
             0,
             0,
@@ -1086,7 +1107,7 @@ mod tests {
             "{capacity:?}"
         );
         assert!(capacity.total_bytes() < 48 << 20, "{capacity:?}");
-        assert!(LodCapacity::for_chunks(10_000).total_bytes() < 64 << 20);
+        assert!(LodCapacity::for_config(&config(10_000).unwrap()).total_bytes() < 64 << 20);
         assert_eq!(QUAD_SIZE, 16);
     }
 }

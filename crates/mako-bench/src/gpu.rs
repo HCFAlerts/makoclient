@@ -161,7 +161,8 @@ impl Run<'_> {
         let mut lod_setup = Value::Null;
         if let Some(chunks) = self.settings.far {
             renderer.set_lod_source(Some(Arc::new(crate::terrain::Surface)));
-            renderer.set_far_distance(Some(chunks), (self.settings.radius as f32 * 0.4) as u32);
+            let near = (self.settings.radius as f32 * 0.4) as u32;
+            renderer.set_far_distance(Some(chunks), near, near);
             let camera = camera_at(
                 0,
                 WARMUP_FRAMES + self.settings.frames,

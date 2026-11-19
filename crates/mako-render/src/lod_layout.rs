@@ -5,8 +5,11 @@ pub const RING_HALF_TILES: i32 = 3;
 pub const MAX_RING: u8 = 13;
 pub const LOD_NEAR: f32 = 2.0;
 const TRIM_MARGIN: f64 = 1.2;
-const DETAIL_DISTANCE: i32 = 240;
+const DETAIL_DISTANCE: i32 = 384;
 const BAND_TILES: i32 = 1;
+pub const VOXEL_RINGS: u8 = 2;
+const VOXEL_PAST_EXACT: i32 = 144;
+const VOXEL_REACH: i32 = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Rect {
@@ -42,6 +45,7 @@ pub struct TileKey {
     pub x: i32,
     pub z: i32,
     pub cuts: [Option<Rect>; 2],
+    pub voxel: bool,
 }
 
 impl TileKey {
@@ -83,11 +87,25 @@ impl TileKey {
 pub struct LodConfig {
     pub chunks: u32,
     pub near_chunks: u32,
+    pub exact_chunks: u32,
 }
 
 impl LodConfig {
     pub fn distance(&self) -> i32 {
         i32::try_from(u64::from(self.chunks) * 16).unwrap_or(i32::MAX / 4)
+    }
+
+    fn exact(&self) -> u32 {
+        self.exact_chunks.max(self.near_chunks)
+    }
+
+    fn detail_reach(&self, ring: u8) -> i32 {
+        let exact = i32::try_from(self.exact()).unwrap_or(i32::MAX / 64) * 16 + VOXEL_PAST_EXACT;
+        match ring {
+            0 => exact,
+            1 => VOXEL_REACH.max(exact + 2 * (TILE_CELLS << 1)),
+            _ => 0,
+        }
     }
 }
 
@@ -116,7 +134,7 @@ pub fn first_ring(hole: Option<Rect>) -> u8 {
     ring
 }
 
-pub fn ring_half_tiles(ring: u8, cam_x: i32, cam_z: i32, inner: Option<Rect>) -> i32 {
+pub fn ring_half_tiles(ring: u8, cam_x: i32, cam_z: i32, inner: Option<Rect>, reach: i32) -> i32 {
     let size = TILE_CELLS << ring;
     let (cx, cz) = ring_center_tile(ring, cam_x, cam_z);
     let need = inner.map_or(0, |inner| {
@@ -127,7 +145,12 @@ pub fn ring_half_tiles(ring: u8, cam_x: i32, cam_z: i32, inner: Option<Rect>) ->
             .max(below(inner.min_z, cz))
             .max(above(inner.max_z, cz))
     });
-    RING_HALF_TILES.max(need + BAND_TILES)
+    let reach_tiles = if reach > 0 {
+        (reach + size - 1) / size + 1
+    } else {
+        0
+    };
+    RING_HALF_TILES.max(need + BAND_TILES).max(reach_tiles)
 }
 
 pub fn ring_rect(ring: u8, cam_x: i32, cam_z: i32, half_tiles: i32) -> Rect {
@@ -183,9 +206,16 @@ pub fn plan(config: &LodConfig, cam_x: i32, cam_z: i32) -> Vec<TileKey> {
         anchor_z * TILE_CELLS + TILE_CELLS / 2,
     );
     let hole = near_hole(config.near_chunks, cam_x, cam_z);
+    let target = near_hole(config.exact(), cam_x, cam_z);
     let mut inner: Option<Rect> = None;
-    for ring in first_ring(hole)..ring_count(config.distance()) {
-        let half_tiles = ring_half_tiles(ring, cam_x, cam_z, inner.or(hole));
+    for ring in first_ring(target)..ring_count(config.distance()) {
+        let half_tiles = ring_half_tiles(
+            ring,
+            cam_x,
+            cam_z,
+            inner.or(hole),
+            config.detail_reach(ring),
+        );
         let rect = ring_rect(ring, cam_x, cam_z, half_tiles);
         let size = TILE_CELLS << ring;
         let (cx, cz) = ring_center_tile(ring, cam_x, cam_z);
@@ -197,6 +227,7 @@ pub fn plan(config: &LodConfig, cam_x: i32, cam_z: i32) -> Vec<TileKey> {
                     x,
                     z,
                     cuts: [None; 2],
+                    voxel: false,
                 };
                 let tile = key.rect();
                 let covers = |cut: Option<Rect>| cut.is_some_and(|cut| cut.contains_rect(&tile));
@@ -208,6 +239,7 @@ pub fn plan(config: &LodConfig, cam_x: i32, cam_z: i32) -> Vec<TileKey> {
                 if beyond(&tile, anchor_x, anchor_z, limit) {
                     continue;
                 }
+                key.voxel = ring < VOXEL_RINGS && !covers(target);
                 keys.push(key);
             }
         }
@@ -244,6 +276,7 @@ mod tests {
         LodConfig {
             chunks,
             near_chunks: 3,
+            exact_chunks: 3,
         }
     }
 
@@ -266,14 +299,53 @@ mod tests {
             assert_eq!(key.size(), TILE_CELLS << key.ring);
         }
         let rings = usize::from(ring_count(160_000));
-        for count in &per_ring[..rings] {
+        for count in &per_ring[usize::from(VOXEL_RINGS)..rings] {
             assert!(
                 (1..=(2 * RING_HALF_TILES * 2 * RING_HALF_TILES) as usize).contains(count),
                 "{per_ring:?}"
             );
         }
+        assert!(per_ring[..usize::from(VOXEL_RINGS)].iter().all(|count| *count > 0));
         assert!(per_ring[rings..].iter().all(|count| *count == 0));
-        assert!(keys.len() < 600, "{}", keys.len());
+        assert!(keys.len() < 1200, "{}", keys.len());
+    }
+
+    #[test]
+    fn voxel_rings_reach_past_the_exact_chunks_and_skip_the_exact_area() {
+        for (cam_x, cam_z) in [(0, 0), (37, -500), (-1234, 98765)] {
+            let cfg = LodConfig {
+                chunks: 1024,
+                near_chunks: 16,
+                exact_chunks: 16,
+            };
+            let keys = plan(&cfg, cam_x, cam_z);
+            let owner = |x: i32, z: i32| {
+                *keys
+                    .iter()
+                    .find(|key| key.rect().contains_point(x, z) && !key.excludes(x, z))
+                    .unwrap_or_else(|| panic!("{x},{z} is not covered"))
+            };
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let detail = owner(cam_x + dx * (16 * 16 + 128), cam_z + dz * (16 * 16 + 128));
+                assert_eq!((detail.ring, detail.voxel), (0, true), "{detail:?}");
+                let middle = owner(cam_x + dx * 510, cam_z + dz * 510);
+                assert!(middle.ring <= 1 && middle.voxel, "{middle:?}");
+            }
+            assert!(keys.iter().all(|key| !key.voxel || key.ring < VOXEL_RINGS));
+            let loading = plan(
+                &LodConfig {
+                    near_chunks: 3,
+                    ..cfg
+                },
+                cam_x,
+                cam_z,
+            );
+            let target = near_hole(16, cam_x, cam_z).unwrap();
+            for key in &loading {
+                assert_eq!(key.voxel, key.ring < VOXEL_RINGS && !target.contains_rect(&key.rect()));
+            }
+            assert!(loading.iter().any(|key| key.ring == 0 && !key.voxel));
+        }
     }
 
     #[test]
@@ -282,6 +354,7 @@ mod tests {
             rings_cover_the_plane_once(LodConfig {
                 chunks: 600,
                 near_chunks,
+                exact_chunks: near_chunks,
             });
         }
     }
@@ -291,10 +364,13 @@ mod tests {
         let cfg = config(1024);
         let rings = usize::from(ring_count(cfg.distance()));
         assert_eq!(rings, 10);
+        let coarse = rings - usize::from(VOXEL_RINGS);
         for (cam_x, cam_z) in [(0, 0), (-77, 5000), (123_456, -9)] {
             let keys = plan(&cfg, cam_x, cam_z);
-            assert!(keys.len() <= rings * 36, "{}", keys.len());
-            assert!(keys.len() > rings * 18, "{}", keys.len());
+            let far = keys.iter().filter(|key| key.ring >= VOXEL_RINGS).count();
+            assert!(far <= coarse * 36, "{far}");
+            assert!(far > coarse * 18, "{far}");
+            assert!(keys.len() < 1200, "{}", keys.len());
         }
     }
 
@@ -304,6 +380,7 @@ mod tests {
             let cfg = LodConfig {
                 chunks: 1024,
                 near_chunks: 16,
+                exact_chunks: 16,
             };
             let hole = near_hole(cfg.near_chunks, cam_x, cam_z).unwrap();
             let keys = plan(&cfg, cam_x, cam_z);
@@ -323,11 +400,11 @@ mod tests {
                     .unwrap_or_else(|| panic!("{x},{z} is not covered"));
                 assert_eq!(owner.ring, 0, "{x},{z} -> {owner:?}");
             }
-            assert!(keys.len() < 1200, "{}", keys.len());
+            assert!(keys.len() < 1600, "{}", keys.len());
         }
         assert_eq!(first_ring(near_hole(16, 0, 0)), 0);
-        assert_eq!(first_ring(near_hole(32, 0, 0)), 1);
-        assert_eq!(first_ring(near_hole(64, 0, 0)), 2);
+        assert_eq!(first_ring(near_hole(32, 0, 0)), 0);
+        assert_eq!(first_ring(near_hole(64, 0, 0)), 1);
         assert_eq!(first_ring(None), 0);
     }
 

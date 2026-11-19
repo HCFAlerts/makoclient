@@ -9,10 +9,11 @@ use mako_world::blocks::{Face, render_tables, tint};
 
 use crate::biome_colors::{self, Kind};
 use crate::lod_layout::{Rect, TILE_CELLS, TileKey};
+use crate::lod_voxel::{self, VoxelChunk};
 
 const HEIGHT_BIAS: f32 = 64.0;
 const HEIGHT_SCALE: f32 = 16.0;
-const WATER_TOP: f32 = 0.875;
+pub(crate) const WATER_TOP: f32 = 0.875;
 const WATER_DEEP: f32 = 12.0;
 const SKIRT_MAX: f32 = 96.0;
 const WATER_SHALLOW: [f32; 3] = [58.0, 104.0, 218.0];
@@ -27,6 +28,13 @@ const HOLE_SHADE: f32 = 0.3;
 
 pub const NO_MATERIAL: u16 = u16::MAX;
 pub const QUAD_SIZE: u64 = std::mem::size_of::<LodQuad>() as u64;
+pub const FULL_LIGHT: u8 = 60 << 2;
+
+pub mod flag {
+    pub const WATER: u8 = 1;
+    pub const CUTOUT: u8 = 2;
+    pub const ROTATION_SHIFT: u8 = 2;
+}
 
 pub mod face {
     pub const UP: u8 = 0;
@@ -35,6 +43,8 @@ pub mod face {
     pub const SOUTH: u8 = 3;
     pub const WEST: u8 = 4;
     pub const EAST: u8 = 5;
+    pub const CROSS_A: u8 = 6;
+    pub const CROSS_B: u8 = 7;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +73,14 @@ pub trait SurfaceSource: Send + Sync {
     fn sample_area(&self, x: i32, z: i32, _footprint: i32) -> SurfaceSample {
         self.sample(x, z)
     }
+
+    fn has_voxels(&self) -> bool {
+        false
+    }
+
+    fn voxels(&self, _cx: i32, _cz: i32) -> Option<Arc<VoxelChunk>> {
+        None
+    }
 }
 
 #[repr(C)]
@@ -72,6 +90,7 @@ pub struct LodQuad {
     pub y: [u16; 2],
     pub color: [u8; 4],
     pub material: [u16; 2],
+    pub light: [u8; 4],
 }
 
 impl LodQuad {
@@ -85,6 +104,10 @@ impl LodQuad {
 
     pub fn high(&self) -> f32 {
         unpack_height(self.y[1])
+    }
+
+    pub fn flags(&self) -> u8 {
+        self.color[3]
     }
 }
 
@@ -110,7 +133,13 @@ fn cell_rect(origin: (i32, i32), cell: i32, i: i32, j: i32) -> Rect {
     }
 }
 
-fn cell_included(cuts: &[Option<Rect>], origin: (i32, i32), cell: i32, i: i32, j: i32) -> bool {
+pub(crate) fn cell_included(
+    cuts: &[Option<Rect>],
+    origin: (i32, i32),
+    cell: i32,
+    i: i32,
+    j: i32,
+) -> bool {
     let rect = cell_rect(origin, cell, i, j);
     !cuts.iter().flatten().any(|cut| cut.contains_rect(&rect))
 }
@@ -146,20 +175,64 @@ fn subsamples(cell: i32) -> i32 {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FaceLook {
-    material: u16,
-    tint: u8,
+pub(crate) struct FaceLook {
+    pub(crate) material: u16,
+    pub(crate) tint: u8,
     base: [u8; 3],
     base_cover: u8,
     base_tinted: bool,
     overlay: Option<([u8; 3], u8)>,
 }
 
+pub(crate) mod slot {
+    pub const UP: usize = 0;
+    pub const SIDE: usize = 1;
+    pub const DOWN: usize = 2;
+}
+
 #[derive(Debug, Clone)]
 pub struct LodPalette {
-    looks: Vec<Option<[FaceLook; 2]>>,
+    looks: Vec<Option<[FaceLook; 3]>>,
+    textures: Vec<u16>,
     materials: Vec<[[f32; 4]; 3]>,
     atlas: Option<Arc<Image>>,
+}
+
+type MaterialKey = (String, String, bool);
+
+fn material_for(
+    atlas: &BlockAtlas,
+    materials: &mut Vec<[[f32; 4]; 3]>,
+    ids: &mut HashMap<MaterialKey, u16>,
+    base_name: &str,
+    overlay_name: Option<&str>,
+    base_tinted: bool,
+) -> u16 {
+    let base_rect = atlas.tiles.get(base_name).copied();
+    let overlay_rect = overlay_name.and_then(|name| atlas.tiles.get(name).copied());
+    let key = (
+        base_name.to_owned(),
+        overlay_name.unwrap_or("").to_owned(),
+        base_tinted,
+    );
+    match base_rect {
+        Some(rect) if materials.len() < usize::from(NO_MATERIAL) => {
+            *ids.entry(key).or_insert_with(|| {
+                materials.push([
+                    rect_array(rect),
+                    overlay_rect.map_or([0.0; 4], rect_array),
+                    [
+                        f32::from(u8::from(base_tinted)),
+                        f32::from(u8::from(overlay_rect.is_some())),
+                        0.0,
+                        0.0,
+                    ],
+                ]);
+                (materials.len() - 1) as u16
+            })
+        }
+        _ => NO_MATERIAL,
+    }
 }
 
 impl LodPalette {
@@ -167,7 +240,7 @@ impl LodPalette {
         let tables = render_tables();
         let mut stats: HashMap<&str, Option<([u8; 3], f32)>> = HashMap::new();
         let mut materials: Vec<[[f32; 4]; 3]> = Vec::new();
-        let mut material_ids: HashMap<(String, String, bool), u16> = HashMap::new();
+        let mut material_ids: HashMap<MaterialKey, u16> = HashMap::new();
         let looks = (0..PALETTE_STATES)
             .map(|index| {
                 let state = BlockState(index as u16);
@@ -191,31 +264,14 @@ impl LodPalette {
                     });
                     let tint = render.tint[f];
                     let base_tinted = overlay_name.is_none() && tint != tint::NONE;
-                    let base_rect = atlas.tiles.get(base_name).copied();
-                    let overlay_rect = overlay_name.and_then(|name| atlas.tiles.get(name).copied());
-                    let key = (
-                        base_name.to_owned(),
-                        overlay_name.unwrap_or("").to_owned(),
+                    let material = material_for(
+                        atlas,
+                        &mut materials,
+                        &mut material_ids,
+                        base_name,
+                        overlay_name,
                         base_tinted,
                     );
-                    let material = match base_rect {
-                        Some(rect) if materials.len() < usize::from(NO_MATERIAL) => {
-                            *material_ids.entry(key).or_insert_with(|| {
-                                materials.push([
-                                    rect_array(rect),
-                                    overlay_rect.map_or([0.0; 4], rect_array),
-                                    [
-                                        f32::from(u8::from(base_tinted)),
-                                        f32::from(u8::from(overlay_rect.is_some())),
-                                        0.0,
-                                        0.0,
-                                    ],
-                                ]);
-                                (materials.len() - 1) as u16
-                            })
-                        }
-                        _ => NO_MATERIAL,
-                    };
                     Some(FaceLook {
                         material,
                         tint,
@@ -225,23 +281,42 @@ impl LodPalette {
                         overlay,
                     })
                 };
-                Some([look(Face::Up)?, look(Face::North)?])
+                Some([look(Face::Up)?, look(Face::North)?, look(Face::Down)?])
             })
+            .collect();
+        let textures = tables
+            .texture_names()
+            .iter()
+            .map(|name| material_for(atlas, &mut materials, &mut material_ids, name, None, true))
             .collect();
         Self {
             looks,
+            textures,
             materials,
             atlas: Some(Arc::new(atlas.image.clone())),
         }
     }
 
     fn look(&self, block: u16, data: u8, side: bool) -> Option<FaceLook> {
-        let index = usize::from(BlockState::new(block, data).0);
+        self.face_look(
+            BlockState::new(block, data),
+            if side { slot::SIDE } else { slot::UP },
+        )
+    }
+
+    pub(crate) fn face_look(&self, state: BlockState, slot: usize) -> Option<FaceLook> {
         self.looks
-            .get(index)
+            .get(usize::from(state.0))
             .copied()
             .flatten()
-            .map(|looks| looks[usize::from(side)])
+            .and_then(|looks| looks.get(slot).copied())
+    }
+
+    pub(crate) fn texture_material(&self, texture: u16) -> u16 {
+        self.textures
+            .get(usize::from(texture))
+            .copied()
+            .unwrap_or(NO_MATERIAL)
     }
 
     pub fn materials(&self) -> &[[[f32; 4]; 3]] {
@@ -288,7 +363,7 @@ fn texture_stats(atlas: &BlockAtlas, name: &str) -> Option<([u8; 3], f32)> {
     (count > 0).then(|| (sum.map(|total| (total / count) as u8), cover))
 }
 
-fn tint_color(kind: u8, biome: u8) -> [u8; 3] {
+pub(crate) fn tint_color(kind: u8, biome: u8) -> [u8; 3] {
     let biome_kind = match kind {
         tint::NONE => return [255; 3],
         tint::GRASS => Kind::Grass,
@@ -304,7 +379,10 @@ fn multiply(a: [u8; 3], b: [u8; 3]) -> [f32; 3] {
 }
 
 fn flat_look(look: &FaceLook, biome: u8) -> [f32; 3] {
-    let tinted = tint_color(look.tint, biome);
+    flat_look_tinted(look, tint_color(look.tint, biome))
+}
+
+pub(crate) fn flat_look_tinted(look: &FaceLook, tinted: [u8; 3]) -> [f32; 3] {
     let opaque = f32::from(look.base_cover) / 255.0;
     let shade = opaque + (1.0 - opaque) * HOLE_SHADE;
     let base = if look.base_tinted {
@@ -323,7 +401,7 @@ fn flat_look(look: &FaceLook, biome: u8) -> [f32; 3] {
     }
 }
 
-fn fallback_color(block: u16, data: u8, biome: u8) -> [u8; 3] {
+pub(crate) fn fallback_color(block: u16, data: u8, biome: u8) -> [u8; 3] {
     let colors = biome_colors::installed();
     match block {
         1 => [125, 125, 125],
@@ -352,7 +430,7 @@ fn fallback_color(block: u16, data: u8, biome: u8) -> [u8; 3] {
     }
 }
 
-fn water_color(biome: u8, depth: f32) -> [f32; 3] {
+pub(crate) fn water_color(biome: u8, depth: f32) -> [f32; 3] {
     let tint = biome_colors::installed().map_or([255; 3], |c| c.color(Kind::Water, biome));
     let shallow = [
         WATER_SHALLOW[0] * f32::from(tint[0]) / 255.0,
@@ -384,13 +462,13 @@ fn deep(block: u16, data: u8) -> (u16, u8) {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Paint {
-    color: [u8; 3],
-    material: u16,
+pub(crate) struct Paint {
+    pub(crate) color: [u8; 3],
+    pub(crate) material: u16,
 }
 
 impl Paint {
-    fn flat(color: [f32; 3]) -> Self {
+    pub(crate) fn flat(color: [f32; 3]) -> Self {
         Self {
             color: color.map(|c| c.round().clamp(0.0, 255.0) as u8),
             material: NO_MATERIAL,
@@ -612,7 +690,7 @@ fn build_column(samples: &[SurfaceSample], cell: i32, painter: &Painter<'_>) -> 
     })
 }
 
-fn pack_height(y: f32) -> u16 {
+pub(crate) fn pack_height(y: f32) -> u16 {
     ((y + HEIGHT_BIAS) * HEIGHT_SCALE)
         .round()
         .clamp(0.0, f32::from(u16::MAX)) as u16
@@ -687,6 +765,7 @@ impl Emitter {
             y: [low_packed, high_packed],
             color: [paint.color[0], paint.color[1], paint.color[2], 0],
             material: [paint.material, 0],
+            light: [FULL_LIGHT; 4],
         });
     }
 
@@ -707,16 +786,27 @@ impl Emitter {
     }
 }
 
-fn merge_runs(quads: &mut Vec<LodQuad>) {
-    quads.sort_unstable_by_key(|q| (q.cell[3], q.cell[1], q.y, q.material, q.color, q.cell[0]));
+fn uniform_along_run(light: [u8; 4]) -> bool {
+    light[0] == light[1] && light[2] == light[3]
+}
+
+pub(crate) fn merge_runs(quads: &mut Vec<LodQuad>) {
+    quads.sort_unstable_by_key(|q| {
+        (
+            q.cell[3], q.cell[1], q.y, q.material, q.color, q.light, q.cell[0],
+        )
+    });
     let mut out: Vec<LodQuad> = Vec::with_capacity(quads.len());
     for quad in quads.drain(..) {
         if let Some(last) = out.last_mut()
+            && quad.cell[3] < face::CROSS_A
             && last.cell[3] == quad.cell[3]
             && last.cell[1] == quad.cell[1]
             && last.y == quad.y
             && last.material == quad.material
             && last.color == quad.color
+            && last.light == quad.light
+            && uniform_along_run(quad.light)
             && u16::from(last.cell[0]) + u16::from(last.cell[2]) == u16::from(quad.cell[0])
         {
             last.cell[2] += quad.cell[2];
@@ -737,6 +827,12 @@ pub fn build_tile(
     key: &TileKey,
 ) -> TileMesh {
     let cell = key.cell();
+    if key.voxel
+        && source.has_voxels()
+        && let Some(mesh) = lod_voxel::build_voxel_tile(source, palette, key)
+    {
+        return mesh;
+    }
     let origin = key.origin();
     let n = subsamples(cell);
     let footprint = (cell / n).max(1);
@@ -880,6 +976,7 @@ mod tests {
             x: 3,
             z: -2,
             cuts: [cut, None],
+            voxel: false,
         }
     }
 

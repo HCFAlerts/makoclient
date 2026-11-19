@@ -1,10 +1,10 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use mako_integrated_server::{ChunkStore, CrownColumn, SavedChunk, Terrain};
-use mako_render::{Canopy, SurfaceSample, SurfaceSource};
+use mako_render::{Canopy, SurfaceSample, SurfaceSource, VoxelChunk};
 use mako_world::light::light_tables;
 use mako_world::{BlockState, Section};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 const WATER_IDS: [u16; 2] = [8, 9];
 const SNOW_LAYER: u16 = 78;
@@ -13,6 +13,8 @@ const SEA: i32 = 63;
 const NO_TOP: i16 = i16::MIN;
 const EXACT_TREES_UP_TO: i32 = 1;
 const CACHE_CHUNKS: usize = 8192;
+const VOXEL_CACHE_CHUNKS: usize = 6144;
+const PLAINS: u8 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SavedColumn {
@@ -38,12 +40,22 @@ const NO_CROWN: CrownTop = CrownTop {
 
 type CanopyMap = [CrownTop; 256];
 type CrownCache = FxHashMap<(i32, i32), Arc<Vec<CrownColumn>>>;
+type SavedParts = ((i32, i32), Box<[SavedColumn; 256]>, Arc<VoxelChunk>);
+
+#[derive(Default)]
+struct VoxelCache {
+    ready: FxHashMap<(i32, i32), Arc<VoxelChunk>>,
+    building: FxHashSet<(i32, i32)>,
+}
 
 pub struct WorldSurface {
     terrain: Terrain,
     saved: FxHashMap<(i32, i32), Box<[SavedColumn; 256]>>,
+    saved_voxels: FxHashMap<(i32, i32), Arc<VoxelChunk>>,
     crowns: Mutex<CrownCache>,
     canopies: Mutex<FxHashMap<(i32, i32), Arc<CanopyMap>>>,
+    voxels: Mutex<VoxelCache>,
+    voxel_ready: Condvar,
 }
 
 impl WorldSurface {
@@ -51,16 +63,20 @@ impl WorldSurface {
         let positions: Vec<(i32, i32)> = saved.positions().collect();
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
         let per_thread = positions.len().div_ceil(threads).max(1);
-        let columns = std::thread::scope(|scope| {
+        let parts: Vec<SavedParts> = std::thread::scope(|scope| {
             let parts: Vec<_> = positions
                 .chunks(per_thread)
                 .map(|part| {
                     scope.spawn(move || {
                         part.iter()
                             .filter_map(|&(cx, cz)| {
-                                saved
-                                    .get(cx, cz)
-                                    .map(|chunk| ((cx, cz), saved_surfaces(chunk)))
+                                saved.get(cx, cz).map(|chunk| {
+                                    (
+                                        (cx, cz),
+                                        saved_surfaces(chunk),
+                                        Arc::new(saved_voxels(&terrain, cx, cz, chunk)),
+                                    )
+                                })
                             })
                             .collect::<Vec<_>>()
                     })
@@ -71,12 +87,28 @@ impl WorldSurface {
                 .flat_map(|part| part.join().unwrap_or_default())
                 .collect()
         });
+        let mut columns = FxHashMap::default();
+        let mut voxels = FxHashMap::default();
+        for (key, surface, chunk) in parts {
+            columns.insert(key, surface);
+            voxels.insert(key, chunk);
+        }
         Self {
             terrain,
             saved: columns,
+            saved_voxels: voxels,
             crowns: Mutex::new(FxHashMap::default()),
             canopies: Mutex::new(FxHashMap::default()),
+            voxels: Mutex::new(VoxelCache::default()),
+            voxel_ready: Condvar::new(),
         }
+    }
+
+    fn generated_voxels(&self, cx: i32, cz: i32) -> VoxelChunk {
+        let column = self.terrain.chunk(cx, cz);
+        VoxelChunk::build(biomes(&self.terrain, cx, cz), |lx, y, lz| {
+            column.get(cx * 16 + lx as i32, y, cz * 16 + lz as i32)
+        })
     }
 
     fn chunk_crowns(&self, cx: i32, cz: i32) -> Arc<Vec<CrownColumn>> {
@@ -186,9 +218,81 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+fn biomes(terrain: &Terrain, cx: i32, cz: i32) -> [u8; 256] {
+    terrain
+        .biomes(cx, cz)
+        .map_or([PLAINS; 256], |biomes| *biomes)
+}
+
+fn saved_voxels(terrain: &Terrain, cx: i32, cz: i32, chunk: &SavedChunk) -> VoxelChunk {
+    let mut sections: [Option<&[u16; 4096]>; 16] = [None; 16];
+    for (y, blocks) in &chunk.sections {
+        if let Some(slot) = sections.get_mut(usize::from(*y)) {
+            *slot = Some(blocks);
+        }
+    }
+    VoxelChunk::build(biomes(terrain, cx, cz), |lx, y, lz| {
+        let section = usize::try_from(y >> 4)
+            .ok()
+            .and_then(|s| sections.get(s).copied());
+        section.flatten().map_or(0, |blocks| {
+            blocks[Section::index(lx, (y & 15) as usize, lz)]
+        })
+    })
+}
+
+fn keep_nearest(ready: &mut FxHashMap<(i32, i32), Arc<VoxelChunk>>, around: (i32, i32)) {
+    let mut distances: Vec<i32> = ready
+        .keys()
+        .map(|(cx, cz)| (cx - around.0).abs().max((cz - around.1).abs()))
+        .collect();
+    let keep = VOXEL_CACHE_CHUNKS / 2;
+    if distances.len() <= keep {
+        return;
+    }
+    let (_, limit, _) = distances.select_nth_unstable(keep);
+    let limit = *limit;
+    ready.retain(|(cx, cz), _| (cx - around.0).abs().max((cz - around.1).abs()) < limit);
+}
+
 impl SurfaceSource for WorldSurface {
     fn sample(&self, x: i32, z: i32) -> SurfaceSample {
         self.sample_area(x, z, 1)
+    }
+
+    fn has_voxels(&self) -> bool {
+        true
+    }
+
+    fn voxels(&self, cx: i32, cz: i32) -> Option<Arc<VoxelChunk>> {
+        let key = (cx, cz);
+        if let Some(saved) = self.saved_voxels.get(&key) {
+            return Some(saved.clone());
+        }
+        let mut cache = lock(&self.voxels);
+        loop {
+            if let Some(found) = cache.ready.get(&key) {
+                return Some(found.clone());
+            }
+            if cache.building.insert(key) {
+                break;
+            }
+            cache = self
+                .voxel_ready
+                .wait(cache)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        drop(cache);
+        let chunk = Arc::new(self.generated_voxels(cx, cz));
+        let mut cache = lock(&self.voxels);
+        cache.building.remove(&key);
+        if cache.ready.len() >= VOXEL_CACHE_CHUNKS {
+            keep_nearest(&mut cache.ready, key);
+        }
+        cache.ready.insert(key, chunk.clone());
+        drop(cache);
+        self.voxel_ready.notify_all();
+        Some(chunk)
     }
 
     fn sample_area(&self, x: i32, z: i32, footprint: i32) -> SurfaceSample {
@@ -306,6 +410,80 @@ mod tests {
         assert_eq!(sample.height, surface.height);
         assert_eq!(sample.block, surface.block);
         assert_eq!(sample.water_level, surface.water_level);
+    }
+
+    #[test]
+    fn voxel_chunks_match_the_generated_blocks_near_the_surface() {
+        let terrain = Terrain::new(5);
+        let source = WorldSurface::new(terrain, &ChunkStore::default());
+        for (cx, cz) in [(0, 0), (-7, 12), (40, -3)] {
+            let voxels = source.voxels(cx, cz).unwrap();
+            assert!(Arc::ptr_eq(&voxels, &source.voxels(cx, cz).unwrap()));
+            let column = terrain.chunk(cx, cz);
+            for lz in 0..16 {
+                for lx in 0..16 {
+                    let (x, z) = (cx * 16 + lx as i32, cz * 16 + lz as i32);
+                    for y in voxels.floor(lx, lz)..=255 {
+                        assert_eq!(voxels.get(lx, y, lz), column.get(x, y, z), "{x} {y} {z}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn saved_edits_replace_the_generated_voxels() {
+        let terrain = Terrain::new(5);
+        let source = WorldSurface::new(terrain, &edited_store());
+        let voxels = source.voxels(2, -1).unwrap();
+        assert_eq!(voxels.get(5, 4, 7), BlockState::new(98, 0).0);
+        assert_eq!(voxels.get(9, 5, 9), BlockState::new(9, 0).0);
+        assert_eq!(voxels.get(5, 6, 7), 0);
+    }
+
+    #[test]
+    #[ignore]
+    fn voxel_tile_cost() {
+        use mako_render::lod_layout::{TILE_CELLS, TileKey};
+        use mako_render::lod_mesh::build_tile;
+        for (ring, tiles) in [(0u8, 0..48), (1, 0..24)] {
+            let terrain = Terrain::new(1_808_009);
+            let source = WorldSurface::new(terrain, &ChunkStore::default());
+            let keys: Vec<TileKey> = tiles
+                .map(|i| TileKey {
+                    ring,
+                    x: 11 + i % 8,
+                    z: i / 8 - 3,
+                    cuts: [None; 2],
+                    voxel: true,
+                })
+                .collect();
+            let started = std::time::Instant::now();
+            let quads: usize = keys
+                .iter()
+                .map(|key| build_tile(&source, None, key).quads.len())
+                .sum();
+            let cold = started.elapsed();
+            let started = std::time::Instant::now();
+            for key in &keys {
+                build_tile(&source, None, key);
+            }
+            let warm = started.elapsed();
+            let cells = keys.len() * (TILE_CELLS * TILE_CELLS) as usize;
+            let (bytes, chunks) = {
+                let cache = lock(&source.voxels);
+                let bytes: usize = cache.ready.values().map(|chunk| chunk.bytes()).sum();
+                (bytes, cache.ready.len())
+            };
+            println!(
+                "ring {ring}: {:.2} quads per cell, cold {:.1} ms per tile, warm {:.1} ms per tile, {} chunks, {:.1} KiB per chunk",
+                quads as f64 / cells as f64,
+                cold.as_secs_f64() * 1e3 / keys.len() as f64,
+                warm.as_secs_f64() * 1e3 / keys.len() as f64,
+                chunks,
+                bytes as f64 / 1024.0 / chunks as f64,
+            );
+        }
     }
 
     fn edited_store() -> ChunkStore {

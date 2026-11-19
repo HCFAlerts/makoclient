@@ -276,6 +276,7 @@ mod tests {
             x,
             z: 0,
             cuts: [None; 2],
+            voxel: false,
         }
     }
 
@@ -364,6 +365,7 @@ mod tests {
         let config = LodConfig {
             chunks: 128,
             near_chunks: 3,
+            exact_chunks: 3,
         };
         let workers = LodWorkers::spawn(Arc::new(Hills), None, 2);
         let mut cache = LodCache::default();

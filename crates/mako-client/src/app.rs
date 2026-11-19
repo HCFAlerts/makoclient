@@ -2890,8 +2890,11 @@ impl App {
             .zip(self.game_options.far_chunks())
             .map(|(session, chunks)| (chunks, session.lod_near_chunks()));
         match far {
-            Some((chunks, near)) => gfx.renderer.set_far_distance(Some(chunks), near),
-            None => gfx.renderer.set_far_distance(None, 0),
+            Some((chunks, near)) => {
+                gfx.renderer
+                    .set_far_distance(Some(chunks), near, u32::from(view))
+            }
+            None => gfx.renderer.set_far_distance(None, 0, 0),
         }
     }
 

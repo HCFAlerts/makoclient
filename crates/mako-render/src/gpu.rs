@@ -830,10 +830,11 @@ impl Renderer {
         self.lod.set_source(source);
     }
 
-    pub fn set_far_distance(&mut self, chunks: Option<u32>, near_chunks: u32) {
+    pub fn set_far_distance(&mut self, chunks: Option<u32>, near_chunks: u32, exact_chunks: u32) {
         self.lod.set_config(chunks.map(|chunks| LodConfig {
             chunks,
             near_chunks,
+            exact_chunks,
         }));
     }
 

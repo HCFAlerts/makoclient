@@ -494,7 +494,9 @@ const PANORAMA_SCENE_SECONDS: f64 = 12.5;
 const LOD_SCENE_LIFT: f32 = 60.0;
 const LOD_SCENE_PITCH: f32 = -0.12;
 const HORIZON_EXACT: u8 = 16;
-const HORIZON_FAR: u32 = 512;
+const HORIZON_REAL: u8 = 64;
+const HORIZON_REAL_SUFFIX: &str = "-rd64";
+const HORIZON_FAR: u32 = 1024;
 const HORIZON_SEED: i64 = 0;
 
 fn sky_scene(name: Option<&str>) -> Option<(f64, f32, f32)> {
@@ -1426,9 +1428,15 @@ struct Horizon {
     at: [f64; 3],
     yaw: f32,
     pitch: f32,
+    exact: u8,
+    far: Option<u32>,
 }
 
 fn horizon_view(terrain: &mako_integrated_server::Terrain, name: &str) -> Option<Horizon> {
+    let (name, real) = match name.strip_suffix(HORIZON_REAL_SUFFIX) {
+        Some(base) => (base, true),
+        None => (name, false),
+    };
     let spawn = terrain.spawn_pos();
     let (sx, sz) = (spawn[0].floor() as i32, spawn[2].floor() as i32);
     let find = |want: &dyn Fn(i32, i32) -> bool| {
@@ -1484,7 +1492,13 @@ fn horizon_view(terrain: &mako_integrated_server::Terrain, name: &str) -> Option
         }
         _ => return None,
     };
-    Some(Horizon { at, yaw, pitch })
+    Some(Horizon {
+        at,
+        yaw,
+        pitch,
+        exact: if real { HORIZON_REAL } else { HORIZON_EXACT },
+        far: (!real).then_some(HORIZON_FAR),
+    })
 }
 
 fn horizon_world(terrain: mako_integrated_server::Terrain, view: &Horizon) -> World {
@@ -1493,16 +1507,16 @@ fn horizon_world(terrain: mako_integrated_server::Terrain, view: &Horizon) -> Wo
         mako_integrated_server::ChunkStore::default(),
         Some(view.at),
     );
-    session.set_view(HORIZON_EXACT);
+    session.set_view(view.exact);
     let started = Instant::now();
     let mut relit = Vec::new();
-    while started.elapsed() < Duration::from_secs(900) {
+    while started.elapsed() < Duration::from_secs(1500) {
         session.grow(view.at[0], view.at[2]);
         session.deliver(|(cx, cz, column)| {
             world.insert_lit_column(mako_world::ColumnPos { x: cx, z: cz }, column, &mut relit);
             relit.clear();
         });
-        if session.settled() && session.lod_near_chunks() >= u32::from(HORIZON_EXACT) {
+        if session.settled() && session.lod_near_chunks() >= u32::from(view.exact) {
             break;
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -2430,7 +2444,7 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
             &mako_integrated_server::ChunkStore::default(),
         );
         renderer.set_lod_source(Some(Arc::new(source)));
-        renderer.set_far_distance(Some(chunks), 3);
+        renderer.set_far_distance(Some(chunks), 3, 3);
         camera.position.y += LOD_SCENE_LIFT;
         camera.pitch = LOD_SCENE_PITCH;
         anyhow::ensure!(
@@ -2442,21 +2456,23 @@ pub fn run(path: &Path, width: u32, height: u32, scene: &Scene) -> Result<()> {
         let terrain = mako_integrated_server::Terrain::new(HORIZON_SEED);
         horizon_view(&terrain, name).map(|view| (name, view))
     }) {
-        let terrain = mako_integrated_server::Terrain::new(HORIZON_SEED);
-        let source = crate::lod_source::WorldSurface::new(
-            terrain,
-            &mako_integrated_server::ChunkStore::default(),
-        );
-        renderer.set_render_distance(Some(u32::from(HORIZON_EXACT)));
-        renderer.set_lod_source(Some(Arc::new(source)));
-        renderer.set_far_distance(Some(HORIZON_FAR), u32::from(HORIZON_EXACT));
+        renderer.set_render_distance(Some(u32::from(view.exact)));
         camera.position = Vec3::new(view.at[0] as f32, view.at[1] as f32, view.at[2] as f32);
         camera.yaw = view.yaw;
         camera.pitch = view.pitch;
-        anyhow::ensure!(
-            renderer.settle_lod(&camera, Duration::from_secs(600)),
-            "the far terrain for {name} did not finish building"
-        );
+        if let Some(far) = view.far {
+            let terrain = mako_integrated_server::Terrain::new(HORIZON_SEED);
+            let source = crate::lod_source::WorldSurface::new(
+                terrain,
+                &mako_integrated_server::ChunkStore::default(),
+            );
+            renderer.set_lod_source(Some(Arc::new(source)));
+            renderer.set_far_distance(Some(far), u32::from(view.exact), u32::from(view.exact));
+            anyhow::ensure!(
+                renderer.settle_lod(&camera, Duration::from_secs(900)),
+                "the far terrain for {name} did not finish building"
+            );
+        }
         println!(
             "{name}: camera {:.0} {:.0} {:.0}, far terrain {:?}",
             view.at[0],
