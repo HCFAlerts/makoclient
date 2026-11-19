@@ -2148,7 +2148,7 @@ mod tests {
             assert!(x + MAP_PIXELS <= SHEET_WIDTH);
             assert!(y >= MAP_TOP && y + MAP_PIXELS <= BORDER_ORIGIN.1);
         }
-        assert!(MAP_SLOTS >= 64);
+        const { assert!(MAP_SLOTS >= 64) };
     }
 
     #[test]
