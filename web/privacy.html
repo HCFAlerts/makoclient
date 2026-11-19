@@ -98,7 +98,7 @@
   <section class="block">
     <p class="kicker">Launcher and game</p>
     <h2>What the software can send.</h2>
-    <p class="text">Each item below goes only to our own servers. Builds made for development never send crash reports or statistics.</p>
+    <p class="text">Each item below goes only to our own servers. Builds made for development never send crash reports, statistics or benchmark results.</p>
     <dl class="rows">
       <div class="row">
         <dt>Crash reports<small>On by default, you can turn it off</small></dt>
@@ -111,16 +111,16 @@
       <div class="row">
         <dt>Usage statistics<small>Only if you allow it</small></dt>
         <dd>
-          <p>The launcher asks once. Nothing is ticked in advance and nothing is sent before you answer. You can change the answer later in Settings, Privacy.</p>
+          <p>The launcher asks once, for usage statistics and benchmark results together. Nothing is ticked in advance and nothing is sent before you answer. You can change the answer later in Settings, Privacy.</p>
           <p><strong>What:</strong> one summary per play session: a random install ID, client version, operating system, CPU type, graphics card and driver, play time, number of frames, average FPS, 1% low FPS, render distance and window size. Turning statistics off deletes the install ID and any summaries not yet sent.</p>
           <p><strong>Kept:</strong> 90 days.</p>
         </dd>
       </div>
       <div class="row">
-        <dt>Benchmark results<small>Only when you press Send</small></dt>
+        <dt>Benchmark results<small>Only if you allow it, sent after each run</small></dt>
         <dd>
-          <p>The benchmark shows you the exact data first. Nothing leaves your computer until you press Send.</p>
-          <p><strong>What:</strong> client version, an optional nickname you choose, operating system, CPU name and cores, RAM size, graphics card and driver, resolution, refresh rate and the FPS and frame time results. The database is at Cloudflare, in the EU.</p>
+          <p>If you allowed usage statistics and benchmark results, each finished benchmark run is sent by itself. There is no second question per run. Nothing is sent without your answer, and builds made for development never send.</p>
+          <p><strong>What:</strong> client version, operating system, CPU name and cores, RAM size, graphics card and driver, resolution, refresh rate, and the results: FPS average, 1% and 0.1% lows, frame time (99th percentile and worst), GPU time, time to a full view and render distance. No install ID, no nickname, no name or account. The database is at Cloudflare, in the EU.</p>
           <p><strong>Kept:</strong> there is no automatic deletion yet. Write to us and we delete your results.</p>
         </dd>
       </div>
@@ -140,7 +140,7 @@
         <dd><p>You sign in with Microsoft, and the launcher talks to Microsoft and Mojang directly. The refresh token is kept in your operating system's keychain. The access token stays in memory. None of it comes to us. Sign-out deletes the stored token.</p></dd>
       </div>
     </dl>
-    <p class="text">For crash reports, statistics and update checks we do not store your IP address, user agent, player name, account, chat or the servers you play on. Your IP address is used in memory only, to limit how fast one computer can send, and is never written to our database.</p>
+    <p class="text">For crash reports, statistics, benchmark results and update checks we do not store your IP address, user agent, player name, account, chat or the servers you play on. Your IP address is used in memory only, to limit how fast one computer can send, and is never written to our database.</p>
   </section>
 
   <section class="block">
