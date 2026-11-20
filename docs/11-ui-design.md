@@ -10,6 +10,7 @@ Reference: OG Feather Client (2023–2024). The founder considers it the best cl
 - In game: rounded panels, no heavy shadows, no glossy gradients. In the launcher: no panels at all; content sits on our art (see Launcher below).
 - Fast: the in-game UI is drawn by our own wgpu UI, no web view in game.
 - No ads, no pop-ups. The store lives in the menu only.
+- Offer, never force. Optional features (settings import, quick setup, tips) are offered once at most, can always be skipped, and stay reachable from Settings or the menu at any time. Nothing optional blocks Play or appears during a game. A player who only wants to play just plays.
 
 ## Tokens
 
