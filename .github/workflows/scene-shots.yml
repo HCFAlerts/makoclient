@@ -1,0 +1,112 @@
+name: Scene shots
+
+on:
+  workflow_dispatch:
+    inputs:
+      scenes:
+        description: Snapshot scene names, separated by spaces
+        required: true
+        default: objects-maps
+      size:
+        description: Image size
+        required: false
+        default: 1280x720
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scene-shots-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shots:
+    runs-on: [self-hosted, mako]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: false
+      - run: git clean -ffdx -e target -e .local
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Find a software Vulkan driver
+        shell: bash
+        run: |
+          set -u
+          uname -a
+          cat /etc/os-release 2>/dev/null | head -n 3 || true
+          icd=""
+          for f in /usr/share/vulkan/icd.d/lvp_icd*.json /etc/vulkan/icd.d/lvp_icd*.json; do
+            if [ -f "$f" ]; then icd="$f"; break; fi
+          done
+          if [ -z "$icd" ]; then
+            dir="$RUNNER_TEMP/lavapipe"
+            rm -rf "$dir"
+            mkdir -p "$dir/debs" "$dir/root"
+            if command -v apt-get >/dev/null 2>&1; then
+              cd "$dir/debs"
+              wanted="mesa-vulkan-drivers libvulkan1"
+              deps="$(apt-cache depends --recurse --no-recommends --no-suggests --no-conflicts \
+                --no-breaks --no-replaces --no-enhances mesa-vulkan-drivers libvulkan1 \
+                | grep '^[a-z0-9]' | sort -u)"
+              for pkg in $wanted $deps; do
+                if ! dpkg -s "$pkg" >/dev/null 2>&1 || [ "$pkg" = mesa-vulkan-drivers ]; then
+                  apt-get download "$pkg" >/dev/null 2>&1 && echo "downloaded $pkg" || echo "cannot download $pkg"
+                fi
+              done
+              for deb in *.deb; do [ -f "$deb" ] && dpkg -x "$deb" "$dir/root"; done
+            elif command -v dnf >/dev/null 2>&1; then
+              cd "$dir/debs"
+              dnf download --setopt=cachedir="$dir/cache" mesa-vulkan-drivers vulkan-loader || true
+              for rpm in *.rpm; do [ -f "$rpm" ] && (cd "$dir/root" && rpm2cpio "$dir/debs/$rpm" | cpio -idm --quiet); done
+            fi
+            lib="$(find "$dir/root" -name 'libvulkan_lvp.so' | head -n 1)"
+            json="$(find "$dir/root" -name 'lvp_icd*.json' | head -n 1)"
+            if [ -n "$lib" ] && [ -n "$json" ]; then
+              sed -i "s#\"library_path\": *\"[^\"]*\"#\"library_path\": \"$lib\"#" "$json"
+              icd="$json"
+              libs="$(find "$dir/root" -name '*.so*' -printf '%h\n' | sort -u | paste -sd: -)"
+              echo "LD_LIBRARY_PATH=$libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+            fi
+          fi
+          if [ -z "$icd" ]; then
+            echo "No lavapipe driver on this runner and none could be unpacked without root."
+            exit 1
+          fi
+          echo "lavapipe: $icd"
+          echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
+          echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
+      - run: cargo build --release -p mako-client --features mako-client/dev
+      - name: Render scenes
+        shell: bash
+        env:
+          WGPU_BACKEND: vulkan
+          RUST_LOG: warn
+          SCENES: ${{ inputs.scenes }}
+          SIZE: ${{ inputs.size }}
+        run: |
+          set -o pipefail
+          mkdir -p scene-shots
+          failed=0
+          for scene in $SCENES; do
+            case "$scene" in
+              *[!a-z0-9-]*) echo "skip bad scene name"; failed=1; continue ;;
+            esac
+            echo "== $scene"
+            if ! timeout 1200 target/release/mako-client --screenshot "scene-shots/$scene.png" \
+                --size "$SIZE" --scene "$scene" 2>&1 | tee "scene-shots/$scene.log" | tail -n 5; then
+              failed=1
+            fi
+            [ -f "scene-shots/$scene.png" ] || { echo "FAIL $scene"; failed=1; }
+          done
+          if grep -h "checker atlas" scene-shots/*.log >/dev/null 2>&1; then
+            echo "No Minecraft 1.8.9 assets on this runner: the shots use the checker atlas."
+          fi
+          ls -la scene-shots
+          exit $failed
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scene-shots-${{ github.run_id }}
+          path: scene-shots/
+          retention-days: 7
