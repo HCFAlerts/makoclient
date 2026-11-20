@@ -4253,6 +4253,11 @@ impl App {
                 continue;
             };
             let sample = motion.sample(t);
+            if let Some(range) = entity.mob_render_range()
+                && sample.position.distance_squared(camera.position) >= range * range
+            {
+                continue;
+            }
             let size = mob_size(match entity.kind {
                 EntityKind::Mob { kind } => kind,
                 _ => 0,
@@ -5034,7 +5039,7 @@ impl App {
         ))
     }
 
-    fn push_shadows(&self, shadows: &mut Shadows) {
+    fn push_shadows(&self, shadows: &mut Shadows, viewer: Vec3) {
         shadows.clear();
         let options = &self.game_options;
         if !self.in_game || !(options.entity_shadows && options.fancy_graphics) {
@@ -5071,6 +5076,12 @@ impl App {
                     let (x, y, z) = entity.pos.to_blocks();
                     Vec3::new(x as f32, y as f32, z as f32)
                 });
+            if entity
+                .mob_render_range()
+                .is_some_and(|range| position.distance_squared(viewer) >= range * range)
+            {
+                continue;
+            }
             if let Some(ground_y) = shadow_ground(&self.world, position) {
                 shadows.push(position, ground_y, mako_render::shadows::SHADOW_RADIUS);
             }
@@ -6040,7 +6051,7 @@ impl App {
         self.push_fire(&mut figures, &render_camera);
         self.push_border(&mut figures, &render_camera);
         self.push_hand(&mut hand, lighting, dt);
-        self.push_shadows(&mut shadows);
+        self.push_shadows(&mut shadows, render_camera.position);
         let bobbing = self.view_bob_sample();
         let roll = self.view_roll_sample();
         let outline = self.outline_target();
