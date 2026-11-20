@@ -561,7 +561,11 @@ pub fn old_held_matrix() -> Mat4 {
 }
 
 pub fn hand_matrix(root: Mat4, skeleton: &Skeleton) -> Mat4 {
-    root * skeleton.joint(PartKind::RightArm).matrix() * Mat4::from_translation(HAND_SHIFT)
+    hand_from_arm(root * skeleton.joint(PartKind::RightArm).matrix())
+}
+
+pub fn hand_from_arm(arm: Mat4) -> Mat4 {
+    arm * Mat4::from_translation(HAND_SHIFT)
 }
 
 pub fn render_feet(position: Vec3, sneaking: bool) -> Vec3 {
